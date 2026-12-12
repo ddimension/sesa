@@ -211,6 +211,38 @@ async fn t02_access_without_grant_then_allowed() {
 }
 
 #[tokio::test]
+async fn t02b_empty_field_gives_clear_message() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
+    let item = "vw://home/alice/personal/empty-user";
+    // Denied immediately, before any approval prompt.
+    let Response::AccessDenied { reason } =
+        agent.access(item, "U=username, P=password", false).await
+    else {
+        panic!("expected immediate denial")
+    };
+    assert_eq!(
+        reason,
+        "field \"username\" is empty or does not exist on item \"empty-user\""
+    );
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    assert!(requests.is_empty(), "no approval prompt expected");
+    assert!(!reason.contains(secrets::RO_PASSWORD));
+    // Mapping without the empty field works.
+    let Response::AccessPending { request_id } = agent.access(item, "P=password", false).await
+    else {
+        panic!()
+    };
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
+        .await;
+    let r = agent.call(Request::WaitDecision { request_id }).await;
+    assert_eq!(values(&r), vec![("P".into(), secrets::RO_PASSWORD.into())]);
+}
+
+#[tokio::test]
 async fn t03_lease_expiry_and_renewal() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;

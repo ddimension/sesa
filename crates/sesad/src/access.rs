@@ -29,7 +29,7 @@ pub struct AccessArgs {
 pub fn backend_err(e: &BackendError) -> Response {
     let code = match e {
         BackendError::NotUnlocked => ErrorCode::Locked,
-        BackendError::NotFound => ErrorCode::NotFound,
+        BackendError::NotFound | BackendError::FieldUnavailable { .. } => ErrorCode::NotFound,
         BackendError::Ambiguous(_) => ErrorCode::Ambiguous,
         BackendError::Forbidden => ErrorCode::Forbidden,
         BackendError::Conflict => ErrorCode::Conflict,
@@ -151,6 +151,25 @@ impl Inner {
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
         let mapping = Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
             .map_err(|e| bad(format!("invalid mapping: {e}")))?;
+        // Fail early (before any approval prompt) if a requested field is not usable on the item.
+        // `summary.fields` lists only fields with a non-empty value; agent_* fields are left to
+        // the policy (ForbiddenField).
+        for e in mapping.entries() {
+            let sel = &e.selector;
+            if matches!(sel, FieldSelector::All)
+                || matches!(sel, FieldSelector::Custom(n) if FieldSelector::is_agent_field(n))
+            {
+                continue;
+            }
+            if !summary.fields.iter().any(|d| &d.selector == sel) {
+                return Err(Response::AccessDenied {
+                    reason: format!(
+                        "field \"{sel}\" is empty or does not exist on item \"{}\"",
+                        summary.name
+                    ),
+                });
+            }
+        }
         let req = AccessRequest {
             id: RequestId::new(),
             agent_id,
@@ -383,6 +402,11 @@ impl Inner {
         let sels: Vec<FieldSelector> = wanted.iter().map(|(_, s)| s.clone()).collect();
         let values = match backend.read_fields(summary.id, &sels).await {
             Ok(v) => v,
+            Err(BackendError::FieldUnavailable { field, reason }) => {
+                return Response::AccessDenied {
+                    reason: format!("field \"{field}\" {reason} on item \"{}\"", summary.name),
+                };
+            }
             Err(e) => return backend_err(&e),
         };
         if values.len() != wanted.len() {

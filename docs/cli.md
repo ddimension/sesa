@@ -20,10 +20,12 @@
 | 0 | success |
 | 1 | error |
 | 2 | usage error |
-| 3 | denied (access/pairing denied, reveal disabled, timed out) |
+| 3 | denied (access/pairing denied, reveal disabled, timed out, mapped field empty or missing) |
 | 4 | daemon not reachable |
 | 5 | account locked / not authorized |
 | 6 | request pending (`--no-wait`) |
+
+A mapped field that is empty or does not exist is rejected immediately, before any approval prompt: `sesa: access denied: field "username" is empty or does not exist on item "<name>"` (exit code 3). If the field disappears between approval and read, the message distinguishes `is empty` / `does not exist`. Empty fields are not offered by `sesa pick`/`items`.
 
 `sesa run` returns the exit code of the child once it started (128+n if killed by signal n; 126/127 if it cannot be executed). Codes 3-6 can then also come from the child; sesa's own messages go to stderr.
 

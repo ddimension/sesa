@@ -277,7 +277,8 @@ mod mock_factory {
         org.kind = ItemKind::Login;
         let mut ro = MockItem::login("readonly-item", "ro-user", secrets::RO_PASSWORD).read_only();
         ro.id = MockFactory::READONLY_ID;
-        vec![login, org, ro]
+        let empty_user = MockItem::login("empty-user", "", secrets::RO_PASSWORD);
+        vec![login, org, ro, empty_user]
     }
 
     impl BackendFactory for MockFactory {

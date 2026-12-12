@@ -5,6 +5,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- Requests for a field that is empty or missing on the item are now denied immediately (before any approval prompt) with `field "<f>" is empty or does not exist on item "<name>"`.
+- Misleading `item or field not found (NotFound)` when a mapped field was empty or missing: new `BackendError::FieldUnavailable { field, reason: Missing|Empty }` (`NotFound` is now item-only); agents get `field "username" is empty on item "<name>"` (or `does not exist on`) as access denial (CLI exit 3, MCP error result), never with values. Field descriptors (`ItemSummary.fields`, picker, `suggest_mapping`, `*`) no longer include empty fields.
 - `sesad` started without a config file could not reload later (`reload failed: no configuration file to reload`), so accounts added via `sesa server/account add` or the GUI stayed "not configured" until restart. The daemon now always remembers the config path; a missing file reloads as an empty configuration.
 
 ### Added

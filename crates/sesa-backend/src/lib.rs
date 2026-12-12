@@ -25,8 +25,15 @@ pub type Result<T> = std::result::Result<T, BackendError>;
 pub enum BackendError {
     #[error("vault is not unlocked")]
     NotUnlocked,
-    #[error("item or field not found")]
+    #[error("item not found")]
     NotFound,
+    /// The item exists but the requested field cannot be read (never includes values).
+    #[error("field \"{field}\" {reason}")]
+    FieldUnavailable {
+        /// Selector display form, e.g. `username` or `field:token`.
+        field: String,
+        reason: FieldUnavailableReason,
+    },
     /// Several items match a name; the caller must pick one.
     #[error("ambiguous item reference ({} candidates)", .0.len())]
     Ambiguous(Vec<ItemSummary>),
@@ -47,6 +54,24 @@ pub enum BackendError {
     Unsupported,
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+/// Why a field of an existing item cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldUnavailableReason {
+    /// The item has no such field.
+    Missing,
+    /// The field exists but its value is the empty string.
+    Empty,
+}
+
+impl std::fmt::Display for FieldUnavailableReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "does not exist",
+            Self::Empty => "is empty",
+        })
+    }
 }
 
 /// Login/unlock state of one account.

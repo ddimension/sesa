@@ -6,7 +6,9 @@ use bitwarden_vault::{CipherType, CipherView, FieldType};
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
-use sesa_backend::{BackendError, FieldDescriptor, ItemKind, ItemSummary, Result};
+use sesa_backend::{
+    BackendError, FieldDescriptor, FieldUnavailableReason, ItemKind, ItemSummary, Result,
+};
 use sesa_core::item_ref::VaultScope;
 use sesa_core::selector::FieldSelector;
 use uuid::Uuid;
@@ -222,27 +224,40 @@ impl ItemData {
         }
     }
 
-    /// Concrete selectors for all readable fields (what `*` expands to).
+    /// Concrete selectors for all readable fields (what `*` expands to); empty values are skipped.
     pub fn expand_all(&self) -> Vec<FieldSelector> {
+        let sec =
+            |o: &Option<SecretString>| o.as_ref().is_some_and(|s| !s.expose_secret().is_empty());
+        let txt = |o: &Option<String>| o.as_ref().is_some_and(|s| !s.is_empty());
         let mut v = Vec::new();
         let head = [
-            (self.username.is_some(), FieldSelector::Username),
-            (self.password.is_some(), FieldSelector::Password),
-            (self.totp.is_some(), FieldSelector::Totp),
-            (self.notes.is_some(), FieldSelector::Notes),
+            (sec(&self.username), FieldSelector::Username),
+            (sec(&self.password), FieldSelector::Password),
+            (sec(&self.totp), FieldSelector::Totp),
+            (sec(&self.notes), FieldSelector::Notes),
         ];
         v.extend(head.into_iter().filter(|(p, _)| *p).map(|(_, s)| s));
-        v.extend((0..self.uris.len()).map(FieldSelector::Uri));
+        v.extend(
+            self.uris
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| !u.is_empty())
+                .map(|(i, _)| FieldSelector::Uri(i)),
+        );
         let tail = [
-            (self.ssh_private.is_some(), FieldSelector::SshPrivateKey),
-            (self.ssh_public.is_some(), FieldSelector::SshPublicKey),
-            (self.card_number.is_some(), FieldSelector::CardNumber),
-            (self.card_code.is_some(), FieldSelector::CardCode),
-            (self.card_expiry.is_some(), FieldSelector::CardExpiry),
-            (self.card_holder.is_some(), FieldSelector::CardHolder),
+            (sec(&self.ssh_private), FieldSelector::SshPrivateKey),
+            (sec(&self.ssh_public), FieldSelector::SshPublicKey),
+            (sec(&self.card_number), FieldSelector::CardNumber),
+            (sec(&self.card_code), FieldSelector::CardCode),
+            (txt(&self.card_expiry), FieldSelector::CardExpiry),
+            (txt(&self.card_holder), FieldSelector::CardHolder),
         ];
         v.extend(tail.into_iter().filter(|(p, _)| *p).map(|(_, s)| s));
-        for c in self.custom.iter().filter(|c| c.kind != FieldKind::Linked) {
+        for c in self
+            .custom
+            .iter()
+            .filter(|c| c.kind != FieldKind::Linked && !c.value.expose_secret().is_empty())
+        {
             v.push(FieldSelector::Custom(c.name.clone()));
         }
         v
@@ -250,36 +265,38 @@ impl ItemData {
 
     /// Value of one concrete selector. `All` is not accepted here.
     pub fn read(&self, sel: &FieldSelector) -> Result<SecretString> {
-        let clone = |o: &Option<SecretString>| o.clone().ok_or(BackendError::NotFound);
-        let from_str = |o: &Option<String>| {
-            o.as_ref()
-                .map(|s| SecretString::from(s.clone()))
-                .ok_or(BackendError::NotFound)
+        let unavailable = |r| BackendError::FieldUnavailable {
+            field: sel.to_string(),
+            reason: r,
         };
+        let check = |v: Option<&str>| match v {
+            None => Err(unavailable(FieldUnavailableReason::Missing)),
+            Some("") => Err(unavailable(FieldUnavailableReason::Empty)),
+            Some(s) => Ok(SecretString::from(s.to_owned())),
+        };
+        let clone = |o: &Option<SecretString>| check(o.as_ref().map(|s| s.expose_secret()));
+        let from_str = |o: &Option<String>| check(o.as_deref());
         match sel {
             FieldSelector::Username => clone(&self.username),
             FieldSelector::Password => clone(&self.password),
             FieldSelector::Notes => clone(&self.notes),
             FieldSelector::Totp => {
-                let s = self.totp.as_ref().ok_or(BackendError::NotFound)?;
+                let s = clone(&self.totp)?;
                 let r = bitwarden_vault::generate_totp(s.expose_secret().to_owned(), None)
                     .map_err(|_| BackendError::Internal("cannot compute TOTP code".into()))?;
                 Ok(r.code.into())
             }
-            FieldSelector::Uri(n) => self
-                .uris
-                .get(*n)
-                .map(|u| SecretString::from(u.clone()))
-                .ok_or(BackendError::NotFound),
+            FieldSelector::Uri(n) => check(self.uris.get(*n).map(String::as_str)),
             FieldSelector::Custom(name) => {
                 if FieldSelector::is_agent_field(name) {
                     return Err(BackendError::Forbidden);
                 }
-                self.custom
-                    .iter()
-                    .find(|c| c.name == *name && c.kind != FieldKind::Linked)
-                    .map(|c| c.value.clone())
-                    .ok_or(BackendError::NotFound)
+                check(
+                    self.custom
+                        .iter()
+                        .find(|c| c.name == *name && c.kind != FieldKind::Linked)
+                        .map(|c| c.value.expose_secret()),
+                )
             }
             FieldSelector::SshPrivateKey => clone(&self.ssh_private),
             FieldSelector::SshPublicKey => clone(&self.ssh_public),
@@ -410,16 +427,19 @@ mod tests {
         assert_eq!(r(FieldSelector::Uri(1)).unwrap(), "https://b.example");
         assert!(matches!(
             r(FieldSelector::Uri(2)),
-            Err(BackendError::NotFound)
+            Err(BackendError::FieldUnavailable { .. })
         ));
         assert!(matches!(
             r(FieldSelector::Notes),
-            Err(BackendError::NotFound)
+            Err(BackendError::FieldUnavailable { .. })
         ));
         assert_eq!(r(FieldSelector::Custom("region".into())).unwrap(), "eu");
         assert!(matches!(
             r(FieldSelector::Custom("Region".into())),
-            Err(BackendError::NotFound)
+            Err(BackendError::FieldUnavailable {
+                reason: FieldUnavailableReason::Missing,
+                ..
+            })
         ));
         assert!(matches!(
             r(FieldSelector::Custom("agent_x".into())),
@@ -469,6 +489,29 @@ mod tests {
         assert!(s.fields.iter().any(|f| f.label == "api_secret" && f.secret));
         assert!(s.fields.iter().any(|f| f.label == "region" && !f.secret));
         assert_eq!(s.scope, VaultScope::Personal);
+    }
+
+    #[test]
+    fn empty_fields_are_unavailable_and_not_described() {
+        let mut i = test_item("DB");
+        i.username = Some(SecretString::from(String::new()));
+        let err = i.read(&FieldSelector::Username).unwrap_err();
+        assert!(matches!(
+            err,
+            BackendError::FieldUnavailable {
+                reason: FieldUnavailableReason::Empty,
+                ..
+            }
+        ));
+        assert_eq!(err.to_string(), "field \"username\" is empty");
+        assert!(!i.expand_all().contains(&FieldSelector::Username));
+        assert!(
+            !i.summary()
+                .fields
+                .iter()
+                .any(|f| f.selector == FieldSelector::Username)
+        );
+        assert!(i.read_many(&[FieldSelector::All]).is_ok());
     }
 
     #[test]

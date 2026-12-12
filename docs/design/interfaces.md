@@ -31,7 +31,9 @@ One instance per account; the daemon holds `Box<dyn VaultBackend>` (object safe 
 | `upsert_text_field`, `remove_field` | only names starting with `agent_` (else `Forbidden`); read-only items give `Forbidden` |
 | `subscribe()` | `broadcast::Receiver<BackendEvent>`: `ItemChanged`, `ItemDeleted`, `FullSyncRequired`, `LoggedOut`, `Locked` |
 
-Errors: `NotUnlocked, NotFound, Ambiguous, Forbidden, Conflict, TwoFactorRequired, Auth, Network, RateLimited{retry_after}, Unsupported, Internal`.
+Errors: `NotUnlocked, NotFound` (item only)`, FieldUnavailable{field, reason: Missing|Empty}` (item exists, field absent or empty string; message never contains values)`, Ambiguous, Forbidden, Conflict, TwoFactorRequired, Auth, Network, RateLimited{retry_after}, Unsupported, Internal`.
+
+`ItemSummary.fields` (and `*` expansion) list only non-empty fields, so pickers and `suggest_mapping` offer usable fields only. `sesad` reports `FieldUnavailable` on access as `AccessDenied` with `field "<selector>" is empty|does not exist on item "<item name>"`. Before any approval, `sesad` checks every mapped selector against `ItemSummary.fields` and denies immediately with `field "<selector>" is empty or does not exist on item "<name>"`.
 
 Clarifications from the real backend (`sesa-backend-sdk`, P1.2): `login_and_unlock` on an unlocked backend is a no-op; after `lock()` the status is `Locked` (refresh token kept in memory) and the next `login_and_unlock` only asks for the master password; `LoggedOut` event/state means the session is gone. `ApiKey` accounts return `Unsupported`. `remove_field` of a missing field gives `NotFound`; `upsert_text_field` with an unchanged value writes nothing. Trashed items are not listed. Own writes emit `ItemChanged` (and the server notification may emit it again). `ItemSummary.scope` is `Org{org name, first collection name}` for org items; `resolve` by name matches case-sensitively first, then case-insensitively inside the given scope (org and collection by name or id).
 

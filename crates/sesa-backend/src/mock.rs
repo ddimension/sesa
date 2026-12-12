@@ -12,8 +12,8 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::{
-    BackendError, BackendEvent, BackendStatus, Capabilities, FieldDescriptor, ItemKind,
-    ItemSummary, LoginInteractor, Result, VaultBackend,
+    BackendError, BackendEvent, BackendStatus, Capabilities, FieldDescriptor,
+    FieldUnavailableReason, ItemKind, ItemSummary, LoginInteractor, Result, VaultBackend,
 };
 
 /// A custom field of a mock item.
@@ -121,6 +121,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
     let mut fields: Vec<FieldDescriptor> = item
         .values
         .iter()
+        .filter(|(_, v)| !v.is_empty())
         .map(|(s, _)| FieldDescriptor {
             selector: s.clone(),
             label: s.to_string(),
@@ -130,7 +131,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
     fields.extend(
         item.custom
             .iter()
-            .filter(|c| !FieldSelector::is_agent_field(&c.name))
+            .filter(|c| !FieldSelector::is_agent_field(&c.name) && !c.value.is_empty())
             .map(|c| FieldDescriptor {
                 selector: FieldSelector::Custom(c.name.clone()),
                 label: c.name.clone(),
@@ -405,19 +406,30 @@ impl VaultBackend for MockBackend {
                 let all = item
                     .values
                     .iter()
+                    .filter(|(_, v)| !v.is_empty())
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .chain(
                         item.custom
                             .iter()
-                            .filter(|c| !FieldSelector::is_agent_field(&c.name))
+                            .filter(|c| {
+                                !FieldSelector::is_agent_field(&c.name) && !c.value.is_empty()
+                            })
                             .map(|c| (FieldSelector::Custom(c.name.clone()), c.value.clone())),
                     );
                 out.extend(all.map(|(k, v)| (k, SecretString::from(v))));
             } else {
-                out.push((
-                    w.clone(),
-                    SecretString::from(lookup(w).ok_or(BackendError::NotFound)?),
-                ));
+                let reason = match lookup(w) {
+                    Some(v) if !v.is_empty() => {
+                        out.push((w.clone(), SecretString::from(v)));
+                        continue;
+                    }
+                    Some(_) => FieldUnavailableReason::Empty,
+                    None => FieldUnavailableReason::Missing,
+                };
+                return Err(BackendError::FieldUnavailable {
+                    field: w.to_string(),
+                    reason,
+                });
             }
         }
         Ok(out)
@@ -627,11 +639,38 @@ mod tests {
         ));
         assert!(matches!(
             b.read_fields(id, &[FieldSelector::Totp]).await,
-            Err(BackendError::NotFound)
+            Err(BackendError::FieldUnavailable {
+                reason: FieldUnavailableReason::Missing,
+                ..
+            })
         ));
         let all = b.read_fields(id, &[FieldSelector::All]).await.unwrap();
         let keys: Vec<_> = all.iter().map(|(k, _)| k.to_string()).collect();
         assert_eq!(keys, ["username", "password", "field:api_key"]);
+    }
+
+    #[tokio::test]
+    async fn empty_fields_hidden_and_unreadable() {
+        let b = MockBackend::new("acc")
+            .with_item(MockItem::login("nb", "", "tok"))
+            .unlocked();
+        let it = b.list_items().await.unwrap().remove(0);
+        let labels: Vec<_> = it.fields.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["password"]);
+        let e = b
+            .read_fields(it.id, &[FieldSelector::Username])
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            e,
+            BackendError::FieldUnavailable {
+                reason: FieldUnavailableReason::Empty,
+                ..
+            }
+        ));
+        assert!(!e.to_string().contains("tok"));
+        let all = b.read_fields(it.id, &[FieldSelector::All]).await.unwrap();
+        assert_eq!(all.len(), 1);
     }
 
     #[tokio::test]
