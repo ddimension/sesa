@@ -166,6 +166,14 @@ async fn seed_sso(env: &Env) -> Result<()> {
         let r = create(&sdk, &h, &tok, v, None).await?;
         println!("  login created: {} (key field: {})", r["id"], if r["key"].is_null() { "null" } else { "present" });
     } else { println!("  DB prod (test) exists"); }
+    if !have.iter().any(|n| n == "testenv-ssh") {
+        // Dummy password of the sshd test container (testenv/.env.example: SSH_TEST_PASSWORD).
+        let v = view("testenv-ssh", 1, json!({
+            "login": {"username": "sesa", "password": "sesa-ssh-dummy-pw-1", "uris": [{"uri": "ssh://127.0.0.1:18022"}]},
+        }));
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  ssh login created: {}", r["id"]);
+    } else { println!("  testenv-ssh exists"); }
     if !have.iter().any(|n| n == "Note (test)") {
         let v = view("Note (test)", 2, json!({"notes": "Line 1\nLine 2 (dummy)", "secureNote": {"type": 0}}));
         let r = create(&sdk, &h, &tok, v, None).await?;

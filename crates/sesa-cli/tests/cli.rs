@@ -1606,3 +1606,705 @@ async fn mcp_returns_grant_id_and_reuses_it_and_supports_itemless() {
     }
     drop(m.stdin.take());
 }
+
+// ---- multiple grants/items, nesting, sshpass, --render, --pty ----
+
+async fn pair_token(env: &Env) -> String {
+    let token = env.token();
+    let t = token.to_str().unwrap().to_owned();
+    let mut pair: Child = env
+        .cmd(&[
+            "pair",
+            "--name",
+            "cli-multi",
+            "--bearer",
+            "--token-file",
+            &t,
+        ])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.approve_next(&["--renew", "1h"]).await;
+    let st = tokio::task::spawn_blocking(move || pair.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(st.success());
+    t
+}
+
+/// Runs `cmd` (spawned) while approving the next request; returns its output.
+async fn run_approved(env: &Env, mut c: Command, extra: &[&str]) -> Output {
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    env.approve_next(extra).await;
+    tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap()
+}
+
+fn grant_ids(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("sesa: grant "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_two_items_and_two_grants_in_one_call() {
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    let c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--item",
+        "demo-login",
+        "--map",
+        "NB_TOKEN=password",
+        "--item",
+        "readonly-item",
+        "--map",
+        "SW_PASS=password",
+        "--reason",
+        "multi",
+        "--",
+        "sh",
+        "-c",
+        "echo $NB_TOKEN $SW_PASS; echo depth=$SESA_RUN_DEPTH",
+    ]);
+    // ONE combined approval for both items
+    let o = run_approved(&env, c, &["--duration", "1h"]).await;
+    let (so, se) = (text(&o.stdout), text(&o.stderr));
+    assert!(o.status.success(), "{se}");
+    assert!(
+        so.contains("<concealed by sesa> <concealed by sesa>"),
+        "{so}"
+    );
+    assert!(so.contains("depth=1"), "{so}");
+    assert!(!so.contains(secrets::PASSWORD) && !so.contains(secrets::RO_PASSWORD));
+    let ids = grant_ids(&se);
+    assert_eq!(ids.len(), 2, "{se}");
+    // two --grant handles in one call, no approval needed
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--grant",
+            &ids[0],
+            "--grant",
+            &ids[1],
+            "--reason",
+            "again",
+            "--",
+            "sh",
+            "-c",
+            "echo $NB_TOKEN $SW_PASS",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("<concealed by sesa> <concealed by sesa>"));
+    // grant + item mixed
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--grant",
+            &ids[0],
+            "--item",
+            "readonly-item",
+            "--map",
+            "OTHER=password",
+            "--reason",
+            "mixed",
+            "--",
+            "sh",
+            "-c",
+            "echo $NB_TOKEN $OTHER",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    // duplicate target names are rejected
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "X=password",
+            "--item",
+            "readonly-item",
+            "--map",
+            "X=password",
+            "--reason",
+            "dup",
+            "--",
+            "true",
+        ])
+        .await;
+    assert!(!o.status.success());
+    assert!(
+        text(&o.stderr).contains("more than once"),
+        "{}",
+        text(&o.stderr)
+    );
+    // an item without map is a usage error
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--",
+            "true",
+        ])
+        .await;
+    assert!(!o.status.success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn itemless_run_with_a_different_item_per_target() {
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    let mut c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--map",
+        "NB_TOKEN=password,SW_PASS=password",
+        "--hint",
+        "netbox switch",
+        "--reason",
+        "pick",
+        "--",
+        "sh",
+        "-c",
+        "echo $NB_TOKEN $SW_PASS",
+    ]);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    let ap = env.approver().await;
+    let id = loop {
+        if let Some(p) = ap.list_pending().await.unwrap().first() {
+            break p.id.to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let o = env
+        .out(&[
+            "decide",
+            &id,
+            "--approve",
+            "--group",
+            "demo-login",
+            "NB_TOKEN=password",
+            "--group",
+            "readonly-item",
+            "SW_PASS=password",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("<concealed by sesa> <concealed by sesa>"));
+    assert_eq!(grant_ids(&text(&o.stderr)).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nested_run_and_sshpass_p_are_refused() {
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    // env marker
+    let mut c = env.cmd(&[
+        "run",
+        "--item",
+        "demo-login",
+        "--map",
+        "X=password",
+        "--",
+        "true",
+    ]);
+    c.env("SESA_RUN_DEPTH", "1");
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        text(&o.stderr).contains(
+            "nested sesa run is not supported: pass several --grant/--item to one sesa run"
+        ),
+        "{}",
+        text(&o.stderr)
+    );
+    // a real nested call inside the child of an outer run
+    let bin = env!("CARGO_BIN_EXE_sesa");
+    let script = format!("{bin} run --item demo-login --map Y=password -- true; echo inner=$?");
+    let c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--item",
+        "demo-login",
+        "--map",
+        "X=password",
+        "--reason",
+        "outer",
+        "--",
+        "sh",
+        "-c",
+        &script,
+    ]);
+    let o = run_approved(&env, c, &["--duration", "1h"]).await;
+    assert!(text(&o.stdout).contains("inner=2"), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("nested sesa run is not supported"));
+    // sshpass -p: refused before anything is requested
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "SSHPASS=password",
+            "--reason",
+            "r",
+            "--",
+            "sshpass",
+            "-p",
+            "x",
+            "ssh",
+            "host",
+            "true",
+        ])
+        .await;
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        text(&o.stderr).contains("use sshpass -e (SSHPASS from the environment); -p exposes the password in the process list"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert!(
+        env.approver()
+            .await
+            .list_pending()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn runtime_dir(env: &Env) -> PathBuf {
+    let d = env.dir.path().join("xdg-runtime");
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn render_cmd(env: &Env, t: &str, args: &[&str]) -> Command {
+    let mut a = vec![
+        "run",
+        "--token-file",
+        t,
+        "--item",
+        "demo-login",
+        "--map",
+        "DB_PASS=password,DB_USER=username",
+        "--reason",
+        "render",
+    ];
+    a.extend_from_slice(args);
+    let mut c = env.cmd(&a);
+    c.env("XDG_RUNTIME_DIR", runtime_dir(env))
+        .current_dir(env.dir.path());
+    c
+}
+
+fn render_dirs(env: &Env) -> Vec<PathBuf> {
+    let d = runtime_dir(env).join("sesa/render");
+    std::fs::read_dir(d)
+        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn render_creates_private_file_and_cleans_up() {
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    let tpl = env.dir.path().join("app.conf");
+    std::fs::write(
+        &tpl,
+        "user={{ DB_USER | json }}\npass={{ DB_PASS | shell }}\nraw={{{{ DB_PASS }}}}\n",
+    )
+    .unwrap();
+    let tpl_s = tpl.to_str().unwrap().to_owned();
+    // prove perms and content via derived facts only
+    let script = "f={{file:app.conf}}; echo path=$f; stat -c 'mode=%a' \"$f\"; \
+                  stat -c 'dirmode=%a' \"$(dirname \"$f\")\"; \
+                  grep -c \"pass='$DB_PASS'\" \"$f\"; grep -c '^raw={{ DB_PASS }}$' \"$f\"";
+    let c = render_cmd(&env, &t, &["--render", &tpl_s, "--", "sh", "-c", script]);
+    // {{file:app.conf}} must be substituted inside the argv word
+    let o = run_approved(&env, c, &["--duration", "1h"]).await;
+    let (so, se) = (text(&o.stdout), text(&o.stderr));
+    assert!(o.status.success(), "{se}");
+    assert!(so.contains("mode=600"), "{so}");
+    assert!(so.contains("dirmode=700"), "{so}");
+    assert!(!so.contains(secrets::PASSWORD) && !se.contains(secrets::PASSWORD));
+    let path = so
+        .lines()
+        .find_map(|l| l.strip_prefix("path="))
+        .unwrap()
+        .to_owned();
+    assert!(path.contains("/sesa/render/"), "{path}");
+    assert!(!Path::new(&path).exists(), "file removed after the run");
+    assert!(render_dirs(&env).is_empty(), "directory removed");
+
+    // non-zero exit: still cleaned up, exit code propagated
+    let c = render_cmd(
+        &env,
+        &t,
+        &[
+            "--render",
+            &tpl_s,
+            "--",
+            "sh",
+            "-c",
+            "test -f {{file:app.conf}} && exit 9",
+        ],
+    );
+    let o = tokio::task::spawn_blocking(move || {
+        let mut c = c;
+        c.output().unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(o.status.code(), Some(9), "{}", text(&o.stderr));
+    assert!(render_dirs(&env).is_empty());
+
+    // unknown placeholder: error before spawn, no value in the message
+    let bad = env.dir.path().join("bad.conf");
+    std::fs::write(&bad, "x={{ NOPE }}\n").unwrap();
+    let c = render_cmd(&env, &t, &["--render", bad.to_str().unwrap(), "--", "true"]);
+    let o = tokio::task::spawn_blocking(move || {
+        let mut c = c;
+        c.output().unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let se = text(&o.stderr);
+    assert!(se.contains("NOPE"), "{se}");
+    assert!(!se.contains(secrets::PASSWORD) && !se.contains(secrets::USERNAME));
+
+    // audit log records template names only
+    let o = env.out(&["--json", "log", "-n", "100"]).await;
+    let a = text(&o.stdout);
+    assert!(a.contains("renders=app.conf"), "{a}");
+    assert!(!a.contains(secrets::PASSWORD));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn render_target_symlink_and_signal_cleanup() {
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    let tpl = env.dir.path().join("tpl.conf");
+    std::fs::write(&tpl, "pw={{ DB_PASS }}\n").unwrap();
+    let spec = format!("{}:out.conf", tpl.display());
+    let target = env.dir.path().join("out.conf");
+    // symlink during the run, removed afterwards
+    let c = render_cmd(
+        &env,
+        &t,
+        &[
+            "--render",
+            &spec,
+            "--",
+            "sh",
+            "-c",
+            "test -L out.conf && grep -c '^pw=' out.conf",
+        ],
+    );
+    let o = run_approved(&env, c, &["--duration", "1h"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).trim() == "1", "{}", text(&o.stdout));
+    assert!(target.symlink_metadata().is_err(), "symlink removed");
+    // an existing regular file is never overwritten
+    std::fs::write(&target, "mine\n").unwrap();
+    let c = render_cmd(&env, &t, &["--render", &spec, "--", "true"]);
+    let o = tokio::task::spawn_blocking(move || {
+        let mut c = c;
+        c.output().unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!o.status.success());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+    std::fs::remove_file(&target).unwrap();
+    // SIGTERM to sesa: the child is stopped and everything is removed
+    let mut c = render_cmd(
+        &env,
+        &t,
+        &[
+            "--render",
+            &spec,
+            "--",
+            "sh",
+            "-c",
+            "touch started; sleep 30",
+        ],
+    );
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = c.spawn().unwrap();
+    // covered by the grant now; wait for the child to start
+    for _ in 0..200 {
+        if env.dir.path().join("started").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(env.dir.path().join("started").exists());
+    assert!(target.symlink_metadata().is_ok());
+    assert_eq!(render_dirs(&env).len(), 1);
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let st = tokio::task::spawn_blocking(move || child.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(!st.success());
+    assert!(target.symlink_metadata().is_err(), "symlink removed");
+    assert!(render_dirs(&env).is_empty(), "render dir removed");
+}
+
+fn open_pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::FromRawFd;
+    let ws = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (mut m, mut s) = (0, 0);
+    unsafe {
+        assert_eq!(
+            libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws),
+            0
+        );
+        (
+            std::os::fd::OwnedFd::from_raw_fd(m),
+            std::os::fd::OwnedFd::from_raw_fd(s),
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    // without terminals --pty is a usage error
+    let o = env
+        .out(&[
+            "run",
+            "--pty",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "DB_PASS=password",
+            "--reason",
+            "r",
+            "--",
+            "true",
+        ])
+        .await;
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("--pty"), "{}", text(&o.stderr));
+
+    let (master, slave) = open_pty();
+    let mut c = env.cmd(&[
+        "run",
+        "--pty",
+        "--token-file",
+        &t,
+        "--item",
+        "demo-login",
+        "--map",
+        "DB_PASS=password",
+        "--reason",
+        "pty",
+        "--",
+        "sh",
+        "-c",
+        "test -t 1 && echo tty; echo $DB_PASS; exit 3",
+    ]);
+    c.stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave.try_clone().unwrap()));
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+    let mut child = c.spawn().unwrap();
+    env.approve_next(&["--duration", "1h"]).await;
+    unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut out = String::new();
+    let mut status = None;
+    for _ in 0..400 {
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe { libc::read(master.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            out.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+        }
+        if let Some(s) = child.try_wait().unwrap() {
+            status = Some(s);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let status = status.expect("sesa run --pty did not finish");
+    assert_eq!(status.code(), Some(3), "{out}");
+    assert!(out.contains("tty"), "{out}");
+    assert!(out.contains("<concealed by sesa>"), "{out}");
+    assert!(!out.contains(secrets::PASSWORD), "{out}");
+    // the terminal is back in cooked mode
+    let mut tio: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut tio) }, 0);
+    assert!(tio.c_lflag & libc::ICANON != 0 && tio.c_lflag & libc::ECHO != 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_run_with_items_files_nesting_and_sshpass() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let rt = runtime_dir(&env);
+    let mut m = {
+        let mut c = env.cmd(&["mcp", "--token-file", &t]);
+        c.env("XDG_RUNTIME_DIR", &rt);
+        Mcp::spawn_cmd(c)
+    };
+    let tpl = env.dir.path().join("m.conf");
+    std::fs::write(&tpl, "a={{ NB_TOKEN }}\nb={{ SW_PASS | url }}\n").unwrap();
+    m.call(
+        1,
+        "run_with_secrets",
+        serde_json::json!({
+            "items": [
+                {"item": "demo-login", "mapping": "NB_TOKEN=password"},
+                {"item": "readonly-item", "mapping": "SW_PASS=password"}
+            ],
+            "files": [{"template": tpl.to_str().unwrap()}],
+            "reason": "multi",
+            "command": "echo $NB_TOKEN $SW_PASS depth=$SESA_RUN_DEPTH; grep -c '^a=' {{file:m.conf}}; echo {{file:m.conf}}"
+        }),
+    )
+    .await;
+    // one combined approval listing the template
+    let p = next_pending(&env).await;
+    let sesa_client::proto::PendingKind::Multi { parts, renders, .. } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(renders, &["m.conf".to_owned()]);
+    env.approve_next(&["--duration", "1h"]).await;
+    let r = m.recv().await;
+    let sc = &r["result"]["structuredContent"];
+    assert_eq!(sc["exit_code"], 0, "{r}");
+    assert_eq!(sc["grant_ids"].as_array().unwrap().len(), 2);
+    let out = sc["stdout"].as_str().unwrap();
+    assert!(
+        out.contains("<concealed by sesa> <concealed by sesa> depth=1"),
+        "{out}"
+    );
+    let path = out.lines().last().unwrap();
+    assert!(
+        path.contains("/sesa/render/") && !Path::new(path).exists(),
+        "{path}"
+    );
+    // grants list: both handles in one call
+    let ids: Vec<String> = sc["grant_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    m.call(
+        2,
+        "run_with_secrets",
+        serde_json::json!({"grants": ids, "reason": "again", "command": "echo $NB_TOKEN $SW_PASS"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["exit_code"], 0, "{r}");
+    // nested sesa run inside a run_with_secrets command is refused
+    let bin = env!("CARGO_BIN_EXE_sesa");
+    m.call(
+        3,
+        "run_with_secrets",
+        serde_json::json!({"grants": ids, "reason": "nest",
+            "command": format!("{bin} run --grant {} -- true; echo inner=$?", ids[0])}),
+    )
+    .await;
+    let r = m.recv().await;
+    let out = r["result"]["structuredContent"]["stdout"].as_str().unwrap();
+    assert!(out.contains("inner=2"), "{r}");
+    // sshpass -p is refused
+    m.call(
+        4,
+        "run_with_secrets",
+        serde_json::json!({"grants": ids, "reason": "ssh",
+            "command": "sshpass -p hunter2 ssh host true"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(tool_text(&r).contains("use sshpass -e"), "{r}");
+    let all = m.all_output();
+    for s in secrets::ALL {
+        assert!(!all.contains(s), "MCP output leaks a value");
+    }
+    drop(m.stdin.take());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nested_run_is_detected_through_the_process_chain() {
+    let env = Env::start().await;
+    // `<dir>/sesa run` is a shell running the script `run`: an ancestor named `sesa` whose
+    // subcommand is `run`, without the SESA_RUN_DEPTH marker in the environment.
+    let d = env.dir.path().join("fake");
+    std::fs::create_dir_all(&d).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", d.join("sesa")).unwrap();
+    std::fs::write(
+        d.join("run"),
+        format!(
+            "{} run --item demo-login --map A=password -- true\necho rc=$?\n",
+            env!("CARGO_BIN_EXE_sesa")
+        ),
+    )
+    .unwrap();
+    let mut faux = Command::new(d.join("sesa"));
+    faux.arg("run")
+        .current_dir(&d)
+        .env_clear()
+        .env("HOME", env.dir.path())
+        .env("SESA_SOCKET", env.daemon.socket_path())
+        .env("SESA_STATE_DIR", env.daemon.state_dir())
+        .stdin(Stdio::null());
+    let o = tokio::task::spawn_blocking(move || faux.output().unwrap())
+        .await
+        .unwrap();
+    assert!(text(&o.stdout).contains("rc=2"), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("nested sesa run is not supported"));
+}

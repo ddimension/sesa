@@ -40,6 +40,9 @@ pub struct State {
     pub extend: Option<GrantId>,
     /// Item chosen for an item-less request: `(reference, display name)`.
     pub picked: Option<(String, String)>,
+    /// Further items picked for the remaining targets of an item-less request:
+    /// `(reference, display name, mapping)`.
+    pub more: Vec<(String, String, Mapping)>,
 }
 
 /// Replaces control characters (terminal escape injection by an agent-supplied string).
@@ -60,8 +63,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         "Agent:    {} ({})\n",
         clean(&p.agent_name),
         match &p.kind {
-            PendingKind::Access { agent_id, .. } | PendingKind::PickItem { agent_id, .. } =>
-                agent_id.to_string(),
+            PendingKind::Access { agent_id, .. }
+            | PendingKind::PickItem { agent_id, .. }
+            | PendingKind::Multi { agent_id, .. } => agent_id.to_string(),
             PendingKind::Pairing { .. } => "new, not yet paired".into(),
         }
     ));
@@ -125,6 +129,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             command,
             grant,
             existing_grants,
+            renders,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -157,6 +162,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
                 None => o.push_str("Command:  (not given)\n"),
             }
+            o.push_str(&renders_line(renders));
             o.push_str(&format!("Why:      {}\n", why_text(*why)));
             if let Some(g) = grant {
                 o.push_str(&format!("Handle:   the agent used grant {g}\n"));
@@ -203,8 +209,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             reason,
             mode,
             command,
+            renders,
             ..
         } => {
+            o.push_str(&renders_line(renders));
             o.push_str("Request:  item-less: the agent does not know the item; you pick it\n");
             o.push_str(&format!(
                 "Targets:  {}\n",
@@ -230,30 +238,164 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
                 None => o.push_str("Command:  (not given)\n"),
             }
-            match (&st.picked, &st.mapping) {
-                (Some((_, name)), Some(m)) => o.push_str(&format!(
-                    "Picked:   {} -> {}\n",
-                    clean(name),
-                    mapping_names(m)
-                )),
-                _ => o.push_str("Picked:   (nothing yet: press [p])\n"),
-            }
-            o.push_str(&format!(
-                "Duration: {}   Renew interval: {}\n",
-                st.duration,
-                format_secs(st.renew)
-            ));
-            o.push_str(&format!(
-                "Output:   {}   Command pattern: {}\n",
-                st.output,
-                st.command_pattern
-                    .as_deref()
-                    .map_or_else(|| "(any command)".to_owned(), clean)
-            ));
+            o.push_str(&picked_lines(st, targets));
+            o.push_str(&settings_lines(st));
             o.push_str("\n[p] pick item and fields   [a] approve   [d] deny (default)   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n");
+        }
+        PendingKind::Multi {
+            parts,
+            pick_targets,
+            hint,
+            reason,
+            mode,
+            command,
+            renders,
+            ..
+        } => {
+            o.push_str(&format!(
+                "Request:  {} parts in one request (one decision for all)\n",
+                parts.len() + usize::from(!pick_targets.is_empty())
+            ));
+            for (i, part) in parts.iter().enumerate() {
+                let name = part
+                    .item_display
+                    .clone()
+                    .unwrap_or_else(|| part.item.to_string());
+                o.push_str(&format!(
+                    "  {}. {} [{}]  {}\n",
+                    i + 1,
+                    clean(&name),
+                    mapping_names(&part.mapping),
+                    match part.why {
+                        None => "already covered by an existing grant".to_owned(),
+                        Some(w) => format!("needs approval: {}", why_text(w)),
+                    }
+                ));
+            }
+            if !pick_targets.is_empty() {
+                o.push_str(&format!(
+                    "  {}. item-less targets: {}\n",
+                    parts.len() + 1,
+                    pick_targets
+                        .iter()
+                        .map(|t| match &t.selector {
+                            Some(s) => format!("{} (suggested field: {})", t.target, clean(s)),
+                            None => t.target.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                if let Some(h) = hint {
+                    o.push_str(&format!("     Hint: {}\n", clean(h)));
+                }
+            }
+            if *mode == AccessMode::Reveal {
+                o.push_str("Mode:     REVEAL - the agent receives the plain values!\n");
+            } else {
+                o.push_str("Mode:     exec (values go into a child process)\n");
+            }
+            o.push_str(&format!("Reason:   {}\n", clean(reason)));
+            match command {
+                Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
+                None => o.push_str("Command:  (not given)\n"),
+            }
+            o.push_str(&renders_line(renders));
+            if !pick_targets.is_empty() {
+                o.push_str(&picked_lines(st, pick_targets));
+            }
+            o.push_str(&settings_lines(st));
+            let pick_key = if pick_targets.is_empty() {
+                ""
+            } else {
+                "   [p] pick item and fields"
+            };
+            o.push_str(&format!("\n[a] approve all   [d] deny (default){pick_key}   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n"));
         }
     }
     o
+}
+
+/// `Renders:  N file(s): names` (template names only), empty without renders.
+fn renders_line(renders: &[String]) -> String {
+    if renders.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Renders:  {} file(s): {}\n",
+            renders.len(),
+            renders
+                .iter()
+                .map(|r| clean(r))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+/// The items picked so far and the targets still open.
+fn picked_lines(st: &State, targets: &[TargetHint]) -> String {
+    let mut o = String::new();
+    match (&st.picked, &st.mapping) {
+        (Some((_, name)), Some(m)) => o.push_str(&format!(
+            "Picked:   {} -> {}\n",
+            clean(name),
+            mapping_names(m)
+        )),
+        _ => o.push_str("Picked:   (nothing yet: press [p])\n"),
+    }
+    for (_, name, m) in &st.more {
+        o.push_str(&format!(
+            "Picked:   {} -> {}\n",
+            clean(name),
+            mapping_names(m)
+        ));
+    }
+    let open = open_targets(st, targets);
+    if st.picked.is_some() && !open.is_empty() {
+        o.push_str(&format!(
+            "Open:     {} (press [p] to pick another item for them)\n",
+            open.iter()
+                .map(|t| t.target.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    o
+}
+
+fn settings_lines(st: &State) -> String {
+    format!(
+        "Duration: {}   Renew interval: {}\nOutput:   {}   Command pattern: {}\n",
+        st.duration,
+        format_secs(st.renew),
+        st.output,
+        st.command_pattern
+            .as_deref()
+            .map_or_else(|| "(any command)".to_owned(), clean)
+    )
+}
+
+/// Targets of an item-less request that no picked item covers yet.
+fn open_targets<'a>(st: &State, targets: &'a [TargetHint]) -> Vec<&'a TargetHint> {
+    let mapped: HashSet<String> = st
+        .mapping
+        .iter()
+        .chain(st.more.iter().map(|(_, _, m)| m))
+        .flat_map(|m| m.entries().iter().map(|e| e.target.to_string()))
+        .collect();
+    targets
+        .iter()
+        .filter(|t| !mapped.contains(&t.target))
+        .collect()
+}
+
+/// The groups of a decision: `[(reference, mapping)]`; `None` when nothing was picked.
+fn picked_groups(st: &State) -> Option<Vec<(String, String)>> {
+    let (r, _) = st.picked.as_ref()?;
+    let m = st.mapping.as_ref()?;
+    let mut v = vec![(r.clone(), m.to_string())];
+    v.extend(st.more.iter().map(|(r, _, m)| (r.clone(), m.to_string())));
+    Some(v)
 }
 
 /// One line about an existing grant for the approver (names and settings only).
@@ -311,10 +453,11 @@ pub fn order_by_hint(items: &[ListedItem], hint: Option<&str>) -> Vec<ListedItem
     v
 }
 
-/// Maps every requested target to a (non-empty) field of the item, with suggestions.
+/// Maps the requested targets to (non-empty) fields of the item, with suggestions. With
+/// several targets each can also be left to another item (at least one must be mapped here).
 fn map_targets(
     item: &sesa_client::ItemSummary,
-    targets: &[TargetHint],
+    targets: &[&TargetHint],
 ) -> Res<sesa_core::mapping::Mapping> {
     use sesa_core::mapping::{EnvName, MappingEntry};
     let available = selectors_of(item);
@@ -324,7 +467,11 @@ fn map_targets(
             item.name
         )));
     }
-    let labels: Vec<String> = available.iter().map(ToString::to_string).collect();
+    let mut labels: Vec<String> = available.iter().map(ToString::to_string).collect();
+    let skippable = targets.len() > 1;
+    if skippable {
+        labels.push("(not from this item: pick another item for it)".to_owned());
+    }
     let mut entries = Vec::new();
     for t in targets {
         let default = default_selector(&t.target, t.selector.as_deref(), &available).unwrap_or(0);
@@ -333,35 +480,72 @@ fn map_targets(
             .items(&labels)
             .default(default)
             .interact()?;
+        if i >= available.len() {
+            continue;
+        }
         entries.push(MappingEntry {
             target: EnvName::new(&t.target)?,
             selector: available[i].clone(),
         });
     }
+    if entries.is_empty() {
+        return Err(CliError::err(
+            "no target was mapped to a field of this item",
+        ));
+    }
     Ok(Mapping::new(entries)?)
 }
 
-/// Picks the item (fuzzy search, the hint's matches first) and maps the targets.
+/// The item-less targets and the hint of a pending request.
+fn pick_info(k: &PendingKind) -> Option<(&[TargetHint], Option<&str>)> {
+    match k {
+        PendingKind::PickItem { targets, hint, .. } => Some((targets, hint.as_deref())),
+        PendingKind::Multi {
+            pick_targets, hint, ..
+        } if !pick_targets.is_empty() => Some((pick_targets, hint.as_deref())),
+        _ => None,
+    }
+}
+
+/// Picks an item (fuzzy search, the hint's matches first) and maps targets. Picking again
+/// while targets are still open maps them from another item; once everything is mapped a new
+/// pick starts over.
 async fn pick_item(
     c: &Client,
     p: &PendingApproval,
     items: &[ListedItem],
     st: &mut State,
 ) -> Res<()> {
-    let PendingKind::PickItem { targets, hint, .. } = &p.kind else {
+    let Some((targets, hint)) = pick_info(&p.kind) else {
         return Ok(());
     };
-    let ordered = order_by_hint(items, hint.as_deref());
+    let continuing = st.picked.is_some() && !open_targets(st, targets).is_empty();
+    if !continuing {
+        st.picked = None;
+        st.mapping = None;
+        st.more.clear();
+    }
+    let remaining: Vec<&TargetHint> = if continuing {
+        open_targets(st, targets)
+    } else {
+        targets.iter().collect()
+    };
+    let ordered = order_by_hint(items, hint);
     let li = &ordered[choose_item(&ordered)?];
-    let mapping = map_targets(&li.item, targets)?;
+    let mapping = map_targets(&li.item, &remaining)?;
     let instance = c
         .status()
         .await
         .ok()
         .and_then(|a| a.into_iter().find(|s| s.account == li.account))
         .map(|s| s.instance);
-    st.picked = Some((item_reference(li, instance.as_ref()), li.item.name.clone()));
-    st.mapping = Some(mapping);
+    let reference = item_reference(li, instance.as_ref());
+    if continuing {
+        st.more.push((reference, li.item.name.clone(), mapping));
+    } else {
+        st.picked = Some((reference, li.item.name.clone()));
+        st.mapping = Some(mapping);
+    }
     Ok(())
 }
 
@@ -501,7 +685,9 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         }
     );
     let renew = match &p.kind {
-        PendingKind::Access { agent_id, .. } | PendingKind::PickItem { agent_id, .. } => c
+        PendingKind::Access { agent_id, .. }
+        | PendingKind::PickItem { agent_id, .. }
+        | PendingKind::Multi { agent_id, .. } => c
             .list_agents()
             .await
             .ok()
@@ -526,6 +712,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             _ => None,
         },
         picked: None,
+        more: Vec::new(),
     };
     eprint!("\x07");
     loop {
@@ -536,7 +723,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         };
         let is_access = matches!(
             p.kind,
-            PendingKind::Access { .. } | PendingKind::PickItem { .. }
+            PendingKind::Access { .. } | PendingKind::PickItem { .. } | PendingKind::Multi { .. }
         );
         match key {
             Key::Char('q') | Key::CtrlC => return Ok(Flow::Quit),
@@ -564,9 +751,9 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             },
             Key::Char('c' | 'C') if is_access && !renewing => {
                 let cmd = match &p.kind {
-                    PendingKind::Access { command, .. } | PendingKind::PickItem { command, .. } => {
-                        command.clone()
-                    }
+                    PendingKind::Access { command, .. }
+                    | PendingKind::PickItem { command, .. }
+                    | PendingKind::Multi { command, .. } => command.clone(),
                     PendingKind::Pairing { .. } => None,
                 };
                 match pick_pattern(cmd.as_deref(), st.command_pattern.as_deref()) {
@@ -579,7 +766,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     eprintln!("{}", e.msg);
                 }
             }
-            Key::Char('p' | 'P') if matches!(p.kind, PendingKind::PickItem { .. }) => {
+            Key::Char('p' | 'P') if pick_info(&p.kind).is_some() => {
                 if let Err(e) = pick_item(c, &p, &items, &mut st).await {
                     eprintln!("{}", e.msg);
                 }
@@ -600,24 +787,45 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                 let mut d = DecideParams::deny(p.id);
                 d.approve = true;
                 d.renew_secs = Some(st.renew);
-                if matches!(p.kind, PendingKind::PickItem { .. }) {
-                    if st.picked.is_none() {
+                if let Some((targets, _)) = pick_info(&p.kind) {
+                    if st.picked.is_none() || !open_targets(&st, targets).is_empty() {
                         if let Err(e) = pick_item(c, &p, &items, &mut st).await {
                             eprintln!("{}", e.msg);
                         }
-                        if st.picked.is_none() {
+                        if st.picked.is_none() || !open_targets(&st, targets).is_empty() {
+                            eprintln!("not every target has an item yet: press [p] to pick");
                             continue;
                         }
                     }
-                    d.item = st.picked.as_ref().map(|(r, _)| r.clone());
-                    d.mapping = st.mapping.as_ref().map(ToString::to_string);
+                    let Some(groups) = picked_groups(&st) else {
+                        continue;
+                    };
+                    if groups.len() == 1 {
+                        d.item = Some(groups[0].0.clone());
+                        d.mapping = Some(groups[0].1.clone());
+                    } else {
+                        d.groups = groups
+                            .iter()
+                            .map(|(r, m)| sesa_client::PickGroup {
+                                item: r.clone(),
+                                mapping: m.clone(),
+                            })
+                            .collect();
+                    }
                     d.duration = st.duration;
                     d.output_mode = Some(st.output);
                     d.command_pattern = st.command_pattern.clone();
-                    if let PendingKind::PickItem {
-                        mode: AccessMode::Reveal,
-                        ..
-                    } = &p.kind
+                    let reveal = matches!(
+                        &p.kind,
+                        PendingKind::PickItem {
+                            mode: AccessMode::Reveal,
+                            ..
+                        } | PendingKind::Multi {
+                            mode: AccessMode::Reveal,
+                            ..
+                        }
+                    );
+                    if reveal
                         && !Confirm::new()
                             .with_prompt("This reveals the plain values to the agent. Approve?")
                             .default(false)
@@ -625,28 +833,99 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     {
                         continue;
                     }
-                    let li = items.iter().find(|li| {
-                        st.picked.as_ref().is_some_and(|(r, _)| {
+                    // Re-prompt items among the picked ones need the typed item name.
+                    let mut reprompt_ok = true;
+                    for (r, _) in &groups {
+                        let li = items.iter().find(|li| {
                             r.parse::<sesa_core::item_ref::ItemRefInput>()
                                 .is_ok_and(|x| {
                                     matches!(&x.item, ItemKey::Id(u) if *u == li.item.id)
                                         && x.account.as_ref().is_none_or(|a| a == &li.account)
                                 })
-                        })
-                    });
-                    if let Some(li) = li.filter(|i| i.item.reprompt) {
-                        let typed: String = Input::new()
-                            .with_prompt(format!(
-                                "Re-prompt item: type the item name \"{}\" to approve",
-                                li.item.name
-                            ))
-                            .allow_empty(true)
-                            .interact_text()?;
-                        if typed != li.item.name {
-                            eprintln!("name does not match; not approved");
-                            continue;
+                        });
+                        if let Some(li) = li.filter(|i| i.item.reprompt) {
+                            let typed: String = Input::new()
+                                .with_prompt(format!(
+                                    "Re-prompt item: type the item name \"{}\" to approve",
+                                    li.item.name
+                                ))
+                                .allow_empty(true)
+                                .interact_text()?;
+                            if typed != li.item.name {
+                                eprintln!("name does not match; not approved");
+                                reprompt_ok = false;
+                                break;
+                            }
+                            d.note = Some(REPROMPT_NOTE.into());
                         }
-                        d.note = Some(REPROMPT_NOTE.into());
+                    }
+                    if !reprompt_ok {
+                        continue;
+                    }
+                    if let PendingKind::Multi { parts, .. } = &p.kind {
+                        // Named parts that need approval and sit on re-prompt items.
+                        for part in parts.iter().filter(|x| x.why.is_some()) {
+                            let li = items.iter().find(|li| {
+                                part.item_display.as_deref() == Some(li.item.name.as_str())
+                            });
+                            if let Some(li) = li.filter(|i| i.item.reprompt) {
+                                let typed: String = Input::new()
+                                    .with_prompt(format!(
+                                        "Re-prompt item: type the item name \"{}\" to approve",
+                                        li.item.name
+                                    ))
+                                    .allow_empty(true)
+                                    .interact_text()?;
+                                if typed != li.item.name {
+                                    eprintln!("name does not match; not approved");
+                                    reprompt_ok = false;
+                                    break;
+                                }
+                                d.note = Some(REPROMPT_NOTE.into());
+                            }
+                        }
+                    }
+                    if !reprompt_ok {
+                        continue;
+                    }
+                    send(c, d).await;
+                    return Ok(Flow::Next);
+                }
+                if let PendingKind::Multi { parts, mode, .. } = &p.kind {
+                    d.duration = st.duration;
+                    d.output_mode = Some(st.output);
+                    d.command_pattern = st.command_pattern.clone();
+                    if *mode == AccessMode::Reveal
+                        && !Confirm::new()
+                            .with_prompt("This reveals the plain values to the agent. Approve?")
+                            .default(false)
+                            .interact()?
+                    {
+                        continue;
+                    }
+                    let mut ok = true;
+                    for part in parts.iter().filter(|x| x.why.is_some()) {
+                        let li = items
+                            .iter()
+                            .find(|li| part.item_display.as_deref() == Some(li.item.name.as_str()));
+                        if let Some(li) = li.filter(|i| i.item.reprompt) {
+                            let typed: String = Input::new()
+                                .with_prompt(format!(
+                                    "Re-prompt item: type the item name \"{}\" to approve",
+                                    li.item.name
+                                ))
+                                .allow_empty(true)
+                                .interact_text()?;
+                            if typed != li.item.name {
+                                eprintln!("name does not match; not approved");
+                                ok = false;
+                                break;
+                            }
+                            d.note = Some(REPROMPT_NOTE.into());
+                        }
+                    }
+                    if !ok {
+                        continue;
                     }
                     send(c, d).await;
                     return Ok(Flow::Next);
@@ -831,6 +1110,7 @@ mod tests {
                 command: Some("psql -c 'select 1'".into()),
                 grant: None,
                 existing_grants: vec![],
+                renders: vec![],
             },
         }
     }
@@ -844,6 +1124,7 @@ mod tests {
             command_pattern: None,
             extend: None,
             picked: None,
+            more: Vec::new(),
         }
     }
 
@@ -907,6 +1188,7 @@ mod tests {
             mode: AccessMode::Exec,
             command: Some("curl x".into()),
             needs_item_pick: true,
+            renders: vec![],
         };
         let mut st = state();
         let s = render_request(&p, &st, None);
@@ -987,6 +1269,7 @@ mod tests {
             command_pattern: Some("psql *".into()),
             extend: None,
             picked: None,
+            more: Vec::new(),
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -1021,6 +1304,7 @@ mod tests {
             command_pattern: None,
             extend: None,
             picked: None,
+            more: Vec::new(),
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -1051,6 +1335,7 @@ mod tests {
             command_pattern: None,
             extend: None,
             picked: None,
+            more: Vec::new(),
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));

@@ -30,6 +30,27 @@ pub struct AccessArgs {
     pub dry_run: bool,
     pub grant: Option<GrantId>,
     pub hint: Option<String>,
+    /// Further parts of a multi-part request (when not empty the fields above are ignored).
+    pub parts: Vec<sesa_ipc::proto::AccessPart>,
+    /// Template names of the files to render (`--render`).
+    pub renders: Vec<String>,
+}
+
+/// Limits the render template names shown to the approver and written to the audit log:
+/// at most 16 names of at most 128 printable characters.
+pub(crate) fn clean_renders(r: Vec<String>) -> Vec<String> {
+    r.into_iter()
+        .map(|n| {
+            n.chars()
+                .filter(|c| !c.is_control())
+                .take(128)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .filter(|n| !n.is_empty())
+        .take(16)
+        .collect()
 }
 
 /// Parameters of [`Inner::create_grant`] (approver-created grant).
@@ -93,7 +114,7 @@ pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(
     Ok(())
 }
 
-fn rejected(code: GrantRejection) -> Response {
+pub(crate) fn rejected(code: GrantRejection) -> Response {
     Response::GrantRejected {
         code,
         reason: code.text().to_owned(),
@@ -125,7 +146,7 @@ pub fn backend_err(e: &BackendError) -> Response {
     err(code, msg)
 }
 
-fn deny_text(why: DenyReason) -> &'static str {
+pub(crate) fn deny_text(why: DenyReason) -> &'static str {
     match why {
         DenyReason::Locked => "account is locked",
         DenyReason::RevealDisabled => "reveal mode is disabled by policy",
@@ -134,13 +155,13 @@ fn deny_text(why: DenyReason) -> &'static str {
     }
 }
 
-struct Prepared {
-    account: AccountId,
-    backend: Arc<dyn VaultBackend>,
-    summary: ItemSummary,
-    resolved: ItemRef,
-    req: AccessRequest,
-    unlocked: bool,
+pub(crate) struct Prepared {
+    pub(crate) account: AccountId,
+    pub(crate) backend: Arc<dyn VaultBackend>,
+    pub(crate) summary: ItemSummary,
+    pub(crate) resolved: ItemRef,
+    pub(crate) req: AccessRequest,
+    pub(crate) unlocked: bool,
 }
 
 impl Inner {
@@ -212,7 +233,7 @@ impl Inner {
         Ok((account, backend, summary, resolved))
     }
 
-    async fn prepare(
+    pub(crate) async fn prepare(
         &self,
         agent_id: AgentId,
         caller: &CallerContext,
@@ -252,11 +273,17 @@ impl Inner {
         self: &Arc<Self>,
         agent_id: AgentId,
         caller: &CallerContext,
-        a: AccessArgs,
+        mut a: AccessArgs,
     ) -> Response {
+        if !a.parts.is_empty() {
+            return self.access_multi(agent_id, caller, a).await;
+        }
+        let renders = clean_renders(std::mem::take(&mut a.renders));
+        a.renders = renders.clone();
         if let Some(gid) = a.grant {
             return self.access_by_handle(agent_id, caller, gid, a).await;
         }
+        a.renders = renders.clone();
         let Some(item) = a.item.clone() else {
             return self.access_itemless(agent_id, caller, a).await;
         };
@@ -336,6 +363,7 @@ impl Inner {
                     dry_run,
                     grant: None,
                     req: p.req,
+                    renders,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -357,6 +385,7 @@ impl Inner {
         a: AccessArgs,
     ) -> Response {
         let (wait, dry_run) = (a.wait, a.dry_run);
+        let a_renders = a.renders.clone();
         // Another agent's grant is indistinguishable from a missing one.
         let grant = self
             .store
@@ -486,6 +515,7 @@ impl Inner {
                             dry_run,
                             grant: Some(gid),
                             req,
+                            renders: a_renders,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {
@@ -500,19 +530,24 @@ impl Inner {
         }
     }
 
-    /// Item-less request: the approver picks item and fields.
-    async fn access_itemless(
-        self: &Arc<Self>,
+    /// Checks of an item-less part: parsable targets without `agent_*` selectors, policy
+    /// (reveal, reason), an unlocked account to pick from. Returns the targets and the
+    /// cleaned hint.
+    pub(crate) async fn itemless_checks(
+        &self,
         agent_id: AgentId,
         caller: &CallerContext,
-        a: AccessArgs,
-    ) -> Response {
-        let targets = match sesa_core::mapping::parse_targets(&a.mapping) {
+        mapping: &str,
+        hint: Option<String>,
+        mode: AccessMode,
+        reason: &str,
+    ) -> Result<(Vec<sesa_core::mapping::TargetSpec>, Option<String>), Response> {
+        let targets = match sesa_core::mapping::parse_targets(mapping) {
             Ok(t) => t,
             Err(e) => {
-                return bad(format!(
+                return Err(bad(format!(
                     "an item-less request needs the wanted targets (NAME or NAME=selector): {e}"
-                ));
+                )));
             }
         };
         if targets.iter().any(|t| {
@@ -520,12 +555,11 @@ impl Inner {
                 .as_ref()
                 .is_some_and(FieldSelector::touches_agent_field)
         }) {
-            return Response::AccessDenied {
+            return Err(Response::AccessDenied {
                 reason: deny_text(DenyReason::ForbiddenField).to_owned(),
-            };
+            });
         }
-        let hint = a
-            .hint
+        let hint = hint
             .map(|h| {
                 h.chars()
                     .filter(|c| !c.is_control())
@@ -539,11 +573,11 @@ impl Inner {
         let deny = |why: DenyReason| Response::AccessDenied {
             reason: deny_text(why).to_owned(),
         };
-        if a.mode == AccessMode::Reveal && !cfg.policy.allow_reveal {
-            return deny(DenyReason::RevealDisabled);
+        if mode == AccessMode::Reveal && !cfg.policy.allow_reveal {
+            return Err(deny(DenyReason::RevealDisabled));
         }
-        if cfg.policy.require_reason && a.reason.trim().is_empty() {
-            return deny(DenyReason::ReasonRequired);
+        if cfg.policy.require_reason && reason.trim().is_empty() {
+            return Err(deny(DenyReason::ReasonRequired));
         }
         // The approver can only pick from unlocked accounts.
         let mut any_unlocked = false;
@@ -556,8 +590,32 @@ impl Inner {
         if !any_unlocked {
             let reason = deny_text(DenyReason::Locked).to_owned();
             self.audit_denied(agent_id, caller, None, &reason);
-            return Response::AccessDenied { reason };
+            return Err(Response::AccessDenied { reason });
         }
+        Ok((targets, hint))
+    }
+
+    /// Item-less request: the approver picks item and fields.
+    async fn access_itemless(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        a: AccessArgs,
+    ) -> Response {
+        let (targets, hint) = match self
+            .itemless_checks(
+                agent_id,
+                caller,
+                &a.mapping,
+                a.hint.clone(),
+                a.mode,
+                &a.reason,
+            )
+            .await
+        {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
         let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
             return err(ErrorCode::Unauthorized, "agent no longer registered");
         };
@@ -572,6 +630,7 @@ impl Inner {
             command: a.command,
             dry_run: a.dry_run,
             created_at: self.clock.now(),
+            renders: a.renders,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -676,7 +735,13 @@ impl Inner {
         }
     }
 
-    fn audit_denied(&self, agent: AgentId, caller: &CallerContext, item: Option<&str>, why: &str) {
+    pub(crate) fn audit_denied(
+        &self,
+        agent: AgentId,
+        caller: &CallerContext,
+        item: Option<&str>,
+        why: &str,
+    ) {
         let mut ev = self.ev(AuditKind::AccessDenied);
         ev.agent_id = Some(agent);
         ev.item = item.map(str::to_owned);
@@ -775,7 +840,11 @@ impl Inner {
     }
 
     /// Dry-run result: the grant exists and covers the request; no value is read, no use counted.
-    fn dry_granted(&self, agent: &sesa_core::model::Agent, grant_id: GrantId) -> Response {
+    pub(crate) fn dry_granted(
+        &self,
+        agent: &sesa_core::model::Agent,
+        grant_id: GrantId,
+    ) -> Response {
         let Ok(Some(grant)) = self.store.grant(grant_id) else {
             return err(ErrorCode::NotFound, "grant vanished");
         };
@@ -785,11 +854,12 @@ impl Inner {
             lease_expires_at: agent.lease_expires_at,
             output_mode: grant.output_mode,
             item_name: Some(grant.item.display_name.clone()),
+            parts: Vec::new(),
         }
     }
 
     /// Reads the values, records the use, persists, audits and schedules the mirror update.
-    async fn serve(
+    pub(crate) async fn serve(
         &self,
         backend: &Arc<dyn VaultBackend>,
         summary: &ItemSummary,
@@ -882,6 +952,7 @@ impl Inner {
             lease_expires_at: agent.lease_expires_at,
             output_mode: grant.output_mode,
             item_name: Some(summary.name.clone()),
+            parts: Vec::new(),
         }
     }
 

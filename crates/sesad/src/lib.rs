@@ -14,6 +14,7 @@ pub mod handler;
 pub mod hardening;
 pub mod login;
 pub mod mirror;
+pub mod multi;
 pub mod session_watch;
 pub mod store;
 pub mod sweeper;

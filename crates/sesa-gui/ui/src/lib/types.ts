@@ -40,6 +40,8 @@ export type PendingKind =
       grant?: Id | null;
       /** The agent's live grants on this item, offered as "extend" (P2.6b). */
       existing_grants?: GrantHandle[];
+      /** Template names of the files the command renders (`--render`); names only. */
+      renders?: string[];
     }
   | { type: 'pairing'; code: string; project?: string | null; agent_type?: string | null };
 
@@ -72,6 +74,45 @@ export interface PickItemKind {
   mode: AccessMode;
   command: string | null;
   needs_item_pick: true;
+  /** Template names of the files the command renders (`--render`); names only. */
+  renders?: string[];
+}
+
+/** One part of a combined request (`MultiKind.parts`). */
+export interface PendingPart {
+  item: string;
+  item_display?: string | null;
+  mapping: string;
+  grant?: Id | null;
+  /** `null`/absent: already covered by an existing grant (nothing to decide). */
+  why?: ApprovalReason | null;
+}
+
+/**
+ * Combined request with several parts (`kind.type === 'multi'`, P2.6c): `sesa run --grant G1
+ * --grant G2` / repeated `--item/--map`. One decision approves or denies the whole request;
+ * item-less targets (`pick_targets`) are answered with `DecideInput.groups` (one item per group
+ * of targets). Not part of `PendingKind` yet: the approval UI of the next package widens the
+ * union together with its components.
+ */
+export interface MultiKind {
+  type: 'multi';
+  agent_id: Id;
+  parts: PendingPart[];
+  pick_targets?: { target: string; selector?: string | null }[];
+  hint?: string | null;
+  reason: string;
+  mode: AccessMode;
+  command: string | null;
+  renders?: string[];
+  needs_item_pick?: boolean;
+}
+
+/** One item of a decision on an item-less request with several targets (P2.6c). */
+export interface PickGroup {
+  item: string;
+  /** `TARGET=selector,...` entries of this item. */
+  mapping: string;
 }
 
 export interface PendingApproval {
@@ -174,6 +215,8 @@ export interface DecideInput {
   extend_grant?: Id;
   /** Item chosen for an item-less request, with `mapping` (P2.6b). */
   item?: string;
+  /** Item-less request with several targets: one item per group of targets (P2.6c). */
+  groups?: PickGroup[];
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */

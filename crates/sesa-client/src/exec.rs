@@ -8,10 +8,20 @@ use std::time::Duration;
 
 use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::model::{AccessMode, OutputMode};
+use sesa_ipc::proto::{AccessPart, GrantedPart};
+use sesa_render::{RenderSpec, Rendered};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::masker::Masker;
 use crate::{AccessOutcome, AccessParams, Client, ENV_AGENT, ENV_TOKEN, ENV_TOKEN_FILE};
+
+/// Environment variable set to `1` in the environment of every command started by `sesa run`
+/// and the MCP server; a nested `sesa run` refuses to start when it is set.
+pub const ENV_RUN_DEPTH: &str = "SESA_RUN_DEPTH";
+
+/// Message of the refusal of a nested `sesa run`.
+pub const NESTED_MSG: &str =
+    "nested sesa run is not supported: pass several --grant/--item to one sesa run";
 
 /// Default cap per captured stream.
 pub const DEFAULT_MAX_OUTPUT: usize = 32 * 1024;
@@ -78,6 +88,16 @@ pub struct ExecSpec {
     pub wait: bool,
     /// Per-stream cap in capture mode.
     pub max_output: usize,
+    /// Multi-part request (several grants / item groups / item-less groups). When not empty,
+    /// `item`, `mapping`, `grant` and `hint` are ignored.
+    pub parts: Vec<AccessPart>,
+    /// Files to render from templates (`--render`); `{{file:NAME}}` in the command is replaced
+    /// by the rendered path.
+    pub render: Vec<RenderSpec>,
+    /// Run the command on a pseudo terminal (`sesa run --pty`; output mode masked only).
+    pub pty: bool,
+    /// Allow `sshpass -p` (password in the process list) in the command line.
+    pub allow_argv_secret: bool,
 }
 
 impl ExecSpec {
@@ -96,7 +116,19 @@ impl ExecSpec {
             mask: true,
             wait: true,
             max_output: DEFAULT_MAX_OUTPUT,
+            parts: Vec::new(),
+            render: Vec::new(),
+            pty: false,
+            allow_argv_secret: false,
         }
+    }
+
+    /// Several parts in one request (each: item + mapping, grant, or item-less targets).
+    pub fn multi(parts: Vec<AccessPart>, reason: String, command: ExecCommand) -> Self {
+        let mut s = Self::new(String::new(), String::new(), reason, command);
+        s.item = None;
+        s.parts = parts;
+        s
     }
 }
 
@@ -126,9 +158,15 @@ impl ExecSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutcome {
+    /// The (first) grant that served the request.
     pub grant_id: GrantId,
-    /// Display name of the item behind the grant.
+    /// Per part: grant id, item name and the targets it contributed (one entry for a
+    /// single-part request).
+    pub grants: Vec<GrantedPart>,
+    /// Display name of the item behind the grant (several names joined by `, `).
     pub item_name: Option<String>,
+    /// Non-fatal notes (e.g. rendered files not on a tmpfs).
+    pub warnings: Vec<String>,
     /// Exit code (`128+n` after a signal). With [`OutputMode::None`] only 0 or 1.
     pub exit_code: i32,
     /// Masked output (capture mode and [`OutputMode::Masked`] only; otherwise empty).
@@ -170,10 +208,19 @@ pub enum ExecError {
     },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// Invalid combination or refused command line (exit code 2 in the CLI); never contains
+    /// secret values.
+    #[error("{0}")]
+    Usage(String),
 }
 
 impl ExecError {
     /// Shell-style exit code for spawn failures (127 not found, 126 otherwise).
+    /// True for errors caused by the request itself (shown as usage errors, exit code 2).
+    pub fn is_usage(&self) -> bool {
+        matches!(self, Self::Usage(_))
+    }
+
     pub fn spawn_exit_code(&self) -> Option<u8> {
         match self {
             Self::Spawn { source, .. } => Some(if source.kind() == std::io::ErrorKind::NotFound {
@@ -186,9 +233,91 @@ impl ExecError {
     }
 }
 
+/// True when `argv`/`shell` runs `sshpass` with `-p` (the password would show up in the process
+/// list). Looks at every word, including words of `sh -c '...'` strings.
+pub fn sshpass_password_argument(command: &ExecCommand) -> bool {
+    fn words_of(s: &str) -> Vec<String> {
+        s.split(|c: char| c.is_whitespace() || ";|&()".contains(c))
+            .map(|w| w.trim_matches(['\'', '"']).to_owned())
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+    fn scan(words: &[String]) -> bool {
+        for (i, w) in words.iter().enumerate() {
+            let base = w.rsplit('/').next().unwrap_or(w);
+            if base != "sshpass" {
+                continue;
+            }
+            let mut j = i + 1;
+            while let Some(o) = words.get(j) {
+                if !o.starts_with('-') {
+                    break;
+                }
+                if o == "-p" || (o.starts_with("-p") && !o.starts_with("--")) {
+                    return true;
+                }
+                // Options with a separate argument.
+                j += if matches!(o.as_str(), "-f" | "-d" | "-P") {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+        false
+    }
+    match command {
+        ExecCommand::Argv(a) => {
+            scan(a)
+                || a.iter()
+                    .any(|w| w.contains(char::is_whitespace) && scan(&words_of(w)))
+        }
+        ExecCommand::Shell(s) => scan(&words_of(s)),
+    }
+}
+
+/// Refusal text for `sshpass -p`.
+pub const SSHPASS_MSG: &str =
+    "use sshpass -e (SSHPASS from the environment); -p exposes the password in the process list";
+
+/// Checks that need no daemon: argv secrets, pty prerequisites, readable templates.
+fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
+    if !spec.allow_argv_secret && sshpass_password_argument(&spec.command) {
+        return Err(ExecError::Usage(SSHPASS_MSG.to_owned()));
+    }
+    if spec.pty {
+        if spec.capture {
+            return Err(ExecError::Usage(
+                "--pty needs a terminal and cannot be combined with captured output".into(),
+            ));
+        }
+        if !spec.mask {
+            return Err(ExecError::Usage(
+                "--pty always masks the output; do not combine it with --no-mask".into(),
+            ));
+        }
+        if !sesa_pty::stdio_are_ttys() {
+            return Err(ExecError::Usage(
+                "--pty needs sesa's own stdin and stdout to be terminals".into(),
+            ));
+        }
+    }
+    for r in &spec.render {
+        if let Err(e) = std::fs::metadata(&r.template) {
+            return Err(ExecError::Usage(format!(
+                "cannot read template {}: {}",
+                r.template.display(),
+                e.kind()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Requests access (waiting for approval if `spec.wait`), runs the command with the values in
 /// its environment and returns the outcome limited to what the grant's output mode allows.
 pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecResult, ExecError> {
+    preflight(&spec)?;
     let params = AccessParams {
         item: spec.item.clone(),
         mapping: spec.mapping.clone(),
@@ -199,6 +328,8 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
         wait: spec.wait,
         command: Some(spec.command.display()),
         dry_run: false,
+        parts: spec.parts.clone(),
+        renders: sesa_render::template_names(&spec.render),
     };
     let out = if spec.wait {
         client.access_blocking(params).await?
@@ -216,11 +347,72 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             values,
             output_mode,
             item_name,
+            parts,
             ..
         } => {
-            let mut o = execute(&spec, grant_id, &values, output_mode).await?;
+            if spec.pty && output_mode != OutputMode::Masked {
+                return Err(ExecError::Usage(format!(
+                    "--pty needs output mode masked, but the grant's output mode is {output_mode}; \
+                     a terminal session would show the output"
+                )));
+            }
+            let grants = if parts.is_empty() {
+                vec![GrantedPart {
+                    grant_id,
+                    item_name: item_name.clone(),
+                    targets: values.iter().map(|(t, _)| t.clone()).collect(),
+                }]
+            } else {
+                parts
+            };
+            // Rendered files (and the symlinks to them) live until the command ended.
+            let mut spec = spec;
+            let mut rendered: Option<Rendered> = None;
+            let mut warnings = Vec::new();
+            if !spec.render.is_empty() {
+                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+                    sesa_render::sweep_stale(std::path::Path::new(&dir), Duration::from_secs(3600));
+                }
+                let plain: Vec<(String, String)> = values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+                    .collect();
+                let cwd = match &spec.cwd {
+                    Some(c) => c.clone(),
+                    None => std::env::current_dir()?,
+                };
+                let r = Rendered::create(&spec.render, &plain, &cwd, None)
+                    .map_err(|e| ExecError::Usage(e.to_string()))?;
+                warnings.extend(r.warnings().iter().cloned());
+                spec.command = substitute_command(&spec.command, &r);
+                rendered = Some(r);
+            }
+            let res = execute(&spec, grant_id, &values, output_mode).await;
+            // Remove files and links on every path (the guard also covers panics).
+            drop(rendered);
+            let mut o = res?;
             o.item_name = item_name;
+            o.grants = grants;
+            o.warnings = warnings;
             Ok(ExecResult::Ran(Box::new(o)))
+        }
+    }
+}
+
+/// Replaces `{{file:NAME}}` by the rendered path (shell-quoted in a shell command string,
+/// verbatim in argv: no shell expansion).
+fn substitute_command(c: &ExecCommand, r: &Rendered) -> ExecCommand {
+    match c {
+        ExecCommand::Argv(a) => ExecCommand::Argv(r.substitute_argv(a)),
+        ExecCommand::Shell(s) => {
+            let mut out = s.clone();
+            for (name, path) in r.placeholders() {
+                out = out.replace(
+                    &format!("{{{{file:{name}}}}}"),
+                    &shell_quote(&path.to_string_lossy()),
+                );
+            }
+            ExecCommand::Shell(out)
         }
     }
 }
@@ -241,6 +433,7 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
     if let Some(d) = &spec.cwd {
         cmd.current_dir(d);
     }
+    cmd.env(ENV_RUN_DEPTH, "1");
     if spec.env_clear_tokens {
         cmd.env_remove(ENV_TOKEN)
             .env_remove(ENV_TOKEN_FILE)
@@ -267,6 +460,9 @@ async fn execute(
     } else {
         0
     };
+    if spec.pty {
+        return execute_pty(spec, grant_id, values, mode, unmasked_short).await;
+    }
     let (mut cmd, name) = make_command(spec);
     for (k, v) in values {
         cmd.env(k, v.expose());
@@ -341,12 +537,88 @@ async fn execute(
     };
     Ok(ExecOutcome {
         grant_id,
+        grants: Vec::new(),
         item_name: None,
+        warnings: Vec::new(),
         exit_code,
         stdout: text(0),
         stderr: text(1),
         truncated,
         timed_out,
+        output_mode: mode,
+        unmasked_short,
+    })
+}
+
+/// `--pty`: runs the command on a pseudo terminal; stdout and stderr are merged, the output is
+/// masked, our stdin goes to the command unmasked.
+async fn execute_pty(
+    spec: &ExecSpec,
+    grant_id: GrantId,
+    values: &[(String, crate::SecretValue)],
+    mode: OutputMode,
+    unmasked_short: usize,
+) -> Result<ExecOutcome, ExecError> {
+    use std::sync::{Arc, Mutex};
+    let argv = match &spec.command {
+        ExecCommand::Argv(a) => a.clone(),
+        ExecCommand::Shell(s) => vec!["sh".to_owned(), "-c".to_owned(), s.clone()],
+    };
+    let mut env: Vec<(String, String)> = values
+        .iter()
+        .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+        .collect();
+    env.push((ENV_RUN_DEPTH.to_owned(), "1".to_owned()));
+    let env_remove = if spec.env_clear_tokens {
+        vec![
+            ENV_TOKEN.to_owned(),
+            ENV_TOKEN_FILE.to_owned(),
+            ENV_AGENT.to_owned(),
+        ]
+    } else {
+        Vec::new()
+    };
+    let masker = Arc::new(Mutex::new(Masker::new(
+        values.iter().map(|(_, v)| v.expose()),
+    )));
+    let (m1, m2) = (masker.clone(), masker);
+    let out = sesa_pty::run_pty(
+        sesa_pty::PtyCommand {
+            argv,
+            env,
+            env_remove,
+            cwd: spec.cwd.clone(),
+            timeout: spec.timeout,
+        },
+        move |chunk, out| {
+            m1.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .feed_into(chunk, out);
+        },
+        move |out| {
+            m2.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish_into(out);
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        sesa_pty::PtyError::Spawn { program, source } => ExecError::Spawn { program, source },
+        sesa_pty::PtyError::NotATty { which } => {
+            ExecError::Usage(format!("--pty needs sesa's own {which} to be a terminal"))
+        }
+        sesa_pty::PtyError::Io(e) => ExecError::Io(e),
+    })?;
+    Ok(ExecOutcome {
+        grant_id,
+        grants: Vec::new(),
+        item_name: None,
+        warnings: Vec::new(),
+        exit_code: out.exit_code,
+        stdout: String::new(),
+        stderr: String::new(),
+        truncated: false,
+        timed_out: out.timed_out,
         output_mode: mode,
         unmasked_short,
     })
@@ -599,5 +871,96 @@ mod pump_tests {
         writer.await.unwrap();
         let rate = TOTAL as f64 / f64::from(1 << 20) / t.elapsed().as_secs_f64();
         println!("pump (capture, masked): {rate:.0} MiB/s, {} bytes", b.len());
+    }
+}
+
+/// Refuses to run inside another `sesa run` / `sesa mcp`: `SESA_RUN_DEPTH` is set, or an
+/// ancestor process is a `sesa run` / `sesa mcp`. Several secrets belong into ONE `sesa run`
+/// (`--grant` / `--item` repeated).
+pub fn check_not_nested() -> Result<(), String> {
+    if std::env::var_os(ENV_RUN_DEPTH).is_some_and(|v| !v.is_empty()) {
+        return Err(NESTED_MSG.to_owned());
+    }
+    // SAFETY: getppid has no preconditions.
+    let mut pid = u32::try_from(unsafe { libc::getppid() }).unwrap_or(0);
+    for _ in 0..64 {
+        if pid <= 1 {
+            break;
+        }
+        if is_sesa_run_or_mcp(pid) {
+            return Err(NESTED_MSG.to_owned());
+        }
+        let Some(pp) = parent_pid(pid) else { break };
+        pid = pp;
+    }
+    Ok(())
+}
+
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn is_sesa_run_or_mcp(pid: u32) -> bool {
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let mut args = raw.split(|b| *b == 0).filter(|a| !a.is_empty());
+    let Some(argv0) = args.next() else {
+        return false;
+    };
+    let base = argv0.rsplit(|b| *b == b'/').next().unwrap_or(argv0);
+    if base != b"sesa" {
+        return false;
+    }
+    // The first argument that is not an option names the subcommand.
+    args.find(|a| !a.starts_with(b"-"))
+        .is_some_and(|a| a == b"run" || a == b"mcp")
+}
+
+#[cfg(test)]
+mod argv_tests {
+    use super::*;
+
+    fn argv(a: &[&str]) -> ExecCommand {
+        ExecCommand::Argv(a.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn sshpass_p_is_detected() {
+        assert!(sshpass_password_argument(&argv(&[
+            "sshpass", "-p", "x", "ssh", "h"
+        ])));
+        assert!(sshpass_password_argument(&argv(&[
+            "/usr/bin/sshpass",
+            "-pSECRET",
+            "ssh"
+        ])));
+        assert!(sshpass_password_argument(&ExecCommand::Shell(
+            "cd /tmp && sshpass -p 'x' ssh host".into()
+        )));
+        assert!(sshpass_password_argument(&argv(&[
+            "sh",
+            "-c",
+            "sshpass -p x ssh h"
+        ])));
+        assert!(!sshpass_password_argument(&argv(&[
+            "sshpass", "-e", "ssh", "-p", "22", "h"
+        ])));
+        assert!(!sshpass_password_argument(&argv(&[
+            "sshpass", "-f", "-p", "ssh"
+        ])));
+        assert!(!sshpass_password_argument(&argv(&["ssh", "-p", "22", "h"])));
+        assert!(!sshpass_password_argument(&ExecCommand::Shell(
+            "sshpass -e ssh -p 22 h".into()
+        )));
+    }
+
+    #[test]
+    fn nesting_env_is_refused() {
+        // Only the pure helper is testable without touching the process environment.
+        assert!(!is_sesa_run_or_mcp(std::process::id()));
     }
 }

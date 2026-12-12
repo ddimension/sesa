@@ -14,10 +14,10 @@ use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
 use sesa_core::policy::GrantRejection;
 use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
-    AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event,
-    GrantChanges, GrantHandle, HelloReply, ListedItem, LoginPromptKind, PROTOCOL_VERSION,
-    PendingApproval, Request, RequestEnvelope, Response, Role, SecretValue, ServerMessage,
-    read_frame, write_frame,
+    AccessPart, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event,
+    GrantChanges, GrantHandle, GrantedPart, HelloReply, ListedItem, LoginPromptKind,
+    PROTOCOL_VERSION, PendingApproval, PickGroup, Request, RequestEnvelope, Response, Role,
+    SecretValue, ServerMessage, read_frame, write_frame,
 };
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
@@ -97,6 +97,10 @@ pub struct AccessParams {
     pub command: Option<String>,
     /// Dry run: evaluate policy and obtain approval, but read no values and use up nothing.
     pub dry_run: bool,
+    /// Multi-part request: when not empty `item`/`mapping`/`grant`/`hint` are ignored.
+    pub parts: Vec<AccessPart>,
+    /// Template names of the files the command renders (`--render`); names only.
+    pub renders: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +113,8 @@ pub enum AccessOutcome {
         output_mode: OutputMode,
         /// Display name of the item behind the grant.
         item_name: Option<String>,
+        /// Multi-part requests: one entry per part (grant id, item name, targets).
+        parts: Vec<GrantedPart>,
     },
     Pending {
         request_id: RequestId,
@@ -139,6 +145,8 @@ pub struct DecideParams {
     pub extend_grant: Option<GrantId>,
     /// Item chosen for an item-less request (reference); `mapping` then holds the choice.
     pub item: Option<String>,
+    /// Item-less requests with several targets: one item per group of targets.
+    pub groups: Vec<PickGroup>,
 }
 
 impl DecideParams {
@@ -155,6 +163,7 @@ impl DecideParams {
             command_pattern: None,
             extend_grant: None,
             item: None,
+            groups: Vec::new(),
         }
     }
 }
@@ -441,12 +450,14 @@ impl Client {
                 lease_expires_at,
                 output_mode,
                 item_name,
+                parts,
             } => Ok(AccessOutcome::Granted {
                 grant_id,
                 values,
                 lease_expires_at,
                 output_mode,
                 item_name,
+                parts,
             }),
             Response::GrantRejected { code, reason } => {
                 Ok(AccessOutcome::GrantRejected { code, reason })
@@ -471,6 +482,8 @@ impl Client {
                 dry_run: p.dry_run,
                 grant: p.grant,
                 hint: p.hint,
+                parts: p.parts,
+                renders: p.renders,
             })
             .await?;
         Self::access_outcome(r)
@@ -600,6 +613,7 @@ impl Client {
             command_pattern: d.command_pattern,
             extend_grant: d.extend_grant,
             item: d.item,
+            groups: d.groups,
         })
         .await
     }

@@ -155,6 +155,8 @@ fn params(mapping: &str, wait: bool) -> AccessParams {
         wait,
         command: None,
         dry_run: false,
+        parts: Vec::new(),
+        renders: Vec::new(),
     }
 }
 
@@ -616,4 +618,48 @@ async fn itemless_exec_gets_grant_id_after_the_approver_picked() {
     assert_eq!(g.len(), 1);
     assert_eq!(g[0].grant_id, o.grant_id);
     assert_eq!(g[0].targets, ["DB_USER", "DB_PASS"]);
+}
+
+#[tokio::test]
+async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
+    let h = H::start(MockFactory::new().unlocked()).await;
+    let approver = h.approver().await;
+    let (agent, _) = h.pair(&approver, "render-agent").await;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("run");
+    std::fs::create_dir_all(&runtime).unwrap();
+    // SAFETY-free: only this test sets the variable, tests of this file do not render.
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
+    let tpl = dir.path().join("t.conf");
+    std::fs::write(&tpl, "p={{ DB_PASS }}\n").unwrap();
+    let spec = |cmd: &str| {
+        let mut s = shell_spec(cmd);
+        s.render = vec![sesa_render::RenderSpec {
+            template: tpl.clone(),
+            target: None,
+        }];
+        s.cwd = Some(dir.path().to_path_buf());
+        s
+    };
+    // timeout: the command is killed, the rendered files are removed
+    let mut s = spec("test -f {{file:t.conf}} && sleep 30");
+    s.timeout = Some(Duration::from_millis(500));
+    let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
+    let ExecResult::Ran(o) = r else {
+        panic!("{r:?}")
+    };
+    assert!(o.timed_out);
+    let left = std::fs::read_dir(runtime.join("sesa/render"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "render dir removed after the timeout");
+    // unknown placeholder: usage error without values
+    std::fs::write(&tpl, "p={{ NOPE }}\n").unwrap();
+    let a = agent.clone();
+    let e = run_with_secrets(&a, spec("true")).await.unwrap_err();
+    let msg = e.to_string();
+    assert!(
+        msg.contains("NOPE") && !msg.contains(secrets::PASSWORD),
+        "{msg}"
+    );
 }

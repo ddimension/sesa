@@ -34,6 +34,40 @@ sesa run --item "prod db" --map DB_USER=username,DB_PASS=password \
 - Item unknown? `sesa run --map DB_USER,DB_PASS --hint netbox --reason R -- ./migrate.sh` asks the approver to pick the item and the fields (`sesa approve`, or headless `sesa approve <request-id> --item REF --map DB_USER=username,DB_PASS=password`).
 - `--profile NAME` replaces `--item/--map` (create with `sesa pick --save NAME` or `sesa profile save`).
 
+### Several secrets for one command
+
+A tool that needs secrets from two items (e.g. `netboxctl`: a NetBox token and a switch password) gets both in ONE call, with one combined approval; never nest `sesa run` (it is refused):
+
+```bash
+sesa run --item netbox --map NETBOX_TOKEN=password \
+         --item "core switch" --map SWITCH_PASS=password \
+         --reason "sync switch ports" -- netboxctl sync
+sesa run --grant <id-of-netbox> --grant <id-of-switch> -- netboxctl sync   # later, no new approval
+```
+
+MCP: `run_with_secrets { items: [{item: "netbox", mapping: "NETBOX_TOKEN=password"}, {item: "core switch", mapping: "SWITCH_PASS=password"}], command: "netboxctl sync", reason }` or `{ grants: [id1, id2], ... }`.
+
+### sshpass
+
+```bash
+sesa run --item "ssh host" --map SSHPASS=password --reason "deploy" -- sshpass -e ssh deploy@host ./deploy.sh
+sesa run --pty --item "ssh host" --map SSHPASS=password -- sshpass -e ssh deploy@host   # interactive shell
+```
+
+`sshpass -p PASSWORD` is refused (the password would be visible in the process list).
+
+### Config files with secrets (`--render`)
+
+```bash
+cat app.conf.tpl      # db_user = {{ DB_USER | json }}
+                      # db_pass = {{ DB_PASS | json }}
+sesa run --item "prod db" --map DB_USER=username,DB_PASS=password --render app.conf.tpl \
+         --reason "migrate" -- ./migrate --config '{{file:app.conf.tpl}}'
+sesa run ... --render app.conf.tpl:config/app.conf -- ./migrate     # symlink at config/app.conf during the run
+```
+
+The rendered file lives in `$XDG_RUNTIME_DIR/sesa/render/...` (0600) and disappears when the command ends. MCP: `files: [{template: "app.conf.tpl", target: "config/app.conf"}]`.
+
 ## `sesa get` (reveal)
 
 Prints values (`--format env|dotenv|json`). Denied by default (`policy.allow_reveal = false`, exit code 3); prefer `run`.
@@ -57,7 +91,7 @@ Tools (no reveal tool):
 |---|---|---|
 | `list_access` | - | own grants as handles: `grant_id`, item name, target names, status, expiry, lease expiry, `output_mode`, `command_pattern`; with `--agent auto` also the grant ids remembered in `.sesa/agent.toml` (`project`, with status) |
 | `request_access` | `grant` (alias `grant_id`) or `item`+`mapping` or `profile` or (no item) `targets`+`hint?`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied / grant_rejected, `grant_id`, `item`, `output_mode`, hint ("remember only the grant id"). A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
-| `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
+| `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, optionally `grants: [..]`, `items: [{item, mapping}, ..]` (several secrets, one call, one approval), `files: [{template, target?}]` (rendered config files, `{{file:NAME}}` in the command), `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
 
 The waiting time for an approval is bounded by the daemon (`policy.approval_timeout_secs`). `SESA_TOKEN*` are removed from the command's environment.
 

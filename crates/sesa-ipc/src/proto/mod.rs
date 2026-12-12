@@ -266,6 +266,9 @@ pub enum PendingKind {
         /// (`Decide::extend_grant`) instead of creating a new grant.
         #[serde(default)]
         existing_grants: Vec<GrantHandle>,
+        /// Template names of the files the command wants rendered (`--render`); names only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        renders: Vec<String>,
     },
     /// The agent asked for access without naming an item: the approver picks the item and
     /// maps every target to a field (`Decide::item` + `Decide::mapping`).
@@ -283,6 +286,33 @@ pub enum PendingKind {
         /// Always true; lets simple clients branch on a flag instead of the kind.
         #[serde(default = "yes")]
         needs_item_pick: bool,
+        /// Template names of the files the command wants rendered (`--render`); names only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        renders: Vec<String>,
+    },
+    /// One combined approval for a request with several parts (`sesa run --grant G1 --grant
+    /// G2`, repeated `--item/--map`). `parts` lists every part that names an item or a grant
+    /// (those already covered by a live grant are marked `covered`); item-less targets of all
+    /// parts are merged into `pick_targets`, the approver answers them with
+    /// `Decide::groups` (one item per group of targets). One decision approves or denies the
+    /// whole request.
+    Multi {
+        agent_id: AgentId,
+        parts: Vec<PendingPart>,
+        /// Item-less targets still waiting for an item (empty when every part names its item).
+        #[serde(default)]
+        pick_targets: Vec<TargetHint>,
+        #[serde(default)]
+        hint: Option<String>,
+        reason: String,
+        mode: AccessMode,
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        renders: Vec<String>,
+        /// True when `pick_targets` is not empty.
+        #[serde(default)]
+        needs_item_pick: bool,
     },
     Pairing {
         /// Six-character code shown by the agent and by the approver.
@@ -298,6 +328,56 @@ pub enum PendingKind {
 
 fn yes() -> bool {
     true
+}
+
+/// One named part of a [`PendingKind::Multi`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPart {
+    pub item: ItemRefInput,
+    /// Display name of the resolved item.
+    #[serde(default)]
+    pub item_display: Option<String>,
+    pub mapping: Mapping,
+    /// The grant handle the agent used for this part, if any.
+    #[serde(default)]
+    pub grant: Option<GrantId>,
+    /// `None`: the part is already covered by a live grant (shown for context, nothing to
+    /// decide); otherwise why it needs approval.
+    #[serde(default)]
+    pub why: Option<ApprovalReason>,
+}
+
+/// One item of a decision on an item-less request: `mapping` holds `TARGET=selector` entries
+/// of this item. Several groups let the approver pick a different item per target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickGroup {
+    pub item: String,
+    pub mapping: String,
+}
+
+/// One part of a multi-part [`Request::Access`] (`parts`): the same three forms as the
+/// single-part request (item + mapping, grant handle, item-less targets + hint).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessPart {
+    #[serde(default)]
+    pub item: Option<String>,
+    #[serde(default)]
+    pub mapping: String,
+    #[serde(default)]
+    pub grant: Option<GrantId>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+/// Per-part result of a multi-part [`Response::AccessGranted`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedPart {
+    pub grant_id: GrantId,
+    #[serde(default)]
+    pub item_name: Option<String>,
+    /// Target names this part contributed to `values`.
+    #[serde(default)]
+    pub targets: Vec<String>,
 }
 
 /// One target of an item-less request: the environment variable name and, optionally, the
@@ -381,6 +461,16 @@ pub enum Request {
         /// Item-less requests: what the item is about.
         #[serde(default)]
         hint: Option<String>,
+        /// Multi-part request: when not empty, `item`/`mapping`/`grant`/`hint` are ignored and
+        /// every part is evaluated on its own; one combined approval covers all parts that
+        /// need one. Target names must be unique across the parts. Single-part requests leave
+        /// this empty (and it is not serialized then).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<AccessPart>,
+        /// Template names of the files the command wants rendered (`--render`); shown to the
+        /// approver and audited, no content.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        renders: Vec<String>,
     },
     /// Wait for a pending access decision.
     WaitDecision {
@@ -444,6 +534,11 @@ pub enum Request {
         /// string); `mapping` then holds the chosen `TARGET=selector` entries.
         #[serde(default)]
         item: Option<String>,
+        /// Item-less requests with several targets: one item per group of targets (validated
+        /// like `item` + `mapping`; every requested target in exactly one group). Takes
+        /// precedence over `item`/`mapping` when not empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<PickGroup>,
     },
     ListAgents,
     RemoveAgent {
@@ -610,6 +705,11 @@ pub enum Response {
         /// Display name of the item the grant belongs to (names are no secrets).
         #[serde(default)]
         item_name: Option<String>,
+        /// Multi-part requests: one entry per part (grant id, item, targets); `grant_id`
+        /// is then the first part's grant, `values` hold all values and `output_mode` the
+        /// most restrictive mode of the parts. Empty for single-part requests.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<GrantedPart>,
     },
     /// The grant handle of an access request cannot be used; `code` is machine-readable
     /// (`unknown_grant`, `revoked`, `expired`, `consumed`): request access again.

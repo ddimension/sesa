@@ -3740,6 +3740,7 @@ dependencies = [
  "clap",
  "console",
  "dialoguer",
+ "libc",
  "reqwest 0.12.28",
  "secrecy",
  "serde",
@@ -3748,6 +3749,7 @@ dependencies = [
  "sesa-client",
  "sesa-core",
  "sesa-mcp",
+ "sesa-render",
  "sesad",
  "tempfile",
  "tokio",
@@ -3774,6 +3776,8 @@ dependencies = [
  "sesa-backend",
  "sesa-core",
  "sesa-ipc",
+ "sesa-pty",
+ "sesa-render",
  "sesad",
  "sha2 0.10.9",
  "tempfile",
@@ -3830,9 +3834,28 @@ dependencies = [
  "serde_json",
  "sesa-client",
  "sesa-core",
+ "sesa-render",
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "sesa-pty"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "tokio",
+]
+
+[[package]]
+name = "sesa-render"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "rand 0.9.5",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

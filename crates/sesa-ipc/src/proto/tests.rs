@@ -48,6 +48,7 @@ fn access_pending() -> PendingApproval {
         command: Some("npm test".into()),
         grant: Some(GrantId::new()),
         existing_grants: vec![],
+        renders: vec!["app.conf".into()],
     })
 }
 
@@ -69,6 +70,7 @@ fn pick_pending() -> PendingApproval {
         mode: AccessMode::Exec,
         command: None,
         needs_item_pick: true,
+        renders: vec![],
     })
 }
 
@@ -126,6 +128,8 @@ fn requests() -> Vec<Request> {
             dry_run: false,
             grant: None,
             hint: None,
+            parts: vec![],
+            renders: vec![],
         },
         Request::Access {
             item: None,
@@ -137,6 +141,18 @@ fn requests() -> Vec<Request> {
             dry_run: true,
             grant: Some(GrantId::new()),
             hint: Some("netbox".into()),
+            parts: vec![
+                AccessPart {
+                    item: Some("github".into()),
+                    mapping: "GH=password".into(),
+                    ..Default::default()
+                },
+                AccessPart {
+                    grant: Some(GrantId::new()),
+                    ..Default::default()
+                },
+            ],
+            renders: vec!["a.conf".into()],
         },
         Request::WaitDecision {
             request_id: RequestId::new(),
@@ -187,6 +203,10 @@ fn requests() -> Vec<Request> {
             command_pattern: Some("npm *".into()),
             extend_grant: Some(GrantId::new()),
             item: Some("vw://home/alice/github".into()),
+            groups: vec![PickGroup {
+                item: "vw://home/alice/other".into(),
+                mapping: "X=password".into(),
+            }],
         },
         Request::Decide {
             request_id: RequestId::new(),
@@ -200,6 +220,7 @@ fn requests() -> Vec<Request> {
             command_pattern: None,
             extend_grant: None,
             item: None,
+            groups: vec![],
         },
         Request::ListAgents,
         Request::RemoveAgent {
@@ -254,6 +275,11 @@ fn responses() -> Vec<Response> {
             lease_expires_at: ts(),
             output_mode: OutputMode::ExitCodeOnly,
             item_name: Some("GitHub".into()),
+            parts: vec![GrantedPart {
+                grant_id: GrantId::new(),
+                item_name: Some("GitHub".into()),
+                targets: vec!["GH".into()],
+            }],
         },
         Response::GrantRejected {
             code: sesa_core::policy::GrantRejection::Revoked,
@@ -541,9 +567,13 @@ fn wire_shape_is_stable() {
         dry_run: false,
         grant: None,
         hint: None,
+        parts: vec![],
+        renders: vec![],
     })
     .unwrap();
     assert_eq!(j["mode"], "reveal");
+    // single-part requests keep their exact wire shape
+    assert!(j.get("parts").is_none() && j.get("renders").is_none());
 }
 
 #[test]
@@ -559,6 +589,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
         lease_expires_at: ts(),
         output_mode: OutputMode::Masked,
         item_name: None,
+        parts: vec![],
     };
     assert!(!format!("{resp:?}").contains("v4lue"));
     assert!(serde_json::to_string(&resp).unwrap().contains("v4lue"));
@@ -724,4 +755,31 @@ fn grant_changes_null_clears_and_absent_keeps() {
     let j = serde_json::to_string(&c).unwrap();
     assert_eq!(j, r#"{"command_pattern":null}"#);
     assert_eq!(serde_json::from_str::<GrantChanges>(&j).unwrap(), c);
+}
+
+#[test]
+fn multi_part_wire_shape_and_defaults() {
+    let r: Request = serde_json::from_value(serde_json::json!({
+        "type": "access", "reason": "r", "mode": "exec", "wait": true,
+        "parts": [
+            {"item": "a", "mapping": "X=password"},
+            {"grant": GrantId::new()},
+            {"mapping": "T", "hint": "netbox"}
+        ],
+        "renders": ["app.conf"]
+    }))
+    .unwrap();
+    let Request::Access { parts, renders, .. } = r else {
+        panic!()
+    };
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[1].mapping, "");
+    assert_eq!(renders, ["app.conf"]);
+    // old clients: no `parts` in a granted response
+    let r: Response = serde_json::from_value(serde_json::json!({
+        "type": "access_granted", "grant_id": GrantId::new(), "values": [],
+        "lease_expires_at": ts()
+    }))
+    .unwrap();
+    assert!(matches!(r, Response::AccessGranted { parts, .. } if parts.is_empty()));
 }

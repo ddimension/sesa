@@ -98,6 +98,7 @@ struct State {
     items: Vec<(MockItem, chrono::DateTime<Utc>)>,
     calls: Vec<Call>,
     fail_next: Option<BackendError>,
+    stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
 }
 
 pub struct MockBackend {
@@ -188,6 +189,7 @@ impl MockBackend {
                 items: Vec::new(),
                 calls: Vec::new(),
                 fail_next: None,
+                stale_agent_fields: Vec::new(),
             }),
             tx,
         }
@@ -238,6 +240,14 @@ impl MockBackend {
         if let Some((i, _)) = self.st().items.iter_mut().find(|(i, _)| i.id == id) {
             i.writable = writable;
         }
+    }
+
+    /// Simulates a stale cache: `agent_fields` of the item answers with `snapshot` until the
+    /// next `sync` (which refetches the real state).
+    pub fn set_stale_agent_fields(&self, id: Uuid, snapshot: Vec<(String, String)>) {
+        let mut s = self.st();
+        s.stale_agent_fields.retain(|(i, _)| *i != id);
+        s.stale_agent_fields.push((id, snapshot));
     }
 
     /// Simulates a change made in Vaultwarden by someone else: sets (or with `None` removes)
@@ -342,7 +352,10 @@ impl VaultBackend for MockBackend {
     }
 
     async fn sync(&self) -> Result<()> {
-        self.begin(Call::Sync).map(|_| ())
+        let mut s = self.begin(Call::Sync)?;
+        // A sync refetches the server state: stale cached answers are gone.
+        s.stale_agent_fields.clear();
+        Ok(())
     }
 
     async fn list_items(&self) -> Result<Vec<ItemSummary>> {
@@ -437,6 +450,9 @@ impl VaultBackend for MockBackend {
 
     async fn agent_fields(&self, item_id: Uuid) -> Result<Vec<(String, String)>> {
         let s = self.begin(Call::AgentFields(item_id))?;
+        if let Some((_, snap)) = s.stale_agent_fields.iter().find(|(i, _)| *i == item_id) {
+            return Ok(snap.clone());
+        }
         let (item, _) = s
             .items
             .iter()

@@ -60,3 +60,13 @@ services:
       SSO_ENABLED: "false"
     volumes:
       - ../.testenv/vw-nosso-data:/data
+
+  # SSH server for sshpass tests (password auth, user `sesa`, dummy password; 127.0.0.1:18022 only)
+  sshd:
+    build: ./sshd
+    image: sesa-testenv-sshd:1
+    container_name: sesa-testenv-sshd
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      SSH_TEST_PASSWORD: ${SSH_TEST_PASSWORD:-sesa-ssh-dummy-pw-1}

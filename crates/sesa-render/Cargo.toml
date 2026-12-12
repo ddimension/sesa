@@ -1,0 +1,16 @@
+[package]
+name = "sesa-render"
+description = "Template rendering of secret values into private files for `sesa run --render`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+rand.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,4 +1,4 @@
-# Local test environment (Vaultwarden + Keycloak)
+# Local test environment (Vaultwarden + Keycloak + sshd)
 
 Purpose: reproducible environment for spikes and integration tests (SSO login, SDK seeding, org events). Dummy data only, local only.
 
@@ -9,8 +9,9 @@ Purpose: reproducible environment for spikes and integration tests (SSO login, S
 | Vaultwarden (SSO on, `SSO_ONLY=false`) | `vaultwarden/server:1.37.5` | 18080 | `sesa-testenv-vaultwarden` |
 | Vaultwarden without SSO (`SSO_ENABLED=false`, user `bob@sesa.test`, TOTP 2FA) | `vaultwarden/server:1.37.5` | 18082 | `sesa-testenv-vaultwarden-nosso` |
 | Keycloak (`start-dev`, realm import) | `quay.io/keycloak/keycloak:26.4` (running: 26.4.7) | 18081 | `sesa-testenv-keycloak` |
+| OpenSSH server for `sshpass` tests (password auth, user `sesa`, no root login) | built from `testenv/sshd/Dockerfile` (`alpine:3.22` + `openssh-server`), image `sesa-testenv-sshd:1` | 18022 | `sesa-testenv-sshd` |
 
-Compose project `sesa-testenv`, files in `testenv/`. All containers use `network_mode: host` so that Vaultwarden (in the container) and browser/CLI (host) see the same issuer `http://localhost:18081/realms/sesa`. Vaultwarden binds only to `127.0.0.1`. Keycloak also binds only to localhost via `KC_HTTP_HOST=127.0.0.1` (HTTP 18081 and management port 9000). The test environment is therefore not reachable from outside.
+Compose project `sesa-testenv`, files in `testenv/`. All containers use `network_mode: host` so that Vaultwarden (in the container) and browser/CLI (host) see the same issuer `http://localhost:18081/realms/sesa`. Vaultwarden binds only to `127.0.0.1`; sshd listens only on `127.0.0.1:18022` (`ListenAddress` in `testenv/sshd/entrypoint.sh`). Keycloak also binds only to localhost via `KC_HTTP_HOST=127.0.0.1` (HTTP 18081 and management port 9000). The test environment is therefore not reachable from outside.
 
 Prerequisite: Docker with `docker-compose` (v2 standalone) or `docker compose`; the scripts detect both.
 
@@ -22,6 +23,8 @@ testenv/status.sh           # container and health status, Vaultwarden version
 testenv/down.sh             # stops and removes containers, data is kept
 testenv/down.sh --purge     # additionally deletes .testenv/vw-data, .testenv/vw-nosso-data and .testenv/kc-data (prompts; --yes skips)
 ```
+
+`up.sh` builds the sshd image (`--build`) and waits for a TCP connect on 18022 (`wait_tcp` in `testenv/lib.sh`); `status.sh` reports it as well. The sshd container has no persistent data (host keys are generated at start; use `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null`). To start only it: `docker compose -p sesa-testenv --env-file .testenv/.env -f testenv/compose.yaml up -d --build sshd`.
 
 Health: Vaultwarden `GET /alive`, Keycloak `GET /realms/sesa/.well-known/openid-configuration`. The scripts call curl through a throwaway container on the host network (`hcurl` in `testenv/lib.sh`); in environments with direct access to localhost, plain `curl` works as well.
 
@@ -37,11 +40,13 @@ Defined in `testenv/.env.example` (copy in `.testenv/.env`) and `testenv/keycloa
 - Instance without SSO (`http://localhost:18082/admin`): token `VW2_ADMIN_TOKEN` (`sesa-test-only-admin-token-nosso`). User `bob@sesa.test` with master password `VW_BOB_MASTER_PASSWORD`; its TOTP secret is written by `seed --instance nosso` to `VW_BOB_TOTP_SECRET` in `.testenv/.env` (dummy, gitignored; add it to an authenticator or let `probe` compute codes).
 - Realm users `alice@sesa.test` (`sesa-test-only-alice`), `bob@sesa.test` (`sesa-test-only-bob`), email verified.
 
+- SSH test server (`127.0.0.1:18022`): user `sesa`, password `SSH_TEST_PASSWORD` (default `sesa-ssh-dummy-pw-1`, set in `testenv/.env.example`; the compose default applies when `.testenv/.env` predates the variable). The same dummy password is stored in the seeded login item `testenv-ssh` of alice (username `sesa`, uri `ssh://127.0.0.1:18022`); keep both in sync.
+
 The values do not come from the user profile or real systems.
 
 ## Seeding (Spike A)
 
-Creating `alice@sesa.test` (master password `VW_ALICE_MASTER_PASSWORD`, dummy) together with test data is done by the seeding binary from `spikes/spike-a-sdk/` via the Bitwarden SDK (idempotent): login "DB prod (test)" (username, password, uri, totp, fields `api_secret`/`region`), secure note "Note (test)", organization `sesa-test-org` with collection `agents` and an org login.
+Creating `alice@sesa.test` (master password `VW_ALICE_MASTER_PASSWORD`, dummy) together with test data is done by the seeding binary from `spikes/spike-a-sdk/` via the Bitwarden SDK (idempotent): login "DB prod (test)" (username, password, uri, totp, fields `api_secret`/`region`), secure note "Note (test)", login "testenv-ssh" (sshd test server, see above), organization `sesa-test-org` with collection `agents` and an org login.
 
 ```bash
 source scripts/env.sh
@@ -72,6 +77,13 @@ Notes: Vaultwarden rate-limits token requests (burst 10, refill 1 per minute); o
 6. MCP: `sesa mcp` via a FIFO, `initialize` + `tools/call run_with_secrets` (approved with `decide`); the reply contains no secret value.
 7. `sesa lock`, daemon stopped, log scanned for secrets.
 
+sshpass section (runs between the MCP step and the revoke step): the throwaway container installs `openssh-client` and `sshpass` with apt (inside the container only; nothing is installed on the host; without network access the section prints `SKIP`). It needs the sshd test container and the seeded item `testenv-ssh`.
+
+- `sesa run --item testenv-ssh --map SSHPASS=password -- sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 18022 sesa@127.0.0.1 'echo ok; printf %s "<dummy password>"'`: `ok` is printed, the dummy password is masked.
+- The same through MCP `run_with_secrets`.
+- `sshpass -p ...` must be refused with a message containing `use sshpass -e` (the password would be visible in the process list).
+- Always: several items in one run (`--item A --map X=.. --item B --map Y=..`, plus several `--grant`, plus the refusal of a nested `sesa run` with exit 2), `--render` (template rendered to a private file; only its size, mode and removal are checked), and `--pty` under `script(1)` (child sees a tty, secret masked; `sshpass -e ssh -tt` variant). Skipped with a message when `script` is missing.
+
 SSO interactive login is covered by the backend integration test (`scripts/hostnet-test.sh`). The run needs about 5 token requests (burst 10, refill 1/min): after repeated runs wait a few minutes or on HTTP 429 retry.
 
 ## Verification (P0.2, Vaultwarden 1.37.5, Keycloak 26.4.7)
@@ -84,7 +96,7 @@ SSO interactive login is covered by the backend integration test (`scripts/hostn
 ## Known limitations
 
 - No TLS termination (http); `start-dev` and H2 are not production-ready.
-- Port conflicts (18080/18081/18082) abort `up.sh`.
+- Port conflicts (18080/18081/18082/18022) abort `up.sh`.
 - Without seeding (or browser login) no Vaultwarden user exists.
 - Keycloak users need the realm role `default-roles-sesa` (contains `offline_access`); set in the realm import, for an already imported environment add via the admin API or `--purge`.
 - `--purge` deletes data via a throwaway container (files belong to container UIDs).

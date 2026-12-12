@@ -8,7 +8,7 @@ use sesa_core::model::AccessMode;
 use tokio::io::AsyncWriteExt;
 
 use super::print_json;
-use crate::cli::{AccessArgs, GetArgs, GetFormat, PairArgs, RunArgs, TokenArg};
+use crate::cli::{AccessArgs, GetArgs, GetFormat, PairArgs, RunArgs, Tok, TokenArg};
 use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_PENDING, Res, write_private};
 use crate::fmt::{dotenv_quote, sh_quote, table, ts, ts_opt};
 use crate::profile;
@@ -96,25 +96,83 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
     }
 }
 
+/// One part of the request as typed on the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PartSpec {
+    Grant(GrantId),
+    Item {
+        item: String,
+        map: String,
+    },
+    /// Item-less targets (`DB_USER,DB_PASS`): the approver picks the item.
+    Pick {
+        map: String,
+    },
+}
+
 struct Spec {
-    /// `None` with a grant handle or for an item-less request.
-    item: Option<String>,
-    /// Mapping; for an item-less request the wanted targets.
-    map: String,
-    grant: Option<GrantId>,
+    parts: Vec<PartSpec>,
+    /// Item-less requests: what the item is about.
     hint: Option<String>,
     reason: String,
+}
+
+impl PartSpec {
+    fn subject(&self) -> String {
+        match self {
+            Self::Grant(g) => format!("grant {g}"),
+            Self::Item { item, .. } => item.clone(),
+            Self::Pick { .. } => "an item to be picked by the approver".to_owned(),
+        }
+    }
 }
 
 impl Spec {
     /// What `sesa: requesting ...` names.
     fn subject(&self) -> String {
-        match (&self.grant, &self.item) {
-            (Some(g), _) => format!("grant {g}"),
-            (None, Some(i)) => i.clone(),
-            (None, None) => "an item to be picked by the approver".to_owned(),
-        }
+        self.parts
+            .iter()
+            .map(PartSpec::subject)
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
+
+    /// The parts as wire parts.
+    fn wire_parts(&self) -> Vec<sesa_client::AccessPart> {
+        self.parts
+            .iter()
+            .map(|p| match p {
+                PartSpec::Grant(g) => sesa_client::AccessPart {
+                    grant: Some(*g),
+                    ..Default::default()
+                },
+                PartSpec::Item { item, map } => sesa_client::AccessPart {
+                    item: Some(item.clone()),
+                    mapping: map.clone(),
+                    ..Default::default()
+                },
+                PartSpec::Pick { map } => sesa_client::AccessPart {
+                    mapping: map.clone(),
+                    hint: self.hint.clone(),
+                    ..Default::default()
+                },
+            })
+            .collect()
+    }
+}
+
+/// The `--item` / `--map` / `--grant` tokens in command line order. Without a recorded order
+/// (programmatic parsing) the i-th `--map` follows the i-th `--item`.
+fn tokens(a: &AccessArgs) -> Vec<Tok> {
+    if a.order.len() == a.item.len() + a.map.len() + a.grant.len() && !a.order.is_empty() {
+        return a.order.clone();
+    }
+    let mut v: Vec<Tok> = a.grant.iter().cloned().map(Tok::Grant).collect();
+    for i in 0..a.item.len().max(a.map.len()) {
+        v.extend(a.item.get(i).cloned().map(Tok::Item));
+        v.extend(a.map.get(i).cloned().map(Tok::Map));
+    }
+    v
 }
 
 fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
@@ -123,15 +181,6 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
         .as_ref()
         .map(|n| profile::load(&ctx.config_dir(), n))
         .transpose()?;
-    let grant: Option<GrantId> = a
-        .grant
-        .as_deref()
-        .map(|g| {
-            g.trim()
-                .parse()
-                .map_err(|_| CliError::err("--grant needs a grant id (a UUID)"))
-        })
-        .transpose()?;
     let reason = if a.reason.is_empty() {
         prof.as_ref()
             .and_then(|p| p.reason.clone())
@@ -139,42 +188,80 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
     } else {
         a.reason.clone()
     };
-    if grant.is_some() {
-        if a.item.is_some() || a.map.is_some() || a.profile.is_some() || a.hint.is_some() {
+    let mut toks = tokens(a);
+    if let Some(p) = &prof {
+        if toks.iter().any(|t| matches!(t, Tok::Grant(_))) {
             return Err(CliError::err(
-                "--grant names everything (item, fields, command pattern); do not combine it with --item/--map/--profile/--hint",
+                "--profile names item and mapping; do not combine it with --grant",
             ));
         }
-        return Ok(Spec {
-            item: None,
-            map: String::new(),
-            grant,
-            hint: None,
-            reason,
-        });
+        let has_item = toks.iter().any(|t| matches!(t, Tok::Item(_)));
+        let has_map = toks.iter().any(|t| matches!(t, Tok::Map(_)));
+        if !has_item {
+            toks.insert(0, Tok::Item(p.item.clone()));
+        }
+        if !has_map {
+            // Right behind the (first) item.
+            let at = toks
+                .iter()
+                .position(|t| matches!(t, Tok::Item(_)))
+                .map_or(toks.len(), |i| i + 1);
+            toks.insert(at, Tok::Map(p.map.clone()));
+        }
     }
-    let item = a
-        .item
-        .clone()
-        .or_else(|| prof.as_ref().map(|p| p.item.clone()));
-    let map = a
-        .map
-        .clone()
-        .or_else(|| prof.as_ref().map(|p| p.map.clone()))
-        .ok_or_else(|| CliError::err("--map (or --profile, or --grant) is required"))?;
-    if item.is_none() {
-        // Item-less: the map only names the wanted targets (and optional field hints).
-        sesa_core::mapping::parse_targets(&map).map_err(|e| {
-            CliError::err(format!("--map without --item must list target names: {e}"))
-                .hint("e.g. --map DB_USER,DB_PASS or --map DB_PASS=password; or give --item")
-        })?;
-    } else if a.hint.is_some() {
+    let mut parts: Vec<PartSpec> = Vec::new();
+    let mut open: Option<(String, Option<String>)> = None;
+    let flush = |open: &mut Option<(String, Option<String>)>, parts: &mut Vec<PartSpec>| match open
+        .take()
+    {
+        Some((item, Some(map))) => {
+            parts.push(PartSpec::Item { item, map });
+            Ok(())
+        }
+        Some((item, None)) => Err(CliError::err(format!(
+            "--item {item} needs a --map (e.g. --map NAME=password) right after it"
+        ))),
+        None => Ok(()),
+    };
+    for t in toks {
+        match t {
+            Tok::Grant(g) => {
+                flush(&mut open, &mut parts)?;
+                let gid: GrantId = g
+                    .trim()
+                    .parse()
+                    .map_err(|_| CliError::err("--grant needs a grant id (a UUID)"))?;
+                parts.push(PartSpec::Grant(gid));
+            }
+            Tok::Item(i) => {
+                flush(&mut open, &mut parts)?;
+                open = Some((i, None));
+            }
+            Tok::Map(m) => match &mut open {
+                Some((_, slot @ None)) => *slot = Some(m),
+                _ => {
+                    // No item in front of this --map: an item-less group.
+                    flush(&mut open, &mut parts)?;
+                    sesa_core::mapping::parse_targets(&m).map_err(|e| {
+                        CliError::err(format!("--map without --item must list target names: {e}"))
+                            .hint("e.g. --map DB_USER,DB_PASS or --map DB_PASS=password; or give --item")
+                    })?;
+                    parts.push(PartSpec::Pick { map: m });
+                }
+            },
+        }
+    }
+    flush(&mut open, &mut parts)?;
+    if parts.is_empty() {
+        return Err(CliError::err(
+            "--map (or --profile, or --grant) is required",
+        ));
+    }
+    if a.hint.is_some() && !parts.iter().any(|p| matches!(p, PartSpec::Pick { .. })) {
         return Err(CliError::err("--hint is only for requests without --item"));
     }
     Ok(Spec {
-        item,
-        map,
-        grant: None,
+        parts,
         hint: a.hint.clone(),
         reason,
     })
@@ -195,21 +282,33 @@ fn rejected(code: sesa_core::policy::GrantRejection, reason: &str) -> CliError {
 
 async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> Res<Obtained> {
     let s = spec(ctx, a)?;
+    if s.parts.len() != 1 {
+        return Err(CliError::err(
+            "`sesa get` takes one item or grant; use `sesa run` for several",
+        ));
+    }
     let c = ctx.agent(&a.token).await?;
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
         s.subject()
     );
+    let (item, mapping, grant) = match &s.parts[0] {
+        PartSpec::Grant(g) => (None, String::new(), Some(*g)),
+        PartSpec::Item { item, map } => (Some(item.clone()), map.clone(), None),
+        PartSpec::Pick { map } => (None, map.clone(), None),
+    };
     let params = AccessParams {
-        item: s.item,
-        mapping: s.map,
-        grant: s.grant,
+        item,
+        mapping,
+        grant,
         hint: s.hint,
         reason: s.reason,
         mode,
         wait: !no_wait,
         command: None,
         dry_run: false,
+        parts: Vec::new(),
+        renders: Vec::new(),
     };
     let out = if no_wait {
         c.access(params).await?
@@ -239,30 +338,61 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
 }
 
 pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
+    if let Err(m) = exec::check_not_nested() {
+        return Err(CliError::new(2, m));
+    }
     let s = spec(ctx, &a.access)?;
+    let renders = a
+        .render
+        .iter()
+        .map(|r| sesa_render::RenderSpec::parse(r))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| CliError::new(2, format!("invalid --render: {e}")))?;
+    let command = ExecCommand::Argv(a.command.clone());
+    // Fail on a refused command line before anything is requested.
+    if !a.allow_argv_secret && exec::sshpass_password_argument(&command) {
+        return Err(CliError::new(2, exec::SSHPASS_MSG)
+            .hint("override with --allow-argv-secret if you accept the exposure"));
+    }
     let c = ctx.agent(&a.access.token).await?;
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
         s.subject()
     );
-    let command = ExecCommand::Argv(a.command.clone());
-    let mut es = match (s.grant, s.item) {
-        (Some(g), _) => ExecSpec::for_grant(g, s.reason, command),
-        (None, Some(item)) => ExecSpec::new(item, s.map, s.reason, command),
-        (None, None) => ExecSpec::itemless(s.map, s.hint, s.reason, command),
+    let mut es = if s.parts.len() > 1 {
+        ExecSpec::multi(s.wire_parts(), s.reason.clone(), command)
+    } else {
+        match &s.parts[0] {
+            PartSpec::Grant(g) => ExecSpec::for_grant(*g, s.reason.clone(), command),
+            PartSpec::Item { item, map } => {
+                ExecSpec::new(item.clone(), map.clone(), s.reason.clone(), command)
+            }
+            PartSpec::Pick { map } => {
+                ExecSpec::itemless(map.clone(), s.hint.clone(), s.reason.clone(), command)
+            }
+        }
     };
     es.mask = !a.no_mask;
     es.wait = !a.no_wait;
+    es.pty = a.pty;
+    es.render = renders;
+    es.allow_argv_secret = a.allow_argv_secret;
     let res = exec::run_with_secrets(&c, es).await.map_err(|e| match e {
         ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
         ExecError::Client(e) => e.into(),
         ExecError::Io(e) => e.into(),
+        ExecError::Usage(m) => CliError::new(2, m),
     })?;
     match res {
         ExecResult::Ran(o) => {
             // The handle goes to stderr only: stdout belongs to the command.
+            for w in &o.warnings {
+                eprintln!("sesa: warning: {w}");
+            }
             if !a.quiet {
-                eprintln!("sesa: grant {}", o.grant_id);
+                for g in &o.grants {
+                    eprintln!("sesa: grant {}", g.grant_id);
+                }
             }
             if !a.no_mask && o.unmasked_short > 0 {
                 eprintln!(

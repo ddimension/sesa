@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- P2.6c: several secrets in one call and more ways to use them. `sesa run --grant G1 --grant G2`, repeated `--item A --map X=... --item B --map Y=...` (mixable with `--grant` and item-less groups), MCP `run_with_secrets { grants, items }`; protocol: `Access.parts`/`renders`, `PendingKind::Multi` (ONE combined approval listing all parts, covered parts marked), `Decide.groups` (item-less targets from different items; `sesa decide/approve --group ITEM MAPPING`, interactive `[p]` repeated), `AccessGranted.parts` (grant id per part), unique target names enforced, masker gets all values; nested `sesa run` refused (exit 2, `SESA_RUN_DEPTH` or ancestor `sesa run/mcp`); `sesa run --pty` (new crate `sesa-pty`: pty with controlling terminal, SIGWINCH, raw-mode restore on every path, masked output, unmasked input); `--render TEMPLATE[:TARGET]` / MCP `files` (new crate `sesa-render`: `{{ NAME | json|yaml|shell|url }}`, private runtime dir, `{{file:NAME}}` placeholder, symlink target, cleanup on exit/timeout/signal, stale sweep; approval shows "renders N file(s)", audit names only); `sshpass -p` refused (`--allow-argv-secret` for the CLI), agent rules 11-13 (served text and `agent-rules.md`); test environment: sshd container on 127.0.0.1:18022 + seeded `testenv-ssh` item, e2e sections for sshpass/multi-item/render/pty; TS types and Tauri `DecideInput.groups` (no UI yet).
+
+### Fixed
+- Grant mirror reverse check: a missing `agent_*` field or block revokes only after a fresh server read (`sync`) about 2 s later confirms it (stale cache); an explicit `status: revoked` still revokes at once. Mock backend: `set_stale_agent_fields`.
+
+### Added
 - P2.6b: multiple independent grants per agent and item (approval creates a new grant; approver may `extend_grant`; policy allows iff ONE grant covers the request, most specific wins; `GrantRejected`, `evaluate_handle`), grant id as reusable handle (`access{grant}`, `grant_id` + `item_name` in every success, `sesa run --grant/--quiet`, MCP `grant` parameter, grant ids in `.sesa/agent.toml` and `list_access`), item-less requests (`PendingKind::PickItem`, approver picks item + mapping via `sesa approve`/`decide --item --map`), `CreateGrant` with `sesa grants add/duplicate`, mirror field with one block per grant (per-block reverse revoke), TS types/API and Tauri command `create_grant` (no UI yet). ADR 0007.
 
 ### Changed

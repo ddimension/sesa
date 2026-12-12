@@ -51,6 +51,16 @@ pub struct DecideInput {
     /// Item chosen for an item-less request (`pick_item`); `mapping` then holds the choice.
     #[serde(default)]
     pub item: Option<String>,
+    /// Item-less request with several targets: one item per group of targets.
+    #[serde(default)]
+    pub groups: Vec<PickGroupInput>,
+}
+
+/// One item of a decision on an item-less request with several targets.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PickGroupInput {
+    pub item: String,
+    pub mapping: String,
 }
 
 impl DecideInput {
@@ -82,6 +92,18 @@ impl DecideInput {
             .item
             .map(|i| i.trim().to_owned())
             .filter(|i| !i.is_empty());
+        d.groups = self
+            .groups
+            .into_iter()
+            .map(|g| {
+                Ok(sesa_client::PickGroup {
+                    item: g.item.trim().to_owned(),
+                    mapping: Mapping::from_str(g.mapping.trim())
+                        .map_err(|e| e.to_string())?
+                        .to_string(),
+                })
+            })
+            .collect::<Result<_, String>>()?;
         d.output_mode = self.output_mode;
         d.command_pattern = self
             .command_pattern
@@ -249,6 +271,17 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                     .unwrap_or_default()
             ),
         ),
+        PendingKind::Multi {
+            parts,
+            pick_targets,
+            ..
+        } => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} requests {} item(s) in one request",
+                parts.len() + usize::from(!pick_targets.is_empty())
+            ),
+        ),
         PendingKind::Pairing { code, project, .. } => (
             "sesa pairing request".into(),
             match project {
@@ -373,6 +406,7 @@ mod tests {
                 command: None,
                 grant: None,
                 existing_grants: vec![],
+                renders: vec![],
             },
         }
     }
@@ -389,6 +423,7 @@ mod tests {
             command_pattern: Some("  psql *  ".into()),
             reprompt_name: None,
             extend_grant: None,
+            groups: vec![],
             item: None,
         }
     }

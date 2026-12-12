@@ -4,13 +4,14 @@ source "$(dirname "$0")/lib.sh"
 mkdir -p "$DATA/vw-data" "$DATA/vw-nosso-data" "$DATA/kc-data"
 chmod 777 "$DATA/kc-data"   # Keycloak container runs as uid 1000
 [ -f "$ENV_FILE" ] || { cp "$TE_DIR/.env.example" "$ENV_FILE"; echo "Dummy .env created: $ENV_FILE"; }
-for p in 18080 18081 18082; do
+for p in 18080 18081 18082 18022; do
   if ss -ltn "sport = :$p" | grep -q LISTEN && ! docker ps --format '{{.Names}}' | grep -q '^sesa-testenv-'; then
     echo "Port $p is in use (not by sesa-testenv)." >&2; exit 1; fi
 done
 echo "Starting sesa-testenv ..."
-dc up -d
+dc up -d --build
 wait_for Keycloak "$KC_URL/realms/sesa/.well-known/openid-configuration" 60
 wait_for Vaultwarden "$VW_URL/alive" 30
 wait_for "Vaultwarden (no SSO)" "$VW2_URL/alive" 30
-echo "Ready: Vaultwarden $VW_URL | Vaultwarden (no SSO) $VW2_URL | Keycloak $KC_URL (admin console) | realm sesa"
+wait_tcp "SSH test server" 127.0.0.1 18022 20
+echo "Ready: SSH 127.0.0.1:18022 | Vaultwarden $VW_URL | Vaultwarden (no SSO) $VW2_URL | Keycloak $KC_URL (admin console) | realm sesa"

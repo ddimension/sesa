@@ -57,6 +57,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             dry_run,
             grant,
             hint,
+            parts,
+            renders,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -75,6 +77,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         dry_run,
                         grant,
                         hint,
+                        parts,
+                        renders,
                     },
                 )
                 .await
@@ -198,6 +202,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             command_pattern,
             extend_grant,
             item,
+            groups,
         } => {
             inner
                 .decide(
@@ -213,6 +218,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         command_pattern,
                         extend_grant,
                         item,
+                        groups,
                     },
                 )
                 .await

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 sesa-core.workspace = true
 sesa-client = { path = "../sesa-client" }
+sesa-render = { path = "../sesa-render" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

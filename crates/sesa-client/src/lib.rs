@@ -29,4 +29,6 @@ pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};
 
 // Re-exports so dependents need only this crate for the wire types.
 pub use sesa_backend::{BackendStatus, ItemSummary};
-pub use sesa_ipc::proto::{self, Event, Request, Response, Role, SecretValue};
+pub use sesa_ipc::proto::{
+    self, AccessPart, Event, GrantedPart, PickGroup, Request, Response, Role, SecretValue,
+};

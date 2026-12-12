@@ -118,11 +118,14 @@ pub fn tool_definitions() -> Value {
         {
             "name": "run_with_secrets",
             "title": "Run a command with secrets",
-            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored.",
+            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "grant": {"type": "string", "description": "grant_id from an earlier request_access / run_with_secrets / list_access result: uses exactly that grant (item, fields, command pattern, output mode). `item` and `mapping` are then not needed."},
+                    "grants": {"type": "array", "items": {"type": "string"}, "description": "Several grant_ids for ONE command: all their values are injected. Combine with `items`/`grant` as needed; environment variable names must be unique across all of them."},
+                    "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference."}, "mapping": {"type": "string", "description": "Environment mapping, e.g. NETBOX_TOKEN=password."}}, "required": ["item", "mapping"], "additionalProperties": false}, "description": "Several items for ONE command, each with its own mapping (one combined approval)."},
+                    "files": {"type": "array", "items": {"type": "object", "properties": {"template": {"type": "string", "description": "Path of a template file; `{{ NAME }}` (NAME = a mapped environment variable) is replaced by the value, optional filter `{{ NAME | json }}` (json, yaml, shell, url); `{{{{` and `}}}}` are literal braces."}, "target": {"type": "string", "description": "Optional path where a symlink to the rendered file is created for the command (an existing regular file is never overwritten)."}}, "required": ["template"], "additionalProperties": false}, "description": "Config files to render from templates; the command refers to them as `{{file:NAME}}` (NAME = template file name, or the target's file name). Removed after the command ended."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
                     "item": {"type": "string", "description": "Item name, UUID or vw:// reference."},
                     "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_PASS=password."},
@@ -158,6 +161,12 @@ struct RequestArgs {
 struct RunArgs {
     #[serde(alias = "grant_id")]
     grant: Option<String>,
+    #[serde(default)]
+    grants: Vec<String>,
+    #[serde(default)]
+    items: Vec<ItemArg>,
+    #[serde(default)]
+    files: Vec<FileArg>,
     profile: Option<String>,
     item: Option<String>,
     mapping: Option<String>,
@@ -167,6 +176,20 @@ struct RunArgs {
     cwd: Option<String>,
     reason: String,
     timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItemArg {
+    item: String,
+    mapping: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileArg {
+    template: String,
+    target: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -774,6 +797,8 @@ impl State {
             wait,
             command: a.command,
             dry_run: true,
+            parts: Vec::new(),
+            renders: Vec::new(),
         };
         let r = if wait {
             c.access_blocking(params).await
@@ -823,24 +848,90 @@ impl State {
             Ok(c) => c,
             Err(e) => return e,
         };
-        let target = match self.target(
-            a.grant.as_deref(),
-            a.profile.as_deref(),
-            a.item,
-            a.mapping,
-            a.targets,
-            a.hint,
-        ) {
-            Ok(t) => t,
-            Err(e) => return e,
-        };
+        // Parts: the single-part fields plus `grants` and `items`.
+        let mut targets: Vec<Target> = Vec::new();
+        let single = a.grant.is_some()
+            || a.profile.is_some()
+            || a.item.is_some()
+            || a.targets.is_some()
+            || a.mapping.is_some();
+        if single || (a.grants.is_empty() && a.items.is_empty()) {
+            match self.target(
+                a.grant.as_deref(),
+                a.profile.as_deref(),
+                a.item,
+                a.mapping,
+                a.targets,
+                a.hint,
+            ) {
+                Ok(t) => targets.push(t),
+                Err(e) => return e,
+            }
+        }
+        for g in &a.grants {
+            match g.trim().parse::<GrantId>() {
+                Ok(g) => targets.push(Target::Grant(g)),
+                Err(_) => {
+                    return ToolOut::err(format!(
+                        "`grants` must hold grant_ids as returned by sesa. {REJECT_HINT}"
+                    ));
+                }
+            }
+        }
+        for i in a.items {
+            targets.push(Target::Item {
+                item: i.item,
+                mapping: i.mapping,
+            });
+        }
         let command = ExecCommand::Shell(a.command);
-        let mut spec = match target {
-            Target::Grant(g) => ExecSpec::for_grant(g, a.reason, command),
-            Target::Item { item, mapping } => ExecSpec::new(item, mapping, a.reason, command),
-            Target::Pick { targets, hint } => ExecSpec::itemless(targets, hint, a.reason, command),
+        let mut spec = if targets.len() == 1 {
+            match targets.remove(0) {
+                Target::Grant(g) => ExecSpec::for_grant(g, a.reason, command),
+                Target::Item { item, mapping } => ExecSpec::new(item, mapping, a.reason, command),
+                Target::Pick { targets, hint } => {
+                    ExecSpec::itemless(targets, hint, a.reason, command)
+                }
+            }
+        } else {
+            let parts = targets
+                .into_iter()
+                .map(|t| match t {
+                    Target::Grant(g) => sesa_client::AccessPart {
+                        grant: Some(g),
+                        ..Default::default()
+                    },
+                    Target::Item { item, mapping } => sesa_client::AccessPart {
+                        item: Some(item),
+                        mapping,
+                        ..Default::default()
+                    },
+                    Target::Pick { targets, hint } => sesa_client::AccessPart {
+                        mapping: targets,
+                        hint,
+                        ..Default::default()
+                    },
+                })
+                .collect();
+            ExecSpec::multi(parts, a.reason, command)
         };
-        spec.cwd = a.cwd.map(PathBuf::from);
+        let cwd = a.cwd.map(PathBuf::from);
+        spec.render = a
+            .files
+            .iter()
+            .map(|f| {
+                let t = PathBuf::from(&f.template);
+                let t = match &cwd {
+                    Some(c) if t.is_relative() => c.join(t),
+                    _ => t,
+                };
+                sesa_render::RenderSpec {
+                    template: t,
+                    target: f.target.as_ref().map(PathBuf::from),
+                }
+            })
+            .collect();
+        spec.cwd = cwd;
         spec.capture = true;
         spec.timeout = Some(Duration::from_secs(
             a.timeout_secs
@@ -850,7 +941,9 @@ impl State {
         spec.max_output = DEFAULT_MAX_OUTPUT;
         match run_with_secrets(&c, spec).await {
             Ok(ExecResult::Ran(o)) => {
-                self.record_use(&c, o.grant_id).await;
+                for g in &o.grants {
+                    self.record_use(&c, g.grant_id).await;
+                }
                 ran_result(&o)
             }
             Ok(ExecResult::Pending { request_id }) => pending(request_id),
@@ -859,6 +952,7 @@ impl State {
             Err(ExecError::Client(e)) => self.cerr(e),
             Err(e @ ExecError::Spawn { .. }) => ToolOut::err(e.to_string()),
             Err(ExecError::Io(e)) => ToolOut::err(format!("I/O error: {e}")),
+            Err(ExecError::Usage(m)) => ToolOut::err(m),
         }
     }
 }
@@ -927,11 +1021,15 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
     let mut data = json!({
         "status": "completed",
         "grant_id": o.grant_id,
+        "grant_ids": o.grants.iter().map(|g| g.grant_id).collect::<Vec<_>>(),
         "item": o.item_name,
         "output_mode": o.output_mode.as_str(),
         "timed_out": o.timed_out,
         "hint": HANDLE_HINT,
     });
+    if !o.warnings.is_empty() {
+        data["warnings"] = json!(o.warnings);
+    }
     let mut text = String::new();
     match o.output_mode {
         OutputMode::Masked => {
@@ -977,7 +1075,18 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
             }
         }
     }
-    text.push_str(&format!("grant_id: {}. {HANDLE_HINT}", o.grant_id));
+    if o.grants.len() > 1 {
+        text.push_str(&format!(
+            "grant_ids: {}. {HANDLE_HINT}",
+            o.grants
+                .iter()
+                .map(|g| g.grant_id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    } else {
+        text.push_str(&format!("grant_id: {}. {HANDLE_HINT}", o.grant_id));
+    }
     ToolOut {
         text,
         data,

@@ -11,6 +11,8 @@ publish.workspace = true
 sesa-core.workspace = true
 sesa-backend.workspace = true
 sesa-ipc = { path = "../sesa-ipc" }
+sesa-render = { path = "../sesa-render" }
+sesa-pty = { path = "../sesa-pty" }
 thiserror.workspace = true
 serde.workspace = true
 toml.workspace = true

@@ -59,6 +59,10 @@ impl MirrorJob {
     }
 }
 
+/// A missing `agent_*` field or grant block revokes only after a fresh server read this long
+/// after the first observation (guards against stale caches).
+pub const MISSING_CONFIRM_DELAY: Duration = Duration::from_secs(2);
+
 /// Interval of the periodic reverse check (in addition to backend events).
 pub const REVERSE_CHECK_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -325,18 +329,59 @@ impl Inner {
         let Ok(fields) = entry.backend.agent_fields(item_id).await else {
             return;
         };
+        // A MISSING field or block may be a stale cache (sync lag, a half-applied push): it
+        // only revokes after a fresh read from the server confirms it. An explicit
+        // `status: revoked` revokes at once.
+        let mut suspects: Vec<(Grant, sesa_core::model::Agent)> = Vec::new();
         for g in grants {
             let Ok(Some(agent)) = self.store.agent(g.agent_id) else {
                 continue;
             };
             match check_mirror(&g, &agent, &fields) {
+                MirrorCheck::StatusRevoked => {
+                    self.revoke_grant(g.id, "vault", false);
+                }
+                MirrorCheck::FieldMissing | MirrorCheck::BlockMissing => {
+                    suspects.push((g, agent));
+                }
+                MirrorCheck::Unreadable => {
+                    tracing::warn!(grant = %g.id, "mirror field is unreadable; not treated as revocation");
+                }
+                MirrorCheck::Intact => {}
+            }
+        }
+        if suspects.is_empty() {
+            return;
+        }
+        tokio::time::sleep(MISSING_CONFIRM_DELAY).await;
+        if entry.backend.status().await != BackendStatus::Unlocked {
+            return;
+        }
+        if let Err(e) = entry.backend.sync().await {
+            tracing::warn!("cannot confirm a missing grant block with a fresh read: {e}");
+            return;
+        }
+        let Ok(fresh) = entry.backend.agent_fields(item_id).await else {
+            return;
+        };
+        for (g, agent) in suspects {
+            // The grant may have changed (revoked, expired) while we waited.
+            let Ok(Some(cur)) = self.store.grant(g.id) else {
+                continue;
+            };
+            if cur.status != GrantStatus::Active {
+                continue;
+            }
+            match check_mirror(&cur, &agent, &fresh) {
                 c if c.is_revocation() => {
                     self.revoke_grant(g.id, "vault", false);
                 }
                 MirrorCheck::Unreadable => {
                     tracing::warn!(grant = %g.id, "mirror field is unreadable; not treated as revocation");
                 }
-                _ => {}
+                _ => {
+                    tracing::info!(grant = %g.id, "block was missing in the cache but is present after a fresh read; not revoked");
+                }
             }
         }
     }

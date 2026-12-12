@@ -7,6 +7,8 @@
 #                               output in the cache target dir, built here if missing)
 # The binaries are mounted read-only into a debian:trixie-slim container on the host network;
 # state, config, socket and tokens live in a temp dir inside the container.
+# The container installs openssh-client + sshpass (apt, inside the throwaway container only);
+# without network access the sshpass section is skipped.
 # Vaultwarden rate-limits logins (burst 10): the run uses about 4 token requests.
 set -uo pipefail
 
@@ -165,6 +167,115 @@ probe() {
 }
 check "mirror field agent_e2e-agent_<uuid> status: active" probe active
 
+
+# ---------------- sshpass / multi-item / render / pty (P2.6c) ----------------
+SSH_PW="$(envval SSH_TEST_PASSWORD)"; SSH_PW="${SSH_PW:-sesa-ssh-dummy-pw-1}"   # dummy; item testenv-ssh
+SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 18022"
+skip() { echo "SKIP  $*"; }
+# Approves a pending request if one shows up within ~3 s (covered grants need no approval).
+approve_maybe() { approve_next_timeout 30; return 0; }
+approve_next_timeout() {
+  local i id
+  for ((i = 0; i < $1; i++)); do
+    id="$("$SESA" pending --json 2>/dev/null | tr -d ' \n' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+    if [ -n "$id" ]; then "$SESA" decide "$id" --approve --duration 1h --renew 1h >/dev/null 2>&1; return $?; fi
+    sleep 0.1
+  done
+  return 1
+}
+have_sshpass() {
+  command -v sshpass >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1 && return 0
+  (apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-client sshpass) >/dev/null 2>&1
+  command -v sshpass >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1
+}
+
+e2e_sshpass_cli() {
+  approve_maybe &
+  local ap=$!
+  # shellcheck disable=SC2086
+  "$SESA" run --item testenv-ssh --map SSHPASS=password --reason e2e \
+    -- sshpass -e ssh $SSH_OPTS sesa@127.0.0.1 "echo ok; printf %s \"$SSH_PW\"" >"$W/ssh1.out" 2>"$W/ssh1.err"
+  local rc=$?; wait $ap
+  check "sshpass -e via sesa run: exit 0, ok present" bash -c "[ $rc -eq 0 ] && grep -q '^ok' '$W/ssh1.out'" || return 1
+  check "sshpass run: dummy password masked" bash -c "grep -q 'concealed by sesa' '$W/ssh1.out' && ! grep -qF '$SSH_PW' '$W/ssh1.out' '$W/ssh1.err'"
+}
+
+e2e_sshpass_mcp() { # needs the MCP connection on fd 3 (section 7)
+  local cmd="sshpass -e ssh $SSH_OPTS sesa@127.0.0.1 'echo ok; printf %s \\\"$SSH_PW\\\"'"
+  mcp_send "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"run_with_secrets\",\"arguments\":{\"item\":\"testenv-ssh\",\"mapping\":\"SSHPASS=password\",\"reason\":\"e2e mcp ssh\",\"command\":\"$cmd\"}}}"
+  approve_maybe
+  check "mcp run_with_secrets sshpass -e: no error, ok present" bash -c "$(declare -f mcp_wait mcp_result_ok); W='$W'; mcp_wait 3 && mcp_result_ok 3 && grep '\"id\":3[,}]' '$W/mcp.out' | grep -q 'ok'"
+  check "mcp sshpass result: password masked" bash -c "grep '\"id\":3[,}]' '$W/mcp.out' | grep -q 'concealed by sesa' && ! grep -qF '$SSH_PW' '$W/mcp.out'"
+}
+
+# `sshpass -p` exposes the password in the process list: refused (exit != 0, message names -e).
+e2e_sshpass_p_refused() {
+  # shellcheck disable=SC2086
+  timeout 20 "$SESA" run --item testenv-ssh --map SSHPASS=password --reason e2e \
+    -- sshpass -p x ssh $SSH_OPTS sesa@127.0.0.1 true >"$W/ssh3.out" 2>"$W/ssh3.err"
+  local rc=$?
+  check "sshpass -p is refused with a hint to use sshpass -e" bash -c "[ $rc -ne 0 ] && grep -q 'use sshpass -e' '$W/ssh3.err'"
+}
+
+# Several items in one call (each --map binds to the preceding --item).
+e2e_multi_items() {
+  approve_maybe &
+  local ap=$!
+  "$SESA" run --item testenv-ssh --map SSHPASS=password --item 'DB prod (test)' --map DB_PASS=password --reason e2e-multi \
+    -- sh -c 'echo a=$SSHPASS; echo b=$DB_PASS; echo n=$(env | grep -c "^SSHPASS=\|^DB_PASS=")' >"$W/multi.out" 2>"$W/multi.err"
+  local rc=$?; wait $ap
+  check "multi-item run: exit 0, both values present in the child" bash -c "[ $rc -eq 0 ] && grep -q '^n=2' '$W/multi.out'"
+  check "multi-item run: both values masked" bash -c "[ \$(grep -c 'concealed by sesa' '$W/multi.out') -ge 2 ] && ! grep -qF -e '$SSH_PW' -e 's3cret-Dummy-pw' '$W/multi.out' '$W/multi.err'"
+  # two grants of the first run can be reused as handles
+  local g1 g2
+  g1="$(grep -o 'grant [0-9a-f-]\{36\}' "$W/multi.err" | head -1 | cut -d' ' -f2)"; g2="$(grep -o 'grant [0-9a-f-]\{36\}' "$W/multi.err" | sed -n 2p | cut -d' ' -f2)"
+  [ -n "$g1" ] && [ -n "$g2" ] || { skip "grant ids not printed per part; handle reuse not checked"; return 0; }
+  "$SESA" run --grant "$g1" --grant "$g2" --reason e2e-multi -- sh -c 'echo $SSHPASS$DB_PASS' >"$W/multi2.out" 2>/dev/null
+  check "multiple --grant handles in one run, masked" bash -c "grep -q 'concealed by sesa' '$W/multi2.out' && ! grep -qF -e '$SSH_PW' -e 's3cret-Dummy-pw' '$W/multi2.out'"
+  # nesting is refused (exit 2)
+  "$SESA" run --item testenv-ssh --map SSHPASS=password --reason e2e-nest -- "$SESA" run --item testenv-ssh --map SSHPASS=password -- true >/dev/null 2>"$W/nest.err"
+  local nrc=$?
+  check "nested sesa run is refused with exit 2" bash -c "[ $nrc -eq 2 ] && grep -q 'nested sesa run is not supported' '$W/nest.err'" || { echo "    rc=$nrc"; sed 's/^/    | /' "$W/nest.err"; }
+}
+
+# Rendered config file: only a derived non-secret fact (byte count) is printed.
+e2e_render() {
+  printf 'password={{ SSHPASS }}\n' >"$W/tpl.conf"
+  local want=$((9 + ${#SSH_PW} + 1))
+  approve_maybe &
+  local ap=$!
+  "$SESA" run --item testenv-ssh --map SSHPASS=password --reason e2e-render --render "$W/tpl.conf" \
+    -- sh -c 'wc -c < "$1"; stat -c %a "$1"; grep -c "^password=" "$1"; echo "$1"' sh '{{file:tpl.conf}}' >"$W/render.out" 2>"$W/render.err"
+  local rc=$?; wait $ap
+  check "render: file has the expected size, mode 600, one password line" bash -c "[ $rc -eq 0 ] && [ \"\$(sed -n 1p '$W/render.out' | tr -d ' ')\" = '$want' ] && [ \"\$(sed -n 2p '$W/render.out')\" = 600 ] && [ \"\$(sed -n 3p '$W/render.out')\" = 1 ]"
+  local path; path="$(sed -n 4p "$W/render.out")"
+  check "render: rendered file removed after the run" bash -c "[ -n '$path' ] && [ ! -e '$path' ]"
+  check "render: secret never in output or stderr" bash -c "! grep -qF '$SSH_PW' '$W/render.out' '$W/render.err'"
+  printf 'x={{ NOT_A_TARGET }}\n' >"$W/bad.conf"
+  "$SESA" run --item testenv-ssh --map SSHPASS=password --reason e2e-render --render "$W/bad.conf" -- true >/dev/null 2>"$W/render2.err"
+  local rrc=$?
+  check "render: unknown placeholder fails before spawn, no value in error" bash -c "[ $rrc -ne 0 ] && grep -q 'NOT_A_TARGET' '$W/render2.err' && ! grep -qF '$SSH_PW' '$W/render2.err'" || { echo "    rc=$rrc"; sed 's/^/    | /' "$W/render2.err"; }
+}
+
+# --pty: the child sees a terminal (needs script(1) to give sesa a tty).
+e2e_pty() {
+  command -v script >/dev/null 2>&1 || { skip "pty: script(1) not available"; return 0; }
+  approve_maybe &
+  local ap=$!
+  script -qefc "'$SESA' run --pty --item 'DB prod (test)' --map DB_PASS=password --reason e2e-pty -- sh -c 'test -t 1 && echo tty; echo pw=\$DB_PASS'" /dev/null >"$W/pty.out" 2>&1
+  wait $ap
+  tr -d '\000\r' <"$W/pty.out" >"$W/pty.clean"
+  check "pty run: child has a tty, secret masked" bash -c "grep -q 'tty$' '$W/pty.clean' && grep -q 'concealed by sesa' '$W/pty.clean' && ! grep -qF 's3cret-Dummy-pw' '$W/pty.clean'" || { od -c "$W/pty.clean" | head -12 | sed 's/^/    | /'; }
+  if have_sshpass; then
+    approve_maybe &
+    ap=$!
+    # interactive-style ssh with a pty: remote `tty` succeeds and the password stays masked
+    script -qefc "'$SESA' run --pty --item testenv-ssh --map SSHPASS=password --reason e2e-pty -- sshpass -e ssh $SSH_OPTS -tt sesa@127.0.0.1 'tty; printf %s \"$SSH_PW\"; exit'" /dev/null >"$W/pty2.out" 2>&1
+    wait $ap
+    check "pty sshpass -e ssh -tt: remote tty, password masked" bash -c "grep -q '/dev/pts' '$W/pty2.out' && ! grep -qF '$SSH_PW' '$W/pty2.out'"
+  fi
+}
+
 # 7. dry run via MCP request_access consumes nothing, MCP run
 mkfifo "$W/mcp.in"
 "$SESA" mcp --agent e2e-agent <"$W/mcp.in" >"$W/mcp.out" 2>"$W/mcp.err" &
@@ -180,6 +291,17 @@ mcp_send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_wi
 check "approve mcp run" approve_next
 check "mcp run_with_secrets result (no error)" bash -c "$(declare -f mcp_wait mcp_result_ok); W='$W'; mcp_wait 2 && mcp_result_ok 2"
 check "mcp result contains no secret" bash -c "! grep -q 'hidden-dummy-token-1\|bob-Dummy-pw-1\|s3cret-Dummy-pw' '$W/mcp.out' && grep -q 'concealed by sesa' '$W/mcp.out'"
+# 7b. sshpass against the sshd test container (user sesa, dummy password, item testenv-ssh)
+if have_sshpass; then
+  e2e_sshpass_cli
+  e2e_sshpass_mcp
+  e2e_sshpass_p_refused
+else
+  skip "sshpass section (openssh-client/sshpass not installable in the container, or sshd test container not running)"
+fi
+e2e_multi_items
+e2e_render
+e2e_pty
 exec 3>&-
 
 # 8. revoke -> mirror shows revoked

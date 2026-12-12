@@ -7,10 +7,12 @@ members = [
   "crates/sesa-backend",
   "crates/sesa-backend-sdk",
   "crates/sesa-ipc",
+  "crates/sesa-pty",
   "crates/sesa-client",
   "crates/sesad",
   "crates/sesa-cli",
   "crates/sesa-mcp",
+  "crates/sesa-render",
 ]
 
 [workspace.package]

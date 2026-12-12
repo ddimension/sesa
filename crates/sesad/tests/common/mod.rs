@@ -306,6 +306,7 @@ impl Client {
             command_pattern: None,
             extend_grant: None,
             item: None,
+            groups: Default::default(),
         })
         .await
     }
@@ -330,6 +331,7 @@ impl Client {
                 command_pattern: command_pattern.map(str::to_owned),
                 extend_grant: None,
                 item: None,
+                groups: Default::default(),
             })
             .await;
         assert_eq!(r, Response::Ok);
@@ -346,6 +348,8 @@ impl Client {
             dry_run: false,
             grant: None,
             hint: None,
+            parts: Default::default(),
+            renders: Default::default(),
         })
         .await
     }
@@ -361,6 +365,8 @@ impl Client {
             dry_run: true,
             grant: None,
             hint: None,
+            parts: Default::default(),
+            renders: Default::default(),
         })
         .await
     }
@@ -376,6 +382,8 @@ impl Client {
             dry_run: false,
             grant: None,
             hint: None,
+            parts: Default::default(),
+            renders: Default::default(),
         })
         .await
     }
@@ -397,6 +405,8 @@ impl Client {
             dry_run: false,
             grant: Some(grant),
             hint: None,
+            parts: Default::default(),
+            renders: Default::default(),
         })
         .await
     }
@@ -418,6 +428,8 @@ impl Client {
             dry_run: false,
             grant: None,
             hint: hint.map(str::to_owned),
+            parts: Default::default(),
+            renders: Default::default(),
         })
         .await
     }
@@ -442,6 +454,7 @@ impl Client {
             command_pattern: None,
             extend_grant: extend,
             item: item.map(str::to_owned),
+            groups: Default::default(),
         })
         .await
     }

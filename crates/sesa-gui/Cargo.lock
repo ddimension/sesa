@@ -3628,6 +3628,8 @@ dependencies = [
  "sesa-backend",
  "sesa-core",
  "sesa-ipc",
+ "sesa-pty",
+ "sesa-render",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
@@ -3689,6 +3691,23 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "sesa-pty"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "tokio",
+]
+
+[[package]]
+name = "sesa-render"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "rand 0.9.5",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

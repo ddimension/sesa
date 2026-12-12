@@ -1,0 +1,15 @@
+[package]
+name = "sesa-pty"
+description = "Run a command on a pseudo terminal with filtered output (sesa run --pty)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time", "process", "signal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

@@ -26,6 +26,10 @@ sesa login <account>                      # unlock
 sesa approve                              # approver terminal
 sesa pair --name my-agent                 # agent side; approve the request
 sesa run --item "prod db" --map DB_PASS=password --reason "migrate" -- ./migrate.sh
+# several items in one call (one combined approval), interactive terminal, rendered config file:
+sesa run --item netbox --map NETBOX_TOKEN=password --item switch --map SWITCH_PASS=password -- netboxctl sync
+sesa run --pty --item host --map SSHPASS=password -- sshpass -e ssh admin@host
+sesa run --item "prod db" --map DB_PASS=password --render app.conf.tpl -- ./migrate --config '{{file:app.conf.tpl}}'
 claude mcp add sesa -- sesa mcp --token-file ~/.config/sesa/my-agent.token   # MCP, see docs/integration/claude-code.md
 ```
 

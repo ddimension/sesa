@@ -178,9 +178,10 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 hint,
                 mode,
                 command,
+                renders,
                 ..
             } => format!(
-                "pick an item for [{}]{}{}{}",
+                "pick an item for [{}]{}{}{}{}",
                 targets
                     .iter()
                     .map(|t| match &t.selector {
@@ -200,7 +201,53 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 command
                     .as_deref()
                     .map(|c| format!(" cmd: {}", clean(c)))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                renders_note(renders)
+            ),
+            PendingKind::Multi {
+                parts,
+                pick_targets,
+                mode,
+                command,
+                renders,
+                ..
+            } => format!(
+                "{} parts: {}{}{}{}",
+                parts.len() + usize::from(!pick_targets.is_empty()),
+                parts
+                    .iter()
+                    .map(|p| format!(
+                        "{} [{}]{}",
+                        p.item_display.clone().unwrap_or_else(|| p.item.to_string()),
+                        mapping_names(&p.mapping),
+                        if p.why.is_none() { " (covered)" } else { "" }
+                    ))
+                    .chain(
+                        (!pick_targets.is_empty())
+                            .then(|| {
+                                format!(
+                                    "pick item for [{}]",
+                                    pick_targets
+                                        .iter()
+                                        .map(|t| t.target.clone())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            })
+                            .into_iter()
+                    )
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                if *mode == AccessMode::Reveal {
+                    " REVEAL"
+                } else {
+                    ""
+                },
+                renders_note(renders),
+                command
+                    .as_deref()
+                    .map(|c| format!(" cmd: {}", crate::cmd::approve::clean(c)))
+                    .unwrap_or_default(),
             ),
             PendingKind::Access {
                 item,
@@ -210,9 +257,10 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 why,
                 command,
                 existing_grants,
+                renders,
                 ..
             } => format!(
-                "{} [{}]{} ({}){}{}",
+                "{} [{}]{} ({}){}{}{}",
                 item_display.clone().unwrap_or_else(|| item.to_string()),
                 mapping_names(mapping),
                 if *mode == AccessMode::Reveal {
@@ -225,6 +273,7 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                     .as_deref()
                     .map(|c| format!(" cmd: {}", crate::cmd::approve::clean(c)))
                     .unwrap_or_default(),
+                renders_note(renders),
                 if existing_grants.is_empty() {
                     String::new()
                 } else {
@@ -249,6 +298,23 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
     }
     print!("{}", table(&rows));
     Ok(EXIT_OK)
+}
+
+/// ` renders N file(s): a, b` for listings (template names only), empty without renders.
+pub fn renders_note(renders: &[String]) -> String {
+    if renders.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " renders {} file(s): {}",
+            renders.len(),
+            renders
+                .iter()
+                .map(|r| crate::cmd::approve::clean(r))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
 }
 
 /// `TARGET<-selector` list; values never appear.
@@ -283,6 +349,15 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         command_pattern: a.command_pattern,
         extend_grant,
         item: a.item,
+        groups: a
+            .group
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| sesa_client::PickGroup {
+                item: c[0].clone(),
+                mapping: c[1].clone(),
+            })
+            .collect(),
     })
     .await?;
     if ctx.json {
@@ -310,6 +385,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             renew: a.renew,
             mapping: a.map,
             item: a.item,
+            group: a.group,
             extend: a.extend,
             note: a.note,
             output_mode: a.output_mode,

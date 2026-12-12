@@ -21,8 +21,8 @@ use sesa_core::model::{
 use sesa_core::policy::ApprovalReason;
 use sesa_core::token::AgentToken;
 use sesa_ipc::proto::{
-    ApprovalOutcome, ErrorCode, Event, PendingApproval, PendingKind, Response, SecretValue,
-    TargetHint,
+    ApprovalOutcome, ErrorCode, Event, PendingApproval, PendingKind, PendingPart, PickGroup,
+    Response, SecretValue, TargetHint,
 };
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -57,6 +57,8 @@ pub struct ApproverGrantOpts {
     pub extend_grant: Option<GrantId>,
     /// Item chosen for an item-less request (reference string).
     pub item: Option<String>,
+    /// Items chosen for an item-less request with several targets (one per group).
+    pub groups: Vec<sesa_ipc::proto::PickGroup>,
 }
 
 /// What the broker remembers about an access request.
@@ -72,6 +74,8 @@ pub struct AccessCtx {
     pub dry_run: bool,
     /// The grant handle the agent named (`access --grant`), if any.
     pub grant: Option<GrantId>,
+    /// Template names of the files to render (`--render`); names only.
+    pub renders: Vec<String>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -87,6 +91,33 @@ pub struct PickCtx {
     pub command: Option<String>,
     pub dry_run: bool,
     pub created_at: DateTime<Utc>,
+    pub renders: Vec<String>,
+}
+
+/// One part of a multi-part request.
+#[derive(Debug, Clone)]
+pub struct MultiPart {
+    pub ctx: AccessCtx,
+    /// `Some`: already covered by this live grant; `None`: needs approval for `why`.
+    pub covered: Option<GrantId>,
+    pub why: ApprovalReason,
+}
+
+/// What the broker remembers about a multi-part request until it is decided.
+#[derive(Debug, Clone)]
+pub struct MultiCtx {
+    pub id: RequestId,
+    pub agent_id: AgentId,
+    pub caller: CallerContext,
+    pub reason: String,
+    pub mode: AccessMode,
+    pub command: Option<String>,
+    pub dry_run: bool,
+    pub created_at: DateTime<Utc>,
+    pub renders: Vec<String>,
+    pub parts: Vec<MultiPart>,
+    /// Merged item-less part (targets of all item-less parts), if any.
+    pub pick: Option<PickCtx>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +128,14 @@ pub enum EntryKind {
     },
     /// Item-less request waiting for the approver's item and mapping.
     PickItem { ctx: Box<PickCtx> },
+    /// Combined request with several parts.
+    Multi { ctx: Box<MultiCtx> },
+    /// An approved multi-part request: every part with the grant that serves it
+    /// (`None`: re-check the handle at serve time).
+    MultiApproved {
+        agent_id: AgentId,
+        parts: Vec<(AccessCtx, Option<GrantId>)>,
+    },
     Pairing {
         display_name: String,
         /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
@@ -196,7 +235,15 @@ impl Broker {
         match (&e.kind, owner) {
             (EntryKind::Access { ctx, .. }, Some(a)) if ctx.req.agent_id != a => None,
             (EntryKind::PickItem { ctx }, Some(a)) if ctx.agent_id != a => None,
-            (EntryKind::Access { .. } | EntryKind::PickItem { .. }, None)
+            (EntryKind::Multi { ctx }, Some(a)) if ctx.agent_id != a => None,
+            (EntryKind::MultiApproved { agent_id, .. }, Some(a)) if *agent_id != a => None,
+            (
+                EntryKind::Access { .. }
+                | EntryKind::PickItem { .. }
+                | EntryKind::Multi { .. }
+                | EntryKind::MultiApproved { .. },
+                None,
+            )
             | (EntryKind::Pairing { .. }, Some(_)) => None,
             _ => Some(e.tx.subscribe()),
         }
@@ -261,7 +308,18 @@ fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
             ev.item = Some(ctx.display.clone());
         }
         EntryKind::PickItem { ctx } => ev.agent_id = Some(ctx.agent_id),
+        EntryKind::Multi { ctx } => ev.agent_id = Some(ctx.agent_id),
+        EntryKind::MultiApproved { agent_id, .. } => ev.agent_id = Some(*agent_id),
         EntryKind::Pairing { .. } => {}
+    }
+}
+
+/// `; renders=a,b` for the audit detail (template names only), empty without renders.
+fn render_note(renders: &[String]) -> String {
+    if renders.is_empty() {
+        String::new()
+    } else {
+        format!("; renders={}", renders.join(","))
     }
 }
 
@@ -333,13 +391,14 @@ impl Inner {
                 command: ctx.req.command.clone(),
                 grant: ctx.grant,
                 existing_grants: self.existing_handles(&ctx),
+                renders: ctx.renders.clone(),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.req.agent_id);
         ev.item = Some(ctx.display.clone());
         ev.caller = Some(ctx.req.caller.summary());
-        ev.detail = Some(reason_text(why).to_owned());
+        ev.detail = Some(format!("{}{}", reason_text(why), render_note(&ctx.renders)));
         self.audit.record(ev);
         self.broker.insert(
             pending.clone(),
@@ -400,22 +459,101 @@ impl Inner {
                 mode: ctx.mode,
                 command: ctx.command.clone(),
                 needs_item_pick: true,
+                renders: ctx.renders.clone(),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
         ev.caller = Some(ctx.caller.summary());
         ev.detail = Some(format!(
-            "item-less request, targets={}",
+            "item-less request, targets={}{}",
             ctx.targets
                 .iter()
                 .map(|t| t.target.as_str())
                 .collect::<Vec<_>>()
-                .join(",")
+                .join(","),
+            render_note(&ctx.renders)
         ));
         self.audit.record(ev);
         self.broker
             .insert(pending.clone(), EntryKind::PickItem { ctx: Box::new(ctx) });
+        let _ = self.events.send(Event::NewApprovalRequest {
+            pending: Box::new(pending),
+        });
+        self.schedule_timeout(id);
+        id
+    }
+
+    /// Registers a combined multi-part request and notifies approvers.
+    pub fn submit_multi(self: &Arc<Self>, ctx: MultiCtx, agent_name: &str) -> RequestId {
+        let now = self.clock.now();
+        let id = ctx.id;
+        let parts: Vec<PendingPart> = ctx
+            .parts
+            .iter()
+            .map(|p| PendingPart {
+                item: p.ctx.resolved.clone().into(),
+                item_display: Some(p.ctx.display.clone()),
+                mapping: p.ctx.req.mapping.clone(),
+                grant: p.ctx.grant,
+                why: p.covered.is_none().then_some(p.why),
+            })
+            .collect();
+        let pick_targets: Vec<TargetHint> = ctx
+            .pick
+            .iter()
+            .flat_map(|p| p.targets.iter())
+            .map(|t| TargetHint {
+                target: t.target.to_string(),
+                selector: t.selector.as_ref().map(ToString::to_string),
+            })
+            .collect();
+        let pending = PendingApproval {
+            id,
+            agent_name: agent_name.to_owned(),
+            caller: ctx.caller.clone(),
+            created_at: now,
+            expires_at: now
+                + chrono::Duration::seconds(
+                    i64::try_from(self.cfg().policy.approval_timeout_secs)
+                        .unwrap_or(i64::MAX / 1000),
+                ),
+            kind: PendingKind::Multi {
+                agent_id: ctx.agent_id,
+                needs_item_pick: !pick_targets.is_empty(),
+                pick_targets,
+                parts,
+                hint: ctx.pick.as_ref().and_then(|p| p.hint.clone()),
+                reason: ctx.reason.clone(),
+                mode: ctx.mode,
+                command: ctx.command.clone(),
+                renders: ctx.renders.clone(),
+            },
+        };
+        let mut ev = self.ev(AuditKind::ApprovalRequested);
+        ev.agent_id = Some(ctx.agent_id);
+        ev.caller = Some(ctx.caller.summary());
+        ev.detail = Some(format!(
+            "multi-part request, {} part(s) ({} need approval){}{}",
+            ctx.parts.len() + usize::from(ctx.pick.is_some()),
+            ctx.parts.iter().filter(|p| p.covered.is_none()).count()
+                + usize::from(ctx.pick.is_some()),
+            ctx.pick
+                .as_ref()
+                .map(|p| format!(
+                    ", item-less targets={}",
+                    p.targets
+                        .iter()
+                        .map(|t| t.target.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ))
+                .unwrap_or_default(),
+            render_note(&ctx.renders)
+        ));
+        self.audit.record(ev);
+        self.broker
+            .insert(pending.clone(), EntryKind::Multi { ctx: Box::new(ctx) });
         let _ = self.events.send(Event::NewApprovalRequest {
             pending: Box::new(pending),
         });
@@ -481,6 +619,7 @@ impl Inner {
             },
             Outcome::Approved { grant_id, .. } => match self.broker.claim(id) {
                 Some(EntryKind::Access { ctx, .. }) => self.serve_approved(&ctx, grant_id).await,
+                Some(EntryKind::MultiApproved { parts, .. }) => self.serve_multi(parts).await,
                 _ => Response::AccessDenied {
                     reason: "decision was already delivered".into(),
                 },
@@ -626,29 +765,167 @@ impl Inner {
                 }
             }
             EntryKind::PickItem { ctx } => {
-                let ac = match self
-                    .pick_to_access_ctx(ctx, opts.item.as_deref(), mapping.as_deref())
-                    .await
-                {
+                let groups = decision_groups(&opts, mapping.as_deref());
+                let acs = match self.pick_groups_to_ctxs(ctx, groups).await {
                     Ok(c) => c,
                     Err(r) => return r,
                 };
                 let why = ApprovalReason::NoGrant;
-                match self.approve_access(
-                    &ac, why, duration, renew_secs, None, bindings, note, opts, now,
-                ) {
-                    Ok(o) => {
-                        self.broker.replace_kind(
-                            id,
-                            EntryKind::Access {
-                                ctx: Box::new(ac),
-                                why,
-                            },
-                        );
-                        (o, None)
+                for ac in &acs {
+                    if let Err(r) = self.precheck(ac, why, duration, note.as_deref()) {
+                        return r;
                     }
-                    Err(r) => return r,
                 }
+                if acs.len() == 1 {
+                    let ac = acs.into_iter().next().unwrap_or_else(|| unreachable!());
+                    match self.approve_access(
+                        &ac, why, duration, renew_secs, None, bindings, note, opts, now,
+                    ) {
+                        Ok(o) => {
+                            self.broker.replace_kind(
+                                id,
+                                EntryKind::Access {
+                                    ctx: Box::new(ac),
+                                    why,
+                                },
+                            );
+                            (o, None)
+                        }
+                        Err(r) => return r,
+                    }
+                } else {
+                    let mut parts = Vec::new();
+                    for ac in acs {
+                        match self.approve_access(
+                            &ac,
+                            why,
+                            duration,
+                            renew_secs,
+                            None,
+                            bindings.clone(),
+                            note.clone(),
+                            opts.clone(),
+                            now,
+                        ) {
+                            Ok(Outcome::Approved { grant_id, .. }) => parts.push((ac, grant_id)),
+                            Ok(_) => unreachable!(),
+                            Err(r) => return r,
+                        }
+                    }
+                    self.broker.replace_kind(
+                        id,
+                        EntryKind::MultiApproved {
+                            agent_id: ctx.agent_id,
+                            parts,
+                        },
+                    );
+                    (
+                        Outcome::Approved {
+                            grant_id: None,
+                            agent_id: None,
+                        },
+                        None,
+                    )
+                }
+            }
+            EntryKind::Multi { ctx } => {
+                if opts.extend_grant.is_some() {
+                    return bad("extending a grant is not supported for multi-part requests");
+                }
+                if mapping.is_some() && ctx.pick.is_none() {
+                    return bad("a narrowed mapping is not supported for multi-part requests");
+                }
+                let picks = match &ctx.pick {
+                    Some(p) => {
+                        let groups = decision_groups(&opts, mapping.as_deref());
+                        match self.pick_groups_to_ctxs(p, groups).await {
+                            Ok(c) => c,
+                            Err(r) => return r,
+                        }
+                    }
+                    None if opts.item.is_some() || !opts.groups.is_empty() => {
+                        return bad("this request has no item-less targets to pick an item for");
+                    }
+                    None => Vec::new(),
+                };
+                if let Err(r) = check_unique_targets(
+                    ctx.parts
+                        .iter()
+                        .map(|p| &p.ctx.req.mapping)
+                        .chain(picks.iter().map(|c| &c.req.mapping)),
+                ) {
+                    return r;
+                }
+                for p in ctx.parts.iter().filter(|p| p.covered.is_none()) {
+                    if let Err(r) = self.precheck(&p.ctx, p.why, duration, note.as_deref()) {
+                        return r;
+                    }
+                }
+                for ac in &picks {
+                    if let Err(r) =
+                        self.precheck(ac, ApprovalReason::NoGrant, duration, note.as_deref())
+                    {
+                        return r;
+                    }
+                }
+                let mut parts: Vec<(AccessCtx, Option<GrantId>)> = Vec::new();
+                for p in &ctx.parts {
+                    if let Some(g) = p.covered {
+                        parts.push((p.ctx.clone(), Some(g)));
+                        continue;
+                    }
+                    match self.approve_access(
+                        &p.ctx,
+                        p.why,
+                        duration,
+                        renew_secs,
+                        None,
+                        bindings.clone(),
+                        note.clone(),
+                        opts.clone(),
+                        now,
+                    ) {
+                        Ok(Outcome::Approved { grant_id, .. }) => {
+                            parts.push((p.ctx.clone(), grant_id));
+                        }
+                        Ok(_) => unreachable!(),
+                        Err(r) => return r,
+                    }
+                }
+                for ac in picks {
+                    match self.approve_access(
+                        &ac,
+                        ApprovalReason::NoGrant,
+                        duration,
+                        renew_secs,
+                        None,
+                        bindings.clone(),
+                        note.clone(),
+                        opts.clone(),
+                        now,
+                    ) {
+                        Ok(Outcome::Approved { grant_id, .. }) => parts.push((ac, grant_id)),
+                        Ok(_) => unreachable!(),
+                        Err(r) => return r,
+                    }
+                }
+                self.broker.replace_kind(
+                    id,
+                    EntryKind::MultiApproved {
+                        agent_id: ctx.agent_id,
+                        parts,
+                    },
+                );
+                (
+                    Outcome::Approved {
+                        grant_id: None,
+                        agent_id: None,
+                    },
+                    None,
+                )
+            }
+            EntryKind::MultiApproved { .. } => {
+                return err(ErrorCode::Conflict, "request is already decided");
             }
         };
         self.broker.resolve(id, result.0, result.1, now);
@@ -821,74 +1098,151 @@ impl Inner {
     }
 }
 
+/// The approver's item choices of a decision as groups (`groups`, else the single
+/// `item` + `mapping`).
+fn decision_groups(opts: &ApproverGrantOpts, mapping: Option<&str>) -> Vec<(String, String)> {
+    if !opts.groups.is_empty() {
+        return opts
+            .groups
+            .iter()
+            .map(|g: &PickGroup| (g.item.clone(), g.mapping.clone()))
+            .collect();
+    }
+    match (&opts.item, mapping) {
+        (Some(i), Some(m)) => vec![(i.clone(), m.to_owned())],
+        _ => Vec::new(),
+    }
+}
+
+/// Explicit target names must be unique across the mappings of a multi-part request
+/// (`*` wildcards expand later and are checked when the values arrive).
+pub(crate) fn check_unique_targets<'a>(
+    mappings: impl Iterator<Item = &'a Mapping>,
+) -> Result<(), Response> {
+    let mut seen = std::collections::HashSet::new();
+    for m in mappings {
+        for e in m.entries() {
+            if e.selector == sesa_core::selector::FieldSelector::All {
+                continue;
+            }
+            if !seen.insert(e.target.as_str().to_owned()) {
+                return Err(bad(format!(
+                    "environment target {} appears more than once in the request",
+                    e.target
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Inner {
-    /// Validates the approver's choice for an item-less request and turns it into the access
-    /// context of an ordinary approval.
-    async fn pick_to_access_ctx(
+    /// Checks the approver-independent conditions of approving `ctx` (so a multi-part
+    /// approval fails before it creates any grant).
+    fn precheck(
+        &self,
+        ctx: &AccessCtx,
+        why: ApprovalReason,
+        duration: GrantDuration,
+        note: Option<&str>,
+    ) -> Result<(), Response> {
+        if why == ApprovalReason::LeaseExpired {
+            return Ok(());
+        }
+        if ctx.reprompt && note != Some(REPROMPT_NOTE) {
+            return Err(bad(format!(
+                "item \"{}\" requires a master password re-prompt; approve with note \"{REPROMPT_NOTE}\"",
+                ctx.display
+            )));
+        }
+        self.cfg()
+            .policy
+            .check_duration(duration)
+            .map_err(|e| bad(e.to_string()))
+    }
+
+    /// Validates the approver's choice for an item-less request (one or several `(item,
+    /// mapping)` groups) and turns each group into the access context of an ordinary approval.
+    /// Every requested target must be mapped in exactly one group.
+    async fn pick_groups_to_ctxs(
         &self,
         p: &PickCtx,
-        item: Option<&str>,
-        mapping: Option<&str>,
-    ) -> Result<AccessCtx, Response> {
-        let (Some(item), Some(mapping)) = (item, mapping) else {
+        groups: Vec<(String, String)>,
+    ) -> Result<Vec<AccessCtx>, Response> {
+        if groups.is_empty() {
             return Err(bad(
                 "this request needs an item and a mapping (item + mapping in the decision)",
             ));
-        };
-        let input: sesa_core::item_ref::ItemRefInput = item
-            .parse()
-            .map_err(|e| bad(format!("invalid item reference: {e}")))?;
-        let (account, _backend, summary, resolved) = match self.resolve_item(input).await {
-            Ok(r) => r,
-            Err(Response::AccessDenied { reason }) => {
-                return Err(err(ErrorCode::Locked, reason));
-            }
-            Err(r) => return Err(r),
-        };
-        let m = Mapping::parse_with_prefix(mapping, Some(&env_slug(&summary.name)))
-            .map_err(|e| bad(format!("invalid mapping: {e}")))?;
-        if m.touches_agent_field() {
-            return Err(bad("mapping must not include agent_* fields"));
         }
-        crate::access::check_fields(&m, &summary).map_err(bad)?;
+        let mut out = Vec::new();
+        let mut mapped: Vec<String> = Vec::new();
+        for (item, mapping) in &groups {
+            let input: sesa_core::item_ref::ItemRefInput = item
+                .parse()
+                .map_err(|e| bad(format!("invalid item reference: {e}")))?;
+            let (account, _backend, summary, resolved) = match self.resolve_item(input).await {
+                Ok(r) => r,
+                Err(Response::AccessDenied { reason }) => {
+                    return Err(err(ErrorCode::Locked, reason));
+                }
+                Err(r) => return Err(r),
+            };
+            let m = Mapping::parse_with_prefix(mapping, Some(&env_slug(&summary.name)))
+                .map_err(|e| bad(format!("invalid mapping: {e}")))?;
+            if m.touches_agent_field() {
+                return Err(bad("mapping must not include agent_* fields"));
+            }
+            crate::access::check_fields(&m, &summary).map_err(bad)?;
+            if let Some(e) = m
+                .entries()
+                .iter()
+                .find(|e| !p.targets.iter().any(|t| t.target == e.target))
+            {
+                return Err(bad(format!(
+                    "target {} was not requested by the agent",
+                    e.target
+                )));
+            }
+            for e in m.entries() {
+                if mapped.iter().any(|t| t == e.target.as_str()) {
+                    return Err(bad(format!(
+                        "target {} is mapped more than once in the decision",
+                        e.target
+                    )));
+                }
+                mapped.push(e.target.as_str().to_owned());
+            }
+            out.push(AccessCtx {
+                req: AccessRequest {
+                    id: p.id,
+                    agent_id: p.agent_id,
+                    item: resolved.clone().into(),
+                    mapping: m,
+                    reason: p.reason.clone(),
+                    mode: p.mode,
+                    caller: p.caller.clone(),
+                    created_at: p.created_at,
+                    command: p.command.clone(),
+                },
+                account,
+                item_id: summary.id,
+                resolved,
+                display: summary.name,
+                reprompt: summary.reprompt,
+                dry_run: p.dry_run,
+                grant: None,
+                renders: p.renders.clone(),
+            });
+        }
         for t in &p.targets {
-            if !m.entries().iter().any(|e| e.target == t.target) {
+            if !mapped.iter().any(|m| m == t.target.as_str()) {
                 return Err(bad(format!(
                     "target {} of the request is not mapped to a field",
                     t.target
                 )));
             }
         }
-        if let Some(e) = m
-            .entries()
-            .iter()
-            .find(|e| !p.targets.iter().any(|t| t.target == e.target))
-        {
-            return Err(bad(format!(
-                "target {} was not requested by the agent",
-                e.target
-            )));
-        }
-        Ok(AccessCtx {
-            req: AccessRequest {
-                id: p.id,
-                agent_id: p.agent_id,
-                item: resolved.clone().into(),
-                mapping: m,
-                reason: p.reason.clone(),
-                mode: p.mode,
-                caller: p.caller.clone(),
-                created_at: p.created_at,
-                command: p.command.clone(),
-            },
-            account,
-            item_id: summary.id,
-            resolved,
-            display: summary.name,
-            reprompt: summary.reprompt,
-            dry_run: p.dry_run,
-            grant: None,
-        })
+        Ok(out)
     }
 }
 

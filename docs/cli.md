@@ -88,11 +88,35 @@ sesa mcp  [--agent NAME | --key-file F | --token-file F]
 sesa run  --item REF --map M --reason "why" [--no-mask] [--no-wait] [--quiet] -- CMD ARGS...
 sesa run  --grant ID -- CMD ARGS...                 # reuse an approval by its grant id
 sesa run  --map DB_USER,DB_PASS --hint netbox --reason R -- CMD   # item-less: the approver picks the item
+sesa run  --grant G1 --grant G2 -- CMD                           # several approvals in ONE call
+sesa run  --item A --map NETBOX_TOKEN=password --item B --map SWITCH_PASS=password --reason R -- CMD
+sesa run  --pty ... -- CMD                                      # command on a pseudo terminal
+sesa run  --render app.conf.tpl[:app.conf] ... -- CMD --config '{{file:app.conf.tpl}}'
 sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
 sesa renew | sesa my-grants
 ```
 
 `sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
+
+#### Several grants or items in one call
+
+`--grant` may be repeated, and `--item` with its `--map` may be repeated (each `--map` binds to the preceding `--item`; a `--map` without a preceding `--item` is an item-less group). Grants, item groups and item-less groups can be mixed. The daemon evaluates every part on its own; if any part needs approval the approver gets **one combined request** that lists all parts (parts already covered by a live grant are shown as such) and one decision approves or denies all of it. Every approved item gets its own new grant (`sesa: grant <id>` is printed once per part); the values of all parts end up in the one environment of CMD and in the masker. Environment target names must be unique across all parts (a duplicate is rejected). Item-less targets of the combined request may come from different items: `sesa approve` offers `[p]` repeatedly for the still open targets, headless `sesa approve <id> --group ITEM MAPPING --group ITEM2 MAPPING2` (also `sesa decide`). `sesa get` takes a single item/grant only. In MCP the same is `run_with_secrets { grants: [...], items: [{item, mapping}, ...] }`.
+
+#### Nesting is refused
+
+Never run `sesa run` inside `sesa run` (or `run_with_secrets`): the command of a run gets `SESA_RUN_DEPTH=1`, and an inner `sesa run` (that variable set, or a `sesa run`/`sesa mcp` among its ancestor processes) exits 2 with `nested sesa run is not supported: pass several --grant/--item to one sesa run`.
+
+#### `--pty`
+
+`sesa run --pty -- CMD` runs CMD on a pseudo terminal: sesa's own stdin and stdout must be terminals (otherwise exit 2); the MCP server never uses a pty. CMD gets the slave as stdin/stdout/stderr and as controlling terminal (own session), the window size is copied and `SIGWINCH` is forwarded; sesa's terminal is put into raw mode and restored on every exit path (also after a panic or a signal). **stdout and stderr are merged** (a terminal has one output stream) and pass through the masker; what you type is passed on **unmasked** to CMD (the terminal echo of a typed secret is masked like any other output). The exit code is propagated. Only output mode `masked` works with `--pty`; `--no-mask` and the modes `exit-code-only`/`none` are errors (a terminal session would show the output). `sshpass -e ssh host` with `--pty` is the usual interactive use.
+
+#### `--render`: config files with secrets
+
+`--render TEMPLATE[:TARGET]` (repeatable; MCP: `files: [{template, target?}]`) renders a template into a private file for the command. Template syntax: `{{ NAME }}` with an optional filter `{{ NAME | json|yaml|shell|url }}` (`json` JSON string literal, `yaml` double-quoted scalar, `shell` POSIX single quoting, `url` percent-encoding); `{{{{` and `}}}}` are literal `{{` and `}}`. NAME must be one of the environment targets of the request, otherwise the run stops before spawning (the error names the template, line and NAME, never a value). The file is created in `$XDG_RUNTIME_DIR/sesa/render/<random>/` (directory 0700, file 0600; sesa refuses to run without `XDG_RUNTIME_DIR` and warns if it is not a tmpfs). `{{file:NAME}}` in the command line (NAME = template file name, or the file name of TARGET) is replaced by the rendered path; this is plain text substitution, not shell expansion. With `TARGET` a symlink is created there (relative to the working directory) pointing to the rendered file; an existing regular file or foreign symlink is never overwritten, a stale link of sesa's own is replaced. File, directory and symlink are removed when the command ends (normal and non-zero exit, timeout, SIGINT/SIGTERM, panic); at startup sesa also removes render directories older than one hour that belong to the user. The approval shows `renders N file(s): <template names>` and the audit log records template names only. Rendered files contain the values in plain text for the lifetime of the command: they are not masked, so a command that prints the file shows it unmasked in encoded forms the masker does not know (see the threat model).
+
+#### `sshpass`
+
+Use `sshpass -e` (password from `SSHPASS`): `sesa run --item ssh-host --map SSHPASS=password -- sshpass -e ssh host cmd`. A command line with `sshpass -p ...` is refused (exit 2, MCP error) with `use sshpass -e (SSHPASS from the environment); -p exposes the password in the process list`; `sesa run --allow-argv-secret` overrides it for the CLI (never for MCP).
 
 `sesa get` uses reveal mode: denied unless `policy.allow_reveal = true` (exit 3). `--format env` prints shell-quoted `KEY='value'` lines; `--json` forces JSON.
 

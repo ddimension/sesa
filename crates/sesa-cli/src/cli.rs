@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use clap::{
+    ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
+};
 
 const EXIT_CODES: &str = "\
 Exit codes:
@@ -29,6 +31,36 @@ pub struct Cli {
     pub json: bool,
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// Parses the process arguments; for `sesa run` additionally records the command line
+    /// order of `--item` / `--map` / `--grant` (each `--map` binds to the preceding `--item`).
+    pub fn parse_ordered() -> Self {
+        let matches = Self::command().get_matches();
+        let mut cli = Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+        if let Command::Run(r) = &mut cli.command
+            && let Some(sub) = matches.subcommand_matches("run")
+        {
+            r.access.order = ordered_tokens(sub);
+        }
+        cli
+    }
+}
+
+fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
+    let mut v: Vec<(usize, Tok)> = Vec::new();
+    for (id, mk) in [
+        ("item", Tok::Item as fn(String) -> Tok),
+        ("map", Tok::Map),
+        ("grant", Tok::Grant),
+    ] {
+        if let (Some(idx), Some(vals)) = (m.indices_of(id), m.get_many::<String>(id)) {
+            v.extend(idx.zip(vals).map(|(i, val)| (i, mk(val.clone()))));
+        }
+    }
+    v.sort_by_key(|(i, _)| *i);
+    v.into_iter().map(|(_, t)| t).collect()
 }
 
 #[derive(Subcommand, Debug)]
@@ -137,6 +169,10 @@ pub struct DecideArgs {
     /// Item chosen for an item-less request (name, UUID or vw:// reference; see `sesa pending`)
     #[arg(long, value_name = "REF")]
     pub item: Option<String>,
+    /// Item-less request with several targets: one item per group of targets, e.g.
+    /// `--group netbox NB_TOKEN=password --group switch SW_PASS=password` (repeatable)
+    #[arg(long, num_args = 2, value_names = ["REF", "MAPPING"])]
+    pub group: Vec<String>,
     /// Extend this existing grant of the agent instead of creating a new grant
     #[arg(long, value_name = "GRANT")]
     pub extend: Option<String>,
@@ -159,6 +195,9 @@ pub struct ApproveArgs {
     /// Item for an item-less request (name, UUID or vw:// reference)
     #[arg(long, value_name = "REF", requires = "request_id")]
     pub item: Option<String>,
+    /// One item per group of targets (item-less request with several targets), repeatable
+    #[arg(long, num_args = 2, value_names = ["REF", "MAPPING"], requires = "request_id")]
+    pub group: Vec<String>,
     /// Mapping: the chosen TARGET=selector entries (item-less) or a narrowed mapping
     #[arg(long = "map", visible_alias = "mapping", requires = "request_id")]
     pub map: Option<String>,
@@ -478,19 +517,29 @@ pub struct PairArgs {
     pub print_token: bool,
 }
 
+/// One `--item` / `--map` / `--grant` occurrence in command line order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tok {
+    Item(String),
+    Map(String),
+    Grant(String),
+}
+
 #[derive(Args, Debug)]
 pub struct AccessArgs {
     /// Item reference (name, UUID or vw:// URI); omit it (with --map DB_USER,DB_PASS) to let
-    /// the approver pick the item
+    /// the approver pick the item. `sesa run` accepts several --item, each followed by its
+    /// --map
     #[arg(long)]
-    pub item: Option<String>,
+    pub item: Vec<String>,
     /// Mapping, e.g. DB_USER=username,DB_PASS=password; without --item only the target names
-    /// (DB_USER,DB_PASS or DB_PASS=password as a field hint)
+    /// (DB_USER,DB_PASS or DB_PASS=password as a field hint). Binds to the preceding --item
     #[arg(long = "map")]
-    pub map: Option<String>,
-    /// Use exactly this grant (id from an earlier run); --item and --map are then not needed
+    pub map: Vec<String>,
+    /// Use exactly this grant (id from an earlier run); --item and --map are then not needed.
+    /// `sesa run` accepts several --grant
     #[arg(long, value_name = "GRANT_ID")]
-    pub grant: Option<String>,
+    pub grant: Vec<String>,
     /// Item-less request: what the item is about (shown to the approver)
     #[arg(long)]
     pub hint: Option<String>,
@@ -502,6 +551,9 @@ pub struct AccessArgs {
     pub reason: String,
     #[command(flatten)]
     pub token: TokenArg,
+    /// Command line order of --item/--map/--grant (filled by [`Cli::parse_ordered`]).
+    #[arg(skip)]
+    pub order: Vec<Tok>,
 }
 
 #[derive(Args, Debug)]
@@ -517,6 +569,18 @@ pub struct RunArgs {
     /// Do not print `sesa: grant <id>` to stderr
     #[arg(long)]
     pub quiet: bool,
+    /// Run the command on a pseudo terminal (needs a terminal on stdin and stdout; output is
+    /// masked, stdout and stderr are merged, typed input is passed on unmasked)
+    #[arg(long)]
+    pub pty: bool,
+    /// Render a config file from a template (`{{ NAME }}`, filters `| json|yaml|shell|url`);
+    /// TEMPLATE[:TARGET]. The path of the rendered file replaces `{{file:NAME}}` in the
+    /// command. Repeatable
+    #[arg(long, value_name = "TEMPLATE[:TARGET]")]
+    pub render: Vec<String>,
+    /// Allow `sshpass -p` (the password would be visible in the process list)
+    #[arg(long)]
+    pub allow_argv_secret: bool,
     /// Command and arguments (after `--`)
     #[arg(last = true, required = true, value_name = "CMD")]
     pub command: Vec<String>,

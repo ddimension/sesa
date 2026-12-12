@@ -1638,6 +1638,7 @@ async fn t35_handle_expired_consumed_lease_and_command() {
             command_pattern: Some("curl *".into()),
             extend_grant: Some(g),
             item: None,
+            groups: Default::default(),
         })
         .await;
     assert_eq!(r, Response::Ok);
@@ -1866,6 +1867,8 @@ async fn t38_itemless_validation_dry_run_and_deny() {
             dry_run: true,
             grant: None,
             hint: None,
+            parts: Default::default(),
+            renders: Default::default(),
         })
         .await
     else {
@@ -1966,5 +1969,429 @@ async fn t39_create_grant_and_validation() {
             }
         ),
         "{r:?}"
+    );
+}
+
+// ---- multi-part requests ----
+
+const RO: &str = "vw://home/alice/personal/readonly-item";
+
+fn part_item(item: &str, mapping: &str) -> sesa_ipc::proto::AccessPart {
+    sesa_ipc::proto::AccessPart {
+        item: Some(item.into()),
+        mapping: mapping.into(),
+        ..Default::default()
+    }
+}
+
+fn part_grant(g: GrantId) -> sesa_ipc::proto::AccessPart {
+    sesa_ipc::proto::AccessPart {
+        grant: Some(g),
+        ..Default::default()
+    }
+}
+
+fn part_pick(targets: &str) -> sesa_ipc::proto::AccessPart {
+    sesa_ipc::proto::AccessPart {
+        mapping: targets.into(),
+        ..Default::default()
+    }
+}
+
+async fn multi(
+    c: &mut common::Client,
+    parts: Vec<sesa_ipc::proto::AccessPart>,
+    renders: Vec<String>,
+    wait: bool,
+) -> Response {
+    c.call(Request::Access {
+        item: None,
+        mapping: String::new(),
+        reason: "integration test".into(),
+        mode: sesa_core::model::AccessMode::Exec,
+        wait,
+        command: Some("netboxctl sync".into()),
+        dry_run: false,
+        grant: None,
+        hint: None,
+        parts,
+        renders,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t60_multi_part_one_combined_approval_all_values() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessPending { request_id } = multi(
+        &mut agent,
+        vec![
+            part_item(LOGIN, "NB_USER=username,NB_PASS=password"),
+            part_item(RO, "SW_PASS=password"),
+        ],
+        vec!["netbox.yml".into()],
+        false,
+    )
+    .await
+    else {
+        panic!()
+    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    assert_eq!(requests.len(), 1, "one combined approval");
+    let PendingKind::Multi {
+        parts,
+        pick_targets,
+        renders,
+        needs_item_pick,
+        ..
+    } = &requests[0].kind
+    else {
+        panic!("{:?}", requests[0].kind)
+    };
+    assert_eq!(parts.len(), 2);
+    assert!(parts.iter().all(|p| p.why.is_some()));
+    assert!(pick_targets.is_empty() && !needs_item_pick);
+    assert_eq!(renders, &["netbox.yml".to_owned()]);
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
+        .await;
+    let got = agent.call(Request::WaitDecision { request_id }).await;
+    let Response::AccessGranted { parts, .. } = &got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(parts.len(), 2, "one grant id per part");
+    assert_ne!(parts[0].grant_id, parts[1].grant_id);
+    assert_eq!(parts[1].targets, ["SW_PASS"]);
+    let v = values(&got);
+    assert_eq!(v.len(), 3);
+    assert!(v.iter().any(|(k, _)| k == "NB_PASS"));
+    assert!(v.iter().any(|(k, _)| k == "SW_PASS"));
+    // one new grant per item
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
+        panic!()
+    };
+    assert_eq!(grants.len(), 2);
+    // the audit log names the templates, never values
+    let Response::Audit { events } = ap.call(Request::AuditTail { n: 50 }).await else {
+        panic!()
+    };
+    let text = serde_json::to_string(&events).unwrap();
+    assert!(text.contains("renders=netbox.yml"));
+    for (_, val) in &v {
+        assert!(!text.contains(val.as_str()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t61_multi_part_covered_parts_are_shown_and_served() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let first = granted_id(
+        &agent
+            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
+            .await,
+    );
+    // by grant handle + a new item
+    let Response::AccessPending { request_id } = multi(
+        &mut agent,
+        vec![part_grant(first), part_item(RO, "SW_PASS=password")],
+        vec![],
+        false,
+    )
+    .await
+    else {
+        panic!()
+    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    let PendingKind::Multi { parts, .. } = &requests[0].kind else {
+        panic!()
+    };
+    assert_eq!(parts[0].why, None, "covered part shown as such");
+    assert!(parts[1].why.is_some());
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
+        .await;
+    let got = agent.call(Request::WaitDecision { request_id }).await;
+    assert_eq!(values(&got).len(), 3);
+    let Response::AccessGranted { parts, .. } = &got else {
+        panic!()
+    };
+    assert_eq!(parts[0].grant_id, first);
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
+        panic!()
+    };
+    assert_eq!(grants.len(), 2, "only the uncovered part got a new grant");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t62_multi_part_all_covered_is_served_without_approval() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let a = granted_id(
+        &agent
+            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
+            .await,
+    );
+    let b = granted_id(
+        &agent
+            .access_approved(&mut ap, RO, "SW_PASS=password", GrantDuration::For(3600))
+            .await,
+    );
+    let got = multi(
+        &mut agent,
+        vec![part_grant(a), part_grant(b)],
+        vec![],
+        false,
+    )
+    .await;
+    let Response::AccessGranted { parts, .. } = &got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(values(&got).len(), 3);
+    // a rejected handle rejects the whole request
+    let r = multi(
+        &mut agent,
+        vec![part_grant(a), part_grant(GrantId::new())],
+        vec![],
+        false,
+    )
+    .await;
+    assert!(matches!(r, Response::GrantRejected { .. }), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t63_multi_part_duplicate_targets_and_deny() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let r = multi(
+        &mut agent,
+        vec![
+            part_item(LOGIN, "TOKEN=password"),
+            part_item(RO, "TOKEN=password"),
+        ],
+        vec![],
+        false,
+    )
+    .await;
+    assert!(
+        matches!(
+            r,
+            Response::Error {
+                code: ErrorCode::BadRequest,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+    assert!(
+        matches!(ap.call(Request::ListPending).await, Response::Pending { requests } if requests.is_empty())
+    );
+    // deny rejects everything and creates no grant
+    let Response::AccessPending { request_id } = multi(
+        &mut agent,
+        vec![part_item(LOGIN, "A=password"), part_item(RO, "B=password")],
+        vec![],
+        false,
+    )
+    .await
+    else {
+        panic!()
+    };
+    ap.decide(request_id, false, GrantDuration::Once, None)
+        .await;
+    let r = agent.call(Request::WaitDecision { request_id }).await;
+    assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
+        panic!()
+    };
+    assert!(grants.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t64_itemless_targets_can_come_from_different_items() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessPending { request_id } = agent
+        .access_itemless("NB_TOKEN=password,SW_PASS=password", Some("netbox"), false)
+        .await
+    else {
+        panic!()
+    };
+    let decide = |groups: Vec<(&str, &str)>| Request::Decide {
+        request_id,
+        approve: true,
+        duration: GrantDuration::For(3600),
+        renew_secs: Some(3600),
+        mapping: None,
+        bindings: None,
+        note: None,
+        output_mode: None,
+        command_pattern: None,
+        extend_grant: None,
+        item: None,
+        groups: groups
+            .into_iter()
+            .map(|(i, m)| sesa_ipc::proto::PickGroup {
+                item: i.into(),
+                mapping: m.into(),
+            })
+            .collect(),
+    };
+    // validated like a single pick: every target exactly once, nothing extra
+    for bad in [
+        vec![(LOGIN, "NB_TOKEN=password")],
+        vec![
+            (LOGIN, "NB_TOKEN=password"),
+            (RO, "SW_PASS=password,X=username"),
+        ],
+        vec![
+            (LOGIN, "NB_TOKEN=password,SW_PASS=username"),
+            (RO, "SW_PASS=password"),
+        ],
+    ] {
+        let r = ap.call(decide(bad)).await;
+        assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    }
+    assert_eq!(
+        ap.call(decide(vec![
+            (LOGIN, "NB_TOKEN=password"),
+            (RO, "SW_PASS=password")
+        ]))
+        .await,
+        Response::Ok
+    );
+    let got = agent.call(Request::WaitDecision { request_id }).await;
+    let Response::AccessGranted { parts, .. } = &got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].item_name.as_deref(), Some("demo-login"));
+    assert_eq!(parts[1].item_name.as_deref(), Some("readonly-item"));
+    let v = values(&got);
+    assert_eq!(v.len(), 2);
+    assert_ne!(v[0].1, v[1].1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t65_multi_part_with_item_less_and_named_parts() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessPending { request_id } = multi(
+        &mut agent,
+        vec![part_item(LOGIN, "NB_PASS=password"), part_pick("SW_PASS")],
+        vec![],
+        false,
+    )
+    .await
+    else {
+        panic!()
+    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    let PendingKind::Multi {
+        parts,
+        pick_targets,
+        needs_item_pick,
+        ..
+    } = &requests[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(parts.len(), 1);
+    assert_eq!(pick_targets.len(), 1);
+    assert!(needs_item_pick);
+    // the approval needs the pick
+    let r = ap.decide_full(request_id, None, None, None).await;
+    assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    let r = ap
+        .decide_full(request_id, Some(RO), Some("SW_PASS=password"), None)
+        .await;
+    assert_eq!(r, Response::Ok);
+    let got = agent.call(Request::WaitDecision { request_id }).await;
+    assert_eq!(values(&got).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t66_single_part_renders_reach_the_approver() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessPending { .. } = agent
+        .call(Request::Access {
+            item: Some(LOGIN.into()),
+            mapping: MAP.into(),
+            reason: "r".into(),
+            mode: sesa_core::model::AccessMode::Exec,
+            wait: false,
+            command: None,
+            dry_run: false,
+            grant: None,
+            hint: None,
+            parts: vec![],
+            renders: vec!["a.conf".into(), "b\u{7}.conf".into()],
+        })
+        .await
+    else {
+        panic!()
+    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    let PendingKind::Access { renders, .. } = &requests[0].kind else {
+        panic!()
+    };
+    assert_eq!(renders, &["a.conf".to_owned(), "b.conf".to_owned()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t67_missing_block_needs_a_fresh_read_before_it_revokes() {
+    use sesa_backend::mock::Call;
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
+    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
+    let b = grant_with(&h, &mut ap, &mut agent, "DB_PASS=password").await;
+    h.daemon.flush_mirror().await;
+    let bk = h.factory.backend(&alice()).unwrap();
+    let (name, doc) = doc_of(&h, MockFactory::LOGIN_ID);
+    // a stale cache without the block of `a`, the server still has it
+    let mut stale = doc.clone();
+    assert!(stale.remove_block(a));
+    bk.set_stale_agent_fields(
+        MockFactory::LOGIN_ID,
+        vec![(name.clone(), stale.to_string())],
+    );
+    bk.clear_calls();
+    bk.emit(sesa_backend::BackendEvent::ItemChanged(
+        MockFactory::LOGIN_ID,
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
+    assert!(bk.calls().contains(&Call::Sync), "a fresh read was forced");
+    for id in [a, b] {
+        assert_eq!(
+            h.daemon.store().grant(id).unwrap().unwrap().status,
+            GrantStatus::Active,
+            "stale read without the block must not revoke"
+        );
+    }
+    // an explicit `status: revoked` revokes immediately (no confirmation delay)
+    let mut d = doc.clone();
+    d.block_mut(b).set("status", "revoked");
+    bk.external_set_field(MockFactory::LOGIN_ID, &name, Some(&d.to_string()));
+    eventually(|| h.daemon.store().grant(b).unwrap().unwrap().status == GrantStatus::Revoked).await;
+    assert_eq!(
+        h.daemon.store().grant(a).unwrap().unwrap().status,
+        GrantStatus::Active
     );
 }
