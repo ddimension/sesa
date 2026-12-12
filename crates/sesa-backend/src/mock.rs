@@ -1118,6 +1118,7 @@ impl VaultBackend for MockBackend {
             m.kind = match item.kind {
                 NewItemKind::Login => ItemKind::Login,
                 NewItemKind::SecureNote => ItemKind::SecureNote,
+                NewItemKind::SshKey => ItemKind::SshKey,
             };
             if let Some(u) = &item.username {
                 m.values.push((FieldSelector::Username, u.clone()));

@@ -26,11 +26,22 @@ use tokio::task::JoinSet;
 use crate::error::{Error, Result};
 use crate::{Inner, hardening};
 
+/// Which listener a connection arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SockKind {
+    /// The daemon socket (owner only).
+    Main,
+    /// The hub's approver socket (ADR 0028): only remote approvers, group access.
+    Approver,
+}
+
 /// Per-connection state handed to the request handler.
 pub struct Conn {
     pub role: Role,
     /// Classification of an approver connection (ADR 0023); `None` for other roles.
     pub approver: Option<crate::presence::ApproverConn>,
+    /// The enrolled remote approver behind an approver-socket connection (ADR 0028).
+    pub remote: Option<Arc<crate::remote_approver::RemoteApprover>>,
     pub caller: CallerContext,
     pub out: mpsc::UnboundedSender<ServerMessage>,
 }
@@ -61,7 +72,16 @@ pub async fn bind(path: &Path) -> Result<UnixListener> {
     Ok(l)
 }
 
-pub async fn serve(inner: Arc<Inner>, listener: UnixListener, mut shutdown: watch::Receiver<bool>) {
+pub async fn serve(inner: Arc<Inner>, listener: UnixListener, shutdown: watch::Receiver<bool>) {
+    serve_kind(inner, listener, shutdown, SockKind::Main).await;
+}
+
+pub async fn serve_kind(
+    inner: Arc<Inner>,
+    listener: UnixListener,
+    mut shutdown: watch::Receiver<bool>,
+    kind: SockKind,
+) {
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
@@ -69,7 +89,7 @@ pub async fn serve(inner: Arc<Inner>, listener: UnixListener, mut shutdown: watc
                 Ok((stream, _)) => {
                     // Identify the peer immediately after accept (before any data is read).
                     match PeerCred::from_socket(&stream) {
-                        Ok(peer) => { tokio::spawn(connection(inner.clone(), stream, peer)); }
+                        Ok(peer) => { tokio::spawn(connection(inner.clone(), stream, peer, kind)); }
                         Err(e) => tracing::warn!("peer identification failed: {e}"),
                     }
                 }
@@ -158,6 +178,8 @@ fn authenticate(
         ClientAuth::Ed25519 { .. } => Err(unauthorized()),
         // Handled in `connection` (after a relay hello only).
         ClientAuth::SshAgent | ClientAuth::VaultApi => Err(unauthorized()),
+        // Handled in `connection` (approver socket only).
+        ClientAuth::RemoteApprover { .. } => Err(unauthorized()),
     }
 }
 
@@ -207,6 +229,7 @@ async fn ed25519_handshake(
     rand::rng().fill_bytes(&mut challenge);
     let reply = HelloReply::Challenge {
         challenge: B64.encode(challenge),
+        hub_id: None,
     };
     write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
     let proof: ClientProof =
@@ -239,6 +262,7 @@ async fn relay_handshake(
     rand::rng().fill_bytes(&mut challenge);
     let reply = HelloReply::Challenge {
         challenge: B64.encode(challenge),
+        hub_id: None,
     };
     write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
     let proof: ClientProof =
@@ -317,8 +341,10 @@ async fn bypass_rejected(inner: &Inner, caller: &CallerContext, reason: &str) {
     inner.audit.record(ev);
 }
 
-async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
-    if !hardening::uid_allowed(peer.uid, inner.own_uid) {
+async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind: SockKind) {
+    // The approver socket is protected by its file mode (group); the peers are the sshd
+    // processes of the admins, so the uid rule of the daemon socket does not apply there.
+    if kind == SockKind::Main && !hardening::uid_allowed(peer.uid, inner.own_uid) {
         tracing::warn!(uid = peer.uid, "rejecting connection from a different uid");
         return;
     }
@@ -329,9 +355,23 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             Ok(Ok(h)) => h,
             _ => return,
         };
+    // The approver socket speaks one hello only: a remote approver (ADR 0028).
+    if kind == SockKind::Approver && !matches!(hello.auth, ClientAuth::RemoteApprover { .. }) {
+        inner.refuse_remote_approver("?", "the approver socket accepts remote approvers only");
+        let _ = write_frame(
+            &mut wr,
+            &HelloReply::Rejected {
+                code: ErrorCode::Forbidden,
+                message: "the approver socket accepts remote approvers only".to_owned(),
+            },
+        )
+        .await;
+        return;
+    }
     // Connections forwarded by an ssh client must come through a paired relay (ADR 0016): the
     // peer would otherwise look like a local caller.
-    let mut via_ssh = is_ssh_peer(&inner.cfg().ssh_forward.ssh_clients, caller.exe.as_deref());
+    let mut via_ssh = kind == SockKind::Main
+        && is_ssh_peer(&inner.cfg().ssh_forward.ssh_clients, caller.exe.as_deref());
     // Exception: the one-time relay pairing (restricted to `pair_start` with relay info below).
     if via_ssh
         && !matches!(
@@ -511,7 +551,25 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         .await;
         return;
     }
+    let mut remote: Option<Arc<crate::remote_approver::RemoteApprover>> = None;
     let auth_result = match &hello.auth {
+        ClientAuth::RemoteApprover { name, desktop_id }
+            if kind == SockKind::Approver && hello.version >= 2 =>
+        {
+            match crate::remote_approver::handshake(&inner, name, desktop_id, &mut rd, &mut wr)
+                .await
+            {
+                Ok(r) => {
+                    remote = Some(Arc::new(r));
+                    Ok(Role::Approver)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        ClientAuth::RemoteApprover { .. } => Err((
+            ErrorCode::Forbidden,
+            "remote approvers connect to the approver socket of a hub".to_owned(),
+        )),
         ClientAuth::Ed25519 { agent_id } if hello.version >= 2 => {
             ed25519_handshake(&inner, *agent_id, socket_inode, &mut rd, &mut wr).await
         }
@@ -574,22 +632,36 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             .and_then(|r| r.route.as_ref())
             .and_then(|r| r.desktop_id.clone()),
     );
-    let approver = if matches!(role, Role::Approver) {
+    let approver = if remote.is_some() {
+        Some(crate::presence::ApproverConn {
+            class: crate::presence::Class::Remote,
+            start_ticks: 0,
+        })
+    } else if matches!(role, Role::Approver) {
         Some(inner.classify_approver(peer.pid).await)
     } else {
         None
     };
+    // A remote approver whose enrollment is removed or changed loses its connection.
+    let kick = Arc::new(tokio::sync::Notify::new());
+    let _live = remote
+        .as_ref()
+        .map(|r| crate::remote_approver::LiveGuard::open(&inner, r, kick.clone()));
     let conn = Arc::new(Conn {
         role,
         approver,
+        remote,
         caller,
         out: out_tx,
     });
     let mut tasks = JoinSet::new();
     loop {
-        let env: RequestEnvelope = match read_frame(&mut rd).await {
-            Ok(e) => e,
-            Err(_) => break,
+        let env: RequestEnvelope = tokio::select! {
+            r = read_frame(&mut rd) => match r {
+                Ok(e) => e,
+                Err(_) => break,
+            },
+            () = kick.notified() => break,
         };
         inner
             .activity
@@ -602,6 +674,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             Arc::new(Conn {
                 role: conn.role.clone(),
                 approver: conn.approver,
+                remote: conn.remote.clone(),
                 caller,
                 out: conn.out.clone(),
             })
@@ -618,7 +691,14 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
                         | Request::PairWait { .. }
                         | Request::DesktopInfo
                 );
-            let body = if allowed(&conn.role, &env.body) && ssh_pairing_ok {
+            let remote_ok = match &conn.remote {
+                None => Ok(()),
+                Some(r) => crate::remote_approver::request_allowed(&inner, r, &env.body),
+            };
+            let remote_name = conn.remote.as_ref().map(|r| r.name.clone());
+            let body = if let Err(refusal) = remote_ok {
+                refusal
+            } else if allowed(&conn.role, &env.body) && ssh_pairing_ok {
                 // Approver requests other than the presence requests need the GUI or a CLI
                 // approver session (ADR 0023).
                 match matches!(conn.role, Role::Approver)
@@ -631,7 +711,13 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
                     })
                     .unwrap_or(Ok(()))
                 {
-                    Ok(()) => crate::handler::handle(&inner, &conn, env.id, env.body).await,
+                    Ok(()) => match remote_name {
+                        Some(name) => {
+                            crate::remote_approver::run_as(&inner, &name, &conn, env.id, env.body)
+                                .await
+                        }
+                        None => crate::handler::handle(&inner, &conn, env.id, env.body).await,
+                    },
                     Err(refusal) => {
                         let mut ev = inner.ev(sesa_core::model::AuditKind::ApproverSessionDenied);
                         ev.detail = Some(format!(

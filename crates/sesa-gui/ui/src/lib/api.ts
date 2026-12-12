@@ -45,6 +45,9 @@ import type {
   SendResult,
   RemoteAddOutcome,
   RemotesList,
+  HubTargets,
+  HubAttachPlan,
+  HubAttachResult,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -87,6 +90,20 @@ export interface Api {
   remoteUpgrade(name: string): Promise<void>;
   /** `uninstall`: also delete the binaries, key and relay config on the remote host. */
   remoteRemove(name: string, uninstall: boolean): Promise<void>;
+  /** Attached hubs with their state and the public key of this desktop (ADR 0028). */
+  hubTargets(): Promise<HubTargets>;
+  /** Approvals waiting on the attached hubs, by hub name. */
+  hubPending(): Promise<Record<string, PendingApproval[]>>;
+  /** Status report of the hub `hub` (through the local daemon). */
+  hubStatus(hub: string): Promise<StatusReport>;
+  /** Quick decision on a hub approval: deny, or approve once for a plain access request. */
+  hubDecide(hub: string, requestId: string, approve: boolean): Promise<void>;
+  hubLock(hub: string, account?: string): Promise<void>;
+  /** Dry run of `sesa hub attach`: the managed ssh block and the public key. */
+  hubAttachPlan(name: string, ssh: string): Promise<HubAttachPlan>;
+  hubAttach(name: string, ssh: string): Promise<HubAttachResult>;
+  hubDetach(name: string): Promise<void>;
+  onHubPending(cb: (m: Record<string, PendingApproval[]>) => void): Promise<Unsubscribe>;
   /** `scopeOf`: only items inside that agent's search scope (picker for restricted agents). */
   listItems(account?: string, scopeOf?: string): Promise<ListedItem[]>;
   /** Names and placement of all items per account, for the scope picker. */
@@ -122,7 +139,7 @@ export interface Api {
   accountEdit(a: AccountInput): Promise<string>;
   accountRemove(id: string): Promise<string>;
   /** Starts a login; progress arrives via `onLogin`. */
-  loginStart(account: string): Promise<void>;
+  loginStart(account: string, hub?: string): Promise<void>;
   /** Master password / TOTP: flows into Rust only; the caller clears its input afterwards. */
   loginInput(session: string, value: string): Promise<void>;
   /** Aborts the prompt / the wait for the other device ("login with device"). */

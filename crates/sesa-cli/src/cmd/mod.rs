@@ -30,7 +30,11 @@ use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
 
 pub async fn dispatch(cli: Cli) -> Res<u8> {
-    let ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
+    let mut ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
+    if let Some(h) = cli.hub {
+        check_hub_command(&cli.command)?;
+        ctx.hub = Some(h);
+    }
     match cli.command {
         Command::Status { verbose, window } => status::run(&ctx, verbose, window).await,
         Command::Approver { cmd } => presence::run(&ctx, cmd).await,
@@ -125,4 +129,33 @@ async fn mcp(ctx: &Ctx, a: crate::cli::McpArgs) -> Res<u8> {
 pub fn print_json<T: serde::Serialize>(v: &T) -> Res<u8> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(EXIT_OK)
+}
+
+/// With `--hub` only the approver commands that the hub's remote approvers may use are allowed;
+/// everything else would act on this computer and is refused instead of silently doing so.
+fn check_hub_command(c: &Command) -> Res<()> {
+    use crate::cli::ConfigCmd;
+    let ok = matches!(
+        c,
+        Command::Status { .. }
+            | Command::Pending
+            | Command::Decide(_)
+            | Command::Approve(_)
+            | Command::Unlock(_)
+            | Command::Login(_)
+            | Command::Lock { .. }
+            | Command::Grants { .. }
+            | Command::Revoke { .. }
+            | Command::Agents { .. }
+            | Command::Log { .. }
+            | Command::Config(ConfigCmd::Pending | ConfigCmd::Accept { .. } | ConfigCmd::Reject)
+    );
+    if ok {
+        Ok(())
+    } else {
+        Err(crate::ctx::CliError::err(
+            "this command cannot act on a hub (`--hub`)",
+        )
+        .hint("with --hub: status, pending, approve, decide, unlock, lock, grants, revoke, agents, log, config pending|accept|reject"))
+    }
 }

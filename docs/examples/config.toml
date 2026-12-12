@@ -136,6 +136,24 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # ssh_options = ["Port=2222"]            # Key=Value from an allow-list (Port, User, IdentityFile, ProxyJump, ...)
 # trust = "shared"                       # default trust of a relay pairing through this tunnel: shared | personal
 # forward_dir = "/tmp/sesa-%r"           # on the gateway; must match [relay] forward_dir there
+#
+# Remote approvers (H1b, ADR 0028): admins approve and unlock from their desktops through `ssh -L` to the hub's
+# approver socket. Enroll with `sesa hub approver add <name> --pubkey 'ssh-ed25519 ...' [--can-unlock]` (guarded:
+# `sesa config accept` on the hub terminal); the desktop side is `sesa hub attach <name> --ssh <dest>`.
+# approver_group = "sesa-approvers"                       # an existing group: the approver socket becomes 0660 (default 0600)
+# approver_socket = "/run/sesa-approvers/approver.sock"   # default: approver.sock next to the daemon socket
+#
+# [[hub.approver]]
+# name = "laptop-anna"                   # letters, digits, - _
+# pubkey = "ssh-ed25519 AAAA... sesa-approver@laptop"
+# can_unlock = false                     # may also unlock and lock the hub's vault (master password over the connection)
+#
+# Notification on new approval requests (guarded: a new or changed destination is held). https only (http for localhost).
+# [hub.notify]
+# ntfy_url = "https://ntfy.example.org/sesa-hub"
+# webhook_url = "https://hooks.example.org/sesa"
+# detail = "minimal"                     # "minimal" (counts only, default) | "names" (agent and item names)
+# token_file = "/etc/sesa/ntfy.token"    # bearer token, read on every send; never inline
 
 # Credential helpers for docker and git (ADR 0017, docs/integration/credential-helpers.md).
 # [credential_helpers]

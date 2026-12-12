@@ -638,7 +638,7 @@ async fn raw_relay(
     .await
     .unwrap();
     let reply: HelloReply = read_frame(&mut rd).await.unwrap();
-    let HelloReply::Challenge { challenge } = reply else {
+    let HelloReply::Challenge { challenge, .. } = reply else {
         return (reply, rd, wr);
     };
     let ch = B64.decode(challenge).unwrap();

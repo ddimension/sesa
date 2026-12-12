@@ -17,7 +17,7 @@
   } from '../lib/login';
   import type { QuickUnlockInfo } from '../lib/types';
 
-  let { api, account, onclose }: { api: Api; account: string; onclose: () => void } = $props();
+  let { api, account, hub, onclose }: { api: Api; account: string; hub?: string; onclose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
   let login = $state<LoginState>(startLogin(account));
@@ -33,7 +33,7 @@
 
   async function beginLogin() {
     try {
-      await api.loginStart(account);
+      await api.loginStart(account, hub);
     } catch (e) {
       login = submitFailed(login, String(e));
     }
@@ -49,8 +49,13 @@
       }
     });
     if (closed) return unsub();
-    // Quick unlock first when the daemon holds a wrapped key for this account.
+    // Quick unlock first when the daemon holds a wrapped key for this account (not for a hub:
+    // its master password and TOTP go to the hub through the local daemon).
     let q: QuickUnlockInfo | null | undefined;
+    if (hub) {
+      await beginLogin();
+      return;
+    }
     try {
       const st = (await api.status()).find((a) => a.account === account);
       q = st?.status === 'locked' ? st.quick_unlock : null;
@@ -131,7 +136,7 @@
 
 <div class="overlay" role="presentation">
   <div class="modal" role="dialog" aria-modal="true" aria-label="Log in to {account}" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && close()}>
-    <h2>{login.phase === 'quick' ? 'Unlock' : 'Log in'}: {account}</h2>
+    <h2>{login.phase === 'quick' ? 'Unlock' : 'Log in'}: {account}{#if hub} <span class="pill">hub: {hub}</span>{/if}</h2>
     {#if notice}<p class="banner warn" role="status">{notice}</p>{/if}
     {#if login.phase === 'starting'}
       <p class="muted">Contacting sesad…</p>

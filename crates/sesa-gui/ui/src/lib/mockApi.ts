@@ -16,6 +16,10 @@ import type {
   SettingsSchema,
   SettingsSnapshot,
   RemoteAddOutcome,
+  HubAttachPlan,
+  HubAttachResult,
+  HubTarget,
+  HubTargets,
   RemotesList,
   RemoteView,
   AccountStatus,
@@ -902,6 +906,18 @@ export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; 
   };
 }
 
+const HUB_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock sesa-approver@laptop';
+function hubTargets(): HubTarget[] {
+  const since = new Date(Date.now() - 3600_000).toISOString();
+  const base = { hub_id: 'hub-4b1d7c1e-with-a-long-identifier', ssh: 'admin@hub.example.org', approver_name: 'laptop', socket: `${LONG_PATH}/run/sesa/hubs/office-hub.sock`, remote_socket: '/run/sesa-approvers/approver.sock', since };
+  return [
+    { ...base, name: 'office-hub', state: 'attached', locked: false, can_unlock: true, pending: 1, last_error: null },
+    { ...base, name: 'lab-hub-with-a-rather-long-name', state: 'ssh_down', locked: null, can_unlock: false, pending: 0, last_error: 'ssh: connect to host hub.lab.example.org port 22: Connection timed out', ssh: 'admin@hub.lab.example.org' },
+    { ...base, name: 'dc-hub', state: 'not_enrolled', locked: null, can_unlock: false, pending: 0, last_error: 'this key is not enrolled on the hub' },
+    { ...base, name: 'vault-hub', state: 'attached', locked: true, can_unlock: true, pending: 0, last_error: null },
+  ];
+}
+
 export class MockApi implements Api {
   private p = mockParams();
   private inbox = INBOX_ENTRIES();
@@ -943,6 +959,39 @@ export class MockApi implements Api {
     s.state = 'revoked';
   };
   releaseApproval = async (): Promise<void> => {};
+  private hubs = this.q.has('nohubs') ? [] : hubTargets();
+  hubTargets = async (): Promise<HubTargets> => ({ public_key: HUB_KEY, targets: this.hubs.map((h) => ({ ...h })) });
+  hubPending = async (): Promise<Record<string, PendingApproval[]>> =>
+    this.q.has('nohubs') ? {} : { 'office-hub': [{ ...pending('access'), id: 'hub-req-1', agent_name: 'ci-agent-on-the-gateway' }] };
+  hubStatus = async (hub: string): Promise<StatusReport> => {
+    const r = statusReport('24h', false);
+    const locked = this.hubs.find((h) => h.name === hub)?.locked === true;
+    r.accounts = r.accounts.slice(0, 2).map((a, i) => ({ ...a, account: i === 0 ? 'vault' : 'ops', status: locked ? 'locked' : i === 0 ? 'unlocked' : 'locked' }));
+    r.hub = {
+      gateways: [{ name: 'runner-1', ssh: 'sesa@runner-1', state: 'up' }, { name: 'runner-2', ssh: 'sesa@runner-2', state: 'backoff', last_error: 'Permission denied (publickey).' }],
+      approvers: [{ name: 'laptop', fingerprint: 'SHA256:abc', can_unlock: true, connections: 1, last_seen: null }, { name: 'desk', fingerprint: 'SHA256:def', can_unlock: false, connections: 0, last_seen: null }],
+      approver_socket: '/run/sesa-approvers/approver.sock',
+      notify: ['ntfy'],
+    };
+    return r;
+  };
+  hubDecide = async (hub: string, _requestId: string, _approve: boolean): Promise<void> => {
+    void hub;
+  };
+  hubLock = async (_hub: string, _account?: string): Promise<void> => {};
+  hubAttachPlan = async (name: string, ssh: string): Promise<HubAttachPlan> => ({
+    dry_run: true,
+    alias: `sesa-hub-${name}`,
+    block: `# BEGIN sesa hub ${name}\nHost sesa-hub-${name}\n    HostName ${ssh.split('@').pop()}\n    User ${ssh.includes('@') ? ssh.split('@')[0] : 'admin'}\n    LocalForward ${LONG_PATH}/run/sesa/hubs/${name}.sock /run/sesa-approvers/approver.sock\n    StreamLocalBindUnlink yes\n    ExitOnForwardFailure yes\n    ServerAliveInterval 15\n    ServerAliveCountMax 3\n    ControlMaster auto\n    ControlPath /home/user/.ssh/sesa-cm/%C\n    ControlPersist 10m\n# END sesa hub ${name}\n`,
+    include: 'Include config.d/sesa',
+    modifies_config: true,
+    public_key: HUB_KEY,
+  });
+  hubAttach = async (name: string, _ssh: string): Promise<HubAttachResult> => ({ attached: name, public_key: HUB_KEY, managed_file: '/home/user/.ssh/config.d/sesa' });
+  hubDetach = async (name: string): Promise<void> => {
+    this.hubs = this.hubs.filter((h) => h.name !== name);
+  };
+  onHubPending = async (_cb: unknown) => this.noop();
   private remotes = remoteViews();
   remotesList = async (): Promise<RemotesList> => ({
     daemon: true, installable_version: '0.0.1+cc3e4a2', local_version: '0.0.1+cc3e4a2',
@@ -1074,7 +1123,7 @@ export class MockApi implements Api {
   accountRemove = async (): Promise<string> => 'ok';
   // `?login=<account>&ls=choose|device|password|failed` replays the daemon prompts of a login.
   private loginCb: ((e: LoginEvent) => void) | null = null;
-  loginStart = async (account: string): Promise<void> => {
+  loginStart = async (account: string, _hub?: string): Promise<void> => {
     const ls = this.q.get('ls') ?? 'password';
     const ev = (kind: LoginEvent['kind'], extra: Partial<LoginEvent> = {}): LoginEvent => ({ account, kind, session: 'mock-session', url: null, message: null, ...extra });
     setTimeout(() => {

@@ -130,14 +130,15 @@ async fn run() -> Result<(), String> {
     // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may
     // create it later and trigger a reload (SIGHUP). Only the built-in mock setup has no path.
     opts.accept_config = cli.accept_config;
+    // The ssh program of the hub tunnels and of the desktop's links to attached hubs.
+    if let Some(p) = std::env::var_os("SESA_HUB_SSH") {
+        opts.hub.ssh_program = p;
+    }
     let hub_mode = cli.hub || opts.config.is_hub();
     if hub_mode {
         // Headless (ADR 0027): no GUI, no screen-lock / suspend events; tunnels follow `[hub]`.
         opts.hub_mode = true;
         opts.session_source = None;
-        if let Some(p) = std::env::var_os("SESA_HUB_SSH") {
-            opts.hub.ssh_program = p;
-        }
         tracing::info!("hub mode: headless, outbound tunnels to the configured gateways");
     } else {
         opts.gui_launcher = Some(Arc::new(sesad::gui_launch::ProcessLauncher::new()));

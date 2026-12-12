@@ -48,7 +48,7 @@ Behaviour notes:
 - **Headers:** `Bitwarden-Client-Name: cli`, `Bitwarden-Client-Version: 2026.6.0` (`CLIENT_VERSION`, the compatibility version Vaultwarden 1.37.x reports; bump with the SDK rev), `Device-Type: 25` (Linux CLI), `device_name=sesa`, user agent `sesa/<version>`.
 - **State files** (in `state_dir/devices/<account>.json`, mode 0600, directory 0700): `device_id` (UUID, stable per account) and `remember_token` (Vaultwarden `TwoFactorToken`, only if TOTP 2FA was used). See the [threat model](security/threat-model.md).
 - **Runtime:** the SDK HTTP client loads the system CA certificates and panics without a CA bundle (see [Spike A](spikes/spike-a-sdk-vaultwarden.md)).
-- **Tests:** unit tests in the crate; integration tests `tests/testenv.rs` (ignored by default) against the [test environment](test-environment.md): `scripts/hostnet-test.sh` (sandbox shells) or `cargo test -p sesa-backend-sdk --test testenv -- --ignored --test-threads=1`. They use few logins because of the token rate limit (burst 10, 1 per minute).
+- **Tests:** unit tests in the crate; integration tests `tests/testenv.rs` (ignored by default) against the [test environment](test-environment.md): `scripts/hostnet-test.sh` (sandbox shells) or `cargo test -p sesa-backend-sdk --test testenv -- --ignored --test-threads=1`. The test environment raises the login rate limit (`LOGIN_RATELIMIT_*` and `UNAUTHENTICATED_RATELIMIT_*` in `testenv/compose.yaml`), so no waiting between runs is needed.
 
 ### Lockfile and the yanked `p521`
 

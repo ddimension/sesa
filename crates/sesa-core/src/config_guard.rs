@@ -16,8 +16,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{
     ApproverConfig, AuthMethod, CliPresence, Config, CredentialHelpersConfig, HelperList,
-    HelperStore, HubConfig, HubGateway, LimitsConfig, LockConfig, Paths, QuickUnlockConfig,
-    RelayConfig, SendConfig, SshAgentConfig, SshExpose, SshForwardConfig, VaultApiConfig,
+    HelperStore, HubApprover, HubConfig, HubGateway, HubNotify, LimitsConfig, LockConfig, Paths,
+    QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig, SshExpose, SshForwardConfig,
+    VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -84,6 +85,10 @@ pub const GUARDED_KEYS: &[&str] = &[
     "relay.ssh_agent",
     "relay.vault_api",
     "hub.gateway",
+    "hub.approver",
+    "hub.approver_group",
+    "hub.approver_socket",
+    "hub.notify",
     "ssh_forward.ssh_clients",
     "device_login_timeout",
     "inbox.account",
@@ -393,6 +398,50 @@ fn grant_secs(v: &Option<String>) -> u64 {
         Some("once") => 0,
         Some(t) => dur_secs(t),
     }
+}
+
+fn show_approvers(v: &[HubApprover]) -> String {
+    if v.is_empty() {
+        return "(none)".to_owned();
+    }
+    v.iter()
+        .map(|a| {
+            let fp = crate::hub::parse_ssh_ed25519(&a.pubkey)
+                .map(|k| crate::hub::ed25519_fingerprint(&k))
+                .unwrap_or_else(|_| "invalid key".to_owned());
+            format!(
+                "{} = {fp}{}",
+                a.name,
+                if a.can_unlock { " (can unlock)" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn show_notify(v: &Option<HubNotify>) -> String {
+    match v {
+        None => "(none)".to_owned(),
+        Some(n) => {
+            let mut parts = Vec::new();
+            if let Some(u) = &n.ntfy_url {
+                parts.push(format!("ntfy {u}"));
+            }
+            if let Some(u) = &n.webhook_url {
+                parts.push(format!("webhook {u}"));
+            }
+            parts.push(format!("detail {:?}", n.detail).to_lowercase());
+            parts.join(", ")
+        }
+    }
+}
+
+/// A requested approver list that adds an approver, swaps a key or raises `can_unlock`.
+fn approvers_gain(acc: &[HubApprover], req: &[HubApprover]) -> bool {
+    req.iter().any(|r| {
+        !acc.iter()
+            .any(|a| a.name == r.name && a.pubkey == r.pubkey && (a.can_unlock || !r.can_unlock))
+    })
 }
 
 fn show_gateways(v: &[HubGateway]) -> String {
@@ -884,7 +933,42 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |a, r| cmp_gains(a, r),
         |v| show_gateways(v),
     );
-    if c.hub.is_some() || !hub.gateways.is_empty() {
+    // remote approvers (ADR 0028): a new approver, another key or `can_unlock` is a new way to
+    // approve; removing one applies at once
+    hold(
+        out,
+        "hub.approver",
+        &a.hub.approvers,
+        &mut hub.approvers,
+        |a, r| approvers_gain(a, r),
+        |v| show_approvers(v),
+    );
+    hold(
+        out,
+        "hub.approver_group",
+        &a.hub.approver_group,
+        &mut hub.approver_group,
+        |a, r| r.is_some() && a != r,
+        show_opt,
+    );
+    hold(
+        out,
+        "hub.approver_socket",
+        &a.hub.approver_socket,
+        &mut hub.approver_socket,
+        |a, r| r.is_some() && a != r,
+        show_path,
+    );
+    // notifications: a new or changed destination sends metadata elsewhere
+    hold(
+        out,
+        "hub.notify",
+        &a.hub.notify,
+        &mut hub.notify,
+        |a, r| r.is_some() && a != r,
+        show_notify,
+    );
+    if c.hub.is_some() || hub != HubConfig::default() {
         c.hub = Some(hub);
     }
 
@@ -1627,5 +1711,71 @@ mod tests {
             h,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    fn approver_toml(name: &str, key: u8, unlock: bool) -> String {
+        format!(
+            "[[hub.approver]]\nname = \"{name}\"\npubkey = \"{}\"\ncan_unlock = {unlock}\n",
+            crate::hub::ed25519_line(&[key; 32], "x")
+        )
+    }
+
+    #[test]
+    fn hub_approvers_group_and_notify_are_held() {
+        let accepted = GuardedSettings::from_config(&cfg(&format!(
+            "[hub]\n{}",
+            approver_toml("anna", 1, false)
+        )));
+        // a new approver, another key, `can_unlock` raised: held
+        for new in [
+            format!(
+                "{}{}",
+                approver_toml("anna", 1, false),
+                approver_toml("ben", 2, false)
+            ),
+            approver_toml("anna", 9, false),
+            approver_toml("anna", 1, true),
+        ] {
+            let (eff, w) = guard(&accepted, &cfg(&new));
+            assert_eq!(keys(&w), ["hub.approver"], "{new}");
+            assert_eq!(eff.hub.as_ref().unwrap().approvers.len(), 1);
+            assert_eq!(eff.hub.as_ref().unwrap().approvers[0].name, "anna");
+        }
+        // the same, lowering `can_unlock` and removing an approver apply at once
+        let (_, w) = guard(&accepted, &cfg(&approver_toml("anna", 1, false)));
+        assert!(w.is_empty());
+        let (eff, w) = guard(&accepted, &cfg("[hub]\n"));
+        assert!(w.is_empty() && eff.hub.as_ref().unwrap().approvers.is_empty());
+        let unlock = GuardedSettings::from_config(&cfg(&approver_toml("anna", 1, true)));
+        let (_, w) = guard(&unlock, &cfg(&approver_toml("anna", 1, false)));
+        assert!(w.is_empty());
+
+        // group, socket and notify: a new or changed value is held, removing one is not
+        let none = GuardedSettings::from_config(&cfg("[hub]\n"));
+        let n = "[hub.notify]\nntfy_url = \"https://ntfy.example.org/t\"\n";
+        let (eff, w) = guard(
+            &none,
+            &cfg(&format!(
+                "[hub]\napprover_group = \"sesa-approvers\"\napprover_socket = \"/run/a/b.sock\"\n{}",
+                n
+            )),
+        );
+        assert_eq!(
+            keys(&w),
+            ["hub.approver_group", "hub.approver_socket", "hub.notify"]
+        );
+        let h = eff.hub.unwrap();
+        assert!(h.approver_group.is_none() && h.notify.is_none() && h.approver_socket.is_none());
+        let acc =
+            GuardedSettings::from_config(&cfg(&format!("[hub]\napprover_group = \"g\"\n{n}")));
+        let (_, w) = guard(&acc, &cfg("[hub]\n"));
+        assert!(w.is_empty());
+        let (_, w) = guard(
+            &acc,
+            &cfg(
+                "[hub]\napprover_group = \"g\"\n[hub.notify]\nntfy_url = \"https://other.example.org/t\"\n",
+            ),
+        );
+        assert_eq!(keys(&w), ["hub.notify"]);
     }
 }

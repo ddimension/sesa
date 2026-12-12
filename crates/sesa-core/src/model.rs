@@ -626,6 +626,29 @@ pub enum AuditKind {
     HubTunnelDown,
     /// A hub tunnel could not be established (detail: gateway, exit status, last ssh error line).
     HubTunnelFailed,
+    /// A remote approver connected to the hub's approver socket (detail: name, desktop id).
+    RemoteApproverConnected,
+    /// A connection to the approver socket was refused (detail: claimed name, reason; never
+    /// keys or signatures).
+    RemoteApproverRefused,
+    /// A remote approver sent a request that changes something or reads a sensitive list
+    /// (detail: the request type; the approver is in [`AuditEvent::approver`]).
+    RemoteApproverAction,
+    /// Desktop: a hub was attached (detail: name, ssh destination, claimed approver name).
+    HubAttached,
+    /// Desktop: a hub was detached.
+    HubDetached,
+    /// Desktop: the hub approver key was created as a vault item (detail: account; never the key).
+    HubApproverKeyStored,
+    /// Desktop: a legacy `hub-approver.key` file was imported into the vault and deleted.
+    HubApproverKeyMigrated,
+    /// Desktop: the ssh process of a hub link ended or could not start (detail: hub, exit status
+    /// and the last ssh stderr lines, bounded; never keys).
+    HubLinkFailed,
+    /// Hub: a notification went out (detail: channels, count; never URLs with secrets).
+    HubNotifySent,
+    /// Hub: a notification could not be sent (detail: channel, error).
+    HubNotifyFailed,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -641,6 +664,10 @@ pub struct AuditEvent {
     pub caller: Option<String>,
     /// Free-form detail (deny reason, error text without secrets).
     pub detail: Option<String>,
+    /// Name of the remote approver that caused the event on a hub (ADR 0028): every decision,
+    /// pairing, unlock and configuration accept of a remote approver carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
 }
 
 impl AuditEvent {
@@ -653,6 +680,7 @@ impl AuditEvent {
             item: None,
             caller: None,
             detail: None,
+            approver: None,
         }
     }
 }

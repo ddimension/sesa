@@ -81,7 +81,7 @@ pub async fn probe(forward: &Path, key: &AgentKey, identity: (String, String, St
         .await
         .ok()?;
         let mut reply: HelloReply = read_frame(&mut s).await.ok()?;
-        if let HelloReply::Challenge { challenge } = &reply {
+        if let HelloReply::Challenge { challenge, .. } = &reply {
             let signature = key.sign_relay(challenge, &hello).ok()?;
             write_frame(&mut s, &ClientProof { signature }).await.ok()?;
             reply = read_frame(&mut s).await.ok()?;

@@ -38,9 +38,24 @@ struct Shared {
     pending: Mutex<Pending>,
     events: broadcast::Sender<Event>,
     closed: AtomicBool,
+    /// Attached hub whose daemon this client talks to (`--hub`, ADR 0028): requests are wrapped
+    /// in [`Request::Hub`] and only the events of that hub are delivered (unwrapped).
+    target: std::sync::OnceLock<String>,
 }
 
 impl Shared {
+    /// Events for a client that targets a hub: only that hub's events, unwrapped.
+    fn map_event(&self, e: Event) -> Option<Event> {
+        let Some(t) = self.target.get() else {
+            return Some(e);
+        };
+        match e {
+            Event::Hub { hub, event } if hub == *t => Some(*event),
+            Event::HubState { .. } => Some(e),
+            _ => None,
+        }
+    }
+
     fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -406,7 +421,7 @@ impl Client {
         let (mut rd, mut wr) = stream.into_split();
         write_frame(&mut wr, &hello).await?;
         let mut reply: HelloReply = read_frame(&mut rd).await?;
-        if let HelloReply::Challenge { challenge } = &reply {
+        if let HelloReply::Challenge { challenge, .. } = &reply {
             let key = key.ok_or_else(|| Error::Other("daemon asked for a signature".into()))?;
             let inode = {
                 use std::os::unix::fs::MetadataExt;
@@ -432,6 +447,7 @@ impl Client {
             pending: Mutex::new(HashMap::new()),
             events,
             closed: AtomicBool::new(false),
+            target: std::sync::OnceLock::new(),
         });
         let s = shared.clone();
         tokio::spawn(async move {
@@ -445,7 +461,11 @@ impl Client {
                             p.remove(&r.id);
                         }
                     }
-                    ServerMessage::Event(e) => drop(s.events.send(e)),
+                    ServerMessage::Event(e) => {
+                        if let Some(e) = s.map_event(e) {
+                            drop(s.events.send(e));
+                        }
+                    }
                 }
             }
             let mut p = s.pending();
@@ -603,6 +623,19 @@ impl Client {
         Ok(())
     }
 
+    /// Makes this client (and all its clones) talk to the attached hub `hub` instead of the
+    /// local daemon: every request except the presence requests is sent through
+    /// [`Request::Hub`], and only the hub's events are delivered (ADR 0028). The local daemon
+    /// still applies its approver rules (GUI class or CLI presence) before it signs for the hub.
+    pub fn set_target(&self, hub: &str) {
+        let _ = self.shared.target.set(hub.to_owned());
+    }
+
+    /// The hub this client targets, if any.
+    pub fn target(&self) -> Option<&str> {
+        self.shared.target.get().map(String::as_str)
+    }
+
     /// Receiver of pushed events (call [`Client::subscribe`] to make the daemon send them).
     pub fn events(&self) -> broadcast::Receiver<Event> {
         self.shared.events.subscribe()
@@ -610,6 +643,27 @@ impl Client {
 
     /// Sends a request and returns the stream of its responses.
     pub async fn call_stream(&self, body: Request) -> Result<ResponseStream> {
+        let body = match self.shared.target.get() {
+            Some(hub)
+                if !matches!(
+                    body,
+                    Request::ApproverPresence
+                        | Request::ApproverUnlock { .. }
+                        | Request::ApproverLock
+                        | Request::Subscribe
+                        | Request::Hub { .. }
+                        | Request::HubTargets
+                        | Request::HubAttach { .. }
+                        | Request::HubDetach { .. }
+                ) =>
+            {
+                Request::Hub {
+                    hub: hub.clone(),
+                    request: Box::new(body),
+                }
+            }
+            _ => body,
+        };
         let id = self.shared.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::unbounded_channel();
         {
@@ -1074,6 +1128,49 @@ impl Client {
     }
 
     /// Hub mode: restarts the ssh tunnel of a gateway (ADR 0027).
+    /// Attached hubs of this desktop and the public key to enroll (ADR 0028).
+    pub async fn hub_targets(
+        &self,
+    ) -> Result<(Option<String>, Vec<sesa_ipc::proto::HubTargetInfo>)> {
+        match self.call(Request::HubTargets).await? {
+            Response::HubTargets {
+                public_key,
+                targets,
+            } => Ok((public_key, targets)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Attaches a hub (the daemon keeps the record and the key; the ssh files are written with
+    /// [`crate::hub_attach`]).
+    pub async fn hub_attach(
+        &self,
+        name: &str,
+        ssh: Option<&str>,
+        approver_name: Option<&str>,
+        remote_socket: Option<&str>,
+    ) -> Result<(sesa_ipc::proto::HubTargetInfo, String)> {
+        match self
+            .call(Request::HubAttach {
+                name: name.to_owned(),
+                ssh: ssh.map(str::to_owned),
+                approver_name: approver_name.map(str::to_owned),
+                remote_socket: remote_socket.map(str::to_owned),
+            })
+            .await?
+        {
+            Response::HubAttached { target, public_key } => Ok((target, public_key)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn hub_detach(&self, name: &str) -> Result<()> {
+        self.call_ok(Request::HubDetach {
+            name: name.to_owned(),
+        })
+        .await
+    }
+
     pub async fn hub_tunnel_restart(&self, name: &str) -> Result<()> {
         self.call_ok(Request::HubTunnelRestart {
             name: name.to_owned(),

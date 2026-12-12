@@ -64,6 +64,26 @@ pub fn auth_message(challenge: &[u8], socket_inode: u64) -> Vec<u8> {
     m
 }
 
+/// Domain separator of the remote approver proof (ADR 0028).
+pub const APPROVER_DOMAIN: &[u8] = b"sesa-approver-v1";
+
+/// Message a remote approver signs: `"sesa-approver-v1" || challenge || len(hub_id) || hub_id ||
+/// len(desktop_id) || desktop_id || len(name) || name` (lengths as u32, big endian).
+///
+/// The hub id (its `desktop_id`) binds the signature to one hub, the desktop id and the name to
+/// the claimed identity, the fresh challenge to this connection: a proof captured on one
+/// connection or for another hub is useless elsewhere.
+pub fn approver_message(challenge: &[u8], hub_id: &str, desktop_id: &str, name: &str) -> Vec<u8> {
+    let mut m = Vec::with_capacity(APPROVER_DOMAIN.len() + challenge.len() + 64);
+    m.extend_from_slice(APPROVER_DOMAIN);
+    m.extend_from_slice(challenge);
+    for part in [hub_id, desktop_id, name] {
+        m.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
+        m.extend_from_slice(part.as_bytes());
+    }
+    m
+}
+
 /// A secret string on the wire.
 ///
 /// `SecretString` deliberately does not implement `Serialize`. Secrets must cross the socket
@@ -167,6 +187,11 @@ pub enum ClientAuth {
     /// forwards one client of its Vault API socket. After `Accepted` with [`Role::VaultApi`]
     /// the connection carries raw HTTP/1.1 in both directions; no sesa requests are possible.
     VaultApi,
+    /// A remote approver on a hub's approver socket (ADR 0028): the daemon of an enrolled
+    /// desktop. The server answers with a [`HelloReply::Challenge`] (carrying its hub id) and
+    /// expects a [`ClientProof`] over [`approver_message`]. Only valid on the approver socket,
+    /// and the only auth that socket accepts.
+    RemoteApprover { name: String, desktop_id: String },
 }
 
 /// Second client frame of the Ed25519 handshake.
@@ -258,6 +283,9 @@ pub enum HelloReply {
     Challenge {
         /// Base64 (standard) of [`CHALLENGE_LEN`] random bytes.
         challenge: String,
+        /// Remote approver handshake (ADR 0028): the id of the hub the proof is bound to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hub_id: Option<String>,
     },
     Accepted(ServerHello),
     Rejected {
@@ -625,6 +653,61 @@ pub struct HubGatewayReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubReport {
     pub gateways: Vec<HubGatewayReport>,
+    /// Enrolled remote approvers and whether they are connected (ADR 0028).
+    #[serde(default)]
+    pub approvers: Vec<HubApproverReport>,
+    /// Path of the approver socket, if it is open.
+    #[serde(default)]
+    pub approver_socket: Option<String>,
+    /// Notification channels as `ntfy`, `webhook` (no URLs).
+    #[serde(default)]
+    pub notify: Vec<String>,
+}
+
+/// One enrolled remote approver in the status report (ADR 0028). No keys, only a fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubApproverReport {
+    pub name: String,
+    pub fingerprint: String,
+    pub can_unlock: bool,
+    /// Open approver connections of this approver.
+    #[serde(default)]
+    pub connections: u32,
+    #[serde(default)]
+    pub last_seen: Option<DateTime<Utc>>,
+}
+
+/// An attached hub as the desktop daemon sees it (ADR 0028): the target list of the GUI and CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubTargetInfo {
+    pub name: String,
+    /// `connecting`, `attached`, `ssh_down`, `vault_locked`, `not_enrolled` or `refused`.
+    pub state: String,
+    /// The hub is attached and its vault is locked (`None` = unknown).
+    #[serde(default)]
+    pub locked: Option<bool>,
+    /// The enrolled approver may unlock the hub.
+    #[serde(default)]
+    pub can_unlock: bool,
+    /// Approvals waiting on the hub.
+    #[serde(default)]
+    pub pending: u32,
+    /// Id of the hub daemon (learned at the first handshake).
+    #[serde(default)]
+    pub hub_id: Option<String>,
+    /// ssh destination of the attach record.
+    #[serde(default)]
+    pub ssh: Option<String>,
+    /// The name this desktop claims on the hub.
+    pub approver_name: String,
+    /// Local socket the ssh forward creates.
+    pub socket: String,
+    /// Approver socket on the hub.
+    pub remote_socket: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// Answer of [`Request::StatusReport`] (approver only). Field names are stable: monitoring
@@ -715,6 +798,8 @@ pub enum ApproverClassInfo {
     Gui,
     /// Any other process: needs a CLI approver session (unless presence is off).
     Cli,
+    /// A remote approver on a hub (ADR 0028): the presence check happened on its desktop.
+    Remote,
 }
 
 /// Answer of [`Request::ApproverPresence`], [`Request::ApproverUnlock`] and
@@ -1960,6 +2045,35 @@ pub enum Request {
     HubTunnelRestart {
         name: String,
     },
+    /// Desktop daemon (ADR 0028): runs `request` on the attached hub `hub` with this desktop's
+    /// approver key. The request is checked for presence like the inner request would be; the
+    /// answer(s) are the hub's own responses to it (`login_start` streams several).
+    Hub {
+        hub: String,
+        request: Box<Request>,
+    },
+    /// Desktop daemon: the attached hubs and their states. Answered with
+    /// [`Response::HubTargets`].
+    HubTargets,
+    /// Desktop daemon: attaches a hub (writes the attach record, creates the approver key when
+    /// missing). The ssh configuration is the client's business. Answered with
+    /// [`Response::HubAttached`].
+    HubAttach {
+        name: String,
+        /// ssh destination (`[user@]host`), `None` = the forward is managed by the user.
+        #[serde(default)]
+        ssh: Option<String>,
+        /// Name to claim on the hub (default: this host's name).
+        #[serde(default)]
+        approver_name: Option<String>,
+        /// Approver socket path on the hub.
+        #[serde(default)]
+        remote_socket: Option<String>,
+    },
+    /// Desktop daemon: removes the attach record (the key stays).
+    HubDetach {
+        name: String,
+    },
 }
 
 impl Request {
@@ -2022,6 +2136,10 @@ impl Request {
             Self::ConfigPending => "config_pending",
             Self::ConfigDecide { .. } => "config_decide",
             Self::HubTunnelRestart { .. } => "hub_tunnel_restart",
+            Self::Hub { .. } => "hub",
+            Self::HubTargets => "hub_targets",
+            Self::HubAttach { .. } => "hub_attach",
+            Self::HubDetach { .. } => "hub_detach",
         }
     }
 
@@ -2045,6 +2163,44 @@ impl Request {
                 | Self::PairStart { .. }
                 | Self::PairWait { .. }
                 | Self::DesktopInfo
+        )
+    }
+}
+
+impl Request {
+    /// Requests a remote approver may send to a hub (ADR 0028): everything an approver decides
+    /// or reads, but nothing that is local to the hub host (presence sessions, quick unlock),
+    /// writes vault items (inbox, placements, item policy) or chains to another hub.
+    pub fn remote_approver_allowed(&self) -> bool {
+        self.is_approver_only()
+            && !matches!(
+                self,
+                Self::ApproverPresence
+                    | Self::ApproverUnlock { .. }
+                    | Self::ApproverLock
+                    | Self::SetQuickUnlock { .. }
+                    | Self::QuickUnlock { .. }
+                    | Self::InboxList
+                    | Self::InboxPlace { .. }
+                    | Self::InboxDiscard { .. }
+                    | Self::PlacementOptions { .. }
+                    | Self::SetItemPolicy { .. }
+                    | Self::Hub { .. }
+                    | Self::HubTargets
+                    | Self::HubAttach { .. }
+                    | Self::HubDetach { .. }
+            )
+    }
+
+    /// Requests that need the `can_unlock` right of a remote approver: they carry or follow the
+    /// master password, or lock the vault.
+    pub fn needs_unlock_right(&self) -> bool {
+        matches!(
+            self,
+            Self::LoginStart { .. }
+                | Self::LoginInput { .. }
+                | Self::LoginCancel { .. }
+                | Self::Lock { .. }
         )
     }
 }
@@ -2264,6 +2420,19 @@ pub enum Response {
     ConfigPending {
         pending: Option<PendingConfigInfo>,
     },
+    /// Answer of [`Request::HubTargets`] (ADR 0028).
+    HubTargets {
+        /// Public half of this desktop's approver key (`ssh-ed25519 ...`), `None` before the
+        /// first attach.
+        #[serde(default)]
+        public_key: Option<String>,
+        targets: Vec<HubTargetInfo>,
+    },
+    /// Answer of [`Request::HubAttach`]: the record and the key to enroll on the hub.
+    HubAttached {
+        target: HubTargetInfo,
+        public_key: String,
+    },
     Audit {
         events: Vec<AuditEvent>,
     },
@@ -2383,6 +2552,8 @@ impl Response {
             Self::Items { .. } => "items",
             Self::ApproverPresence { .. } => "approver_presence",
             Self::ConfigPending { .. } => "config_pending",
+            Self::HubTargets { .. } => "hub_targets",
+            Self::HubAttached { .. } => "hub_attached",
             Self::Audit { .. } => "audit",
             Self::SecretCreated { .. } => "secret_created",
             Self::Secrets { .. } => "secrets",
@@ -2442,6 +2613,22 @@ pub enum Event {
     ConfigPendingChanged {
         pending: Option<PendingConfigInfo>,
     },
+    /// Hub: another approver decided request `request_id` first (ADR 0028). Follows
+    /// [`Event::ApprovalResolved`]; local decisions on the hub carry no such event.
+    ApprovalDecidedBy {
+        request_id: RequestId,
+        by: String,
+        outcome: ApprovalOutcome,
+    },
+    /// Desktop daemon: an event of the attached hub `hub`, passed on unchanged (ADR 0028).
+    Hub {
+        hub: String,
+        event: Box<Event>,
+    },
+    /// Desktop daemon: the state of an attached hub changed.
+    HubState {
+        target: HubTargetInfo,
+    },
 }
 
 impl Event {
@@ -2455,6 +2642,9 @@ impl Event {
             Self::InboxChanged => "inbox_changed",
             Self::UnlockNeeded { .. } => "unlock_needed",
             Self::ConfigPendingChanged { .. } => "config_pending_changed",
+            Self::ApprovalDecidedBy { .. } => "approval_decided_by",
+            Self::Hub { .. } => "hub",
+            Self::HubState { .. } => "hub_state",
         }
     }
 }

@@ -4,13 +4,62 @@
   import { clean, ts, whyText } from '../lib/format';
 
   let { api, store }: { api: Api; store: Store } = $props();
+
+  let busy = $state<string | null>(null);
+  let hubError = $state<string | null>(null);
+  async function hubDecide(hub: string, id: string, approve: boolean) {
+    busy = id;
+    hubError = null;
+    try {
+      await api.hubDecide(hub, id, approve);
+    } catch (e) {
+      hubError = String(e);
+    } finally {
+      busy = null;
+    }
+  }
+  const hubRows = $derived(Object.entries(store.hubPending).flatMap(([hub, l]) => l.map((p) => ({ hub, p }))));
+  function simple(p: (typeof hubRows)[number]['p']): boolean {
+    return p.kind.type === 'access' && p.kind.mode !== 'reveal' && !p.kind.ssh;
+  }
 </script>
 
 <h1>Pending approvals</h1>
-{#if store.pending.length === 0}
+{#if hubError}<p class="banner error" role="alert">{clean(hubError)}</p>{/if}
+<div class="scroll">
+{#if hubRows.length > 0}
+  <ul class="list" aria-label="Approvals on attached hubs">
+    {#each hubRows as r (r.hub + r.p.id)}
+      <li class="card">
+        <div class="txt">
+          <span class="pill hubtag" title="Waiting on the hub {clean(r.hub)}">hub: {clean(r.hub)}</span>
+          <strong>{clean(r.p.agent_name)}</strong>
+          {#if r.p.kind.type === 'access'}
+            requests <strong class="name">{clean(r.p.kind.item_display ?? r.p.kind.item)}</strong>
+            <div class="muted clamp2" title={clean(r.p.kind.reason)}>{whyText(r.p.kind.why)} &middot; {clean(r.p.kind.reason)}</div>
+          {:else if r.p.kind.type === 'pairing'}
+            wants to pair (code <span class="mono">{clean(r.p.kind.code)}</span>)
+          {:else}
+            sent a request that needs grant options
+          {/if}
+          <div class="muted">received {ts(r.p.created_at)}</div>
+        </div>
+        <div class="btns">
+          {#if simple(r.p)}
+            <button class="primary" disabled={busy === r.p.id} onclick={() => hubDecide(r.hub, r.p.id, true)}>Approve once</button>
+          {:else}
+            <span class="muted" title="sesa --hub {clean(r.hub)} approve">use the CLI</span>
+          {/if}
+          <button disabled={busy === r.p.id} onclick={() => hubDecide(r.hub, r.p.id, false)}>Deny</button>
+        </div>
+      </li>
+    {/each}
+  </ul>
+{/if}
+{#if store.pending.length === 0 && hubRows.length === 0}
   <p class="muted">No pending requests.</p>
-{:else}
-  <div class="scroll"><ul class="list">
+{:else if store.pending.length > 0}
+  <ul class="list">
     {#each store.pending as p (p.id)}
       <li class="card">
         <div class="txt">
@@ -38,12 +87,15 @@
         <button class="primary" onclick={() => api.openApproval()}>Review</button>
       </li>
     {/each}
-  </ul></div>
+  </ul>
 {/if}
+</div>
 
 <style>
   .list { list-style: none; margin: 0; padding: .5rem; display: grid; gap: .5rem; }
   li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
   .txt { min-width: 0; overflow-wrap: anywhere; }
   li button { flex: none; }
+  .btns { display: flex; gap: .4rem; align-items: center; flex: none; }
+  .hubtag { margin-right: .4rem; }
 </style>

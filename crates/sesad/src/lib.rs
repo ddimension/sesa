@@ -23,13 +23,17 @@ pub mod handler;
 pub mod hardening;
 pub mod helper;
 pub mod hub;
+pub mod hublink;
 pub mod login;
 pub mod mirror;
 pub mod multi;
+mod notify;
 pub mod presence;
 pub mod quick;
 pub mod relay;
 mod relay_trust;
+pub mod remote_approver;
+pub mod reserved;
 pub mod scope;
 pub mod secrets;
 pub mod send;
@@ -197,6 +201,8 @@ pub struct Inner {
     pub(crate) helper: helper::HelperState,
     /// Hub mode: tunnels to the gateways (ADR 0027).
     pub(crate) hub: hub::HubState,
+    /// Attached hubs of a desktop (ADR 0028).
+    pub(crate) hublinks: hublink::HubLinks,
     /// Path of the daemon socket (the ssh-agent socket defaults to its directory).
     pub(crate) daemon_socket: PathBuf,
     /// Start time (daemon clock) for the status report.
@@ -219,7 +225,10 @@ impl Inner {
 
     /// Audit event template stamped with the current time.
     pub(crate) fn ev(&self, kind: AuditKind) -> AuditEvent {
-        AuditEvent::new(self.clock.now(), kind)
+        let mut ev = AuditEvent::new(self.clock.now(), kind);
+        // Everything a remote approver causes carries its name (ADR 0028).
+        ev.approver = remote_approver::current();
+        ev
     }
 }
 
@@ -353,6 +362,7 @@ impl Daemon {
             vault: vault_api::VaultState::default(),
             helper: helper::HelperState::default(),
             hub: hub_state,
+            hublinks: hublink::HubLinks::default(),
             daemon_socket: opts.socket.clone(),
             started_at,
             activity: activity::Activity::default(),
@@ -386,11 +396,27 @@ impl Daemon {
         };
         let hash = d.inner.start_hash(&opts.config);
         d.inner.startup_config(opts.config, hash).await;
+        d.inner.hub_links_start();
         Ok(d)
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.socket
+    }
+
+    /// The hub approver key (ADR 0028) from the vault of the default account; `create` makes
+    /// it (and the vault item) when there is none. Needs the account unlocked. Tests and the
+    /// attach flow use this; the key never leaves the daemon otherwise.
+    pub async fn approver_key(
+        &self,
+        create: bool,
+    ) -> std::result::Result<ed25519_dalek::SigningKey, String> {
+        self.inner.approver_key(create).await.map_err(|e| e.text())
+    }
+
+    /// Whether the approver key is in memory right now.
+    pub fn approver_key_cached(&self) -> bool {
+        self.inner.hublinks.has_key()
     }
 
     pub fn state_dir(&self) -> &Path {
@@ -465,6 +491,7 @@ impl Daemon {
         self.inner.ssh.stop();
         self.inner.vault.stop();
         self.inner.hub.stop();
+        self.inner.hublinks.stop();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
         for t in tasks {

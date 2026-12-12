@@ -895,7 +895,23 @@ fn handshake_roundtrips() {
     });
     roundtrip(&HelloReply::Challenge {
         challenge: "AAAA".into(),
+        hub_id: None,
     });
+    roundtrip(&HelloReply::Challenge {
+        challenge: "AAAA".into(),
+        hub_id: Some("hub-1".into()),
+    });
+    // an old server's challenge has no hub id
+    let old: HelloReply = serde_json::from_str(r#"{"Challenge":{"challenge":"AAAA"}}"#)
+        .or_else(|_| serde_json::from_str(r#"{"type":"challenge","challenge":"AAAA"}"#))
+        .unwrap();
+    assert_eq!(
+        old,
+        HelloReply::Challenge {
+            challenge: "AAAA".into(),
+            hub_id: None
+        }
+    );
     roundtrip(&ClientProof {
         signature: "AAAA".into(),
     });
@@ -1440,4 +1456,106 @@ fn vault_api_variants_roundtrip() {
         Request::VaultToken { ttl_secs: None }.type_name(),
         "vault_token"
     );
+}
+
+#[test]
+fn remote_approver_wire_forms() {
+    roundtrip(&ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Cli,
+        auth: ClientAuth::RemoteApprover {
+            name: "anna".into(),
+            desktop_id: "d-1".into(),
+        },
+        hints: None,
+    });
+    roundtrip(&Request::Hub {
+        hub: "hub1".into(),
+        request: Box::new(Request::ListPending),
+    });
+    roundtrip(&Request::HubTargets);
+    roundtrip(&Request::HubAttach {
+        name: "hub1".into(),
+        ssh: Some("admin@hub.example.org".into()),
+        approver_name: Some("anna".into()),
+        remote_socket: None,
+    });
+    roundtrip(&Request::HubDetach {
+        name: "hub1".into(),
+    });
+    let target = HubTargetInfo {
+        name: "hub1".into(),
+        state: "attached".into(),
+        locked: Some(true),
+        can_unlock: true,
+        pending: 2,
+        hub_id: Some("h".into()),
+        ssh: None,
+        approver_name: "anna".into(),
+        socket: "/run/u/sesa/hubs/hub1.sock".into(),
+        remote_socket: "/run/sesa-approvers/approver.sock".into(),
+        last_error: None,
+        since: None,
+    };
+    roundtrip(&Response::HubTargets {
+        public_key: Some("ssh-ed25519 AAAA".into()),
+        targets: vec![target.clone()],
+    });
+    roundtrip(&Response::HubAttached {
+        target: target.clone(),
+        public_key: "ssh-ed25519 AAAA".into(),
+    });
+    roundtrip(&Event::HubState { target });
+    roundtrip(&Event::Hub {
+        hub: "hub1".into(),
+        event: Box::new(Event::InboxChanged),
+    });
+    roundtrip(&Event::ApprovalDecidedBy {
+        request_id: RequestId::new(),
+        by: "anna".into(),
+        outcome: ApprovalOutcome::Approved,
+    });
+}
+
+#[test]
+fn approver_message_binds_everything() {
+    let m = approver_message(b"chal", "hub", "desk", "anna");
+    assert!(m.starts_with(APPROVER_DOMAIN));
+    for other in [
+        approver_message(b"chat", "hub", "desk", "anna"),
+        approver_message(b"chal", "hub2", "desk", "anna"),
+        approver_message(b"chal", "hub", "desk2", "anna"),
+        approver_message(b"chal", "hub", "desk", "ben"),
+        // lengths keep the fields apart
+        approver_message(b"chal", "hubd", "esk", "anna"),
+    ] {
+        assert_ne!(m, other);
+    }
+    // the agent proof message is a different domain
+    assert_ne!(&auth_message(b"chal", 1)[..12], &m[..12]);
+}
+
+#[test]
+fn remote_approver_allow_list() {
+    assert!(Request::ListPending.remote_approver_allowed());
+    assert!(Request::ConfigPending.remote_approver_allowed());
+    assert!(Request::Subscribe.remote_approver_allowed());
+    assert!(!Request::ApproverPresence.remote_approver_allowed());
+    assert!(!Request::InboxList.remote_approver_allowed());
+    assert!(
+        !Request::Hub {
+            hub: "x".into(),
+            request: Box::new(Request::ListPending)
+        }
+        .remote_approver_allowed()
+    );
+    // agent requests are not approver requests at all
+    assert!(!Request::Renew.remote_approver_allowed());
+    assert!(
+        Request::LoginCancel {
+            session: uuid::Uuid::nil()
+        }
+        .needs_unlock_right()
+    );
+    assert!(!Request::ListPending.needs_unlock_right());
 }

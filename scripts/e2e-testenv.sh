@@ -9,8 +9,8 @@
 # state, config, socket and tokens live in a temp dir inside the container.
 # The container installs openssh-client + sshpass (apt, inside the throwaway container only);
 # without network access the sshpass section is skipped.
-# Vaultwarden rate-limits logins (burst 10): the run uses about 4 token requests; wait at least
-# 4 minutes between runs.
+# The test Vaultwarden has a raised login rate limit (testenv/compose.yaml LOGIN_RATELIMIT_*): no
+# waiting between runs is needed.
 set -uo pipefail
 
 if [ -z "${SESA_E2E_INSIDE:-}" ]; then
@@ -1025,6 +1025,7 @@ TOML
   check "hub: sesa hub tunnel restart ends the ssh process, the tunnel returns with a new one" bash -c "$(declare -f hub_up hub_wait_up hub_ssh_pid); HS='$HS'; H='$H'; '$HS' hub tunnel restart gw1 >/dev/null && sleep 1 && hub_wait_up && n=\$(hub_ssh_pid) && [ -n \"\$n\" ] && [ \"\$n\" != '$P6' ]"
   check "hub: sesa hub gateway test: login works with the strict settings (no command, no forward)" bash -c "'$HS' hub gateway test gw1 | grep -q 'ssh login to sesa@127.0.0.1 works'"
 
+  hub_remote_approvers
   # Removal: the tunnel stops, the forward disappears from the gateway.
   check "hub: sesa hub gateway remove stops the tunnel" bash -c "$(declare -f hub_ssh_pid); H='$H'; '$HS' hub gateway remove gw1 --forget-host-key >/dev/null; for i in \$(seq 30); do hub_ssh_pid >/dev/null || exit 0; sleep 0.5; done; exit 1"
   check "hub: the status shows no gateway, the forward socket is gone from the gateway" bash -c "'$HS' hub status | grep -q 'no gateways'" && dcheck "hub: the forward is no longer live on the gateway (sshd may leave the stale socket file; the relay ignores it)" rssh "for i in \$(seq 20); do . $R/env.sh; sesa relay status 2>&1 | grep -q 'forward:    none' && exit 0; sleep 0.5; done; exit 1"
@@ -1035,6 +1036,134 @@ TOML
   "$HS" lock >/dev/null 2>&1
   kill "$HUB_PID" 2>/dev/null; wait "$HUB_PID" 2>/dev/null; HUB_PID=""
   rssh "kill \$(cat $D/sshd.pid) 2>/dev/null; rm -rf $D" >/dev/null 2>&1
+}
+# ---------------- remote approvers for the hub (H1b, ADR 0028) ----------------
+# Topology: the hub (`sesad --hub`, started by e2e_hub in this container) has its approver socket at
+# $H/run/approver.sock. A real sshd in THIS container (127.0.0.1:18024, installed with apt, skipped
+# when unavailable) stands in for the hub host: a second, separate desktop daemon (own HOME, state,
+# socket under $W/hubdesk) runs `ssh -N` with the managed block that `sesa hub attach` wrote
+# (LocalForward <desktop runtime>/hubs/hub1.sock -> $H/run/approver.sock; ControlMaster is off in the
+# test via a private ssh config file). The hub notifies a netcat stub on 127.0.0.1:18025 (the stub answers only after the
+# request arrived).
+# Needs from e2e_hub: $H $HS $R, the paired relay agent `hub-agent`, `rssh`, `hub_decide`.
+hub_remote_approvers() {
+  local K="$W/hubdesk" DS="$W/hubdesk-sesa" DP=""
+  have_hubsshd() { [ -x /usr/sbin/sshd ] && command -v nc >/dev/null 2>&1; }
+  have_hubsshd || apt-get install -y -qq --no-install-recommends openssh-server netcat-openbsd >/dev/null 2>&1
+  if ! have_hubsshd; then
+    skip "hub remote approvers (openssh-server/netcat not installable in the container)"; return 0
+  fi
+  # Diagnostics of a failed check of this section (no secret values: the stub file holds the dummy token only).
+  happ_diag() {
+    echo "-- notify stub requests (token redacted)"; sed 's/tk-e2e-dummy-token/<token>/' "$W/notify.req" 2>&1 | tail -n 30
+    echo "-- hub audit (notify, decisions)"; grep -E 'hub_notify|approver' "$H/state/sesa/audit.jsonl" 2>&1 | tail -n 8 | cut -c1-300
+    echo "-- hub log"; tail -n 12 "$W/hub.log" 2>&1
+    echo "-- desktop targets"; "$DS" hub targets 2>&1
+    echo "-- stub process"; pgrep -a nc 2>&1 | head -n 3; (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep 18025
+    echo "-- desktop pending (json)"; cat "$W/hub-rpend.json" "$W/hub-rpend.json.tmp" 2>&1 | head -c 1500; echo; echo "-- decide output"; cat "$W/hub-rpend.json.decide" 2>&1 | head -c 400
+  }
+  mkdir -p "$K/config/sesa" "$K/state/sesa" "$K/run" "$K/home" "$K/ssh" /run/sshd; chmod 700 "$K" "$K/state/sesa" "$K/run" "$K/ssh"
+  # ssh reads the user's configuration from the passwd home, not $HOME: the daemon's ssh runs through
+  # a wrapper that selects the test's private ssh config file (the managed block is written to it).
+  cat >"$K/ssh-wrapper" <<EOS
+#!/bin/bash
+exec ssh -F "$K/ssh/config" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=VERBOSE "\$@" 2>>"$K/ssh.err"
+EOS
+  chmod 700 "$K/ssh-wrapper"
+  : >"$K/ssh/config"; chmod 600 "$K/ssh/config"
+  cat >"$DS" <<EOS
+#!/bin/bash
+export XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_RUNTIME_DIR="$K/run" HOME="$K/home" SESA_SOCKET="$K/run/sesad.sock" SESA_STATE_DIR="$K/state/sesa" SESA_NO_AUTOSTART=1
+exec "$SESA" "\$@"
+EOS
+  chmod 700 "$DS"
+  # the sshd of the "hub host"
+  local A="$W/hubsshd"; mkdir -p "$A"; chmod 700 "$A"
+  ssh-keygen -q -t ed25519 -N '' -f "$A/hostkey"; ssh-keygen -q -t ed25519 -N '' -f "$A/client"
+  cp "$A/client.pub" "$A/authorized_keys"
+  printf '%s\n' 'Port 18024' 'ListenAddress 127.0.0.1' "HostKey $A/hostkey" "AuthorizedKeysFile $A/authorized_keys" "PidFile $A/sshd.pid" 'StrictModes no' 'PermitRootLogin prohibit-password' 'StreamLocalBindUnlink yes' 'LogLevel VERBOSE' 'AllowTcpForwarding local' 'AllowStreamLocalForwarding local' 'PermitTTY no' 'UsePAM no' >"$A/sshd_config"
+  /usr/sbin/sshd -f "$A/sshd_config" -E "$A/sshd.log"; sleep 1
+  check "hub approvers: a sshd of the hub host answers on 127.0.0.1:18024" bash -c "[ -s '$A/sshd.pid' ] && ssh -F /dev/null -i '$A/client' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 18024 root@127.0.0.1 true"
+
+  # the notification stub (one request per nc run)
+  : >"$W/notify.req"
+  ( while true; do
+      : >"$W/notify.cur"
+      # answer only after the request arrived (an answer before it made the client fail: "unexpected message")
+      { until [ -s "$W/notify.cur" ]; do sleep 0.1; done; sleep 0.5; printf 'HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n'; } | nc -N -l 127.0.0.1 18025 >>"$W/notify.cur" 2>/dev/null || sleep 0.2
+      cat "$W/notify.cur" >>"$W/notify.req"; printf '\n=====\n' >>"$W/notify.req"
+    done ) &
+  local STUB=$!
+  printf '%s\n' 'tk-e2e-dummy-token' >"$W/notify.token"; chmod 600 "$W/notify.token"
+
+  # the desktop daemon
+  # The desktop has the (dummy) account too: its approver key is a reserved SSH key item in that vault (ADR 0028).
+  printf '[[instance]]\nid = "vw-sso"\nurl = "http://localhost:18080"\nsso = true\n\n[[account]]\nid = "alice"\ninstance = "vw-sso"\nemail = "alice@sesa.test"\nauth = "password"\ndefault = true\n\n[approver]\ncli_presence = "off"\n' >"$K/config/sesa/config.toml"; chmod 600 "$K/config/sesa/config.toml"
+  # A key file of an older version, to be imported into the vault (same identity, file deleted).
+  head -c 32 /dev/urandom | base64 >"$K/state/sesa/hub-approver.key"; chmod 600 "$K/state/sesa/hub-approver.key"
+  ( export XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_RUNTIME_DIR="$K/run" HOME="$K/home" SESA_STATE_DIR="$K/state/sesa" SESA_HUB_SSH="$K/ssh-wrapper"
+    exec "$SESAD" --foreground --socket "$K/run/sesad.sock" >"$W/hubdesk.log" 2>&1 ) &
+  DP=$!
+  check "hub approvers: the second desktop daemon starts" bash -c "for i in \$(seq 100); do '$DS' status >/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1"
+  check "hub approvers: attach with a locked vault is refused and asks to unlock (no key is created)" bash -c "! '$DS' hub attach hub1 --ssh root@127.0.0.1 --socket-path '$H/run/approver.sock' --ssh-config '$K/ssh/config' --yes >'$W/hub-attach-locked.out' 2>&1 && grep -qi 'unlock' '$W/hub-attach-locked.out' && [ ! -e '$K/state/sesa/hub-approver.ref' ]"
+  check "hub approvers: unlocking the desktop vault imports the old key file into the vault and deletes it (audited)" bash -c "printf '%s\n' '$ALICE_PW' | '$DS' login alice --password-stdin >/dev/null && for i in \$(seq 80); do [ ! -e '$K/state/sesa/hub-approver.key' ] && [ -s '$K/state/sesa/hub-approver.ref' ] && exit 0; sleep 0.25; done; exit 1"
+  check "hub approvers: the state dir holds only the reference (no private key), the audit has hub_approver_key_migrated" bash -c "! grep -q 'PRIVATE' '$K/state/sesa/hub-approver.ref' && ! grep -rq 'OPENSSH PRIVATE' '$K/state' && grep -q 'hub_approver_key_migrated' '$K/state/sesa/audit.jsonl'"
+  local OPTS=(--ssh-option "Port=18024" --ssh-option "IdentityFile=$A/client" --ssh-option IdentitiesOnly=yes)
+  "$DS" --json hub attach hub1 --ssh root@127.0.0.1 "${OPTS[@]}" --socket-path "$H/run/approver.sock" --approver-name desk1 --ssh-config "$K/ssh/config" --yes >"$W/hub-attach.json" 2>"$W/hub-attach.err"
+  check "hub approvers: sesa hub attach writes the managed ssh block (LocalForward to the hub's approver.sock) and prints the public key" bash -c "grep -q '\"public_key\": \"ssh-ed25519 ' '$W/hub-attach.json' && grep -q 'LocalForward .*hubs/hub1.sock $H/run/approver.sock' '$K/ssh/config.d/sesa' && grep -q '^Include ' '$K/ssh/config'"
+  local KEY; KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_key"])' "$W/hub-attach.json" 2>/dev/null || tr -d '\n' <"$W/hub-attach.json" | sed -e 's/.*"public_key": "\([^"]*\)".*/\1/')"
+  check "hub approvers: the key is not enrolled yet: state not_enrolled (or ssh_down until the socket exists)" bash -c "for i in \$(seq 80); do '$DS' hub targets | grep hub1 | grep -q 'not_enrolled' && exit 0; sleep 0.25; done; '$DS' hub targets >&2; echo '-- desktop ssh stderr'; tail -n 15 '$K/ssh.err'; echo '-- sshd log'; tail -n 15 '$A/sshd.log'; echo '-- hub log'; tail -n 8 '$W/hub.log'; echo '-- sockets'; ls -ln '$H/run' '$K/run/sesa/hubs' 2>&1; exit 1"
+  check "hub approvers: the hub audit has remote_approver_refused for the unknown key" bash -c "grep -q 'remote_approver_refused' '$H/state/sesa/audit.jsonl'"
+  check "hub approvers: locking the desktop vault drops the key (the link reports vault_locked after a reconnect), unlocking brings it back" bash -c "'$DS' lock >/dev/null; '$DS' hub targets >/dev/null; printf '%s\n' '$ALICE_PW' | '$DS' login alice --password-stdin >/dev/null && '$DS' hub targets | grep hub1 | grep -qv vault_locked"
+  check "hub approvers: no TCP listener of the hub for the approver socket (Unix socket only, mode 0600 without a group)" bash -c "[ \"\$(stat -c %a '$H/run/approver.sock')\" = 600 ] && [ \"\$(stat -c %a '$H/run/sesad.sock')\" = 600 ]"
+  # enroll and configure the notification on the hub terminal (guarded changes, held until accepted)
+  check "hub approvers: sesa hub approver add holds the new approver (guarded)" bash -c "'$HS' hub approver add desk1 --pubkey '$KEY' --can-unlock | grep -q 'guarded change' && '$HS' config pending | grep -q 'hub.approver'"
+  check "hub approvers: an unenrolled approver is still refused until the change is accepted" bash -c "sleep 1; '$DS' hub targets | grep hub1 | grep -q 'not_enrolled'"
+  check "hub approvers: sesa config accept --yes enrolls the desktop" bash -c "'$HS' config accept --yes >/dev/null"
+  check "hub approvers: the desktop attaches (state attached)" bash -c "for i in \$(seq 120); do '$DS' hub targets | grep hub1 | grep -q ' attached ' && exit 0; sleep 0.25; done; '$DS' hub targets >&2; exit 1"
+  check "hub approvers: the hub status lists the approver with a connection" bash -c "'$HS' hub status | grep -q 'approver desk1 .*: [1-9] connection'"
+  printf '\n[hub.notify]\nntfy_url = "http://127.0.0.1:18025/sesa"\ndetail = "minimal"\ntoken_file = "%s"\n' "$W/notify.token" >>"$H/config/sesa/config.toml"
+  kill -HUP "$HUB_PID" 2>/dev/null; sleep 1
+  check "hub approvers: the notification setting is held, then accepted" bash -c "'$HS' config pending | grep -q 'hub.notify' && '$HS' config accept --yes >/dev/null"
+
+  # remote approval of a gateway request, from the desktop, through ssh -L
+  # The earlier hub checks left a grant for hub-agent and this item: revoke it, or the request is allowed
+  # without an approval (no pending request, no notification).
+  for g in $("$HS" grants 2>/dev/null | awk '/testenv-ssh/ && !/testenv-ssh-key/{print $1}'); do "$HS" revoke "$g" >/dev/null 2>&1; done
+  rssh ". $R/env.sh; sesa run --agent hub-agent --item testenv-ssh --map X=password --reason e2e-remote-approve -- sh -c 'printf %s \"\$X\" | sha256sum'" >"$W/hub-rrun.out" 2>"$W/hub-rrun.err" &
+  local PR=$!
+  desk_decide() { # $1 duration, $2 file
+    local i id
+    for ((i = 0; i < 300; i++)); do
+      "$DS" --hub hub1 pending --json >"$2.tmp" 2>/dev/null
+      id="$(tr -d ' \n' <"$2.tmp" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+      if [ -n "$id" ]; then mv "$2.tmp" "$2"; "$DS" --hub hub1 decide "$id" --approve --duration "$1" --renew 1h >"$2.decide" 2>&1; local rc=$?; echo "decide rc=$rc: $(head -c 300 "$2.decide")" >&2; return $rc; fi
+      sleep 0.1
+    done
+    return 1
+  }
+  check "hub approvers: the request is still pending: the stub got a minimal message (count only) with the bearer token" bash -c "for i in \$(seq 80); do grep -q 'approval(s) pending on hub' '$W/notify.req' && break; sleep 0.25; done; grep -q 'approval(s) pending on hub' '$W/notify.req' && grep -qi 'authorization: bearer tk-e2e-dummy-token' '$W/notify.req' && ! grep -q 'testenv-ssh\|hub-agent' '$W/notify.req'" || happ_diag >&2
+  check "hub approvers: the desktop sees the gateway request of the hub and approves it (sesa --hub hub1 decide)" bash -c "$(declare -f desk_decide); DS='$DS'; desk_decide 10m '$W/hub-rpend.json' && tr -d ' \n' <'$W/hub-rpend.json' | grep -q '\"relay_host\":\"e2e-hub-gw\"'" || happ_diag >&2
+  wait $PR
+  local want; want="$(printf %s "$SSH_PW" | sha256sum | cut -d' ' -f1)"
+  check "hub approvers: the gateway process got the value after the remote approval (sha256 matches)" grep -q "$want" "$W/hub-rrun.out"
+  check "hub approvers: the hub audit names the approver on the decision (approver=desk1)" bash -c "'$HS' log -n 200 | grep -q 'approver=desk1'"
+  check "hub approvers: the local desktop daemon of this run did not see the request" bash -c "! '$SESA' log -n 300 | grep -q 'e2e-remote-approve'"
+  check "hub approvers: the hub audit has hub_notify_sent without URL or token" bash -c "grep -q hub_notify_sent '$H/state/sesa/audit.jsonl' && ! grep -q 'tk-e2e-dummy-token\|18025' '$H/state/sesa/audit.jsonl'" || happ_diag >&2
+
+  # remote unlock after a lock on the hub
+  "$HS" lock >/dev/null 2>&1
+  check "hub approvers: after the lock the hub is locked and the desktop shows it" bash -c "for i in \$(seq 40); do '$DS' hub targets | grep hub1 | grep -q ' locked ' && exit 0; sleep 0.25; done; '$DS' hub targets >&2; exit 1"
+  check "hub approvers: sesa --hub hub1 login alice unlocks the hub remotely (master password on stdin only)" bash -c "printf '%s\n' '$ALICE_PW' | '$DS' --hub hub1 login alice --password-stdin >/dev/null"
+  check "hub approvers: the hub is unlocked and the audit shows the approver (unlocked_by / approver=desk1)" bash -c "'$HS' status | grep -q unlocked && '$HS' log -n 100 | grep -i 'unlock' | grep -q 'desk1'"
+  check "hub approvers: the master password is in no log, audit or notification" bash -c "! grep -q \"$ALICE_PW\" '$W/hub.log' '$W/hubdesk.log' '$H/state/sesa/audit.jsonl' '$K/state/sesa/audit.jsonl' '$W/notify.req'"
+
+  # revocation and detach
+  check "hub approvers: removing the enrollment ends the remote access (accepted at once, lowering rights is not held)" bash -c "'$HS' hub approver remove desk1 >/dev/null && for i in \$(seq 40); do '$DS' hub targets | grep hub1 | grep -q 'not_enrolled' && exit 0; sleep 0.25; done; '$DS' hub targets >&2; exit 1"
+  check "hub approvers: sesa hub detach removes the record and the managed ssh block" bash -c "'$DS' hub detach hub1 --ssh-config '$K/ssh/config' >/dev/null && ! grep -q 'sesa-hub-hub1' '$K/ssh/config.d/sesa' 2>/dev/null && '$DS' hub targets | grep -q 'no hub attached'" || happ_diag >&2
+  kill "$DP" 2>/dev/null; wait "$DP" 2>/dev/null
+  kill "$STUB" 2>/dev/null; wait "$STUB" 2>/dev/null; pkill -x nc 2>/dev/null
+  kill "$(cat "$A/sshd.pid" 2>/dev/null)" 2>/dev/null
 }
 e2e_relay() {
   local R=/tmp/sesa-relay

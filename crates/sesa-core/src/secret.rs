@@ -640,6 +640,10 @@ pub enum NewItemKind {
     #[default]
     Login,
     SecureNote,
+    /// Vaultwarden SSH key item. Only used by the daemon itself for the hub approver key
+    /// (ADR 0028): the private key is the secret (`ssh.private`), `CreateItem.username` carries
+    /// the public key line and `CreateItem.notes` the `SHA256:` fingerprint.
+    SshKey,
 }
 
 /// URI match type (Bitwarden `match`).

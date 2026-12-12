@@ -312,6 +312,28 @@ pub fn render(r: &StatusReport) -> String {
 
 /// Gateway table of a hub (`sesa status`, `sesa hub status`).
 pub fn render_hub(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> String {
+    let mut o = render_hub_gateways(h, now);
+    if let Some(sock) = &h.approver_socket {
+        let _ = writeln!(o, "  approver socket: {sock}");
+    }
+    for a in &h.approvers {
+        let _ = writeln!(
+            o,
+            "  approver {} ({}{}): {} connection(s), last seen {}",
+            a.name,
+            a.fingerprint,
+            if a.can_unlock { ", may unlock" } else { "" },
+            a.connections,
+            ago(a.last_seen, now)
+        );
+    }
+    if !h.notify.is_empty() {
+        let _ = writeln!(o, "  notifications: {}", h.notify.join(", "));
+    }
+    o
+}
+
+fn render_hub_gateways(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> String {
     if h.gateways.is_empty() {
         return "  no gateways (`sesa hub gateway add <name> --ssh <destination>`)\n".to_owned();
     }
@@ -540,6 +562,15 @@ mod tests {
         up.relay_host = Some("ci-1".into());
         r.hub = Some(HubReport {
             gateways: vec![up, down],
+            approvers: vec![sesa_client::proto::HubApproverReport {
+                name: "laptop".into(),
+                fingerprint: "SHA256:abc".into(),
+                can_unlock: true,
+                connections: 2,
+                last_seen: None,
+            }],
+            approver_socket: Some("/run/sesa-approvers/approver.sock".into()),
+            notify: vec!["ntfy".into()],
         });
         let out = render(&r);
         for needle in [
@@ -550,6 +581,8 @@ mod tests {
             "yes (ci-1)",
             "backoff (failures 3, retry in 8 s)",
             "last error (runner-2): Permission denied (publickey).",
+            "approver laptop (SHA256:abc, may unlock): 2 connection(s)",
+            "notifications: ntfy",
         ] {
             assert!(out.contains(needle), "missing `{needle}` in:\n{out}");
         }

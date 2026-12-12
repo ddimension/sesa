@@ -100,12 +100,18 @@ from_err!(
 pub struct Ctx {
     pub paths: Resolved,
     pub json: bool,
+    /// Attached hub the approver commands act on (`--hub`, ADR 0028).
+    pub hub: Option<String>,
 }
 
 impl Ctx {
     pub fn new(socket: Option<PathBuf>, config: Option<PathBuf>, json: bool) -> Res<Self> {
         let paths = sesa_client::resolve(socket, config, |k| std::env::var(k).ok())?;
-        Ok(Self { paths, json })
+        Ok(Self {
+            paths,
+            json,
+            hub: None,
+        })
     }
 
     /// Starts `sesad` if it is not running and autostart is enabled (config
@@ -149,6 +155,9 @@ impl Ctx {
             Client::connect_approver(&self.paths.socket, &self.paths.state_dir, ClientKind::Cli)
                 .await?;
         self.warn_version(&c);
+        if let Some(h) = &self.hub {
+            c.set_target(h);
+        }
         Ok(c)
     }
 

@@ -1,0 +1,1216 @@
+//! The desktop side of remote approval (ADR 0028): attached hubs, the approver key and the
+//! proxy through which the GUI and the CLI talk to a hub.
+//!
+//! The desktop daemon (not the GUI, not the CLI) holds the Ed25519 approver key and keeps one
+//! authenticated connection per attached hub. A client sends [`Request::Hub`] to the local
+//! daemon; the daemon applies its own approver rules to it (GUI classification of ADR 0023, or a
+//! CLI presence session), and only then signs and forwards. An agent on the desktop that cannot
+//! pass the local presence rules cannot use the hub through the daemon either. The events of the
+//! hub come back as [`Event::Hub`]; the state of a link as [`Event::HubState`].
+//!
+//! The connection goes to a local Unix socket that an `ssh -L` (managed by the daemon from the
+//! `sesa-hub-<name>` block of `~/.ssh/config.d/sesa`) forwards to the hub's approver socket.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use chrono::{DateTime, Utc};
+use ed25519_dalek::{Signer, SigningKey};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sesa_backend::BackendStatus;
+use sesa_core::hub as core_hub;
+use sesa_core::model::AuditKind;
+use sesa_ipc::proto::{
+    ClientAuth, ClientHello, ClientKind, ClientProof, ErrorCode, Event, HelloReply, HubTargetInfo,
+    LoginPromptKind, PROTOCOL_VERSION, Request, RequestEnvelope, Response, ResponseEnvelope,
+    ServerMessage, approver_message, read_frame, write_frame,
+};
+use tokio::net::UnixStream;
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
+
+use crate::transport::Conn;
+use crate::{Inner, bad, err, internal};
+
+/// File of the attach records in the state directory.
+pub const RECORDS_FILE: &str = "hubs.json";
+/// File of the approver key (32 random bytes, base64, 0600).
+pub const KEY_FILE: &str = "hub-approver.key";
+/// Longest wait between two connection attempts of a link.
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// One attached hub (the record on disk).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attach {
+    pub name: String,
+    /// ssh destination; `None` = the user keeps the forward up himself.
+    #[serde(default)]
+    pub ssh: Option<String>,
+    /// The name this desktop claims on the hub.
+    pub approver_name: String,
+    /// Approver socket on the hub.
+    pub remote_socket: String,
+    /// Id of the hub, pinned at the first successful handshake.
+    #[serde(default)]
+    pub hub_id: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Records {
+    #[serde(default)]
+    hubs: Vec<Attach>,
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The approver key lives in the vault (ADR 0028)
+
+/// Reference to the vault item that holds the approver key. Never the key itself.
+pub const REF_FILE: &str = "hub-approver.ref";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KeyRef {
+    account: String,
+    item_id: uuid::Uuid,
+    /// Public key line (not secret): shown while the vault is locked.
+    public_key: String,
+}
+
+/// Why the approver key is not available.
+#[derive(Debug)]
+pub enum KeyErr {
+    /// The account that holds the key is locked (name).
+    Locked(String),
+    /// No key exists yet and none was asked for.
+    NoKey,
+    Other(String),
+}
+
+impl KeyErr {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Locked(a) => format!(
+                "the approver key lives in the vault of account `{a}`, which is locked: unlock it on this computer"
+            ),
+            Self::NoKey => "no approver key yet (attach a hub first)".to_owned(),
+            Self::Other(m) => m.clone(),
+        }
+    }
+}
+
+fn seed_of(pem: &str) -> Result<[u8; 32], String> {
+    let k = ssh_key::PrivateKey::from_openssh(pem.trim())
+        .map_err(|_| "the approver key item is not an OpenSSH private key".to_owned())?;
+    let kp = k
+        .key_data()
+        .ed25519()
+        .ok_or("the approver key item is not an Ed25519 key")?;
+    Ok(kp.private.to_bytes())
+}
+
+/// The vault item for a key: the private key in OpenSSH format, public key and fingerprint.
+fn item_for(key: &SigningKey, desktop_id: &str) -> Result<sesa_backend::CreateItem, String> {
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+    let kp = Ed25519Keypair::from_seed(&key.to_bytes());
+    let pk = PrivateKey::from(kp);
+    let pem = pk
+        .to_openssh(LineEnding::LF)
+        .map_err(|e| format!("cannot encode the key: {e}"))?;
+    let public = pk
+        .public_key()
+        .to_openssh()
+        .map_err(|e| format!("cannot encode the public key: {e}"))?;
+    Ok(sesa_backend::CreateItem {
+        name: format!("{}{desktop_id})", crate::reserved::APPROVER_ITEM_PREFIX),
+        kind: sesa_core::secret::NewItemKind::SshKey,
+        username: Some(public),
+        uris: Vec::new(),
+        notes: Some(pk.fingerprint(ssh_key::HashAlg::Sha256).to_string()),
+        fields: Vec::new(),
+        secret_selector: sesa_core::selector::FieldSelector::SshPrivateKey,
+        secret_value: secrecy::SecretString::from(pem.to_string()),
+        meta: Vec::new(),
+        folder: None,
+    })
+}
+
+/// `ssh-ed25519 AAAA... sesa-approver@<comment>` of the key.
+pub fn public_line(key: &SigningKey, comment: &str) -> String {
+    core_hub::ed25519_line(key.verifying_key().as_bytes(), comment)
+}
+
+// ---------------------------------------------------------------------------------------------
+// State of the links
+
+#[derive(Debug, Clone)]
+struct LinkState {
+    state: &'static str,
+    since: DateTime<Utc>,
+    last_error: Option<String>,
+    can_unlock: bool,
+    locked: Option<bool>,
+    pending: u32,
+    hub_id: Option<String>,
+}
+
+impl LinkState {
+    fn new() -> Self {
+        Self {
+            state: "connecting",
+            since: Utc::now(),
+            last_error: None,
+            can_unlock: false,
+            locked: None,
+            pending: 0,
+            hub_id: None,
+        }
+    }
+}
+
+type PendingMap = Mutex<BTreeMap<u64, mpsc::UnboundedSender<Response>>>;
+
+/// The live connection to a hub.
+pub(crate) struct HubConn {
+    wr: tokio::sync::Mutex<OwnedWriteHalf>,
+    next: AtomicU64,
+    pending: PendingMap,
+    closed: AtomicBool,
+}
+
+/// Responses of one request to the hub.
+pub(crate) struct HubStream {
+    id: u64,
+    rx: mpsc::UnboundedReceiver<Response>,
+    conn: Arc<HubConn>,
+}
+
+impl HubStream {
+    pub(crate) async fn next(&mut self) -> Option<Response> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for HubStream {
+    fn drop(&mut self) {
+        self.conn
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
+impl HubConn {
+    async fn call_stream(self: &Arc<Self>, body: Request) -> Result<HubStream, String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("the connection to the hub is closed".into());
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
+        let stream = HubStream {
+            id,
+            rx,
+            conn: self.clone(),
+        };
+        let mut wr = self.wr.lock().await;
+        write_frame(&mut *wr, &RequestEnvelope { id, body })
+            .await
+            .map_err(|e| format!("cannot write to the hub: {e}"))?;
+        Ok(stream)
+    }
+
+    async fn call(self: &Arc<Self>, body: Request) -> Result<Response, String> {
+        let mut s = self.call_stream(body).await?;
+        s.next()
+            .await
+            .ok_or_else(|| "the hub closed the connection".to_owned())
+    }
+}
+
+/// One attached hub: its record, state and supervisor task.
+pub(crate) struct Link {
+    pub rec: Attach,
+    socket: PathBuf,
+    state: Mutex<LinkState>,
+    conn: Mutex<Option<Arc<HubConn>>>,
+    /// Id of the hub, pinned at the first accepted handshake (this process lifetime and file).
+    pinned: Mutex<Option<String>>,
+    /// Wakes the supervisor (retry now).
+    retry: Notify,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Link {
+    fn st(&self) -> std::sync::MutexGuard<'_, LinkState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn info(&self) -> HubTargetInfo {
+        let s = self.st().clone();
+        HubTargetInfo {
+            name: self.rec.name.clone(),
+            state: s.state.to_owned(),
+            locked: s.locked,
+            can_unlock: s.can_unlock,
+            pending: s.pending,
+            hub_id: s.hub_id.or_else(|| self.rec.hub_id.clone()),
+            ssh: self.rec.ssh.clone(),
+            approver_name: self.rec.approver_name.clone(),
+            socket: self.socket.display().to_string(),
+            remote_socket: self.rec.remote_socket.clone(),
+            last_error: s.last_error,
+            since: Some(s.since),
+        }
+    }
+
+    fn live(&self) -> Option<Arc<HubConn>> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// All links of the daemon.
+#[derive(Default)]
+pub struct HubLinks {
+    links: Mutex<BTreeMap<String, Arc<Link>>>,
+    /// The approver key, only while the account that holds it is unlocked (dropped on lock).
+    key: Mutex<Option<SigningKey>>,
+    /// Serializes loading/creating/migrating the key.
+    key_lock: tokio::sync::Mutex<()>,
+    watch: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl HubLinks {
+    fn m(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Link>>> {
+        self.links.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reserved_add(&self, id: uuid::Uuid, accounts: &crate::AccountManager) {
+        accounts.reserved().add(id);
+    }
+
+    pub(crate) fn has_key(&self) -> bool {
+        self.key.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    fn clear_key(&self) {
+        *self.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn get(&self, name: &str) -> Option<Arc<Link>> {
+        self.m().get(name).cloned()
+    }
+
+    /// Stops every link (daemon shutdown).
+    pub fn stop(&self) {
+        self.clear_key();
+        if let Some(t) = self.watch.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            t.abort();
+        }
+        for (_, l) in std::mem::take(&mut *self.m()) {
+            if let Some(t) = l.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                t.abort();
+            }
+        }
+    }
+}
+
+fn clean(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+fn local_hostname(inner: &Inner) -> String {
+    let h: String = inner
+        .hostname
+        .clone()
+        .unwrap_or_else(|| "desktop".to_owned())
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(32)
+        .collect();
+    if core_hub::valid_name(&h) {
+        h
+    } else {
+        "desktop".into()
+    }
+}
+
+impl Inner {
+    fn hub_records_path(&self) -> PathBuf {
+        self.state_dir.join(RECORDS_FILE)
+    }
+
+    fn read_records(&self) -> Vec<Attach> {
+        std::fs::read_to_string(self.hub_records_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Records>(&t).ok())
+            .map(|r| r.hubs)
+            .unwrap_or_default()
+    }
+
+    fn write_records(&self, hubs: Vec<Attach>) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(&Records { hubs }).unwrap_or_default();
+        write_private(&self.hub_records_path(), text.as_bytes())
+    }
+
+    /// Local socket of the ssh forward to hub `name`.
+    pub(crate) fn hub_local_socket(&self, name: &str) -> PathBuf {
+        self.daemon_socket
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("hubs")
+            .join(format!("{name}.sock"))
+    }
+
+    fn key_ref(&self) -> Option<KeyRef> {
+        std::fs::read_to_string(self.state_dir.join(REF_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+    }
+
+    /// The approver key: from memory, else from the vault item while its account is unlocked.
+    /// `create` makes a new key (and the item) when there is none; a legacy `hub-approver.key`
+    /// file is imported into the vault and deleted (ADR 0028).
+    pub(crate) async fn approver_key(&self, create: bool) -> Result<SigningKey, KeyErr> {
+        let _g = self.hublinks.key_lock.lock().await;
+        if let Some(k) = self
+            .hublinks
+            .key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok(k);
+        }
+        let rf = self.key_ref();
+        let legacy = self.state_dir.join(KEY_FILE);
+        if rf.is_none() && !create && !legacy.exists() {
+            return Err(KeyErr::NoKey);
+        }
+        let acct = match &rf {
+            Some(r) => sesa_core::ids::AccountId::new(r.account.clone()),
+            None => self
+                .accounts
+                .default_account(&self.cfg())
+                .map_err(KeyErr::Other)?,
+        };
+        let entry = self
+            .accounts
+            .get(&acct)
+            .ok_or_else(|| KeyErr::Other(format!("account `{acct}` is not configured")))?;
+        if entry.raw.status().await != BackendStatus::Unlocked {
+            return Err(KeyErr::Locked(acct.to_string()));
+        }
+        let mut key = None;
+        if let Some(r) = &rf {
+            match entry
+                .raw
+                .read_fields(
+                    r.item_id,
+                    &[sesa_core::selector::FieldSelector::SshPrivateKey],
+                )
+                .await
+            {
+                Ok(v) => {
+                    let pem =
+                        v.into_iter().next().map(|(_, s)| s).ok_or_else(|| {
+                            KeyErr::Other("the approver key item has no key".into())
+                        })?;
+                    let seed = zeroize::Zeroizing::new(
+                        seed_of(secrecy::ExposeSecret::expose_secret(&pem))
+                            .map_err(KeyErr::Other)?,
+                    );
+                    key = Some(SigningKey::from_bytes(&seed));
+                    self.hublinks.reserved_add(r.item_id, &self.accounts);
+                }
+                Err(sesa_backend::BackendError::NotFound) if create => {}
+                Err(sesa_backend::BackendError::NotFound) => {
+                    return Err(KeyErr::Other(
+                        "the approver key item is gone from the vault; attach a hub again to create a new key (it must be enrolled again)".into(),
+                    ));
+                }
+                Err(e) => return Err(KeyErr::Other(format!("cannot read the approver key: {e}"))),
+            }
+        }
+        if key.is_none() {
+            // Migration of the old file, else a fresh key.
+            let (k, migrated) = match std::fs::read_to_string(&legacy) {
+                Ok(t) => {
+                    let b = zeroize::Zeroizing::new(
+                        B64.decode(t.trim())
+                            .map_err(|_| KeyErr::Other("hub-approver.key is not base64".into()))?,
+                    );
+                    let seed: zeroize::Zeroizing<[u8; 32]> =
+                        zeroize::Zeroizing::new(b.as_slice().try_into().map_err(|_| {
+                            KeyErr::Other("hub-approver.key has the wrong length".into())
+                        })?);
+                    (SigningKey::from_bytes(&seed), true)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if !create {
+                        return Err(KeyErr::NoKey);
+                    }
+                    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+                    rand::rng().fill_bytes(&mut *seed);
+                    (SigningKey::from_bytes(&seed), false)
+                }
+                Err(e) => return Err(KeyErr::Other(e.to_string())),
+            };
+            let item = item_for(&k, &self.desktop_id).map_err(KeyErr::Other)?;
+            let id = entry.raw.create_item(item).await.map_err(|e| {
+                KeyErr::Other(format!("cannot store the approver key in the vault: {e}"))
+            })?;
+            let public_key = public_line(&k, &format!("sesa-approver@{}", local_hostname(self)));
+            let kr = KeyRef {
+                account: acct.to_string(),
+                item_id: id,
+                public_key,
+            };
+            write_private(
+                &self.state_dir.join(REF_FILE),
+                serde_json::to_string_pretty(&kr)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )
+            .map_err(|e| KeyErr::Other(e.to_string()))?;
+            self.hublinks.reserved_add(id, &self.accounts);
+            let mut ev = self.ev(if migrated {
+                AuditKind::HubApproverKeyMigrated
+            } else {
+                AuditKind::HubApproverKeyStored
+            });
+            ev.detail = Some(format!("account={acct}"));
+            if migrated {
+                // The plain file is gone from here on.
+                let _ = std::fs::remove_file(&legacy);
+            }
+            self.audit.record(ev);
+            key = Some(k);
+        }
+        let k = key.ok_or(KeyErr::NoKey)?;
+        *self.hublinks.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(k.clone());
+        Ok(k)
+    }
+
+    fn emit_hub_state(&self, link: &Link) {
+        let _ = self.events.send(Event::HubState {
+            target: link.info(),
+        });
+    }
+
+    /// Starts the links of the records at daemon start.
+    pub(crate) fn hub_links_start(self: &Arc<Self>) {
+        for rec in self.read_records() {
+            self.hub_link_spawn(rec);
+        }
+        // The key follows the vault: dropped on lock, loaded (and a legacy file imported) on
+        // unlock, and the links that waited for it retry.
+        let me = self.clone();
+        let mut rx = self.events.subscribe();
+        let task = tokio::spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                let Event::LockStateChanged { account, status } = ev else {
+                    continue;
+                };
+                let holds = me
+                    .key_ref()
+                    .map(|r| r.account == account.to_string())
+                    .unwrap_or(true);
+                if !holds {
+                    continue;
+                }
+                if status == BackendStatus::Unlocked {
+                    let wanted = me.key_ref().is_some() || me.state_dir.join(KEY_FILE).exists();
+                    if wanted {
+                        let _ = me.approver_key(false).await;
+                    }
+                    let links: Vec<_> = me.hublinks.m().values().cloned().collect();
+                    for l in links {
+                        l.retry.notify_one();
+                    }
+                } else {
+                    me.hublinks.clear_key();
+                }
+            }
+        });
+        self.hublinks
+            .watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(task);
+    }
+
+    fn hub_link_spawn(self: &Arc<Self>, rec: Attach) {
+        let socket = self.hub_local_socket(&rec.name);
+        let link = Arc::new(Link {
+            pinned: Mutex::new(rec.hub_id.clone()),
+            rec,
+            socket,
+            state: Mutex::new(LinkState::new()),
+            conn: Mutex::new(None),
+            retry: Notify::new(),
+            task: Mutex::new(None),
+        });
+        let task = tokio::spawn(supervise(self.clone(), link.clone()));
+        *link.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        if let Some(old) = self.hublinks.m().insert(link.rec.name.clone(), link)
+            && let Some(t) = old.task.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            t.abort();
+        }
+    }
+
+    // ---- requests ----
+
+    pub(crate) fn hub_targets(&self) -> Response {
+        // Public part only: known while the vault is locked, from the reference record.
+        let public_key = self.key_ref().map(|r| r.public_key);
+        let targets = self.hublinks.m().values().map(|l| l.info()).collect();
+        Response::HubTargets {
+            public_key,
+            targets,
+        }
+    }
+
+    pub(crate) async fn hub_attach(
+        self: &Arc<Self>,
+        name: String,
+        ssh: Option<String>,
+        approver_name: Option<String>,
+        remote_socket: Option<String>,
+    ) -> Response {
+        if !core_hub::valid_name(&name) {
+            return bad("invalid hub name (1 to 32 letters, digits, `-`, `_`)");
+        }
+        if let Some(d) = &ssh
+            && let Err(m) = core_hub::valid_destination(d)
+        {
+            return bad(format!("ssh destination: {m}"));
+        }
+        let approver_name = approver_name.unwrap_or_else(|| local_hostname(self));
+        if !core_hub::valid_name(&approver_name) {
+            return bad("invalid approver name (1 to 32 letters, digits, `-`, `_`)");
+        }
+        let remote_socket =
+            remote_socket.unwrap_or_else(|| core_hub::DEFAULT_REMOTE_APPROVER_SOCKET.to_owned());
+        if !remote_socket.starts_with('/')
+            || remote_socket.len() > 200
+            || remote_socket
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == ':')
+        {
+            return bad("the hub's approver socket must be an absolute path without blanks or `:`");
+        }
+        if self.hub_local_socket(&name).as_os_str().len() > 100 {
+            return bad("the local socket path would be too long for a Unix socket");
+        }
+        // The key lives in the vault: the vault must be unlocked to create or read it.
+        let key = match self.approver_key(true).await {
+            Ok(k) => k,
+            Err(e @ KeyErr::Locked(_)) => return err(ErrorCode::Locked, e.text()),
+            Err(e) => return err(ErrorCode::Internal, e.text()),
+        };
+        let _g = self.op_lock.lock().await;
+        let mut recs = self.read_records();
+        let hub_id = recs
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| r.hub_id.clone())
+            .filter(|_| {
+                recs.iter()
+                    .any(|r| r.name == name && r.remote_socket == remote_socket && r.ssh == ssh)
+            });
+        let rec = Attach {
+            name: name.clone(),
+            ssh,
+            approver_name,
+            remote_socket,
+            hub_id,
+        };
+        recs.retain(|r| r.name != name);
+        recs.push(rec.clone());
+        if let Err(e) = self.write_records(recs) {
+            return internal(&e);
+        }
+        let mut ev = self.ev(AuditKind::HubAttached);
+        ev.detail = Some(format!(
+            "hub={name} ssh={} approver_name={}",
+            rec.ssh.as_deref().unwrap_or("(manual forward)"),
+            rec.approver_name
+        ));
+        self.audit.record(ev);
+        self.hub_link_spawn(rec);
+        let target = self.hublinks.get(&name).map(|l| l.info());
+        match target {
+            Some(target) => Response::HubAttached {
+                target,
+                public_key: public_line(&key, &format!("sesa-approver@{}", local_hostname(self))),
+            },
+            None => err(ErrorCode::Internal, "the hub link did not start"),
+        }
+    }
+
+    pub(crate) async fn hub_detach(self: &Arc<Self>, name: String) -> Response {
+        let _g = self.op_lock.lock().await;
+        let mut recs = self.read_records();
+        let before = recs.len();
+        recs.retain(|r| r.name != name);
+        if recs.len() == before {
+            return err(ErrorCode::NotFound, format!("no attached hub `{name}`"));
+        }
+        if let Err(e) = self.write_records(recs) {
+            return internal(&e);
+        }
+        if let Some(l) = self.hublinks.m().remove(&name)
+            && let Some(t) = l.task.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            t.abort();
+        }
+        let mut ev = self.ev(AuditKind::HubDetached);
+        ev.detail = Some(format!("hub={name}"));
+        self.audit.record(ev);
+        Response::Ok
+    }
+
+    /// `Request::Hub`: runs `request` on the hub with this desktop's key. Responses of a
+    /// streaming request (`login_start`) are passed on as they arrive.
+    pub(crate) async fn hub_proxy(
+        self: &Arc<Self>,
+        conn: &Arc<Conn>,
+        id: u64,
+        hub: String,
+        request: Request,
+    ) -> Response {
+        if matches!(
+            request,
+            Request::Hub { .. }
+                | Request::HubTargets
+                | Request::HubAttach { .. }
+                | Request::HubDetach { .. }
+                | Request::Subscribe
+                | Request::ApproverPresence
+                | Request::ApproverUnlock { .. }
+                | Request::ApproverLock
+        ) {
+            return bad(format!("`{}` cannot be sent to a hub", request.type_name()));
+        }
+        if !request.is_approver_only() {
+            return bad("only approver requests can be sent to a hub");
+        }
+        let Some(link) = self.hublinks.get(&hub) else {
+            return err(
+                ErrorCode::NotFound,
+                format!("no attached hub `{hub}` (`sesa hub targets`)"),
+            );
+        };
+        let Some(hc) = link.live() else {
+            let s = link.st().clone();
+            return err(
+                ErrorCode::Unavailable,
+                format!(
+                    "hub `{hub}` is not connected ({}{})",
+                    s.state,
+                    s.last_error.map(|e| format!(": {e}")).unwrap_or_default()
+                ),
+            );
+        };
+        let streaming = matches!(request, Request::LoginStart { .. });
+        let mut stream = match hc.call_stream(request).await {
+            Ok(s) => s,
+            Err(m) => return err(ErrorCode::Unavailable, m),
+        };
+        loop {
+            let Some(r) = stream.next().await else {
+                return err(ErrorCode::Unavailable, "the hub closed the connection");
+            };
+            let last = !streaming
+                || !matches!(
+                    &r,
+                    Response::LoginPrompt { kind, .. }
+                        if !matches!(kind, LoginPromptKind::Done | LoginPromptKind::Failed { .. })
+                );
+            if last {
+                return r;
+            }
+            let _ = conn
+                .out
+                .send(ServerMessage::Response(ResponseEnvelope { id, body: r }));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Supervision of one link
+
+/// The ssh program that keeps the forward up.
+fn ssh_command(program: &OsString, alias: &str) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(program);
+    c.args([
+        "-N",
+        "-T",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "RequestTTY=no",
+        // The supervised process IS the connection: with `ControlMaster auto` + `ControlPersist`
+        // (the managed block, for interactive `ssh <alias>`) ssh would fork a master and the
+        // foreground process would exit with status 0 right after the login, and the daemon
+        // would remove the forward socket the master owns. `ControlMaster=no` still reuses a
+        // master the user started (ControlPath), otherwise it connects directly.
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPersist=no",
+        "--",
+        alias,
+    ]);
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    c
+}
+
+/// Name of the managed ssh host block of hub `name`.
+pub fn ssh_alias(name: &str) -> String {
+    format!("sesa-hub-{name}")
+}
+
+/// Most bytes of ssh stderr kept per process, and most characters of the reported error.
+const STDERR_KEEP: usize = 2048;
+const ERROR_MAX: usize = 2000;
+
+/// The last lines of an ssh error output (printable, at most [`ERROR_MAX`] characters, oldest
+/// first, joined by ` | `). ssh does not print secrets; control characters are dropped.
+fn tail_lines(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text
+        .lines()
+        .rev()
+        .map(|l| clean(l, 300).trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .take(8)
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    Some(lines.join(" | ").chars().take(ERROR_MAX).collect())
+}
+
+/// Text of a failed ssh process: its exit status and the last stderr lines.
+fn failure_text(status: Option<std::process::ExitStatus>, stderr: &str) -> String {
+    let st = status.map_or_else(|| "unknown status".to_owned(), |s| s.to_string());
+    match tail_lines(stderr) {
+        Some(t) => format!("ssh exited ({st}): {t}"),
+        None => format!("ssh exited ({st}) without output"),
+    }
+}
+
+/// The supervised ssh process and what it printed.
+struct SshProc {
+    child: tokio::process::Child,
+    err: Arc<Mutex<String>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl SshProc {
+    /// The process ended (or is killed here): its status and complete stderr tail.
+    async fn reap(mut self) -> String {
+        let status = match self.child.try_wait() {
+            Ok(Some(s)) => Some(s),
+            _ => {
+                let _ = self.child.kill().await;
+                self.child.wait().await.ok()
+            }
+        };
+        if let Some(r) = self.reader.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(500), r).await;
+        }
+        let text = self.err.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        failure_text(status, &text)
+    }
+}
+
+impl Inner {
+    /// The ssh of a link ended: remember why (state, CLI, GUI) and audit it.
+    fn link_failed(&self, link: &Link, msg: &str) {
+        link.st().last_error = Some(msg.to_owned());
+        let mut ev = self.ev(AuditKind::HubLinkFailed);
+        ev.detail = Some(format!("hub={} error={msg}", link.rec.name));
+        self.audit.record(ev);
+    }
+}
+
+async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
+    let mut ssh: Option<SshProc> = None;
+    let mut failures = 0u32;
+    let t = inner.hub.tunables.clone();
+    if let Some(dir) = link.socket.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+    loop {
+        // Keep the forward up (when sesa manages it).
+        if link.rec.ssh.is_some() {
+            let running = match ssh.as_mut() {
+                Some(p) => p.child.try_wait().ok().flatten().is_none(),
+                None => false,
+            };
+            if !running {
+                if let Some(p) = ssh.take() {
+                    let msg = p.reap().await;
+                    inner.link_failed(&link, &msg);
+                }
+                let _ = std::fs::remove_file(&link.socket);
+                let mut cmd = ssh_command(&t.ssh_program, &ssh_alias(&link.rec.name));
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let err = Arc::new(Mutex::new(String::new()));
+                        let reader = child.stderr.take().map(|mut e| {
+                            let buf = err.clone();
+                            tokio::spawn(async move {
+                                use tokio::io::AsyncReadExt;
+                                let mut b = [0u8; 1024];
+                                while let Ok(n) = e.read(&mut b).await {
+                                    if n == 0 {
+                                        break;
+                                    }
+                                    let mut g = buf.lock().unwrap_or_else(|e| e.into_inner());
+                                    g.push_str(&String::from_utf8_lossy(&b[..n]));
+                                    if g.len() > 2 * STDERR_KEEP {
+                                        let cut = g.len() - STDERR_KEEP;
+                                        let at = (cut..g.len())
+                                            .find(|i| g.is_char_boundary(*i))
+                                            .unwrap_or(g.len());
+                                        g.drain(..at);
+                                    }
+                                }
+                            })
+                        });
+                        ssh = Some(SshProc { child, err, reader });
+                    }
+                    Err(e) => {
+                        inner.link_failed(&link, &format!("cannot start ssh: {e}"));
+                    }
+                }
+            }
+        }
+        // Wait for the forward socket (ssh creates it when the connection is up).
+        let mut stream = None;
+        for _ in 0..40 {
+            match UnixStream::connect(&link.socket).await {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(_) => {
+                    if let Some(p) = ssh.as_mut()
+                        && p.child.try_wait().ok().flatten().is_some()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+        let outcome = match stream {
+            Some(s) => session(&inner, &link, s).await,
+            None => {
+                // ssh ended before the forward came up: report its status and last lines.
+                if let Some(p) = ssh.take_if(|p| p.child.try_wait().ok().flatten().is_some()) {
+                    let msg = p.reap().await;
+                    inner.link_failed(&link, &msg);
+                }
+                Err(("ssh_down", {
+                    link.st()
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| format!("no connection to {}", link.socket.display()))
+                }))
+            }
+        };
+        *link.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let ended_after_attach = match outcome {
+            Ok(()) => {
+                // Attached for a while and the connection ended.
+                let mut s = link.st();
+                s.state = "ssh_down";
+                s.since = Utc::now();
+                s.locked = None;
+                true
+            }
+            Err((state, msg)) => {
+                let mut s = link.st();
+                s.state = state;
+                s.since = Utc::now();
+                s.last_error = Some(msg);
+                s.locked = None;
+                false
+            }
+        };
+        inner.emit_hub_state(&link);
+        failures = if ended_after_attach {
+            0
+        } else {
+            failures.saturating_add(1)
+        };
+        let state = link.st().state;
+        let mut delay =
+            core_hub::backoff_delay(failures.min(10), t.backoff_min, t.backoff_max, 0.0)
+                .min(RETRY_MAX);
+        if state == "not_enrolled" || state == "refused" {
+            delay = delay.max(Duration::from_secs(5)).min(RETRY_MAX);
+            delay = delay.min(t.backoff_max.max(Duration::from_millis(200)));
+        }
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = link.retry.notified() => { failures = 0; }
+        }
+    }
+}
+
+/// One authenticated connection until it ends. `Err((state, message))`: it never got attached.
+async fn session(
+    inner: &Arc<Inner>,
+    link: &Arc<Link>,
+    stream: UnixStream,
+) -> Result<(), (&'static str, String)> {
+    let key = inner.approver_key(false).await.map_err(|e| match e {
+        KeyErr::Locked(_) => ("vault_locked", e.text()),
+        e => ("refused", e.text()),
+    })?;
+    let (mut rd, mut wr) = stream.into_split();
+    let hello = ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Cli,
+        auth: ClientAuth::RemoteApprover {
+            name: link.rec.approver_name.clone(),
+            desktop_id: inner.desktop_id.clone(),
+        },
+        hints: None,
+    };
+    fn io(e: impl std::fmt::Display) -> (&'static str, String) {
+        ("ssh_down", format!("connection to the hub failed: {e}"))
+    }
+    write_frame(&mut wr, &hello).await.map_err(io)?;
+    let reply: HelloReply = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut rd))
+        .await
+        .map_err(|_| ("ssh_down", "the hub did not answer".to_owned()))?
+        .map_err(io)?;
+    let reply = match reply {
+        HelloReply::Challenge { challenge, hub_id } => {
+            let hub_id =
+                hub_id.ok_or(("refused", "the hub sent no id (not a sesa hub?)".to_owned()))?;
+            let pinned = link
+                .pinned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(p) = &pinned
+                && *p != hub_id
+            {
+                return Err((
+                    "refused",
+                    "the hub's id changed since the first connection (another hub behind this forward?); detach and attach again if that is intended".into(),
+                ));
+            }
+            let raw = B64
+                .decode(&challenge)
+                .map_err(|_| ("refused", "bad challenge".to_owned()))?;
+            let sig = key.sign(&approver_message(
+                &raw,
+                &hub_id,
+                &inner.desktop_id,
+                &link.rec.approver_name,
+            ));
+            write_frame(
+                &mut wr,
+                &ClientProof {
+                    signature: B64.encode(sig.to_bytes()),
+                },
+            )
+            .await
+            .map_err(io)?;
+            let r: HelloReply = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut rd))
+                .await
+                .map_err(|_| ("ssh_down", "the hub did not answer".to_owned()))?
+                .map_err(io)?;
+            if matches!(r, HelloReply::Accepted(_)) {
+                link.st().hub_id = Some(hub_id.clone());
+                if pinned.is_none() {
+                    *link.pinned.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub_id.clone());
+                    inner.pin_hub_id(&link.rec.name, &hub_id);
+                }
+            }
+            r
+        }
+        other => other,
+    };
+    match reply {
+        HelloReply::Accepted(_) => {}
+        HelloReply::Rejected {
+            code: ErrorCode::Unauthorized,
+            ..
+        } => {
+            return Err((
+                "not_enrolled",
+                format!(
+                    "the hub does not know this key as `{}` (enroll it with `sesa hub approver add` on the hub)",
+                    link.rec.approver_name
+                ),
+            ));
+        }
+        HelloReply::Rejected { message, .. } => return Err(("refused", clean(&message, 200))),
+        HelloReply::Challenge { .. } => {
+            return Err(("refused", "unexpected second challenge".into()));
+        }
+    }
+    let hc = Arc::new(HubConn {
+        wr: tokio::sync::Mutex::new(wr),
+        next: AtomicU64::new(1),
+        pending: Mutex::new(BTreeMap::new()),
+        closed: AtomicBool::new(false),
+    });
+    // Reader: responses to the waiting calls, events to the local subscribers.
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+    let reader = {
+        let (hc, inner, link) = (hc.clone(), inner.clone(), link.clone());
+        tokio::spawn(async move {
+            while let Ok(m) = read_frame::<_, ServerMessage>(&mut rd).await {
+                match m {
+                    ServerMessage::Response(r) => {
+                        let mut p = hc.pending.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(tx) = p.get(&r.id)
+                            && tx.send(r.body).is_err()
+                        {
+                            p.remove(&r.id);
+                        }
+                    }
+                    ServerMessage::Event(e) => {
+                        let refresh = matches!(
+                            e,
+                            Event::NewApprovalRequest { .. }
+                                | Event::ApprovalResolved { .. }
+                                | Event::LockStateChanged { .. }
+                        );
+                        let _ = inner.events.send(Event::Hub {
+                            hub: link.rec.name.clone(),
+                            event: Box::new(e),
+                        });
+                        if refresh {
+                            let (hc, inner, link) = (hc.clone(), inner.clone(), link.clone());
+                            tokio::spawn(async move { refresh_state(&inner, &link, &hc).await });
+                        }
+                    }
+                }
+            }
+            hc.closed.store(true, Ordering::SeqCst);
+            hc.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let _ = done_tx.send(());
+        })
+    };
+    *link.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(hc.clone());
+    // Subscribe first, then read the state: no event is lost in between. The link counts as
+    // attached once its facts (lock state, pending approvals, unlock right) are known.
+    let _ = hc.call(Request::Subscribe).await;
+    {
+        let mut s = link.st();
+        s.last_error = None;
+    }
+    refresh_state(inner, link, &hc).await;
+    {
+        let mut s = link.st();
+        s.state = "attached";
+        s.since = Utc::now();
+    }
+    inner.emit_hub_state(link);
+    let _ = (&mut done_rx).await;
+    reader.abort();
+    Ok(())
+}
+
+/// Re-reads the lock state, the number of pending approvals and the unlock right.
+async fn refresh_state(inner: &Arc<Inner>, link: &Arc<Link>, hc: &Arc<HubConn>) {
+    let status = hc.call(Request::Status).await;
+    let pending = hc.call(Request::ListPending).await;
+    let report = hc.call(Request::StatusReport { window: None }).await;
+    {
+        let mut s = link.st();
+        if let Ok(Response::Status { accounts }) = &status {
+            s.locked = Some(
+                !accounts.is_empty()
+                    && accounts.iter().all(|a| a.status != BackendStatus::Unlocked),
+            );
+        }
+        if let Ok(Response::Pending { requests }) = &pending {
+            s.pending = u32::try_from(requests.len()).unwrap_or(u32::MAX);
+        }
+        if let Ok(Response::StatusReport { report: r }) = &report
+            && let Some(h) = &r.hub
+        {
+            s.can_unlock = h
+                .approvers
+                .iter()
+                .find(|a| a.name == link.rec.approver_name)
+                .is_some_and(|a| a.can_unlock);
+        }
+    }
+    inner.emit_hub_state(link);
+}
+
+impl Inner {
+    /// Remembers the id of the hub behind the forward (first successful handshake).
+    fn pin_hub_id(&self, name: &str, hub_id: &str) {
+        let mut recs = self.read_records();
+        if let Some(r) = recs.iter_mut().find(|r| r.name == name)
+            && r.hub_id.is_none()
+        {
+            r.hub_id = Some(hub_id.to_owned());
+            let _ = self.write_records(recs);
+        }
+    }
+
+    /// Wakes the link of `name` (retry now); used after `hub_attach` and by tests.
+    pub fn hub_retry(&self, name: &str) {
+        if let Some(l) = self.hublinks.get(name) {
+            l.retry.notify_one();
+        }
+    }
+}

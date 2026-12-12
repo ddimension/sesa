@@ -247,7 +247,7 @@ impl Client {
         .await
         .unwrap();
         let mut reply: HelloReply = read_frame(&mut rd).await.unwrap();
-        if let HelloReply::Challenge { challenge } = &reply {
+        if let HelloReply::Challenge { challenge, .. } = &reply {
             use base64::Engine as _;
             let ch = base64::engine::general_purpose::STANDARD
                 .decode(challenge)

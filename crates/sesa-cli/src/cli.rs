@@ -29,6 +29,11 @@ pub struct Cli {
     /// Machine-readable JSON output and no interactive prompts
     #[arg(long, global = true)]
     pub json: bool,
+    /// Act on the attached hub `NAME` (`sesa hub attach`) instead of this computer: approver
+    /// commands only (status, pending, approve, decide, unlock, lock, log, config ...). The local
+    /// daemon signs for the hub after its own presence check.
+    #[arg(long, global = true, value_name = "NAME", visible_alias = "target")]
+    pub hub: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -1254,6 +1259,68 @@ pub enum HubCmd {
     /// Control the ssh tunnels
     #[command(subcommand)]
     Tunnel(HubTunnelCmd),
+    /// Desktop: attach a hub so that this computer approves and unlocks for it (managed ssh
+    /// block with a local forward of the hub's approver socket; prints the public key to enroll)
+    Attach(HubAttachArgs),
+    /// Desktop: remove an attached hub (attach record and managed ssh block; the key stays)
+    Detach {
+        name: String,
+        /// ssh client configuration that holds the managed block (default ~/.ssh/config)
+        #[arg(long, value_name = "PATH")]
+        ssh_config: Option<PathBuf>,
+    },
+    /// Desktop: list the attached hubs with their state
+    Targets,
+    /// Hub: manage the enrolled remote approvers (`[[hub.approver]]`)
+    #[command(subcommand)]
+    Approver(HubApproverCmd),
+}
+
+#[derive(Args, Debug)]
+pub struct HubAttachArgs {
+    /// Short name of the hub (letters, digits, `-`, `_`)
+    pub name: String,
+    /// ssh destination `[user@]host` of the hub
+    #[arg(long, value_name = "DEST")]
+    pub ssh: String,
+    /// Extra ssh option `Key=Value` (repeatable; allow-list, e.g. Port, IdentityFile, ProxyJump)
+    #[arg(long = "ssh-option", value_name = "KEY=VALUE")]
+    pub ssh_options: Vec<String>,
+    /// Approver socket on the hub (default /run/sesa-approvers/approver.sock)
+    #[arg(long, value_name = "PATH")]
+    pub socket_path: Option<String>,
+    /// Name this desktop claims on the hub (default: the host name)
+    #[arg(long, value_name = "NAME")]
+    pub approver_name: Option<String>,
+    /// ssh client configuration to manage (default ~/.ssh/config)
+    #[arg(long, value_name = "PATH")]
+    pub ssh_config: Option<PathBuf>,
+    /// Show the planned ssh configuration and the public key; change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Do not ask before the `Include` line is added to the ssh configuration
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HubApproverCmd {
+    /// Enroll a remote approver: writes the entry (a guarded change: confirm it with
+    /// `sesa config accept` on this terminal)
+    Add {
+        /// Approver name (letters, digits, `-`, `_`)
+        name: String,
+        /// The desktop's public key (`ssh-ed25519 AAAA...`, printed by `sesa hub attach`)
+        #[arg(long, value_name = "KEY")]
+        pubkey: String,
+        /// The approver may also unlock and lock the hub's vault
+        #[arg(long)]
+        can_unlock: bool,
+    },
+    /// List the enrolled approvers (with the live connections when the daemon answers)
+    List,
+    /// Remove an approver: its connections end at the next reload
+    Remove { name: String },
 }
 
 #[derive(Subcommand, Debug)]

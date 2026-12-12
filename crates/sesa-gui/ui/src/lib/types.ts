@@ -463,7 +463,49 @@ export interface AuditEvent {
 
 export type ApprovalOutcome = 'approved' | 'denied' | 'timed_out';
 
+/** An attached hub as the local daemon sees it (ADR 0028). */
+export interface HubTarget {
+  name: string;
+  /** `connecting`, `attached`, `ssh_down`, `vault_locked`, `not_enrolled` or `refused`. */
+  state: string;
+  /** Vault of the hub is locked (`null` = unknown). */
+  locked: boolean | null;
+  can_unlock: boolean;
+  pending: number;
+  hub_id: string | null;
+  ssh: string | null;
+  approver_name: string;
+  socket: string;
+  remote_socket: string;
+  last_error: string | null;
+  since: string | null;
+}
+
+export interface HubTargets {
+  public_key: string | null;
+  targets: HubTarget[];
+}
+
+/** Dry run of `sesa hub attach`: the managed ssh block and what else changes. */
+export interface HubAttachPlan {
+  dry_run?: boolean;
+  alias: string;
+  block: string;
+  include: string;
+  modifies_config: boolean;
+  public_key: string | null;
+}
+
+export interface HubAttachResult {
+  attached: string;
+  public_key: string;
+  managed_file: string;
+}
+
 export type DaemonEvent =
+  | { type: 'hub'; hub: string; event: DaemonEvent }
+  | { type: 'hub_state'; target: HubTarget }
+  | { type: 'approval_decided_by'; request_id: Id; by: string; outcome: ApprovalOutcome }
   | { type: 'new_approval_request'; pending: PendingApproval }
   | { type: 'approval_resolved'; request_id: Id; outcome: ApprovalOutcome }
   | { type: 'grant_changed'; grant_id: Id; status: string }
@@ -1006,6 +1048,13 @@ export interface StatusReport {
     pending_approvals: number;
     inbox: number;
   };
+  /** Hub mode (ADR 0027, 0028): tunnels, enrolled approvers and notification channels. */
+  hub?: {
+    gateways: { name: string; ssh: string; state: string; last_error?: string | null }[];
+    approvers: { name: string; fingerprint: string; can_unlock: boolean; connections: number; last_seen: string | null }[];
+    approver_socket?: string | null;
+    notify: string[];
+  } | null;
   /** Held configuration changes (ADR 0024); absent in reports of an older daemon. */
   config?: { pending: number; pending_keys: string[]; accept_flag: boolean };
   /** CLI approver state (ADR 0023); absent in reports of an older daemon. */

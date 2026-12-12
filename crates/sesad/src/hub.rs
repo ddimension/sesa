@@ -37,6 +37,12 @@ pub struct HubTunables {
     pub up_grace: Duration,
     /// A tunnel that stayed up at least this long starts the back-off from the beginning.
     pub stable_after: Duration,
+    /// How often a remote approver connection checks that its enrollment still exists.
+    pub enrollment_check: Duration,
+    /// Approval events within this window become one notification (ADR 0028).
+    pub notify_window: Duration,
+    /// Shortest time between two notifications.
+    pub notify_min_interval: Duration,
 }
 
 impl Default for HubTunables {
@@ -47,6 +53,9 @@ impl Default for HubTunables {
             backoff_max: core_hub::BACKOFF_MAX,
             up_grace: Duration::from_secs(5),
             stable_after: Duration::from_secs(60),
+            enrollment_check: Duration::from_secs(2),
+            notify_window: Duration::from_secs(5),
+            notify_min_interval: Duration::from_secs(30),
         }
     }
 }
@@ -119,12 +128,18 @@ struct Env {
 
 /// Hub state of the daemon.
 pub struct HubState {
-    tunables: HubTunables,
+    pub(crate) tunables: HubTunables,
     tunnels: Mutex<HashMap<String, Tunnel>>,
     /// Gateway name -> paired relay (persisted in `<state>/hub/gateways.json`).
     pairings: Mutex<BTreeMap<String, AgentId>>,
     /// The daemon runs as a hub (`sesad --hub`), whatever the configuration says.
     pub(crate) flag: bool,
+    /// Connected remote approvers (ADR 0028).
+    pub(crate) live: crate::remote_approver::Live,
+    /// The open approver socket.
+    pub(crate) approver_socket: Mutex<Option<crate::remote_approver::SocketState>>,
+    /// The notification task.
+    pub(crate) notifier: Mutex<Option<JoinHandle<()>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -169,6 +184,9 @@ impl HubState {
             tunnels: Mutex::new(HashMap::new()),
             pairings: Mutex::new(pairings),
             flag,
+            live: crate::remote_approver::Live::default(),
+            approver_socket: Mutex::new(None),
+            notifier: Mutex::new(None),
         }
     }
 
@@ -183,6 +201,12 @@ impl HubState {
     pub fn stop(&self) {
         for (_, t) in lock(&self.tunnels).drain() {
             t.task.abort();
+        }
+        if let Some(s) = lock(&self.approver_socket).take() {
+            s.stop();
+        }
+        if let Some(t) = lock(&self.notifier).take() {
+            t.abort();
         }
     }
 
@@ -232,6 +256,8 @@ impl HubState {
 impl Inner {
     /// Starts, restarts or stops the tunnels according to the configuration.
     pub(crate) fn hub_reconcile(self: &Arc<Self>) {
+        self.approver_socket_reconcile();
+        self.notifier_reconcile();
         let cfg = self.cfg();
         let want = cfg.hub_gateways();
         let hub = &self.hub;
@@ -357,7 +383,38 @@ impl Inner {
                 }
             })
             .collect();
-        Some(HubReport { gateways })
+        let approvers = cfg
+            .hub_approvers()
+            .iter()
+            .map(|a| {
+                let (connections, last_seen) = self.hub.live.get(&a.name);
+                sesa_ipc::proto::HubApproverReport {
+                    name: a.name.clone(),
+                    fingerprint: core_hub::parse_ssh_ed25519(&a.pubkey)
+                        .map(|k| core_hub::ed25519_fingerprint(&k))
+                        .unwrap_or_default(),
+                    can_unlock: a.can_unlock,
+                    connections,
+                    last_seen,
+                }
+            })
+            .collect();
+        let notify = cfg.hub_notify().map_or_else(Vec::new, |n| {
+            let mut v = Vec::new();
+            if n.ntfy_url.is_some() {
+                v.push("ntfy".to_owned());
+            }
+            if n.webhook_url.is_some() {
+                v.push("webhook".to_owned());
+            }
+            v
+        });
+        Some(HubReport {
+            gateways,
+            approvers,
+            approver_socket: self.approver_socket_open().map(|p| p.display().to_string()),
+            notify,
+        })
     }
 }
 

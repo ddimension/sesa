@@ -122,6 +122,19 @@ for theme in light dark; do
     shot "dash-status-mismatch-$size-$theme" "${size%x*}" "${size#*x}" "page=status&mismatch&window=7d&theme=$theme"
     # remote hosts (R1b): section with recorded remotes is the default status page; empty state, add dialog (input, plan with the ssh config diff, running, done, error), remove confirm
     shot "dash-status-noremotes-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptyremotes&theme=$theme"
+    # hubs (H1b, ADR 0028): target switcher with the states attached / ssh down / key not enrolled / hub locked, a hub approval in the
+    # approvals list (tag "hub: <name>"), the unlock dialog of a hub and the attach dialog (input, plan with the ssh block, done with the public key, error)
+    shot "dash-hubs-this-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&theme=$theme"
+    shot "dash-hubs-none-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&nohubs&theme=$theme"
+    shot "dash-hubs-attached-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=office-hub&theme=$theme"
+    shot "dash-hubs-sshdown-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=lab-hub-with-a-rather-long-name&theme=$theme"
+    shot "dash-hubs-notenrolled-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=dc-hub&theme=$theme"
+    shot "dash-hubs-locked-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=vault-hub&theme=$theme"
+    shot "dash-hubs-unlock-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=vault-hub&unlockhub&theme=$theme"
+    shot "dash-hubs-approval-$size-$theme" "${size%x*}" "${size#*x}" "page=approvals&theme=$theme"
+    for st in input plan done error; do
+      shot "dash-hubs-attach-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&attachhub=$st&theme=$theme"
+    done
     for st in input plan running done error; do
       shot "dash-remote-add-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=status&addremote=$st&theme=$theme"
     done

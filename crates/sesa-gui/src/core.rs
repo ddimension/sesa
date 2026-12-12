@@ -1,6 +1,7 @@
 //! Connection to `sesad` as approver: reconnect with backoff, pending queue and event fan-out.
 //! Independent of Tauri (the UI side is behind [`UiSink`]), so it is tested in-process.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -35,6 +36,10 @@ pub trait UiSink: Send + Sync + 'static {
     fn new_request(&self, p: &PendingApproval);
     /// Every daemon event, forwarded to the frontend.
     fn event(&self, ev: &Event);
+    /// The approvals waiting on attached hubs changed (hub name to pending list; ADR 0028).
+    fn hub_queue(&self, _pending: &BTreeMap<String, Vec<PendingApproval>>) {}
+    /// A new approval request on the attached hub `hub`.
+    fn hub_request(&self, _hub: &str, _p: &PendingApproval) {}
 }
 
 pub struct Core {
@@ -43,6 +48,11 @@ pub struct Core {
     client: RwLock<Option<Client>>,
     queue: Mutex<PendingQueue>,
     conn: Mutex<ConnState>,
+    /// One connection per attached hub that talks to it through the local daemon (ADR 0028).
+    hub_clients: Mutex<HashMap<String, Client>>,
+    /// Approvals waiting on the attached hubs. Kept apart from `queue`: a decision on them goes
+    /// to the hub (`hub_decide`), never to this computer's daemon.
+    hub_pending: Mutex<BTreeMap<String, Vec<PendingApproval>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -57,7 +67,63 @@ impl Core {
             client: RwLock::new(None),
             queue: Mutex::new(PendingQueue::default()),
             conn: Mutex::new(ConnState::Connecting),
+            hub_clients: Mutex::new(HashMap::new()),
+            hub_pending: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub fn hub_pending_all(&self) -> BTreeMap<String, Vec<PendingApproval>> {
+        lock(&self.hub_pending).clone()
+    }
+
+    /// Connection that talks to the attached hub `hub` through the local daemon.
+    pub async fn hub_client(&self, hub: &str) -> Result<Client, String> {
+        if let Some(c) = lock(&self.hub_clients).get(hub).filter(|c| !c.is_closed()) {
+            return Ok(c.clone());
+        }
+        let c =
+            Client::connect_approver(&self.paths.socket, &self.paths.state_dir, ClientKind::Gui)
+                .await
+                .map_err(|e| e.to_string())?;
+        c.set_target(hub);
+        lock(&self.hub_clients).insert(hub.to_owned(), c.clone());
+        Ok(c)
+    }
+
+    fn hub_queue_changed(&self) {
+        let m = self.hub_pending_all();
+        self.sink.hub_queue(&m);
+    }
+
+    /// Reads the pending approvals of `hub` (empty when it cannot be reached).
+    pub async fn sync_hub(&self, hub: &str) {
+        let list = match self.hub_client(hub).await {
+            Ok(c) => c.list_pending().await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        self.set_hub_list(hub, list);
+    }
+
+    fn set_hub_list(&self, hub: &str, list: Vec<PendingApproval>) {
+        let new: Vec<PendingApproval> = {
+            let mut m = lock(&self.hub_pending);
+            let old = m.get(hub).cloned().unwrap_or_default();
+            let new = list
+                .iter()
+                .filter(|p| !old.iter().any(|o| o.id == p.id))
+                .cloned()
+                .collect();
+            if list.is_empty() {
+                m.remove(hub);
+            } else {
+                m.insert(hub.to_owned(), list);
+            }
+            new
+        };
+        for p in &new {
+            self.sink.hub_request(hub, p);
+        }
+        self.hub_queue_changed();
     }
 
     pub fn conn_state(&self) -> ConnState {
@@ -99,7 +165,10 @@ impl Core {
             let (err, was_connected) = self.session().await;
             *self.client.write().unwrap_or_else(PoisonError::into_inner) = None;
             lock(&self.queue).clear();
+            lock(&self.hub_clients).clear();
+            lock(&self.hub_pending).clear();
             self.queue_changed();
+            self.hub_queue_changed();
             attempt = if was_connected { 0 } else { attempt + 1 };
             let wait = backoff(attempt);
             self.set_conn(ConnState::Disconnected {
@@ -112,7 +181,7 @@ impl Core {
     }
 
     /// One connection; returns the reason it ended and whether it was ever established.
-    async fn session(&self) -> (String, bool) {
+    async fn session(self: &Arc<Self>) -> (String, bool) {
         let client = match Client::connect_approver(
             &self.paths.socket,
             &self.paths.state_dir,
@@ -156,10 +225,64 @@ impl Core {
             self.sink.new_request(p);
         }
         self.queue_changed();
+        // Attached hubs: read their pending approvals now.
+        if let Ok((_, targets)) = client.hub_targets().await {
+            for t in targets.iter().filter(|t| t.state == "attached") {
+                self.sync_hub(&t.name).await;
+            }
+        }
         Ok(())
     }
 
-    fn handle(&self, ev: Event) {
+    /// Hub events: approvals of attached hubs are tracked per hub; the link state triggers a
+    /// refresh of the hub's list.
+    fn handle_hub(self: &Arc<Self>, ev: &Event) {
+        match ev {
+            Event::Hub { hub, event } => match &**event {
+                Event::NewApprovalRequest { pending } => {
+                    let mut list = lock(&self.hub_pending)
+                        .get(hub)
+                        .cloned()
+                        .unwrap_or_default();
+                    if !list.iter().any(|p| p.id == pending.id) {
+                        list.push((**pending).clone());
+                        self.set_hub_list(hub, list);
+                    }
+                }
+                Event::ApprovalResolved { request_id, .. }
+                | Event::ApprovalDecidedBy { request_id, .. } => {
+                    let mut list = lock(&self.hub_pending)
+                        .get(hub)
+                        .cloned()
+                        .unwrap_or_default();
+                    let before = list.len();
+                    list.retain(|p| p.id != *request_id);
+                    if list.len() != before {
+                        self.set_hub_list(hub, list);
+                    }
+                }
+                _ => {}
+            },
+            Event::HubState { target } => {
+                let (core, name, attached) = (
+                    self.clone(),
+                    target.name.clone(),
+                    target.state == "attached",
+                );
+                tokio::spawn(async move {
+                    if attached {
+                        core.sync_hub(&name).await;
+                    } else {
+                        core.set_hub_list(&name, Vec::new());
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(self: &Arc<Self>, ev: Event) {
+        self.handle_hub(&ev);
         match &ev {
             Event::NewApprovalRequest { pending } => {
                 if lock(&self.queue).push((**pending).clone()) {

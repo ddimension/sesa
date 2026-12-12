@@ -18,7 +18,9 @@ use sesa_core::model::RelayTrust;
 
 use super::print_json;
 use super::status::render_hub;
-use crate::cli::{HubCmd, HubGatewayAdd, HubGatewayCmd, HubTunnelCmd};
+use crate::cli::{
+    HubApproverCmd, HubAttachArgs, HubCmd, HubGatewayAdd, HubGatewayCmd, HubTunnelCmd,
+};
 use crate::ctx::{CliError, Ctx, EXIT_ERROR, EXIT_OK, Res};
 use crate::fmt::table;
 
@@ -34,6 +36,16 @@ pub async fn run(ctx: &Ctx, cmd: HubCmd) -> Res<u8> {
         }) => remove(ctx, &name, forget_host_key).await,
         HubCmd::Gateway(HubGatewayCmd::Test { name }) => test(ctx, &name).await,
         HubCmd::Tunnel(HubTunnelCmd::Restart { name }) => restart(ctx, &name).await,
+        HubCmd::Attach(a) => attach(ctx, a).await,
+        HubCmd::Detach { name, ssh_config } => detach(ctx, &name, ssh_config.as_deref()).await,
+        HubCmd::Targets => targets(ctx).await,
+        HubCmd::Approver(HubApproverCmd::Add {
+            name,
+            pubkey,
+            can_unlock,
+        }) => approver_add(ctx, &name, &pubkey, can_unlock).await,
+        HubCmd::Approver(HubApproverCmd::List) => approver_list(ctx).await,
+        HubCmd::Approver(HubApproverCmd::Remove { name }) => approver_remove(ctx, &name).await,
     }
 }
 
@@ -524,4 +536,294 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
             EXIT_ERROR
         },
     )
+}
+
+// ---- desktop: attach, detach, targets (ADR 0028) ----
+
+fn ssh_files(ctx: &Ctx, explicit: Option<&Path>) -> Res<sesa_client::hub_attach::SshFiles> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    sesa_client::hub_attach::SshFiles::resolve(explicit, home.as_deref())
+        .map_err(|e| CliError::err(format!("{e} ({})", ctx.paths.config_file.display())))
+}
+
+fn runtime_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)
+}
+
+fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if ctx.json || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Err(CliError::err("confirmation needs a terminal; use --yes"));
+    }
+    Ok(dialoguer::Confirm::new()
+        .with_prompt(prompt)
+        .default(false)
+        .interact()?)
+}
+
+async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
+    use sesa_client::hub_attach::{AttachSpec, plan_attach};
+    let remote = a
+        .socket_path
+        .clone()
+        .unwrap_or_else(|| hub::DEFAULT_REMOTE_APPROVER_SOCKET.to_owned());
+    let local = ctx
+        .paths
+        .socket
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("hubs")
+        .join(format!("{}.sock", a.name));
+    let files = ssh_files(ctx, a.ssh_config.as_deref())?;
+    let spec = AttachSpec {
+        name: a.name.clone(),
+        destination: a.ssh.clone(),
+        options: a.ssh_options.clone(),
+        local_socket: local,
+        remote_socket: remote.clone(),
+    };
+    let plan = plan_attach(&files, &spec, runtime_dir().as_deref())?;
+    if a.dry_run {
+        // The public key exists once the daemon created it (the first attach or an earlier one).
+        let public_key = match ctx.approver_raw().await {
+            Ok(c) => c.hub_targets().await.ok().and_then(|t| t.0),
+            Err(_) => None,
+        };
+        if ctx.json {
+            return print_json(&json!({
+                "dry_run": true, "alias": plan.alias, "block": plan.block,
+                "include": plan.include_line, "modifies_config": plan.modifies_config(),
+                "public_key": public_key,
+            }));
+        }
+        println!(
+            "would write to {}:\n{}",
+            plan.managed_path.display(),
+            plan.block
+        );
+        if plan.modifies_config() {
+            println!(
+                "and add `{}` to {}",
+                plan.include_line,
+                plan.config_path.display()
+            );
+        }
+        return Ok(EXIT_OK);
+    }
+    if plan.modifies_config() {
+        if !ctx.json {
+            println!(
+                "{} gets the line `{}` as its first line (a backup is kept).",
+                plan.config_path.display(),
+                plan.include_line
+            );
+        }
+        if !confirm(ctx, "Add the Include line?", a.yes)? {
+            println!("not attached");
+            return Ok(EXIT_OK);
+        }
+    }
+    let c = ctx.approver_raw().await?;
+    let (target, public_key) = c
+        .hub_attach(
+            &a.name,
+            Some(&a.ssh),
+            a.approver_name.as_deref(),
+            Some(&remote),
+        )
+        .await?;
+    let backups = plan.apply()?;
+    if ctx.json {
+        return print_json(&json!({
+            "attached": a.name, "public_key": public_key, "target": target,
+            "managed_file": plan.managed_path, "backups": backups,
+        }));
+    }
+    println!(
+        "hub `{}` attached (ssh block `{}` in {})",
+        a.name,
+        plan.alias,
+        plan.managed_path.display()
+    );
+    println!("approver name on the hub: {}", target.approver_name);
+    println!("\nEnroll this desktop on the hub (on the hub's terminal):");
+    println!(
+        "  sesa hub approver add {} --pubkey '{public_key}' [--can-unlock]",
+        target.approver_name
+    );
+    println!("  sesa config accept     # confirm the held change there");
+    println!(
+        "\nConnect once so that ssh can ask for passphrase and host key: ssh {}",
+        plan.alias
+    );
+    println!(
+        "`sesa hub targets` shows the state; `sesa --hub {} pending` acts on the hub.",
+        a.name
+    );
+    Ok(EXIT_OK)
+}
+
+async fn detach(ctx: &Ctx, name: &str, ssh_config: Option<&Path>) -> Res<u8> {
+    let files = ssh_files(ctx, ssh_config)?;
+    let c = ctx.approver_raw().await?;
+    c.hub_detach(name).await?;
+    let removed = sesa_client::hub_attach::detach(&files, name)?;
+    if ctx.json {
+        return print_json(&json!({ "detached": name, "ssh_block_removed": removed }));
+    }
+    println!(
+        "hub `{name}` detached{}",
+        if removed { " (ssh block removed)" } else { "" }
+    );
+    println!(
+        "the approver key stays; remove its enrollment on the hub with `sesa hub approver remove`"
+    );
+    Ok(EXIT_OK)
+}
+
+async fn targets(ctx: &Ctx) -> Res<u8> {
+    let c = ctx.approver_raw().await?;
+    let (public_key, targets) = c.hub_targets().await?;
+    if ctx.json {
+        return print_json(&json!({ "public_key": public_key, "targets": targets }));
+    }
+    if targets.is_empty() {
+        println!("no hub attached (`sesa hub attach <name> --ssh <dest>`)");
+        return Ok(EXIT_OK);
+    }
+    let mut rows = vec![vec![
+        "HUB".into(),
+        "STATE".into(),
+        "VAULT".into(),
+        "PENDING".into(),
+        "UNLOCK".into(),
+        "APPROVER".into(),
+        "ERROR".into(),
+    ]];
+    for t in &targets {
+        rows.push(vec![
+            t.name.clone(),
+            t.state.clone(),
+            match t.locked {
+                Some(true) => "locked".into(),
+                Some(false) => "unlocked".into(),
+                None => "?".into(),
+            },
+            t.pending.to_string(),
+            if t.can_unlock { "yes" } else { "no" }.into(),
+            t.approver_name.clone(),
+            t.last_error
+                .as_deref()
+                .map(|e| {
+                    // the table shows the start; `--json` has the full text
+                    let short: String = e.chars().take(160).collect();
+                    if short.len() < e.len() {
+                        format!("{short}...")
+                    } else {
+                        short
+                    }
+                })
+                .unwrap_or_default(),
+        ]);
+    }
+    print!("{}", table(&rows));
+    if let Some(k) = public_key {
+        println!("public key of this desktop: {k}");
+    }
+    Ok(EXIT_OK)
+}
+
+// ---- hub: enrolled remote approvers ----
+
+async fn approver_add(ctx: &Ctx, name: &str, pubkey: &str, can_unlock: bool) -> Res<u8> {
+    let a = sesa_core::config::HubApprover {
+        name: name.to_owned(),
+        pubkey: pubkey.trim().to_owned(),
+        can_unlock,
+    };
+    a.validate().map_err(|e| CliError::err(e.to_string()))?;
+    let fp = hub::parse_ssh_ed25519(&a.pubkey)
+        .map(|k| hub::ed25519_fingerprint(&k))
+        .map_err(CliError::err)?;
+    let mut cf = ConfigFile::load(&ctx.paths.config_file)?;
+    cf.add_hub_approver(&a)?;
+    cf.config()?;
+    cf.save()?;
+    let held = cf
+        .config()
+        .ok()
+        .and_then(|c| predict_held(&ctx.paths.state_dir, &c));
+    let note = reload_daemon(&ctx.paths.socket).await;
+    if ctx.json {
+        return print_json(&json!({
+            "approver": name, "fingerprint": fp, "can_unlock": can_unlock, "reload": note,
+            "held": held.as_ref().map(|h| h.iter().map(|w| w.key.clone()).collect::<Vec<_>>()),
+        }));
+    }
+    println!(
+        "approver `{name}` added ({fp}{})",
+        if can_unlock { ", may unlock" } else { "" }
+    );
+    println!("{note}");
+    println!(
+        "a new approver is a guarded change: confirm it on this terminal with `sesa config accept` (`sesa config pending`)"
+    );
+    Ok(EXIT_OK)
+}
+
+async fn approver_list(ctx: &Ctx) -> Res<u8> {
+    let cfg = ConfigFile::load(&ctx.paths.config_file)?.config()?;
+    let configured = cfg.hub_approvers();
+    let live = match ctx.approver_raw().await {
+        Ok(c) => c.status_report(None).await.ok().and_then(|r| r.hub),
+        Err(_) => None,
+    };
+    if ctx.json {
+        return print_json(&json!({ "approvers": configured, "live": live.map(|h| h.approvers) }));
+    }
+    if configured.is_empty() {
+        println!("no remote approver enrolled (`sesa hub approver add <name> --pubkey ...`)");
+        return Ok(EXIT_OK);
+    }
+    let mut rows = vec![vec![
+        "NAME".into(),
+        "FINGERPRINT".into(),
+        "UNLOCK".into(),
+        "LIVE".into(),
+    ]];
+    for a in configured {
+        let fp = hub::parse_ssh_ed25519(&a.pubkey)
+            .map(|k| hub::ed25519_fingerprint(&k))
+            .unwrap_or_default();
+        let conns = live
+            .as_ref()
+            .and_then(|h| h.approvers.iter().find(|x| x.name == a.name))
+            .map_or("-".to_owned(), |x| {
+                format!("{} connection(s)", x.connections)
+            });
+        rows.push(vec![
+            a.name.clone(),
+            fp,
+            if a.can_unlock { "yes" } else { "no" }.into(),
+            conns,
+        ]);
+    }
+    print!("{}", table(&rows));
+    Ok(EXIT_OK)
+}
+
+async fn approver_remove(ctx: &Ctx, name: &str) -> Res<u8> {
+    let mut cf = ConfigFile::load(&ctx.paths.config_file)?;
+    cf.remove_hub_approver(name)?;
+    cf.config()?;
+    cf.save()?;
+    let note = reload_daemon(&ctx.paths.socket).await;
+    if ctx.json {
+        return print_json(&json!({ "removed": name, "reload": note }));
+    }
+    println!("approver `{name}` removed; its connections end at the reload");
+    println!("{note}");
+    Ok(EXIT_OK)
 }

@@ -17,6 +17,11 @@ User=sesa-hub
 Group=sesa-hub
 Environment=HOME=/var/lib/sesa-hub
 Environment=XDG_RUNTIME_DIR=/run/sesa-hub
+# Remote approvers (ADR 0028), optional: a directory that the group of the admins can traverse, e.g. with
+# /etc/tmpfiles.d/sesa-approvers.conf:   d /run/sesa-approvers 0750 sesa-hub sesa-approvers -
+# and in config.toml `[hub] approver_group = "sesa-approvers"`, `approver_socket = "/run/sesa-approvers/approver.sock"`
+# (the admins are members of that group and reach the socket with `ssh -L`; the enrolled key still decides).
+# Without a group the approver socket stays 0600 in /run/sesa-hub.
 RuntimeDirectory=sesa-hub
 RuntimeDirectoryMode=0700
 StateDirectory=sesa-hub
@@ -30,7 +35,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/sesa-hub /run/sesa-hub
+ReadWritePaths=/var/lib/sesa-hub /run/sesa-hub /run/sesa-approvers
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

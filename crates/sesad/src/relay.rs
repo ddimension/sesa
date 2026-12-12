@@ -698,7 +698,7 @@ async fn handshake(
         .await
         .map_err(|_| closed())?;
         let mut reply: HelloReply = read_frame(&mut up).await.map_err(|_| closed())?;
-        if let HelloReply::Challenge { challenge } = &reply {
+        if let HelloReply::Challenge { challenge, .. } = &reply {
             let signature = key
                 .sign(challenge, &hello)
                 .ok_or_else(|| unavailable("malformed challenge from the upstream"))?;

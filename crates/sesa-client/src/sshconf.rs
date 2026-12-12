@@ -1,4 +1,5 @@
-//! Managed ssh client configuration for `sesa remote` (pure text handling, no I/O).
+//! Managed ssh client configuration for `sesa remote` and `sesa hub attach` (pure text handling,
+//! no I/O).
 //!
 //! The forwards live in a file of their own (`~/.ssh/config.d/sesa`, one `Host` block per remote,
 //! delimited by marker comments). The user's `~/.ssh/config` only gets one `Include` line as its
@@ -7,7 +8,7 @@
 use std::path::Path;
 
 const HEADER: &str = "\
-# Managed by `sesa remote add|remove|upgrade`. Do not edit the marked blocks by hand:
+# Managed by `sesa remote add|remove|upgrade` and `sesa hub attach|detach`. Do not edit the marked blocks by hand:
 # they are rewritten (and removed) by sesa. Everything outside the markers is kept.
 ";
 
@@ -78,7 +79,10 @@ pub fn hosts(content: &str) -> Vec<String> {
 
 /// Removes the block of `host`; returns the new text and whether a block was removed.
 pub fn remove(content: &str, host: &str) -> (String, bool) {
-    let (b, e) = (begin(host), end(host));
+    remove_between(content, &begin(host), &end(host))
+}
+
+fn remove_between(content: &str, b: &str, e: &str) -> (String, bool) {
     let mut out = String::new();
     let mut skipping = false;
     let mut found = false;
@@ -123,7 +127,115 @@ pub fn upsert(content: &str, b: &Block) -> String {
 
 /// True when no block is left in `content` (the managed file can be deleted).
 pub fn is_empty(content: &str) -> bool {
-    hosts(content).is_empty()
+    hosts(content).is_empty() && hub_names(content).is_empty()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hub blocks (`sesa hub attach`, ADR 0028)
+
+/// One attached hub: the `Host sesa-hub-<name>` block that forwards the hub's approver socket
+/// to a local Unix socket (`ssh -L`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubBlock {
+    pub name: String,
+    /// Host name or address as ssh connects to it (`HostName`).
+    pub host: String,
+    pub user: Option<String>,
+    /// More `Key=Value` options from the allow-list of `sesa_core::hub::valid_ssh_option`.
+    pub options: Vec<String>,
+    /// Socket the forward creates on this desktop.
+    pub local_socket: String,
+    /// Approver socket on the hub.
+    pub remote_socket: String,
+    /// `ControlPath` pattern, as in [`Block::control_path`].
+    pub control_path: Option<String>,
+}
+
+/// The `Host` alias of a hub block (what `ssh` and the daemon connect to).
+pub fn hub_alias(name: &str) -> String {
+    format!("sesa-hub-{name}")
+}
+
+fn hub_begin(name: &str) -> String {
+    format!("# BEGIN sesa hub {name}")
+}
+fn hub_end(name: &str) -> String {
+    format!("# END sesa hub {name}")
+}
+
+/// Splits a destination `[user@]host`.
+pub fn split_destination(dest: &str) -> (Option<String>, String) {
+    match dest.rsplit_once('@') {
+        Some((u, h)) => (Some(u.to_owned()), h.to_owned()),
+        None => (None, dest.to_owned()),
+    }
+}
+
+/// The text of one hub block, including the markers and a final newline.
+pub fn render_hub_block(b: &HubBlock) -> String {
+    let mut t = format!(
+        "{}\nHost {}\n    HostName {}\n",
+        hub_begin(&b.name),
+        hub_alias(&b.name),
+        b.host
+    );
+    if let Some(u) = &b.user {
+        t.push_str(&format!("    User {u}\n"));
+    }
+    for o in &b.options {
+        if let Some((k, v)) = o.split_once('=') {
+            t.push_str(&format!("    {k} {}\n", quote_arg(v)));
+        }
+    }
+    t.push_str(&format!(
+        "    # The hub's approver socket, reachable only through this forward (no TCP port).\n    LocalForward {} {}\n    StreamLocalBindUnlink yes\n    ExitOnForwardFailure yes\n    ServerAliveInterval 15\n    ServerAliveCountMax 3\n",
+        quote_arg(&b.local_socket),
+        quote_arg(&b.remote_socket)
+    ));
+    if let Some(c) = &b.control_path {
+        t.push_str(&format!(
+            "    # One shared connection: `ssh {}` once (passphrase, 2FA) and the daemon reuses it.\n    ControlMaster auto\n    ControlPath {}\n    ControlPersist {CONTROL_PERSIST}\n",
+            hub_alias(&b.name),
+            quote_arg(c)
+        ));
+    }
+    t.push_str(&hub_end(&b.name));
+    t.push('\n');
+    t
+}
+
+/// Names of the hubs that have a block in `content`.
+pub fn hub_names(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .filter_map(|l| l.strip_prefix("# BEGIN sesa hub "))
+        .map(|h| h.trim().to_owned())
+        .collect()
+}
+
+/// Removes the block of hub `name`; returns the new text and whether a block was removed.
+pub fn remove_hub(content: &str, name: &str) -> (String, bool) {
+    remove_between(content, &hub_begin(name), &hub_end(name))
+}
+
+/// Inserts or replaces the block of `b.name`. A new file gets the header comment.
+pub fn upsert_hub(content: &str, b: &HubBlock) -> String {
+    let (base, _) = remove_hub(content, &b.name);
+    append_block(base, &render_hub_block(b))
+}
+
+fn append_block(mut base: String, block: &str) -> String {
+    if base.trim().is_empty() {
+        base = HEADER.to_owned();
+    }
+    if !base.ends_with('\n') {
+        base.push('\n');
+    }
+    if !base.ends_with("\n\n") {
+        base.push('\n');
+    }
+    base.push_str(block);
+    base
 }
 
 /// The `Include` line for the managed file. `~/.ssh/config` uses the path relative to `~/.ssh`
@@ -346,5 +458,58 @@ mod tests {
         assert!(find_user_forward(global, "anything").is_some());
         // Our own managed file is not the user's config.
         assert!(find_user_forward(&upsert("", &blk("build")), "zzz").is_none());
+    }
+
+    fn hub_blk(n: &str) -> HubBlock {
+        HubBlock {
+            name: n.into(),
+            host: "hub.example.org".into(),
+            user: Some("admin".into()),
+            options: vec!["Port=2222".into(), "ProxyJump=jump@bastion".into()],
+            local_socket: "/run/user/1000/sesa/hubs/hub1.sock".into(),
+            remote_socket: "/run/sesa-approvers/approver.sock".into(),
+            control_path: Some("/home/u/.ssh/sesa-cm/%C".into()),
+        }
+    }
+
+    #[test]
+    fn hub_block_renders_a_local_forward_with_multiplexing() {
+        let t = render_hub_block(&hub_blk("hub1"));
+        assert!(t.starts_with("# BEGIN sesa hub hub1\nHost sesa-hub-hub1\n    HostName hub.example.org\n    User admin\n    Port 2222\n    ProxyJump jump@bastion\n"));
+        assert!(t.contains(
+            "LocalForward /run/user/1000/sesa/hubs/hub1.sock /run/sesa-approvers/approver.sock\n"
+        ));
+        assert!(t.contains("StreamLocalBindUnlink yes") && t.contains("ExitOnForwardFailure yes"));
+        assert!(t.contains(
+            "ControlMaster auto\n    ControlPath /home/u/.ssh/sesa-cm/%C\n    ControlPersist 10m\n"
+        ));
+        assert!(t.ends_with("# END sesa hub hub1\n"));
+        let mut b = hub_blk("hub1");
+        b.control_path = None;
+        b.user = None;
+        assert!(
+            !render_hub_block(&b).contains("Control") && !render_hub_block(&b).contains("User ")
+        );
+    }
+
+    #[test]
+    fn hub_and_remote_blocks_live_side_by_side() {
+        let a = upsert("", &blk("build"));
+        let b = upsert_hub(&a, &hub_blk("hub1"));
+        assert_eq!(hosts(&b), vec!["build"]);
+        assert_eq!(hub_names(&b), vec!["hub1"]);
+        assert_eq!(upsert_hub(&b, &hub_blk("hub1")), b);
+        let (c, found) = remove(&b, "build");
+        assert!(found && !is_empty(&c), "a hub block keeps the file");
+        let (d, found) = remove_hub(&c, "hub1");
+        assert!(found && is_empty(&d));
+        let (_, found) = remove_hub(&d, "hub1");
+        assert!(!found);
+        assert_eq!(
+            split_destination("admin@h"),
+            (Some("admin".into()), "h".into())
+        );
+        assert_eq!(split_destination("h"), (None, "h".into()));
+        assert_eq!(hub_alias("x"), "sesa-hub-x");
     }
 }

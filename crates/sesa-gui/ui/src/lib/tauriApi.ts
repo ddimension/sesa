@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { AccountInput, Api, Unsubscribe } from './api';
-import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult } from './types';
+import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, StatusReport } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -63,7 +63,16 @@ export class TauriApi implements Api {
   accountAdd = (a: AccountInput) => invoke<string>('account_add', { ...a });
   accountEdit = (a: AccountInput) => invoke<string>('account_edit', { ...a });
   accountRemove = (id: string) => invoke<string>('account_remove', { id });
-  loginStart = (account: string) => invoke<void>('login_start', { account });
+  loginStart = (account: string, hub?: string) => invoke<void>('login_start', { account, hub: hub ?? null });
+  hubTargets = () => invoke<HubTargets>('hub_targets');
+  hubPending = () => invoke<Record<string, PendingApproval[]>>('hub_pending');
+  hubStatus = (hub: string) => invoke<StatusReport>('hub_status', { hub });
+  hubDecide = (hub: string, requestId: string, approve: boolean) => invoke<void>('hub_decide', { hub, requestId, approve });
+  hubLock = (hub: string, account?: string) => invoke<void>('hub_lock', { hub, account: account ?? null });
+  hubAttachPlan = (name: string, ssh: string) => invoke<HubAttachPlan>('hub_attach_plan', { name, ssh });
+  hubAttach = (name: string, ssh: string) => invoke<HubAttachResult>('hub_attach', { name, ssh });
+  hubDetach = (name: string) => invoke<void>('hub_detach', { name });
+  onHubPending = (cb: (m: Record<string, PendingApproval[]>) => void) => on<Record<string, PendingApproval[]>>('sesa://hub_pending', cb);
   loginInput = (session: string, value: string) => invoke<void>('login_input', { session, value });
   loginCancel = (session: string) => invoke<void>('login_cancel', { session });
   quickUnlock = (account: string, pin: string | null) => invoke<QuickUnlockOutcome>('quick_unlock', { account, pin });

@@ -32,13 +32,18 @@ pub fn find_sesa(exe: Option<&Path>, home: Option<&str>, path: Option<&str>) -> 
 
 /// Arguments after the global ones: `sesa --socket S --config C --json remote <args>`.
 pub fn build_args(socket: &Path, config: &Path, args: &[&str]) -> Vec<String> {
+    build_args_in("remote", socket, config, args)
+}
+
+/// Like [`build_args`] for another command group (`hub` for `sesa hub attach|detach`).
+pub fn build_args_in(group: &str, socket: &Path, config: &Path, args: &[&str]) -> Vec<String> {
     let mut v = vec![
         "--socket".to_owned(),
         socket.display().to_string(),
         "--config".to_owned(),
         config.display().to_string(),
         "--json".to_owned(),
-        "remote".to_owned(),
+        group.to_owned(),
     ];
     v.extend(args.iter().map(|s| (*s).to_owned()));
     v
@@ -94,8 +99,19 @@ fn error_text(stderr: &str) -> String {
 
 /// Runs `sesa remote <args>` and returns its JSON output. Blocking: call from `spawn_blocking`.
 pub fn run(sesa: &Path, socket: &Path, config: &Path, args: &[&str]) -> Result<Value, String> {
+    run_in("remote", sesa, socket, config, args)
+}
+
+/// Runs `sesa <group> <args>` (see [`run`]).
+pub fn run_in(
+    group: &str,
+    sesa: &Path,
+    socket: &Path,
+    config: &Path,
+    args: &[&str],
+) -> Result<Value, String> {
     let o = Command::new(sesa)
-        .args(build_args(socket, config, args))
+        .args(build_args_in(group, socket, config, args))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("cannot run {}: {e}", sesa.display()))?;

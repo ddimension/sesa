@@ -48,6 +48,7 @@ ssh-encoding = { version = "0.2", features = ["alloc"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 sha2.workspace = true
 subtle = "2"
+reqwest.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

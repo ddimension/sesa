@@ -10,7 +10,7 @@ mod diff;
 mod flow;
 mod probe;
 mod rconfig;
-mod sshconf;
+use sesa_client::sshconf;
 mod store;
 mod transport;
 mod ver;

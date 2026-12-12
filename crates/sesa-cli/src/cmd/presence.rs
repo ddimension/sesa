@@ -120,6 +120,7 @@ fn print_info(i: &ApproverPresenceInfo) {
         match i.class {
             ApproverClassInfo::Gui => "gui",
             ApproverClassInfo::Cli => "cli",
+            ApproverClassInfo::Remote => "remote",
         }
     );
     println!(

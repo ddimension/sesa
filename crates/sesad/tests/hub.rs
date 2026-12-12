@@ -118,6 +118,7 @@ async fn start_hub(fake: &Fake, gateways: &[(&str, &str)]) -> H {
                 backoff_max: Duration::from_millis(400),
                 up_grace: Duration::from_millis(300),
                 stable_after: Duration::from_secs(30),
+                ..HubTunables::default()
             };
         },
     )

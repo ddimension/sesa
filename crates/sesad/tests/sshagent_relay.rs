@@ -236,7 +236,7 @@ impl Setup {
         )
         .await
         .unwrap();
-        let HelloReply::Challenge { challenge } = read_frame(&mut s).await.unwrap() else {
+        let HelloReply::Challenge { challenge, .. } = read_frame(&mut s).await.unwrap() else {
             panic!("challenge")
         };
         let ch = B64.decode(challenge).unwrap();

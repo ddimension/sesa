@@ -410,6 +410,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 Err(r) => r,
             }
         }
+        Request::Hub { hub, request } => inner.hub_proxy(conn, id, hub, *request).await,
+        Request::HubTargets => inner.hub_targets(),
+        Request::HubAttach {
+            name,
+            ssh,
+            approver_name,
+            remote_socket,
+        } => {
+            inner
+                .hub_attach(name, ssh, approver_name, remote_socket)
+                .await
+        }
+        Request::HubDetach { name } => inner.hub_detach(name).await,
         Request::HubTunnelRestart { name } => {
             if inner.hub.restart(&name) {
                 Response::Ok

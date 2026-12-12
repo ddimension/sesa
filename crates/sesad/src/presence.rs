@@ -51,6 +51,9 @@ pub enum Class {
         ino: u64,
     },
     Cli,
+    /// A remote approver on a hub's approver socket (ADR 0028): the human was checked on the
+    /// desktop that holds the key.
+    Remote,
 }
 
 impl Class {
@@ -58,6 +61,7 @@ impl Class {
         match self {
             Self::Gui { .. } => ApproverClassInfo::Gui,
             Self::Cli => ApproverClassInfo::Cli,
+            Self::Remote => ApproverClassInfo::Remote,
         }
     }
 }
@@ -485,6 +489,9 @@ impl Inner {
                 ErrorCode::Forbidden,
                 "the GUI approver connection changed its executable",
             ));
+        }
+        if matches!(ac.class, Class::Remote) {
+            return Ok(());
         }
         if !cfg.approver.cli {
             return Err(err(

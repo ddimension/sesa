@@ -839,8 +839,9 @@ pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
         .map(|f| field_json(&f.name, &f.value, custom_kind(f.kind)))
         .collect();
     fields.extend(item.meta.iter().map(|(n, v)| field_json(n, v, 0)));
-    let mut notes = item.notes.clone();
-    let mut username = item.username.clone();
+    let ssh = item.kind == NewItemKind::SshKey;
+    let mut notes = if ssh { None } else { item.notes.clone() };
+    let mut username = if ssh { None } else { item.username.clone() };
     let mut password = None;
     let mut totp = None;
     match &item.secret_selector {
@@ -852,6 +853,7 @@ pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
             username = Some(secret.to_owned())
         }
         FieldSelector::Notes => notes = Some(secret.to_owned()),
+        FieldSelector::SshPrivateKey if item.kind == NewItemKind::SshKey => {}
         FieldSelector::Custom(n) => {
             sesa_core::secret::validate_custom_name(n).map_err(|_| BackendError::Forbidden)?;
             fields.push(field_json(n, secret, 1));
@@ -883,6 +885,17 @@ pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
         NewItemKind::SecureNote => {
             v["type"] = 2.into();
             v["secureNote"] = serde_json::json!({ "type": 0 });
+        }
+        NewItemKind::SshKey => {
+            // username = public key line, notes = fingerprint (see `NewItemKind::SshKey`); the
+            // item shows only the key in the Bitwarden clients, no notes.
+            v["type"] = 5.into();
+            v["notes"] = serde_json::Value::Null;
+            v["sshKey"] = serde_json::json!({
+                "privateKey": secret,
+                "publicKey": item.username.clone().unwrap_or_default(),
+                "fingerprint": item.notes.clone().unwrap_or_default(),
+            });
         }
     }
     Ok(v)
@@ -1400,6 +1413,23 @@ mod tests {
 
     fn view_of(i: &sesa_backend::CreateItem) -> CipherView {
         serde_json::from_value(new_view_json(i).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn new_view_for_an_ssh_key() {
+        use sesa_core::secret::NewItemKind::SshKey;
+        let mut i = new_item(FieldSelector::SshPrivateKey, SshKey);
+        i.username = Some("ssh-ed25519 AAAA test".into());
+        i.notes = Some("SHA256:dummy".into());
+        i.uris.clear();
+        i.meta.clear();
+        i.fields.clear();
+        let v = view_of(&i);
+        assert_eq!(v.r#type, CipherType::SshKey);
+        let k = v.ssh_key.as_ref().unwrap();
+        assert_eq!(k.private_key, "p4ss-dummy");
+        assert_eq!(k.public_key, "ssh-ed25519 AAAA test");
+        assert!(v.login.is_none() && v.notes.is_none());
     }
 
     #[test]

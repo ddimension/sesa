@@ -11,6 +11,7 @@
 | `SESA_NO_AUTOSTART=1`, config `autostart_daemon = false` | do not start `sesad` automatically when it is not running (default: autostart, see [operations](operations.md#autostart-p28)) |
 | `SESA_SESAD_BIN` | `sesad` binary for the autostart (default: next to `sesa`, then `PATH`) |
 | `SESA_STATE_DIR` | state directory holding `approver.key` (default: `[paths].state_dir`, else `$XDG_STATE_HOME/sesa`) |
+| `--hub NAME` (alias `--target`) | act on the attached hub `NAME` instead of this computer ([ADR 0028](adr/0028-remote-approvers-for-the-hub.md)): approver commands only (status, pending, approve, decide, login/unlock, lock, grants, revoke, agents, log, config pending/accept/reject); other commands are refused. The local daemon signs for the hub after its own presence check |
 | `--json` | machine-readable JSON on stdout, errors as JSON on stderr, no interactive prompts |
 | `--key-file F`, `--agent NAME`, `SESA_AGENT` | Ed25519 agent key: file, or `<config dir>/sesa/agents/NAME.key` (mode 0600). Default method since P2.3a. |
 | `--token-file F`, `SESA_TOKEN_FILE`, `SESA_TOKEN` | bearer token sources (after the key options, in this order), then `<config dir>/sesa/token`. `SESA_TOKEN` is least preferred. Token files must be mode 0600. |
@@ -195,13 +196,22 @@ Run on the hub (`sesad --hub`, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)
 
 | Command | Description |
 |---|---|
-| `hub status` | gateways: tunnel state (`connecting`, `up`, `backoff (failures N, retry in ...)`), last connect, relay paired (host), trust, last seen, last ssh error; `--json`: `{"hub": {"gateways": [...]}}`; exit 1 when the daemon is not a hub |
+| `hub status` | gateways (and enrolled approvers, approver socket, notification channels): tunnel state (`connecting`, `up`, `backoff (failures N, retry in ...)`), last connect, relay paired (host), trust, last seen, last ssh error; `--json`: `{"hub": {"gateways": [...]}}`; exit 1 when the daemon is not a hub |
 | `hub key [--force]` | creates `<state dir>/hub/id_ed25519` (ed25519, no passphrase, 0600) and prints the public key and the restricted `authorized_keys` line for the gateways |
 | `hub gateway add <name> --ssh <dest> [--ssh-option K=V]... [--trust shared\|personal] [--forward-dir DIR] [--known-host-fingerprint SHA256:...]` | validates, fetches the gateway's host keys (`ssh-keyscan`), shows the fingerprints and asks (headless: the given fingerprint must match, otherwise nothing changes), appends the confirmed keys to `<state dir>/hub/known_hosts`, adds `[[hub.gateway]]`, reloads; the daemon holds the change until `sesa config accept` |
 | `hub gateway list` | the configured gateways (name, destination, trust, options, forward directory) |
 | `hub gateway remove <name> [--forget-host-key]` | removes the entry (applies at once, the tunnel stops at the reload); `--forget-host-key` also deletes its known_hosts entry; the relay pairing stays (`sesa agents remove`) |
 | `hub gateway test <name>` | ssh login with the strict hub settings (`-N`, no forward, 8 s) and the live tunnel state; exit 0 only if the login works and the tunnel is `up` |
 | `hub tunnel restart <name>` | ends the supervised ssh process; the tunnel reconnects at once (request `hub_tunnel_restart`, approver only) |
+
+| `hub approver add <name> --pubkey 'ssh-ed25519 ...' [--can-unlock]` | enrolls a remote approver (`[[hub.approver]]`; a guarded change: `sesa config accept` on the hub terminal) |
+| `hub approver list` | enrolled approvers: name, fingerprint, unlock right, live connections |
+| `hub approver remove <name>` | removes the enrollment; applies at once, its connections end within seconds |
+| `hub attach <name> --ssh <dest> [--ssh-option K=V]... [--socket-path PATH] [--approver-name N] [--ssh-config FILE] [--dry-run] [--yes]` | **desktop:** writes the managed ssh block `Host sesa-hub-<name>` (`LocalForward` of the hub's approver socket, ControlMaster) into `~/.ssh/config.d/sesa`, asks before it adds the `Include` line (a backup is kept), registers the hub with the local daemon and prints the public key and the enrollment command; `--dry-run` shows the plan |
+| `hub detach <name> [--ssh-config PATH]` | **desktop:** removes the attach record and the managed block (the approver key item stays in the vault) |
+| `hub targets` | **desktop:** attached hubs with state (`connecting`, `attached`, `ssh_down`, `not_enrolled`, `refused`), vault state, pending count, unlock right, last error; `--json` includes the public key |
+
+Remote approvers (H1b, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md)): `sesa hub attach` on the desktop, `sesa hub approver add` + `sesa config accept` on the hub, then `sesa --hub <name> pending|approve|decide|unlock|lock|status|config pending|config accept ...`. Master password and TOTP are read as for local unlocks (`--password-stdin`) and travel over the connection; they are never logged. Audit lines show `approver=<name>`.
 
 Pairing a gateway: `sesa relay pair` on the gateway, `sesa approve` / `sesa decide` on the hub. `SESA_HUB_SSH` names another ssh program. `sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]` starts the hub headless.
 

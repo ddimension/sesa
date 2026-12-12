@@ -33,6 +33,12 @@ services:
       ADMIN_TOKEN: ${VW_ADMIN_TOKEN}
       ORG_EVENTS_ENABLED: "true"
       LOG_LEVEL: info
+      # test environment only: the e2e logs in many times per run (desktop, hub, remote unlock)
+      LOGIN_RATELIMIT_SECONDS: "1"
+      LOGIN_RATELIMIT_MAX_BURST: "1000"
+      # prelogin (and other unauthenticated endpoints) have their own limiter
+      UNAUTHENTICATED_RATELIMIT_SECONDS: "1"
+      UNAUTHENTICATED_RATELIMIT_MAX_BURST: "1000"
       SSO_ENABLED: "true"
       SSO_ONLY: "false"
       SSO_AUTHORITY: http://localhost:18081/realms/sesa
@@ -57,6 +63,12 @@ services:
       ADMIN_TOKEN: ${VW2_ADMIN_TOKEN}
       ORG_EVENTS_ENABLED: "true"
       LOG_LEVEL: info
+      # test environment only: the e2e logs in many times per run (desktop, hub, remote unlock)
+      LOGIN_RATELIMIT_SECONDS: "1"
+      LOGIN_RATELIMIT_MAX_BURST: "1000"
+      # prelogin (and other unauthenticated endpoints) have their own limiter
+      UNAUTHENTICATED_RATELIMIT_SECONDS: "1"
+      UNAUTHENTICATED_RATELIMIT_MAX_BURST: "1000"
       SSO_ENABLED: "false"
     volumes:
       - ../.testenv/vw-nosso-data:/data

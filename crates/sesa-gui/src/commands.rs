@@ -588,7 +588,7 @@ pub async fn restart_daemon(core: Ctx<'_>) -> Res<()> {
 
 // ---- Remote hosts (R1b): thin wrappers over `sesa remote ...` ----
 
-fn sesa_binary() -> Res<std::path::PathBuf> {
+pub(crate) fn sesa_binary() -> Res<std::path::PathBuf> {
     crate::remotes::find_sesa(
         std::env::current_exe().ok().as_deref(),
         std::env::var("HOME").ok().as_deref(),

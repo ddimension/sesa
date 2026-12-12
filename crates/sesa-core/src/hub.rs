@@ -313,6 +313,185 @@ pub fn valid_fingerprint(f: &str) -> bool {
     })
 }
 
+// ---------------------------------------------------------------------------------------------
+// Remote approvers and notifications (H1b, ADR 0028)
+
+/// Name of the approver socket next to the agent socket.
+pub const APPROVER_SOCKET_NAME: &str = "approver.sock";
+/// Default path of the approver socket on the hub as seen by `sesa hub attach` (the layout of
+/// the systemd unit in `contrib/systemd`).
+pub const DEFAULT_REMOTE_APPROVER_SOCKET: &str = "/run/sesa-approvers/approver.sock";
+
+const SSH_ED25519: &str = "ssh-ed25519";
+
+fn put_str(out: &mut Vec<u8>, s: &[u8]) {
+    out.extend_from_slice(&u32::try_from(s.len()).unwrap_or(0).to_be_bytes());
+    out.extend_from_slice(s);
+}
+
+/// The SSH wire blob of an Ed25519 public key.
+fn ed25519_blob(key: &[u8; 32]) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(51);
+    put_str(&mut blob, SSH_ED25519.as_bytes());
+    put_str(&mut blob, key);
+    blob
+}
+
+/// Parses an OpenSSH public key line `ssh-ed25519 AAAA... [comment]` into the 32 key bytes.
+pub fn parse_ssh_ed25519(line: &str) -> Result<[u8; 32], String> {
+    use base64::Engine as _;
+    let mut f = line.split_whitespace();
+    if f.next() != Some(SSH_ED25519) {
+        return Err("must be an `ssh-ed25519 AAAA...` public key".into());
+    }
+    let b64 = f.next().ok_or("the key blob is missing")?;
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "the key blob is not base64")?;
+    let mut key = [0u8; 32];
+    let want = ed25519_blob(&key);
+    if blob.len() != want.len() || blob[..want.len() - 32] != want[..want.len() - 32] {
+        return Err("the key blob is not an Ed25519 public key".into());
+    }
+    key.copy_from_slice(&blob[blob.len() - 32..]);
+    Ok(key)
+}
+
+/// `ssh-ed25519 AAAA... comment` for a public key.
+pub fn ed25519_line(key: &[u8; 32], comment: &str) -> String {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(ed25519_blob(key));
+    let comment: String = comment
+        .chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(64)
+        .collect();
+    if comment.is_empty() {
+        format!("{SSH_ED25519} {b64}")
+    } else {
+        format!("{SSH_ED25519} {b64} {comment}")
+    }
+}
+
+/// OpenSSH style fingerprint `SHA256:...` of an Ed25519 public key.
+pub fn ed25519_fingerprint(key: &[u8; 32]) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(ed25519_blob(key));
+    format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(d)
+    )
+}
+
+/// A Unix group name as `/etc/group` lists it (conservative).
+pub fn valid_group_name(g: &str) -> bool {
+    !g.is_empty()
+        && g.len() <= 32
+        && !g.starts_with('-')
+        && g.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A notification URL: `https`, or `http` to a loopback host (a relay on the hub itself); no
+/// credentials in the URL, no fragment.
+pub fn valid_notify_url(u: &str) -> Result<(), String> {
+    let url = url::Url::parse(u).map_err(|e| format!("not a URL: {e}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("must not contain credentials (use token_file)".into());
+    }
+    if url.fragment().is_some() {
+        return Err("must not contain a fragment".into());
+    }
+    let host = url.host_str().ok_or("host missing")?;
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if matches!(host, "localhost" | "127.0.0.1" | "[::1]") => Ok(()),
+        _ => Err("must be an https:// URL (http:// only for localhost)".into()),
+    }
+}
+
+/// How the hub words a notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyItem {
+    pub agent: String,
+    pub item: String,
+}
+
+/// Keeps a name short and printable for a notification.
+fn clip(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(48)
+        .collect::<String>()
+}
+
+/// Title and body of a notification. `minimal` only counts; `names` adds agent and item names.
+/// Values never appear: the inputs are names the approval prompt shows anyway.
+pub fn notify_text(
+    hub: &str,
+    pending: &[NotifyItem],
+    detail: crate::config::NotifyDetail,
+) -> (String, String) {
+    let n = pending.len();
+    let title = format!("sesa hub {}", clip(hub));
+    let mut body = format!("{n} approval(s) pending on hub {}", clip(hub));
+    if detail == crate::config::NotifyDetail::Names && n > 0 {
+        let list: Vec<String> = pending
+            .iter()
+            .take(5)
+            .map(|p| format!("{} -> {}", clip(&p.agent), clip(&p.item)))
+            .collect();
+        body.push_str(&format!(": {}", list.join("; ")));
+        if n > 5 {
+            body.push_str(&format!("; and {} more", n - 5));
+        }
+    }
+    (title, body)
+}
+
+/// Coalesces approval events into notifications: the first event opens a `window`, one message
+/// goes out when it ends, and the next one at the earliest `min_interval` after the previous.
+#[derive(Debug, Clone)]
+pub struct Debounce {
+    window: Duration,
+    min_interval: Duration,
+    first: Option<Duration>,
+    last_sent: Option<Duration>,
+}
+
+impl Debounce {
+    pub fn new(window: Duration, min_interval: Duration) -> Self {
+        Self {
+            window,
+            min_interval,
+            first: None,
+            last_sent: None,
+        }
+    }
+
+    /// An event at time `now` (any monotonic origin).
+    pub fn event(&mut self, now: Duration) {
+        self.first.get_or_insert(now);
+    }
+
+    /// How long to wait from `now` until a message may go out; `None` = nothing pending.
+    pub fn wait(&self, now: Duration) -> Option<Duration> {
+        let first = self.first?;
+        let mut at = first + self.window;
+        if let Some(l) = self.last_sent {
+            at = at.max(l + self.min_interval);
+        }
+        Some(at.saturating_sub(now))
+    }
+
+    /// The message goes out now: clears the pending state.
+    pub fn sent(&mut self, now: Duration) {
+        self.first = None;
+        self.last_sent = Some(now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,5 +672,84 @@ mod tests {
     fn ssh_config_is_strict() {
         let t = ssh_config_text();
         assert!(t.contains("StrictHostKeyChecking yes") && t.contains("ControlMaster no"));
+    }
+
+    #[test]
+    fn approver_keys_roundtrip() {
+        let key = [7u8; 32];
+        let line = ed25519_line(&key, "sesa-approver@desk top");
+        assert!(line.starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"));
+        assert_eq!(parse_ssh_ed25519(&line).unwrap(), key);
+        assert_eq!(parse_ssh_ed25519(&ed25519_line(&key, "")).unwrap(), key);
+        assert!(ed25519_fingerprint(&key).starts_with("SHA256:"));
+        for bad in [
+            "",
+            "ssh-rsa AAAA",
+            "ssh-ed25519",
+            "ssh-ed25519 !!!!",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAA",
+        ] {
+            assert!(parse_ssh_ed25519(bad).is_err(), "{bad:?}");
+        }
+        // a blob of another key type with the right length is refused
+        let other = line.replacen("AAAAC3NzaC1lZDI1NTE5", "AAAAC3NzaC1lZDI1NTE4", 1);
+        assert!(parse_ssh_ed25519(&other).is_err());
+    }
+
+    #[test]
+    fn notify_urls_and_groups() {
+        assert!(valid_notify_url("https://ntfy.example.org/sesa").is_ok());
+        assert!(valid_notify_url("http://127.0.0.1:8080/x").is_ok());
+        assert!(valid_notify_url("http://localhost/x").is_ok());
+        for bad in [
+            "http://ntfy.example.org/x",
+            "https://u:p@h.example.org/x",
+            "ftp://h/x",
+            "not a url",
+            "https://h.example.org/x#f",
+        ] {
+            assert!(valid_notify_url(bad).is_err(), "{bad}");
+        }
+        assert!(valid_group_name("sesa-approvers"));
+        assert!(!valid_group_name("") && !valid_group_name("a b") && !valid_group_name("-x"));
+    }
+
+    #[test]
+    fn notify_text_is_minimal_or_names() {
+        use crate::config::NotifyDetail::{Minimal, Names};
+        let p = |a: &str, i: &str| NotifyItem {
+            agent: a.into(),
+            item: i.into(),
+        };
+        let one = [p("ci-runner", "DB prod")];
+        let (t, b) = notify_text("hub1", &one, Minimal);
+        assert_eq!(t, "sesa hub hub1");
+        assert_eq!(b, "1 approval(s) pending on hub hub1");
+        assert!(!b.contains("ci-runner") && !b.contains("DB prod"));
+        let (_, b) = notify_text("hub1", &one, Names);
+        assert_eq!(b, "1 approval(s) pending on hub hub1: ci-runner -> DB prod");
+        let many: Vec<_> = (0..7).map(|i| p(&format!("a{i}"), "x")).collect();
+        let (_, b) = notify_text("h", &many, Names);
+        assert!(b.starts_with("7 approval(s)") && b.ends_with("and 2 more"));
+        let (_, b) = notify_text("h\nx", &[p("a\u{1b}[31m", "i")], Names);
+        assert!(!b.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn debounce_coalesces_and_rate_limits() {
+        let s = Duration::from_secs;
+        let mut d = Debounce::new(s(5), s(60));
+        assert_eq!(d.wait(s(0)), None);
+        d.event(s(10));
+        d.event(s(12));
+        assert_eq!(d.wait(s(10)), Some(s(5)));
+        assert_eq!(d.wait(s(13)), Some(s(2)));
+        assert_eq!(d.wait(s(40)), Some(s(0)));
+        d.sent(s(15));
+        assert_eq!(d.wait(s(16)), None);
+        // a new event right after: the window passes but the minimum interval holds it back
+        d.event(s(20));
+        assert_eq!(d.wait(s(20)), Some(s(55)));
+        assert_eq!(d.wait(s(75)), Some(s(0)));
     }
 }

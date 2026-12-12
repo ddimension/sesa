@@ -275,6 +275,94 @@ impl ConfigFile {
         Ok(())
     }
 
+    fn hub_table(&mut self) -> Res<&mut Table> {
+        self.doc
+            .as_table_mut()
+            .entry("hub")
+            .or_insert_with(|| {
+                let mut t = Table::new();
+                t.set_implicit(true);
+                Item::Table(t)
+            })
+            .as_table_mut()
+            .ok_or_else(|| Error::Config("`hub` in the config file is not a table".into()))
+    }
+
+    /// Appends a `[[hub.approver]]` entry (ADR 0028; the `[hub]` section is created when
+    /// missing).
+    pub fn add_hub_approver(&mut self, a: &sesa_core::config::HubApprover) -> Res<()> {
+        a.validate().map_err(|e| Error::Config(e.to_string()))?;
+        if self
+            .config_lenient()
+            .hub_approvers()
+            .iter()
+            .any(|x| x.name == a.name)
+        {
+            return Err(Error::Config(format!(
+                "approver `{}` already exists (remove it first to change its key)",
+                a.name
+            )));
+        }
+        let mut t = Table::new();
+        t["name"] = value(a.name.as_str());
+        t["pubkey"] = value(a.pubkey.as_str());
+        t["can_unlock"] = value(a.can_unlock);
+        let aot = self
+            .hub_table()?
+            .entry("approver")
+            .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| {
+                Error::Config("`hub.approver` in the config file is not [[hub.approver]]".into())
+            })?;
+        aot.push(t);
+        Ok(())
+    }
+
+    /// Removes the `[[hub.approver]]` entry `name`.
+    pub fn remove_hub_approver(&mut self, name: &str) -> Res<()> {
+        let aot = self
+            .doc
+            .as_table_mut()
+            .get_mut("hub")
+            .and_then(Item::as_table_mut)
+            .and_then(|h| h.get_mut("approver"))
+            .and_then(Item::as_array_of_tables_mut)
+            .ok_or_else(|| Error::Config(format!("no approver `{name}`")))?;
+        let idx = aot
+            .iter()
+            .position(|t| str_of(t, &["name"]) == Some(name))
+            .ok_or_else(|| Error::Config(format!("no approver `{name}`")))?;
+        aot.remove(idx);
+        Ok(())
+    }
+
+    /// Sets `[hub.notify]` (replaces the section).
+    pub fn set_hub_notify(&mut self, n: &sesa_core::config::HubNotify) -> Res<()> {
+        n.validate().map_err(|e| Error::Config(e.to_string()))?;
+        let mut t = Table::new();
+        if let Some(u) = &n.ntfy_url {
+            t["ntfy_url"] = value(u.as_str());
+        }
+        if let Some(u) = &n.webhook_url {
+            t["webhook_url"] = value(u.as_str());
+        }
+        t["detail"] = value(match n.detail {
+            sesa_core::config::NotifyDetail::Minimal => "minimal",
+            sesa_core::config::NotifyDetail::Names => "names",
+        });
+        if let Some(f) = &n.token_file {
+            t["token_file"] = value(f.display().to_string());
+        }
+        self.hub_table()?.insert("notify", Item::Table(t));
+        Ok(())
+    }
+
+    /// Removes `[hub.notify]`; true if it existed.
+    pub fn unset_hub_notify(&mut self) -> Res<bool> {
+        Ok(self.hub_table()?.remove("notify").is_some())
+    }
+
     /// Best-effort parse that ignores validation errors (used for duplicate checks).
     fn config_lenient(&self) -> Config {
         toml::from_str(&self.text()).unwrap_or_default()

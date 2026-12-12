@@ -12,7 +12,7 @@ A **hub** is a headless `sesad` on a server that holds an unlocked vault, ideall
  └─────────────────────────────┘                       └──────────────────────────────────────┘
 ```
 
-Status H1a: tunnels, pairing, status, audit. **Not yet (H1b):** the GUI of a desktop attaching to a hub as remote approver, several approvers, remote unlock, notifications (ntfy/webhook). Until then the hub is unlocked and approved at its own terminal (`sesa login`, `sesa unlock`, `sesa approve`, `sesa decide`; presence rules of [ADR 0023](../adr/0023-approver-presence.md)), for example in an ssh session or tmux on the hub.
+Status: H1a tunnels, pairing, status, audit; H1b ([below](#remote-approvers-h1b)) remote approvers from desktops, remote unlock and notifications.
 
 ## Setup
 
@@ -146,6 +146,55 @@ Note: after a tunnel ends (removal, kill) sshd on the gateway may leave the stal
 | `up`, but the relay says "no upstream" | the forward directory differs (`[relay] forward_dir` vs `--forward-dir`), or the relay has several forwards: `sesa relay status` on the gateway |
 | Requests fail with "locked" | the hub is locked (after a restart): `sesa unlock` on the hub |
 | Pairing request never appears | the tunnel is not up, or the relay pairs with another desktop's forward (`--forward`) |
+| `sesa hub targets` shows `ssh_down` (desktop link) | the ERROR column and the GUI target page (Last error) show the ssh exit status and its last stderr lines (`sesa hub targets --json` has the full text, `sesa log` the `hub_link_failed` entries). Typical: `Permission denied (publickey)` (key/`--ssh-option IdentityFile=`), `Connection refused` (host/port), `Warning: remote port forwarding failed` / `channel open failed` (wrong `--socket-path`, or the ssh user is not in `approver_group`; the hub's sshd must permit local forwarding: `AllowTcpForwarding local` (or `yes`) AND `AllowStreamLocalForwarding local`/`yes`; `AllowTcpForwarding no` also denies Unix-socket forwards, the sshd log says "Received request to connect to path ..., but the request was denied" and the desktop shows `Connection reset by peer`). Test by hand: `ssh -v sesa-hub-<name>` (the block has `ControlMaster auto` for this; the daemon's own ssh runs with `ControlMaster=no` and reuses such a master only through `ControlPath`) |
 | `sesa hub gateway add` says the change is held | expected: `sesa config accept` (or the GUI) confirms it; `sesa config pending` shows what |
 
-Backlog: systemd-creds/TPM quick unlock for a headless unlock, remote unlock and remote approvers (H1b), a GUI page for gateways.
+Backlog: systemd-creds/TPM quick unlock for a headless unlock, a GUI editor for gateways, approvers and notifications.
+
+## Remote approvers (H1b)
+Approve, unlock and get notified from admins' desktops without opening a port on the hub ([ADR 0028](../adr/0028-remote-approvers-for-the-hub.md)). Several admins can be enrolled; the first decision wins and the others see "decided by <name>".
+
+```
+ desktop GUI / sesa --hub NAME ...  ->  local sesad (key, presence)  ->  ssh -L <runtime>/sesa/hubs/NAME.sock : approver.sock  ->  hub sesad
+```
+
+### 1. The approver socket on the hub
+The hub opens `approver.sock` next to its agent socket (default `<runtime dir>/approver.sock`, mode 0600, only remote-approver connections). To let admins reach it over ssh as a normal user, give them a group and a traversable directory:
+
+```toml
+[hub]
+approver_group  = "sesa-approvers"                       # an existing group; unknown group = the socket stays 0600
+approver_socket = "/run/sesa-approvers/approver.sock"    # 0750 directory, e.g. systemd RuntimeDirectory=sesa-approvers
+```
+(create the directory with a tmpfiles.d line, see the comment in `contrib/systemd/sesad-hub.service`.) Both keys are guarded: the change is held until `sesa config accept` on the hub terminal. Make the admins members of the group; they ssh to the hub as their own user. Without a group, ssh as the hub's user (`ssh -L` to the 0600 socket).
+
+### 2. Attach on the desktop
+```
+sesa hub attach office --ssh admin@hub.example.org [--ssh-option Port=2222] [--socket-path /run/sesa-approvers/approver.sock] [--approver-name laptop-anna]
+```
+This adds a managed block `Host sesa-hub-office` to `~/.ssh/config.d/sesa` with the `LocalForward` of the hub's approver socket to `<runtime dir>/sesa/hubs/office.sock` (the first time it asks before it adds one `Include` line to `~/.ssh/config`; `--dry-run` shows everything, `--yes` skips the question), registers the hub with the local daemon and prints the **public key** of this desktop's approver key and the enrollment command. The private key is stored in your vault as an SSH key item `sesa hub approver (<desktop id>)` (default account) and is never written to disk: **the vault must be unlocked** for `hub attach` (otherwise it asks you to unlock first), and the link shows `vault_locked` while the vault is locked. The item is hidden from agents and not offered by the ssh-agent; do not delete it (a new key would have to be enrolled again). An older `hub-approver.key` file is imported into the vault and deleted automatically. Run `ssh sesa-hub-office` once if ssh needs a passphrase or a host key confirmation; the daemon then keeps the forward up (ControlMaster, reconnect with back-off). `sesa hub targets` lists the states: `attached`, `ssh_down`, `vault_locked`, `not_enrolled`, `refused`, `connecting`; `sesa hub detach office` removes record and block.
+
+### 3. Enroll on the hub
+On the hub's terminal (approver presence applies):
+```
+sesa hub approver add laptop-anna --pubkey 'ssh-ed25519 AAAA... sesa-approver@laptop' [--can-unlock]
+sesa config accept          # a new approver is a guarded change
+sesa hub approver list      # name, fingerprint, may unlock, live connections
+sesa hub approver remove laptop-anna   # applies at once; its connections end within seconds
+```
+Unknown or revoked keys are refused and audited (`remote_approver_refused`). Remote approvers cannot enroll or change `hub.approver*` / `hub.notify` (hub terminal only).
+
+### 4. Use it
+- `sesa --hub office pending | approve | decide <id> --approve | unlock alice | lock | status | grants | agents | log | config pending|accept`.
+- GUI: page "Hubs" (target switcher, hub status, Unlock/Lock, Attach hub); hub approvals appear in the Approvals list tagged `hub: office`, in notifications and in the tray count.
+- The presence rules of your desktop apply (GUI trusted, CLI needs `sesa approver unlock`); the hub trusts the desktop that holds the key.
+- Remote unlock (`can_unlock` only): the master password and TOTP travel over the ssh-protected connection and are never logged; the audit names the approver (`approver=<name>` on the unlock event). SSO accounts need the browser callback on the hub's `localhost:8065`: use `auth = password` (+ TOTP) or API key + master password for hub accounts, or forward the port while logging in (`ssh -L 8065:localhost:8065 admin@hub`). Quick unlock is not offered for a hub.
+
+### 5. Notifications
+```toml
+[hub.notify]
+ntfy_url    = "https://ntfy.example.org/sesa-hub"   # and/or webhook_url
+detail      = "minimal"                             # "names" adds agent and item names
+token_file  = "/etc/sesa/ntfy.token"                # bearer token, read per send; never inline
+```
+https only (http is accepted for localhost). One message per burst of approval requests (5 s window, at least 30 s apart, only while something is still pending); ntfy gets text with `Title`/`Tags`, the webhook gets JSON (`event`, `hub`, `pending`, `message`, with `names` also `items`). Never a secret value. Audit: `hub_notify_sent` / `hub_notify_failed` (channel, count; no URL, no token). The setting is guarded: a new or changed destination is held until accepted. Note the metadata leak to the notification service (see the [threat model](../security/threat-model.md)).

@@ -492,12 +492,14 @@ pub async fn login_start(
     core: Ctx<'_>,
     logins: State<'_, Arc<Logins>>,
     account: AccountId,
+    hub: Option<String>,
 ) -> Res<()> {
-    let stream = core
-        .client()?
-        .login_start(account.clone())
-        .await
-        .map_err(err)?;
+    // `hub`: unlock an account of an attached hub through the local daemon (ADR 0028).
+    let client = match hub.as_deref().filter(|h| crate::hubs::valid_hub_name(h)) {
+        Some(h) => core.hub_client(h).await?,
+        None => core.client()?,
+    };
+    let stream = client.login_start(account.clone()).await.map_err(err)?;
     let logins = logins.inner().clone();
     tauri::async_runtime::spawn(run_login(account.to_string(), stream, logins, move |ev| {
         let _ = app.emit("sesa://login", ev);

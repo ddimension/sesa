@@ -770,6 +770,96 @@ pub struct HubConfig {
     /// `[[hub.gateway]]`: the relay hosts this hub serves.
     #[serde(rename = "gateway")]
     pub gateways: Vec<HubGateway>,
+    /// `[[hub.approver]]`: desktops that may approve through the approver socket (ADR 0028).
+    #[serde(rename = "approver")]
+    pub approvers: Vec<HubApprover>,
+    /// Unix group that may connect to the approver socket (mode 0660); without it the socket is
+    /// private to the service user.
+    pub approver_group: Option<String>,
+    /// Path of the approver socket; default `approver.sock` next to the agent socket. With an
+    /// `approver_group` it must be in a directory the group can traverse.
+    pub approver_socket: Option<PathBuf>,
+    /// `[hub.notify]`: notifications about pending approvals (ADR 0028).
+    pub notify: Option<HubNotify>,
+}
+
+/// One enrolled remote approver (`[[hub.approver]]`): the public key of a desktop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubApprover {
+    /// Short name (letters, digits, `-`, `_`): audit trail, "decided by".
+    pub name: String,
+    /// `ssh-ed25519 AAAA...` (a comment is ignored).
+    pub pubkey: String,
+    /// May unlock and lock the hub's vault (sends the master password through the connection).
+    #[serde(default)]
+    pub can_unlock: bool,
+}
+
+impl HubApprover {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !crate::hub::valid_name(&self.name) {
+            return Err(ConfigError::BadHub(format!(
+                "invalid approver name `{}` (1 to 32 letters, digits, `-`, `_`)",
+                self.name
+            )));
+        }
+        crate::hub::parse_ssh_ed25519(&self.pubkey)
+            .map_err(|m| ConfigError::BadHub(format!("approver `{}`: pubkey: {m}", self.name)))?;
+        Ok(())
+    }
+}
+
+/// How much a notification tells (`[hub.notify] detail`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyDetail {
+    /// "N approval(s) pending on hub X".
+    #[default]
+    Minimal,
+    /// Also the agent and item names.
+    Names,
+}
+
+/// `[hub.notify]`: where the hub announces pending approvals (outbound, HTTPS).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HubNotify {
+    /// ntfy topic URL (`https://ntfy.example.org/sesa`): the message is POSTed as text.
+    pub ntfy_url: Option<String>,
+    /// Webhook URL: a JSON document is POSTed.
+    pub webhook_url: Option<String>,
+    pub detail: NotifyDetail,
+    /// File with a bearer token sent as `Authorization: Bearer ...` (never inline).
+    pub token_file: Option<PathBuf>,
+}
+
+impl HubNotify {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.ntfy_url.is_none() && self.webhook_url.is_none() {
+            return Err(ConfigError::BadHub(
+                "[hub.notify] needs `ntfy_url` or `webhook_url`".into(),
+            ));
+        }
+        for (k, u) in [
+            ("ntfy_url", &self.ntfy_url),
+            ("webhook_url", &self.webhook_url),
+        ] {
+            if let Some(u) = u
+                && let Err(m) = crate::hub::valid_notify_url(u)
+            {
+                return Err(ConfigError::BadHub(format!("notify {k}: {m}")));
+            }
+        }
+        if let Some(t) = &self.token_file
+            && !t.is_absolute()
+        {
+            return Err(ConfigError::BadHub(
+                "notify token_file must be an absolute path".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// One gateway: a host that runs `sesad --relay` near the consumers (`[[hub.gateway]]`).
@@ -835,6 +925,8 @@ impl HubGateway {
 
 /// Most gateways one hub serves.
 pub const MAX_HUB_GATEWAYS: usize = 64;
+/// Most enrolled remote approvers.
+pub const MAX_HUB_APPROVERS: usize = 32;
 
 impl HubConfig {
     fn validate(&self) -> Result<(), ConfigError> {
@@ -852,6 +944,36 @@ impl HubConfig {
                     g.name
                 )));
             }
+        }
+        if self.approvers.len() > MAX_HUB_APPROVERS {
+            return Err(ConfigError::BadHub(format!(
+                "at most {MAX_HUB_APPROVERS} approvers"
+            )));
+        }
+        let mut seen = HashSet::new();
+        for a in &self.approvers {
+            a.validate()?;
+            if !seen.insert(a.name.as_str()) {
+                return Err(ConfigError::BadHub(format!(
+                    "duplicate approver name `{}`",
+                    a.name
+                )));
+            }
+        }
+        if let Some(g) = &self.approver_group
+            && !crate::hub::valid_group_name(g)
+        {
+            return Err(ConfigError::BadHub(format!("invalid approver_group `{g}`")));
+        }
+        if let Some(p) = &self.approver_socket
+            && !p.is_absolute()
+        {
+            return Err(ConfigError::BadHub(
+                "approver_socket must be an absolute path".into(),
+            ));
+        }
+        if let Some(n) = &self.notify {
+            n.validate()?;
         }
         Ok(())
     }
@@ -1177,6 +1299,16 @@ impl Config {
         self.hub.as_ref().map_or(&[], |h| h.gateways.as_slice())
     }
 
+    /// The enrolled remote approvers (empty without a `[hub]` section).
+    pub fn hub_approvers(&self) -> &[HubApprover] {
+        self.hub.as_ref().map_or(&[], |h| h.approvers.as_slice())
+    }
+
+    /// `[hub.notify]`, if configured.
+    pub fn hub_notify(&self) -> Option<&HubNotify> {
+        self.hub.as_ref().and_then(|h| h.notify.as_ref())
+    }
+
     /// `[relay] shared_max_grant` in seconds (default 15m; validated at load).
     pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
         self.relay.as_ref().map_or(
@@ -1246,6 +1378,40 @@ url = "http://b.example"
         );
         assert!(Config::default().relay.is_none());
         assert!(Config::from_toml_str("[relay]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn hub_approvers_and_notify_are_validated() {
+        let key = crate::hub::ed25519_line(&[3u8; 32], "d");
+        let ok = format!(
+            "[hub]\napprover_group = \"sesa-approvers\"\napprover_socket = \"/run/x/approver.sock\"\n[[hub.approver]]\nname = \"anna\"\npubkey = \"{key}\"\ncan_unlock = true\n[[hub.approver]]\nname = \"ben\"\npubkey = \"{key}\"\n[hub.notify]\nntfy_url = \"https://ntfy.example.org/sesa\"\ndetail = \"names\"\ntoken_file = \"/etc/sesa/ntfy.token\"\n"
+        );
+        let c = Config::from_toml_str(&ok).unwrap();
+        assert_eq!(c.hub_approvers().len(), 2);
+        assert!(c.hub_approvers()[0].can_unlock && !c.hub_approvers()[1].can_unlock);
+        assert_eq!(c.hub_notify().unwrap().detail, NotifyDetail::Names);
+        assert!(
+            Config::default().hub_approvers().is_empty()
+                && Config::default().hub_notify().is_none()
+        );
+        for bad in [
+            "[[hub.approver]]\nname = \"a b\"\npubkey = \"ssh-ed25519 AAAA\"\n".to_owned(),
+            "[[hub.approver]]\nname = \"a\"\npubkey = \"ssh-rsa AAAA\"\n".to_owned(),
+            format!(
+                "[[hub.approver]]\nname = \"a\"\npubkey = \"{key}\"\n[[hub.approver]]\nname = \"a\"\npubkey = \"{key}\"\n"
+            ),
+            format!("[[hub.approver]]\nname = \"a\"\npubkey = \"{key}\"\nbogus = 1\n"),
+            "[hub]\napprover_group = \"a b\"\n".to_owned(),
+            "[hub]\napprover_socket = \"rel.sock\"\n".to_owned(),
+            "[hub.notify]\ndetail = \"names\"\n".to_owned(),
+            "[hub.notify]\nntfy_url = \"http://ntfy.example.org/x\"\n".to_owned(),
+            "[hub.notify]\nwebhook_url = \"https://u:p@h.example.org/x\"\n".to_owned(),
+            "[hub.notify]\nntfy_url = \"https://h.example.org/x\"\ntoken_file = \"rel\"\n"
+                .to_owned(),
+            "[hub.notify]\nntfy_url = \"https://h.example.org/x\"\nbogus = 1\n".to_owned(),
+        ] {
+            assert!(Config::from_toml_str(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

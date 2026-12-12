@@ -1336,6 +1336,9 @@ fn audit_line(e: &AuditEvent) -> String {
     if let Some(c) = &e.caller {
         s.push_str(&format!("  caller={c}"));
     }
+    if let Some(a) = &e.approver {
+        s.push_str(&format!("  approver={a}"));
+    }
     if let Some(d) = &e.detail {
         s.push_str(&format!("  {d}"));
     }

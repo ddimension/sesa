@@ -106,6 +106,7 @@ Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-p
 | `sshagent` | optional OpenSSH agent protocol on `ssh-agent.sock` (P2.10, [ADR 0012](adr/0012-ssh-agent.md)): `wire` (framing, message codec, `session-bind`, classification of the data to sign), `keys` (public key metadata, bind verification, signing with zeroizing key types; `ssh-key`, `rsa`), `known_hosts` (best-effort host name, hashed entries via `hmac`+`sha1`), `mod` (listener, identities per `expose`, attribution to a registered agent or the pseudo agent `ssh client`, sign = access request for `ssh.sign` through the policy and the broker, `UnlockNeeded`, audit `ssh_sign`). Started/stopped by `Inner::ssh_reconcile` on startup and reload |
 | `relay` | relay mode (`sesad --relay`, P3.1, [ADR 0016](adr/0016-ssh-relay.md)): listener on the local socket, upstream handshake, byte pipe; `transport` holds the daemon side (relay handshake, remote caller) |
 | `hub` | hub mode (`sesad --hub` or `[hub]`, H1a, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)): one supervised outbound `ssh -N -R` per `[[hub.gateway]]` (tunnel states, exponential back-off with jitter, restart on exit, stop on removal/reload/shutdown), gateway-by-process-id mapping for pairings (default trust, `hub/gateways.json`), the hub section of the status report; the argument vector, validation and back-off are pure code in `sesa_core::hub` |
+| `remote_approver`, `hublink`, `notify` | remote approvers of a hub (H1b, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md)): `remote_approver` (second socket `approver.sock`, challenge-response handshake with the enrolled Ed25519 key, per-request rights against the live config, task-local approver name for the audit, watchdog on revocation), `hublink` (desktop side: attach records `hubs.json`, the approver key from a reserved vault item, loaded only while unlocked; `reserved.rs` hides that item from every agent path, one supervised link per attached hub with optional `ssh -N sesa-hub-<name>`, `Request::Hub` proxy behind the local approver gate, `Event::Hub`/`HubState`), `notify` (debounced ntfy/webhook messages) |
 | `sweeper` | every 30 s: expire grants, report lapsed leases once, prune consumed grants (1 h after last use) and resolved approvals, requeue outstanding mirror writes |
 | `accounts` | `AccountManager` (one `Arc<dyn VaultBackend>` per account) and `BackendFactory`; `MockFactory` (feature `mock`); the SDK factory (feature `sdk`, P1.2) is a marked TODO |
 | `store` | SQLite `state_dir/sesa.db` (`schema_migrations`, `agents`, `grants`, `meta`); hashes and metadata only |
@@ -129,6 +130,14 @@ Rules worth knowing:
 
 ```
  sesad --hub (vault, approvals, no inbound port) ══ outbound ssh -N -R ══► gateway: sesad --relay ◄── jobs (sesa run, Vault API)
+```
+
+## Remote approvers (H1b, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md))
+Approving and unlocking a hub from admins' desktops without any inbound port: the hub opens a second Unix socket `approver.sock` (0600, or 0660 with `[hub] approver_group`) that accepts only `ClientAuth::RemoteApprover`; the desktop reaches it with a managed `ssh -L` (`LocalForward <runtime>/sesa/hubs/<name>.sock -> approver.sock`). Each connection proves an enrolled Ed25519 key over a hub nonce bound to hub id, desktop id and name. The local desktop `sesad` holds the key and proxies (`Request::Hub`) for its GUI and CLI after its own approver presence check (ADR 0023), so hub approvals appear next to local ones (`hub: <name>`). Events fan out to all approvers, the first decision wins (`ApprovalDecidedBy`), and every audit event of a remote request names the approver. Notifications (`[hub.notify]`) run as a task next to the tunnel supervisor.
+
+```
+ GUI / sesa --hub ─► local sesad (key, presence) ═ ssh -L ═► approver.sock ─► hub sesad ══ ssh -R ══► gateways
+                                                              (enrolled key, can_unlock)        └► ntfy / webhook
 ```
 
 ## Vault-compatible API (H4a, [ADR 0026](adr/0026-vault-api-subset.md))

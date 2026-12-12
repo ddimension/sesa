@@ -5,6 +5,7 @@
   import { bannerText } from '../lib/configGuard';
   import ApprovalsPage from './ApprovalsPage.svelte';
   import ActivityPage from './ActivityPage.svelte';
+  import HubsPage from './HubsPage.svelte';
   import StatusPage from './StatusPage.svelte';
   import InboxPage from './InboxPage.svelte';
   import GrantsPage from './GrantsPage.svelte';
@@ -19,6 +20,7 @@
   const pages = [
     { id: 'approvals', label: 'Approvals' },
     { id: 'status', label: 'Status' },
+    { id: 'hubs', label: 'Hubs' },
     { id: 'inbox', label: 'Inbox' },
     { id: 'grants', label: 'Grants' },
     { id: 'agents', label: 'Agents' },
@@ -80,8 +82,10 @@
         <li>
           <button class="nav" class:active={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={() => go(p.id)}>
             {p.label}
-            {#if p.id === 'approvals' && store.pending.length > 0}
-              <span class="badge" aria-label="{store.pending.length} pending">{store.pending.length}</span>
+            {#if p.id === 'approvals' && store.pending.length + store.hubPendingCount > 0}
+              <span class="badge" aria-label="{store.pending.length + store.hubPendingCount} pending">{store.pending.length + store.hubPendingCount}</span>
+            {:else if p.id === 'hubs' && store.hubs.some((h) => h.state !== 'attached' || h.locked)}
+              <span class="badge warnb" aria-label="a hub needs attention">!</span>
             {:else if p.id === 'inbox' && store.inbox.length > 0}
               <span class="badge" aria-label="{store.inbox.length} open inbox entries">{store.inbox.length}</span>
             {/if}
@@ -129,6 +133,8 @@
       <ApprovalsPage {api} {store} />
     {:else if page === 'inbox'}
       <InboxPage {api} {store} />
+    {:else if page === 'hubs'}
+      <HubsPage {api} {store} />
     {:else if page === 'status'}
       <StatusPage {api} {store} onActivity={openActivity} />
     {:else if page === 'activity'}
@@ -171,6 +177,7 @@
     display: flex; justify-content: space-between; align-items: center;
   }
   button.nav.active { background: var(--bg); font-weight: 600; }
+  .badge.warnb { background: var(--warn); }
   .badge { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 .5rem; font-size: .8rem; }
   main { padding: .75rem 1rem; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
   main > .banner { flex: none; }

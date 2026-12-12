@@ -174,6 +174,11 @@ pub(crate) async fn run(inner: Arc<Inner>) {
                 let enabled = inner.cfg().gui.autostart_on_approval;
                 inner.gui.on_pending(enabled, Instant::now());
             }
+            // An approval on an attached hub (ADR 0028) needs the GUI as well.
+            Ok(Event::Hub { event, .. }) if matches!(*event, Event::NewApprovalRequest { .. }) => {
+                let enabled = inner.cfg().gui.autostart_on_approval;
+                inner.gui.on_pending(enabled, Instant::now());
+            }
             Ok(_) | Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => break,
         }

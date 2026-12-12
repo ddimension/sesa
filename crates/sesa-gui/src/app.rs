@@ -35,6 +35,8 @@ struct TauriSink {
     tray: Mutex<Option<TrayParts>>,
     connected: AtomicBool,
     pending: AtomicUsize,
+    /// Approvals waiting on attached hubs (counted in the tray badge, ADR 0028).
+    hub_pending: AtomicUsize,
     /// (pending, connected, inbox entries, config change held) last applied to the tray;
     /// updates only on changes.
     shown: Mutex<Option<(usize, bool, usize, bool)>>,
@@ -54,7 +56,7 @@ impl TauriSink {
     fn refresh_tray(&self) {
         let guard = self.tray.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(t) = guard.as_ref() else { return };
-        let n = self.pending.load(Ordering::SeqCst);
+        let n = self.pending.load(Ordering::SeqCst) + self.hub_pending.load(Ordering::SeqCst);
         let connected = self.connected.load(Ordering::SeqCst);
         let inbox = self.inbox_total.load(Ordering::SeqCst);
         let config = self.config_pending.load(Ordering::SeqCst);
@@ -179,6 +181,26 @@ impl UiSink for TauriSink {
         if pending.is_empty() {
             self.on_main(windows::close_approval);
         }
+    }
+
+    fn hub_queue(&self, pending: &std::collections::BTreeMap<String, Vec<PendingApproval>>) {
+        self.hub_pending
+            .store(pending.values().map(Vec::len).sum(), Ordering::SeqCst);
+        let _ = self.app.emit("sesa://hub_pending", pending);
+        self.refresh_tray();
+    }
+
+    fn hub_request(&self, hub: &str, p: &PendingApproval) {
+        log(&format!("new approval request on hub {hub} ({})", p.id));
+        let (title, body) = notification_text(p);
+        let hub: String = hub.chars().filter(|c| !c.is_control()).collect();
+        let _ = self
+            .app
+            .notification()
+            .builder()
+            .title(format!("{title} (hub: {hub})"))
+            .body(body)
+            .show();
     }
 
     fn new_request(&self, p: &PendingApproval) {
@@ -341,6 +363,14 @@ pub fn run(background: bool) {
             pages::account_add,
             pages::account_edit,
             pages::account_remove,
+            crate::hubs::hub_targets,
+            crate::hubs::hub_pending,
+            crate::hubs::hub_status,
+            crate::hubs::hub_decide,
+            crate::hubs::hub_lock,
+            crate::hubs::hub_attach_plan,
+            crate::hubs::hub_attach,
+            crate::hubs::hub_detach,
             pages::login_start,
             pages::login_input,
             pages::login_cancel,
@@ -362,6 +392,7 @@ pub fn run(background: bool) {
                 tray: Mutex::new(None),
                 connected: AtomicBool::new(false),
                 pending: AtomicUsize::new(0),
+                hub_pending: AtomicUsize::new(0),
                 shown: Mutex::new(None),
                 config_pending: AtomicBool::new(false),
                 inbox_total: AtomicUsize::new(0),

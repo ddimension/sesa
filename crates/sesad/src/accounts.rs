@@ -23,7 +23,10 @@ pub trait BackendFactory: Send + Sync {
 pub struct AccountEntry {
     pub cfg: AccountConfig,
     pub instance: InstanceConfig,
+    /// What agents and listings use: the backend without the reserved hub approver item.
     pub backend: Arc<dyn VaultBackend>,
+    /// The unwrapped backend, only for the daemon's own key code (ADR 0028).
+    pub raw: Arc<dyn VaultBackend>,
 }
 
 /// Result of [`AccountManager::reconcile`].
@@ -38,9 +41,15 @@ pub struct Reconciled {
 pub struct AccountManager {
     map: RwLock<HashMap<AccountId, AccountEntry>>,
     watchers: Mutex<HashMap<AccountId, JoinHandle<()>>>,
+    reserved: Arc<crate::reserved::ReservedIds>,
 }
 
 impl AccountManager {
+    /// Ids of the reserved hub approver item(s), shared with the key code.
+    pub fn reserved(&self) -> Arc<crate::reserved::ReservedIds> {
+        self.reserved.clone()
+    }
+
     pub fn get(&self, id: &AccountId) -> Option<AccountEntry> {
         self.map
             .read()
@@ -139,13 +148,18 @@ impl AccountManager {
                 continue; // validated away by Config::validate
             };
             match factory.create(inst, a, state_dir) {
-                Ok(backend) => {
+                Ok(raw) => {
+                    let backend: Arc<dyn VaultBackend> = Arc::new(crate::reserved::Guarded::new(
+                        raw.clone(),
+                        self.reserved.clone(),
+                    ));
                     map.insert(
                         a.id.clone(),
                         AccountEntry {
                             cfg: a.clone(),
                             instance: inst.clone(),
                             backend,
+                            raw,
                         },
                     );
                     out.added.push(a.id.clone());
