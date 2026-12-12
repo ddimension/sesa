@@ -10,14 +10,14 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use rand::RngCore;
 use sesa_core::ids::AgentId;
-use sesa_core::model::AgentAuthKind;
 use sesa_core::model::CallerContext;
+use sesa_core::model::{AgentAuthKind, AuditKind};
 use sesa_core::token::TokenHash;
 use sesa_ipc::peer::{AnchorRule, PeerCred, anchor_label, find_anchor, process_chain};
 use sesa_ipc::proto::{
     CHALLENGE_LEN, ClientAuth, ClientHello, ClientProof, ErrorCode, HelloReply,
-    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, Request, RequestEnvelope, ResponseEnvelope, Role,
-    ServerHello, ServerMessage, auth_message, read_frame, write_frame,
+    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RelayHello, Request, RequestEnvelope, ResponseEnvelope,
+    Role, ServerHello, ServerMessage, auth_message, read_frame, relay_message, write_frame,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
@@ -104,6 +104,7 @@ pub(crate) async fn caller_with_chain(
         anchor_label: anchor.and_then(|p| anchor_label(p, &rules)),
         host: hostname,
         remote: false,
+        relay: None,
     };
     (ctx, chain)
 }
@@ -148,15 +149,21 @@ fn authenticate(
                 .ok_or_else(unauthorized)
         }
         ClientAuth::Pairing { .. } => Ok(Role::Pairing),
+        // Handled by the relay handshake in `connection`.
+        ClientAuth::Relay { .. } => Err(unauthorized()),
         // Handled by the challenge-response handshake in `connection`.
         ClientAuth::Ed25519 { .. } => Err(unauthorized()),
     }
 }
 
-/// Public key of an Ed25519 agent, if it exists and uses that method.
-fn ed25519_key_of(inner: &Inner, agent_id: AgentId) -> Option<VerifyingKey> {
+/// Public key of an Ed25519 agent (`relay = false`) or of a paired relay (`relay = true`), if it
+/// exists and uses that method. A relay record never authenticates as an agent and vice versa.
+fn ed25519_key_of(inner: &Inner, id: AgentId, relay: bool) -> Option<VerifyingKey> {
     let agents = inner.store.agents().ok()?;
-    let agent = agents.iter().find(|a| a.id == agent_id)?;
+    let agent = agents.iter().find(|a| a.id == id)?;
+    if agent.relay.is_some() != relay {
+        return None;
+    }
     let AgentAuthKind::Ed25519 { public_key } = &agent.auth else {
         return None;
     };
@@ -186,6 +193,7 @@ pub(crate) fn verify_proof(
 async fn ed25519_handshake(
     inner: &Inner,
     agent_id: AgentId,
+    socket_inode: u64,
     rd: &mut tokio::net::unix::OwnedReadHalf,
     wr: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> std::result::Result<Role, (ErrorCode, String)> {
@@ -201,13 +209,103 @@ async fn ed25519_handshake(
             Ok(Ok(p)) => p,
             _ => return Err(unauthorized()),
         };
-    let key = ed25519_key_of(inner, agent_id);
+    let key = ed25519_key_of(inner, agent_id, false);
     match key {
-        Some(k) if verify_proof(&k, &challenge, inner.socket_inode, &proof.signature) => {
+        Some(k) if verify_proof(&k, &challenge, socket_inode, &proof.signature) => {
             Ok(Role::Agent { agent_id })
         }
         _ => Err(unauthorized()),
     }
+}
+
+/// Verifies the signed relay hello of a forwarded connection (ADR 0016): fresh challenge, the
+/// relay's Ed25519 key over [`relay_message`]. Unknown ids, agents that are no relays and bad
+/// signatures are indistinguishable.
+async fn relay_handshake(
+    inner: &Inner,
+    relay_id: AgentId,
+    hello: &RelayHello,
+    rd: &mut tokio::net::unix::OwnedReadHalf,
+    wr: &mut tokio::net::unix::OwnedWriteHalf,
+) -> std::result::Result<(), (ErrorCode, String)> {
+    let unauthorized = || (ErrorCode::Unauthorized, "authentication failed".to_owned());
+    hello.validate().map_err(|m| (ErrorCode::BadRequest, m))?;
+    let mut challenge = [0u8; CHALLENGE_LEN];
+    rand::rng().fill_bytes(&mut challenge);
+    let reply = HelloReply::Challenge {
+        challenge: B64.encode(challenge),
+    };
+    write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
+    let proof: ClientProof =
+        match tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await {
+            Ok(Ok(p)) => p,
+            _ => return Err(unauthorized()),
+        };
+    let ok = ed25519_key_of(inner, relay_id, true).is_some_and(|k| {
+        B64.decode(&proof.signature)
+            .ok()
+            .and_then(|b| Signature::from_slice(&b).ok())
+            .is_some_and(|sig| k.verify(&relay_message(&challenge, hello), &sig).is_ok())
+    });
+    if ok { Ok(()) } else { Err(unauthorized()) }
+}
+
+/// Caller facts of a forwarded connection: everything comes from the relay and is marked
+/// remote (the daemon cannot verify the processes of another machine).
+fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
+    let procs: Vec<sesa_ipc::peer::ProcessInfo> = h
+        .peer
+        .chain
+        .iter()
+        .map(|p| sesa_ipc::peer::ProcessInfo {
+            pid: p.pid,
+            ppid: 0,
+            uid: h.peer.uid,
+            exe: p.exe.as_ref().map(Into::into),
+            cmdline: p.cmdline.clone(),
+            cwd: None,
+            start_time_ticks: 0,
+        })
+        .collect();
+    let rules = AnchorRule::defaults();
+    let anchor = find_anchor(&procs, &rules).and_then(|i| procs.get(i));
+    CallerContext {
+        pid: h.peer.pid,
+        uid: h.peer.uid,
+        exe: h.peer.exe.as_ref().map(Into::into),
+        cwd: h.peer.cwd.as_ref().map(Into::into),
+        anchor_exe: anchor.and_then(|p| p.exe.clone()),
+        anchor_label: anchor.and_then(|p| anchor_label(p, &rules)),
+        host: Some(h.relay_host.clone()),
+        remote: true,
+        relay: Some(h.remote_caller(relay_id)),
+    }
+}
+
+const BYPASS_MSG: &str = "connections forwarded by ssh must come through a paired sesa relay";
+
+/// True if `exe` has a base name listed in `clients`.
+fn is_ssh_peer(clients: &[String], exe: Option<&Path>) -> bool {
+    exe.and_then(|e| e.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| clients.iter().any(|c| c == n))
+}
+
+async fn bypass_rejected(inner: &Inner, caller: &CallerContext, reason: &str) {
+    tracing::warn!(
+        pid = caller.pid,
+        "ssh-forwarded connection without relay: {reason}"
+    );
+    let mut ev = inner.ev(AuditKind::RelayBypassRejected);
+    ev.detail = Some(format!(
+        "peer exe {}, pid {}: {reason}",
+        caller
+            .exe
+            .as_deref()
+            .map_or_else(|| "?".to_owned(), |e| e.display().to_string()),
+        caller.pid
+    ));
+    inner.audit.record(ev);
 }
 
 async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
@@ -215,17 +313,110 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         tracing::warn!(uid = peer.uid, "rejecting connection from a different uid");
         return;
     }
-    let caller = caller_context(&peer, inner.hostname.clone()).await;
+    let mut caller = caller_context(&peer, inner.hostname.clone()).await;
     let (mut rd, mut wr) = stream.into_split();
-    let hello: ClientHello =
+    let mut hello: ClientHello =
         match tokio::time::timeout(Duration::from_secs(10), read_frame(&mut rd)).await {
             Ok(Ok(h)) => h,
             _ => return,
         };
+    // Connections forwarded by an ssh client must come through a paired relay (ADR 0016): the
+    // peer would otherwise look like a local caller.
+    let mut via_ssh = is_ssh_peer(&inner.cfg().ssh_forward.ssh_clients, caller.exe.as_deref());
+    // Exception: the one-time relay pairing (restricted to `pair_start` with relay info below).
+    if via_ssh
+        && !matches!(
+            hello.auth,
+            ClientAuth::Relay { .. } | ClientAuth::Pairing { .. }
+        )
+    {
+        bypass_rejected(&inner, &caller, "no relay hello").await;
+        let _ = write_frame(
+            &mut wr,
+            &HelloReply::Rejected {
+                code: ErrorCode::Forbidden,
+                message: BYPASS_MSG.to_owned(),
+            },
+        )
+        .await;
+        return;
+    }
+    // Inode the agent's Ed25519 proof is bound to: the daemon's socket, or for a forwarded
+    // connection the relay's local socket (what the agent really connected to).
+    let mut socket_inode = inner.socket_inode;
+    if let ClientAuth::Relay {
+        relay_id,
+        hello: rh,
+    } = &hello.auth
+    {
+        let relayed = if hello.version < 2 || hello.client != sesa_ipc::proto::ClientKind::Relay {
+            Err((
+                ErrorCode::VersionMismatch,
+                "relay authentication needs protocol version 2 and client kind relay".to_owned(),
+            ))
+        } else {
+            relay_handshake(&inner, *relay_id, rh, &mut rd, &mut wr).await
+        };
+        if let Err((code, message)) = relayed {
+            tracing::warn!(?code, "relay handshake rejected");
+            if via_ssh {
+                bypass_rejected(&inner, &caller, "relay hello not valid").await;
+                let _ = write_frame(
+                    &mut wr,
+                    &HelloReply::Rejected {
+                        code: ErrorCode::Forbidden,
+                        message: BYPASS_MSG.to_owned(),
+                    },
+                )
+                .await;
+                return;
+            }
+            let _ = write_frame(&mut wr, &HelloReply::Rejected { code, message }).await;
+            return;
+        }
+        let ok = HelloReply::Accepted(ServerHello {
+            version: PROTOCOL_VERSION,
+            role: Role::Relay {
+                relay_id: *relay_id,
+            },
+            daemon_version: Some(inner.version.clone()),
+        });
+        if write_frame(&mut wr, &ok).await.is_err() {
+            return;
+        }
+        // Relay verified: the forwarded agent is a remote caller now.
+        via_ssh = false;
+        caller = remote_caller_context(*relay_id, rh);
+        socket_inode = rh.relay_socket_inode;
+        // The forwarded agent's own hello follows.
+        hello = match tokio::time::timeout(Duration::from_secs(10), read_frame(&mut rd)).await {
+            Ok(Ok(h)) => h,
+            _ => return,
+        };
+        if matches!(
+            hello.auth,
+            ClientAuth::Approver { .. } | ClientAuth::Relay { .. }
+        ) {
+            // An agent on the remote host must never approve its own requests.
+            let _ = write_frame(
+                &mut wr,
+                &HelloReply::Rejected {
+                    code: ErrorCode::Forbidden,
+                    message: "the approver role is not available over a relay".to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
+    }
     let auth_result = match &hello.auth {
         ClientAuth::Ed25519 { agent_id } if hello.version >= 2 => {
-            ed25519_handshake(&inner, *agent_id, &mut rd, &mut wr).await
+            ed25519_handshake(&inner, *agent_id, socket_inode, &mut rd, &mut wr).await
         }
+        ClientAuth::Relay { .. } => Err((
+            ErrorCode::Forbidden,
+            "unexpected relay authentication".to_owned(),
+        )),
         ClientAuth::Ed25519 { .. } => Err((
             ErrorCode::VersionMismatch,
             "Ed25519 authentication needs protocol version 2".to_owned(),
@@ -269,7 +460,13 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         };
         let (inner, conn) = (inner.clone(), conn.clone());
         tasks.spawn(async move {
-            let body = if allowed(&conn.role, &env.body) {
+            let ssh_pairing_ok = !via_ssh
+                || !matches!(conn.role, Role::Pairing)
+                || matches!(
+                    env.body,
+                    Request::PairStart { relay: Some(_), .. } | Request::PairWait { .. }
+                );
+            let body = if allowed(&conn.role, &env.body) && ssh_pairing_ok {
                 crate::handler::handle(&inner, &conn, env.id, env.body).await
             } else {
                 crate::err(ErrorCode::Forbidden, "request not allowed for this role")
@@ -300,5 +497,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::SearchItems { .. }
         ),
         Role::Pairing => matches!(req, Request::PairStart { .. } | Request::PairWait { .. }),
+        // A relay connection only carries the handshake; requests come from the forwarded role.
+        Role::Relay { .. } => false,
     }
 }

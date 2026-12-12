@@ -261,3 +261,27 @@ async fn stop_and_restart_with_the_installed_version() {
         .unwrap();
     assert!(c.version_warning().is_none());
 }
+
+#[tokio::test]
+async fn autostart_starts_a_relay_when_the_config_has_a_relay_section() {
+    let mut env = Env::new();
+    let cfg = env.dir.path().join("config/sesa");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("config.toml"), "[relay]\nhost = \"build-1\"\n").unwrap();
+    let r = env.resolved(&[]);
+    let Autostart::Spawned(pid) = daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap()
+    else {
+        panic!("expected a spawn");
+    };
+    env.pids.push(pid);
+    assert!(daemon::reachable(&r.socket).await);
+    // A relay without an upstream answers every agent with a clear message...
+    let err = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
+        .await
+        .err()
+        .expect("no upstream");
+    assert!(err.to_string().contains("no upstream"), "{err}");
+    // ...and holds no vault state: no store, no approver secret.
+    assert!(!r.state_dir.join("sesa.db").exists());
+    assert!(!r.state_dir.join("approver.key").exists());
+}

@@ -47,7 +47,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -60,6 +60,9 @@ const PROJECT_B = '/home/someone-with-a-long-user-name/projects/network-automati
 const PROJECT_C = '/home/someone-with-a-long-user-name/projects/hosting-portal';
 const PROJECT = '/home/someone-with-a-long-user-name/projects/customer-analytics-platform/services/ingestion-pipeline';
 
+const REMOTE_HOST = 'build-1.example.invalid';
+const RELAY_ID = '7d2e9b41-5a60-4c1f-8e3a-6b0c4f1d2a77';
+
 function caller(remote = false): CallerContext {
   return {
     pid: 482913,
@@ -68,8 +71,21 @@ function caller(remote = false): CallerContext {
     cwd: `${LONG_PATH}/stage-8/work/${'nested-directory/'.repeat(5)}`,
     anchor_exe: CHAIN[0],
     anchor_label: ANCHOR,
-    host: remote ? 'build-runner-eu-central-0042.ci.example.invalid' : 'workstation.example.invalid',
+    host: remote ? REMOTE_HOST : 'workstation.example.invalid',
     remote,
+    relay: remote
+      ? {
+          relay_id: RELAY_ID,
+          relay_host: REMOTE_HOST,
+          relay_user: 'deploy',
+          chain: [
+            { pid: 31877, exe: '/usr/bin/python3', cmdline: ['python3', 'manage.py', 'migrate', '--noinput'] },
+            { pid: 31870, exe: '/usr/bin/bash', cmdline: ['bash', '-c', 'cd /srv/app && ./deploy.sh'] },
+            { pid: 31402, exe: '/usr/bin/node', cmdline: ['node', '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js'] },
+          ],
+          project: '/srv/app',
+        }
+      : null,
   };
 }
 
@@ -116,7 +132,7 @@ function pending(kind: MockKind): PendingApproval {
   const base = {
     id: `req-${kind}`,
     agent_name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name',
-    caller: caller(kind === 'reveal'),
+    caller: caller(kind === 'reveal' || kind === 'remote'),
     created_at: '2026-12-10T09:00:00Z',
     expires_at: '2026-12-10T09:05:00Z',
   };
@@ -213,6 +229,15 @@ function pending(kind: MockKind): PendingApproval {
       proposed_unresolved: ['collection:work/Ops Org/Runbooks', 'folder:alice/Legacy/Old servers'],
     };
     return { ...base, kind: k };
+  }
+  if (kind === 'relaypair') {
+    const k: PendingKind = {
+      type: 'pairing',
+      code: 'OTTER-MAP-17',
+      relay: { host: REMOTE_HOST, user: 'deploy', machine_id: '3f9c1a0be27d4c58a1b6e0d94f7a2c13' },
+      fingerprint: 'SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
+    };
+    return { ...base, agent_name: `relay deploy@${REMOTE_HOST}`, caller: { ...base.caller, remote: false, relay: null }, kind: k };
   }
   if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd') {
     const k: PendingKind = {
@@ -420,6 +445,33 @@ const AGENTS: AgentInfo[] = Array.from({ length: 5 }, (_, i) => ({
   restrict_requests: i === 1,
 }));
 
+// P3.1: a paired relay record and an agent that was paired through it (bound to the relay host).
+AGENTS.push(
+  {
+    id: RELAY_ID,
+    display_name: `relay deploy@${REMOTE_HOST}`,
+    renew_interval_secs: 86400,
+    lease_expires_at: '2026-12-12T12:00:00Z',
+    created_at: '2026-12-05T12:00:00Z',
+    bindings: { cwd_prefix: null, anchor_exe: null, host: REMOTE_HOST },
+    auth: 'ed25519',
+    relay: { host: REMOTE_HOST, user: 'deploy', machine_id: '3f9c1a0be27d4c58a1b6e0d94f7a2c13' },
+    scope: [],
+  },
+  {
+    id: '9a1c4e77-0b52-4d3e-8f61-2c7d5e0a9b33',
+    display_name: 'claude-code in /srv/app',
+    renew_interval_secs: 3600,
+    lease_expires_at: '2026-12-10T12:00:00Z',
+    created_at: '2026-12-06T12:00:00Z',
+    bindings: { cwd_prefix: '/srv/app', anchor_exe: null, host: REMOTE_HOST },
+    auth: 'bearer',
+    project: '/srv/app',
+    agent_type: 'claude-code',
+    scope: [],
+  },
+);
+
 // Grants 0-3 are variants of one agent and item (different command patterns / output modes),
 // 4-5 two variants of another pair; the others are single grants.
 const itemNo = (i: number) => (i < 4 ? 0 : i < 6 ? 4 : i);
@@ -455,6 +507,12 @@ GRANTS.push({
   command_pattern: 'psql *',
 });
 
+// P3.1: a grant bound to the relay host, and one widened to any host.
+GRANTS.push(
+  { ...GRANTS[1], id: 'grant-13', agent_id: AGENTS[6].id, status: 'active', command_pattern: 'psql *', bindings: { cwd_prefix: '/srv/app', anchor_exe: null, host: REMOTE_HOST } },
+  { ...GRANTS[2], id: 'grant-14', agent_id: AGENTS[6].id, status: 'active', command_pattern: 'pg_dump *', bindings: { cwd_prefix: null, anchor_exe: null, host: '*' } },
+);
+
 // An ssh signing grant, limited to one host (ADR 0012).
 Object.assign(GRANTS[7], {
   item: { item_ref: `vw://vault.example.invalid/personal-account-with-long-id/personal/${SSH_ITEM_ID}`, display_name: 'Deploy key for the production database cluster' },
@@ -482,7 +540,7 @@ const AUDIT: AuditEvent[] = Array.from({ length: 60 }, (_, i) => ({
   agent_id: AGENTS[0].id,
   grant_id: `grant-${i % 12}`,
   item: i % 2 ? LONG_NAME : 'short item',
-  caller: `${LONG_PATH}/stage-${(i % 8) + 1}/wrapper-script-number-${(i % 8) + 1}-with-an-extremely-long-name.sh`,
+  caller: i % 7 === 3 ? `claude-code in /srv/app [remote: ${REMOTE_HOST}]` : `${LONG_PATH}/stage-${(i % 8) + 1}/wrapper-script-number-${(i % 8) + 1}-with-an-extremely-long-name.sh`,
   detail: i % 3 === 0 ? LONG_CMD.slice(0, 200) : null,
 }));
 
@@ -720,7 +778,7 @@ export class MockApi implements Api {
     s.state = 'revoked';
   };
   releaseApproval = async (): Promise<void> => {};
-  auditTail = async (_n: number): Promise<AuditEvent[]> => AUDIT.slice().reverse();
+  auditTail = async (_n: number): Promise<AuditEvent[]> => (this.q.has('remotelist') ? AUDIT.filter((_, i) => i < 12) : AUDIT.slice().reverse());
   // The first items match the grants' item ids (so the edit dialog can offer their fields).
   scopeCatalog = async (): Promise<CatalogAccount[]> => CATALOG;
   scopePreview = async (entries: ScopeEntry[], limit = 100): Promise<ScopePreview> => previewScope(CATALOG, entries, limit);
@@ -748,7 +806,7 @@ export class MockApi implements Api {
   lock = async (): Promise<void> => {};
   mappingBuild = async (entries: { target: string; selector: string }[]): Promise<string> => entries.map((e) => `${e.target}=${e.selector}`).join(',');
   mappingSuggest = async (p: string, selectors: string[]) => selectors.map((s) => ({ target: autoTarget(p, s), selector: s }));
-  listGrants = async (): Promise<Grant[]> => (this.q.has('fewgrants') ? GRANTS.slice(0, 2) : GRANTS);
+  listGrants = async (): Promise<Grant[]> => (this.q.has('fewgrants') ? GRANTS.slice(0, 2) : this.q.has('remotelist') ? GRANTS.filter((g) => ['grant-1', 'grant-13', 'grant-14'].includes(g.id)) : GRANTS);
   revoke = async (): Promise<void> => {};
   // Applies the changes to the mock grant. Simulates the server-side mapping validation: the
   // item of `grant-3` has an empty username, so any mapping with `username` is refused.
@@ -770,6 +828,7 @@ export class MockApi implements Api {
     if (c.output_mode !== undefined) g.output_mode = c.output_mode;
     if (c.command_pattern !== undefined) g.command_pattern = c.command_pattern;
     if (c.cwd_prefix !== undefined) g.bindings = { ...g.bindings, cwd_prefix: c.cwd_prefix };
+    if (c.host !== undefined) g.bindings = { ...g.bindings, host: c.host };
     return g;
   };
   // Mock of `create_grant`: appends a grant with the given settings (P2.6b).
@@ -787,12 +846,12 @@ export class MockApi implements Api {
       status: 'active',
       output_mode: i.output_mode ?? 'masked',
       command_pattern: i.command_pattern ?? null,
-      bindings: { ...base.bindings, cwd_prefix: i.cwd_prefix ?? null },
+      bindings: { ...base.bindings, cwd_prefix: i.cwd_prefix ?? null, host: i.host ?? null },
     };
     GRANTS.push(g);
     return g;
   };
-  listAgents = async (): Promise<AgentInfo[]> => AGENTS;
+  listAgents = async (): Promise<AgentInfo[]> => (this.q.has('remotelist') ? AGENTS.slice(0, 1).concat(AGENTS.slice(5)) : AGENTS);
   agentSetRenew = async (): Promise<void> => {};
   agentRemove = async (): Promise<void> => {};
   pickOutput = async (account: string, itemId: string, entries: { target: string; selector: string }[], reason: string) => {

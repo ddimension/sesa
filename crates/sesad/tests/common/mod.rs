@@ -146,6 +146,7 @@ impl H {
                 project: None,
                 agent_type: None,
                 scope: Vec::new(),
+                relay: None,
             })
             .await
         else {

@@ -140,6 +140,10 @@ pub enum Command {
     #[command(subcommand)]
     Daemon(DaemonCmd),
 
+    /// Relay mode on a remote host: pair with the laptop daemon, show the relay state
+    #[command(subcommand)]
+    Relay(RelayCmd),
+
     // ---- agent ----
     /// Pair this agent with the daemon (waits for approval)
     Pair(PairArgs),
@@ -690,6 +694,9 @@ pub struct GrantAddArgs {
     /// Caller's cwd must be below this directory
     #[arg(long, value_name = "DIR")]
     pub cwd_prefix: Option<String>,
+    /// Bind to a relay host (`*` = any caller, local or remote); default: the agent's host
+    #[arg(long, value_name = "HOST")]
+    pub host: Option<String>,
     /// `reprompt-confirmed` for items that require a master password re-prompt
     #[arg(long)]
     pub note: Option<String>,
@@ -723,6 +730,9 @@ pub struct GrantDuplicateArgs {
     /// The copy has no cwd restriction
     #[arg(long)]
     pub clear_cwd_prefix: bool,
+    /// Bind the copy to this relay host (`*` = any); default: the original's
+    #[arg(long, value_name = "HOST")]
+    pub host: Option<String>,
     /// `reprompt-confirmed` for items that require a master password re-prompt
     #[arg(long)]
     pub note: Option<String>,
@@ -754,6 +764,12 @@ pub struct GrantEditArgs {
     /// Remove the cwd restriction
     #[arg(long)]
     pub clear_cwd_prefix: bool,
+    /// Bind the grant to a relay host; `*` widens it to every caller (local and remote)
+    #[arg(long, value_name = "HOST", conflicts_with = "local_only")]
+    pub host: Option<String>,
+    /// Limit the grant to local callers (remove the host binding)
+    #[arg(long)]
+    pub local_only: bool,
 }
 
 impl GrantEditArgs {
@@ -767,6 +783,8 @@ impl GrantEditArgs {
             && !self.clear_command_pattern
             && self.cwd_prefix.is_none()
             && !self.clear_cwd_prefix
+            && self.host.is_none()
+            && !self.local_only
     }
 }
 
@@ -893,6 +911,19 @@ pub enum DaemonCmd {
     Stop,
     /// Stop sesad (if running) and start the installed version (approver)
     Restart,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RelayCmd {
+    /// Pair this host's relay with the daemon behind the SSH-forwarded socket (waits for the
+    /// approval on the laptop; writes <config dir>/relay.key)
+    Pair {
+        /// Pair again although a paired key exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show host, key fingerprint, pairing and whether the upstream (ssh forward) answers
+    Status,
 }
 
 #[derive(Subcommand, Debug)]

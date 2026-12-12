@@ -76,6 +76,8 @@ pub struct NewGrant {
     pub output_mode: Option<OutputMode>,
     pub command_pattern: Option<String>,
     pub cwd_prefix: Option<std::path::PathBuf>,
+    /// Host binding; `None` = inherit the agent's (a remote agent's grants stay bound to its relay host).
+    pub host: Option<String>,
     pub note: Option<String>,
 }
 
@@ -1022,6 +1024,7 @@ impl Inner {
             last_access_at: None,
             bindings: sesa_core::model::Bindings {
                 cwd_prefix: n.cwd_prefix,
+                host: n.host.or_else(|| agent.bindings.host.clone()),
                 ..Default::default()
             },
             status: GrantStatus::Active,
@@ -1471,6 +1474,18 @@ impl Inner {
             if c != g.bindings.cwd_prefix {
                 g.bindings.cwd_prefix = c;
                 changed.push("cwd_prefix");
+            }
+        }
+        if let Some(h) = ch.host {
+            let h = h.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
+            if let Some(h) = &h
+                && (h.len() > 255 || h.chars().any(char::is_control))
+            {
+                return bad("invalid host binding");
+            }
+            if h != g.bindings.host {
+                g.bindings.host = h;
+                changed.push("host");
             }
         }
         if changed.is_empty() {

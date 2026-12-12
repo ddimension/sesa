@@ -18,6 +18,8 @@
  └───────────────────────────────────────────────────────┘
 ```
 
+Remote agents reach the daemon through a relay (`sesad --relay` on the remote host, SSH-forwarded socket, P3.1, see "Relay" below); the daemon sees such connections as remote callers.
+
 See [Interfaces](design/interfaces.md) for the binding trait, protocol and grammar definitions.
 
 ## Crates
@@ -57,6 +59,17 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 
 `sesad` serves the OpenSSH agent protocol on a second Unix socket (default `ssh-agent.sock` beside `sesad.sock`, mode 0600 in a 0700 directory) when `[ssh_agent] enabled = true`. Peer identification and process chain are the same as on the main socket, but the connection has no role and no token: the caller is attributed to a registered agent by binding/project or to the built-in pseudo agent `ssh client`. A sign request becomes an `AccessRequest` for the item with mapping `SSH_SIGN=ssh.sign` and goes through `Policy::evaluate` and, without a grant, the approval broker (`PendingKind::Access` with `ssh` info). Only after allow/approval is the private key read from the backend, parsed, used and dropped. See [integration/ssh-agent.md](integration/ssh-agent.md) and [ADR 0012](adr/0012-ssh-agent.md).
 
+## Relay (P3.1, ADR 0016)
+
+`sesad --relay` (module `sesad::relay`) runs on a remote host without vault, accounts, approver or store. It listens on the normal agent socket and, per accepted connection, captures the peer credentials and process chain, opens the upstream socket (the SSH-forwarded laptop daemon socket), performs the relay handshake (`ClientAuth::Relay`, signed `RelayHello`, key `<config dir>/relay.key`) and then copies bytes in both directions, so the agent's own handshake runs end to end. If the upstream cannot be opened, the relay answers the agent's first frame with `rejected{unavailable, ...}`. In `transport.rs` the daemon verifies the relay proof against the relay record (an agent record with `relay` set), builds a remote `CallerContext` (`remote = true`, `host` = relay host, `relay: RemoteCaller` with the reported chain), binds the agent's Ed25519 proof to the relay's socket inode and refuses the `approver` role on that connection. Policy matches `Bindings.host` against the caller host. Guide: [integration/remote-ssh.md](integration/remote-ssh.md); details: [interfaces](design/interfaces.md#relay-p31-additive-protocol-stays-v2).
+
+```
+ remote host                                    laptop
+ agent ─► sesad --relay ═══ ssh -R socket ═══► sesad (vault, policy, approvals)
+          (key, no state)   (relay handshake,   remote caller: host + reported chain
+                             then raw bytes)
+```
+
 ## IPC and peer identification
 
 - Unix domain socket (Linux/macOS), named pipe (Windows).
@@ -89,6 +102,7 @@ Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-p
 | `login` | `LoginStart` runs `login_and_unlock` with a channel-backed `LoginInteractor`; prompts are responses with the `LoginStart` request id on the approver connection, answered by `LoginInput` |
 | `mirror` | background task writing one `agent_<name>_<grant id>` field per grant (`format: sesa/1`, migration of legacy per-agent fields) via `write_agent_fields`; backend watchers + 5 min check for the reverse direction |
 | `sshagent` | optional OpenSSH agent protocol on `ssh-agent.sock` (P2.10, [ADR 0012](adr/0012-ssh-agent.md)): `wire` (framing, message codec, `session-bind`, classification of the data to sign), `keys` (public key metadata, bind verification, signing with zeroizing key types; `ssh-key`, `rsa`), `known_hosts` (best-effort host name, hashed entries via `hmac`+`sha1`), `mod` (listener, identities per `expose`, attribution to a registered agent or the pseudo agent `ssh client`, sign = access request for `ssh.sign` through the policy and the broker, `UnlockNeeded`, audit `ssh_sign`). Started/stopped by `Inner::ssh_reconcile` on startup and reload |
+| `relay` | relay mode (`sesad --relay`, P3.1, [ADR 0016](adr/0016-ssh-relay.md)): listener on the local socket, upstream handshake, byte pipe; `transport` holds the daemon side (relay handshake, remote caller) |
 | `sweeper` | every 30 s: expire grants, report lapsed leases once, prune consumed grants (1 h after last use) and resolved approvals, requeue outstanding mirror writes |
 | `accounts` | `AccountManager` (one `Arc<dyn VaultBackend>` per account) and `BackendFactory`; `MockFactory` (feature `mock`); the SDK factory (feature `sdk`, P1.2) is a marked TODO |
 | `store` | SQLite `state_dir/sesa.db` (`schema_migrations`, `agents`, `grants`, `meta`); hashes and metadata only |

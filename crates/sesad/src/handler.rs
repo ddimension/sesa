@@ -194,6 +194,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             project,
             agent_type,
             scope,
+            relay,
         } => {
             if scope.len() > 50 || scope.iter().any(|s| s.len() > 400) {
                 return bad("too many or too long scope entries");
@@ -220,6 +221,29 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             if name.is_empty() {
                 return bad("display name must not be empty");
             }
+            let relay = match relay {
+                Some(r) => {
+                    if public_key.is_none() {
+                        return bad("a relay pairs with a public key");
+                    }
+                    let clean = |s: &str| {
+                        s.chars()
+                            .filter(|c| !c.is_control())
+                            .take(128)
+                            .collect::<String>()
+                    };
+                    let r = sesa_core::model::RelayInfo {
+                        host: clean(&r.host),
+                        user: clean(&r.user),
+                        machine_id: clean(&r.machine_id),
+                    };
+                    if r.host.is_empty() || r.user.is_empty() {
+                        return bad("relay host and user must not be empty");
+                    }
+                    Some(r)
+                }
+                None => None,
+            };
             if let Some(k) = &public_key {
                 let ok = base64::engine::general_purpose::STANDARD
                     .decode(k)
@@ -256,6 +280,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 project,
                 agent_type,
                 (infos, unresolved),
+                relay,
                 conn.caller.clone(),
             );
             Response::PairPending { request_id, code }
@@ -340,6 +365,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         item,
                         groups,
                         scope,
+                        remote_host: None,
                     },
                 )
                 .await
@@ -368,6 +394,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         scope,
                         show_uri_hosts: a.scope.show_uri_hosts,
                         restrict_requests: a.scope.restrict_requests_to_scope,
+                        relay: a.relay,
                     });
                 }
                 Response::Agents { agents }
@@ -460,10 +487,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             output_mode,
             command_pattern,
             cwd_prefix,
+            host,
             note,
         } => {
             inner
                 .create_grant(crate::access::NewGrant {
+                    host,
                     agent_id,
                     item,
                     mapping,

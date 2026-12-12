@@ -43,6 +43,8 @@
   let showEditor = $state(false);
   // ssh signature requests: host restriction of a remembered approval
   let sshLimit = $state<SshLimit>('any');
+  // remote requests: the new grant/agent is bound to the relay host unless the approver widens it
+  let hostChoice = $state<'bound' | 'any'>('bound');
   // item-less / multi-part requests
   let items = $state<ListedItem[]>([]);
   let accounts = $state<AccountStatus[]>([]);
@@ -75,6 +77,11 @@
   // URL and password of an approved send: component state only (never stored or logged)
   let sendResult = $state<SendResult | null>(null);
   const pairing = $derived(current?.kind.type === 'pairing' ? current.kind : null);
+  // a request that came through a relay: all caller details are reported by the relay (unverified)
+  const remote = $derived(current?.caller.remote === true);
+  const relay = $derived(current?.caller.relay ?? null);
+  const remoteHost = $derived(current?.caller.host ?? relay?.relay_host ?? 'unknown host');
+  const relayPairing = $derived(pairing?.relay ?? null);
   const req = $derived(access ?? pick ?? multi);
   // The agent's project root (capture requests only; from the agent list).
   let agentInfo = $state<AgentInfo | null>(null);
@@ -89,6 +96,7 @@
   const reveal = $derived(req?.mode === 'reveal' && !ssh);
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
   const grantish = $derived((access !== null && !renewing) || pick !== null || multi !== null);
+  const widenable = $derived(remote && !renewing && (grantish || capture !== null || (pairing !== null && !relayPairing)));
   const pickTargets = $derived(pick?.targets ?? multi?.pick_targets ?? []);
   const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
   const existing = $derived(access?.existing_grants ?? []);
@@ -123,6 +131,7 @@
     repromptName = '';
     confirmReveal = false;
     showEditor = false;
+    hostChoice = 'bound';
     sshLimit = p?.kind.type === 'access' && p.kind.ssh ? defaultLimit(p.kind.ssh) : 'any';
     groups = [];
     typedNames = {};
@@ -265,6 +274,7 @@
       request_id: current.id,
       approve: true,
       renew_secs: renewSecs ?? undefined,
+      host: widenable && hostChoice === 'any' ? '*' : undefined,
       ...(grantish
         ? {
             duration,
@@ -283,7 +293,7 @@
               command_pattern: remembering && patternChoice !== 'exact' ? resolvePattern(patternChoice, capture.command, customPattern) : undefined,
             }
           : pairing
-            ? { scope: $state.snapshot(scopeEntries) as ScopeEntry[] }
+            ? { scope: relayPairing ? undefined : ($state.snapshot(scopeEntries) as ScopeEntry[]) }
             : {}),
     };
     busy = true;
@@ -350,7 +360,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -367,6 +377,39 @@
       {#if sendReq}
         <SendRequest kind={sendReq} agent={current.agent_name} bind:edit={sendEdit} />
       {:else}
+      {#if remote}
+        <section class="card remotebox" aria-label="Remote request" role="note">
+          <h2 class="remote">remote: {clean(remoteHost)}</h2>
+          <p class="remote"><strong>Reported by relay (unverified)</strong></p>
+          <p class="muted note">This request came through an SSH relay. The process, directory and project below are claimed by the remote host and cannot be checked here; a compromised host can report anything.</p>
+          <dl>
+            {#if relay}<dt>Relay user</dt><dd class="mono">{clean(relay.relay_user)}@{clean(relay.relay_host)}</dd>{/if}
+            <dt>Process</dt>
+            <dd class="mono box">{clean(relay?.chain[0]?.exe ?? current.caller.exe ?? 'unknown')} <span class="muted">(pid {relay?.chain[0]?.pid ?? current.caller.pid})</span></dd>
+            {#if (relay?.chain.length ?? 0) > 1}
+              <dt>Parents</dt>
+              <dd class="mono box">{relay!.chain.slice(1, 7).map((c) => `${clean(c.exe ?? c.cmdline.join(' ') ?? 'unknown')} (pid ${c.pid})`).join('\n ← ')}</dd>
+            {/if}
+            <dt>Directory</dt>
+            <dd class="mono box">{clean(current.caller.cwd ?? 'unknown')}</dd>
+            {#if relay?.project}<dt>Project</dt><dd class="mono box">{clean(relay.project)}</dd>{/if}
+          </dl>
+        </section>
+      {/if}
+      {#if relayPairing}
+        <section class="card remotebox" aria-label="Relay pairing" role="note">
+          <h2 class="remote">Relay pairing</h2>
+          <p class="muted note">A relay on another host asks to forward agent requests to this daemon. Host, user and machine id are self-reported by that host.</p>
+          <dl>
+            <dt>Host</dt><dd class="mono">{clean(relayPairing.host)} <span class="muted">(self-reported)</span></dd>
+            <dt>User</dt><dd class="mono">{clean(relayPairing.user)} <span class="muted">(self-reported)</span></dd>
+            <dt>Machine id</dt><dd class="mono">{clean(relayPairing.machine_id)} <span class="muted">(self-reported)</span></dd>
+            <dt>Key fingerprint</dt><dd class="mono fpr">{clean(pairing?.fingerprint ?? 'unknown')}</dd>
+            <dd class="span">Compare the fingerprint with <code>sesa relay status</code> on that host before approving.</dd>
+            <dd class="span notice" role="note"><strong>A relay can never approve.</strong> It only forwards requests; every grant created from them is bound to its host.</dd>
+          </dl>
+        </section>
+      {/if}
       <section class="card">
         <dl>
           <dt>Agent</dt>
@@ -394,7 +437,7 @@
                 <strong>Agent forwarding (ssh -A):</strong> the signature is requested on behalf of a forwarded connection. Anyone with access to the remote host can use this key while the connection is open.
               </dd>
             {/if}
-            <dt>Process</dt>
+            <dt>Process{remote ? ' (reported)' : ''}</dt>
             <dd class="mono box">{#if (ssh.process_chain?.length ?? 0) > 0}{ssh.process_chain!.map(clean).join('\n ← ')}{:else}{anchorLabel(current.caller)}{/if}</dd>
             <dt>Directory</dt>
             <dd class="mono box">{clean(current.caller.cwd ?? 'unknown')}</dd>
@@ -493,7 +536,7 @@
         </section>
       {/if}
 
-      {#if pairing}
+      {#if pairing && !relayPairing}
         <details class="card scopecard" open={(pairing.proposed_scope?.length ?? 0) > 0 || (pairing.proposed_unresolved?.length ?? 0) > 0}>
           <summary>
             <span class="sum">Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
@@ -539,9 +582,26 @@
 
       <details class="card">
         <summary>
-          <span class="sum">Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
-          {#if current.caller.remote}<strong class="remote">REMOTE</strong>{/if}
+          {#if remote}
+            <span class="sum">Caller: <span class="remote">remote: {clean(remoteHost)}</span> <span class="muted">(reported by relay, unverified)</span></span>
+          {:else}
+            <span class="sum">Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
+          {/if}
         </summary>
+        {#if remote}
+        <dl>
+          <dt>Host</dt>
+          <dd><strong class="remote">remote: {clean(remoteHost)}</strong></dd>
+          <dt>Reported</dt>
+          <dd class="mono box">{anchorLabel(current.caller)} <span class="muted">(pid {current.caller.pid}, uid {current.caller.uid}; reported by relay, unverified)</span></dd>
+          {#if access}
+            <dt>Agent id</dt>
+            <dd class="mono">{access.agent_id}</dd>
+            <dt>Item reference</dt>
+            <dd class="mono box">{access.item}</dd>
+          {/if}
+        </dl>
+        {:else}
         <dl>
           <dt>Anchor process</dt>
           <dd class="mono box">{anchorLabel(current.caller)}</dd>
@@ -550,7 +610,7 @@
           <dt>Directory</dt>
           <dd class="mono box">{clean(current.caller.cwd ?? 'unknown')}</dd>
           <dt>Host</dt>
-          <dd>{clean(current.caller.host ?? 'unknown')}{#if current.caller.remote} <strong class="remote">REMOTE</strong>{/if}</dd>
+          <dd>{clean(current.caller.host ?? 'unknown')}</dd>
           {#if access}
             <dt>Agent id</dt>
             <dd class="mono">{access.agent_id}</dd>
@@ -558,6 +618,7 @@
             <dd class="mono box">{access.item}</dd>
           {/if}
         </dl>
+        {/if}
       </details>
 
       {#if access && !ssh && !renewing}
@@ -627,6 +688,15 @@
             </select>
           </div>
         {/if}
+        {#if widenable}
+          <div class="opt wide">
+            <label for="hostc">Host binding</label>
+            <select id="hostc" bind:value={hostChoice} title="Bound: only requests through {remoteHost} match. Any host: widens the grant to every caller.">
+              <option value="bound" title="Only requests coming through the relay host {remoteHost}">This host only: {remoteHost}</option>
+              <option value="any" title="Widen: the grant matches callers of any host">Any host (widen)</option>
+            </select>
+          </div>
+        {/if}
         <div class="opt">
           <label for="renew">Renew interval <span class="muted">(1m to 30d)</span></label>
           <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
@@ -662,6 +732,9 @@
           <input type="checkbox" bind:checked={confirmReveal} />
           I understand that this reveals the plain values to the agent
         </label>
+      {/if}
+      {#if widenable && hostChoice === 'any'}
+        <p class="notice forwarded" role="alert"><strong>Any host:</strong> callers on every host, local and remote, will match this approval.</p>
       {/if}
       {#if error}<p class="banner error" role="alert">{error}</p>{/if}
       <div class="btns">
@@ -699,6 +772,7 @@
   summary .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
   footer { display: grid; gap: .4rem; min-width: 0; padding-top: .5rem; border-top: 1px solid var(--border); background: var(--bg); }
   .opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .4rem .6rem; }
+  .opt.wide { grid-column: 1 / -1; }
   .opt { display: grid; gap: .1rem; min-width: 0; }
   .opt label { font-size: .8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .opt select, .opt input[type='text'] { width: 100%; min-width: 0; padding: .25rem .4rem; }
@@ -709,6 +783,10 @@
   .unknown { color: var(--warn); }
   .notice.forwarded { grid-column: 1 / -1; background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger); }
   .notice { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: .35rem .6rem; }
+  .remotebox { border-color: var(--danger); }
+  .remotebox h2 { margin: 0; }
+  .remotebox p { margin: .1rem 0 .3rem; }
+  .fpr { font-size: 1.05rem; font-weight: 600; word-break: break-all; }
   .code { font-size: 1.4rem; letter-spacing: .2em; }
   .queue { display: flex; align-items: center; gap: .5rem; }
   .btns { display: flex; gap: .75rem; flex-wrap: wrap; }

@@ -13,6 +13,8 @@ export interface GrantForm {
   /** Empty text clears the pattern (when the grant has one). */
   commandPattern: string;
   cwdPrefix: string;
+  /** Host binding: `''` = local only (create: default), `*` = any host, else a relay host. */
+  host: string;
 }
 
 export function formFromGrant(g: Grant): GrantForm {
@@ -23,6 +25,7 @@ export function formFromGrant(g: Grant): GrantForm {
     outputMode: g.output_mode,
     commandPattern: g.command_pattern ?? '',
     cwdPrefix: g.bindings.cwd_prefix ?? '',
+    host: g.bindings.host ?? '',
   };
 }
 
@@ -55,6 +58,7 @@ export function buildChanges(g: Grant, f: GrantForm): GrantChanges {
   if (p !== undefined) c.command_pattern = p;
   const d = setOrClear(g.bindings.cwd_prefix, f.cwdPrefix);
   if (d !== undefined) c.cwd_prefix = d;
+  if (f.host !== (g.bindings.host ?? '')) c.host = f.host === '' ? null : f.host;
   return c;
 }
 

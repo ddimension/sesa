@@ -177,4 +177,5 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 - `session-bind` binds a signature to the verified host key, so a signature obtained for host A cannot be replayed against host B. It does not prove the host name.
 - SSHSIG signatures (git commit signing, `ssh-keygen -Y sign`) are not host bound; the namespace is shown. A grant without a pattern covers them.
 - `ssh.private_key` or `*` grants also cover signing. `ssh.sign` never returns key material and cannot be requested through `sesa run`, `request_access` or `access` ("ssh.sign is only used through the ssh-agent socket").
+- The remote relay ([remote-ssh.md](remote-ssh.md), P3.1) carries the main agent socket only. Forwarding this ssh-agent socket through the relay is a later package; until then `ssh -A` keeps the risks above.
 - See also [agent-rules.md](agent-rules.md#ssh) for what AI agents may do.

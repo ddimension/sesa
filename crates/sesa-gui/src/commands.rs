@@ -249,6 +249,8 @@ pub struct CreateGrantInput {
     pub command_pattern: Option<String>,
     #[serde(default)]
     pub cwd_prefix: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub host: Option<String>,
     /// `reprompt-confirmed` for re-prompt items (the UI asks for the item name first).
     #[serde(default)]
     pub note: Option<String>,
@@ -273,6 +275,7 @@ pub async fn create_grant(core: Ctx<'_>, input: CreateGrantInput) -> Res<Grant> 
             output_mode: input.output_mode,
             command_pattern: input.command_pattern,
             cwd_prefix: input.cwd_prefix,
+            host: input.host,
             note: input.note,
         })
         .await

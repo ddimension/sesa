@@ -136,3 +136,8 @@ SSO interactive login is covered by the backend integration test (`scripts/hostn
 
 - `scripts/hostnet-test.sh sesa-backend-sdk testenv spike_c_device_login` and `spike_c_bob_device_login_2fa` (ignored tests; a second SDK session plays the phone). They need token requests: wait for the rate limit between runs.
 - `scripts/e2e-testenv.sh` section 8b: enable quick unlock with a PIN, lock, wrong PIN, unlock, items readable, and the sesad log shows no new `token request`.
+
+## P3.1 tests (relay over ssh)
+
+- Unit and integration tests (`cargo test -p sesad --test relay`, plus the core, ipc and CLI tests) run a mock-backed daemon and a relay in one process and need no test environment: relay pairing display, remote marking, host binding of grants, Ed25519 agent end to end, approver refusal, missing upstream, unpaired and revoked relays, forged or unsigned hellos.
+- The end-to-end steps are part of `scripts/e2e-testenv.sh`, section "relay over ssh": the sshd container (127.0.0.1:18022, user `sesa`) allows `AllowStreamLocalForwarding yes` and `StreamLocalBindUnlink yes`; the script runs `sesad --relay` inside the container with the statically available release binaries, opens `ssh -R <container socket>:<host test daemon socket>`, and runs `sesa run --item ... -- sh -c 'sha256sum'` in the container; the request is approved through the host CLI approver, and the script checks the value hash and that the approval showed the remote host. A rebuilt sshd container is needed after updating (`testenv/up.sh`).

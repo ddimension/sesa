@@ -52,6 +52,22 @@ msg = "sesa-auth-v1" || challenge || socket_inode (u64, big endian)
 
 Credential precedence (`sesa run/get/renew/my-grants/mcp`): `--key-file F`, `--agent NAME` (`agents/NAME.key`), `--token-file F`, then `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN`, `<config dir>/sesa/token`. Key files with group/other permissions are refused. `sesa run` removes `SESA_AGENT` and `SESA_TOKEN*` from the child environment. Hardware-backed keys (TPM, Secure Enclave, OS keystore) remain future work; the key file is the at-rest risk (see the threat model).
 
+## Remote hosts: relay proof (P3.1, ADR 0016)
+
+A relay (`sesad --relay` on a remote host) has its own Ed25519 key `<config dir>/relay.key` (same file format as agent keys: base64 seed, `agent_id: <uuid>`; mode 0600, a file with group/other access is refused), created by `sesa relay pair`. The daemon stores the public key in an agent record with `relay` set; such a record can only authenticate as a relay.
+
+```
+relay ──► ClientHello{client: relay, auth: relay{relay_id, hello}} ──► daemon
+      ◄── challenge ──
+      ──► ClientProof{ sign("sesa-relay-v1" || challenge || len(hello) u32 BE || canonical JSON(hello)) }
+      ◄── accepted{role: relay}   (then the agent's own ClientHello follows)
+```
+
+- The signature covers the whole hello (host, user, machine id, relay socket inode, reported peer), so the reported data cannot be changed in transit. It does not contain the daemon's socket inode (the forwarded socket has another inode).
+- The agent behind the relay authenticates normally end to end. Its Ed25519 proof is bound to the inode of the **relay's** local socket (`relay_socket_inode` from the signed hello), the socket the agent really connected to.
+- The `approver` role cannot be used over a relay. Revoking a relay = removing its record (`sesa agents remove <id>`); new connections are refused at once.
+- Process data in the hello is reported by the relay and unverified; see the [threat model](security/threat-model.md#remote-via-ssh-relay-p31-adr-0016).
+
 ## Per-project self-pairing (P2.4)
 
 `sesa mcp --agent auto` (or `SESA_AGENT=auto`) gives every project its own agent identity without a manual `sesa pair`.

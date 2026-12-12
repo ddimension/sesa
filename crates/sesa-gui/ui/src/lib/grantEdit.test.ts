@@ -61,3 +61,16 @@ describe('helpers', () => {
     expect(editable({ ...g, status: 'consumed' })).toBe(false);
   });
 });
+
+describe('host binding in the change set', () => {
+  const remote: Grant = { ...g, bindings: { ...g.bindings, host: 'build-1' } };
+  it('is untouched by default', () => {
+    expect(buildChanges(remote, formFromGrant(remote))).toEqual({});
+    expect(formFromGrant(g).host).toBe('');
+  });
+  it('widens to any host with * and clears to local only with null', () => {
+    expect(buildChanges(remote, { ...formFromGrant(remote), host: '*' })).toEqual({ host: '*' });
+    expect(buildChanges(remote, { ...formFromGrant(remote), host: '' })).toEqual({ host: null });
+    expect(buildChanges(g, { ...formFromGrant(g), host: 'build-2' })).toEqual({ host: 'build-2' });
+  });
+});

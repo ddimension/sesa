@@ -7,7 +7,7 @@ export const NEW_DURATION = '1h';
 
 /** Blank form of the "New grant" dialog. */
 export function blankForm(): GrantForm {
-  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '' };
+  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '' };
 }
 
 /**
@@ -22,6 +22,7 @@ export function duplicateForm(g: Grant): GrantForm {
     outputMode: g.output_mode,
     commandPattern: g.command_pattern ?? '',
     cwdPrefix: g.bindings.cwd_prefix ?? '',
+    host: g.bindings.host ?? '',
   };
 }
 
@@ -37,6 +38,7 @@ export function createInput(agentId: string, item: string, f: GrantForm): Create
   };
   if (f.commandPattern.trim()) out.command_pattern = f.commandPattern.trim();
   if (f.cwdPrefix.trim()) out.cwd_prefix = f.cwdPrefix.trim();
+  if (f.host) out.host = f.host;
   return out;
 }
 
@@ -49,5 +51,6 @@ export function differences(g: Grant, f: GrantForm): string[] {
   if ((f.commandPattern.trim() || null) !== g.command_pattern) out.push('command pattern');
   if ((f.cwdPrefix.trim() || null) !== g.bindings.cwd_prefix) out.push('directory');
   if (f.reason.trim() !== g.reason) out.push('reason');
+  if (f.host !== (g.bindings.host ?? '')) out.push('host');
   return out;
 }

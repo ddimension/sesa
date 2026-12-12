@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, isSshGrant, targets } from './grants';
+import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, isSshGrant, targets, hostLabel, hostPill, hostOptions, remoteHostOf } from './grants';
 import type { AgentInfo, Grant } from './types';
 
 const g = (id: string, agent: string, status: Grant['status'], name: string): Grant => ({
@@ -77,5 +77,26 @@ describe('ssh grants', () => {
     expect(isSshGrant('A=username,B=field:key')).toBe(false);
     const gr = { ...g('s', 'a1', 'active', 'deploy key'), mapping: 'SSH_SIGN=ssh.sign', command_pattern: 'ssh-sign host.example *' };
     expect(grantRows([gr], [])[0].targets).toBe('ssh.sign');
+  });
+});
+
+describe('host binding helpers (relay)', () => {
+  it('labels the three binding kinds', () => {
+    expect(hostLabel(null)).toBe('local only');
+    expect(hostLabel('*')).toBe('any host');
+    expect(hostLabel('build-1')).toBe('remote: build-1');
+    expect(hostPill(null)).toBe('');
+    expect(hostPill('*')).toBe('any host');
+    expect(hostPill('build-1')).toBe('remote: build-1');
+  });
+  it('offers bound host, any host and local only (create: default)', () => {
+    expect(hostOptions('build-1', false).map((o) => o.value)).toEqual(['build-1', '*', '']);
+    expect(hostOptions(null, false).map((o) => o.value)).toEqual(['*', '']);
+    expect(hostOptions('*', false).map((o) => o.value)).toEqual(['*', '']);
+    expect(hostOptions(null, true).find((o) => o.value === '')?.label).toMatch(/Default/);
+  });
+  it('detects the remote marker of an audit caller', () => {
+    expect(remoteHostOf('claude-code in /srv/app [remote: build-1]')).toBe('build-1');
+    expect(remoteHostOf('claude-code in /srv/app')).toBeNull();
   });
 });

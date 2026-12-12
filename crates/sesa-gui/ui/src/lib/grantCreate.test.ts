@@ -48,3 +48,18 @@ describe('create grant input', () => {
     expect(duplicateForm(grant({ expires_at: null })).duration).toBe('unlimited');
   });
 });
+
+describe('host binding of new and duplicated grants', () => {
+  it('omits the host by default and sends it when set', () => {
+    expect(createInput('a1', 'u1', { ...blankForm(), mapping: 'A=password', reason: 'r' }).host).toBeUndefined();
+    expect(createInput('a1', 'u1', { ...blankForm(), mapping: 'A=password', reason: 'r', host: '*' }).host).toBe('*');
+  });
+  it('a duplicate keeps the host of the original', () => {
+    const g = grant({ bindings: { cwd_prefix: null, anchor_exe: null, host: 'build-1' } });
+    const f = duplicateForm(g);
+    expect(f.host).toBe('build-1');
+    expect(createInput('a1', 'u1', { ...f, mapping: g.mapping, reason: g.reason }).host).toBe('build-1');
+    expect(differences(g, { ...f, mapping: g.mapping })).toEqual([]);
+    expect(differences(g, { ...f, mapping: g.mapping, host: '*' })).toEqual(['host']);
+  });
+});

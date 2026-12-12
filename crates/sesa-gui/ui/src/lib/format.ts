@@ -40,6 +40,7 @@ export function ts(iso: string): string {
 const AUDIT_LABELS: Partial<Record<AuditEvent['kind'], string>> = {
   send_created: 'send link created',
   send_revoked: 'send link revoked',
+  relay_bypass_rejected: 'ssh-forwarded connection rejected',
 };
 
 export function auditLine(e: AuditEvent): string {

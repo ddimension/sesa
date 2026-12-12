@@ -20,6 +20,7 @@ pub mod login;
 pub mod mirror;
 pub mod multi;
 pub mod quick;
+pub mod relay;
 pub mod scope;
 pub mod secrets;
 pub mod send;

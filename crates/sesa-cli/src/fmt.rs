@@ -30,6 +30,15 @@ pub fn table(rows: &[Vec<String>]) -> String {
     out
 }
 
+/// Readable host binding of a grant or agent (`*` = any caller).
+pub fn host_label(h: &str) -> String {
+    if h == sesa_core::model::HOST_ANY {
+        "any host (local and remote)".to_owned()
+    } else {
+        format!("remote: {h}")
+    }
+}
+
 pub fn ts(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
 }

@@ -19,7 +19,7 @@ use crate::cli::{
     QuickUnlockCmd, UnlockArgs,
 };
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
-use crate::fmt::{table, ts, ts_opt};
+use crate::fmt::{host_label, table, ts, ts_opt};
 use crate::picker::scope_label;
 
 pub fn why_text(why: ApprovalReason) -> &'static str {
@@ -802,6 +802,11 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
         } else {
             a.cwd_prefix.clone().map(|p| Some(p.into()))
         },
+        host: if a.local_only {
+            Some(None)
+        } else {
+            a.host.clone().map(Some)
+        },
     })
 }
 
@@ -940,6 +945,13 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
             .as_ref()
             .map_or_else(|| "-".to_owned(), |p| p.display().to_string())
     );
+    println!(
+        "  host:     {}",
+        g.bindings
+            .host
+            .as_deref()
+            .map_or_else(|| "local only".to_owned(), host_label)
+    );
     Ok(EXIT_OK)
 }
 
@@ -985,6 +997,7 @@ pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
                 .map_err(CliError::err)?,
             command_pattern: a.command_pattern,
             cwd_prefix: a.cwd_prefix.map(Into::into),
+            host: a.host,
             note: a.note,
         })
         .await?;
@@ -1046,6 +1059,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
             }),
             command_pattern,
             cwd_prefix,
+            host: a.host.or_else(|| g.bindings.host.clone()),
             note: a.note,
         })
         .await?;

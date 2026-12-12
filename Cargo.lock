@@ -4731,6 +4731,7 @@ dependencies = [
  "serde_json",
  "sesa-backend",
  "sesa-core",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokio",

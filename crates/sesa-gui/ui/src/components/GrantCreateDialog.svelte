@@ -7,7 +7,7 @@
   import { OUTPUT_MODES, clean } from '../lib/format';
   import { blankForm, createInput, differences, duplicateForm } from '../lib/grantCreate';
   import { parseMapping } from '../lib/grantEdit';
-  import type { GrantRow } from '../lib/grants';
+  import { hostLabel, hostOptions, type GrantRow } from '../lib/grants';
   import { initRows, problems, toEntries, type Row } from '../lib/mapping';
   import { pickableFields } from '../lib/tree';
   import type { AccountStatus, AgentInfo, Grant, ListedItem, MapEntry } from '../lib/types';
@@ -23,7 +23,9 @@
   }: { api: Api; agents: AgentInfo[]; source?: GrantRow | null; onclose: () => void; oncreated: (g: Grant) => void } = $props();
 
   const orig = untrack(() => source?.grant ?? null);
-  let agentId = $state(untrack(() => orig?.agent_id ?? agents[0]?.id ?? ''));
+  // A paired relay record is not an agent: grants are never created for it.
+  const choices = untrack(() => agents.filter((a) => !a.relay));
+  let agentId = $state(untrack(() => orig?.agent_id ?? choices[0]?.id ?? ''));
   let form = $state(orig ? duplicateForm(orig) : blankForm());
   let confirmUnlimited = $state(false);
   let items = $state<ListedItem[]>([]);
@@ -114,7 +116,7 @@
       <div class="field">
         <label for="gc-agent">Agent</label>
         <select id="gc-agent" bind:value={agentId}>
-          {#each agents as a (a.id)}<option value={a.id}>{clean(a.display_name)}</option>{/each}
+          {#each choices as a (a.id)}<option value={a.id}>{clean(a.display_name)}{a.bindings.host ? ` [${hostLabel(a.bindings.host)}]` : ''}</option>{/each}
         </select>
       </div>
 
@@ -171,6 +173,13 @@
         <label for="gc-cwd">Working directory prefix <span class="muted">(empty = any)</span></label>
         <input id="gc-cwd" type="text" class="mono" bind:value={form.cwdPrefix} />
       </div>
+      <div class="field">
+        <label for="gc-host">Host binding <span class="muted">(which callers match)</span></label>
+        <select id="gc-host" bind:value={form.host}>
+          {#each hostOptions(orig?.bindings.host, true) as o (o.value)}<option value={o.value}>{clean(o.label)}</option>{/each}
+        </select>
+        {#if orig?.bindings.host && orig.bindings.host !== '*'}<span class="remote">Remote grant: bound to {clean(orig.bindings.host)}. The duplicate keeps this host unless you change it.</span>{/if}
+      </div>
     </fieldset>
 
     {#if orig && diff.length > 0}<p class="muted note">Differs from the original: {diff.join(', ')}.</p>{/if}
@@ -187,6 +196,7 @@
   .note { margin: 0 0 .5rem; font-size: .9rem; }
   fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   .lbl { font-weight: 500; }
+  .remote { color: var(--danger); font-size: .9rem; }
   .chosen { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
   .treebox { max-height: 14rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; min-width: 0; }
   .check { display: flex; gap: .5rem; align-items: center; }

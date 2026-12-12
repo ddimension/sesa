@@ -366,6 +366,35 @@ impl Default for SshAgentConfig {
     }
 }
 
+/// Relay mode on a remote host (`sesad --relay`, ADR 0016). Present = this host is a relay:
+/// the CLI autostarts `sesad --relay` instead of a full daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RelayConfig {
+    /// Socket of the SSH-forwarded daemon (`ssh -R <this path>:<local daemon socket>`).
+    /// Default `upstream.sock` next to the local agent socket.
+    pub upstream: Option<PathBuf>,
+    /// Host name shown to the approver; default the system host name.
+    pub host: Option<String>,
+}
+
+/// Connections whose direct peer is one of these programs (an `ssh` client forwarding the
+/// socket) must open with a signed relay hello (ADR 0016).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SshForwardConfig {
+    /// Base names of the executables treated as ssh clients (default `["ssh"]`).
+    pub ssh_clients: Vec<String>,
+}
+
+impl Default for SshForwardConfig {
+    fn default() -> Self {
+        Self {
+            ssh_clients: vec!["ssh".to_owned()],
+        }
+    }
+}
+
 /// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -457,6 +486,10 @@ pub struct Config {
     pub ssh_agent: SshAgentConfig,
     pub limits: LimitsConfig,
     pub send: SendConfig,
+    /// Relay mode (remote host); `None` = normal daemon.
+    pub relay: Option<RelayConfig>,
+    /// Hardening of forwarded connections (laptop daemon, ADR 0016).
+    pub ssh_forward: SshForwardConfig,
     /// Seconds the other device has to approve a "login with device" request.
     pub device_login_timeout_secs: u64,
     pub paths: Paths,
@@ -477,6 +510,8 @@ impl Default for Config {
             ssh_agent: SshAgentConfig::default(),
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
+            relay: None,
+            ssh_forward: SshForwardConfig::default(),
             device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
@@ -598,6 +633,19 @@ impl Config {
         })
     }
 
+    /// Upstream socket of a relay (override, else `upstream.sock` next to the local socket).
+    pub fn relay_upstream(&self, local_socket: &Path) -> PathBuf {
+        self.relay
+            .as_ref()
+            .and_then(|r| r.upstream.clone())
+            .unwrap_or_else(|| {
+                local_socket
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("upstream.sock")
+            })
+    }
+
     /// Daemon socket path (override or XDG default).
     pub fn socket(&self, d: &Dirs) -> PathBuf {
         self.paths
@@ -625,6 +673,26 @@ url = "http://b.example"
 
     fn with(extra: &str) -> Result<Config, ConfigError> {
         Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn relay_section() {
+        let c =
+            Config::from_toml_str("[relay]\nupstream = '/run/u/sesa/up.sock'\nhost = 'build-1'\n")
+                .unwrap();
+        let r = c.relay.as_ref().unwrap();
+        assert_eq!(r.host.as_deref(), Some("build-1"));
+        assert_eq!(
+            c.relay_upstream(Path::new("/run/u/sesa/sesad.sock")),
+            Path::new("/run/u/sesa/up.sock")
+        );
+        let c = Config::from_toml_str("[relay]\n").unwrap();
+        assert_eq!(
+            c.relay_upstream(Path::new("/run/u/sesa/sesad.sock")),
+            Path::new("/run/u/sesa/upstream.sock")
+        );
+        assert!(Config::default().relay.is_none());
+        assert!(Config::from_toml_str("[relay]\nbogus = 1\n").is_err());
     }
 
     #[test]

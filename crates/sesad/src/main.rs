@@ -14,9 +14,12 @@ struct Cli {
     state_dir: Option<PathBuf>,
     socket: Option<PathBuf>,
     mock: bool,
+    relay: bool,
+    upstream: Option<PathBuf>,
+    relay_key: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]\n       sesad --version | -h | --help";
+const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]\n       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --version | -h | --help";
 
 fn parse_args() -> Result<Cli, String> {
     let mut cli = Cli::default();
@@ -28,6 +31,9 @@ fn parse_args() -> Result<Cli, String> {
             "--state-dir" => cli.state_dir = Some(val("--state-dir")?.into()),
             "--socket" => cli.socket = Some(val("--socket")?.into()),
             "--mock" => cli.mock = true,
+            "--relay" => cli.relay = true,
+            "--upstream" => cli.upstream = Some(val("--upstream")?.into()),
+            "--relay-key" => cli.relay_key = Some(val("--relay-key")?.into()),
             "--foreground" => {} // the only mode in Phase 1
             "-V" | "--version" => {
                 println!("sesad {}", sesa_core::version::build_version());
@@ -101,6 +107,9 @@ async fn run() -> Result<(), String> {
         );
         Config::default()
     };
+    if cli.relay {
+        return run_relay(&cli, &config, &dirs, &config_file).await;
+    }
     let state_dir = cli
         .state_dir
         .clone()
@@ -129,5 +138,46 @@ async fn run() -> Result<(), String> {
     }
     tracing::info!("shutting down: locking all accounts");
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// Relay mode (ADR 0016): no vault, no accounts, no approver; forwards to the upstream socket.
+async fn run_relay(
+    cli: &Cli,
+    config: &Config,
+    dirs: &Dirs,
+    config_file: &std::path::Path,
+) -> Result<(), String> {
+    let socket = cli.socket.clone().unwrap_or_else(|| config.socket(dirs));
+    let upstream = cli
+        .upstream
+        .clone()
+        .unwrap_or_else(|| config.relay_upstream(&socket));
+    let key_path = cli.relay_key.clone().unwrap_or_else(|| {
+        config_file
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("relay.key")
+    });
+    let host_override = config.relay.as_ref().and_then(|r| r.host.as_deref());
+    let (host, user, machine_id) = sesa_ipc::proto::relay::local_identity(host_override);
+    let relay = sesad::relay::Relay::start(sesad::relay::RelayOptions {
+        socket,
+        upstream: upstream.clone(),
+        key_path,
+        host,
+        user,
+        machine_id,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), "sesad relay started");
+    let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+    let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+    tokio::select! {
+        _ = term.recv() => {},
+        _ = int.recv() => {},
+    }
+    relay.shutdown().await;
     Ok(())
 }

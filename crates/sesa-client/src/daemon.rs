@@ -184,8 +184,12 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
         .arg("--state-dir")
         .arg(&r.state_dir)
         .arg("--config")
-        .arg(&r.config_file)
-        .stdin(Stdio::null())
+        .arg(&r.config_file);
+    // `[relay]` in the config: this host forwards to the laptop daemon (ADR 0016).
+    if r.config.as_ref().is_some_and(|c| c.relay.is_some()) {
+        cmd.arg("--relay");
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
     sys::detach_child(&mut cmd);

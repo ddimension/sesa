@@ -797,6 +797,7 @@ async fn registered_agent_is_attributed_by_project() {
             project: Some(cwd),
             agent_type: None,
             scope: Vec::new(),
+            relay: None,
         })
         .await
     else {

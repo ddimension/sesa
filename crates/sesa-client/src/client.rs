@@ -292,6 +292,8 @@ pub struct CreateGrantParams {
     pub output_mode: Option<OutputMode>,
     pub command_pattern: Option<String>,
     pub cwd_prefix: Option<std::path::PathBuf>,
+    /// Host binding (relay host, `*` = any); `None` inherits the agent's.
+    pub host: Option<String>,
     pub note: Option<String>,
 }
 
@@ -804,6 +806,30 @@ impl Client {
                 project,
                 agent_type,
                 scope,
+                relay: None,
+            })
+            .await?
+        {
+            Response::PairPending { request_id, code } => Ok((request_id, code)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Registers a relay (ADR 0016): pairing with a public key and the relay's identity.
+    pub async fn pair_start_relay(
+        &self,
+        display_name: &str,
+        public_key: String,
+        relay: sesa_core::model::RelayInfo,
+    ) -> Result<(RequestId, String)> {
+        match self
+            .call(Request::PairStart {
+                display_name: display_name.to_owned(),
+                public_key: Some(public_key),
+                project: None,
+                agent_type: None,
+                scope: Vec::new(),
+                relay: Some(relay),
             })
             .await?
         {
@@ -1002,6 +1028,7 @@ impl Client {
                 output_mode: p.output_mode,
                 command_pattern: p.command_pattern,
                 cwd_prefix: p.cwd_prefix,
+                host: p.host,
                 note: p.note,
             })
             .await?

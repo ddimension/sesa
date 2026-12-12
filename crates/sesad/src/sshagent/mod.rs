@@ -380,6 +380,7 @@ impl Inner {
             project: None,
             agent_type: Some(SSH_CLIENT_TYPE.to_owned()),
             scope: Default::default(),
+            relay: None,
         };
         self.store.put_agent(&a).ok()?;
         Some(a)

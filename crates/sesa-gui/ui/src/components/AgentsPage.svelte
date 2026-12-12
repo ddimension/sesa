@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
   import { MAX_RENEW_SECS, MIN_RENEW_SECS, formatSecs, parseRenew } from '../lib/duration';
-  import { grantCounts } from '../lib/grants';
+  import { grantCounts, hostLabel, hostPill } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { AgentInfo, ScopeEntry } from '../lib/types';
@@ -106,6 +106,7 @@
 <h1>Agents</h1>
 <p class="muted">
   Pair a new agent from its machine with <code>sesa pair --name &lt;name&gt;</code>; the request appears under Approvals.
+  A <span class="pill rel">relay</span> record is a remote host that forwards requests of its agents; agents paired through it are bound to that host.
 </p>
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
 {#if agents.length === 0}
@@ -123,17 +124,21 @@
     <tbody>
       {#each agents as a (a.id)}
         <tr>
-          <td class="cut" title={clean(a.display_name)}>{clean(a.display_name)}</td>
+          <td class="cut" title={clean(a.display_name)}>{#if a.relay}<span class="pill rel" title="Paired relay of a remote host: forwards agent requests, never approves">relay</span> {:else if hostPill(a.bindings.host)}<span class="pill rel" title="Bound to {clean(hostLabel(a.bindings.host))}: only requests coming through that relay host match">{a.bindings.host === '*' ? 'any host' : 'remote'}</span> {/if}{clean(a.display_name)}</td>
           <td class="mono cut" title={a.id}>{a.id.slice(0, 8)}</td>
           <td class="cut">{a.auth || 'unknown'}</td>
-          <td class="mono cut" title={a.project ? clean(a.project) : ''}>{a.project ? clean(a.project) : ''}</td>
+          {#if a.relay}
+            <td class="cut" title="Self-reported by the relay: host {clean(a.relay.host)}, user {clean(a.relay.user)}, machine id {clean(a.relay.machine_id)}">{clean(a.relay.user)}@{clean(a.relay.host)} <span class="muted">(self-reported)</span></td>
+          {:else}
+            <td class="mono cut" title={a.project ? clean(a.project) : ''}>{a.project ? clean(a.project) : ''}</td>
+          {/if}
           <td class="cut">{formatSecs(a.renew_interval_secs)}</td>
           <td class="cut">{ts(a.lease_expires_at)}</td>
           <td class="muted" title="The daemon does not record when an agent was last seen; the lease renews on every contact.">n/a</td>
           <td>{counts.get(a.id) ?? 0}</td>
           <td class="cut" title={scopeText(a)}>{scopeText(a)}</td>
           <td class="act">
-            <button class="small" onclick={() => editScope(a)}>Search scope</button>
+            {#if !a.relay}<button class="small" onclick={() => editScope(a)}>Search scope</button>{/if}
             <button class="small" onclick={() => edit(a)}>Renew interval</button>
             <button class="small danger" onclick={() => (toRemove = a)}>Remove</button>
           </td>
@@ -199,5 +204,6 @@
 <style>
   .modal.wide { width: min(46rem, 95vw); }
   .switches { display: grid; gap: .3rem; margin-top: .6rem; }
+  .pill.rel { font-size: .75rem; padding: 0 .4rem; color: var(--danger); }
   .check { display: flex; gap: .5rem; align-items: baseline; }
 </style>

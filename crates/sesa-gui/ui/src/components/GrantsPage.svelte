@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
-  import { expiryText, filterGrants, grantRows, groupRows, outputLabel } from '../lib/grants';
+  import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { AgentInfo, Grant, SettingsView } from '../lib/types';
@@ -96,7 +96,7 @@
   <div class="scroll" style="min-height: 7rem">
   <table class="data fixed" style="min-width: 92rem">
     <colgroup>
-      <col style="width: 9rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />
+      <col style="width: 10.5rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />
       <col style="width: 8rem" /><col style="width: 9rem" /><col style="width: 6.5rem" /><col style="width: 9rem" />
       <col style="width: 3.5rem" /><col style="width: 4rem" /><col style="width: 5.5rem" /><col style="width: 14rem" />
     </colgroup>
@@ -120,7 +120,7 @@
         {/if}
         {#each multi && collapsed.has(gr.key) ? [] : gr.rows as r (r.grant.id)}
           <tr class="clickable" class:child={multi} onclick={() => (editing = r.grant.id)}>
-            <td class="cut" title={clean(r.agent)}>{multi ? '↳' : clean(r.agent)}</td>
+            <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}</td>
             <td class="cut" title="{clean(r.item)}: {clean(r.grant.reason)}">
               {#if multi}
                 <span class="mono">{r.grant.command_pattern ?? 'any command'}</span>
@@ -184,4 +184,5 @@
   .twisty { border: 0; background: transparent; padding: 0 .25rem; width: 1.5rem; }
   .pill.exec { font-size: .75rem; padding: 0 .4rem; }
   .pill.out { font-size: .75rem; padding: 0 .4rem; }
+  .pill.rem { font-size: .75rem; padding: 0 .4rem; color: var(--danger); }
 </style>

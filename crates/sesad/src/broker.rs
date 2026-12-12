@@ -61,6 +61,19 @@ pub struct ApproverGrantOpts {
     pub groups: Vec<sesa_ipc::proto::PickGroup>,
     /// Pairing: scope chosen by the approver (`None` = the agent's proposal).
     pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
+    /// Set by `decide` when the request came through a relay: new grants and agents are bound
+    /// to this host unless the approver chose another host binding (`*` widens).
+    pub remote_host: Option<String>,
+}
+
+/// Bindings of a new grant or agent: the approver's choice, with the host defaulting to the
+/// relay host of a remote request (ADR 0016).
+fn new_bindings(b: Option<Bindings>, opts: &ApproverGrantOpts) -> Bindings {
+    let mut b = b.unwrap_or_default();
+    if b.host.is_none() {
+        b.host = opts.remote_host.clone();
+    }
+    b
 }
 
 /// What the broker remembers about an access request.
@@ -160,6 +173,8 @@ pub enum EntryKind {
         agent_type: Option<String>,
         /// Resolved scope proposal of the agent.
         proposed_scope: Vec<sesa_core::scope::ScopeEntry>,
+        /// A relay registers instead of an agent (ADR 0016).
+        relay: Option<sesa_core::model::RelayInfo>,
     },
 }
 
@@ -671,6 +686,7 @@ impl Inner {
     }
 
     /// Registers a pairing request (rate limits are checked by the caller).
+    #[allow(clippy::too_many_arguments)]
     pub fn submit_pairing(
         self: &Arc<Self>,
         display_name: String,
@@ -678,12 +694,17 @@ impl Inner {
         project: Option<std::path::PathBuf>,
         agent_type: Option<String>,
         proposed: (Vec<sesa_ipc::proto::ScopeEntryInfo>, Vec<String>),
+        relay: Option<sesa_core::model::RelayInfo>,
         caller: sesa_core::model::CallerContext,
     ) -> (RequestId, String) {
         let (proposed_info, proposed_unresolved) = proposed;
         let now = self.clock.now();
         let id = RequestId::new();
         let code = pairing_code();
+        let fingerprint = relay
+            .is_some()
+            .then(|| public_key.as_deref().map(sesa_ipc::proto::key_fingerprint))
+            .flatten();
         let pending = PendingApproval {
             id,
             agent_name: display_name.clone(),
@@ -700,6 +721,8 @@ impl Inner {
                 agent_type: agent_type.clone(),
                 proposed_scope: proposed_info.clone(),
                 proposed_unresolved,
+                relay: relay.clone(),
+                fingerprint,
             },
         };
         self.broker.insert(
@@ -710,6 +733,7 @@ impl Inner {
                 project,
                 agent_type,
                 proposed_scope: proposed_info.into_iter().map(|i| i.entry).collect(),
+                relay,
             },
         );
         let _ = self.events.send(Event::NewApprovalRequest {
@@ -796,9 +820,13 @@ impl Inner {
         note: Option<String>,
         opts: ApproverGrantOpts,
     ) -> Response {
-        let Some((kind, _)) = self.broker.open_kind(id) else {
+        let Some((kind, pending)) = self.broker.open_kind(id) else {
             return err(ErrorCode::NotFound, "no such pending request");
         };
+        let mut opts = opts;
+        if pending.caller.remote {
+            opts.remote_host = pending.caller.host.clone();
+        }
         let now = self.clock.now();
         if !approve {
             self.broker.resolve(id, Outcome::Denied, None, now);
@@ -825,6 +853,7 @@ impl Inner {
                 project,
                 agent_type,
                 proposed_scope,
+                relay,
             } => {
                 let secs = renew_secs.unwrap_or(cfg.policy.default_renew_secs);
                 // Key pairing: the bearer hash belongs to a token that is generated and dropped,
@@ -836,11 +865,18 @@ impl Inner {
                     display_name: display_name.clone(),
                     renew_interval_secs: secs,
                     token_hash,
-                    lease_expires_at: now
-                        + chrono::Duration::seconds(i64::try_from(secs).unwrap_or(i64::MAX / 1000)),
+                    // A relay is a transport identity: its "lease" never matters.
+                    lease_expires_at: if relay.is_some() {
+                        now + chrono::Duration::days(36_500)
+                    } else {
+                        now + chrono::Duration::seconds(
+                            i64::try_from(secs).unwrap_or(i64::MAX / 1000),
+                        )
+                    },
                     created_at: now,
                     bindings: {
-                        let mut b = bindings.unwrap_or_default();
+                        // An agent paired through a relay is bound to the relay host.
+                        let mut b = new_bindings(bindings, &opts);
                         // Agent-level project binding: the agent works only below its project.
                         if b.cwd_prefix.is_none() {
                             b.cwd_prefix = project.clone();
@@ -848,7 +884,10 @@ impl Inner {
                         b
                     },
                     project: project.clone(),
-                    agent_type: agent_type.clone(),
+                    agent_type: agent_type
+                        .clone()
+                        .or_else(|| relay.is_some().then(|| "relay".to_owned())),
+                    relay: relay.clone(),
                     scope: sesa_core::scope::SearchScope {
                         entries: opts.scope.clone().unwrap_or_else(|| proposed_scope.clone()),
                         ..Default::default()
@@ -1159,7 +1198,7 @@ impl Inner {
                 once,
                 uses: 0,
                 last_access_at: None,
-                bindings: bindings.unwrap_or_default(),
+                bindings: new_bindings(bindings, &opts),
                 status: GrantStatus::Active,
                 output_mode: sesa_core::model::OutputMode::Masked,
                 command_pattern: Some(pattern.clone()),
@@ -1298,7 +1337,16 @@ impl Inner {
                     g.once = once;
                     g.expires_at = expires_at;
                     if let Some(b) = bindings {
-                        g.bindings = b;
+                        // Only what the approver set; the rest of the grant stays as it was.
+                        if b.cwd_prefix.is_some() {
+                            g.bindings.cwd_prefix = b.cwd_prefix;
+                        }
+                        if b.anchor_exe.is_some() {
+                            g.bindings.anchor_exe = b.anchor_exe;
+                        }
+                        if b.host.is_some() {
+                            g.bindings.host = b.host;
+                        }
                     }
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
@@ -1322,7 +1370,7 @@ impl Inner {
                         once,
                         uses: 0,
                         last_access_at: None,
-                        bindings: bindings.unwrap_or_default(),
+                        bindings: new_bindings(bindings, &opts),
                         status: GrantStatus::Active,
                         output_mode: opts.output_mode,
                         command_pattern: command_pattern.clone(),

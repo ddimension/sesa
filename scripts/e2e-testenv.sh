@@ -27,7 +27,20 @@ for l in sys.stdin:
     except Exception: continue
     if m.get("reason")=="compiler-artifact" and m.get("executable") and m["target"]["name"]=="testenv": print(m["executable"])' | tail -1)"
   [ -n "$exe" ] || { echo "probe test binary not found" >&2; exit 1; }
-  exec docker run --rm --network host \
+  # Relay test (P3.1): the Alpine sshd container is the "remote host". Our binaries are glibc, so
+  # they are copied together with the host's loader and libraries and started through the loader.
+  RELAY_ENV=()
+  if docker ps --format '{{.Names}}' | grep -qx sesa-testenv-sshd; then
+    STAGE="$(mktemp -d "${TMPDIR:-/tmp}/sesa-relay-stage.XXXXXX")"
+    mkdir -p "$STAGE/bin" "$STAGE/lib"
+    cp "$CARGO_TARGET_DIR/$PROFILE/sesa" "$CARGO_TARGET_DIR/$PROFILE/sesad" "$STAGE/bin/"
+    for l in $(ldd "$CARGO_TARGET_DIR/$PROFILE/sesad" | awk '/=>/{print $3} /ld-linux/{print $1}'); do cp -L "$l" "$STAGE/lib/"; done
+    docker exec -u root sesa-testenv-sshd rm -rf /tmp/sesa-relay >/dev/null 2>&1
+    if docker cp "$STAGE" sesa-testenv-sshd:/tmp/sesa-relay >/dev/null 2>&1 \
+      && docker exec -u root sesa-testenv-sshd chown -R sesa:sesa /tmp/sesa-relay; then RELAY_ENV=(-e SESA_E2E_RELAY=1); fi
+    rm -rf "$STAGE"
+  fi
+  exec docker run --rm --network host "${RELAY_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
@@ -583,6 +596,66 @@ SUFA="$(date +%s)"
 e2e_attachments
 e2e_sends
 if have_sshpass; then e2e_ssh_agent; else skip "ssh-agent section (openssh-client not installable in the container)"; fi
+
+# ---------------- relay over ssh (P3.1, ADR 0016) ----------------
+# The sshd container is the remote host; this container is the laptop (daemon + approver). The relay
+# runs in the sshd container, `ssh -R` forwards its upstream socket to this container's daemon.
+# Approves the next pending request after saving its JSON (to inspect the caller) in $1.
+approve_capture() {
+  local i id
+  for ((i = 0; i < 600; i++)); do
+    "$SESA" pending --json >"$1.tmp" 2>/dev/null
+    id="$(tr -d ' \n' <"$1.tmp" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+    if [ -n "$id" ]; then mv "$1.tmp" "$1"; "$SESA" decide "$id" --approve --duration 1h --renew 1h >/dev/null 2>&1; return $?; fi
+    sleep 0.1
+  done
+  return 1
+}
+e2e_relay() {
+  local R=/tmp/sesa-relay
+  export SSHPASS="$SSH_PW"
+  rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 "$@"; }
+  rssh "mkdir -p $R/run/sesa $R/cfg/sesa $R/state $R/home && chmod 700 $R/run $R/run/sesa && chmod +x $R/bin/*
+    printf '[relay]\nhost = \"e2e-remote\"\n' > $R/cfg/sesa/config.toml
+    cat > $R/env.sh <<'EOS'
+R=/tmp/sesa-relay
+export XDG_CONFIG_HOME=\$R/cfg XDG_STATE_HOME=\$R/state XDG_RUNTIME_DIR=\$R/run HOME=\$R/home SESA_NO_AUTOSTART=1 SESA_KEYRING=off
+sesa() { \$R/lib/ld-linux-x86-64.so.2 --library-path \$R/lib \$R/bin/sesa \"\$@\"; }
+sesad() { \$R/lib/ld-linux-x86-64.so.2 --library-path \$R/lib \$R/bin/sesad \"\$@\"; }
+EOS" >/dev/null 2>&1
+  check "relay: remote host prepared (binaries run through the staged glibc loader)" rssh ". $R/env.sh; sesa --version"
+  sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR -o ExitOnForwardFailure=yes -N -R "$R/run/sesa/upstream.sock:$SESA_SOCKET" sesa@127.0.0.1 &
+  local FWD=$!
+  rssh ". $R/env.sh; setsid nohup $R/lib/ld-linux-x86-64.so.2 --library-path $R/lib $R/bin/sesad --relay >$R/relay.log 2>&1 </dev/null &" >/dev/null 2>&1
+  for _ in $(seq 50); do rssh "test -S $R/run/sesa/sesad.sock && test -S $R/run/sesa/upstream.sock" && break; sleep 0.2; done
+  check "relay: relay and forwarded upstream sockets exist on the remote host" rssh "test -S $R/run/sesa/sesad.sock && test -S $R/run/sesa/upstream.sock" || { kill $FWD 2>/dev/null; return 1; }
+  # pair the relay
+  rssh ". $R/env.sh; sesa relay pair" >"$W/rpair.out" 2>&1 &
+  local P1=$!
+  check "relay pairing request shows the remote host and a key fingerprint" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/rpair.json' && grep -q 'e2e-remote' '$W/rpair.json' && grep -q 'SHA256:' '$W/rpair.json'"
+  wait $P1
+  check "relay: paired (relay status on the remote host)" rssh ". $R/env.sh; sesa relay status | grep -q 'paired:       yes'"
+  # pair an agent on the remote host, through the relay
+  rssh ". $R/env.sh; sesa pair --name relay-agent" >"$W/ragent.out" 2>&1 &
+  local P2=$!
+  check "agent pairing through the relay is shown as remote" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/ragent.json' && tr -d ' \n' <'$W/ragent.json' | grep -q '\"remote\":true'"
+  wait $P2
+  # run a command on the remote host with a secret from the laptop vault
+  rssh ". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e-relay -- sh -c 'printf %s \"\$X\" | sha256sum'" >"$W/rrun.out" 2>"$W/rrun.err" &
+  local P3=$!
+  check "access request from the remote host: caller remote, host and reported chain shown" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/rrun.json' && j=\$(tr -d ' \n' <'$W/rrun.json') && echo \"\$j\" | grep -q '\"remote\":true' && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-remote\"' && echo \"\$j\" | grep -q 'relay_user'"
+  wait $P3
+  local want; want="$(printf %s "$SSH_PW" | sha256sum | cut -d' ' -f1)"
+  check "remote process got the value (sha256 of the dummy password matches)" grep -q "$want" "$W/rrun.out"
+  check "the grant is bound to the relay host" bash -c "'$SESA' grants --json | grep -q 'e2e-remote'"
+  check "second remote run is covered by the host-bound grant (no approval)" bash -c "rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; rssh \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason again -- true\""
+  # without the forward: clear error
+  kill $FWD 2>/dev/null; wait $FWD 2>/dev/null
+  rssh "rm -f $R/run/sesa/upstream.sock" >/dev/null 2>&1
+  check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
+  rssh "pkill -f 'sesad --relay'; rm -rf $R" >/dev/null 2>&1
+}
+if [ -n "${SESA_E2E_RELAY:-}" ] && have_sshpass; then e2e_relay; else skip "relay section (sshd test container or openssh-client missing)"; fi
 
 SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"
 # 7c. agent-created secrets (P2.7a): create (MCP + CLI), use, place into org/collection,

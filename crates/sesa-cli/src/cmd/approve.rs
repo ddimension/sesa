@@ -95,6 +95,58 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
+/// Caller block of a request that came through a relay: the data is reported by the relay,
+/// not verified by the daemon.
+fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
+    let host = c.host.as_deref().unwrap_or("unknown");
+    o.push_str(&format!("Host:     REMOTE: {}\n", clean(host)));
+    if let Some(r) = &c.relay {
+        o.push_str(&format!(
+            "Via:      relay user {} (paired relay)\n",
+            clean(&r.relay_user)
+        ));
+    }
+    o.push_str("Caller:   reported by relay (unverified)\n");
+    let anchor = c
+        .anchor_label
+        .clone()
+        .or_else(|| c.anchor_exe.as_ref().map(|e| e.display().to_string()))
+        .unwrap_or_else(|| "unknown".into());
+    o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
+    o.push_str(&format!(
+        "Process:  {} (pid {}, uid {})\n",
+        clean(
+            &c.exe
+                .as_ref()
+                .map_or_else(|| "unknown".into(), |e| e.display().to_string())
+        ),
+        c.pid,
+        c.uid
+    ));
+    o.push_str(&format!(
+        "Dir:      {}\n",
+        clean(
+            &c.cwd
+                .as_ref()
+                .map_or_else(|| "unknown".into(), |e| e.display().to_string())
+        )
+    ));
+    if let Some(r) = &c.relay {
+        if let Some(p) = &r.project {
+            o.push_str(&format!("Project:  {}\n", clean(&p.display().to_string())));
+        }
+        for (i, p) in r.chain.iter().enumerate().skip(1).take(6) {
+            o.push_str(&format!(
+                "  parent {}: {} (pid {})\n",
+                i,
+                clean(p.exe.as_deref().unwrap_or("?")),
+                p.pid
+            ));
+        }
+    }
+    o.push_str("New grants and the agent are bound to this host by default.\n");
+}
+
 pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>) -> String {
     let mut o = String::new();
     o.push_str(&format!(
@@ -115,35 +167,38 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         }
     ));
     let c = &p.caller;
-    let anchor = c
-        .anchor_label
-        .clone()
-        .or_else(|| c.anchor_exe.as_ref().map(|e| e.display().to_string()))
-        .unwrap_or_else(|| "unknown".into());
-    o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
-    o.push_str(&format!(
-        "Caller:   {} (pid {}, uid {})\n",
-        clean(
-            &c.exe
-                .as_ref()
-                .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-        ),
-        c.pid,
-        c.uid
-    ));
-    o.push_str(&format!(
-        "Dir:      {}\n",
-        clean(
-            &c.cwd
-                .as_ref()
-                .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-        )
-    ));
-    o.push_str(&format!(
-        "Host:     {}{}\n",
-        clean(c.host.as_deref().unwrap_or("unknown")),
-        if c.remote { "  [REMOTE]" } else { "" }
-    ));
+    if c.remote {
+        render_remote_caller(&mut o, c);
+    } else {
+        let anchor = c
+            .anchor_label
+            .clone()
+            .or_else(|| c.anchor_exe.as_ref().map(|e| e.display().to_string()))
+            .unwrap_or_else(|| "unknown".into());
+        o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
+        o.push_str(&format!(
+            "Caller:   {} (pid {}, uid {})\n",
+            clean(
+                &c.exe
+                    .as_ref()
+                    .map_or_else(|| "unknown".into(), |e| e.display().to_string())
+            ),
+            c.pid,
+            c.uid
+        ));
+        o.push_str(&format!(
+            "Dir:      {}\n",
+            clean(
+                &c.cwd
+                    .as_ref()
+                    .map_or_else(|| "unknown".into(), |e| e.display().to_string())
+            )
+        ));
+        o.push_str(&format!(
+            "Host:     {}\n",
+            clean(c.host.as_deref().unwrap_or("unknown"))
+        ));
+    }
     match &p.kind {
         PendingKind::Pairing {
             code,
@@ -151,7 +206,18 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             agent_type,
             proposed_scope,
             proposed_unresolved,
+            relay,
+            fingerprint,
         } => {
+            if let Some(r) = relay {
+                o.push_str(&format!(
+                    "RELAY PAIRING: host {} user {} machine {} (self-reported)\nKey fingerprint: {} (compare with `sesa relay status` on that host)\nA relay forwards agent requests from that host to this daemon; it is never an approver.\n",
+                    clean(&r.host),
+                    clean(&r.user),
+                    clean(&r.machine_id),
+                    clean(fingerprint.as_deref().unwrap_or("unknown"))
+                ));
+            }
             if let Some(pr) = project {
                 o.push_str(&format!(
                     "Pairing request: {} ({}) for project {}\n",
@@ -1312,6 +1378,7 @@ mod tests {
                 anchor_label: Some("claude-code".into()),
                 host: Some("laptop".into()),
                 remote: true,
+                relay: None,
             },
             created_at: Utc::now(),
             expires_at: Utc::now(),
@@ -1499,7 +1566,8 @@ mod tests {
             "/usr/bin/sesa",
             "/work/proj",
             "laptop",
-            "[REMOTE]",
+            "REMOTE: laptop",
+            "reported by relay (unverified)",
             "demo-login",
             "DB_PASS<-password",
             "U<-username",
@@ -1514,6 +1582,68 @@ mod tests {
         }
         assert!(!s.contains('\x1b'), "control characters must be stripped");
         assert!(s.contains("deploy?now"));
+    }
+
+    #[test]
+    fn remote_caller_block_marks_everything_unverified() {
+        use sesa_core::model::{RemoteCaller, ReportedProcess};
+        let mut p = pending("r");
+        p.caller.relay = Some(RemoteCaller {
+            relay_id: AgentId::new(),
+            relay_host: "laptop".into(),
+            relay_user: "ci".into(),
+            chain: vec![
+                ReportedProcess {
+                    pid: 42,
+                    exe: Some("/usr/bin/sesa".into()),
+                    cmdline: vec![],
+                },
+                ReportedProcess {
+                    pid: 41,
+                    exe: Some("/usr/bin/claude".into()),
+                    cmdline: vec![],
+                },
+            ],
+            project: Some("/work/proj".into()),
+        });
+        let s = render_request(&p, &state(), None);
+        for want in [
+            "Host:     REMOTE: laptop",
+            "relay user ci",
+            "Caller:   reported by relay (unverified)",
+            "parent 1: /usr/bin/claude (pid 41)",
+            "Project:  /work/proj",
+            "bound to this host by default",
+        ] {
+            assert!(s.contains(want), "missing `{want}` in\n{s}");
+        }
+        // A local caller carries no remote wording.
+        p.caller.remote = false;
+        p.caller.relay = None;
+        let s = render_request(&p, &state(), None);
+        assert!(!s.contains("REMOTE") && !s.contains("unverified"), "{s}");
+    }
+
+    #[test]
+    fn relay_pairing_shows_host_and_fingerprint() {
+        let mut p = pending("r");
+        p.caller.remote = false;
+        p.kind = PendingKind::Pairing {
+            code: "ABC234".into(),
+            project: None,
+            agent_type: Some("relay".into()),
+            proposed_scope: Vec::new(),
+            proposed_unresolved: Vec::new(),
+            relay: Some(sesa_core::model::RelayInfo {
+                host: "build-1".into(),
+                user: "ci".into(),
+                machine_id: "m1".into(),
+            }),
+            fingerprint: Some("SHA256:abc".into()),
+        };
+        let s = render_request(&p, &state(), None);
+        assert!(s.contains("RELAY PAIRING: host build-1 user ci"), "{s}");
+        assert!(s.contains("SHA256:abc"), "{s}");
     }
 
     #[test]
@@ -1537,6 +1667,8 @@ mod tests {
             agent_type: Some("codex".into()),
             proposed_scope: Vec::new(),
             proposed_unresolved: Vec::new(),
+            relay: None,
+            fingerprint: None,
         };
         let s = render_request(&p, &st, None);
         assert!(

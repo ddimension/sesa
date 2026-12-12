@@ -128,7 +128,7 @@ The login method is configurable per account (`auth=sso|password|api_key`); the 
 
 ## Remote and headless
 
-- **Remote via SSH:** `sesad --relay` without a vault on the server, forwarded via socket forward to the daemon on the laptop. Approval and secrets stay there. The approval window shows "remote: host".
+- **Remote via SSH (implemented, P3.1, [ADR 0016](adr/0016-ssh-relay.md)):** `sesad --relay` without a vault on the server, forwarded via socket forward (`ssh -R`) to the daemon on the laptop. Approval and secrets stay there. The approval window shows "remote: host" and marks the process data as reported by the relay (unverified). Grants and agents from a remote request are bound to the relay host. Guide: [integration/remote-ssh.md](integration/remote-ssh.md). Forwarding the ssh-agent through the relay is a later package.
 - **Headless/CI:** `sesad --hub` on a server with a vault; unlocking and approval via web UI or a connected approver. Long-lived grants with renewal up to 30 days for CI.
 
 ## Non-goals

@@ -47,9 +47,50 @@ pub struct CallerContext {
     pub anchor_exe: Option<PathBuf>,
     pub anchor_label: Option<String>,
     pub host: Option<String>,
-    /// True if the request arrived through a relay (remote host).
+    /// True if the request arrived through a relay (remote host). Everything else in this
+    /// struct is then REPORTED by the relay (unverified), see [`RemoteCaller`].
     pub remote: bool,
+    /// Details reported by the relay for a remote caller (ADR 0016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RemoteCaller>,
 }
+
+/// A process of the remote caller chain, as reported by the relay (unverified).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedProcess {
+    pub pid: u32,
+    pub exe: Option<String>,
+    #[serde(default)]
+    pub cmdline: Vec<String>,
+}
+
+/// What the relay (a paired, signed peer) tells about the remote caller. The relay vouches
+/// for its own identity (key); the process data is only as trustworthy as the remote host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCaller {
+    /// Id of the paired relay.
+    pub relay_id: crate::ids::AgentId,
+    pub relay_host: String,
+    pub relay_user: String,
+    /// Reported chain, innermost first.
+    #[serde(default)]
+    pub chain: Vec<ReportedProcess>,
+    /// Reported project root of the caller, if it found one.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+}
+
+/// Identity a relay claims at pairing (shown to the approver together with the key
+/// fingerprint) and the daemon stores for the paired relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayInfo {
+    pub host: String,
+    pub user: String,
+    pub machine_id: String,
+}
+
+/// Host binding value that matches every caller, local or remote ("widened" grants).
+pub const HOST_ANY: &str = "*";
 
 impl CallerContext {
     /// Short human-readable summary for approval prompts and audit (no values).
@@ -69,8 +110,12 @@ impl CallerContext {
             .as_ref()
             .map(|c| format!(" in {}", c.display()))
             .unwrap_or_default();
-        let remote = if self.remote { " [remote]" } else { "" };
-        format!("{who}{host}{cwd}{remote}")
+        if self.remote {
+            // Reported by the relay, not verified by the daemon.
+            let h = self.host.as_deref().unwrap_or("?");
+            return format!("{who}{cwd} [remote: {h}]");
+        }
+        format!("{who}{host}{cwd}")
     }
 }
 
@@ -81,7 +126,9 @@ pub struct Bindings {
     pub cwd_prefix: Option<PathBuf>,
     /// Caller's anchor executable must equal this path.
     pub anchor_exe: Option<PathBuf>,
-    /// Caller's host must equal this name.
+    /// Caller's host must equal this name. `None` = local callers only (a remote caller never
+    /// matches); [`HOST_ANY`] (`*`) = any caller. Grants and agents that come from a remote
+    /// request are bound to the relay host.
     pub host: Option<String>,
 }
 
@@ -101,10 +148,11 @@ impl Bindings {
             .anchor_exe
             .as_ref()
             .is_none_or(|p| c.anchor_exe.as_ref() == Some(p));
-        let host_ok = self
-            .host
-            .as_ref()
-            .is_none_or(|h| c.host.as_ref() == Some(h));
+        let host_ok = match self.host.as_deref() {
+            Some(HOST_ANY) => true,
+            Some(h) => c.host.as_deref() == Some(h),
+            None => !c.remote,
+        };
         cwd_ok && exe_ok && host_ok
     }
 }
@@ -132,6 +180,10 @@ pub struct Agent {
     /// Search scope and its options (ADR 0011); absent in old records = no scope.
     #[serde(default)]
     pub scope: crate::scope::SearchScope,
+    /// Set for a paired relay (ADR 0016): the record is a transport identity, not an agent. It
+    /// authenticates only the relay handshake and never an agent connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RelayInfo>,
 }
 
 /// Grant lifecycle state.
@@ -381,6 +433,9 @@ pub enum AuditKind {
     SendCreated,
     /// A Send was revoked (deleted on the server) by an approver.
     SendRevoked,
+    /// A connection forwarded by an ssh client did not start with a valid relay hello and was
+    /// rejected (detail: peer exe and pid, reason; no secrets).
+    RelayBypassRejected,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -432,6 +487,7 @@ pub(crate) mod testutil {
             anchor_label: Some("claude-code".into()),
             host: Some("laptop".into()),
             remote: false,
+            relay: None,
         }
     }
 
@@ -448,6 +504,7 @@ pub(crate) mod testutil {
             project: None,
             agent_type: None,
             scope: Default::default(),
+            relay: None,
         }
     }
 
@@ -634,6 +691,36 @@ mod tests {
     #[test]
     fn caller_summary() {
         assert_eq!(caller().summary(), "claude-code@laptop in /home/u/proj/x");
+        let mut r = caller();
+        r.remote = true;
+        r.host = Some("build-1".into());
+        assert_eq!(
+            r.summary(),
+            "claude-code in /home/u/proj/x [remote: build-1]"
+        );
+    }
+
+    #[test]
+    fn host_binding_local_remote_and_widened() {
+        let local = caller();
+        let mut remote = caller();
+        remote.remote = true;
+        remote.host = Some("build-1".into());
+        let none = Bindings::default();
+        assert!(none.matches(&local));
+        // A local grant does not match a remote caller unless it is widened.
+        assert!(!none.matches(&remote));
+        let bound = |h: &str| Bindings {
+            host: Some(h.into()),
+            ..Default::default()
+        };
+        assert!(bound("build-1").matches(&remote));
+        assert!(!bound("build-2").matches(&remote));
+        // A relay-host binding does not match a local caller of another name.
+        assert!(!bound("build-1").matches(&local));
+        assert!(bound("laptop").matches(&local));
+        assert!(bound(HOST_ANY).matches(&remote));
+        assert!(bound(HOST_ANY).matches(&local));
     }
 
     #[test]

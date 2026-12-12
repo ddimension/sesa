@@ -3,7 +3,7 @@
   import type { Api } from '../lib/api';
   import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
   import { KEEP, buildChanges, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
-  import { expiryText, isSshGrant, type GrantRow } from '../lib/grants';
+  import { expiryText, hostLabel, hostOptions, isSshGrant, type GrantRow } from '../lib/grants';
   import { OUTPUT_MODES, clean, ts } from '../lib/format';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import type { Grant } from '../lib/types';
@@ -101,6 +101,7 @@
     <dl class="info">
       <dt>Agent</dt><dd>{clean(row.agent)}</dd>
       <dt>Project</dt><dd class="mono">{g.bindings.cwd_prefix ? clean(g.bindings.cwd_prefix) : '-'}</dd>
+      <dt>Host</dt><dd><span class:remote={!!g.bindings.host}>{clean(hostLabel(g.bindings.host))}</span></dd>
       {#if row.exec}
         <dt>Kind</dt><dd><span class="pill">exec</span> <span class="muted">remembered approval of capture-only commands; no item, never grants secret access</span></dd>
       {:else}
@@ -170,6 +171,13 @@
           <button type="button" class="small" onclick={() => (form.cwdPrefix = '')} disabled={form.cwdPrefix === ''}>Clear</button>
         </div>
       </div>
+      <div class="field">
+        <label for="ge-host">Host binding <span class="muted">(which callers match)</span></label>
+        <select id="ge-host" bind:value={form.host}>
+          {#each hostOptions(g.bindings.host, false) as o (o.value)}<option value={o.value}>{clean(o.label)}</option>{/each}
+        </select>
+        {#if form.host === '*'}<span class="muted">Any host: callers from every relay host and local callers match. Only widen when you trust all of them.</span>{/if}
+      </div>
     </fieldset>
 
     {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
@@ -190,6 +198,7 @@
   .inline input { flex: 1 1 auto; }
   .inline button { flex: none; white-space: nowrap; }
   .lbl { font-weight: 500; }
+  .remote { color: var(--danger); }
   .check { display: flex; gap: .5rem; align-items: center; }
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
   .field input[type='text'], .field select { width: 100%; }

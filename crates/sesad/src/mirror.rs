@@ -276,7 +276,13 @@ impl Inner {
             let input = MirrorInput {
                 grant,
                 agent,
-                host: self.hostname.as_deref(),
+                // A grant of a remote agent names the relay host it is bound to.
+                host: grant
+                    .bindings
+                    .host
+                    .as_deref()
+                    .filter(|h| *h != sesa_core::model::HOST_ANY)
+                    .or(self.hostname.as_deref()),
                 offset: chrono::Local::now().offset().fix(),
                 last_renew: if cause == Cause::Access {
                     grant.last_access_at

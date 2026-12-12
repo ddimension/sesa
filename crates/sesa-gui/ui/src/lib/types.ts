@@ -14,6 +14,33 @@ export type ApprovalReason =
 export type OutputMode = 'masked' | 'exit_code_only' | 'none';
 export type AccessMode = 'exec' | 'reveal';
 
+/** One process of the chain a relay reports (unverified). */
+export interface ReportedProcess {
+  pid: number;
+  exe: string | null;
+  cmdline: string[];
+}
+
+/** What a relay (`sesad --relay` on a remote host) tells about the caller; all of it is unverified. */
+export interface RemoteCaller {
+  relay_id: Id;
+  relay_host: string;
+  relay_user: string;
+  /** Reported chain, innermost first. */
+  chain: ReportedProcess[];
+  project?: string | null;
+}
+
+/** Identity a relay claims at pairing (self-reported). */
+export interface RelayInfo {
+  host: string;
+  user: string;
+  machine_id: string;
+}
+
+/** Host binding value that matches every caller, local or remote. */
+export const HOST_ANY = '*';
+
 export interface CallerContext {
   pid: number;
   uid: number;
@@ -21,8 +48,11 @@ export interface CallerContext {
   cwd: string | null;
   anchor_exe: string | null;
   anchor_label: string | null;
+  /** Relay host for a remote caller. */
   host: string | null;
+  /** Came through a relay: every other detail is reported by the relay, not verified. */
   remote: boolean;
+  relay?: RemoteCaller | null;
 }
 
 /**
@@ -179,6 +209,10 @@ export type PendingKind =
       proposed_scope?: ScopeEntryInfo[];
       /** Proposed entries that could not be resolved (as typed). */
       proposed_unresolved?: string[];
+      /** Set when a relay asks to pair (self-reported identity). */
+      relay?: RelayInfo | null;
+      /** Key fingerprint (`SHA256:...`) of the relay. */
+      fingerprint?: string | null;
     };
 
 /** Handle of a grant as shown to an agent / in an approval (no values). */
@@ -320,7 +354,8 @@ export type AuditKind =
   | 'locked'
   | 'mirror_failed'
   | 'send_created'
-  | 'send_revoked';
+  | 'send_revoked'
+  | 'relay_bypass_rejected';
 
 export interface AuditEvent {
   timestamp: string;
@@ -368,6 +403,8 @@ export interface DecideInput {
   reprompt_names?: string[];
   /** Pairing requests: search scope of the new agent (the GUI always sends it). */
   scope?: ScopeEntry[];
+  /** Remote requests: `*` widens the new grant/agent to any host; absent = bound to the relay host. */
+  host?: string;
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */
@@ -383,6 +420,8 @@ export interface CreateGrantInput {
   output_mode?: OutputMode;
   command_pattern?: string;
   cwd_prefix?: string;
+  /** Host binding of the new grant: `*` = any host, a relay host name; absent = the daemon's default. */
+  host?: string;
   note?: string;
 }
 
@@ -423,6 +462,7 @@ export type GrantStatus = 'active' | 'revoked' | 'expired' | 'consumed';
 export interface Bindings {
   cwd_prefix: string | null;
   anchor_exe: string | null;
+  /** `null` = local callers only, `*` = any caller, otherwise callers coming through that relay host. */
   host: string | null;
 }
 
@@ -458,6 +498,8 @@ export interface GrantChanges {
   output_mode?: OutputMode;
   command_pattern?: string | null;
   cwd_prefix?: string | null;
+  /** `null` = local callers only, `*` = any host, a relay host name. */
+  host?: string | null;
 }
 
 export interface AgentInfo {
@@ -467,6 +509,8 @@ export interface AgentInfo {
   lease_expires_at: string;
   created_at: string;
   bindings: Bindings;
+  /** Set for a paired relay record (not an agent): its self-reported identity. */
+  relay?: RelayInfo | null;
   /** `bearer` or `ed25519` (empty from older daemons). */
   auth: string;
   /** Project root of a project pairing (`sesa mcp --agent auto`). */

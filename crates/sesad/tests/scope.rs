@@ -402,6 +402,7 @@ async fn pairing_with_proposed_scope_and_edit() {
             project: None,
             agent_type: None,
             scope: vec!["folder:alice/Lab".into(), "folder:alice/Missing".into()],
+            relay: None,
         })
         .await
     else {
@@ -429,6 +430,7 @@ async fn pairing_with_proposed_scope_and_edit() {
             project: None,
             agent_type: None,
             scope: vec!["bogus".into()],
+            relay: None,
         })
         .await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
@@ -456,6 +458,7 @@ async fn pairing_with_proposed_scope_and_edit() {
             project: None,
             agent_type: None,
             scope: vec!["folder:alice/Lab".into()],
+            relay: None,
         })
         .await
     else {

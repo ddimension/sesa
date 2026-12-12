@@ -58,6 +58,11 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 
 # ssh-agent (ADR 0012): sesad serves the OpenSSH agent protocol on a second socket
 # (default: ssh-agent.sock next to the daemon socket). Every signature needs an approval.
+# Laptop daemon: connections whose direct peer is one of these programs (an ssh client forwarding
+# the socket) must start with a signed relay hello (ADR 0016).
+# [ssh_forward]
+# ssh_clients = ["ssh"]
+
 # [ssh_agent]
 # enabled = false
 # socket = "/run/user/1000/sesa/ssh-agent.sock"   # default: next to the daemon socket
@@ -83,6 +88,13 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # max_expiry = "7d"             # longest expiry an agent/approver may choose (1m..30d)
 # max_access_count = 10         # cap for the maximum access count (1..100)
 # url_to_agent = false          # true: the agent may receive the URL (deliver = agent); default: approver only
+
+# Relay mode on a REMOTE host (ADR 0016, docs/integration/remote-ssh.md). Present = the CLI
+# starts `sesad --relay` (no vault) that forwards agent connections to the laptop daemon through
+# an SSH-forwarded socket (ssh -R <upstream>:<laptop sesad.sock>). Pair once: `sesa relay pair`.
+# [relay]
+# upstream = "/run/user/1001/sesa/upstream.sock"   # default: upstream.sock next to the local socket
+# host = "build-1"                                  # name shown in approvals; default: system host name
 
 # [paths]
 # state_dir = "/var/lib/sesa"

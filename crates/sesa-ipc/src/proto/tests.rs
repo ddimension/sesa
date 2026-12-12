@@ -1,7 +1,7 @@
 use chrono::TimeZone;
 use sesa_backend::{FieldDescriptor, ItemKind};
 use sesa_core::item_ref::VaultScope;
-use sesa_core::model::{AgentAuthKind, AuditKind, GrantKind, OutputMode, ResolvedItem};
+use sesa_core::model::{AgentAuthKind, AuditKind, GrantKind, OutputMode, RelayInfo, ResolvedItem};
 use sesa_core::selector::FieldSelector;
 use sesa_core::token::TokenHash;
 use tokio::io::duplex;
@@ -22,6 +22,7 @@ fn caller() -> CallerContext {
         anchor_label: Some("claude-code".into()),
         host: Some("laptop".into()),
         remote: true,
+        relay: None,
     }
 }
 
@@ -231,6 +232,7 @@ fn requests() -> Vec<Request> {
             project: None,
             agent_type: None,
             scope: Vec::new(),
+            relay: None,
         },
         Request::PairStart {
             display_name: "codex".into(),
@@ -238,6 +240,11 @@ fn requests() -> Vec<Request> {
             project: None,
             agent_type: None,
             scope: vec!["collection:alice/Org/Infra".into()],
+            relay: Some(RelayInfo {
+                host: "build-1".into(),
+                user: "ci".into(),
+                machine_id: "abc".into(),
+            }),
         },
         Request::PairWait {
             request_id: RequestId::new(),
@@ -331,6 +338,7 @@ fn requests() -> Vec<Request> {
                 output_mode: Some(OutputMode::None),
                 command_pattern: Some(None),
                 cwd_prefix: Some(Some("/tmp".into())),
+                host: Some(Some("build-1".into())),
             },
         },
         Request::CreateGrant {
@@ -342,6 +350,7 @@ fn requests() -> Vec<Request> {
             output_mode: Some(OutputMode::ExitCodeOnly),
             command_pattern: Some("npm *".into()),
             cwd_prefix: Some("/x".into()),
+            host: Some("*".into()),
             note: None,
         },
         Request::ListItems {
@@ -624,6 +633,12 @@ fn responses() -> Vec<Response> {
                     agent_type: Some("codex".into()),
                     proposed_scope: Vec::new(),
                     proposed_unresolved: vec!["folder:alice/x".into()],
+                    relay: Some(RelayInfo {
+                        host: "build-1".into(),
+                        user: "ci".into(),
+                        machine_id: "abc".into(),
+                    }),
+                    fingerprint: Some("SHA256:abc".into()),
                 }),
             ],
         },
@@ -641,6 +656,7 @@ fn responses() -> Vec<Response> {
                 scope: Vec::new(),
                 show_uri_hosts: false,
                 restrict_requests: false,
+                relay: None,
             }],
         },
         Response::GrantUpdated {
@@ -810,6 +826,9 @@ fn handshake_roundtrips() {
         },
         Role::Approver,
         Role::Pairing,
+        Role::Relay {
+            relay_id: AgentId::new(),
+        },
     ] {
         roundtrip(&HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
@@ -941,6 +960,7 @@ fn agent_info_has_no_token_hash() {
         project: None,
         agent_type: None,
         scope: Default::default(),
+        relay: None,
     };
     let info = AgentInfo {
         id: a.id,
@@ -955,6 +975,7 @@ fn agent_info_has_no_token_hash() {
         scope: Vec::new(),
         show_uri_hosts: false,
         restrict_requests: false,
+        relay: None,
     };
     assert!(
         !serde_json::to_string(&info)
@@ -1099,4 +1120,71 @@ fn multi_part_wire_shape_and_defaults() {
     }))
     .unwrap();
     assert!(matches!(r, Response::AccessGranted { parts, .. } if parts.is_empty()));
+}
+
+fn relay_hello() -> RelayHello {
+    RelayHello {
+        relay_host: "build-1".into(),
+        relay_user: "ci".into(),
+        relay_machine_id: "m1".into(),
+        relay_socket_inode: 42,
+        peer: RelayPeer {
+            pid: 7,
+            uid: 1000,
+            exe: Some("/usr/bin/sesa".into()),
+            cmdline: vec!["sesa".into(), "run".into()],
+            cwd: Some("/srv/app".into()),
+            chain: vec![RelayProc {
+                pid: 7,
+                exe: Some("/usr/bin/sesa".into()),
+                cmdline: vec!["sesa".into()],
+            }],
+            project: Some("/srv/app".into()),
+        },
+    }
+}
+
+#[test]
+fn relay_hello_roundtrip_and_canonical_is_stable() {
+    let h = relay_hello();
+    roundtrip(&h);
+    roundtrip(&ClientAuth::Relay {
+        relay_id: AgentId::new(),
+        hello: h.clone(),
+    });
+    let again: RelayHello = serde_json::from_slice(&h.canonical()).unwrap();
+    assert_eq!(again.canonical(), h.canonical());
+}
+
+#[test]
+fn relay_message_covers_challenge_and_every_hello_field() {
+    let h = relay_hello();
+    let base = relay_message(b"chal", &h);
+    assert!(base.starts_with(RELAY_DOMAIN));
+    assert_ne!(base, relay_message(b"chaL", &h));
+    let mut h2 = h.clone();
+    h2.relay_host = "evil".into();
+    assert_ne!(base, relay_message(b"chal", &h2));
+    let mut h3 = h.clone();
+    h3.peer.cwd = Some("/other".into());
+    assert_ne!(base, relay_message(b"chal", &h3));
+    let mut h4 = h.clone();
+    h4.relay_socket_inode = 43;
+    assert_ne!(base, relay_message(b"chal", &h4));
+}
+
+#[test]
+fn relay_hello_validation_and_fingerprint() {
+    let mut h = relay_hello();
+    assert!(h.validate().is_ok());
+    h.relay_host = "a\nb".into();
+    assert!(h.validate().is_err());
+    let mut h = relay_hello();
+    h.peer.chain = vec![h.peer.chain[0].clone(); MAX_RELAY_CHAIN + 1];
+    assert!(h.validate().is_err());
+    let fp = key_fingerprint("AAAA");
+    assert!(fp.starts_with("SHA256:") && !fp.ends_with('='));
+    let rc = relay_hello().remote_caller(AgentId::new());
+    assert_eq!(rc.relay_host, "build-1");
+    assert_eq!(rc.chain.len(), 1);
 }

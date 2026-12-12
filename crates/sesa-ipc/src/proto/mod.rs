@@ -6,6 +6,7 @@
 //! Which requests a connection may use depends on its [`Role`]; the server enforces it.
 
 pub mod frame;
+pub mod relay;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -31,6 +32,9 @@ use sesa_core::secret::{
 use uuid::Uuid;
 
 pub use frame::{FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, write_frame};
+pub use relay::{
+    MAX_RELAY_CHAIN, RELAY_DOMAIN, RelayHello, RelayPeer, RelayProc, key_fingerprint, relay_message,
+};
 
 /// Current protocol version. Version 2 adds the Ed25519 challenge-response handshake
 /// ([`ClientAuth::Ed25519`], [`HelloReply::Challenge`], [`ClientProof`]); version 1 clients
@@ -136,6 +140,14 @@ pub enum ClientAuth {
     /// Paired agent with an Ed25519 key (protocol v2): the server answers with a
     /// [`HelloReply::Challenge`] and expects a [`ClientProof`].
     Ed25519 { agent_id: AgentId },
+    /// A paired relay forwarding the connection of a remote agent (ADR 0016): the server
+    /// answers with a [`HelloReply::Challenge`] and expects a [`ClientProof`] over
+    /// [`relay_message`]. After `Accepted` the connection carries the agent's own
+    /// [`ClientHello`] (never `Approver`: refused over a relay).
+    Relay {
+        relay_id: AgentId,
+        hello: RelayHello,
+    },
 }
 
 /// Second client frame of the Ed25519 handshake.
@@ -155,9 +167,15 @@ pub struct ClientHello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Role {
-    Agent { agent_id: AgentId },
+    Agent {
+        agent_id: AgentId,
+    },
     Approver,
     Pairing,
+    /// Authenticated relay; the next frame is the forwarded agent's [`ClientHello`].
+    Relay {
+        relay_id: AgentId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +221,8 @@ pub enum ErrorCode {
     RateLimited,
     Unsupported,
     Internal,
+    /// Daemon or upstream not reachable (relay without an active SSH forward).
+    Unavailable,
 }
 
 /// Handle of a grant as shown to an agent: no values, no internal ids beyond the grant id.
@@ -312,6 +332,9 @@ pub struct AgentInfo {
     /// Access requests outside the scope are denied.
     #[serde(default)]
     pub restrict_requests: bool,
+    /// Set for a paired relay (ADR 0016); such a record is not an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<sesa_core::model::RelayInfo>,
 }
 
 /// A scope entry with the names it resolves to now (ADR 0011).
@@ -662,6 +685,12 @@ pub enum PendingKind {
         /// Proposed entries that could not be resolved (shown as typed).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         proposed_unresolved: Vec<String>,
+        /// Set when a relay asks to be registered (ADR 0016): the claimed identity (self
+        /// reported) and the fingerprint of its public key (compare it on the remote host).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<sesa_core::model::RelayInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<String>,
     },
 }
 
@@ -958,6 +987,9 @@ pub enum Request {
         /// edit them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scope: Vec<String>,
+        /// A relay asks to be registered instead of an agent (needs `public_key`; ADR 0016).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<sesa_core::model::RelayInfo>,
     },
     /// Pairing role: wait for the approval of a pairing request.
     PairWait {
@@ -1210,6 +1242,9 @@ pub enum Request {
         command_pattern: Option<String>,
         #[serde(default)]
         cwd_prefix: Option<PathBuf>,
+        /// Host binding (relay host or `*`); default: the agent's own host binding.
+        #[serde(default)]
+        host: Option<String>,
         /// `reprompt-confirmed` for items that require a master password re-prompt.
         #[serde(default)]
         note: Option<String>,
@@ -1324,6 +1359,14 @@ pub struct GrantChanges {
         skip_serializing_if = "Option::is_none"
     )]
     pub cwd_prefix: Option<Option<PathBuf>>,
+    /// Host binding: the relay host a remote grant is bound to; `Some(Some("*"))` widens it to
+    /// every caller, `Some(None)` limits the grant to local callers.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub host: Option<Option<String>>,
 }
 
 impl GrantChanges {

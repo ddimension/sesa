@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent remote relaypair)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
@@ -138,6 +138,13 @@ for theme in light dark; do
     # sends list (P2.12): section on the Grants page, empty state
     shot "dash-sends-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&fewgrants&theme=$theme"
     shot "dash-sends-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&nosends&theme=$theme"
+    # remote via SSH relay (P3.1): remote-bound / any-host grants, relay agent records, remote marker in the activity list
+    shot "dash-grants-remote-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-13&theme=$theme"
+    shot "dash-grants-anyhost-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-14&theme=$theme"
+    shot "dash-grants-remote-dup-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&dup=grant-13&theme=$theme"
+    shot "dash-grants-remote-list-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&remotelist&theme=$theme"
+    shot "dash-agents-remote-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&remotelist&theme=$theme"
+    shot "dash-activity-remote-$size-$theme" "${size%x*}" "${size#*x}" "page=activity&remotelist&theme=$theme"
     shot "dash-grants-dup-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&dup=grant-1&theme=$theme"
   done
 done

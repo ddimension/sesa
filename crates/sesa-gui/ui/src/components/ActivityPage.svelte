@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Store } from '../lib/store.svelte';
   import { auditLine, ts } from '../lib/format';
+  import { remoteHostOf } from '../lib/grants';
 
   let { store }: { store: Store } = $props();
 </script>
@@ -19,10 +20,14 @@
         <tr>
           <td class="muted cut">{ts(e.timestamp)}</td>
           <td class="cut" title={auditLine(e)}>{auditLine(e)}</td>
-          <td class="muted cut" title={e.caller ?? ''}>{e.caller ?? ''}</td>
+          <td class="muted cut" title={e.caller ?? ''}>{#if remoteHostOf(e.caller ?? '') !== null}<span class="pill rem" title="Remote caller: process details are reported by the relay, not verified">remote</span> {/if}{e.caller ?? ''}</td>
         </tr>
       {/each}
     </tbody>
   </table>
   </div>
 {/if}
+
+<style>
+  .pill.rem { font-size: .75rem; padding: 0 .4rem; color: var(--danger); }
+</style>

@@ -17,6 +17,8 @@ Closing a window does not quit the app; **Quit** in the tray menu does. A second
 
 The window shows: agent name and id, anchor process, direct caller (exe, pid, uid), working directory, host (`REMOTE` marker), item and account, requested mapping (target names and selectors only, never values), the command the agent wants to run, the reason, and why the prompt appears (`no grant`, `lease expired`, `fields not covered`, `command not covered`, ...). Strings supplied by agents are stripped of control characters. Reveal requests are highlighted and need an extra checkbox.
 
+Requests that come through a relay (P3.1, [ADR 0016](adr/0016-ssh-relay.md)) carry a danger-colored marker `remote: <host>` and a block "reported by relay (unverified)" with the relay user, working directory, project and the reported process chain. The approval offers the host binding: by default the grant (and a pairing agent) is bound to that relay host, the option "allow from any host" widens it to `*`. A relay pairing request shows host, user and machine id as reported by the relay and the key fingerprint `SHA256:...` (compare with `sesa relay status` on the remote host); it never offers approver rights. Decide on host, item and reason: the process data is not verified. Guide: [integration/remote-ssh.md](integration/remote-ssh.md).
+
 Controls:
 
 - **Duration:** once, 15 min, 1 h (default), 8 h, 1 d, 7 d, 30 d, unlimited (unlimited needs an extra confirmation checkbox; the backend refuses it without confirmation).
@@ -83,12 +85,16 @@ Table with agent, item (and reason), account/server, mapping targets (names only
 
 `exec` grants (remembered approvals of capture-only commands, `Grant.kind = exec`) are listed in the same table with an `exec` pill instead of an item (no account, targets or output), can be edited (duration, reason, command pattern which must not be empty, working-directory prefix; no mapping or output mode) and revoked; they cannot be duplicated. They never grant secret access.
 
+Host binding (P3.1): the table and the grant editor show it as `remote: build-1`, `any host` or `local only`; the editor can change it (bind to a host, any host, local only). Activity entries from remote callers carry a remote marker.
+
 ### Sends (P2.12)
 
 Below the grants table: the Sends created through sesa (`list_sends`, newest first; metadata only, the URL and key are never stored). Columns: item, type pill (`text`/`file`), fields (labels, or the attachment name), recipient hint, state pill (`active`, `expired`, `exhausted`, `revoked`, `gone`), accesses `n/max` (`?/max` when the server did not report a count), password yes/no, agent, created, expires, and **Revoke** for active Sends (confirmation dialog; `revoke_send` deletes the Send on the server, the link stops working at once). The list is loaded when the page opens, after a revoke, with **Refresh** and on audit events. Empty state: "No Sends created yet. An agent needs your approval for every Send." The Activity page shows the audit kinds `send_created` ("send link created") and `send_revoked` ("send link revoked").
 
 ### Agents
 Name, short id, auth (`ed25519` key pairing or `bearer` token), renew interval, lease expiry, number of active grants. *Last seen* is shown as n/a: the daemon does not record it. **Renew interval** opens a dialog (`<n>[smhd]`, 1 minute to 30 days, presets 5m/15m/1h/4h/1d/7d/30d; the policy maximum is enforced by the daemon). **Remove** revokes all grants of the agent (daemon semantics, mirror updated) after a confirmation. The page shows the pairing hint `sesa pair --name <name>`.
+
+Relay records (P3.1, [ADR 0016](adr/0016-ssh-relay.md)) are marked as relays (host, user); agents bound to a host show the host. Removing a relay record revokes the relay.
 
 ### Items and the field picker
 Left: a tree **server > account > personal / organization > collection > item > fields** with a search box (matches at any level and keeps the path; a matching container keeps its whole subtree). Only names and types are shown (`password, secret`, `custom`, ...), never values; `agent_*` fields and `*` are hidden. Account nodes show the lock state; a locked or logged-out account has a **Log in** button (login dialog below).

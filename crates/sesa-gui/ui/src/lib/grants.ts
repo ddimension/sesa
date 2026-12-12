@@ -114,3 +114,37 @@ export function handleText(h: GrantHandle): string {
   const exp = h.once ? 'once' : h.expires_at === null ? 'unlimited' : `until ${new Date(h.expires_at).toLocaleString()}`;
   return `${h.targets.join(', ')} · ${h.command_pattern ?? 'any command'} · ${outputLabel(h.output_mode)} · ${exp}`;
 }
+
+/** Host binding as text: `local only`, `any host` or `remote: <host>`. */
+export function hostLabel(host: string | null | undefined): string {
+  return host == null || host === '' ? 'local only' : host === '*' ? 'any host' : `remote: ${host}`;
+}
+
+/** Short pill text, empty for the common local-only case. */
+export function hostPill(host: string | null | undefined): string {
+  return host == null || host === '' ? '' : host === '*' ? 'any host' : `remote: ${host}`;
+}
+
+export interface HostOption {
+  /** `''` = local only / default, `*` = any host, otherwise a relay host. */
+  value: string;
+  label: string;
+}
+
+/**
+ * Choices for the host binding: the grant's bound host (kept), any host, and local only
+ * (`create` = new grant: the empty choice means "default of the daemon" instead).
+ */
+export function hostOptions(orig: string | null | undefined, create: boolean): HostOption[] {
+  const out: HostOption[] = [];
+  if (orig && orig !== '*') out.push({ value: orig, label: `Bound to host ${orig}` });
+  out.push({ value: '*', label: 'Any host (widen)' });
+  out.push({ value: '', label: create ? 'Default (like the agent)' : 'Local only' });
+  return out;
+}
+
+/** The audit caller summary marks remote callers with `[remote: <host>]`. */
+export function remoteHostOf(caller: string): string | null {
+  const m = /\[remote: ([^\]]*)\]/.exec(caller);
+  return m ? m[1] : null;
+}

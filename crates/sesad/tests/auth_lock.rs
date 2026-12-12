@@ -45,6 +45,7 @@ async fn pair_key(h: &H, ap: &mut Client, name: &str, k: &SigningKey) -> AgentId
             project: None,
             agent_type: None,
             scope: Vec::new(),
+            relay: None,
         })
         .await
     else {
@@ -215,6 +216,7 @@ async fn invalid_public_key_rejected() {
             project: None,
             agent_type: None,
             scope: Vec::new(),
+            relay: None,
         })
         .await;
     assert!(matches!(

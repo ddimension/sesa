@@ -195,3 +195,14 @@ url_to_agent = false    # default false: the URL goes only to the approver
 - **Login with device:** `unlock = ["password", "device"]` per account, `device_login_timeout_secs` (default 300) globally.
 - **Keyring:** the remember token is stored in the Secret Service (service `sesa`, key `remember-token:<instance>:<account>`). Without a keyring (headless) it falls back to `devices/<account>.json` with a log warning; an existing file token is migrated and the file copy removed after a successful write. `SESA_KEYRING=off` forces the file (used by the e2e script).
 - Token requests are logged (`token request`, grant type only) to make "no login needed" testable.
+
+## Remote relay (P3.1)
+
+Relay mode runs on a remote host and forwards agent connections to the laptop daemon over an SSH-forwarded socket; setup and troubleshooting: [integration/remote-ssh.md](integration/remote-ssh.md), design: [ADR 0016](adr/0016-ssh-relay.md).
+
+- **Start.** Put `[relay]` in the remote `config.toml` ([example](examples/config.toml)); the `sesa` CLI then autostarts `sesad --relay` (same switches as the daemon autostart, log `<state dir>/sesad.log`). Alternatively a systemd user unit with `ExecStart=sesad --relay`, `Restart=on-failure` and `RuntimeDirectory=sesa` (example in the guide). Check with `sesa relay status`.
+- **State.** Only `<config dir>/relay.key` (0600) and the config; no vault, no database. Local socket `$XDG_RUNTIME_DIR/sesa/sesad.sock`, upstream `upstream.sock` next to it (`[relay] upstream`).
+- **Forward.** The laptop opens `ssh -R <remote upstream.sock>:<laptop sesad.sock>`; the remote sshd needs `StreamLocalBindUnlink yes` (stale socket) and `AllowStreamLocalForwarding yes` (default). Without an active forward agents get `no upstream (ssh session with RemoteForward not active)`; work resumes with the next connection once the forward is back.
+- **Revocation.** On the laptop `sesa agents remove <relay id>`; new connections of that relay are refused.
+- **Key rotation.** On the remote host `sesa relay pair --force`, approve on the laptop (compare the fingerprint), then remove the old relay record on the laptop.
+- **Versions.** Keep `sesad` on both sides at the same version (the CLI warns about a different daemon version only for a local daemon).

@@ -62,6 +62,7 @@ async fn t01_pairing() {
             project: None,
             agent_type: None,
             scope: Vec::new(),
+            relay: None,
         })
         .await
     else {
@@ -145,6 +146,7 @@ async fn t01b_pairing_rate_limit() {
                 project: None,
                 agent_type: None,
                 scope: Vec::new(),
+                relay: None,
             })
             .await;
         assert!(matches!(r, Response::PairPending { .. }), "{r:?}");
@@ -156,6 +158,7 @@ async fn t01b_pairing_rate_limit() {
             project: None,
             agent_type: None,
             scope: Vec::new(),
+            relay: None
         })
         .await,
         Response::Error {
@@ -1067,6 +1070,7 @@ async fn t20_update_grant_attributes_and_mirror() {
             output_mode: Some(sesa_core::model::OutputMode::ExitCodeOnly),
             command_pattern: Some(Some("psql *".into())),
             cwd_prefix: Some(Some("/work".into())),
+            host: None,
         },
     )
     .await;
@@ -1930,6 +1934,7 @@ async fn t39_create_grant_and_validation() {
         output_mode: Some(OutputMode::ExitCodeOnly),
         command_pattern: Some("psql *".into()),
         cwd_prefix: None,
+        host: None,
         note: None,
     };
     // rejected like an access request: empty/missing fields, unknown item, agent fields, no reason
@@ -1973,6 +1978,7 @@ async fn t39_create_grant_and_validation() {
             output_mode: None,
             command_pattern: None,
             cwd_prefix: None,
+            host: None,
             note: None,
         })
         .await;

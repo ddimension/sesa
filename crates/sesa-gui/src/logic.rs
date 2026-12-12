@@ -62,6 +62,10 @@ pub struct DecideInput {
     /// would apply the agent's own proposal).
     #[serde(default)]
     pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
+    /// Host binding of the new grant/agent: `*` widens a remote request to any host. `None`
+    /// keeps the daemon's default (bound to the relay host for remote requests).
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -114,6 +118,15 @@ impl DecideInput {
             })
             .collect::<Result<_, String>>()?;
         d.output_mode = self.output_mode;
+        d.bindings = self
+            .host
+            .map(|h| h.trim().to_owned())
+            .filter(|h| !h.is_empty())
+            .map(|h| sesa_core::model::Bindings {
+                cwd_prefix: None,
+                anchor_exe: None,
+                host: Some(h),
+            });
         d.command_pattern = self
             .command_pattern
             .map(|p| p.trim().to_owned())
@@ -583,6 +596,7 @@ mod tests {
                 anchor_label: None,
                 host: None,
                 remote: false,
+                relay: None,
             },
             created_at: Utc::now(),
             expires_at: Utc::now(),
@@ -640,6 +654,7 @@ mod tests {
             item: None,
             reprompt_names: vec![],
             scope: None,
+            host: None,
         }
     }
 
