@@ -40,6 +40,9 @@ A mapped field that is empty or does not exist is rejected immediately, before a
 | `pending` | pending requests |
 | `decide <id> --approve\|--deny [--duration D] [--renew R] [--mapping M] [--note N] [--output-mode masked\|exit-code-only\|none] [--command-pattern GLOB]` | headless decision (`--output-mode`: what the agent may see of command output; `--command-pattern`: bind the grant to commands matching the glob, see below); durations `once`, `15m`, `1h`, `8h`, `1d`, `7d`, `30d`, `unlimited`; default `1h`; reprompt items need `--note reprompt-confirmed` |
 | `grants [--agent A]`, `revoke <grant-id>` | list/revoke grants |
+| `grants add --agent NAME --item REF --map M [--reason R] [--expires DUR] [--output MODE] [--command-pattern P] [--cwd-prefix DIR]` | create a grant for an agent without a request (approver; validated like an access: empty/missing fields rejected); prints the grant |
+| `grants duplicate <grant-id> [--agent --item --map --reason --expires --output --command-pattern --cwd-prefix]` | create a copy of a grant with the given changes (independent grant, the original stays) |
+| `approve <request-id> --item REF --map M [--duration D ...]` | headless approval of an item-less request (`pick_item`): the approver names item and mapping; `decide <id> --approve --item REF --map M [--extend GRANT-ID]` does the same. `--extend` extends an existing grant instead of creating a new one |
 | `grants edit <grant-id> [--expires DUR\|once\|unlimited] [--map M] [--reason R] [--output masked\|exit-code-only\|none] [--command-pattern P \| --clear-command-pattern] [--cwd-prefix DIR \| --clear-cwd-prefix]` | edit an active grant (approver); prints the updated grant. Without flags on a terminal every attribute is prompted with the current value as default. `--expires` counts from now; a new expiry reactivates a grant whose time limit has passed; revoked/consumed grants cannot be edited. The mapping is validated against the item like an access request (empty/missing fields and `agent_*` are rejected). `unlimited` asks for the typed confirmation on a terminal and is subject to `allow_unlimited`/`max_grant` of the policy |
 | `agents`, `agents remove <id\|name>`, `agents renew-interval <id\|name> <dur>` | manage agents |
 | `log [-n N] [--follow]` | audit log |
@@ -49,7 +52,7 @@ A mapped field that is empty or does not exist is rejected immediately, before a
 
 ### Interactive approver (`sesa approve`)
 
-Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. Keys are ignored for 1 s after a request is displayed. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
+Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). Keys are ignored for 1 s after a request is displayed. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
 
 ## Field picker and profiles
 
@@ -82,12 +85,14 @@ The configuration is edited with comments preserved, validated (`sesa-core`), wr
 sesa pair --name my-agent [--key-file F] [--force]          # Ed25519: creates agents/my-agent.key (0600), waits for approval, stores the agent id
 sesa pair --name my-agent --bearer [--token-file F | --print-token]   # old behavior: bearer token (0600) or printed
 sesa mcp  [--agent NAME | --key-file F | --token-file F]
-sesa run  --item REF --map M --reason "why" [--no-mask] [--no-wait] -- CMD ARGS...
+sesa run  --item REF --map M --reason "why" [--no-mask] [--no-wait] [--quiet] -- CMD ARGS...
+sesa run  --grant ID -- CMD ARGS...                 # reuse an approval by its grant id
+sesa run  --map DB_USER,DB_PASS --hint netbox --reason R -- CMD   # item-less: the approver picks the item
 sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
 sesa renew | sesa my-grants
 ```
 
-`REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
+`sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
 
 `sesa get` uses reveal mode: denied unless `policy.allow_reveal = true` (exit 3). `--format env` prints shell-quoted `KEY='value'` lines; `--json` forces JSON.
 
@@ -106,7 +111,9 @@ sesa renew | sesa my-grants
 Child output is filtered through the masker (`sesa_client::masker`, reused by the MCP server) that replaces matches with `<concealed by sesa>`:
 
 - exact value and whitespace-trimmed value; base64 (standard and URL-safe, padded/unpadded, all three byte alignments; shifted alignments may leave the last character visible), hex (lower/upper), percent-encoding (also `+` for space), JSON string form;
-- matches split across read chunks are found (rolling buffer of the longest pattern); overlapping matches become one marker;
+- all patterns are matched in one pass (Aho-Corasick, about 550 MiB/s for 4 secrets versus 5.5 MiB/s for the former per-byte scan; see `crates/sesa-client/benches/masker.rs`); overlapping matches become one marker;
+- matches split across read chunks are found. **Hold-back rule:** only the trailing bytes of a chunk that are a proper prefix of some secret pattern (usually none) are withheld until the next chunk or end of stream; a prompt such as `Password: ` is therefore shown immediately. If output literally ends in such a prefix it appears with the next output or at EOF (masked if it was a secret, unchanged otherwise);
+- stdout and stderr are pumped by separate concurrent tasks (64 KiB reads, one flush per written chunk); with `--no-mask` the child inherits the file descriptors directly. `exit-code-only`/`none` skip masking and just drain the output; MCP capture stops masking once the cap is reached (the rest is drained);
 - values shorter than 4 characters are not masked (a warning is printed once); encodings with a stable core shorter than 8 characters are skipped;
 - limits: reversed, partial, otherwise transformed or file-written output is not caught. Masking is a guard against accidental leakage, not a boundary (see the [threat model](security/threat-model.md)). `--no-mask` disables it.
 

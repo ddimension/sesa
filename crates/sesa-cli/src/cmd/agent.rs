@@ -3,6 +3,7 @@
 use sesa_client::exec::{self, ExecCommand, ExecError, ExecResult, ExecSpec};
 use sesa_client::proto::ClientKind;
 use sesa_client::{AccessOutcome, AccessParams, AgentKey, Client, PairOutcome, SecretValue};
+use sesa_core::ids::GrantId;
 use sesa_core::model::AccessMode;
 use tokio::io::AsyncWriteExt;
 
@@ -96,9 +97,24 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
 }
 
 struct Spec {
-    item: String,
+    /// `None` with a grant handle or for an item-less request.
+    item: Option<String>,
+    /// Mapping; for an item-less request the wanted targets.
     map: String,
+    grant: Option<GrantId>,
+    hint: Option<String>,
     reason: String,
+}
+
+impl Spec {
+    /// What `sesa: requesting ...` names.
+    fn subject(&self) -> String {
+        match (&self.grant, &self.item) {
+            (Some(g), _) => format!("grant {g}"),
+            (None, Some(i)) => i.clone(),
+            (None, None) => "an item to be picked by the approver".to_owned(),
+        }
+    }
 }
 
 fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
@@ -107,22 +123,61 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
         .as_ref()
         .map(|n| profile::load(&ctx.config_dir(), n))
         .transpose()?;
+    let grant: Option<GrantId> = a
+        .grant
+        .as_deref()
+        .map(|g| {
+            g.trim()
+                .parse()
+                .map_err(|_| CliError::err("--grant needs a grant id (a UUID)"))
+        })
+        .transpose()?;
+    let reason = if a.reason.is_empty() {
+        prof.as_ref()
+            .and_then(|p| p.reason.clone())
+            .unwrap_or_default()
+    } else {
+        a.reason.clone()
+    };
+    if grant.is_some() {
+        if a.item.is_some() || a.map.is_some() || a.profile.is_some() || a.hint.is_some() {
+            return Err(CliError::err(
+                "--grant names everything (item, fields, command pattern); do not combine it with --item/--map/--profile/--hint",
+            ));
+        }
+        return Ok(Spec {
+            item: None,
+            map: String::new(),
+            grant,
+            hint: None,
+            reason,
+        });
+    }
     let item = a
         .item
         .clone()
-        .or_else(|| prof.as_ref().map(|p| p.item.clone()))
-        .ok_or_else(|| CliError::err("--item (or --profile) is required"))?;
+        .or_else(|| prof.as_ref().map(|p| p.item.clone()));
     let map = a
         .map
         .clone()
         .or_else(|| prof.as_ref().map(|p| p.map.clone()))
-        .ok_or_else(|| CliError::err("--map (or --profile) is required"))?;
-    let reason = if a.reason.is_empty() {
-        prof.and_then(|p| p.reason).unwrap_or_default()
-    } else {
-        a.reason.clone()
-    };
-    Ok(Spec { item, map, reason })
+        .ok_or_else(|| CliError::err("--map (or --profile, or --grant) is required"))?;
+    if item.is_none() {
+        // Item-less: the map only names the wanted targets (and optional field hints).
+        sesa_core::mapping::parse_targets(&map).map_err(|e| {
+            CliError::err(format!("--map without --item must list target names: {e}"))
+                .hint("e.g. --map DB_USER,DB_PASS or --map DB_PASS=password; or give --item")
+        })?;
+    } else if a.hint.is_some() {
+        return Err(CliError::err("--hint is only for requests without --item"));
+    }
+    Ok(Spec {
+        item,
+        map,
+        grant: None,
+        hint: a.hint.clone(),
+        reason,
+    })
 }
 
 enum Obtained {
@@ -130,16 +185,26 @@ enum Obtained {
     Exit(u8),
 }
 
+fn rejected(code: sesa_core::policy::GrantRejection, reason: &str) -> CliError {
+    CliError::new(
+        EXIT_DENIED,
+        format!("grant rejected ({}): {reason}", code.as_str()),
+    )
+    .hint("request access again: `sesa run --item ITEM --map MAP ...` or `sesa run --map TARGETS --hint WORDS ...`")
+}
+
 async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> Res<Obtained> {
     let s = spec(ctx, a)?;
     let c = ctx.agent(&a.token).await?;
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
-        s.item
+        s.subject()
     );
     let params = AccessParams {
         item: s.item,
         mapping: s.map,
+        grant: s.grant,
+        hint: s.hint,
         reason: s.reason,
         mode,
         wait: !no_wait,
@@ -153,6 +218,7 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
     };
     match out {
         AccessOutcome::Granted { values, .. } => Ok(Obtained::Values(values)),
+        AccessOutcome::GrantRejected { code, reason } => Err(rejected(code, &reason)),
         AccessOutcome::Pending { request_id } => {
             if ctx.json {
                 print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
@@ -177,14 +243,14 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     let c = ctx.agent(&a.access.token).await?;
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
-        s.item
+        s.subject()
     );
-    let mut es = ExecSpec::new(
-        s.item,
-        s.map,
-        s.reason,
-        ExecCommand::Argv(a.command.clone()),
-    );
+    let command = ExecCommand::Argv(a.command.clone());
+    let mut es = match (s.grant, s.item) {
+        (Some(g), _) => ExecSpec::for_grant(g, s.reason, command),
+        (None, Some(item)) => ExecSpec::new(item, s.map, s.reason, command),
+        (None, None) => ExecSpec::itemless(s.map, s.hint, s.reason, command),
+    };
     es.mask = !a.no_mask;
     es.wait = !a.no_wait;
     let res = exec::run_with_secrets(&c, es).await.map_err(|e| match e {
@@ -194,6 +260,10 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     })?;
     match res {
         ExecResult::Ran(o) => {
+            // The handle goes to stderr only: stdout belongs to the command.
+            if !a.quiet {
+                eprintln!("sesa: grant {}", o.grant_id);
+            }
             if !a.no_mask && o.unmasked_short > 0 {
                 eprintln!(
                     "sesa: warning: {} value(s) shorter than {} characters are not masked in the output",
@@ -212,6 +282,7 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
             }
             Ok(EXIT_PENDING)
         }
+        ExecResult::GrantRejected { code, reason } => Err(rejected(code, &reason)),
         ExecResult::Denied { reason } => Err(CliError::new(
             EXIT_DENIED,
             format!("access denied: {reason}"),

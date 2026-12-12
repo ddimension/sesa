@@ -15,6 +15,7 @@ import type {
   ApprovalContext,
   AuditEvent,
   ConnState,
+  CreateGrantInput,
   DaemonEvent,
   DecideInput,
   ListedItem,
@@ -47,6 +48,8 @@ export interface Api {
   revoke(grantId: string): Promise<void>;
   /** Edits an active grant (P2.5b); resolves with the updated grant. */
   updateGrant(grantId: string, changes: GrantChanges): Promise<Grant>;
+  /** Creates a grant for an agent without a request (P2.6b); resolves with the new grant. */
+  createGrant(input: CreateGrantInput): Promise<Grant>;
   listAgents(): Promise<AgentInfo[]>;
   agentSetRenew(agentId: string, renewSecs: number): Promise<void>;
   agentRemove(agentId: string): Promise<void>;

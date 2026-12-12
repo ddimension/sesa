@@ -39,6 +39,8 @@ Or project-wide in `.mcp.json` (no secrets in it; only a token *path*):
 
 Claude Code passes the server `instructions` to the model; the tool descriptions repeat the rules. Optional: add `CLAUDE.md` text from [agent-rules.md](agent-rules.md).
 
+Typical flow with handles: the first `run_with_secrets { item, mapping, reason, command }` is approved and the result contains `grant_id`; later calls use `run_with_secrets { grant: "<id>", reason, command }` without approval. If the item is unknown, call `request_access { targets: ["DB_USER", "DB_PASS=password"], hint: "netbox", reason }`; the user picks item and fields in `sesa approve`. With per-project pairing the ids are kept in `.sesa/agent.toml` and listed by `list_access`.
+
 Optional idea (not implemented): a PostToolUse hook for the `mcp__sesa__run_with_secrets` tool that scans the tool output for known token shapes and redacts it before it enters the context (defence in depth; the output is already masked by sesa).
 
 ## Hook points (sketches)

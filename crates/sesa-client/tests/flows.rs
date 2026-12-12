@@ -146,8 +146,10 @@ async fn ed25519_pairing_key_file_and_connect() {
 
 fn params(mapping: &str, wait: bool) -> AccessParams {
     AccessParams {
-        item: "demo-login".into(),
+        item: Some("demo-login".into()),
         mapping: mapping.into(),
+        grant: None,
+        hint: None,
         reason: "client test".into(),
         mode: AccessMode::Exec,
         wait,
@@ -502,4 +504,116 @@ async fn exec_command_binding_requires_matching_command() {
     s.wait = false;
     let r = run_with_secrets(&agent, s).await.unwrap();
     assert!(matches!(r, ExecResult::Pending { .. }), "{r:?}");
+}
+
+/// Waits for the next access-like approval request and approves it.
+async fn approve_next(
+    approver: &Client,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    item: Option<&str>,
+    mapping: Option<&str>,
+) {
+    let pending = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Event::NewApprovalRequest { pending } = events.recv().await.unwrap()
+                && !matches!(
+                    pending.kind,
+                    sesa_client::proto::PendingKind::Pairing { .. }
+                )
+            {
+                break pending;
+            }
+        }
+    })
+    .await
+    .expect("approval request");
+    let mut d = DecideParams::deny(pending.id);
+    d.approve = true;
+    d.duration = GrantDuration::For(3600);
+    d.item = item.map(str::to_owned);
+    d.mapping = mapping.map(str::to_owned);
+    approver.decide(d).await.unwrap();
+}
+
+#[tokio::test]
+async fn grant_id_is_returned_and_reusable_by_handle() {
+    let h = H::start(MockFactory::new().unlocked()).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let (agent, _) = h.pair(&approver, "handle-agent").await;
+    // first call: approval, response carries the grant id and the item name
+    let a = agent.clone();
+    let first = tokio::spawn(async move {
+        run_with_secrets(&a, shell_spec("test -n \"$DB_PASS\""))
+            .await
+            .unwrap()
+    });
+    approve_next(&approver, &mut events, None, None).await;
+    let ExecResult::Ran(o) = first.await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 0);
+    assert_eq!(o.item_name.as_deref(), Some("demo-login"));
+    let gid = o.grant_id;
+    // second call by handle only: no item, no mapping, no approval
+    let mut spec = ExecSpec::for_grant(
+        gid,
+        "second call".into(),
+        ExecCommand::Shell("test -n \"$DB_PASS\"".into()),
+    );
+    spec.capture = true;
+    let ExecResult::Ran(o2) = run_with_secrets(&agent, spec).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(o2.grant_id, gid);
+    assert_eq!(o2.exit_code, 0);
+    // a revoked handle is rejected with a machine-readable code
+    approver.revoke(gid).await.unwrap();
+    let mut spec = ExecSpec::for_grant(gid, "third".into(), ExecCommand::Shell("true".into()));
+    spec.capture = true;
+    let r = run_with_secrets(&agent, spec).await.unwrap();
+    assert!(
+        matches!(
+            r,
+            ExecResult::GrantRejected {
+                code: sesa_core::policy::GrantRejection::Revoked,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn itemless_exec_gets_grant_id_after_the_approver_picked() {
+    let h = H::start(MockFactory::new().unlocked()).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let (agent, _) = h.pair(&approver, "pick-agent").await;
+    let mut spec = ExecSpec::itemless(
+        "DB_USER,DB_PASS=password".into(),
+        Some("demo".into()),
+        "pick test".into(),
+        ExecCommand::Shell("test -n \"$DB_USER\" && test -n \"$DB_PASS\"".into()),
+    );
+    spec.capture = true;
+    let a = agent.clone();
+    let run = tokio::spawn(async move { run_with_secrets(&a, spec).await.unwrap() });
+    approve_next(
+        &approver,
+        &mut events,
+        Some("vw://home/alice/personal/demo-login"),
+        Some("DB_USER=username,DB_PASS=password"),
+    )
+    .await;
+    let ExecResult::Ran(o) = run.await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 0);
+    assert_eq!(o.item_name.as_deref(), Some("demo-login"));
+    // the grant shows up in the agent's own list with its mapping
+    let g = agent.list_grants().await.unwrap();
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].grant_id, o.grant_id);
+    assert_eq!(g[0].targets, ["DB_USER", "DB_PASS"]);
 }

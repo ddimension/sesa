@@ -16,12 +16,15 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Status => approver::status(&ctx).await,
         Command::Login(a) => approver::login(&ctx, a).await,
         Command::Lock { account } => approver::lock(&ctx, account).await,
-        Command::Approve => approve::run(&ctx).await,
+        Command::Approve(a) if a.request_id.is_some() => approver::approve_headless(&ctx, a).await,
+        Command::Approve(_) => approve::run(&ctx).await,
         Command::Pending => approver::pending(&ctx).await,
         Command::Decide(a) => approver::decide(&ctx, a).await,
         Command::Grants { agent, cmd } => match cmd {
             None => approver::grants(&ctx, agent).await,
             Some(GrantsCmd::Edit(a)) => approver::grant_edit(&ctx, a).await,
+            Some(GrantsCmd::Add(a)) => approver::grant_add(&ctx, a).await,
+            Some(GrantsCmd::Duplicate(a)) => approver::grant_duplicate(&ctx, a).await,
         },
         Command::Revoke { grant_id } => approver::revoke(&ctx, &grant_id).await,
         Command::Agents { cmd } => match cmd.unwrap_or(AgentsCmd::List) {

@@ -225,6 +225,109 @@ impl fmt::Display for GrantFieldValue {
     }
 }
 
+/// Maximum number of finished (revoked, expired, consumed) blocks kept in a field besides the
+/// active ones.
+pub const MAX_FINISHED_BLOCKS: usize = 5;
+
+/// The whole text of an `agent_<name>_<uuid>` field: one block per grant of the agent on the
+/// item. Blocks are separated by a blank line and each starts with `grant: <id>`. A field
+/// written before multiple grants existed holds a single block and parses unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrantFieldDoc {
+    blocks: Vec<GrantFieldValue>,
+}
+
+impl GrantFieldDoc {
+    /// Parses the field text. A new block starts at every `grant:` line (blank lines are
+    /// separators only, so a deleted blank line does not merge two blocks); lines before the
+    /// first `grant:` line form a block of their own.
+    pub fn parse(text: &str) -> Result<Self, GrantFieldError> {
+        let mut blocks: Vec<GrantFieldValue> = Vec::new();
+        for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let (k, v) = l
+                .split_once(':')
+                .ok_or_else(|| GrantFieldError::MalformedLine(l.to_owned()))?;
+            let (k, v) = (k.trim(), v.trim());
+            if k == "grant" || blocks.is_empty() {
+                blocks.push(GrantFieldValue::default());
+            }
+            if let Some(b) = blocks.last_mut() {
+                b.lines.push((k.to_owned(), v.to_owned()));
+            }
+        }
+        Ok(Self { blocks })
+    }
+
+    pub fn blocks(&self) -> &[GrantFieldValue] {
+        &self.blocks
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    fn id_of(b: &GrantFieldValue) -> Option<GrantId> {
+        b.get("grant").and_then(|g| g.parse().ok())
+    }
+
+    /// The block of grant `id`.
+    pub fn block(&self, id: GrantId) -> Option<&GrantFieldValue> {
+        self.blocks.iter().find(|b| Self::id_of(b) == Some(id))
+    }
+
+    /// The block of grant `id`, created (empty, at the end) if missing.
+    pub fn block_mut(&mut self, id: GrantId) -> &mut GrantFieldValue {
+        let i = match self.blocks.iter().position(|b| Self::id_of(b) == Some(id)) {
+            Some(i) => i,
+            None => {
+                self.blocks.push(GrantFieldValue::default());
+                self.blocks.len() - 1
+            }
+        };
+        &mut self.blocks[i]
+    }
+
+    /// Removes the block of grant `id`; true if there was one.
+    pub fn remove_block(&mut self, id: GrantId) -> bool {
+        let n = self.blocks.len();
+        self.blocks.retain(|b| Self::id_of(b) != Some(id));
+        self.blocks.len() != n
+    }
+
+    /// Drops the oldest finished blocks beyond [`MAX_FINISHED_BLOCKS`]; `keep` is never dropped.
+    pub fn prune_finished(&mut self, keep: GrantId) {
+        let finished = |b: &GrantFieldValue| {
+            matches!(b.get("status"), Some("revoked" | "expired" | "consumed"))
+        };
+        let total = self
+            .blocks
+            .iter()
+            .filter(|b| finished(b) && Self::id_of(b) != Some(keep))
+            .count();
+        let mut drop = total.saturating_sub(MAX_FINISHED_BLOCKS);
+        self.blocks.retain(|b| {
+            if drop > 0 && finished(b) && Self::id_of(b) != Some(keep) {
+                drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+impl fmt::Display for GrantFieldDoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, b) in self.blocks.iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n\n")?;
+            }
+            write!(f, "{b}")?;
+        }
+        Ok(())
+    }
+}
+
 /// Everything needed to render a grant into a mirror field.
 pub struct MirrorInput<'a> {
     pub grant: &'a Grant,
@@ -267,14 +370,14 @@ pub struct MirrorView {
 /// Outcome of comparing a grant with the agent fields currently in the vault item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorCheck {
-    /// Field present and not revoked.
+    /// Block present and not revoked.
     Intact,
-    /// The field was deleted (a revocation).
+    /// The whole field of the agent was deleted (a revocation of all its grants on the item).
     FieldMissing,
-    /// `status: revoked` was set (a revocation).
+    /// The block of this grant was deleted from the field (a revocation of this grant).
+    BlockMissing,
+    /// `status: revoked` was set in the block (a revocation).
     StatusRevoked,
-    /// The field belongs to a different (newer) grant of the same agent; not a revocation.
-    Superseded,
     /// The field could not be parsed; do not revoke, surface a warning.
     Unreadable,
 }
@@ -282,7 +385,10 @@ pub enum MirrorCheck {
 impl MirrorCheck {
     /// True if the local grant must be revoked.
     pub fn is_revocation(&self) -> bool {
-        matches!(self, Self::FieldMissing | Self::StatusRevoked)
+        matches!(
+            self,
+            Self::FieldMissing | Self::BlockMissing | Self::StatusRevoked
+        )
     }
 }
 
@@ -296,9 +402,20 @@ pub fn check_mirror(grant: &Grant, agent: &Agent, fields: &[(String, String)]) -
     let Some((_, value)) = found else {
         return MirrorCheck::FieldMissing;
     };
-    match GrantFieldValue::parse(value).and_then(|v| v.view()) {
+    let Ok(doc) = GrantFieldDoc::parse(value) else {
+        return MirrorCheck::Unreadable;
+    };
+    let Some(block) = doc.block(grant.id) else {
+        // A field in which no block has a readable `grant:` line at all is garbage, not a
+        // deliberate deletion of this block.
+        return if doc.blocks().iter().any(|b| b.view().is_ok()) {
+            MirrorCheck::BlockMissing
+        } else {
+            MirrorCheck::Unreadable
+        };
+    };
+    match block.view() {
         Err(_) => MirrorCheck::Unreadable,
-        Ok(v) if v.grant_id != grant.id => MirrorCheck::Superseded,
         Ok(v) if v.status == MirrorStatus::Revoked => MirrorCheck::StatusRevoked,
         Ok(_) => MirrorCheck::Intact,
     }
@@ -515,21 +632,22 @@ mod tests {
         assert_eq!(parse_time("garbage"), None);
     }
 
+    fn block_text(a: &Agent, g: &Grant, off: FixedOffset) -> GrantFieldValue {
+        GrantFieldValue::from_grant(&MirrorInput {
+            grant: g,
+            agent: a,
+            host: None,
+            offset: off,
+            last_renew: None,
+            last_access_ctx: None,
+        })
+    }
+
     #[test]
     fn revocation_detection() {
-        let (a, mut g, off) = fixture();
+        let (a, g, off) = fixture();
         let name = field_name(&a.display_name, a.id);
-        let mk = |g: &Grant| {
-            GrantFieldValue::from_grant(&MirrorInput {
-                grant: g,
-                agent: &a,
-                host: None,
-                offset: off,
-                last_renew: None,
-                last_access_ctx: None,
-            })
-            .to_string()
-        };
+        let mk = |g: &Grant| block_text(&a, g, off).to_string();
         let ok = vec![(name.clone(), mk(&g))];
         assert_eq!(check_mirror(&g, &a, &ok), MirrorCheck::Intact);
         assert_eq!(check_mirror(&g, &a, &[]), MirrorCheck::FieldMissing);
@@ -542,20 +660,109 @@ mod tests {
         edited.status = GrantStatus::Revoked;
         let rev = vec![(name.clone(), mk(&edited))];
         assert_eq!(check_mirror(&g, &a, &rev), MirrorCheck::StatusRevoked);
-        assert!(check_mirror(&g, &a, &rev).is_revocation());
         let bad = vec![(name.clone(), "garbage".to_owned())];
         assert_eq!(check_mirror(&g, &a, &bad), MirrorCheck::Unreadable);
+        let bad2 = vec![(name.clone(), "foo: bar".to_owned())];
+        assert_eq!(check_mirror(&g, &a, &bad2), MirrorCheck::Unreadable);
         assert!(!MirrorCheck::Unreadable.is_revocation());
-        let other = g.id;
-        g.id = GrantId::new();
-        let sup = vec![(
-            name,
-            mk(&{
-                let mut x = g.clone();
-                x.id = other;
-                x
-            }),
-        )];
-        assert_eq!(check_mirror(&g, &a, &sup), MirrorCheck::Superseded);
+        // another grant's block only: this block was deleted
+        let mut other = g.clone();
+        other.id = GrantId::new();
+        let only_other = vec![(name, mk(&other))];
+        assert_eq!(check_mirror(&g, &a, &only_other), MirrorCheck::BlockMissing);
+        assert!(MirrorCheck::BlockMissing.is_revocation());
+    }
+
+    #[test]
+    fn multi_block_roundtrip_and_per_block_revocation() {
+        let (a, g1, off) = fixture();
+        let mut g2 = g1.clone();
+        g2.id = GrantId::new();
+        g2.command_pattern = Some("psql *".into());
+        let mut g3 = g1.clone();
+        g3.id = GrantId::new();
+        let mut doc = GrantFieldDoc::default();
+        for g in [&g1, &g2, &g3] {
+            doc.block_mut(g.id).apply(&MirrorInput {
+                grant: g,
+                agent: &a,
+                host: Some("h"),
+                offset: off,
+                last_renew: None,
+                last_access_ctx: None,
+            });
+        }
+        let text = doc.to_string();
+        // blocks are separated by a blank line and each starts with its grant line
+        assert_eq!(text.matches("\n\ngrant: ").count(), 2, "{text}");
+        assert!(text.starts_with(&format!("grant: {}", g1.id)));
+        assert_eq!(GrantFieldDoc::parse(&text).unwrap(), doc);
+        // a lost blank line does not merge blocks
+        let squeezed = text.replace("\n\n", "\n");
+        assert_eq!(GrantFieldDoc::parse(&squeezed).unwrap().blocks().len(), 3);
+        let name = field_name(&a.display_name, a.id);
+        let check = |g: &Grant, text: &str| check_mirror(g, &a, &[(name.clone(), text.to_owned())]);
+        for g in [&g1, &g2, &g3] {
+            assert_eq!(check(g, &text), MirrorCheck::Intact);
+        }
+        // revoke the middle block by hand: only that grant is affected
+        let mut d = GrantFieldDoc::parse(&text).unwrap();
+        d.block_mut(g2.id).set("status", "revoked");
+        let t2 = d.to_string();
+        assert_eq!(check(&g1, &t2), MirrorCheck::Intact);
+        assert_eq!(check(&g2, &t2), MirrorCheck::StatusRevoked);
+        assert_eq!(check(&g3, &t2), MirrorCheck::Intact);
+        // deleting a block revokes only that grant
+        let mut d = GrantFieldDoc::parse(&text).unwrap();
+        assert!(d.remove_block(g1.id));
+        let t3 = d.to_string();
+        assert_eq!(check(&g1, &t3), MirrorCheck::BlockMissing);
+        assert_eq!(check(&g2, &t3), MirrorCheck::Intact);
+        assert_eq!(check(&g3, &t3), MirrorCheck::Intact);
+    }
+
+    #[test]
+    fn old_single_block_content_parses() {
+        let (a, g, off) = fixture();
+        let old = block_text(&a, &g, off).to_string();
+        let doc = GrantFieldDoc::parse(&old).unwrap();
+        assert_eq!(doc.blocks().len(), 1);
+        assert!(doc.block(g.id).is_some());
+        assert_eq!(doc.to_string(), old);
+        assert!(GrantFieldDoc::parse("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn finished_blocks_are_pruned() {
+        let (a, g, off) = fixture();
+        let mut doc = GrantFieldDoc::default();
+        let mut ids = Vec::new();
+        for _ in 0..(MAX_FINISHED_BLOCKS + 3) {
+            let mut x = g.clone();
+            x.id = GrantId::new();
+            x.status = GrantStatus::Revoked;
+            doc.block_mut(x.id).apply(&MirrorInput {
+                grant: &x,
+                agent: &a,
+                host: None,
+                offset: off,
+                last_renew: None,
+                last_access_ctx: None,
+            });
+            ids.push(x.id);
+        }
+        doc.block_mut(g.id).apply(&MirrorInput {
+            grant: &g,
+            agent: &a,
+            host: None,
+            offset: off,
+            last_renew: None,
+            last_access_ctx: None,
+        });
+        doc.prune_finished(g.id);
+        assert_eq!(doc.blocks().len(), MAX_FINISHED_BLOCKS + 1);
+        assert!(doc.block(g.id).is_some());
+        assert!(doc.block(ids[0]).is_none());
+        assert!(doc.block(*ids.last().unwrap()).is_some());
     }
 }

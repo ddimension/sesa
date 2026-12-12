@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::model::{AccessMode, OutputMode};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::masker::Masker;
 use crate::{AccessOutcome, AccessParams, Client, ENV_AGENT, ENV_TOKEN, ENV_TOKEN_FILE};
@@ -54,8 +54,14 @@ pub fn shell_join(argv: &[String]) -> String {
 
 #[derive(Debug, Clone)]
 pub struct ExecSpec {
-    pub item: String,
+    /// `None` with a `grant` handle or for an item-less request.
+    pub item: Option<String>,
+    /// Mapping; for an item-less request the wanted targets (`NAME` or `NAME=selector`).
     pub mapping: String,
+    /// Use exactly this grant (its item, mapping, command pattern and output mode).
+    pub grant: Option<GrantId>,
+    /// Item-less requests: what the item is about (shown to the approver).
+    pub hint: Option<String>,
     pub reason: String,
     pub command: ExecCommand,
     pub cwd: Option<PathBuf>,
@@ -77,8 +83,10 @@ pub struct ExecSpec {
 impl ExecSpec {
     pub fn new(item: String, mapping: String, reason: String, command: ExecCommand) -> Self {
         Self {
-            item,
+            item: Some(item),
             mapping,
+            grant: None,
+            hint: None,
             reason,
             command,
             cwd: None,
@@ -92,9 +100,35 @@ impl ExecSpec {
     }
 }
 
+impl ExecSpec {
+    /// Uses an existing grant handle.
+    pub fn for_grant(grant: GrantId, reason: String, command: ExecCommand) -> Self {
+        let mut s = Self::new(String::new(), String::new(), reason, command);
+        s.item = None;
+        s.grant = Some(grant);
+        s
+    }
+
+    /// Item-less request: `targets` like `DB_USER,DB_PASS=password`; the approver picks the
+    /// item.
+    pub fn itemless(
+        targets: String,
+        hint: Option<String>,
+        reason: String,
+        command: ExecCommand,
+    ) -> Self {
+        let mut s = Self::new(String::new(), targets, reason, command);
+        s.item = None;
+        s.hint = hint;
+        s
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutcome {
     pub grant_id: GrantId,
+    /// Display name of the item behind the grant.
+    pub item_name: Option<String>,
     /// Exit code (`128+n` after a signal). With [`OutputMode::None`] only 0 or 1.
     pub exit_code: i32,
     /// Masked output (capture mode and [`OutputMode::Masked`] only; otherwise empty).
@@ -111,8 +145,18 @@ pub struct ExecOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecResult {
     Ran(Box<ExecOutcome>),
-    Pending { request_id: RequestId },
-    Denied { reason: String },
+    Pending {
+        request_id: RequestId,
+    },
+    Denied {
+        reason: String,
+    },
+    /// The grant handle cannot be used (`unknown_grant`, `revoked`, `expired`, `consumed`):
+    /// request access again.
+    GrantRejected {
+        code: sesa_core::policy::GrantRejection,
+        reason: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -148,6 +192,8 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
     let params = AccessParams {
         item: spec.item.clone(),
         mapping: spec.mapping.clone(),
+        grant: spec.grant,
+        hint: spec.hint.clone(),
         reason: spec.reason.clone(),
         mode: AccessMode::Exec,
         wait: spec.wait,
@@ -162,13 +208,18 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
     match out {
         AccessOutcome::Pending { request_id } => Ok(ExecResult::Pending { request_id }),
         AccessOutcome::Denied { reason } => Ok(ExecResult::Denied { reason }),
+        AccessOutcome::GrantRejected { code, reason } => {
+            Ok(ExecResult::GrantRejected { code, reason })
+        }
         AccessOutcome::Granted {
             grant_id,
             values,
             output_mode,
+            item_name,
             ..
         } => {
-            let o = execute(&spec, grant_id, &values, output_mode).await?;
+            let mut o = execute(&spec, grant_id, &values, output_mode).await?;
+            o.item_name = item_name;
             Ok(ExecResult::Ran(Box::new(o)))
         }
     }
@@ -290,6 +341,7 @@ async fn execute(
     };
     Ok(ExecOutcome {
         grant_id,
+        item_name: None,
         exit_code,
         stdout: text(0),
         stderr: text(1),
@@ -381,79 +433,171 @@ async fn wait_child(
     }
 }
 
+/// Read buffer size of the output pumps.
+const PUMP_BUF: usize = 64 * 1024;
+
 /// Copies `r` through the masker into the sink; captured bytes are capped at `cap` (the rest
 /// is read and dropped so the child never blocks). Returns `(captured, truncated)`.
 async fn pump<R: AsyncRead + Unpin>(
-    mut r: R,
+    r: R,
     sink: Sink,
     mut m: Masker,
     cap: usize,
 ) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut buf = vec![0u8; 8192];
+    pump_with(r, sink, &mut m, cap).await
+}
+
+enum Dest {
+    Capture,
+    Stdout(tokio::io::Stdout),
+    Stderr(tokio::io::Stderr),
+}
+
+async fn pump_with<R: AsyncRead + Unpin>(
+    mut r: R,
+    sink: Sink,
+    m: &mut Masker,
+    cap: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut buf = vec![0u8; PUMP_BUF];
+    let mut dest = match sink {
+        Sink::Discard => {
+            // Nothing is shown: no masking, just drain so the child never blocks.
+            while r.read(&mut buf).await? != 0 {}
+            return Ok((Vec::new(), false));
+        }
+        Sink::Capture => Dest::Capture,
+        Sink::Stdout => Dest::Stdout(tokio::io::stdout()),
+        Sink::Stderr => Dest::Stderr(tokio::io::stderr()),
+    };
     let mut kept = Vec::new();
     let mut truncated = false;
-    let mut so = tokio::io::stdout();
-    let mut se = tokio::io::stderr();
+    let mut out = Vec::with_capacity(PUMP_BUF);
     loop {
         let n = r.read(&mut buf).await?;
         if n == 0 {
             break;
         }
-        let out = m.feed(&buf[..n]);
-        emit(
-            &sink,
-            &out,
-            &mut kept,
-            cap,
-            &mut truncated,
-            &mut so,
-            &mut se,
-        )
-        .await?;
+        if truncated {
+            // Capture cap reached: keep draining, skip the masking work.
+            continue;
+        }
+        if m.is_empty() {
+            emit(&mut dest, &buf[..n], &mut kept, cap, &mut truncated).await?;
+        } else {
+            out.clear();
+            m.feed_into(&buf[..n], &mut out);
+            emit(&mut dest, &out, &mut kept, cap, &mut truncated).await?;
+        }
     }
-    let rest = m.finish();
-    emit(
-        &sink,
-        &rest,
-        &mut kept,
-        cap,
-        &mut truncated,
-        &mut so,
-        &mut se,
-    )
-    .await?;
+    if !truncated {
+        out.clear();
+        m.finish_into(&mut out);
+        emit(&mut dest, &out, &mut kept, cap, &mut truncated).await?;
+    }
     Ok((kept, truncated))
 }
 
 async fn emit(
-    sink: &Sink,
+    dest: &mut Dest,
     out: &[u8],
     kept: &mut Vec<u8>,
     cap: usize,
     truncated: &mut bool,
-    so: &mut (impl AsyncWrite + Unpin),
-    se: &mut (impl AsyncWrite + Unpin),
 ) -> std::io::Result<()> {
     if out.is_empty() {
         return Ok(());
     }
-    match sink {
-        Sink::Discard => {}
-        Sink::Capture => {
+    match dest {
+        Dest::Capture => {
             let room = cap.saturating_sub(kept.len());
             if out.len() > room {
                 *truncated = true;
             }
             kept.extend_from_slice(&out[..out.len().min(room)]);
         }
-        Sink::Stdout => {
-            so.write_all(out).await?;
-            so.flush().await?;
+        Dest::Stdout(w) => {
+            w.write_all(out).await?;
+            w.flush().await?;
         }
-        Sink::Stderr => {
-            se.write_all(out).await?;
-            se.flush().await?;
+        Dest::Stderr(w) => {
+            w.write_all(out).await?;
+            w.flush().await?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pump_tests {
+    use super::*;
+
+    const SECRET: &str = "s3cr3t-value-xyz";
+
+    async fn capture(chunks: Vec<Vec<u8>>, cap: usize) -> (Vec<u8>, bool, u64) {
+        let (mut tx, rx) = tokio::io::duplex(1 << 20);
+        tokio::spawn(async move {
+            for c in chunks {
+                tx.write_all(&c).await.unwrap();
+                tx.flush().await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        let mut m = Masker::new([SECRET]);
+        let (b, t) = pump_with(rx, Sink::Capture, &mut m, cap).await.unwrap();
+        (b, t, m.fed_bytes())
+    }
+
+    #[tokio::test]
+    async fn discard_does_not_mask() {
+        let (mut tx, rx) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            tx.write_all(b"hello s3cr3t-value-xyz").await.unwrap();
+        });
+        let mut m = Masker::new([SECRET]);
+        let (b, t) = pump_with(rx, Sink::Discard, &mut m, 0).await.unwrap();
+        assert!(b.is_empty() && !t);
+        assert_eq!(m.fed_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn capture_masks_and_caps() {
+        let (b, t, fed) = capture(vec![b"a s3cr3t-value-xyz b".to_vec()], 1000).await;
+        assert_eq!(String::from_utf8(b).unwrap(), "a <concealed by sesa> b");
+        assert!(!t && fed > 0);
+        let (b, t, _) = capture(vec![vec![b'x'; 100], vec![b'y'; 100]], 50).await;
+        assert_eq!(b.len(), 50);
+        assert!(t);
+    }
+
+    #[tokio::test]
+    async fn cap_reached_skips_masking() {
+        let chunks = vec![vec![b'x'; 100], vec![b'y'; 100], vec![b'z'; 100]];
+        let (b, t, fed) = capture(chunks, 100).await;
+        assert!(b.len() <= 100 && t);
+        assert!(fed <= 300);
+    }
+
+    /// `cargo test -p sesa-client --release --lib pump_throughput -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "benchmark"]
+    async fn pump_throughput() {
+        const TOTAL: usize = 256 << 20;
+        let (mut tx, rx) = tokio::io::duplex(1 << 20);
+        let writer = tokio::spawn(async move {
+            let line: Vec<u8> = (0..80u8).map(|i| b' ' + (i * 7) % 90).collect();
+            let block: Vec<u8> = line.iter().cycle().take(64 << 10).copied().collect();
+            for _ in 0..TOTAL / block.len() {
+                tx.write_all(&block).await.unwrap();
+            }
+        });
+        let mut m = Masker::new([SECRET, "another/dummy+value==", "p4ssw0rd-for-tests-only"]);
+        let t = std::time::Instant::now();
+        let (b, _) = pump_with(rx, Sink::Capture, &mut m, usize::MAX)
+            .await
+            .unwrap();
+        writer.await.unwrap();
+        let rate = TOTAL as f64 / f64::from(1 << 20) / t.elapsed().as_secs_f64();
+        println!("pump (capture, masked): {rate:.0} MiB/s, {} bytes", b.len());
+    }
 }

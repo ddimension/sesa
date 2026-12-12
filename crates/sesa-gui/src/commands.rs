@@ -153,6 +153,55 @@ pub async fn update_grant(
         .map_err(err)
 }
 
+/// Input of `create_grant` (the UI's "add grant" / "duplicate grant" actions).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct CreateGrantInput {
+    pub agent_id: sesa_core::ids::AgentId,
+    /// Item reference (name, UUID or `vw://` URI).
+    pub item: String,
+    /// `TARGET=selector,...`
+    pub mapping: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// `once`, `unlimited` or `<n>[smhd]` (default `1h`).
+    #[serde(default)]
+    pub expires: Option<String>,
+    #[serde(default)]
+    pub output_mode: Option<sesa_core::model::OutputMode>,
+    #[serde(default)]
+    pub command_pattern: Option<String>,
+    #[serde(default)]
+    pub cwd_prefix: Option<std::path::PathBuf>,
+    /// `reprompt-confirmed` for re-prompt items (the UI asks for the item name first).
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Creates a grant for an agent without a request (`sesa grants add`).
+#[tauri::command]
+pub async fn create_grant(core: Ctx<'_>, input: CreateGrantInput) -> Res<Grant> {
+    let duration: sesa_core::duration::GrantDuration = input
+        .expires
+        .as_deref()
+        .unwrap_or("1h")
+        .parse()
+        .map_err(|e: sesa_core::duration::DurationError| e.to_string())?;
+    core.client()?
+        .create_grant(sesa_client::CreateGrantParams {
+            agent_id: input.agent_id,
+            item: input.item,
+            mapping: input.mapping,
+            reason: input.reason,
+            duration,
+            output_mode: input.output_mode,
+            command_pattern: input.command_pattern,
+            cwd_prefix: input.cwd_prefix,
+            note: input.note,
+        })
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn list_agents(core: Ctx<'_>) -> Res<Vec<AgentInfo>> {
     core.client()?.list_agents().await.map_err(err)

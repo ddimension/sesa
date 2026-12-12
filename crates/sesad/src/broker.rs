@@ -13,14 +13,16 @@ use secrecy::{ExposeSecret, SecretString};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
 use sesa_core::item_ref::ItemRef;
-use sesa_core::mapping::{Mapping, env_slug};
+use sesa_core::mapping::{Mapping, TargetSpec, env_slug};
 use sesa_core::model::{
-    AccessRequest, Agent, AgentAuthKind, AuditKind, Bindings, Grant, GrantStatus, ResolvedItem,
+    AccessMode, AccessRequest, Agent, AgentAuthKind, AuditKind, Bindings, CallerContext, Grant,
+    GrantStatus, ResolvedItem,
 };
 use sesa_core::policy::ApprovalReason;
 use sesa_core::token::AgentToken;
 use sesa_ipc::proto::{
     ApprovalOutcome, ErrorCode, Event, PendingApproval, PendingKind, Response, SecretValue,
+    TargetHint,
 };
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -51,6 +53,10 @@ pub(crate) const MAX_COMMAND_PATTERN: usize = 512;
 pub struct ApproverGrantOpts {
     pub output_mode: sesa_core::model::OutputMode,
     pub command_pattern: Option<String>,
+    /// Extend this existing grant instead of creating a new one.
+    pub extend_grant: Option<GrantId>,
+    /// Item chosen for an item-less request (reference string).
+    pub item: Option<String>,
 }
 
 /// What the broker remembers about an access request.
@@ -64,6 +70,23 @@ pub struct AccessCtx {
     pub reprompt: bool,
     /// Dry run: serve no values and count no use.
     pub dry_run: bool,
+    /// The grant handle the agent named (`access --grant`), if any.
+    pub grant: Option<GrantId>,
+}
+
+/// What the broker remembers about an item-less request until the approver picked the item.
+#[derive(Debug, Clone)]
+pub struct PickCtx {
+    pub id: RequestId,
+    pub agent_id: AgentId,
+    pub targets: Vec<TargetSpec>,
+    pub hint: Option<String>,
+    pub reason: String,
+    pub mode: AccessMode,
+    pub caller: CallerContext,
+    pub command: Option<String>,
+    pub dry_run: bool,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +95,8 @@ pub enum EntryKind {
         ctx: Box<AccessCtx>,
         why: ApprovalReason,
     },
+    /// Item-less request waiting for the approver's item and mapping.
+    PickItem { ctx: Box<PickCtx> },
     Pairing {
         display_name: String,
         /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
@@ -170,8 +195,18 @@ impl Broker {
         let e = m.get(&id)?;
         match (&e.kind, owner) {
             (EntryKind::Access { ctx, .. }, Some(a)) if ctx.req.agent_id != a => None,
-            (EntryKind::Access { .. }, None) | (EntryKind::Pairing { .. }, Some(_)) => None,
+            (EntryKind::PickItem { ctx }, Some(a)) if ctx.agent_id != a => None,
+            (EntryKind::Access { .. } | EntryKind::PickItem { .. }, None)
+            | (EntryKind::Pairing { .. }, Some(_)) => None,
             _ => Some(e.tx.subscribe()),
+        }
+    }
+
+    /// Replaces the kind of an open request (an item-less request becomes an ordinary access
+    /// request once the approver picked the item).
+    fn replace_kind(&self, id: RequestId, kind: EntryKind) {
+        if let Some(e) = self.m().get_mut(&id) {
+            e.kind = kind;
         }
     }
 
@@ -219,6 +254,17 @@ fn reason_text(why: ApprovalReason) -> &'static str {
     }
 }
 
+fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
+    match kind {
+        EntryKind::Access { ctx, .. } => {
+            ev.agent_id = Some(ctx.req.agent_id);
+            ev.item = Some(ctx.display.clone());
+        }
+        EntryKind::PickItem { ctx } => ev.agent_id = Some(ctx.agent_id),
+        EntryKind::Pairing { .. } => {}
+    }
+}
+
 fn merge_mappings(old: &Mapping, new: &Mapping) -> Mapping {
     let mut entries = old.entries().to_vec();
     for e in new.entries() {
@@ -248,10 +294,7 @@ impl Inner {
             .resolve(id, Outcome::TimedOut, None, self.clock.now())
         {
             let mut ev = self.ev(AuditKind::ApprovalTimedOut);
-            if let EntryKind::Access { ctx, .. } = &kind {
-                ev.agent_id = Some(ctx.req.agent_id);
-                ev.item = Some(ctx.display.clone());
-            }
+            audit_subject(&mut ev, &kind);
             self.audit.record(ev);
             let _ = self.events.send(Event::ApprovalResolved {
                 request_id: id,
@@ -288,6 +331,8 @@ impl Inner {
                 mode: ctx.req.mode,
                 why,
                 command: ctx.req.command.clone(),
+                grant: ctx.grant,
+                existing_grants: self.existing_handles(&ctx),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -303,6 +348,74 @@ impl Inner {
                 why,
             },
         );
+        let _ = self.events.send(Event::NewApprovalRequest {
+            pending: Box::new(pending),
+        });
+        self.schedule_timeout(id);
+        id
+    }
+
+    /// The agent's live grants on the item of `ctx` (offered to the approver as "extend").
+    fn existing_handles(&self, ctx: &AccessCtx) -> Vec<sesa_ipc::proto::GrantHandle> {
+        let now = self.clock.now();
+        self.store
+            .grants_for_agent(ctx.req.agent_id)
+            .unwrap_or_default()
+            .iter()
+            .filter(|g| {
+                crate::store::is_live(g, now)
+                    && g.item.item_ref.account == ctx.resolved.account
+                    && g.item.item_ref.item == ctx.resolved.item
+            })
+            .map(crate::handler::handle_of)
+            .collect()
+    }
+
+    /// Registers an item-less request and notifies approvers.
+    pub fn submit_pick(self: &Arc<Self>, ctx: PickCtx, agent_name: &str) -> RequestId {
+        let now = self.clock.now();
+        let id = ctx.id;
+        let pending = PendingApproval {
+            id,
+            agent_name: agent_name.to_owned(),
+            caller: ctx.caller.clone(),
+            created_at: now,
+            expires_at: now
+                + chrono::Duration::seconds(
+                    i64::try_from(self.cfg().policy.approval_timeout_secs)
+                        .unwrap_or(i64::MAX / 1000),
+                ),
+            kind: PendingKind::PickItem {
+                agent_id: ctx.agent_id,
+                targets: ctx
+                    .targets
+                    .iter()
+                    .map(|t| TargetHint {
+                        target: t.target.to_string(),
+                        selector: t.selector.as_ref().map(ToString::to_string),
+                    })
+                    .collect(),
+                hint: ctx.hint.clone(),
+                reason: ctx.reason.clone(),
+                mode: ctx.mode,
+                command: ctx.command.clone(),
+                needs_item_pick: true,
+            },
+        };
+        let mut ev = self.ev(AuditKind::ApprovalRequested);
+        ev.agent_id = Some(ctx.agent_id);
+        ev.caller = Some(ctx.caller.summary());
+        ev.detail = Some(format!(
+            "item-less request, targets={}",
+            ctx.targets
+                .iter()
+                .map(|t| t.target.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        self.audit.record(ev);
+        self.broker
+            .insert(pending.clone(), EntryKind::PickItem { ctx: Box::new(ctx) });
         let _ = self.events.send(Event::NewApprovalRequest {
             pending: Box::new(pending),
         });
@@ -423,10 +536,7 @@ impl Inner {
         if !approve {
             self.broker.resolve(id, Outcome::Denied, None, now);
             let mut ev = self.ev(AuditKind::ApprovalDenied);
-            if let EntryKind::Access { ctx, .. } = &kind {
-                ev.agent_id = Some(ctx.req.agent_id);
-                ev.item = Some(ctx.display.clone());
-            }
+            audit_subject(&mut ev, &kind);
             self.audit.record(ev);
             let _ = self.events.send(Event::ApprovalResolved {
                 request_id: id,
@@ -515,6 +625,31 @@ impl Inner {
                     Err(r) => return r,
                 }
             }
+            EntryKind::PickItem { ctx } => {
+                let ac = match self
+                    .pick_to_access_ctx(ctx, opts.item.as_deref(), mapping.as_deref())
+                    .await
+                {
+                    Ok(c) => c,
+                    Err(r) => return r,
+                };
+                let why = ApprovalReason::NoGrant;
+                match self.approve_access(
+                    &ac, why, duration, renew_secs, None, bindings, note, opts, now,
+                ) {
+                    Ok(o) => {
+                        self.broker.replace_kind(
+                            id,
+                            EntryKind::Access {
+                                ctx: Box::new(ac),
+                                why,
+                            },
+                        );
+                        (o, None)
+                    }
+                    Err(r) => return r,
+                }
+            }
         };
         self.broker.resolve(id, result.0, result.1, now);
         let _ = self.events.send(Event::ApprovalResolved {
@@ -538,17 +673,7 @@ impl Inner {
         now: DateTime<Utc>,
     ) -> Result<Outcome, Response> {
         let cfg = self.cfg();
-        let command_pattern = opts
-            .command_pattern
-            .map(|p| p.trim().to_owned())
-            .filter(|p| !p.is_empty());
-        if let Some(p) = &command_pattern
-            && (p.len() > MAX_COMMAND_PATTERN || p.contains(['\n', '\r']))
-        {
-            return Err(bad(
-                "invalid command pattern (single line, at most 512 bytes)",
-            ));
-        }
+        let command_pattern = crate::access::clean_pattern(opts.command_pattern.clone())?;
         let Some(mut agent) = self.store.agent(ctx.req.agent_id).ok().flatten() else {
             return Err(err(
                 ErrorCode::NotFound,
@@ -594,27 +719,32 @@ impl Inner {
         }
         let mut grant_id = None;
         if !renewing {
-            let grants = self
-                .store
-                .grants_for_agent(agent.id)
-                .map_err(|e| crate::internal(&e))?;
-            let existing = grants.into_iter().find(|g| {
-                g.status == GrantStatus::Active
-                    && g.item.item_ref.account == ctx.resolved.account
-                    && g.item.item_ref.item == ctx.resolved.item
-            });
-            let (once, expires_at) = match duration {
-                GrantDuration::Once => (true, None),
-                GrantDuration::For(s) => (
-                    false,
-                    Some(
-                        now + chrono::Duration::seconds(
-                            i64::try_from(s).unwrap_or(i64::MAX / 1000),
-                        ),
-                    ),
-                ),
-                GrantDuration::Unlimited => (false, None),
+            // By default an approval creates a new, independent grant; only an explicit
+            // choice of the approver extends one of the agent's existing grants.
+            let existing = match opts.extend_grant {
+                Some(gid) => {
+                    let g = self
+                        .store
+                        .grant(gid)
+                        .map_err(|e| crate::internal(&e))?
+                        .filter(|g| {
+                            g.agent_id == agent.id
+                                && matches!(g.status, GrantStatus::Active | GrantStatus::Expired)
+                                && g.item.item_ref.account == ctx.resolved.account
+                                && g.item.item_ref.item == ctx.resolved.item
+                        });
+                    match g {
+                        Some(g) => Some(g),
+                        None => {
+                            return Err(bad(
+                                "grant to extend not found (it must be an active grant of this agent on the same item)",
+                            ));
+                        }
+                    }
+                }
+                None => None,
             };
+            let (once, expires_at) = crate::access::duration_parts(duration, now);
             let (grant, cause) = match existing {
                 Some(mut g) => {
                     g.mapping = merge_mappings(&g.mapping, &new_mapping);
@@ -627,6 +757,7 @@ impl Inner {
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
                     g.command_pattern = command_pattern.clone();
+                    g.status = GrantStatus::Active;
                     (g, Cause::Changed)
                 }
                 None => (
@@ -660,7 +791,15 @@ impl Inner {
             ev.agent_id = Some(agent.id);
             ev.grant_id = Some(grant.id);
             ev.item = Some(ctx.display.clone());
-            ev.detail = Some(format!("fields={}", grant.mapping));
+            ev.detail = Some(format!(
+                "fields={}{}",
+                grant.mapping,
+                if cause == Cause::Changed {
+                    " (extended)"
+                } else {
+                    ""
+                }
+            ));
             self.audit.record(ev);
             let _ = self.events.send(Event::GrantChanged {
                 grant_id: grant.id,
@@ -678,6 +817,77 @@ impl Inner {
         Ok(Outcome::Approved {
             grant_id,
             agent_id: None,
+        })
+    }
+}
+
+impl Inner {
+    /// Validates the approver's choice for an item-less request and turns it into the access
+    /// context of an ordinary approval.
+    async fn pick_to_access_ctx(
+        &self,
+        p: &PickCtx,
+        item: Option<&str>,
+        mapping: Option<&str>,
+    ) -> Result<AccessCtx, Response> {
+        let (Some(item), Some(mapping)) = (item, mapping) else {
+            return Err(bad(
+                "this request needs an item and a mapping (item + mapping in the decision)",
+            ));
+        };
+        let input: sesa_core::item_ref::ItemRefInput = item
+            .parse()
+            .map_err(|e| bad(format!("invalid item reference: {e}")))?;
+        let (account, _backend, summary, resolved) = match self.resolve_item(input).await {
+            Ok(r) => r,
+            Err(Response::AccessDenied { reason }) => {
+                return Err(err(ErrorCode::Locked, reason));
+            }
+            Err(r) => return Err(r),
+        };
+        let m = Mapping::parse_with_prefix(mapping, Some(&env_slug(&summary.name)))
+            .map_err(|e| bad(format!("invalid mapping: {e}")))?;
+        if m.touches_agent_field() {
+            return Err(bad("mapping must not include agent_* fields"));
+        }
+        crate::access::check_fields(&m, &summary).map_err(bad)?;
+        for t in &p.targets {
+            if !m.entries().iter().any(|e| e.target == t.target) {
+                return Err(bad(format!(
+                    "target {} of the request is not mapped to a field",
+                    t.target
+                )));
+            }
+        }
+        if let Some(e) = m
+            .entries()
+            .iter()
+            .find(|e| !p.targets.iter().any(|t| t.target == e.target))
+        {
+            return Err(bad(format!(
+                "target {} was not requested by the agent",
+                e.target
+            )));
+        }
+        Ok(AccessCtx {
+            req: AccessRequest {
+                id: p.id,
+                agent_id: p.agent_id,
+                item: resolved.clone().into(),
+                mapping: m,
+                reason: p.reason.clone(),
+                mode: p.mode,
+                caller: p.caller.clone(),
+                created_at: p.created_at,
+                command: p.command.clone(),
+            },
+            account,
+            item_id: summary.id,
+            resolved,
+            display: summary.name,
+            reprompt: summary.reprompt,
+            dry_run: p.dry_run,
+            grant: None,
         })
     }
 }

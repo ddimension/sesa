@@ -81,7 +81,7 @@ Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-p
 
 Rules worth knowing:
 
-- **One grant per agent and item** (matches the single mirror field). Approving more fields for an item with an active grant merges the mappings (falls back to the new mapping on a target clash) and takes the new duration.
+- **Several independent grants per agent and item** (P2.6b, [ADR 0007](adr/0007-multiple-grants-and-grant-handles.md)); one mirror field per agent and item holds one block per grant. Approving creates a new grant; only with the approver's `extend_grant` the mappings of an existing grant are merged (falls back to the new mapping on a target clash) and the new duration is taken.
 - **Approval after `LeaseExpired`**: when the lease lapsed the daemon looks behind it. If an existing grant would allow the request, the prompt is "renew lease" (approving only renews, no new grant); otherwise the prompt carries the real reason (`NoGrant`, `FieldsNotCovered`, ...) and approving creates the grant and renews the lease.
 - After approval the agent receives the values of the approved mapping (an approver may narrow the mapping, so the agent can receive fewer targets than requested). A decision is delivered once (first `Access{wait}`/`WaitDecision` wins).
 - `Renew` with a lapsed lease answers `access_denied` (there is no item-less prompt in the protocol); the next `Access` asks for approval.

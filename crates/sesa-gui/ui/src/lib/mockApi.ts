@@ -13,6 +13,7 @@ import type {
   AuditKind,
   CallerContext,
   ConnState,
+  CreateGrantInput,
   Grant,
   GrantChanges,
   ListedItem,
@@ -237,6 +238,26 @@ export class MockApi implements Api {
     if (c.output_mode !== undefined) g.output_mode = c.output_mode;
     if (c.command_pattern !== undefined) g.command_pattern = c.command_pattern;
     if (c.cwd_prefix !== undefined) g.bindings = { ...g.bindings, cwd_prefix: c.cwd_prefix };
+    return g;
+  };
+  // Mock of `create_grant`: appends a grant with the given settings (P2.6b).
+  createGrant = async (i: CreateGrantInput): Promise<Grant> => {
+    const base = GRANTS[0];
+    const g: Grant = {
+      ...base,
+      id: `grant-new-${GRANTS.length + 1}`,
+      agent_id: i.agent_id,
+      item: { ...base.item, display_name: i.item },
+      mapping: i.mapping,
+      reason: i.reason ?? 'created by approver',
+      uses: 0,
+      last_access_at: null,
+      status: 'active',
+      output_mode: i.output_mode ?? 'masked',
+      command_pattern: i.command_pattern ?? null,
+      bindings: { ...base.bindings, cwd_prefix: i.cwd_prefix ?? null },
+    };
+    GRANTS.push(g);
     return g;
   };
   listAgents = async (): Promise<AgentInfo[]> => AGENTS;

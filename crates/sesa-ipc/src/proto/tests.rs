@@ -46,6 +46,29 @@ fn access_pending() -> PendingApproval {
         mode: AccessMode::Exec,
         why: ApprovalReason::NoGrant,
         command: Some("npm test".into()),
+        grant: Some(GrantId::new()),
+        existing_grants: vec![],
+    })
+}
+
+fn pick_pending() -> PendingApproval {
+    pending(PendingKind::PickItem {
+        agent_id: AgentId::new(),
+        targets: vec![
+            TargetHint {
+                target: "DB_USER".into(),
+                selector: None,
+            },
+            TargetHint {
+                target: "DB_PASS".into(),
+                selector: Some("password".into()),
+            },
+        ],
+        hint: Some("netbox".into()),
+        reason: "migrate".into(),
+        mode: AccessMode::Exec,
+        command: None,
+        needs_item_pick: true,
     })
 }
 
@@ -94,13 +117,26 @@ fn grant() -> Grant {
 fn requests() -> Vec<Request> {
     vec![
         Request::Access {
-            item: "github".into(),
+            item: Some("github".into()),
             mapping: "GH=password".into(),
             reason: "x".into(),
             mode: AccessMode::Exec,
             wait: true,
             command: Some("npm test".into()),
             dry_run: false,
+            grant: None,
+            hint: None,
+        },
+        Request::Access {
+            item: None,
+            mapping: "DB_USER,DB_PASS=password".into(),
+            reason: "x".into(),
+            mode: AccessMode::Exec,
+            wait: true,
+            command: None,
+            dry_run: true,
+            grant: Some(GrantId::new()),
+            hint: Some("netbox".into()),
         },
         Request::WaitDecision {
             request_id: RequestId::new(),
@@ -149,6 +185,8 @@ fn requests() -> Vec<Request> {
             note: Some("ok".into()),
             output_mode: Some(OutputMode::None),
             command_pattern: Some("npm *".into()),
+            extend_grant: Some(GrantId::new()),
+            item: Some("vw://home/alice/github".into()),
         },
         Request::Decide {
             request_id: RequestId::new(),
@@ -160,6 +198,8 @@ fn requests() -> Vec<Request> {
             note: None,
             output_mode: None,
             command_pattern: None,
+            extend_grant: None,
+            item: None,
         },
         Request::ListAgents,
         Request::RemoveAgent {
@@ -184,6 +224,17 @@ fn requests() -> Vec<Request> {
                 cwd_prefix: Some(Some("/tmp".into())),
             },
         },
+        Request::CreateGrant {
+            agent_id: AgentId::new(),
+            item: "github".into(),
+            mapping: "GH=password".into(),
+            reason: Some("why".into()),
+            duration: GrantDuration::For(60),
+            output_mode: Some(OutputMode::ExitCodeOnly),
+            command_pattern: Some("npm *".into()),
+            cwd_prefix: Some("/x".into()),
+            note: None,
+        },
         Request::ListItems { account: None },
         Request::AuditTail { n: 50 },
         Request::Subscribe,
@@ -202,6 +253,14 @@ fn responses() -> Vec<Response> {
             values: vec![("GH".into(), SecretValue::new("tok"))],
             lease_expires_at: ts(),
             output_mode: OutputMode::ExitCodeOnly,
+            item_name: Some("GitHub".into()),
+        },
+        Response::GrantRejected {
+            code: sesa_core::policy::GrantRejection::Revoked,
+            reason: "the grant was revoked".into(),
+        },
+        Response::GrantCreated {
+            grant: Box::new(grant()),
         },
         Response::AccessPending {
             request_id: RequestId::new(),
@@ -273,6 +332,7 @@ fn responses() -> Vec<Response> {
         Response::Pending {
             requests: vec![
                 access_pending(),
+                pick_pending(),
                 pending(PendingKind::Pairing {
                     code: "ABC234".into(),
                     project: Some("/p".into()),
@@ -472,13 +532,15 @@ fn wire_shape_is_stable() {
     .unwrap();
     assert_eq!(j, serde_json::json!({"id": 1, "body": {"type": "renew"}}));
     let j = serde_json::to_value(Request::Access {
-        item: "a".into(),
+        item: Some("a".into()),
         mapping: "X=password".into(),
         reason: "r".into(),
         mode: AccessMode::Reveal,
         wait: false,
         command: None,
         dry_run: false,
+        grant: None,
+        hint: None,
     })
     .unwrap();
     assert_eq!(j["mode"], "reveal");
@@ -496,6 +558,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
         values: vec![("A".into(), SecretValue::new("v4lue"))],
         lease_expires_at: ts(),
         output_mode: OutputMode::Masked,
+        item_name: None,
     };
     assert!(!format!("{resp:?}").contains("v4lue"));
     assert!(serde_json::to_string(&resp).unwrap().contains("v4lue"));
@@ -594,7 +657,29 @@ fn old_wire_forms_still_parse() {
         "mode": "exec", "wait": true
     }))
     .unwrap();
-    assert!(matches!(r, Request::Access { command: None, .. }));
+    assert!(matches!(
+        r,
+        Request::Access {
+            command: None,
+            grant: None,
+            hint: None,
+            item: Some(_),
+            ..
+        }
+    ));
+    // a handle request may omit item and mapping
+    let r: Request = serde_json::from_value(serde_json::json!({
+        "type": "access", "grant": GrantId::new(), "reason": "r", "mode": "exec", "wait": true
+    }))
+    .unwrap();
+    assert!(matches!(
+        r,
+        Request::Access {
+            item: None,
+            grant: Some(_),
+            ..
+        }
+    ));
     let r: Request = serde_json::from_value(serde_json::json!({
         "type": "decide", "request_id": RequestId::new(), "approve": true,
         "duration": "1h", "renew_secs": null, "mapping": null, "bindings": null, "note": null
@@ -605,6 +690,8 @@ fn old_wire_forms_still_parse() {
         Request::Decide {
             output_mode: None,
             command_pattern: None,
+            extend_grant: None,
+            item: None,
             ..
         }
     ));

@@ -189,6 +189,43 @@ impl Mapping {
     }
 }
 
+/// One wanted target of an item-less request: the environment variable name and, optionally,
+/// the field the agent suggests for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetSpec {
+    pub target: EnvName,
+    pub selector: Option<FieldSelector>,
+}
+
+/// Parses the targets of an item-less request: comma separated `NAME` or `NAME=selector`
+/// entries (`DB_USER,DB_PASS=password`). Targets must be unique; the list must not be empty.
+pub fn parse_targets(s: &str) -> Result<Vec<TargetSpec>, MappingError> {
+    if s.trim().is_empty() {
+        return Err(MappingError::Empty);
+    }
+    let mut out: Vec<TargetSpec> = Vec::new();
+    for raw in split_commas(s) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(MappingError::EmptyEntry);
+        }
+        let (name, sel) = match find_top_level(raw, '=') {
+            Some(i) => (raw[..i].trim(), Some(raw[i + 1..].trim())),
+            None => (raw, None),
+        };
+        let target = EnvName::new(name)?;
+        if out.iter().any(|t| t.target == target) {
+            return Err(MappingError::DuplicateTarget(target.to_string()));
+        }
+        let selector = sel
+            .filter(|x| !x.is_empty())
+            .map(str::parse::<FieldSelector>)
+            .transpose()?;
+        out.push(TargetSpec { target, selector });
+    }
+    Ok(out)
+}
+
 /// Position of the first `sep` outside double quotes (backslash escapes inside quotes).
 fn find_top_level(s: &str, sep: char) -> Option<usize> {
     let (mut in_q, mut esc) = (false, false);
@@ -275,6 +312,23 @@ pub fn suggest_mapping(prefix: &str, available: &[FieldSelector]) -> Option<Mapp
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn itemless_targets() {
+        let t = parse_targets("DB_USER, DB_PASS=password,TOK=field:api key").unwrap();
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[0].target.as_str(), "DB_USER");
+        assert_eq!(t[0].selector, None);
+        assert_eq!(t[1].selector, Some(FieldSelector::Password));
+        assert!(matches!(t[2].selector, Some(FieldSelector::Custom(_))));
+        assert!(parse_targets("").is_err());
+        assert!(parse_targets("A,,B").is_err());
+        assert!(parse_targets("A,A").is_err());
+        assert!(parse_targets("1A").is_err());
+        assert!(parse_targets("A=nonsense:x").is_err());
+        // an empty selector is just no hint
+        assert_eq!(parse_targets("A=").unwrap()[0].selector, None);
+    }
+
     use super::*;
     use FieldSelector::*;
 

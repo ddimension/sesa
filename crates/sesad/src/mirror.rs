@@ -8,7 +8,7 @@ use chrono::Offset;
 use sesa_backend::{BackendError, BackendEvent, BackendStatus, VaultBackend};
 use sesa_core::config::RevokeMode;
 use sesa_core::grant_field::{
-    GrantFieldValue, MirrorCheck, MirrorInput, check_mirror, field_name, parse_field_name,
+    GrantFieldDoc, MirrorCheck, MirrorInput, check_mirror, field_name, parse_field_name,
 };
 use sesa_core::ids::{AccountId, GrantId};
 use sesa_core::item_ref::ItemKey;
@@ -211,10 +211,21 @@ impl Inner {
         let name = existing
             .map(|(n, _)| n.clone())
             .unwrap_or_else(|| field_name(&agent.display_name, agent.id));
+        // The field holds one block per grant of this agent on the item.
+        let mut doc = existing
+            .and_then(|(_, v)| GrantFieldDoc::parse(v).ok())
+            .unwrap_or_default();
         if grant.status == GrantStatus::Revoked && on_revoke == RevokeMode::Remove {
-            return match backend.remove_field(item_id, &name).await {
-                Ok(()) | Err(BackendError::NotFound) => Ok(()),
-                Err(e) => Err(e),
+            doc.remove_block(grant.id);
+            return if doc.is_empty() {
+                match backend.remove_field(item_id, &name).await {
+                    Ok(()) | Err(BackendError::NotFound) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            } else {
+                backend
+                    .upsert_text_field(item_id, &name, &doc.to_string())
+                    .await
             };
         }
         let input = MirrorInput {
@@ -229,15 +240,14 @@ impl Inner {
             },
             last_access_ctx: ctx.filter(|_| cause != Cause::Updated),
         };
-        let mut value = existing
-            .and_then(|(_, v)| GrantFieldValue::parse(v).ok())
-            .unwrap_or_default();
-        value.apply(&input);
+        let block = doc.block_mut(grant.id);
+        block.apply(&input);
         if cause == Cause::Updated {
-            value.set_updated(self.clock.now(), ctx.unwrap_or("approver"), input.offset);
+            block.set_updated(self.clock.now(), ctx.unwrap_or("approver"), input.offset);
         }
+        doc.prune_finished(grant.id);
         backend
-            .upsert_text_field(item_id, &name, &value.to_string())
+            .upsert_text_field(item_id, &name, &doc.to_string())
             .await
     }
 

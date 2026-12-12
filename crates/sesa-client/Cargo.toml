@@ -22,6 +22,7 @@ secrecy.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 libc = "0.2"
+aho-corasick = "1"
 base64.workspace = true
 sha2.workspace = true
 rand.workspace = true
@@ -32,3 +33,7 @@ tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util"
 sesad = { path = "../sesad" }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
+
+[[bench]]
+name = "masker"
+harness = false

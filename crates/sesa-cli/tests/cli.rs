@@ -1100,6 +1100,19 @@ async fn mcp_auto_pairs_per_project() {
         toml.contains("item = \"demo-login\"") && toml.contains("DB_PASS=password"),
         "{toml}"
     );
+    // the grant handle is recorded for later sessions, with status in list_access
+    let gid = r["result"]["structuredContent"]["grant_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(toml.contains(&format!("grant_id = \"{gid}\"")), "{toml}");
+    assert!(toml.contains("targets = [\"DB_PASS\"]"), "{toml}");
+    m.call(60, "list_access", serde_json::json!({})).await;
+    let la = m.recv().await;
+    let proj = &la["result"]["structuredContent"]["project"][0];
+    assert_eq!(proj["grant_id"], gid.as_str());
+    assert_eq!(proj["status"], "active");
+    assert_eq!(proj["targets"][0], "DB_PASS");
 
     // The daemon knows project and binding; a caller outside the project needs approval.
     let agents = env.approver().await.list_agents().await.unwrap();
@@ -1257,4 +1270,339 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
         "{r}"
     );
     drop(u.stdin.take());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grant handles, item-less requests, grants add/duplicate
+
+fn grant_line(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("sesa: grant "))
+        .map(|g| g.trim().to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_prints_the_grant_id_and_reuses_it_by_handle() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let run = |extra: Vec<&str>| {
+        let mut a = vec!["run", "--token-file", t.as_str(), "--reason", "t"];
+        a.extend(extra);
+        a.extend(["--", "sh", "-c", "test -n \"$DB_PASS\" && echo ok"]);
+        let mut c = env.cmd(&a);
+        tokio::task::spawn_blocking(move || c.output().unwrap())
+    };
+    let first = run(vec!["--item", "demo-login", "--map", "DB_PASS=password"]);
+    env.approve_next(&["--duration", "1h"]).await;
+    let o = first.await.unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    // the handle goes to stderr only, stdout is the command's
+    assert_eq!(text(&o.stdout), "ok\n");
+    let gid = grant_line(&text(&o.stderr)).expect("sesa: grant <id> on stderr");
+    // reuse without item/map and without an approval; --quiet suppresses the line
+    let o = run(vec!["--grant", &gid, "--quiet"]).await.unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(text(&o.stdout), "ok\n");
+    assert!(grant_line(&text(&o.stderr)).is_none());
+    let o = run(vec!["--grant", &gid]).await.unwrap();
+    assert_eq!(grant_line(&text(&o.stderr)).as_deref(), Some(gid.as_str()));
+    // combining a handle with an item is a usage error
+    let o = run(vec!["--grant", &gid, "--item", "x"]).await.unwrap();
+    assert!(!o.status.success());
+    // revoked: rejected with the machine-readable code, exit 3
+    let o = env.out(&["revoke", &gid]).await;
+    assert!(o.status.success());
+    let o = run(vec!["--grant", &gid]).await.unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    assert!(text(&o.stderr).contains("revoked"), "{}", text(&o.stderr));
+    // an unknown id too
+    let o = run(vec!["--grant", "00000000-0000-7000-8000-000000000000"])
+        .await
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    assert!(text(&o.stderr).contains("unknown_grant"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn itemless_run_and_headless_approve_with_item_and_map() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--map",
+        "NB_USER,NB_PASS=password",
+        "--hint",
+        "demo",
+        "--reason",
+        "itemless",
+        "--",
+        "sh",
+        "-c",
+        "test -n \"$NB_USER\" && test -n \"$NB_PASS\" && echo ok",
+    ]);
+    let run = tokio::task::spawn_blocking(move || c.output().unwrap());
+    let p = next_pending(&env).await;
+    let o = env.out(&["pending"]).await;
+    assert!(text(&o.stdout).contains("pick an item for [NB_USER, NB_PASS=password], hint: demo"));
+    // not all targets mapped: rejected
+    let id = p.id.to_string();
+    let o = env
+        .out(&[
+            "approve",
+            &id,
+            "--item",
+            "demo-login",
+            "--map",
+            "NB_USER=username",
+        ])
+        .await;
+    assert!(!o.status.success());
+    let o = env
+        .out(&[
+            "approve",
+            &id,
+            "--item",
+            "demo-login",
+            "--map",
+            "NB_USER=username,NB_PASS=password",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = run.await.unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(text(&o.stdout), "ok\n");
+    assert!(grant_line(&text(&o.stderr)).is_some());
+    // targets without selectors are only allowed without --item
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "NB_USER",
+            "--reason",
+            "x",
+            "--",
+            "true",
+        ])
+        .await;
+    assert!(!o.status.success());
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--map",
+            "1bad",
+            "--reason",
+            "x",
+            "--",
+            "true",
+        ])
+        .await;
+    assert!(!o.status.success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grants_add_and_duplicate() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let o = env
+        .out(&[
+            "grants",
+            "add",
+            "--agent",
+            "mcp-test",
+            "--item",
+            "demo-login",
+            "--map",
+            "DB_PASS=password",
+            "--reason",
+            "ops",
+            "--expires",
+            "1d",
+            "--output",
+            "exit-code-only",
+            "--command-pattern",
+            "echo *",
+            "--json",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let g: serde_json::Value = serde_json::from_str(&text(&o.stdout)).unwrap();
+    let id = g["id"].as_str().unwrap().to_owned();
+    assert_eq!(g["command_pattern"], "echo *");
+    // validated like an access request
+    for map in ["X=field:nope", "X=field:agent_foo"] {
+        let o = env
+            .out(&[
+                "grants",
+                "add",
+                "--agent",
+                "mcp-test",
+                "--item",
+                "demo-login",
+                "--map",
+                map,
+                "--reason",
+                "r",
+            ])
+            .await;
+        assert!(!o.status.success(), "{map}");
+    }
+    let o = env
+        .out(&[
+            "grants",
+            "add",
+            "--agent",
+            "mcp-test",
+            "--item",
+            "empty-user",
+            "--map",
+            "X=username",
+            "--reason",
+            "r",
+        ])
+        .await;
+    assert!(!o.status.success());
+    // duplicate with changes: the original stays
+    let o = env
+        .out(&[
+            "grants",
+            "duplicate",
+            &id,
+            "--command-pattern",
+            "printf *",
+            "--output",
+            "none",
+            "--json",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let d: serde_json::Value = serde_json::from_str(&text(&o.stdout)).unwrap();
+    assert_ne!(d["id"], g["id"]);
+    assert_eq!(d["command_pattern"], "printf *");
+    assert_eq!(d["output_mode"], "none");
+    assert_eq!(d["mapping"], g["mapping"]);
+    assert_eq!(d["reason"], "ops");
+    let o = env.out(&["grants", "--json"]).await;
+    let all: serde_json::Value = serde_json::from_str(&text(&o.stdout)).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    // both usable by the agent without any prompt
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--grant",
+            &id,
+            "--reason",
+            "r",
+            "--",
+            "echo",
+            "hi",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_returns_grant_id_and_reuses_it_and_supports_itemless() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+    m.call(
+        1,
+        "run_with_secrets",
+        serde_json::json!({"item":"demo-login","mapping":"DB_PASS=password","reason":"first",
+        "command":"test -n \"$DB_PASS\" && echo set"}),
+    )
+    .await;
+    env.approve_next(&["--duration", "1h"]).await;
+    let r = m.recv().await;
+    let sc = &r["result"]["structuredContent"];
+    let gid = sc["grant_id"].as_str().unwrap().to_owned();
+    assert_eq!(sc["item"], "demo-login");
+    assert!(tool_text(&r).contains(&gid), "{r}");
+    assert!(sc["hint"].as_str().unwrap().contains("grant_id"));
+    // second call by handle only
+    m.call(
+        2,
+        "run_with_secrets",
+        serde_json::json!({"grant": gid, "reason":"second","command":"test -n \"$DB_PASS\" && echo set"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(
+        r["result"]["structuredContent"]["grant_id"],
+        gid.as_str(),
+        "{r}"
+    );
+    assert_eq!(r["result"]["structuredContent"]["exit_code"], 0);
+    // request_access by handle re-checks it without values
+    m.call(
+        3,
+        "request_access",
+        serde_json::json!({"grant": gid, "reason":"check"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["status"], "granted", "{r}");
+    assert_eq!(r["result"]["structuredContent"]["grant_id"], gid.as_str());
+    // item-less request: the approver picks, the result names grant and item
+    m.call(
+        4,
+        "request_access",
+        serde_json::json!({"targets":["DB_USER","DB_PASS=password"],"hint":"demo","reason":"pick"}),
+    )
+    .await;
+    let p = next_pending(&env).await;
+    assert!(matches!(
+        p.kind,
+        sesa_client::proto::PendingKind::PickItem { .. }
+    ));
+    let id = p.id.to_string();
+    let o = env
+        .out(&[
+            "approve",
+            &id,
+            "--item",
+            "demo-login",
+            "--map",
+            "DB_USER=username,DB_PASS=password",
+            "--duration",
+            "1h",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let r = m.recv().await;
+    let sc = &r["result"]["structuredContent"];
+    assert_eq!(sc["status"], "granted", "{r}");
+    assert_eq!(sc["item"], "demo-login");
+    let picked = sc["grant_id"].as_str().unwrap().to_owned();
+    assert_ne!(picked, gid, "an approval creates a new grant");
+    // a revoked handle gives a machine-readable rejection and the instruction to ask again
+    env.out(&["revoke", &picked]).await;
+    m.call(
+        5,
+        "run_with_secrets",
+        serde_json::json!({"grant": picked, "reason":"x","command":"true"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true);
+    assert_eq!(r["result"]["structuredContent"]["status"], "grant_rejected");
+    assert_eq!(r["result"]["structuredContent"]["code"], "revoked");
+    assert!(tool_text(&r).contains("call request_access again"));
+    // nothing in any message is a secret value
+    let all = m.all_output();
+    for s in secrets::ALL {
+        assert!(!all.contains(s), "MCP output leaks a value");
+    }
+    drop(m.stdin.take());
 }

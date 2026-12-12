@@ -24,7 +24,7 @@
 
 ## Approval flow
 
-An access is allowed if the grant is valid **and** the lease is active **and** the binding matches **and** the account is unlocked. If no grant exists, an approval prompt is raised.
+Several grants of one agent on the same item coexist independently (e.g. different command patterns or output modes); a request is allowed only if ONE grant covers it, the most specific wins. Every approval creates a new grant unless the approver chooses to extend an existing one. The grant id is a reusable handle: the agent keeps only the id and passes it with later requests; an agent can also ask without naming an item and the approver picks the item and fields. An access is allowed if the grant is valid **and** the lease is active **and** the binding matches **and** the account is unlocked. If no grant exists, an approval prompt is raised.
 
 The approval window shows:
 - Agent (name, UUID) and anchor process with icon and signature

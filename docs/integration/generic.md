@@ -30,6 +30,8 @@ sesa run --item "prod db" --map DB_USER=username,DB_PASS=password \
 - Waits for approval if there is no valid grant; `--no-wait` exits with code 6 and prints the request id.
 - Injects the values as environment variables of that one command (not into the agent session; `SESA_TOKEN*` are not inherited by the child).
 - Masks the values in stdout/stderr (`<concealed by sesa>`; `--no-mask` disables). Exit code and SIGINT/SIGTERM are forwarded. Details and limits: [cli.md](../cli.md#output-masking).
+- Prints `sesa: grant <id>` to stderr (`--quiet` suppresses). Reuse that approval later without naming item or mapping: `sesa run --grant <id> -- ./migrate.sh`. A rejected handle exits 3 with the code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`); then request again.
+- Item unknown? `sesa run --map DB_USER,DB_PASS --hint netbox --reason R -- ./migrate.sh` asks the approver to pick the item and the fields (`sesa approve`, or headless `sesa approve <request-id> --item REF --map DB_USER=username,DB_PASS=password`).
 - `--profile NAME` replaces `--item/--map` (create with `sesa pick --save NAME` or `sesa profile save`).
 
 ## `sesa get` (reveal)
@@ -53,9 +55,9 @@ Tools (no reveal tool):
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_access` | - | own grants as handles: `grant_id`, item name, target names, status, expiry, lease expiry, `output_mode`, `command_pattern` |
-| `request_access` | `item`+`mapping` or `profile`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied, `grant_id`, `output_mode`, hint. A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
-| `run_with_secrets` | `grant_id` or `profile` or `item`+`mapping`, `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
+| `list_access` | - | own grants as handles: `grant_id`, item name, target names, status, expiry, lease expiry, `output_mode`, `command_pattern`; with `--agent auto` also the grant ids remembered in `.sesa/agent.toml` (`project`, with status) |
+| `request_access` | `grant` (alias `grant_id`) or `item`+`mapping` or `profile` or (no item) `targets`+`hint?`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied / grant_rejected, `grant_id`, `item`, `output_mode`, hint ("remember only the grant id"). A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
+| `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
 
 The waiting time for an approval is bounded by the daemon (`policy.approval_timeout_secs`). `SESA_TOKEN*` are removed from the command's environment.
 

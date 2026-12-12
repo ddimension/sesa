@@ -19,6 +19,7 @@ use sesa_client::{
 };
 use sesa_core::ids::GrantId;
 use sesa_core::model::{AccessMode, GrantStatus, OutputMode};
+use sesa_core::policy::GrantRejection;
 use tokio::sync::{Mutex, watch};
 
 use crate::McpOptions;
@@ -31,7 +32,8 @@ const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. T
 const UNPAIRED: &str =
     "This project is not paired with sesa. Call pair_project (the user must approve it in sesa).";
 const DOC_HINT: &str = "After the user approved: add or update a short section \"Credentials via sesa\" in this project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Do not commit the .sesa/ directory.";
-const VALUES_HINT: &str = "Values were not stored; call run_with_secrets again when needed.";
+const HANDLE_HINT: &str = "Remember only the grant_id: reuse it with run_with_secrets { grant, command } while it is valid. Values were not stored.";
+const REJECT_HINT: &str = "The grant cannot be used (any more): call request_access again, with the item or with targets and a hint. Do not look for other sources of the secret.";
 const WAIT_HINT: &str = "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
 Do not look for other sources of the secret and do not ask the user to paste it into the chat.";
 const DENIED_HINT: &str = "Tell the user the access was denied or has expired. Do not work around it: \
@@ -87,20 +89,23 @@ pub fn tool_definitions() -> Value {
         {
             "name": "list_access",
             "title": "List your sesa access",
-            "description": "List the access grants you currently hold (handles only, never values): grant_id, item, target environment variable names, expiry, lease expiry, output mode and command pattern. Remember only the handle, never values.",
+            "description": "List the access grants you currently hold (handles only, never values): grant_id, item, target environment variable names, status, expiry, lease expiry, output mode and command pattern. In a paired project it also lists the grants recorded for this project (`project`), with their current status. Remember only the grant_id, never values; reuse it with run_with_secrets { grant, command } while it is valid.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
         {
             "name": "request_access",
             "title": "Request access to secrets",
-            "description": "Ask the user to approve access to fields of a Vaultwarden item and wait for the decision (up to the daemon's approval timeout). Returns only the status (granted/pending/denied) and a grant_id, never values. You never receive secret values; use run_with_secrets to use them. This is a dry run: it does not read values, count a use or consume 'once' approvals. Always give a concrete reason. If denied or expired, tell the user; do not look for other sources.",
+            "description": "Ask the user to approve access to fields of a Vaultwarden item and wait for the decision (up to the daemon's approval timeout). Returns the status (granted/pending/denied) and a grant_id, never values. Remember only the grant_id and reuse it with run_with_secrets { grant, command } while it is valid. You never receive secret values. This is a dry run: it does not read values, count a use or consume 'once' approvals. Always give a concrete reason. If you do not know the item, omit `item` and give `targets` (environment variable names, optionally NAME=field) and a `hint` (what the item is about, e.g. \"netbox\"): the user picks the item and the fields, and the result names the item. With `grant` it re-checks an existing grant (and may ask the user to extend it). If denied or expired, tell the user; do not look for other sources.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference. Not needed with `profile`."},
-                    "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_USER=username,DB_PASS=password (selectors: username, password, totp, uri, notes, field:<name>). Not needed with `profile`."},
+                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference. Not needed with `profile`, `grant` or `targets`."},
+                    "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_USER=username,DB_PASS=password (selectors: username, password, totp, uri, notes, field:<name>). Not needed with `profile`, `grant` or `targets`."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
+                    "grant": {"type": "string", "description": "A grant_id you got earlier: use exactly that grant."},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: the environment variable names you need (`DB_USER`, or `DB_PASS=password` with a field hint). The user picks the item and maps the fields."},
+                    "hint": {"type": "string", "description": "Item-less request: what the item is about (shown to the user), e.g. \"netbox admin\"."},
                     "reason": {"type": "string", "description": "Why the access is needed; shown to the approver."},
                     "command": {"type": "string", "description": "The exact command you intend to run (shown to the approver; grants may be bound to it)."},
                     "wait": {"type": "boolean", "description": "Wait for the approval decision (default true)."}
@@ -113,14 +118,16 @@ pub fn tool_definitions() -> Value {
         {
             "name": "run_with_secrets",
             "title": "Run a command with secrets",
-            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant_id`, `profile`, or `item` + `mapping`. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored: call this tool again whenever needed.",
+            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "grant_id": {"type": "string", "description": "Handle from list_access."},
+                    "grant": {"type": "string", "description": "grant_id from an earlier request_access / run_with_secrets / list_access result: uses exactly that grant (item, fields, command pattern, output mode). `item` and `mapping` are then not needed."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
                     "item": {"type": "string", "description": "Item name, UUID or vw:// reference."},
-                    "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_PASS=password. Optional with grant_id/profile (narrows nothing, replaces the stored mapping)."},
+                    "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_PASS=password."},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: the environment variable names you need (`DB_USER`, or `DB_PASS=password` with a field hint). The user picks the item and maps the fields."},
+                    "hint": {"type": "string", "description": "Item-less request: what the item is about (shown to the user)."},
                     "command": {"type": "string", "description": "Shell command line; the secrets are available as the mapped environment variables."},
                     "cwd": {"type": "string", "description": "Working directory (default: the MCP server's)."},
                     "reason": {"type": "string", "description": "Why the command needs the secrets; shown to the approver."},
@@ -139,6 +146,9 @@ struct RequestArgs {
     item: Option<String>,
     mapping: Option<String>,
     profile: Option<String>,
+    grant: Option<String>,
+    targets: Option<Vec<String>>,
+    hint: Option<String>,
     reason: String,
     command: Option<String>,
     wait: Option<bool>,
@@ -146,10 +156,13 @@ struct RequestArgs {
 
 #[derive(Deserialize)]
 struct RunArgs {
-    grant_id: Option<String>,
+    #[serde(alias = "grant_id")]
+    grant: Option<String>,
     profile: Option<String>,
     item: Option<String>,
     mapping: Option<String>,
+    targets: Option<Vec<String>>,
+    hint: Option<String>,
     command: String,
     cwd: Option<String>,
     reason: String,
@@ -484,7 +497,7 @@ impl State {
         )
     }
 
-    /// Records a successful use in `.sesa/agent.toml` (names and selectors only).
+    /// Records a successful use in `.sesa/agent.toml` (grant id, names and selectors only).
     async fn record_use(&self, c: &Client, grant_id: GrantId) {
         if !self.auto {
             return;
@@ -507,9 +520,11 @@ impl State {
         } else {
             &h.item_name
         };
-        pf.record_access(
+        pf.record_grant(
+            grant_id,
             item,
             &project::split_mapping(&h.mapping),
+            h.command_pattern.as_deref(),
             chrono::Utc::now(),
         );
         if let Err(e) = pf.save(&root) {
@@ -518,6 +533,33 @@ impl State {
                 ProjectFile::path(Path::new(&root)).display()
             );
         }
+    }
+
+    /// Grants recorded in the project file, with their current status from the daemon.
+    fn project_entries(&self, live: &[GrantHandle]) -> Vec<Value> {
+        let Some((root, _)) = self.auto().connected_as.clone() else {
+            return vec![];
+        };
+        let Some(pf) = ProjectFile::load(&root) else {
+            return vec![];
+        };
+        pf.access
+            .iter()
+            .filter_map(|e| {
+                let id = e.grant_id?;
+                let status = live
+                    .iter()
+                    .find(|h| h.grant_id == id)
+                    .map_or_else(|| "unknown".to_owned(), |h| h.status.to_string());
+                Some(json!({
+                    "grant_id": id,
+                    "item": e.item,
+                    "targets": e.targets,
+                    "command_pattern": e.command_pattern,
+                    "status": status,
+                }))
+            })
+            .collect()
     }
 
     /// Like [`client_err`], but a rejected key of an auto-paired project means "pair again".
@@ -639,38 +681,76 @@ impl State {
             Err(e) => return self.cerr(e),
         };
         let items: Vec<Value> = grants.iter().map(handle_json).collect();
+        let project = self.project_entries(&grants);
         let active = grants
             .iter()
             .filter(|g| g.status == GrantStatus::Active)
             .count();
         ToolOut::ok(
             format!(
-                "{} grant(s), {active} active. Use grant_id with run_with_secrets. No values are shown.",
-                grants.len()
+                "{} grant(s), {active} active, {} recorded for this project. Use grant_id with run_with_secrets {{ grant, command }}. No values are shown.",
+                grants.len(),
+                project.len()
             ),
-            json!({"grants": items}),
+            json!({"grants": items, "project": project, "hint": HANDLE_HINT}),
         )
     }
 
-    /// `(item, mapping)` from profile or explicit arguments.
+    /// What an access request names: a grant handle, an item with a mapping, or (item-less)
+    /// only the wanted targets.
+    #[allow(clippy::too_many_arguments)]
     fn target(
         &self,
+        grant: Option<&str>,
         profile: Option<&str>,
         item: Option<String>,
         mapping: Option<String>,
-    ) -> Result<(String, String), ToolOut> {
-        let prof = profile.map(|p| self.resolve_profile(p)).transpose()?;
-        let item = item
-            .or_else(|| prof.as_ref().map(|p| p.item.clone()))
-            .ok_or_else(|| ToolOut::err("`item` (or `profile`) is required"))?;
-        let mapping = mapping
-            .or_else(|| prof.map(|p| p.map))
-            .ok_or_else(|| ToolOut::err("`mapping` (or `profile`) is required"))?;
-        Ok((item, mapping))
+        targets: Option<Vec<String>>,
+        hint: Option<String>,
+    ) -> Result<Target, ToolOut> {
+        if let Some(g) = grant {
+            let g: GrantId = g.trim().parse().map_err(|_| {
+                ToolOut::err(format!(
+                    "`grant` must be a grant_id as returned by sesa. {REJECT_HINT}"
+                ))
+            })?;
+            return Ok(Target::Grant(g));
+        }
+        if profile.is_some() || item.is_some() {
+            let prof = profile.map(|p| self.resolve_profile(p)).transpose()?;
+            let item = item
+                .or_else(|| prof.as_ref().map(|p| p.item.clone()))
+                .ok_or_else(|| ToolOut::err("`item` (or `profile`) is required"))?;
+            let mapping = mapping
+                .or_else(|| prof.map(|p| p.map))
+                .ok_or_else(|| ToolOut::err("`mapping` (or `profile`) is required"))?;
+            return Ok(Target::Item { item, mapping });
+        }
+        // Item-less: the user picks the item.
+        let wanted = match targets {
+            Some(t) if !t.is_empty() => t.join(","),
+            _ => mapping.unwrap_or_default(),
+        };
+        if wanted.trim().is_empty() {
+            return Err(ToolOut::err(
+                "give `grant`, `profile`, `item` + `mapping`, or `targets` (environment variable names) and a `hint` so that the user can pick the item",
+            ));
+        }
+        Ok(Target::Pick {
+            targets: wanted,
+            hint,
+        })
     }
 
     async fn request_access(&self, a: RequestArgs) -> ToolOut {
-        let (item, mapping) = match self.target(a.profile.as_deref(), a.item, a.mapping) {
+        let target = match self.target(
+            a.grant.as_deref(),
+            a.profile.as_deref(),
+            a.item,
+            a.mapping,
+            a.targets,
+            a.hint,
+        ) {
             Ok(t) => t,
             Err(e) => return e,
         };
@@ -679,9 +759,16 @@ impl State {
             Err(e) => return e,
         };
         let wait = a.wait.unwrap_or(true);
+        let (item, mapping, grant, hint) = match target {
+            Target::Grant(g) => (None, String::new(), Some(g), None),
+            Target::Item { item, mapping } => (Some(item), mapping, None, None),
+            Target::Pick { targets, hint } => (None, targets, None, hint),
+        };
         let params = AccessParams {
             item,
             mapping,
+            grant,
+            hint,
             reason: a.reason,
             mode: AccessMode::Exec,
             wait,
@@ -699,24 +786,31 @@ impl State {
                 grant_id,
                 lease_expires_at,
                 output_mode,
+                item_name,
                 ..
             }) => {
                 self.record_use(&c, grant_id).await;
                 ToolOut::ok(
                     format!(
-                        "Access granted (grant_id {grant_id}, output mode {output_mode}). Use run_with_secrets to use it. {VALUES_HINT}"
+                        "Access granted (grant_id {grant_id}{}, output mode {output_mode}). Use run_with_secrets {{ grant: \"{grant_id}\", command }} to use it. {HANDLE_HINT}",
+                        item_name
+                            .as_deref()
+                            .map(|n| format!(", item \"{n}\""))
+                            .unwrap_or_default()
                     ),
                     json!({
                         "status": "granted",
                         "grant_id": grant_id,
+                        "item": item_name,
                         "output_mode": output_mode.as_str(),
                         "lease_expires_at": lease_expires_at,
-                        "hint": VALUES_HINT,
+                        "hint": HANDLE_HINT,
                     }),
                 )
             }
             Ok(AccessOutcome::Pending { request_id }) => pending(request_id),
             Ok(AccessOutcome::Denied { reason }) => denied(&reason),
+            Ok(AccessOutcome::GrantRejected { code, reason }) => grant_rejected(code, &reason),
             Err(e) => self.cerr(e),
         }
     }
@@ -729,30 +823,23 @@ impl State {
             Ok(c) => c,
             Err(e) => return e,
         };
-        let (item, mapping) = if let Some(gid) = &a.grant_id {
-            let grants = match c.list_grants().await {
-                Ok(g) => g,
-                Err(e) => return self.cerr(e),
-            };
-            let Some(h) = grants
-                .iter()
-                .find(|h| h.grant_id.to_string() == *gid && h.status == GrantStatus::Active)
-            else {
-                return ToolOut::err(format!(
-                    "no active grant {gid}; call list_access, or request access first. {DENIED_HINT}"
-                ));
-            };
-            (
-                h.item.clone(),
-                a.mapping.clone().unwrap_or_else(|| h.mapping.clone()),
-            )
-        } else {
-            match self.target(a.profile.as_deref(), a.item.clone(), a.mapping.clone()) {
-                Ok(t) => t,
-                Err(e) => return e,
-            }
+        let target = match self.target(
+            a.grant.as_deref(),
+            a.profile.as_deref(),
+            a.item,
+            a.mapping,
+            a.targets,
+            a.hint,
+        ) {
+            Ok(t) => t,
+            Err(e) => return e,
         };
-        let mut spec = ExecSpec::new(item, mapping, a.reason, ExecCommand::Shell(a.command));
+        let command = ExecCommand::Shell(a.command);
+        let mut spec = match target {
+            Target::Grant(g) => ExecSpec::for_grant(g, a.reason, command),
+            Target::Item { item, mapping } => ExecSpec::new(item, mapping, a.reason, command),
+            Target::Pick { targets, hint } => ExecSpec::itemless(targets, hint, a.reason, command),
+        };
         spec.cwd = a.cwd.map(PathBuf::from);
         spec.capture = true;
         spec.timeout = Some(Duration::from_secs(
@@ -768,10 +855,40 @@ impl State {
             }
             Ok(ExecResult::Pending { request_id }) => pending(request_id),
             Ok(ExecResult::Denied { reason }) => denied(&reason),
+            Ok(ExecResult::GrantRejected { code, reason }) => grant_rejected(code, &reason),
             Err(ExecError::Client(e)) => self.cerr(e),
             Err(e @ ExecError::Spawn { .. }) => ToolOut::err(e.to_string()),
             Err(ExecError::Io(e)) => ToolOut::err(format!("I/O error: {e}")),
         }
+    }
+}
+
+/// What a tool call names as the source of the secrets.
+enum Target {
+    Grant(GrantId),
+    Item {
+        item: String,
+        mapping: String,
+    },
+    Pick {
+        targets: String,
+        hint: Option<String>,
+    },
+}
+
+fn grant_rejected(code: GrantRejection, reason: &str) -> ToolOut {
+    ToolOut {
+        text: format!(
+            "Grant rejected ({}): {reason}. {REJECT_HINT}",
+            code.as_str()
+        ),
+        data: json!({
+            "status": "grant_rejected",
+            "code": code.as_str(),
+            "reason": reason,
+            "hint": REJECT_HINT,
+        }),
+        is_error: true,
     }
 }
 
@@ -810,9 +927,10 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
     let mut data = json!({
         "status": "completed",
         "grant_id": o.grant_id,
+        "item": o.item_name,
         "output_mode": o.output_mode.as_str(),
         "timed_out": o.timed_out,
-        "hint": VALUES_HINT,
+        "hint": HANDLE_HINT,
     });
     let mut text = String::new();
     match o.output_mode {
@@ -859,7 +977,7 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
             }
         }
     }
-    text.push_str(VALUES_HINT);
+    text.push_str(&format!("grant_id: {}. {HANDLE_HINT}", o.grant_id));
     ToolOut {
         text,
         data,

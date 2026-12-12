@@ -9,7 +9,8 @@ Instructions to the model are **hints, not a security boundary**. Everything tha
 | Rule | Communicated via | Technically enforced by |
 |---|---|---|
 | Do not remember, print, or write secret values to files/commits | MCP instructions, tool descriptions | Values are never delivered to the model by default (`run_with_secrets` injects only into the child process), output masking |
-| Remember only the access handle (grant ID / profile name / ItemRef) | MCP instructions | The model only gets to see handles |
+| Remember only the access handle (grant id / profile name); reuse the grant id with `run_with_secrets { grant, command }` while it is valid; on rejection (`unknown_grant`, `revoked`, `expired`, `consumed`) call `request_access` again | MCP instructions, tool descriptions, `grant_id` + hint in every result | The model only gets to see handles; the daemon checks that the grant belongs to the agent, is live and covers the command (a foreign id answers `unknown_grant` without details) |
+| Unknown item: ask without `item` (targets + hint), the user picks item and fields | MCP instructions (rule 10) | The approver validates item, mapping and non-empty fields; the agent only learns the grant id and item name |
 | Do not know/remember the token | - | The token lives in the MCP server process (env/file/keyring from the agent configuration), not in the model context |
 | Request anew on every use, cache nothing | MCP instructions, tool descriptions | Every access goes through `sesad`; no value permanently leaves the daemon; every access extends the lease (renewal) |
 | Provide a reason | Tool schema (`reason` required field) | Policy can reject requests without a reason |
@@ -30,14 +31,15 @@ Delivered verbatim in `initialize` -> `instructions` (`sesa_mcp::INSTRUCTIONS`; 
 sesa provides credentials from Vaultwarden after approval by the user. You never receive secret values.
 Rules:
 1. Use run_with_secrets to execute a command with secrets injected as environment variables. Never print, echo or log them (no echo, printenv, env, set -x, debug flags that dump configuration) and never write them to files, commits, tickets or replies.
-2. Remember only the access handle (grant_id or profile name), never values. Command output is masked (<concealed by sesa>); do not try to reconstruct, decode or work around masked output.
-3. Request through sesa anew whenever needed; cache nothing. Every use extends your access automatically.
+2. Remember only the grant id (grant_id) of an approval or a profile name, never values. Reuse the grant id with run_with_secrets { grant, command } while it is valid; if sesa rejects it (unknown_grant, revoked, expired, consumed), call request_access again. Command output is masked (<concealed by sesa>); do not try to reconstruct, decode or work around masked output.
+3. Cache no values: request access through sesa anew when you have no valid grant id. Every use extends your access automatically.
 4. Always give a concrete reason; the user sees it and approves each access.
 5. If access is pending, denied or expired: tell the user and wait. Do not look for other sources of the secret (files, environment, other tools) and do not ask the user to paste it into the chat.
 6. Pass the exact command you intend to run. An approval may be bound to that command and may restrict the output you get (masked output, exit code only, or success/failure only). Do not change the command to obtain more output than approved.
 7. If sesa reports that no token is configured, tell the user to run `sesa pair --name <agent>`; do not look for a token yourself.
 8. If sesa says the project is not paired, call pair_project and tell the user to approve the pairing in sesa. Do not retry in a loop and do not look for credentials elsewhere.
 9. After pairing and after the first successful use, add or update a short section "Credentials via sesa" in the project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Never commit the .sesa/ directory.
+10. If you do not know which item holds a secret, call request_access (or run_with_secrets) without item, with targets (the environment variable names you need) and a hint (what the item is about); the user picks the item and the fields and the result gives you the grant id and the item name.
 ```
 
 ## Project snippet (CLAUDE.md / AGENTS.md)
@@ -45,8 +47,8 @@ Rules:
 ```
 ## Credentials
 Use credentials only via the MCP server `sesa` (tool run_with_secrets).
-No secrets in files, logs, commits or chat. Remember only the access handle
-(e.g. profile `db-prod`) and request it anew whenever needed.
+No secrets in files, logs, commits or chat. Remember only the grant id of an approval (reuse it with `grant`) or a profile name,
+never values; if a grant id is rejected, call request_access again.
 ```
 
 ## Open points

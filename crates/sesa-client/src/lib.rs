@@ -20,7 +20,8 @@ pub mod token;
 
 pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds};
 pub use client::{
-    AccessOutcome, AccessParams, Client, DecideParams, LoginStream, PairOutcome, ResponseStream,
+    AccessOutcome, AccessParams, Client, CreateGrantParams, DecideParams, LoginStream, PairOutcome,
+    ResponseStream,
 };
 pub use error::{Error, Result};
 pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};

@@ -27,14 +27,15 @@ pub const INSTRUCTIONS: &str = "\
 sesa provides credentials from Vaultwarden after approval by the user. You never receive secret values.
 Rules:
 1. Use run_with_secrets to execute a command with secrets injected as environment variables. Never print, echo or log them (no echo, printenv, env, set -x, debug flags that dump configuration) and never write them to files, commits, tickets or replies.
-2. Remember only the access handle (grant_id or profile name), never values. Command output is masked (<concealed by sesa>); do not try to reconstruct, decode or work around masked output.
-3. Request through sesa anew whenever needed; cache nothing. Every use extends your access automatically.
+2. Remember only the grant id (grant_id) of an approval or a profile name, never values. Reuse the grant id with run_with_secrets { grant, command } while it is valid; if sesa rejects it (unknown_grant, revoked, expired, consumed), call request_access again. Command output is masked (<concealed by sesa>); do not try to reconstruct, decode or work around masked output.
+3. Cache no values: request access through sesa anew when you have no valid grant id. Every use extends your access automatically.
 4. Always give a concrete reason; the user sees it and approves each access.
 5. If access is pending, denied or expired: tell the user and wait. Do not look for other sources of the secret (files, environment, other tools) and do not ask the user to paste it into the chat.
 6. Pass the exact command you intend to run. An approval may be bound to that command and may restrict the output you get (masked output, exit code only, or success/failure only). Do not change the command to obtain more output than approved.
 7. If sesa reports that no token is configured, tell the user to run `sesa pair --name <agent>`; do not look for a token yourself.
 8. If sesa says the project is not paired, call pair_project and tell the user to approve the pairing in sesa. Do not retry in a loop and do not look for credentials elsewhere.
-9. After pairing and after the first successful use, add or update a short section \"Credentials via sesa\" in the project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Never commit the .sesa/ directory.";
+9. After pairing and after the first successful use, add or update a short section \"Credentials via sesa\" in the project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Never commit the .sesa/ directory.
+10. If you do not know which item holds a secret, call request_access (or run_with_secrets) without item, with targets (the environment variable names you need) and a hint (what the item is about); the user picks the item and the fields and the result gives you the grant id and the item name.";
 
 /// Where to find the daemon and the agent token.
 #[derive(Debug, Clone, Default)]

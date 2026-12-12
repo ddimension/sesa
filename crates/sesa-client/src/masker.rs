@@ -121,10 +121,17 @@ pub fn encodings(v: &[u8]) -> Vec<Vec<u8>> {
 }
 
 pub struct Masker {
+    /// Sorted, deduplicated patterns (for the prefix check).
     patterns: Vec<Vec<u8>>,
+    /// One pass over all patterns; overlapping search so overlapping secrets are merged.
+    ac: Option<aho_corasick::AhoCorasick>,
+    /// Bytes that start at least one pattern (cheap filter for the hold-back check).
+    first: [bool; 256],
     max_len: usize,
     carry: Vec<u8>,
+    scratch: Vec<u8>,
     skipped_short: usize,
+    fed: u64,
 }
 
 impl Masker {
@@ -152,12 +159,27 @@ impl Masker {
                 skipped_short += 1;
             }
         }
+        patterns.sort();
         let max_len = patterns.iter().map(Vec::len).max().unwrap_or(0);
+        let mut first = [false; 256];
+        for p in &patterns {
+            first[usize::from(p[0])] = true;
+        }
+        let ac = (!patterns.is_empty()).then(|| {
+            aho_corasick::AhoCorasick::builder()
+                .match_kind(aho_corasick::MatchKind::Standard)
+                .build(&patterns)
+                .expect("pattern set builds")
+        });
         Self {
             patterns,
+            ac,
+            first,
             max_len,
             carry: Vec::new(),
+            scratch: Vec::new(),
             skipped_short,
+            fed: 0,
         }
     }
 
@@ -171,26 +193,50 @@ impl Masker {
         self.patterns.is_empty()
     }
 
-    /// Merged match intervals `[start, end)` in `buf`.
+    /// Total number of input bytes passed to [`Masker::feed`] / [`Masker::feed_into`].
+    pub fn fed_bytes(&self) -> u64 {
+        self.fed
+    }
+
+    /// Merged match intervals `[start, end)` in `buf` (overlapping or touching matches merged).
     fn intervals(&self, buf: &[u8]) -> Vec<(usize, usize)> {
         let mut out: Vec<(usize, usize)> = Vec::new();
-        for i in 0..buf.len() {
-            let mut best = 0;
-            for p in &self.patterns {
-                if p.len() > best && buf[i..].starts_with(p) {
-                    best = p.len();
+        let Some(ac) = &self.ac else { return out };
+        // Matches arrive ordered by end; a new match may reach back over earlier intervals.
+        for m in ac.find_overlapping_iter(buf) {
+            let (mut s, mut e) = (m.start(), m.end());
+            while let Some(&(ls, le)) = out.last() {
+                if s > le {
+                    break;
                 }
+                s = s.min(ls);
+                e = e.max(le);
+                out.pop();
             }
-            if best == 0 {
-                continue;
-            }
-            let end = i + best;
-            match out.last_mut() {
-                Some(last) if i <= last.1 => last.1 = last.1.max(end),
-                _ => out.push((i, end)),
-            }
+            out.push((s, e));
         }
         out
+    }
+
+    /// Length of the longest suffix of `buf` (at most `max_len - 1`) that is a proper prefix of
+    /// some pattern: only these bytes can still turn into a match with later input.
+    fn held_suffix(&self, buf: &[u8]) -> usize {
+        let top = buf.len().min(self.max_len.saturating_sub(1));
+        for l in (1..=top).rev() {
+            let suf = &buf[buf.len() - l..];
+            if !self.first[usize::from(suf[0])] {
+                continue;
+            }
+            let i = self.patterns.partition_point(|p| p.as_slice() < suf);
+            if self.patterns[i..]
+                .iter()
+                .take(2)
+                .any(|p| p.len() > l && p.starts_with(suf))
+            {
+                return l;
+            }
+        }
+        0
     }
 
     fn render(buf: &[u8], upto: usize, iv: &[(usize, usize)], out: &mut Vec<u8>) {
@@ -210,32 +256,54 @@ impl Masker {
 
     /// Feeds a chunk; returns the bytes that are safe to emit now.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
-        if self.patterns.is_empty() {
-            return chunk.to_vec();
+        let mut out = Vec::new();
+        self.feed_into(chunk, &mut out);
+        out
+    }
+
+    /// Like [`Masker::feed`], appending to `out`. Only a trailing run of bytes that is a proper
+    /// prefix of a secret encoding (usually none) is held back until it is disambiguated.
+    pub fn feed_into(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
+        self.fed += chunk.len() as u64;
+        if self.ac.is_none() {
+            out.extend_from_slice(chunk);
+            return;
         }
-        let mut buf = std::mem::take(&mut self.carry);
-        buf.extend_from_slice(chunk);
-        let iv = self.intervals(&buf);
-        // Bytes at or after `hold` might still be the start of a match completed by later input.
-        let mut upto = buf.len().saturating_sub(self.max_len - 1);
+        let mut owned = std::mem::take(&mut self.scratch);
+        let buf: &[u8] = if self.carry.is_empty() {
+            chunk
+        } else {
+            owned.clear();
+            owned.extend_from_slice(&self.carry);
+            owned.extend_from_slice(chunk);
+            &owned
+        };
+        let iv = self.intervals(buf);
+        // Bytes at or after `upto` might still be the start of a match completed by later input.
+        let mut upto = buf.len() - self.held_suffix(buf);
         for &(s, e) in &iv {
             if s < upto && e > upto {
                 upto = s;
             }
         }
-        let mut out = Vec::with_capacity(upto);
-        Self::render(&buf, upto, &iv, &mut out);
-        self.carry = buf[upto..].to_vec();
-        out
+        Self::render(buf, upto, &iv, out);
+        self.carry.clear();
+        self.carry.extend_from_slice(&buf[upto..]);
+        self.scratch = owned;
     }
 
     /// Flushes the held-back tail at end of stream.
     pub fn finish(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.finish_into(&mut out);
+        out
+    }
+
+    /// Like [`Masker::finish`], appending to `out`.
+    pub fn finish_into(&mut self, out: &mut Vec<u8>) {
         let buf = std::mem::take(&mut self.carry);
         let iv = self.intervals(&buf);
-        let mut out = Vec::with_capacity(buf.len());
-        Self::render(&buf, buf.len(), &iv, &mut out);
-        out
+        Self::render(&buf, buf.len(), &iv, out);
     }
 }
 
@@ -428,5 +496,100 @@ mod tests {
             &[b"nothing to see here, 70407373 and cEBz".as_slice()],
         );
         assert_eq!(out, b"nothing to see here, 70407373 and cEBz");
+    }
+
+    #[test]
+    fn prompt_without_newline_is_emitted_immediately() {
+        let mut m = Masker::new(["hunter2-secret"]);
+        assert_eq!(m.feed(b"Password: "), b"Password: ");
+        assert_eq!(m.feed(b"ok").as_slice(), b"ok");
+        assert!(m.finish().is_empty());
+    }
+
+    #[test]
+    fn secret_prefix_is_held_until_disambiguated() {
+        let mut m = Masker::new(["hunter2-secret"]);
+        // "Password: hun" ends in a prefix of the secret: only "hun" is withheld.
+        assert_eq!(m.feed(b"Password: hun"), b"Password: ");
+        // Not a secret after all: released with the next chunk.
+        assert_eq!(m.feed(b"gry"), b"hungry");
+        // A real secret split across chunks is masked.
+        assert_eq!(m.feed(b"x hunter2"), b"x ");
+        assert_eq!(m.feed(b"-secret!"), format!("{MARKER}!").into_bytes());
+        // Held at EOF: released unchanged.
+        assert!(m.feed(b"end hunt").starts_with(b"end "));
+        assert_eq!(m.finish(), b"hunt");
+    }
+
+    #[test]
+    fn every_encoding_at_every_chunk_boundary() {
+        let secret = "p@ss/w0rd+key=1 \"q\"";
+        let mut forms: Vec<Vec<u8>> = vec![secret.as_bytes().to_vec()];
+        forms.extend(encodings(secret.as_bytes()));
+        for f in forms {
+            let mut input = b"pre ".to_vec();
+            input.extend_from_slice(&f);
+            input.extend_from_slice(b" post");
+            let want = format!("pre {MARKER} post");
+            for cut in 0..=input.len() {
+                let mut m = Masker::new([secret]);
+                let (a, b) = input.split_at(cut);
+                let out = run(&mut m, &[a, b]);
+                let out = String::from_utf8_lossy(&out).into_owned();
+                // Shifted base64 cores may leave a trailing char; the marker must be present
+                // and the core must not.
+                assert!(out.contains(MARKER), "{out}");
+                if out != want {
+                    assert!(out.starts_with(&format!("pre {MARKER}")), "{out}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chunking_does_not_change_output() {
+        // Pseudo-random text over a tiny alphabet so partial matches are frequent.
+        let secrets = ["abca", "bcab", "xy12"];
+        let mut seed = 12345u32;
+        let mut input = Vec::new();
+        for _ in 0..4000 {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            input.push(b"abcdxy12 "[((seed >> 16) % 9) as usize]);
+        }
+        let mut whole = Masker::new(secrets);
+        let want = run(&mut whole, &[&input]);
+        for size in [1usize, 3, 7, 64, 1000] {
+            let mut m = Masker::new(secrets);
+            let chunks: Vec<&[u8]> = input.chunks(size).collect();
+            let out = run(&mut m, &chunks);
+            assert_eq!(out, want, "chunk size {size}");
+        }
+        assert!(String::from_utf8_lossy(&want).contains(MARKER));
+    }
+
+    #[test]
+    fn trailing_match_extended_by_longer_pattern_leaks_nothing() {
+        // "pass" is a prefix of "password1"; a hex form is a prefix of another raw secret.
+        let hexed = "6162636465666768"; // hex of "abcdefgh"
+        let longer = format!("{hexed}-tail-secret");
+        let cases: Vec<(Vec<&str>, String)> = vec![
+            (vec!["pass", "password1"], "x password1 y".into()),
+            (vec!["abcdefgh", longer.as_str()], format!("x {longer} y")),
+            (vec!["abcdefgh", longer.as_str()], "x abcdefgh y".into()),
+        ];
+        for (secrets, input) in cases {
+            for cut in 0..=input.len() {
+                let mut m = Masker::new(secrets.clone());
+                let (a, b) = input.as_bytes().split_at(cut);
+                let out = String::from_utf8(run(&mut m, &[a, b])).unwrap();
+                for sec in &secrets {
+                    for w in sec.as_bytes().windows(4) {
+                        let w = std::str::from_utf8(w).unwrap();
+                        assert!(!out.contains(w), "leak {w:?} in {out:?} (cut {cut})");
+                    }
+                }
+                assert!(out.contains(MARKER), "{out}");
+            }
+        }
     }
 }

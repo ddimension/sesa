@@ -11,6 +11,7 @@ use secrecy::{ExposeSecret, SecretString};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
 use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
+use sesa_core::policy::GrantRejection;
 use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
     AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event,
@@ -79,10 +80,16 @@ fn check(r: Response) -> Result<Response> {
 }
 
 /// Parameters of an `access` request.
+///
+/// Three forms: `item` + `mapping`; `grant` (handle; item and mapping may stay empty); or
+/// neither `item` nor `grant` (item-less: `mapping` lists the wanted targets, `hint` names the
+/// item, the approver picks both).
 #[derive(Debug, Clone)]
 pub struct AccessParams {
-    pub item: String,
+    pub item: Option<String>,
     pub mapping: String,
+    pub grant: Option<GrantId>,
+    pub hint: Option<String>,
     pub reason: String,
     pub mode: AccessMode,
     pub wait: bool,
@@ -100,11 +107,19 @@ pub enum AccessOutcome {
         values: Vec<(String, SecretValue)>,
         lease_expires_at: DateTime<Utc>,
         output_mode: OutputMode,
+        /// Display name of the item behind the grant.
+        item_name: Option<String>,
     },
     Pending {
         request_id: RequestId,
     },
     Denied {
+        reason: String,
+    },
+    /// The grant handle cannot be used (`unknown_grant`, `revoked`, `expired`, `consumed`);
+    /// the agent has to request access again.
+    GrantRejected {
+        code: GrantRejection,
         reason: String,
     },
 }
@@ -120,6 +135,10 @@ pub struct DecideParams {
     pub note: Option<String>,
     pub output_mode: Option<OutputMode>,
     pub command_pattern: Option<String>,
+    /// Extend this existing grant instead of creating a new one.
+    pub extend_grant: Option<GrantId>,
+    /// Item chosen for an item-less request (reference); `mapping` then holds the choice.
+    pub item: Option<String>,
 }
 
 impl DecideParams {
@@ -134,8 +153,24 @@ impl DecideParams {
             note: None,
             output_mode: None,
             command_pattern: None,
+            extend_grant: None,
+            item: None,
         }
     }
+}
+
+/// Parameters of an approver-created grant (`sesa grants add`).
+#[derive(Debug, Clone)]
+pub struct CreateGrantParams {
+    pub agent_id: AgentId,
+    pub item: String,
+    pub mapping: String,
+    pub reason: Option<String>,
+    pub duration: GrantDuration,
+    pub output_mode: Option<OutputMode>,
+    pub command_pattern: Option<String>,
+    pub cwd_prefix: Option<std::path::PathBuf>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,12 +440,17 @@ impl Client {
                 values,
                 lease_expires_at,
                 output_mode,
+                item_name,
             } => Ok(AccessOutcome::Granted {
                 grant_id,
                 values,
                 lease_expires_at,
                 output_mode,
+                item_name,
             }),
+            Response::GrantRejected { code, reason } => {
+                Ok(AccessOutcome::GrantRejected { code, reason })
+            }
             Response::AccessPending { request_id } => Ok(AccessOutcome::Pending { request_id }),
             Response::AccessDenied { reason } => Ok(AccessOutcome::Denied { reason }),
             r => Err(Error::Unexpected(r.type_name())),
@@ -429,6 +469,8 @@ impl Client {
                 wait: p.wait,
                 command: p.command,
                 dry_run: p.dry_run,
+                grant: p.grant,
+                hint: p.hint,
             })
             .await?;
         Self::access_outcome(r)
@@ -556,6 +598,8 @@ impl Client {
             note: d.note,
             output_mode: d.output_mode,
             command_pattern: d.command_pattern,
+            extend_grant: d.extend_grant,
+            item: d.item,
         })
         .await
     }
@@ -597,6 +641,27 @@ impl Client {
             .await?
         {
             Response::GrantUpdated { grant } => Ok(*grant),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Creates a grant for an agent without a request; returns the new grant.
+    pub async fn create_grant(&self, p: CreateGrantParams) -> Result<Grant> {
+        match self
+            .call(Request::CreateGrant {
+                agent_id: p.agent_id,
+                item: p.item,
+                mapping: p.mapping,
+                reason: p.reason,
+                duration: p.duration,
+                output_mode: p.output_mode,
+                command_pattern: p.command_pattern,
+                cwd_prefix: p.cwd_prefix,
+                note: p.note,
+            })
+            .await?
+        {
+            Response::GrantCreated { grant } => Ok(*grant),
             r => Err(Error::Unexpected(r.type_name())),
         }
     }

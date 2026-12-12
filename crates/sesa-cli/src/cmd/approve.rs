@@ -6,20 +6,23 @@ use std::time::{Duration, Instant};
 
 use console::{Key, Term};
 use dialoguer::{Confirm, Input, Select};
-use sesa_client::proto::{Event, ListedItem, PendingApproval, PendingKind};
+use sesa_client::proto::{
+    Event, GrantHandle, ListedItem, PendingApproval, PendingKind, TargetHint,
+};
 use sesa_client::{Client, DecideParams};
 use sesa_core::duration::{GrantDuration, format_secs, parse_renew};
-use sesa_core::ids::RequestId;
+use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::item_ref::ItemKey;
 use sesa_core::mapping::{Mapping, env_slug};
 use sesa_core::model::{AccessMode, OutputMode};
 use sesa_core::policy::ApprovalReason;
+use sesa_core::selector::FieldSelector;
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use super::approver::{mapping_names, why_text};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::ts;
-use crate::picker::{choose_fields, name_targets};
+use crate::picker::{choose_fields, choose_item, item_reference, name_targets, selectors_of};
 
 /// Keys are ignored for this long after a request is shown (protects against type-ahead).
 pub const DEBOUNCE: Duration = Duration::from_secs(1);
@@ -33,6 +36,10 @@ pub struct State {
     pub mapping: Option<Mapping>,
     pub output: OutputMode,
     pub command_pattern: Option<String>,
+    /// Extend this existing grant instead of creating a new one.
+    pub extend: Option<GrantId>,
+    /// Item chosen for an item-less request: `(reference, display name)`.
+    pub picked: Option<(String, String)>,
 }
 
 /// Replaces control characters (terminal escape injection by an agent-supplied string).
@@ -53,7 +60,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         "Agent:    {} ({})\n",
         clean(&p.agent_name),
         match &p.kind {
-            PendingKind::Access { agent_id, .. } => agent_id.to_string(),
+            PendingKind::Access { agent_id, .. } | PendingKind::PickItem { agent_id, .. } =>
+                agent_id.to_string(),
             PendingKind::Pairing { .. } => "new, not yet paired".into(),
         }
     ));
@@ -115,6 +123,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             mode,
             why,
             command,
+            grant,
+            existing_grants,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -148,6 +158,19 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 None => o.push_str("Command:  (not given)\n"),
             }
             o.push_str(&format!("Why:      {}\n", why_text(*why)));
+            if let Some(g) = grant {
+                o.push_str(&format!("Handle:   the agent used grant {g}\n"));
+            }
+            if *why != ApprovalReason::LeaseExpired && !existing_grants.is_empty() {
+                o.push_str("Existing grants of this agent on the item (an approval creates a new grant unless you extend one):\n");
+                for g in existing_grants {
+                    o.push_str(&format!("  - {}\n", describe_grant(g)));
+                }
+                match st.extend {
+                    Some(id) => o.push_str(&format!("Will:      EXTEND grant {id}\n")),
+                    None => o.push_str("Will:      create a NEW grant\n"),
+                }
+            }
             if *why == ApprovalReason::LeaseExpired {
                 o.push_str(&format!("Renew interval: {}\n", format_secs(st.renew)));
                 o.push_str(
@@ -166,11 +189,203 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         .as_deref()
                         .map_or_else(|| "(any command)".to_owned(), clean)
                 ));
-                o.push_str("\n[a] approve   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n");
+                let extend_key = if existing_grants.is_empty() {
+                    ""
+                } else {
+                    "   [x] extend a grant"
+                };
+                o.push_str(&format!("\n[a] approve   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern{extend_key}   [r] renew interval   [q] quit\n"));
             }
+        }
+        PendingKind::PickItem {
+            targets,
+            hint,
+            reason,
+            mode,
+            command,
+            ..
+        } => {
+            o.push_str("Request:  item-less: the agent does not know the item; you pick it\n");
+            o.push_str(&format!(
+                "Targets:  {}\n",
+                targets
+                    .iter()
+                    .map(|t| match &t.selector {
+                        Some(s) => format!("{} (suggested field: {})", t.target, clean(s)),
+                        None => t.target.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            if let Some(h) = hint {
+                o.push_str(&format!("Hint:     {}\n", clean(h)));
+            }
+            if *mode == AccessMode::Reveal {
+                o.push_str("Mode:     REVEAL - the agent receives the plain values!\n");
+            } else {
+                o.push_str("Mode:     exec (values go into a child process)\n");
+            }
+            o.push_str(&format!("Reason:   {}\n", clean(reason)));
+            match command {
+                Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
+                None => o.push_str("Command:  (not given)\n"),
+            }
+            match (&st.picked, &st.mapping) {
+                (Some((_, name)), Some(m)) => o.push_str(&format!(
+                    "Picked:   {} -> {}\n",
+                    clean(name),
+                    mapping_names(m)
+                )),
+                _ => o.push_str("Picked:   (nothing yet: press [p])\n"),
+            }
+            o.push_str(&format!(
+                "Duration: {}   Renew interval: {}\n",
+                st.duration,
+                format_secs(st.renew)
+            ));
+            o.push_str(&format!(
+                "Output:   {}   Command pattern: {}\n",
+                st.output,
+                st.command_pattern
+                    .as_deref()
+                    .map_or_else(|| "(any command)".to_owned(), clean)
+            ));
+            o.push_str("\n[p] pick item and fields   [a] approve   [d] deny (default)   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n");
         }
     }
     o
+}
+
+/// One line about an existing grant for the approver (names and settings only).
+pub fn describe_grant(g: &GrantHandle) -> String {
+    format!(
+        "{}  [{}]  {}  output {}  cmd {}",
+        g.grant_id,
+        g.mapping.replace('=', "<-"),
+        if g.once {
+            "once".to_owned()
+        } else {
+            g.expires_at.map_or_else(|| "unlimited".to_owned(), ts)
+        },
+        g.output_mode,
+        g.command_pattern
+            .as_deref()
+            .map_or_else(|| "any".to_owned(), clean)
+    )
+}
+
+/// Index of the selector that fits `target` best: the agent's hint, else the conventional
+/// suffix (`*_USER` -> username, `*_PASS` -> password, ...).
+pub fn default_selector(
+    target: &str,
+    hint: Option<&str>,
+    available: &[FieldSelector],
+) -> Option<usize> {
+    if let Some(h) = hint.and_then(|h| h.parse::<FieldSelector>().ok())
+        && let Some(i) = available.iter().position(|a| *a == h)
+    {
+        return Some(i);
+    }
+    let up = target.to_ascii_uppercase();
+    available.iter().position(|sel| {
+        sesa_core::mapping::auto_target("", sel).is_ok_and(|suffix| {
+            let suffix = suffix.as_str();
+            !suffix.is_empty() && (up == suffix || up.ends_with(&format!("_{suffix}")))
+        })
+    })
+}
+
+/// Items matching the hint words first (stable otherwise).
+pub fn order_by_hint(items: &[ListedItem], hint: Option<&str>) -> Vec<ListedItem> {
+    let words: Vec<String> = hint
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    let score = |li: &ListedItem| {
+        let n = li.item.name.to_lowercase();
+        words.iter().filter(|w| n.contains(w.as_str())).count()
+    };
+    let mut v = items.to_vec();
+    v.sort_by_key(|li| std::cmp::Reverse(score(li)));
+    v
+}
+
+/// Maps every requested target to a (non-empty) field of the item, with suggestions.
+fn map_targets(
+    item: &sesa_client::ItemSummary,
+    targets: &[TargetHint],
+) -> Res<sesa_core::mapping::Mapping> {
+    use sesa_core::mapping::{EnvName, MappingEntry};
+    let available = selectors_of(item);
+    if available.is_empty() {
+        return Err(CliError::err(format!(
+            "item `{}` has no selectable fields",
+            item.name
+        )));
+    }
+    let labels: Vec<String> = available.iter().map(ToString::to_string).collect();
+    let mut entries = Vec::new();
+    for t in targets {
+        let default = default_selector(&t.target, t.selector.as_deref(), &available).unwrap_or(0);
+        let i = Select::new()
+            .with_prompt(format!("Field for {}", clean(&t.target)))
+            .items(&labels)
+            .default(default)
+            .interact()?;
+        entries.push(MappingEntry {
+            target: EnvName::new(&t.target)?,
+            selector: available[i].clone(),
+        });
+    }
+    Ok(Mapping::new(entries)?)
+}
+
+/// Picks the item (fuzzy search, the hint's matches first) and maps the targets.
+async fn pick_item(
+    c: &Client,
+    p: &PendingApproval,
+    items: &[ListedItem],
+    st: &mut State,
+) -> Res<()> {
+    let PendingKind::PickItem { targets, hint, .. } = &p.kind else {
+        return Ok(());
+    };
+    let ordered = order_by_hint(items, hint.as_deref());
+    let li = &ordered[choose_item(&ordered)?];
+    let mapping = map_targets(&li.item, targets)?;
+    let instance = c
+        .status()
+        .await
+        .ok()
+        .and_then(|a| a.into_iter().find(|s| s.account == li.account))
+        .map(|s| s.instance);
+    st.picked = Some((item_reference(li, instance.as_ref()), li.item.name.clone()));
+    st.mapping = Some(mapping);
+    Ok(())
+}
+
+/// Choose which existing grant to extend (or none).
+fn pick_extend(existing: &[GrantHandle], current: Option<GrantId>) -> Res<Option<GrantId>> {
+    let mut labels = vec!["create a NEW grant (default)".to_owned()];
+    labels.extend(
+        existing
+            .iter()
+            .map(|g| format!("extend {}", describe_grant(g))),
+    );
+    let default = current
+        .and_then(|c| existing.iter().position(|g| g.grant_id == c))
+        .map_or(0, |i| i + 1);
+    let i = Select::new()
+        .with_prompt("Approve as")
+        .items(&labels)
+        .default(default)
+        .interact()?;
+    Ok(if i == 0 {
+        None
+    } else {
+        Some(existing[i - 1].grant_id)
+    })
 }
 
 fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a ListedItem> {
@@ -286,7 +501,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         }
     );
     let renew = match &p.kind {
-        PendingKind::Access { agent_id, .. } => c
+        PendingKind::Access { agent_id, .. } | PendingKind::PickItem { agent_id, .. } => c
             .list_agents()
             .await
             .ok()
@@ -300,6 +515,17 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         mapping: None,
         output: OutputMode::Masked,
         command_pattern: None,
+        // A command that the handle's grant does not cover: offer to extend that very grant.
+        extend: match &p.kind {
+            PendingKind::Access {
+                why: ApprovalReason::CommandNotCovered,
+                grant: Some(g),
+                existing_grants,
+                ..
+            } if existing_grants.iter().any(|e| e.grant_id == *g) => Some(*g),
+            _ => None,
+        },
+        picked: None,
     };
     eprint!("\x07");
     loop {
@@ -308,7 +534,10 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         let Some(key) = read_key_debounced(shown) else {
             return Ok(Flow::Quit);
         };
-        let is_access = matches!(p.kind, PendingKind::Access { .. });
+        let is_access = matches!(
+            p.kind,
+            PendingKind::Access { .. } | PendingKind::PickItem { .. }
+        );
         match key {
             Key::Char('q') | Key::CtrlC => return Ok(Flow::Quit),
             Key::Char('d' | 'D') | Key::Enter | Key::Escape => {
@@ -335,7 +564,9 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             },
             Key::Char('c' | 'C') if is_access && !renewing => {
                 let cmd = match &p.kind {
-                    PendingKind::Access { command, .. } => command.clone(),
+                    PendingKind::Access { command, .. } | PendingKind::PickItem { command, .. } => {
+                        command.clone()
+                    }
                     PendingKind::Pairing { .. } => None,
                 };
                 match pick_pattern(cmd.as_deref(), st.command_pattern.as_deref()) {
@@ -348,16 +579,85 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     eprintln!("{}", e.msg);
                 }
             }
+            Key::Char('p' | 'P') if matches!(p.kind, PendingKind::PickItem { .. }) => {
+                if let Err(e) = pick_item(c, &p, &items, &mut st).await {
+                    eprintln!("{}", e.msg);
+                }
+            }
+            Key::Char('x' | 'X') if !renewing => {
+                if let PendingKind::Access {
+                    existing_grants, ..
+                } = &p.kind
+                    && !existing_grants.is_empty()
+                {
+                    match pick_extend(existing_grants, st.extend) {
+                        Ok(v) => st.extend = v,
+                        Err(e) => eprintln!("{}", e.msg),
+                    }
+                }
+            }
             Key::Char('a' | 'A') => {
                 let mut d = DecideParams::deny(p.id);
                 d.approve = true;
                 d.renew_secs = Some(st.renew);
+                if matches!(p.kind, PendingKind::PickItem { .. }) {
+                    if st.picked.is_none() {
+                        if let Err(e) = pick_item(c, &p, &items, &mut st).await {
+                            eprintln!("{}", e.msg);
+                        }
+                        if st.picked.is_none() {
+                            continue;
+                        }
+                    }
+                    d.item = st.picked.as_ref().map(|(r, _)| r.clone());
+                    d.mapping = st.mapping.as_ref().map(ToString::to_string);
+                    d.duration = st.duration;
+                    d.output_mode = Some(st.output);
+                    d.command_pattern = st.command_pattern.clone();
+                    if let PendingKind::PickItem {
+                        mode: AccessMode::Reveal,
+                        ..
+                    } = &p.kind
+                        && !Confirm::new()
+                            .with_prompt("This reveals the plain values to the agent. Approve?")
+                            .default(false)
+                            .interact()?
+                    {
+                        continue;
+                    }
+                    let li = items.iter().find(|li| {
+                        st.picked.as_ref().is_some_and(|(r, _)| {
+                            r.parse::<sesa_core::item_ref::ItemRefInput>()
+                                .is_ok_and(|x| {
+                                    matches!(&x.item, ItemKey::Id(u) if *u == li.item.id)
+                                        && x.account.as_ref().is_none_or(|a| a == &li.account)
+                                })
+                        })
+                    });
+                    if let Some(li) = li.filter(|i| i.item.reprompt) {
+                        let typed: String = Input::new()
+                            .with_prompt(format!(
+                                "Re-prompt item: type the item name \"{}\" to approve",
+                                li.item.name
+                            ))
+                            .allow_empty(true)
+                            .interact_text()?;
+                        if typed != li.item.name {
+                            eprintln!("name does not match; not approved");
+                            continue;
+                        }
+                        d.note = Some(REPROMPT_NOTE.into());
+                    }
+                    send(c, d).await;
+                    return Ok(Flow::Next);
+                }
                 if let PendingKind::Access { mode, .. } = &p.kind {
                     if !renewing {
                         d.duration = st.duration;
                         d.mapping = st.mapping.as_ref().map(ToString::to_string);
                         d.output_mode = Some(st.output);
                         d.command_pattern = st.command_pattern.clone();
+                        d.extend_grant = st.extend;
                     }
                     if *mode == AccessMode::Reveal
                         && !Confirm::new()
@@ -529,8 +829,152 @@ mod tests {
                 mode: AccessMode::Reveal,
                 why: ApprovalReason::NoGrant,
                 command: Some("psql -c 'select 1'".into()),
+                grant: None,
+                existing_grants: vec![],
             },
         }
+    }
+
+    fn state() -> State {
+        State {
+            duration: GrantDuration::For(3600),
+            renew: 3600,
+            mapping: None,
+            output: OutputMode::Masked,
+            command_pattern: None,
+            extend: None,
+            picked: None,
+        }
+    }
+
+    fn handle(id: GrantId, map: &str, cmd: Option<&str>) -> GrantHandle {
+        GrantHandle {
+            grant_id: id,
+            item: "demo".into(),
+            item_name: "demo-login".into(),
+            targets: vec![],
+            mapping: map.into(),
+            expires_at: None,
+            once: false,
+            status: sesa_core::model::GrantStatus::Active,
+            output_mode: OutputMode::ExitCodeOnly,
+            command_pattern: cmd.map(str::to_owned),
+            lease_expires_at: None,
+        }
+    }
+
+    #[test]
+    fn existing_grants_and_extend_are_shown() {
+        let mut p = pending("r");
+        let g = GrantId::new();
+        if let PendingKind::Access {
+            existing_grants,
+            grant,
+            why,
+            ..
+        } = &mut p.kind
+        {
+            *existing_grants = vec![handle(g, "A=password", Some("npm *"))];
+            *grant = Some(g);
+            *why = ApprovalReason::CommandNotCovered;
+        }
+        let mut st = state();
+        let s = render_request(&p, &st, None);
+        assert!(s.contains(&g.to_string()) && s.contains("cmd npm *"), "{s}");
+        assert!(s.contains("create a NEW grant") && s.contains("[x] extend a grant"));
+        assert!(s.contains(&format!("the agent used grant {g}")));
+        st.extend = Some(g);
+        assert!(render_request(&p, &st, None).contains(&format!("EXTEND grant {g}")));
+    }
+
+    #[test]
+    fn pick_item_request_renders_targets_and_hint() {
+        let mut p = pending("migrate\x1b[2J");
+        p.kind = PendingKind::PickItem {
+            agent_id: sesa_core::ids::AgentId::new(),
+            targets: vec![
+                TargetHint {
+                    target: "NB_USER".into(),
+                    selector: None,
+                },
+                TargetHint {
+                    target: "NB_PASS".into(),
+                    selector: Some("password".into()),
+                },
+            ],
+            hint: Some("netbox".into()),
+            reason: "migrate".into(),
+            mode: AccessMode::Exec,
+            command: Some("curl x".into()),
+            needs_item_pick: true,
+        };
+        let mut st = state();
+        let s = render_request(&p, &st, None);
+        for want in [
+            "item-less",
+            "NB_USER",
+            "NB_PASS (suggested field: password)",
+            "Hint:     netbox",
+            "Command:  curl x",
+            "(nothing yet: press [p])",
+            "[p] pick item and fields",
+        ] {
+            assert!(s.contains(want), "missing `{want}` in\n{s}");
+        }
+        assert!(!s.contains('\x1b'));
+        st.picked = Some(("vw://home/alice/x".into(), "Netbox".into()));
+        st.mapping = Some("NB_USER=username,NB_PASS=password".parse().unwrap());
+        let s = render_request(&p, &st, None);
+        assert!(
+            s.contains("Picked:   Netbox -> NB_USER<-username, NB_PASS<-password"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn target_suggestions_follow_hint_then_convention() {
+        let avail = vec![
+            FieldSelector::Username,
+            FieldSelector::Password,
+            FieldSelector::Totp,
+            FieldSelector::Custom("api key".into()),
+        ];
+        assert_eq!(default_selector("DB_PASS", None, &avail), Some(1));
+        assert_eq!(default_selector("DB_USER", None, &avail), Some(0));
+        assert_eq!(default_selector("TOTP", None, &avail), Some(2));
+        assert_eq!(default_selector("X", Some("password"), &avail), Some(1));
+        // a hint for a field the item does not have falls back to the convention
+        assert_eq!(default_selector("DB_USER", Some("notes"), &avail), Some(0));
+        assert_eq!(default_selector("SOMETHING", None, &avail), None);
+    }
+
+    #[test]
+    fn items_matching_the_hint_come_first() {
+        use sesa_backend::{ItemKind, ItemSummary};
+        let mk = |name: &str| ListedItem {
+            account: "a".into(),
+            item: ItemSummary {
+                id: uuid::Uuid::new_v4(),
+                name: name.into(),
+                scope: sesa_core::item_ref::VaultScope::Personal,
+                kind: ItemKind::Login,
+                fields: vec![],
+                reprompt: false,
+                writable: true,
+                revision: Utc::now(),
+            },
+        };
+        let items = vec![
+            mk("gitlab"),
+            mk("NetBox admin"),
+            mk("netbox api"),
+            mk("other"),
+        ];
+        let o = order_by_hint(&items, Some("netbox admin"));
+        assert_eq!(o[0].item.name, "NetBox admin");
+        assert_eq!(o[1].item.name, "netbox api");
+        assert_eq!(o[2].item.name, "gitlab");
+        assert_eq!(order_by_hint(&items, None)[0].item.name, "gitlab");
     }
 
     #[test]
@@ -541,6 +985,8 @@ mod tests {
             mapping: None,
             output: OutputMode::ExitCodeOnly,
             command_pattern: Some("psql *".into()),
+            extend: None,
+            picked: None,
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -573,6 +1019,8 @@ mod tests {
             mapping: None,
             output: OutputMode::Masked,
             command_pattern: None,
+            extend: None,
+            picked: None,
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -601,6 +1049,8 @@ mod tests {
             mapping: None,
             output: OutputMode::Masked,
             command_pattern: None,
+            extend: None,
+            picked: None,
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));

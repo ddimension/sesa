@@ -304,6 +304,8 @@ impl Client {
             note: note.map(str::to_owned),
             output_mode: None,
             command_pattern: None,
+            extend_grant: None,
+            item: None,
         })
         .await
     }
@@ -319,13 +321,15 @@ impl Client {
             .call(Request::Decide {
                 request_id: id,
                 approve: true,
-                duration: GrantDuration::For(3600),
+                duration: GrantDuration::For(24 * 3600),
                 renew_secs: Some(3600),
                 mapping: None,
                 bindings: None,
                 note: None,
                 output_mode: Some(output_mode),
                 command_pattern: command_pattern.map(str::to_owned),
+                extend_grant: None,
+                item: None,
             })
             .await;
         assert_eq!(r, Response::Ok);
@@ -333,39 +337,111 @@ impl Client {
 
     pub async fn access(&mut self, item: &str, mapping: &str, wait: bool) -> Response {
         self.call(Request::Access {
-            item: item.into(),
+            item: Some(item.into()),
             mapping: mapping.into(),
             reason: "integration test".into(),
             mode: AccessMode::Exec,
             wait,
             command: None,
             dry_run: false,
+            grant: None,
+            hint: None,
         })
         .await
     }
 
     pub async fn access_dry(&mut self, item: &str, mapping: &str, wait: bool) -> Response {
         self.call(Request::Access {
-            item: item.into(),
+            item: Some(item.into()),
             mapping: mapping.into(),
             reason: "integration test".into(),
             mode: AccessMode::Exec,
             wait,
             command: None,
             dry_run: true,
+            grant: None,
+            hint: None,
         })
         .await
     }
 
     pub async fn access_cmd(&mut self, item: &str, mapping: &str, command: &str) -> Response {
         self.call(Request::Access {
-            item: item.into(),
+            item: Some(item.into()),
             mapping: mapping.into(),
             reason: "integration test".into(),
             mode: AccessMode::Exec,
             wait: false,
             command: Some(command.into()),
             dry_run: false,
+            grant: None,
+            hint: None,
+        })
+        .await
+    }
+
+    /// Access by grant handle (optionally with the command line).
+    pub async fn access_grant(
+        &mut self,
+        grant: sesa_core::ids::GrantId,
+        command: Option<&str>,
+        wait: bool,
+    ) -> Response {
+        self.call(Request::Access {
+            item: None,
+            mapping: String::new(),
+            reason: "integration test".into(),
+            mode: AccessMode::Exec,
+            wait,
+            command: command.map(str::to_owned),
+            dry_run: false,
+            grant: Some(grant),
+            hint: None,
+        })
+        .await
+    }
+
+    /// Item-less access request (`targets` like `DB_USER,DB_PASS=password`).
+    pub async fn access_itemless(
+        &mut self,
+        targets: &str,
+        hint: Option<&str>,
+        wait: bool,
+    ) -> Response {
+        self.call(Request::Access {
+            item: None,
+            mapping: targets.into(),
+            reason: "integration test".into(),
+            mode: AccessMode::Exec,
+            wait,
+            command: None,
+            dry_run: false,
+            grant: None,
+            hint: hint.map(str::to_owned),
+        })
+        .await
+    }
+
+    /// Like `decide_raw`, with an approver-chosen item and an extend target.
+    pub async fn decide_full(
+        &mut self,
+        id: RequestId,
+        item: Option<&str>,
+        mapping: Option<&str>,
+        extend: Option<sesa_core::ids::GrantId>,
+    ) -> Response {
+        self.call(Request::Decide {
+            request_id: id,
+            approve: true,
+            duration: GrantDuration::For(3600),
+            renew_secs: Some(3600),
+            mapping: mapping.map(str::to_owned),
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: None,
+            extend_grant: extend,
+            item: item.map(str::to_owned),
         })
         .await
     }

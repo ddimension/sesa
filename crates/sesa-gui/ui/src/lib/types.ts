@@ -36,8 +36,43 @@ export type PendingKind =
       mode: AccessMode;
       why: ApprovalReason;
       command: string | null;
+      /** Grant handle the agent used (P2.6b). */
+      grant?: Id | null;
+      /** The agent's live grants on this item, offered as "extend" (P2.6b). */
+      existing_grants?: GrantHandle[];
     }
   | { type: 'pairing'; code: string; project?: string | null; agent_type?: string | null };
+
+/** Handle of a grant as shown to an agent / in an approval (no values). */
+export interface GrantHandle {
+  grant_id: Id;
+  item: string;
+  item_name?: string;
+  targets: string[];
+  mapping?: string;
+  expires_at: string | null;
+  once: boolean;
+  status: GrantStatus;
+  output_mode: OutputMode;
+  command_pattern: string | null;
+  lease_expires_at?: string | null;
+}
+
+/**
+ * Item-less request (`kind.type === 'pick_item'`, P2.6b): the approver picks the item and maps
+ * every target (`DecideInput.item` + `mapping`). Not part of `PendingKind` yet: the approval UI
+ * of a later package widens the union together with its components.
+ */
+export interface PickItemKind {
+  type: 'pick_item';
+  agent_id: Id;
+  targets: { target: string; selector?: string | null }[];
+  hint?: string | null;
+  reason: string;
+  mode: AccessMode;
+  command: string | null;
+  needs_item_pick: true;
+}
 
 export interface PendingApproval {
   id: Id;
@@ -135,6 +170,26 @@ export interface DecideInput {
   output_mode?: OutputMode;
   command_pattern?: string;
   reprompt_name?: string;
+  /** Extend this existing grant instead of creating a new one (P2.6b). */
+  extend_grant?: Id;
+  /** Item chosen for an item-less request, with `mapping` (P2.6b). */
+  item?: string;
+}
+
+/** Input of `create_grant`: a grant without a request (P2.6b). */
+export interface CreateGrantInput {
+  agent_id: Id;
+  /** Item name, UUID or `vw://` reference. */
+  item: string;
+  /** Mapping string (`TARGET=selector,...`). */
+  mapping: string;
+  reason?: string;
+  /** `once`, `unlimited` or `<n>[smhd]` (default `1h`). */
+  expires?: string;
+  output_mode?: OutputMode;
+  command_pattern?: string;
+  cwd_prefix?: string;
+  note?: string;
 }
 
 export interface AccountStatus {

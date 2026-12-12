@@ -194,6 +194,7 @@ pub fn evaluate(
     let mut covering_live = false;
     let mut any_expired = false;
     let mut cmd_blocked = false;
+    let mut matching: Vec<&Grant> = Vec::new();
     for g in grants
         .iter()
         .filter(|g| g.agent_id == agent.id && same_item(&g.item.item_ref, resolved_item))
@@ -209,14 +210,18 @@ pub fn evaluate(
                     if !(g.bindings.matches(&req.caller) && agent.bindings.matches(&req.caller)) {
                         continue;
                     }
-                    if !command_ok(g, req) {
+                    if !command_ok(g, req.mode, req.command.as_deref()) {
                         cmd_blocked = true;
                         continue;
                     }
-                    return Allow { grant_id: g.id };
+                    matching.push(g);
                 }
             }
         }
+    }
+    // Several grants may cover the request on their own; the most specific one serves it.
+    if let Some(g) = most_specific(matching) {
+        return Allow { grant_id: g.id };
     }
     let why = if cmd_blocked {
         A::CommandNotCovered
@@ -232,20 +237,176 @@ pub fn evaluate(
     NeedApproval { why }
 }
 
+/// Why a grant handle (`access --grant ID`) cannot be used. Machine-readable
+/// ([`GrantRejection::as_str`]) so that an agent knows it has to request access again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantRejection {
+    /// No such grant, or it belongs to another agent (indistinguishable on purpose).
+    UnknownGrant,
+    Revoked,
+    Expired,
+    Consumed,
+}
+
+impl GrantRejection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownGrant => "unknown_grant",
+            Self::Revoked => "revoked",
+            Self::Expired => "expired",
+            Self::Consumed => "consumed",
+        }
+    }
+    /// Human-readable sentence (no details about other agents' grants).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::UnknownGrant => "unknown grant",
+            Self::Revoked => "the grant was revoked",
+            Self::Expired => "the grant has expired",
+            Self::Consumed => "the single-use grant has been used up",
+        }
+    }
+}
+
+/// Result of [`evaluate_handle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandleDecision {
+    Allow,
+    /// Terminal: the agent has to request access again.
+    Reject(GrantRejection),
+    /// The grant exists but needs an approval (`LeaseExpired`, `CommandNotCovered`,
+    /// `BindingMismatch`).
+    NeedApproval {
+        why: ApprovalReason,
+    },
+    Deny {
+        why: DenyReason,
+    },
+}
+
+/// Decides a request that names its grant. `grant` is the stored grant with that id (any
+/// owner); the request's item and mapping are the grant's own. Pure.
+///
+/// Order: locked, reveal disabled, reason missing, unknown/foreign grant, grant state
+/// (revoked, consumed, expired), lease, project and bindings, command pattern.
+pub fn evaluate_handle(
+    policy: &Policy,
+    now: DateTime<Utc>,
+    unlocked: bool,
+    agent: &Agent,
+    grant: Option<&Grant>,
+    req: &AccessRequest,
+) -> HandleDecision {
+    use ApprovalReason as A;
+    use HandleDecision::{Allow, Deny, NeedApproval, Reject};
+    if !unlocked {
+        return Deny {
+            why: DenyReason::Locked,
+        };
+    }
+    let Some(g) = grant.filter(|g| g.agent_id == agent.id) else {
+        return Reject(GrantRejection::UnknownGrant);
+    };
+    match g.status {
+        GrantStatus::Revoked => return Reject(GrantRejection::Revoked),
+        GrantStatus::Consumed => return Reject(GrantRejection::Consumed),
+        GrantStatus::Expired => return Reject(GrantRejection::Expired),
+        GrantStatus::Active if g.is_time_expired(now) => {
+            return Reject(GrantRejection::Expired);
+        }
+        GrantStatus::Active => {}
+    }
+    if req.mode == AccessMode::Reveal && !policy.allow_reveal {
+        return Deny {
+            why: DenyReason::RevealDisabled,
+        };
+    }
+    if policy.require_reason && req.reason.trim().is_empty() {
+        return Deny {
+            why: DenyReason::ReasonRequired,
+        };
+    }
+    if now >= agent.lease_expires_at {
+        return NeedApproval {
+            why: A::LeaseExpired,
+        };
+    }
+    if let Some(p) = &agent.project
+        && !req.caller.cwd.as_ref().is_some_and(|c| c.starts_with(p))
+    {
+        return NeedApproval {
+            why: A::BindingMismatch,
+        };
+    }
+    if !(g.bindings.matches(&req.caller) && agent.bindings.matches(&req.caller)) {
+        return NeedApproval {
+            why: A::BindingMismatch,
+        };
+    }
+    if !command_ok(g, req.mode, req.command.as_deref()) {
+        return NeedApproval {
+            why: A::CommandNotCovered,
+        };
+    }
+    Allow
+}
+
+/// Number of literal (non-wildcard) characters of a command pattern.
+fn literal_chars(p: &str) -> usize {
+    p.chars().filter(|c| !matches!(c, '*' | '?')).count()
+}
+
+/// Sort key of a grant: the greater, the more specific. Order of the criteria: (a) a command
+/// pattern beats none, (b) more literal pattern characters, (c) fewer mapped fields (`*`
+/// counts as many), (d) more restrictive output mode (none, exit-code-only, masked), (e) newer.
+fn specificity(g: &Grant) -> impl Ord + use<> {
+    use crate::model::OutputMode;
+    use crate::selector::FieldSelector;
+    let fields: usize = g
+        .mapping
+        .entries()
+        .iter()
+        .map(|e| {
+            if e.selector == FieldSelector::All {
+                1000
+            } else {
+                1
+            }
+        })
+        .sum();
+    let restrictive = match g.output_mode {
+        OutputMode::None => 2u8,
+        OutputMode::ExitCodeOnly => 1,
+        OutputMode::Masked => 0,
+    };
+    (
+        g.command_pattern.is_some(),
+        g.command_pattern.as_deref().map_or(0, literal_chars),
+        std::cmp::Reverse(fields),
+        restrictive,
+        g.granted_at,
+        g.id,
+    )
+}
+
+/// The most specific of several grants that all serve a request (see [`specificity`]);
+/// deterministic.
+pub fn most_specific(grants: Vec<&Grant>) -> Option<&Grant> {
+    grants.into_iter().max_by_key(|g| specificity(g))
+}
+
 /// A command-bound or output-restricted grant never serves reveal requests; a command-bound
 /// grant needs a request command that matches the pattern.
-fn command_ok(g: &Grant, req: &AccessRequest) -> bool {
-    if req.mode == AccessMode::Reveal
+fn command_ok(g: &Grant, mode: AccessMode, command: Option<&str>) -> bool {
+    if mode == AccessMode::Reveal
         && (g.command_pattern.is_some() || g.output_mode != crate::model::OutputMode::Masked)
     {
         return false;
     }
     match &g.command_pattern {
         None => true,
-        Some(p) => req
-            .command
-            .as_deref()
-            .is_some_and(|c| crate::model::glob_match(p, c)),
+        Some(p) => command.is_some_and(|c| crate::model::glob_match(p, c)),
     }
 }
 
@@ -280,6 +441,7 @@ pub fn expire_sweep(grants: &mut [Grant], now: DateTime<Utc>) -> Vec<crate::ids:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::GrantId;
     use crate::model::Bindings;
     use crate::model::testutil::*;
 
@@ -657,6 +819,188 @@ mod tests {
                 why: ApprovalReason::FieldsNotCovered
             }
         );
+    }
+
+    fn eval_with(grants: &[Grant], a: &Agent, req: &AccessRequest) -> Decision {
+        evaluate(&Policy::default(), t(1), true, a, grants, req, &item_ref())
+    }
+
+    #[test]
+    fn selection_prefers_the_most_specific_grant() {
+        use crate::model::OutputMode;
+        let a = agent(5);
+        let mut req = request(&a, "X=password");
+        req.command = Some("psql -c x".into());
+        let plain = grant(&a, "A=password");
+        let mut any_cmd = grant(&a, "A=password");
+        any_cmd.command_pattern = Some("*".into());
+        let mut psql = grant(&a, "A=password");
+        psql.command_pattern = Some("psql *".into());
+        let mut psql_c = grant(&a, "A=password");
+        psql_c.command_pattern = Some("psql -c *".into());
+        let mut wide = grant(&a, "A=password,B=username");
+        wide.command_pattern = Some("psql -c *".into());
+        let mut quiet = grant(&a, "A=password");
+        quiet.command_pattern = Some("psql -c *".into());
+        quiet.output_mode = OutputMode::ExitCodeOnly;
+        let mut silent = quiet.clone();
+        silent.id = GrantId::new();
+        silent.output_mode = OutputMode::None;
+        let mut newer = psql_c.clone();
+        newer.id = GrantId::new();
+        newer.granted_at = t(3);
+
+        let pick = |gs: &[&Grant]| {
+            let v: Vec<Grant> = gs.iter().map(|g| (*g).clone()).collect();
+            match eval_with(&v, &a, &req) {
+                Decision::Allow { grant_id } => grant_id,
+                d => panic!("{d:?}"),
+            }
+        };
+        // (a) a command pattern beats none, in any order of the list
+        assert_eq!(pick(&[&plain, &any_cmd]), any_cmd.id);
+        assert_eq!(pick(&[&any_cmd, &plain]), any_cmd.id);
+        // (b) more literal characters
+        assert_eq!(pick(&[&any_cmd, &psql, &psql_c]), psql_c.id);
+        assert_eq!(pick(&[&psql_c, &psql, &any_cmd]), psql_c.id);
+        // (c) fewer mapped fields
+        assert_eq!(pick(&[&wide, &psql_c]), psql_c.id);
+        assert_eq!(pick(&[&psql_c, &wide]), psql_c.id);
+        // (d) more restrictive output mode
+        assert_eq!(pick(&[&psql_c, &quiet, &silent]), silent.id);
+        assert_eq!(pick(&[&silent, &quiet, &psql_c]), silent.id);
+        assert_eq!(pick(&[&psql_c, &quiet]), quiet.id);
+        // (e) newest
+        assert_eq!(pick(&[&psql_c, &newer]), newer.id);
+        assert_eq!(pick(&[&newer, &psql_c]), newer.id);
+    }
+
+    #[test]
+    fn several_grants_need_one_that_covers_everything() {
+        let a = agent(5);
+        let user = grant(&a, "A=username");
+        let pass = grant(&a, "A=password");
+        // fields are not pooled across grants
+        let req = request(&a, "X=username,Y=password");
+        assert_eq!(
+            eval_with(&[user.clone(), pass.clone()], &a, &req),
+            Decision::NeedApproval {
+                why: ApprovalReason::FieldsNotCovered
+            }
+        );
+        let req = request(&a, "Y=password");
+        assert_eq!(
+            eval_with(&[user, pass.clone()], &a, &req),
+            Decision::Allow { grant_id: pass.id }
+        );
+    }
+
+    #[test]
+    fn reasons_follow_the_best_partial_match() {
+        let a = agent(5);
+        let mut bound = grant(&a, "A=password");
+        bound.command_pattern = Some("npm *".into());
+        let mut other = grant(&a, "A=username");
+        other.command_pattern = Some("npm *".into());
+        let mut req = request(&a, "X=password");
+        req.command = Some("curl x".into());
+        // one grant covers the fields but not the command: that is what the approver sees
+        assert_eq!(
+            eval_with(&[other.clone(), bound.clone()], &a, &req),
+            Decision::NeedApproval {
+                why: ApprovalReason::CommandNotCovered
+            }
+        );
+        req.command = Some("npm test".into());
+        assert_eq!(
+            eval_with(&[other, bound.clone()], &a, &req),
+            Decision::Allow { grant_id: bound.id }
+        );
+    }
+
+    #[test]
+    fn handle_decisions() {
+        use HandleDecision as H;
+        let a = agent(5);
+        let p = Policy::default();
+        let g = grant(&a, "A=password");
+        let req = request(&a, "A=password");
+        let ev = |a: &Agent, g: Option<&Grant>, now: i64, r: &AccessRequest| {
+            evaluate_handle(&p, t(now), true, a, g, r)
+        };
+        assert_eq!(ev(&a, Some(&g), 1, &req), H::Allow);
+        // unknown and foreign grants look the same
+        assert_eq!(
+            ev(&a, None, 1, &req),
+            H::Reject(GrantRejection::UnknownGrant)
+        );
+        let other = agent(5);
+        let foreign = grant(&other, "A=password");
+        assert_eq!(
+            ev(&a, Some(&foreign), 1, &req),
+            H::Reject(GrantRejection::UnknownGrant)
+        );
+        for (st, want) in [
+            (GrantStatus::Revoked, GrantRejection::Revoked),
+            (GrantStatus::Consumed, GrantRejection::Consumed),
+            (GrantStatus::Expired, GrantRejection::Expired),
+        ] {
+            let mut x = g.clone();
+            x.status = st;
+            assert_eq!(ev(&a, Some(&x), 1, &req), H::Reject(want));
+        }
+        // time expiry (lease still valid)
+        let long = agent(50);
+        let mut gl = grant(&long, "A=password");
+        gl.expires_at = Some(t(10));
+        assert_eq!(
+            evaluate_handle(
+                &p,
+                t(11),
+                true,
+                &long,
+                Some(&gl),
+                &request(&long, "A=password")
+            ),
+            H::Reject(GrantRejection::Expired)
+        );
+        // lease lapsed: approval
+        assert_eq!(
+            ev(&a, Some(&g), 6, &req),
+            H::NeedApproval {
+                why: ApprovalReason::LeaseExpired
+            }
+        );
+        // command pattern
+        let mut gc = g.clone();
+        gc.command_pattern = Some("npm *".into());
+        let mut r2 = req.clone();
+        r2.command = Some("curl".into());
+        assert_eq!(
+            ev(&a, Some(&gc), 1, &r2),
+            H::NeedApproval {
+                why: ApprovalReason::CommandNotCovered
+            }
+        );
+        r2.command = Some("npm i".into());
+        assert_eq!(ev(&a, Some(&gc), 1, &r2), H::Allow);
+        // bindings
+        let mut gb = g.clone();
+        gb.bindings.host = Some("other".into());
+        assert_eq!(
+            ev(&a, Some(&gb), 1, &req),
+            H::NeedApproval {
+                why: ApprovalReason::BindingMismatch
+            }
+        );
+        // locked
+        assert_eq!(
+            evaluate_handle(&p, t(1), false, &a, Some(&g), &req),
+            H::Deny {
+                why: DenyReason::Locked
+            }
+        );
+        assert_eq!(GrantRejection::Revoked.as_str(), "revoked");
     }
 
     #[test]

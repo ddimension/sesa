@@ -19,7 +19,7 @@ use crate::{Inner, bad, err, internal};
 
 const MAX_PENDING_PAIRINGS: usize = 5;
 
-fn handle_of(g: &Grant) -> GrantHandle {
+pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
     GrantHandle {
         grant_id: g.id,
         item: g.item.item_ref.to_string(),
@@ -55,6 +55,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             wait,
             command,
             dry_run,
+            grant,
+            hint,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -71,6 +73,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         wait,
                         command,
                         dry_run,
+                        grant,
+                        hint,
                     },
                 )
                 .await
@@ -192,6 +196,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             note,
             output_mode,
             command_pattern,
+            extend_grant,
+            item,
         } => {
             inner
                 .decide(
@@ -205,6 +211,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     ApproverGrantOpts {
                         output_mode: output_mode.unwrap_or_default(),
                         command_pattern,
+                        extend_grant,
+                        item,
                     },
                 )
                 .await
@@ -262,6 +270,31 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
         }
         Request::UpdateGrant { grant_id, changes } => inner.update_grant(grant_id, changes).await,
+        Request::CreateGrant {
+            agent_id,
+            item,
+            mapping,
+            reason,
+            duration,
+            output_mode,
+            command_pattern,
+            cwd_prefix,
+            note,
+        } => {
+            inner
+                .create_grant(crate::access::NewGrant {
+                    agent_id,
+                    item,
+                    mapping,
+                    reason,
+                    duration,
+                    output_mode,
+                    command_pattern,
+                    cwd_prefix,
+                    note,
+                })
+                .await
+        }
         Request::ListItems { account } => {
             let mut items = Vec::new();
             for (id, e) in inner.accounts.all() {

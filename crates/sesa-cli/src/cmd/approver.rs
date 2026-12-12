@@ -12,7 +12,9 @@ use sesa_core::model::{AccessMode, AuditEvent, Grant, OutputMode};
 use sesa_core::policy::ApprovalReason;
 
 use super::print_json;
-use crate::cli::{DecideArgs, GrantEditArgs, LoginArgs};
+use crate::cli::{
+    ApproveArgs, DecideArgs, GrantAddArgs, GrantDuplicateArgs, GrantEditArgs, LoginArgs,
+};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{table, ts, ts_opt};
 use crate::picker::scope_label;
@@ -171,6 +173,35 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 Some(p) => format!("pairing, code {code}, project {}", p.display()),
                 None => format!("pairing, code {code}"),
             },
+            PendingKind::PickItem {
+                targets,
+                hint,
+                mode,
+                command,
+                ..
+            } => format!(
+                "pick an item for [{}]{}{}{}",
+                targets
+                    .iter()
+                    .map(|t| match &t.selector {
+                        Some(s) => format!("{}={}", t.target, s),
+                        None => t.target.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                hint.as_deref()
+                    .map(|h| format!(", hint: {}", clean(h)))
+                    .unwrap_or_default(),
+                if *mode == AccessMode::Reveal {
+                    " REVEAL"
+                } else {
+                    ""
+                },
+                command
+                    .as_deref()
+                    .map(|c| format!(" cmd: {}", clean(c)))
+                    .unwrap_or_default()
+            ),
             PendingKind::Access {
                 item,
                 item_display,
@@ -178,9 +209,10 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 mode,
                 why,
                 command,
+                existing_grants,
                 ..
             } => format!(
-                "{} [{}]{} ({}){}",
+                "{} [{}]{} ({}){}{}",
                 item_display.clone().unwrap_or_else(|| item.to_string()),
                 mapping_names(mapping),
                 if *mode == AccessMode::Reveal {
@@ -192,7 +224,19 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 command
                     .as_deref()
                     .map(|c| format!(" cmd: {}", crate::cmd::approve::clean(c)))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                if existing_grants.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " existing grants: {}",
+                        existing_grants
+                            .iter()
+                            .map(|g| g.grant_id.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
             ),
         };
         rows.push(vec![
@@ -221,6 +265,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
     let request_id: RequestId = a.request_id.parse()?;
     let duration: GrantDuration = a.duration.as_deref().unwrap_or("1h").parse()?;
     let renew_secs = a.renew.as_deref().map(parse_renew).transpose()?;
+    let extend_grant: Option<GrantId> = a.extend.as_deref().map(str::parse).transpose()?;
     c.decide(sesa_client::DecideParams {
         request_id,
         approve: a.approve,
@@ -236,6 +281,8 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
             .transpose()
             .map_err(CliError::err)?,
         command_pattern: a.command_pattern,
+        extend_grant,
+        item: a.item,
     })
     .await?;
     if ctx.json {
@@ -246,6 +293,30 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         if a.approve { "approved" } else { "denied" }
     );
     Ok(EXIT_OK)
+}
+
+/// `sesa approve <request-id> [--item REF --map M ...]`: headless approval.
+pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
+    let id = a
+        .request_id
+        .ok_or_else(|| CliError::err("a request id is needed"))?;
+    decide(
+        ctx,
+        DecideArgs {
+            request_id: id,
+            approve: true,
+            deny: false,
+            duration: a.duration,
+            renew: a.renew,
+            mapping: a.map,
+            item: a.item,
+            extend: a.extend,
+            note: a.note,
+            output_mode: a.output_mode,
+            command_pattern: a.command_pattern,
+        },
+    )
+    .await
 }
 
 async fn resolve_agent(c: &Client, who: &str) -> Res<AgentId> {
@@ -465,6 +536,120 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
             .as_ref()
             .map_or_else(|| "-".to_owned(), |p| p.display().to_string())
     );
+    Ok(EXIT_OK)
+}
+
+fn print_grant(g: &Grant) {
+    println!("  grant:    {}", g.id);
+    println!("  agent:    {}", g.agent_id);
+    println!("  item:     {}", clean(&g.item.display_name));
+    println!("  mapping:  {}", mapping_names(&g.mapping));
+    println!(
+        "  expires:  {}",
+        if g.once {
+            "once".into()
+        } else {
+            ts_opt(g.expires_at)
+        }
+    );
+    println!("  output:   {}", g.output_mode);
+    println!(
+        "  command:  {}",
+        g.command_pattern
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), clean)
+    );
+}
+
+/// `sesa grants add`: a new grant for an agent, validated like an access request.
+pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let agent_id = resolve_agent(&c, &a.agent).await?;
+    let duration: GrantDuration = a.expires.as_deref().unwrap_or("1h").parse()?;
+    let g = c
+        .create_grant(sesa_client::CreateGrantParams {
+            agent_id,
+            item: a.item,
+            mapping: a.map,
+            reason: a.reason,
+            duration,
+            output_mode: a
+                .output
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(CliError::err)?,
+            command_pattern: a.command_pattern,
+            cwd_prefix: a.cwd_prefix.map(Into::into),
+            note: a.note,
+        })
+        .await?;
+    if ctx.json {
+        return print_json(&g);
+    }
+    println!("created grant {}", g.id);
+    print_grant(&g);
+    Ok(EXIT_OK)
+}
+
+/// `sesa grants duplicate <id> [changes]`: a copy of a grant with the given changes.
+pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let id: GrantId = a.grant_id.parse()?;
+    let g = c
+        .list_all_grants()
+        .await?
+        .into_iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| CliError::err(format!("no grant {id}")))?;
+    let duration: GrantDuration = match a.expires.as_deref() {
+        Some(d) => d.parse()?,
+        None if g.once => GrantDuration::Once,
+        None => match g.expires_at {
+            None => GrantDuration::Unlimited,
+            Some(e) => {
+                let left = (e - chrono::Utc::now()).num_seconds();
+                if left < 60 {
+                    return Err(CliError::err("the grant has (almost) expired")
+                        .hint("give --expires for the copy"));
+                }
+                GrantDuration::For(u64::try_from(left).unwrap_or(60))
+            }
+        },
+    };
+    let command_pattern = if a.clear_command_pattern {
+        None
+    } else {
+        a.command_pattern.or_else(|| g.command_pattern.clone())
+    };
+    let cwd_prefix = if a.clear_cwd_prefix {
+        None
+    } else {
+        a.cwd_prefix
+            .map(Into::into)
+            .or_else(|| g.bindings.cwd_prefix.clone())
+    };
+    let n = c
+        .create_grant(sesa_client::CreateGrantParams {
+            agent_id: g.agent_id,
+            item: g.item.item_ref.to_string(),
+            mapping: a.map.unwrap_or_else(|| g.mapping.to_string()),
+            reason: Some(a.reason.unwrap_or_else(|| g.reason.clone())),
+            duration,
+            output_mode: Some(match a.output.as_deref() {
+                Some(m) => m.parse().map_err(CliError::err)?,
+                None => g.output_mode,
+            }),
+            command_pattern,
+            cwd_prefix,
+            note: a.note,
+        })
+        .await?;
+    if ctx.json {
+        return print_json(&n);
+    }
+    println!("created grant {} as a copy of {id}", n.id);
+    print_grant(&n);
     Ok(EXIT_OK)
 }
 

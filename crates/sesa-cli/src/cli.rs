@@ -40,8 +40,9 @@ pub enum Command {
     Login(LoginArgs),
     /// Lock one account or all accounts
     Lock { account: Option<String> },
-    /// Interactive approver: decide pending and incoming requests on the terminal
-    Approve,
+    /// Interactive approver: decide pending and incoming requests on the terminal; with a
+    /// request id: approve that one request headlessly
+    Approve(ApproveArgs),
     /// List pending requests
     Pending,
     /// Decide a pending request (headless)
@@ -129,9 +130,16 @@ pub struct DecideArgs {
     /// Agent renewal interval (pairing / lease renewal), e.g. 1h
     #[arg(long)]
     pub renew: Option<String>,
-    /// Narrowed mapping replacing the requested one
+    /// Narrowed mapping replacing the requested one; for an item-less request the chosen
+    /// TARGET=selector entries
     #[arg(long = "mapping", visible_alias = "map")]
     pub mapping: Option<String>,
+    /// Item chosen for an item-less request (name, UUID or vw:// reference; see `sesa pending`)
+    #[arg(long, value_name = "REF")]
+    pub item: Option<String>,
+    /// Extend this existing grant of the agent instead of creating a new grant
+    #[arg(long, value_name = "GRANT")]
+    pub extend: Option<String>,
     /// Note; use `reprompt-confirmed` for items requiring a master password re-prompt
     #[arg(long)]
     pub note: Option<String>,
@@ -143,10 +151,108 @@ pub struct DecideArgs {
     pub command_pattern: Option<String>,
 }
 
+#[derive(Args, Debug)]
+pub struct ApproveArgs {
+    /// Approve this request without prompts (needed when there is no terminal); without it
+    /// `sesa approve` runs the interactive approver
+    pub request_id: Option<String>,
+    /// Item for an item-less request (name, UUID or vw:// reference)
+    #[arg(long, value_name = "REF", requires = "request_id")]
+    pub item: Option<String>,
+    /// Mapping: the chosen TARGET=selector entries (item-less) or a narrowed mapping
+    #[arg(long = "map", visible_alias = "mapping", requires = "request_id")]
+    pub map: Option<String>,
+    /// once, 15m, 1h, 8h, 1d, 7d, 30d, unlimited (default 1h)
+    #[arg(long, requires = "request_id")]
+    pub duration: Option<String>,
+    /// Agent renewal interval, e.g. 1h
+    #[arg(long, requires = "request_id")]
+    pub renew: Option<String>,
+    /// Extend this existing grant instead of creating a new grant
+    #[arg(long, value_name = "GRANT", requires = "request_id")]
+    pub extend: Option<String>,
+    /// masked (default), exit-code-only, none
+    #[arg(long, value_name = "MODE", requires = "request_id")]
+    pub output_mode: Option<String>,
+    /// Bind the grant to commands matching this glob
+    #[arg(long, value_name = "GLOB", requires = "request_id")]
+    pub command_pattern: Option<String>,
+    /// Note; `reprompt-confirmed` for re-prompt items
+    #[arg(long, requires = "request_id")]
+    pub note: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum GrantsCmd {
     /// Edit an active grant; without flags on a terminal every attribute is prompted
     Edit(GrantEditArgs),
+    /// Create a grant for an agent without a request
+    Add(GrantAddArgs),
+    /// Create a copy of a grant, optionally with changes
+    Duplicate(GrantDuplicateArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GrantAddArgs {
+    /// Agent (id or name)
+    #[arg(long)]
+    pub agent: String,
+    /// Item (name, UUID or vw:// reference)
+    #[arg(long)]
+    pub item: String,
+    /// Mapping (TARGET=selector,...), validated against the item's fields
+    #[arg(long = "map", visible_alias = "mapping", value_name = "MAPPING")]
+    pub map: String,
+    #[arg(long)]
+    pub reason: Option<String>,
+    /// Validity: once, unlimited or <n>[smhd] (default 1h)
+    #[arg(long, value_name = "DUR")]
+    pub expires: Option<String>,
+    /// masked (default), exit-code-only or none
+    #[arg(long, value_name = "MODE")]
+    pub output: Option<String>,
+    /// Bind the grant to commands matching this glob (`*`, `?`)
+    #[arg(long, value_name = "GLOB")]
+    pub command_pattern: Option<String>,
+    /// Caller's cwd must be below this directory
+    #[arg(long, value_name = "DIR")]
+    pub cwd_prefix: Option<String>,
+    /// `reprompt-confirmed` for items that require a master password re-prompt
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct GrantDuplicateArgs {
+    /// Grant to copy
+    pub grant_id: String,
+    /// Validity of the copy: once, unlimited or <n>[smhd] (default: the remaining time of the
+    /// original)
+    #[arg(long, value_name = "DUR")]
+    pub expires: Option<String>,
+    /// Mapping of the copy
+    #[arg(long = "map", visible_alias = "mapping", value_name = "MAPPING")]
+    pub map: Option<String>,
+    #[arg(long)]
+    pub reason: Option<String>,
+    /// masked, exit-code-only or none
+    #[arg(long, value_name = "MODE")]
+    pub output: Option<String>,
+    /// Bind the copy to commands matching this glob (`*`, `?`)
+    #[arg(long, value_name = "GLOB", conflicts_with = "clear_command_pattern")]
+    pub command_pattern: Option<String>,
+    /// The copy has no command restriction
+    #[arg(long)]
+    pub clear_command_pattern: bool,
+    /// Caller's cwd must be below this directory
+    #[arg(long, value_name = "DIR", conflicts_with = "clear_cwd_prefix")]
+    pub cwd_prefix: Option<String>,
+    /// The copy has no cwd restriction
+    #[arg(long)]
+    pub clear_cwd_prefix: bool,
+    /// `reprompt-confirmed` for items that require a master password re-prompt
+    #[arg(long)]
+    pub note: Option<String>,
 }
 
 #[derive(Args, Debug, Default)]
@@ -374,12 +480,20 @@ pub struct PairArgs {
 
 #[derive(Args, Debug)]
 pub struct AccessArgs {
-    /// Item reference (name, UUID or vw:// URI)
+    /// Item reference (name, UUID or vw:// URI); omit it (with --map DB_USER,DB_PASS) to let
+    /// the approver pick the item
     #[arg(long)]
     pub item: Option<String>,
-    /// Mapping, e.g. DB_USER=username,DB_PASS=password
+    /// Mapping, e.g. DB_USER=username,DB_PASS=password; without --item only the target names
+    /// (DB_USER,DB_PASS or DB_PASS=password as a field hint)
     #[arg(long = "map")]
     pub map: Option<String>,
+    /// Use exactly this grant (id from an earlier run); --item and --map are then not needed
+    #[arg(long, value_name = "GRANT_ID")]
+    pub grant: Option<String>,
+    /// Item-less request: what the item is about (shown to the approver)
+    #[arg(long)]
+    pub hint: Option<String>,
     /// Profile (saved item + mapping); --item/--map override it
     #[arg(long)]
     pub profile: Option<String>,
@@ -400,6 +514,9 @@ pub struct RunArgs {
     /// Do not wait for the approval; exit 6 with the request id if approval is needed
     #[arg(long)]
     pub no_wait: bool,
+    /// Do not print `sesa: grant <id>` to stderr
+    #[arg(long)]
+    pub quiet: bool,
     /// Command and arguments (after `--`)
     #[arg(last = true, required = true, value_name = "CMD")]
     pub command: Vec<String>,

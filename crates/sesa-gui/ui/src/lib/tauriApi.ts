@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { AccountInput, Api, Unsubscribe } from './api';
-import type { ConnState, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval } from './types';
+import type { ConnState, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -24,6 +24,7 @@ export class TauriApi implements Api {
   listGrants = () => invoke<Awaited<ReturnType<Api['listGrants']>>>('list_grants');
   revoke = (grantId: string) => invoke<void>('revoke', { grantId });
   updateGrant = (grantId: string, changes: GrantChanges) => invoke<Grant>('update_grant', { grantId, changes });
+  createGrant = (input: CreateGrantInput) => invoke<Grant>('create_grant', { input });
   listAgents = () => invoke<Awaited<ReturnType<Api['listAgents']>>>('list_agents');
   agentSetRenew = (agentId: string, renewSecs: number) => invoke<void>('agent_set_renew', { agentId, renewSecs });
   agentRemove = (agentId: string) => invoke<void>('agent_remove', { agentId });

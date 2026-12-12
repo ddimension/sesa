@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sesa_core::ids::AgentId;
+use sesa_core::ids::{AgentId, GrantId};
 use sesa_ipc::peer::{AnchorRule, anchor_label, find_anchor, process_chain};
 use sha2::{Digest, Sha256};
 
@@ -212,9 +212,13 @@ pub fn derive_name(agent_type: &str, root: &Path, config_dir: &Path) -> String {
     }
 }
 
-/// One used access, recorded in the project file (no values, no ids).
+/// One used access, recorded in the project file (no values). The grant id is a reusable
+/// handle, not a secret: only the paired agent can use it (`run_with_secrets { grant }`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessEntry {
+    /// Grant handle (absent in files written by older versions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<GrantId>,
     /// Item display name.
     pub item: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +227,12 @@ pub struct AccessEntry {
     pub instance: Option<String>,
     /// `TARGET=selector` entries.
     pub mapping: Vec<String>,
+    /// Target (environment variable) names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    /// Command pattern of the grant, if bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_pattern: Option<String>,
     pub last_used: DateTime<Utc>,
 }
 
@@ -245,7 +255,12 @@ impl ProjectFile {
     }
 
     pub fn load(root: &Path) -> Option<Self> {
-        toml::from_str(&std::fs::read_to_string(Self::path(root)).ok()?).ok()
+        Self::load_str(&std::fs::read_to_string(Self::path(root)).ok()?)
+    }
+
+    /// Parses the file content.
+    pub fn load_str(text: &str) -> Option<Self> {
+        toml::from_str(text).ok()
     }
 
     /// Writes the file (mode 0644; creates `.sesa/`).
@@ -275,12 +290,61 @@ impl ProjectFile {
             e.last_used = now;
         } else {
             self.access.push(AccessEntry {
+                grant_id: None,
                 item: item.to_owned(),
                 account: None,
                 instance: None,
                 mapping: mapping.to_vec(),
+                targets: vec![],
+                command_pattern: None,
                 last_used: now,
             });
+        }
+    }
+
+    /// Records a used grant: entries are keyed by grant id, so every grant of the project
+    /// keeps its own entry (item name, targets, command pattern) for later sessions.
+    pub fn record_grant(
+        &mut self,
+        grant_id: GrantId,
+        item: &str,
+        mapping: &[String],
+        command_pattern: Option<&str>,
+        now: DateTime<Utc>,
+    ) {
+        let targets: Vec<String> = mapping
+            .iter()
+            .map(|m| {
+                m.split_once('=')
+                    .map_or(m.as_str(), |(t, _)| t)
+                    .trim()
+                    .to_owned()
+            })
+            .collect();
+        let entry = AccessEntry {
+            grant_id: Some(grant_id),
+            item: item.to_owned(),
+            account: None,
+            instance: None,
+            mapping: mapping.to_vec(),
+            targets,
+            command_pattern: command_pattern.map(str::to_owned),
+            last_used: now,
+        };
+        match self
+            .access
+            .iter_mut()
+            .find(|e| e.grant_id == Some(grant_id))
+        {
+            Some(e) => {
+                let (account, instance) = (e.account.take(), e.instance.take());
+                *e = AccessEntry {
+                    account,
+                    instance,
+                    ..entry
+                };
+            }
+            None => self.access.push(entry),
         }
     }
 }
@@ -592,6 +656,40 @@ mod tests {
             0o644
         );
         assert_eq!(ProjectFile::load(t.path()).unwrap(), pf);
+    }
+
+    #[test]
+    fn grant_entries_are_keyed_by_grant_id() {
+        let t = dirs();
+        let now = Utc::now();
+        let mut pf = ProjectFile {
+            name: "codex@web".into(),
+            agent_id: AgentId::new(),
+            agent_type: "codex".into(),
+            project_root: t.path().into(),
+            paired_at: now,
+            sesa_version: "0.0.1".into(),
+            access: vec![],
+        };
+        let (g1, g2) = (GrantId::new(), GrantId::new());
+        let m = split_mapping("DB_USER=username, DB_PASS=password");
+        pf.record_grant(g1, "db prod", &m, Some("psql *"), now);
+        // same item and mapping, different command pattern: another grant, another entry
+        pf.record_grant(g2, "db prod", &m, Some("npm *"), now);
+        let later = now + chrono::Duration::seconds(5);
+        pf.record_grant(g1, "db prod", &m, Some("psql *"), later);
+        assert_eq!(pf.access.len(), 2);
+        assert_eq!(pf.access[0].grant_id, Some(g1));
+        assert_eq!(pf.access[0].last_used, later);
+        assert_eq!(pf.access[0].targets, ["DB_USER", "DB_PASS"]);
+        assert_eq!(pf.access[1].command_pattern.as_deref(), Some("npm *"));
+        pf.save(t.path()).unwrap();
+        let text = std::fs::read_to_string(ProjectFile::path(t.path())).unwrap();
+        assert!(text.contains(&format!("grant_id = \"{g1}\"")), "{text}");
+        assert_eq!(ProjectFile::load(t.path()).unwrap(), pf);
+        // files written before grant ids existed still load
+        let old = text.replace(&format!("grant_id = \"{g1}\"\n"), "");
+        assert!(ProjectFile::load_str(&old).is_some());
     }
 
     #[test]

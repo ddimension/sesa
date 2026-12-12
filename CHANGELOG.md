@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- P2.6b: multiple independent grants per agent and item (approval creates a new grant; approver may `extend_grant`; policy allows iff ONE grant covers the request, most specific wins; `GrantRejected`, `evaluate_handle`), grant id as reusable handle (`access{grant}`, `grant_id` + `item_name` in every success, `sesa run --grant/--quiet`, MCP `grant` parameter, grant ids in `.sesa/agent.toml` and `list_access`), item-less requests (`PendingKind::PickItem`, approver picks item + mapping via `sesa approve`/`decide --item --map`), `CreateGrant` with `sesa grants add/duplicate`, mirror field with one block per grant (per-block reverse revoke), TS types/API and Tauri command `create_grant` (no UI yet). ADR 0007.
+
+### Changed
+- P2.6a: output masker rewritten on `aho-corasick` (one pass over all patterns): 256 MiB with 4 secrets at about 550 MiB/s instead of 5.5 MiB/s (about 100x); in-process pump (capture, masked) about 450 MiB/s. Only a trailing prefix of a secret encoding is held back (previously `max_len-1` bytes), so prompts without newline appear immediately. `exit-code-only`/`none` skip masking and only drain; capture skips masking after the cap; 64 KiB read buffers and reused buffers (`Masker::feed_into`/`finish_into`). Bench: `cargo bench -p sesa-client --bench masker`.
+
 ### Fixed
 - GUI layout: windows no longer scroll as a whole; the approval window keeps its decision buttons and option selectors always visible (sticky footer, details collapsed), long strings (process chains, commands, paths, item references) wrap or truncate instead of stretching the window and pushing buttons off-screen; dashboard tables use fixed layouts with sticky action columns; modals scroll internally. New layout harness `scripts/gui-screenshots.sh` with a mock API and automated overflow checks.
 - Requests for a field that is empty or missing on the item are now denied immediately (before any approval prompt) with `field "<f>" is empty or does not exist on item "<name>"`.

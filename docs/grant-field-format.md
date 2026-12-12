@@ -11,7 +11,7 @@ For each agent and item there is a custom field in the Vaultwarden item. The loc
 
 ## Line format
 
-One `key: value` per line; the first colon separates key and value.
+One `key: value` per line; the first colon separates key and value. The field holds **one block per grant** of this agent on this item (P2.6b). Blocks are separated by a blank line and each starts with its `grant:` line. Content with a single block (older versions) is read as before.
 
 ```
 grant: 7c1e…
@@ -26,6 +26,20 @@ command: psql *
 last_renew: 2026-12-10 15:02
 last_access: 2026-12-10 15:01 (claude-code, ~/projects/x)
 host: laptop-av
+status: active
+```
+
+Two grants in one field:
+
+```
+grant: 7c1e…
+fields: DB_PASS=password
+command: psql *
+status: active
+
+grant: 91ab…
+fields: DB_USER=username, DB_PASS=password
+output: exit-code-only
 status: active
 ```
 
@@ -53,16 +67,16 @@ Value details (decided):
 - Values are single-line; newlines in `reason` are replaced by spaces. Unknown keys are preserved in order when the field is rewritten.
 - `expires`: `unlimited`, `once` (single-use grant, not yet used) or a time.
 - `status`: `active`, `revoked`, `expired` or `consumed` (written by the daemon; only `revoked` is also honored when set by a human).
-- There is one field per agent and item, holding the current grant (`grant` id). A field with a different grant id is treated as superseded, not as a revocation.
+- There is one field per agent and item with one block per grant. Grants are independent (several may be active at once, e.g. with different command patterns or output modes). Finished blocks (`revoked`, `expired`, `consumed`) are kept for history; only the 5 newest finished blocks are retained when the field is rewritten.
 
 ## Write behavior
 
-- Written on creation, change, approver edit (sets the `updated` line) and revocation. Revocation sets `status: revoked` or removes the field (`[mirror] on_revoke = "status"|"remove"`, default `status`).
+- Written on creation, change, approver edit (sets the `updated` line) and revocation. Revocation sets `status: revoked` in that grant's block or removes that block (the field itself is removed when its last block goes) (`[mirror] on_revoke = "status"|"remove"`, default `status`).
 - `last_access` and `last_renew` are written throttled: at most once per renewal interval, to avoid creating a revision per request.
 
 ## Reverse direction
 
-If someone deletes the field in Vaultwarden or sets `status: revoked`, the daemon revokes the grant (detected via websocket or sync). An unparseable field is not treated as a revocation (warning only). Implemented in `sesa_core::grant_field::check_mirror`.
+Per block: if someone sets `status: revoked` in a block or deletes the block, the daemon revokes exactly that grant. Deleting the whole field revokes all grants of that agent on the item. Other blocks are unaffected. Detection via websocket or sync. A field without any readable block is not treated as a revocation (warning only). Implemented in `sesa_core::grant_field::check_mirror`.
 
 ## Conflicts
 

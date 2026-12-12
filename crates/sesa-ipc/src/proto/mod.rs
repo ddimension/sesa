@@ -21,7 +21,7 @@ use sesa_core::mapping::Mapping;
 use sesa_core::model::{
     AccessMode, AuditEvent, Bindings, CallerContext, Grant, GrantStatus, OutputMode,
 };
-use sesa_core::policy::ApprovalReason;
+use sesa_core::policy::{ApprovalReason, GrantRejection};
 use uuid::Uuid;
 
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
@@ -259,6 +259,30 @@ pub enum PendingKind {
         /// Command line the agent wants to run, if it said so.
         #[serde(default)]
         command: Option<String>,
+        /// The grant handle the agent used (`access --grant`), if any.
+        #[serde(default)]
+        grant: Option<GrantId>,
+        /// The agent's live grants for this item, so that an approver can extend one of them
+        /// (`Decide::extend_grant`) instead of creating a new grant.
+        #[serde(default)]
+        existing_grants: Vec<GrantHandle>,
+    },
+    /// The agent asked for access without naming an item: the approver picks the item and
+    /// maps every target to a field (`Decide::item` + `Decide::mapping`).
+    PickItem {
+        agent_id: AgentId,
+        /// Environment variable names the agent wants filled.
+        targets: Vec<TargetHint>,
+        /// Free-text search hint for the item (`netbox`, `prod db`, ...).
+        #[serde(default)]
+        hint: Option<String>,
+        reason: String,
+        mode: AccessMode,
+        #[serde(default)]
+        command: Option<String>,
+        /// Always true; lets simple clients branch on a flag instead of the kind.
+        #[serde(default = "yes")]
+        needs_item_pick: bool,
     },
     Pairing {
         /// Six-character code shown by the agent and by the approver.
@@ -270,6 +294,19 @@ pub enum PendingKind {
         #[serde(default)]
         agent_type: Option<String>,
     },
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One target of an item-less request: the environment variable name and, optionally, the
+/// field the agent suggests (`DB_PASS=password`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetHint {
+    pub target: String,
+    #[serde(default)]
+    pub selector: Option<String>,
 }
 
 /// A request awaiting a decision.
@@ -317,8 +354,16 @@ pub enum Request {
     // --- agent / pairing role ---
     /// Ask for values. `item` is an item reference (full URI or bare name/UUID), `mapping`
     /// the mapping grammar. With `wait`, the server holds the response until decided.
+    ///
+    /// Two more forms: with `grant` the daemon uses exactly that grant (its item, mapping,
+    /// command pattern and output mode; `item` and `mapping` may be omitted); without `item`
+    /// and `grant` the request is item-less: `mapping` then lists the wanted targets
+    /// (`DB_USER,DB_PASS=password`, selectors are only hints) and `hint` may name the item,
+    /// and the approver picks item and fields.
     Access {
-        item: String,
+        #[serde(default)]
+        item: Option<String>,
+        #[serde(default)]
         mapping: String,
         reason: String,
         mode: AccessMode,
@@ -330,6 +375,12 @@ pub enum Request {
         /// values, counts no use and does not consume `once` grants (`values` stay empty).
         #[serde(default)]
         dry_run: bool,
+        /// Grant handle to use.
+        #[serde(default)]
+        grant: Option<GrantId>,
+        /// Item-less requests: what the item is about.
+        #[serde(default)]
+        hint: Option<String>,
     },
     /// Wait for a pending access decision.
     WaitDecision {
@@ -385,6 +436,14 @@ pub enum Request {
         /// Glob over the whole command line; `None` = any command.
         #[serde(default)]
         command_pattern: Option<String>,
+        /// Extend this existing grant of the agent (replace its settings, merge the mapping)
+        /// instead of creating a new one. `None` (default) = a new, independent grant.
+        #[serde(default)]
+        extend_grant: Option<GrantId>,
+        /// Item chosen by the approver for a [`PendingKind::PickItem`] request (reference
+        /// string); `mapping` then holds the chosen `TARGET=selector` entries.
+        #[serde(default)]
+        item: Option<String>,
     },
     ListAgents,
     RemoveAgent {
@@ -403,6 +462,26 @@ pub enum Request {
     UpdateGrant {
         grant_id: GrantId,
         changes: GrantChanges,
+    },
+    /// Create a grant for an agent without a request (`sesa grants add`, duplicate). Answered
+    /// with [`Response::GrantCreated`].
+    CreateGrant {
+        agent_id: AgentId,
+        item: String,
+        mapping: String,
+        /// Defaults to a generic text when the policy does not require a reason.
+        #[serde(default)]
+        reason: Option<String>,
+        duration: GrantDuration,
+        #[serde(default)]
+        output_mode: Option<OutputMode>,
+        #[serde(default)]
+        command_pattern: Option<String>,
+        #[serde(default)]
+        cwd_prefix: Option<PathBuf>,
+        /// `reprompt-confirmed` for items that require a master password re-prompt.
+        #[serde(default)]
+        note: Option<String>,
     },
     /// Items (metadata only) for the field picker.
     ListItems {
@@ -437,6 +516,7 @@ impl Request {
             Self::ListAllGrants => "list_all_grants",
             Self::Revoke { .. } => "revoke",
             Self::UpdateGrant { .. } => "update_grant",
+            Self::CreateGrant { .. } => "create_grant",
             Self::ListItems { .. } => "list_items",
             Self::AuditTail { .. } => "audit_tail",
             Self::Subscribe => "subscribe",
@@ -527,6 +607,15 @@ pub enum Response {
         /// Output the agent may show; clients must enforce it.
         #[serde(default)]
         output_mode: OutputMode,
+        /// Display name of the item the grant belongs to (names are no secrets).
+        #[serde(default)]
+        item_name: Option<String>,
+    },
+    /// The grant handle of an access request cannot be used; `code` is machine-readable
+    /// (`unknown_grant`, `revoked`, `expired`, `consumed`): request access again.
+    GrantRejected {
+        code: GrantRejection,
+        reason: String,
     },
     AccessPending {
         request_id: RequestId,
@@ -570,6 +659,10 @@ pub enum Response {
     GrantUpdated {
         grant: Box<Grant>,
     },
+    /// The grant after a [`Request::CreateGrant`].
+    GrantCreated {
+        grant: Box<Grant>,
+    },
     Items {
         items: Vec<ListedItem>,
     },
@@ -584,6 +677,7 @@ impl Response {
             Self::Ok => "ok",
             Self::Error { .. } => "error",
             Self::AccessGranted { .. } => "access_granted",
+            Self::GrantRejected { .. } => "grant_rejected",
             Self::AccessPending { .. } => "access_pending",
             Self::AccessDenied { .. } => "access_denied",
             Self::Renewed { .. } => "renewed",
@@ -596,6 +690,7 @@ impl Response {
             Self::Agents { .. } => "agents",
             Self::AllGrants { .. } => "all_grants",
             Self::GrantUpdated { .. } => "grant_updated",
+            Self::GrantCreated { .. } => "grant_created",
             Self::Items { .. } => "items",
             Self::Audit { .. } => "audit",
         }

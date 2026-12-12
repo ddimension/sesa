@@ -24,6 +24,10 @@ Observed with Codex 0.151.0 (isolated `CODEX_HOME`, wrapper logging the spawn): 
 
 Pair first (fixed identity): `sesa pair --name codex --token-file ~/.config/sesa/codex.token`. Whether Codex passes `instructions` to the model is unverified; the tool descriptions carry the rules in any case.
 
+## Grant ids and item-less requests
+
+Codex receives `grant_id` in every `request_access`/`run_with_secrets` result and reuses it: `run_with_secrets { grant: "<id>", reason, command }`. When it does not know the item it calls `request_access { targets: ["DB_PASS"], hint: "netbox", reason }` and the approver picks item and field. If an id is rejected (`unknown_grant`, `revoked`, `expired`, ...) it asks again with `request_access`.
+
 ## Hook points (sketches)
 
 - PreToolUse `updatedInput`: rewrite the command.

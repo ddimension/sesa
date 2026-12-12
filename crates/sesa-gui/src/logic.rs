@@ -10,7 +10,7 @@ use sesa_client::DecideParams;
 use sesa_client::ItemSummary;
 use sesa_client::proto::{ListedItem, PendingApproval, PendingKind};
 use sesa_core::duration::{GrantDuration, check_renew};
-use sesa_core::ids::RequestId;
+use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::item_ref::ItemKey;
 use sesa_core::mapping::{EnvName, Mapping, MappingEntry, env_slug, suggest_mapping};
 use sesa_core::model::OutputMode;
@@ -45,6 +45,12 @@ pub struct DecideInput {
     /// Item name typed by the user (re-prompt items).
     #[serde(default)]
     pub reprompt_name: Option<String>,
+    /// Extend this existing grant of the agent instead of creating a new one.
+    #[serde(default)]
+    pub extend_grant: Option<GrantId>,
+    /// Item chosen for an item-less request (`pick_item`); `mapping` then holds the choice.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 impl DecideInput {
@@ -71,6 +77,11 @@ impl DecideInput {
             None | Some("") => None,
             Some(m) => Some(Mapping::from_str(m).map_err(|e| e.to_string())?.to_string()),
         };
+        d.extend_grant = self.extend_grant;
+        d.item = self
+            .item
+            .map(|i| i.trim().to_owned())
+            .filter(|i| !i.is_empty());
         d.output_mode = self.output_mode;
         d.command_pattern = self
             .command_pattern
@@ -222,6 +233,22 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 format!("{agent} requests {}", clean(&name)),
             )
         }
+        PendingKind::PickItem { targets, hint, .. } => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} asks for {}{}",
+                clean(
+                    &targets
+                        .iter()
+                        .map(|t| t.target.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                hint.as_deref()
+                    .map(|h| format!(" (item hint: {})", clean(h)))
+                    .unwrap_or_default()
+            ),
+        ),
         PendingKind::Pairing { code, project, .. } => (
             "sesa pairing request".into(),
             match project {
@@ -344,6 +371,8 @@ mod tests {
                 mode: AccessMode::Exec,
                 why,
                 command: None,
+                grant: None,
+                existing_grants: vec![],
             },
         }
     }
@@ -359,6 +388,8 @@ mod tests {
             output_mode: Some(OutputMode::ExitCodeOnly),
             command_pattern: Some("  psql *  ".into()),
             reprompt_name: None,
+            extend_grant: None,
+            item: None,
         }
     }
 

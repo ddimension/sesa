@@ -3,27 +3,101 @@
 use std::sync::Arc;
 
 use sesa_backend::{BackendError, BackendStatus, ItemSummary, VaultBackend};
+use sesa_core::duration::GrantDuration;
 use sesa_core::ids::RequestId;
 use sesa_core::ids::{AccountId, AgentId, GrantId};
 use sesa_core::item_ref::{ItemKey, ItemRef, ItemRefInput, VaultScope};
 use sesa_core::mapping::{Mapping, auto_target, env_slug};
-use sesa_core::model::{AccessMode, AccessRequest, AuditKind, CallerContext, GrantStatus};
-use sesa_core::policy::{ApprovalReason, Decision, DenyReason};
+use sesa_core::model::{
+    AccessMode, AccessRequest, AuditKind, CallerContext, Grant, GrantStatus, OutputMode,
+    ResolvedItem,
+};
+use sesa_core::policy::{ApprovalReason, Decision, DenyReason, GrantRejection, HandleDecision};
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::{ErrorCode, Event, GrantChanges, Response, SecretValue};
 
-use crate::broker::AccessCtx;
+use crate::broker::{AccessCtx, MAX_COMMAND_PATTERN, PickCtx, REPROMPT_NOTE};
 use crate::mirror::{Cause, MirrorJob};
 use crate::{Inner, bad, err, internal};
 
 pub struct AccessArgs {
-    pub item: String,
+    pub item: Option<String>,
     pub mapping: String,
     pub reason: String,
     pub mode: AccessMode,
     pub wait: bool,
     pub command: Option<String>,
     pub dry_run: bool,
+    pub grant: Option<GrantId>,
+    pub hint: Option<String>,
+}
+
+/// Parameters of [`Inner::create_grant`] (approver-created grant).
+pub struct NewGrant {
+    pub agent_id: AgentId,
+    pub item: String,
+    pub mapping: String,
+    pub reason: Option<String>,
+    pub duration: GrantDuration,
+    pub output_mode: Option<OutputMode>,
+    pub command_pattern: Option<String>,
+    pub cwd_prefix: Option<std::path::PathBuf>,
+    pub note: Option<String>,
+}
+
+/// `(once, expires_at)` of a grant duration counted from `now`.
+pub(crate) fn duration_parts(
+    d: GrantDuration,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
+    match d {
+        GrantDuration::Once => (true, None),
+        GrantDuration::Unlimited => (false, None),
+        GrantDuration::For(s) => (
+            false,
+            Some(now + chrono::Duration::seconds(i64::try_from(s).unwrap_or(i64::MAX / 1000))),
+        ),
+    }
+}
+
+/// Validates an approver-supplied command pattern; empty means none.
+pub(crate) fn clean_pattern(p: Option<String>) -> Result<Option<String>, Response> {
+    let p = p.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+    if let Some(p) = &p
+        && (p.len() > MAX_COMMAND_PATTERN || p.contains(['\n', '\r']))
+    {
+        return Err(bad(
+            "invalid command pattern (single line, at most 512 bytes)",
+        ));
+    }
+    Ok(p)
+}
+
+/// Every non-wildcard selector must exist with a non-empty value on the item
+/// (`summary.fields` lists only such fields); `agent_*` fields are left to the policy.
+pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(), String> {
+    for e in mapping.entries() {
+        let sel = &e.selector;
+        if matches!(sel, FieldSelector::All)
+            || matches!(sel, FieldSelector::Custom(n) if FieldSelector::is_agent_field(n))
+        {
+            continue;
+        }
+        if !summary.fields.iter().any(|d| &d.selector == sel) {
+            return Err(format!(
+                "field \"{sel}\" is empty or does not exist on item \"{}\"",
+                summary.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn rejected(code: GrantRejection) -> Response {
+    Response::GrantRejected {
+        code,
+        reason: code.text().to_owned(),
+    }
 }
 
 pub fn backend_err(e: &BackendError) -> Response {
@@ -72,7 +146,7 @@ struct Prepared {
 impl Inner {
     /// Resolves `input` to a backend item. Partial references use the default account and
     /// search the personal vault first, then all scopes.
-    async fn resolve_item(
+    pub(crate) async fn resolve_item(
         &self,
         input: ItemRefInput,
     ) -> Result<(AccountId, Arc<dyn VaultBackend>, ItemSummary, ItemRef), Response> {
@@ -143,33 +217,16 @@ impl Inner {
         agent_id: AgentId,
         caller: &CallerContext,
         a: AccessArgs,
+        item: &str,
     ) -> Result<Prepared, Response> {
-        let input: ItemRefInput = a
-            .item
+        let input: ItemRefInput = item
             .parse()
             .map_err(|e| bad(format!("invalid item reference: {e}")))?;
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
         let mapping = Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
             .map_err(|e| bad(format!("invalid mapping: {e}")))?;
         // Fail early (before any approval prompt) if a requested field is not usable on the item.
-        // `summary.fields` lists only fields with a non-empty value; agent_* fields are left to
-        // the policy (ForbiddenField).
-        for e in mapping.entries() {
-            let sel = &e.selector;
-            if matches!(sel, FieldSelector::All)
-                || matches!(sel, FieldSelector::Custom(n) if FieldSelector::is_agent_field(n))
-            {
-                continue;
-            }
-            if !summary.fields.iter().any(|d| &d.selector == sel) {
-                return Err(Response::AccessDenied {
-                    reason: format!(
-                        "field \"{sel}\" is empty or does not exist on item \"{}\"",
-                        summary.name
-                    ),
-                });
-            }
-        }
+        check_fields(&mapping, &summary).map_err(|reason| Response::AccessDenied { reason })?;
         let req = AccessRequest {
             id: RequestId::new(),
             agent_id,
@@ -197,9 +254,15 @@ impl Inner {
         caller: &CallerContext,
         a: AccessArgs,
     ) -> Response {
+        if let Some(gid) = a.grant {
+            return self.access_by_handle(agent_id, caller, gid, a).await;
+        }
+        let Some(item) = a.item.clone() else {
+            return self.access_itemless(agent_id, caller, a).await;
+        };
         let wait = a.wait;
         let dry_run = a.dry_run;
-        let p = match self.prepare(agent_id, caller, a).await {
+        let p = match self.prepare(agent_id, caller, a, &item).await {
             Ok(p) => p,
             Err(r) => {
                 if let Response::AccessDenied { reason } = &r {
@@ -271,6 +334,7 @@ impl Inner {
                     display: p.summary.name.clone(),
                     reprompt: p.summary.reprompt,
                     dry_run,
+                    grant: None,
                     req: p.req,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
@@ -280,6 +344,335 @@ impl Inner {
                     Response::AccessPending { request_id: id }
                 }
             }
+        }
+    }
+
+    /// Access by grant handle: exactly that grant (its item, mapping, pattern and output mode)
+    /// or a machine-readable rejection.
+    async fn access_by_handle(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        gid: GrantId,
+        a: AccessArgs,
+    ) -> Response {
+        let (wait, dry_run) = (a.wait, a.dry_run);
+        // Another agent's grant is indistinguishable from a missing one.
+        let grant = self
+            .store
+            .grant(gid)
+            .ok()
+            .flatten()
+            .filter(|g| g.agent_id == agent_id);
+        let Some(grant) = grant else {
+            self.audit_denied(agent_id, caller, None, "unknown grant");
+            return rejected(GrantRejection::UnknownGrant);
+        };
+        let entry = self.accounts.get(&grant.item.item_ref.account);
+        let unlocked = match &entry {
+            Some(e) => e.backend.status().await == BackendStatus::Unlocked,
+            None => false,
+        };
+        let op = self.op_lock.lock().await;
+        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+            return err(ErrorCode::Unauthorized, "agent no longer registered");
+        };
+        // Reload under the lock: it may have been revoked or used up meanwhile.
+        let Some(grant) = self
+            .store
+            .grant(gid)
+            .ok()
+            .flatten()
+            .filter(|g| g.agent_id == agent_id)
+        else {
+            return rejected(GrantRejection::UnknownGrant);
+        };
+        let now = self.clock.now();
+        let cfg = self.cfg();
+        let req = AccessRequest {
+            id: RequestId::new(),
+            agent_id,
+            item: grant.item.item_ref.clone().into(),
+            mapping: grant.mapping.clone(),
+            reason: if a.reason.trim().is_empty() {
+                grant.reason.clone()
+            } else {
+                a.reason
+            },
+            mode: a.mode,
+            caller: caller.clone(),
+            created_at: now,
+            command: a.command,
+        };
+        let mut decision = sesa_core::policy::evaluate_handle(
+            &cfg.policy,
+            now,
+            unlocked,
+            &agent,
+            Some(&grant),
+            &req,
+        );
+        if decision
+            == (HandleDecision::NeedApproval {
+                why: ApprovalReason::LeaseExpired,
+            })
+        {
+            // Look behind the lapsed lease: a terminal state or another gap is reported as it is.
+            let mut probe = agent.clone();
+            sesa_core::policy::renew(&mut probe, now);
+            let d = sesa_core::policy::evaluate_handle(
+                &cfg.policy,
+                now,
+                unlocked,
+                &probe,
+                Some(&grant),
+                &req,
+            );
+            if d != HandleDecision::Allow {
+                decision = d;
+            }
+        }
+        let item_name = grant.item.display_name.clone();
+        match decision {
+            HandleDecision::Reject(code) => {
+                drop(op);
+                self.audit_denied(agent_id, caller, Some(&item_name), code.as_str());
+                rejected(code)
+            }
+            HandleDecision::Deny { why } => {
+                drop(op);
+                self.audit_denied(agent_id, caller, Some(&item_name), deny_text(why));
+                Response::AccessDenied {
+                    reason: deny_text(why).to_owned(),
+                }
+            }
+            HandleDecision::Allow | HandleDecision::NeedApproval { .. } => {
+                let Some(entry) = entry else {
+                    drop(op);
+                    return Response::AccessDenied {
+                        reason: format!(
+                            "account `{}` is not configured",
+                            grant.item.item_ref.account
+                        ),
+                    };
+                };
+                let summary = match entry.backend.resolve(&grant.item.item_ref).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        drop(op);
+                        return backend_err(&e);
+                    }
+                };
+                match decision {
+                    HandleDecision::Allow if dry_run => {
+                        drop(op);
+                        self.dry_granted(&agent, gid)
+                    }
+                    HandleDecision::Allow => {
+                        let r = self
+                            .serve(&entry.backend, &summary, agent, gid, &grant.mapping, caller)
+                            .await;
+                        drop(op);
+                        r
+                    }
+                    HandleDecision::NeedApproval { why } => {
+                        drop(op);
+                        let ctx = AccessCtx {
+                            account: grant.item.item_ref.account.clone(),
+                            item_id: summary.id,
+                            resolved: grant.item.item_ref.clone(),
+                            display: summary.name.clone(),
+                            reprompt: summary.reprompt,
+                            dry_run,
+                            grant: Some(gid),
+                            req,
+                        };
+                        let id = self.submit_access(ctx, why, &agent.display_name);
+                        if wait {
+                            self.finish_access(agent_id, id).await
+                        } else {
+                            Response::AccessPending { request_id: id }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    /// Item-less request: the approver picks item and fields.
+    async fn access_itemless(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        a: AccessArgs,
+    ) -> Response {
+        let targets = match sesa_core::mapping::parse_targets(&a.mapping) {
+            Ok(t) => t,
+            Err(e) => {
+                return bad(format!(
+                    "an item-less request needs the wanted targets (NAME or NAME=selector): {e}"
+                ));
+            }
+        };
+        if targets.iter().any(|t| {
+            t.selector
+                .as_ref()
+                .is_some_and(FieldSelector::touches_agent_field)
+        }) {
+            return Response::AccessDenied {
+                reason: deny_text(DenyReason::ForbiddenField).to_owned(),
+            };
+        }
+        let hint = a
+            .hint
+            .map(|h| {
+                h.chars()
+                    .filter(|c| !c.is_control())
+                    .take(200)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|h| !h.is_empty());
+        let cfg = self.cfg();
+        let deny = |why: DenyReason| Response::AccessDenied {
+            reason: deny_text(why).to_owned(),
+        };
+        if a.mode == AccessMode::Reveal && !cfg.policy.allow_reveal {
+            return deny(DenyReason::RevealDisabled);
+        }
+        if cfg.policy.require_reason && a.reason.trim().is_empty() {
+            return deny(DenyReason::ReasonRequired);
+        }
+        // The approver can only pick from unlocked accounts.
+        let mut any_unlocked = false;
+        for (_, e) in self.accounts.all() {
+            if e.backend.status().await == BackendStatus::Unlocked {
+                any_unlocked = true;
+                break;
+            }
+        }
+        if !any_unlocked {
+            let reason = deny_text(DenyReason::Locked).to_owned();
+            self.audit_denied(agent_id, caller, None, &reason);
+            return Response::AccessDenied { reason };
+        }
+        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+            return err(ErrorCode::Unauthorized, "agent no longer registered");
+        };
+        let ctx = PickCtx {
+            id: RequestId::new(),
+            agent_id,
+            targets,
+            hint,
+            reason: a.reason,
+            mode: a.mode,
+            caller: caller.clone(),
+            command: a.command,
+            dry_run: a.dry_run,
+            created_at: self.clock.now(),
+        };
+        let id = self.submit_pick(ctx, &agent.display_name);
+        if a.wait {
+            self.finish_access(agent_id, id).await
+        } else {
+            Response::AccessPending { request_id: id }
+        }
+    }
+
+    /// Approver-created grant (`CreateGrant`), validated like an access request.
+    pub async fn create_grant(self: &Arc<Self>, n: NewGrant) -> Response {
+        let input: ItemRefInput = match n.item.parse() {
+            Ok(i) => i,
+            Err(e) => return bad(format!("invalid item reference: {e}")),
+        };
+        let (_account, _backend, summary, resolved) = match self.resolve_item(input).await {
+            Ok(r) => r,
+            Err(Response::AccessDenied { reason }) => return err(ErrorCode::Locked, reason),
+            Err(r) => return r,
+        };
+        let mapping = match Mapping::parse_with_prefix(&n.mapping, Some(&env_slug(&summary.name))) {
+            Ok(m) => m,
+            Err(e) => return bad(format!("invalid mapping: {e}")),
+        };
+        if mapping.touches_agent_field() {
+            return bad("mapping must not include agent_* fields");
+        }
+        if let Err(m) = check_fields(&mapping, &summary) {
+            return bad(m);
+        }
+        let pattern = match clean_pattern(n.command_pattern) {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        if let Some(c) = &n.cwd_prefix
+            && !c.is_absolute()
+        {
+            return bad("cwd prefix must be an absolute path");
+        }
+        let cfg = self.cfg();
+        if let Err(e) = cfg.policy.check_duration(n.duration) {
+            return bad(e.to_string());
+        }
+        let reason = match n.reason.map(|r| r.trim().to_owned()) {
+            Some(r) if r.contains(['\n', '\r']) => {
+                return bad("reason must be a single line");
+            }
+            Some(r) if !r.is_empty() => r,
+            _ if cfg.policy.require_reason => return bad("a reason is required"),
+            _ => "created by approver".to_owned(),
+        };
+        if summary.reprompt && n.note.as_deref() != Some(REPROMPT_NOTE) {
+            return bad(format!(
+                "item requires a master password re-prompt; create with note \"{REPROMPT_NOTE}\""
+            ));
+        }
+        let _op = self.op_lock.lock().await;
+        let Some(agent) = self.store.agent(n.agent_id).ok().flatten() else {
+            return err(ErrorCode::NotFound, "no such agent");
+        };
+        let now = self.clock.now();
+        let (once, expires_at) = duration_parts(n.duration, now);
+        let grant = Grant {
+            id: GrantId::new(),
+            agent_id: agent.id,
+            item: ResolvedItem {
+                item_ref: resolved,
+                display_name: summary.name.clone(),
+            },
+            mapping,
+            reason,
+            granted_at: now,
+            granted_by: "approver".to_owned(),
+            expires_at,
+            once,
+            uses: 0,
+            last_access_at: None,
+            bindings: sesa_core::model::Bindings {
+                cwd_prefix: n.cwd_prefix,
+                ..Default::default()
+            },
+            status: GrantStatus::Active,
+            output_mode: n.output_mode.unwrap_or_default(),
+            command_pattern: pattern,
+        };
+        if let Err(e) = self.store.put_grant(&grant) {
+            return internal(&e);
+        }
+        let mut ev = self.ev(AuditKind::ApprovalGranted);
+        ev.agent_id = Some(agent.id);
+        ev.grant_id = Some(grant.id);
+        ev.item = Some(summary.name);
+        ev.detail = Some(format!("created by approver; fields={}", grant.mapping));
+        self.audit.record(ev);
+        let _ = self.events.send(Event::GrantChanged {
+            grant_id: grant.id,
+            status: grant.status,
+        });
+        self.mirror(MirrorJob::grant(grant.id, Cause::Created));
+        Response::GrantCreated {
+            grant: Box::new(grant),
         }
     }
 
@@ -325,6 +718,29 @@ impl Inner {
                     };
                 }
             },
+            None if ctx.grant.is_some() => {
+                // Approved on a handle (lease renewal, binding, ...): re-check that very grant.
+                let gr = ctx.grant.and_then(|g| self.store.grant(g).ok().flatten());
+                let now = self.clock.now();
+                match sesa_core::policy::evaluate_handle(
+                    &self.cfg().policy,
+                    now,
+                    true,
+                    &agent,
+                    gr.as_ref(),
+                    &ctx.req,
+                ) {
+                    HandleDecision::Allow => match gr {
+                        Some(gr) => (gr.id, gr.mapping),
+                        None => unreachable!(),
+                    },
+                    _ => {
+                        return Response::AccessDenied {
+                            reason: "not allowed after approval".into(),
+                        };
+                    }
+                }
+            }
             None => {
                 let grants = self.store.grants_for_agent(agent.id).unwrap_or_default();
                 match self.cfg().policy.evaluate(
@@ -368,6 +784,7 @@ impl Inner {
             values: Vec::new(),
             lease_expires_at: agent.lease_expires_at,
             output_mode: grant.output_mode,
+            item_name: Some(grant.item.display_name.clone()),
         }
     }
 
@@ -464,6 +881,7 @@ impl Inner {
             values: out,
             lease_expires_at: agent.lease_expires_at,
             output_mode: grant.output_mode,
+            item_name: Some(summary.name.clone()),
         }
     }
 
@@ -582,18 +1000,7 @@ impl Inner {
             if let Err(e) = cfg.policy.check_duration(d) {
                 return bad(e.to_string());
             }
-            let (once, expires_at) = match d {
-                sesa_core::duration::GrantDuration::Once => (true, None),
-                sesa_core::duration::GrantDuration::Unlimited => (false, None),
-                sesa_core::duration::GrantDuration::For(s) => (
-                    false,
-                    Some(
-                        now + chrono::Duration::seconds(
-                            i64::try_from(s).unwrap_or(i64::MAX / 1000),
-                        ),
-                    ),
-                ),
-            };
+            let (once, expires_at) = duration_parts(d, now);
             g.once = once;
             g.expires_at = expires_at;
             g.status = GrantStatus::Active;
