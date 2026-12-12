@@ -1,0 +1,523 @@
+# sesa user guide (how-to)
+
+A task-oriented walkthrough from a fresh install to daily use. It shows every function once with a working example and links to the detailed reference instead of repeating it. All names (`vault.example.com`, `alice@example.com`, item `db-prod`) are dummies.
+
+Reference documents: [CLI](cli.md), [GUI](gui.md), [operations](operations.md), [releases](release.md), [config example](examples/config.toml), [integrations](integration/generic.md), [ADRs](adr/).
+
+## Contents
+
+1. [What sesa is](#1-what-sesa-is)
+2. [Install](#2-install)
+3. [First start](#3-first-start)
+4. [Connect Vaultwarden](#4-connect-vaultwarden)
+5. [Connect an agent](#5-connect-an-agent)
+6. [Approvals and grants](#6-approvals-and-grants)
+7. [Using secrets](#7-using-secrets)
+8. [MCP tools for agents](#8-mcp-tools-for-agents)
+9. [Agent-created secrets and the inbox](#9-agent-created-secrets-and-the-inbox)
+10. [Search scope for agents](#10-search-scope-for-agents)
+11. [SSH agent, credential helpers, Sends](#11-ssh-agent-credential-helpers-sends)
+12. [Vault-compatible API and `sesa integrate`](#12-vault-compatible-api-and-sesa-integrate)
+13. [Remote servers](#13-remote-servers)
+14. [Containers and devcontainers](#14-containers-and-devcontainers)
+15. [Hub, OIDC workload identity, GitLab CI](#15-hub-oidc-workload-identity-gitlab-ci)
+16. [Status, activity and audit log](#16-status-activity-and-audit-log)
+17. [Settings](#17-settings)
+18. [Troubleshooting](#18-troubleshooting)
+
+## 1. What sesa is
+
+sesa gives AI agents (Claude Code, Codex, scripts, CI jobs) access to individual Vaultwarden items and fields, the way an ssh-agent gives access to keys: the daemon `sesad` holds the unlocked vault, an agent asks for access, and you approve it in the GUI or on a terminal. The approval creates a **grant** (which fields, for how long, for which commands, from where). Values never reach the model: `sesa run` and the MCP tool `run_with_secrets` inject them only into the environment of the command the agent wants to run, and the output is masked before the agent sees it. Everything the agent does is audited, and grants can be revoked in the GUI, the CLI or by deleting a field in Vaultwarden. Masking is a guard against accidents, not a boundary against a malicious command; read the [threat model](security/threat-model.md) for the limits. Concept: [concept.md](concept.md), architecture: [architecture.md](architecture.md).
+
+Roles: the **approver** is you (GUI, or `sesa approve` and friends after a presence check on a terminal); the **agent** is any program that authenticates with a key from `sesa pair`; the **daemon** enforces the difference.
+
+## 2. Install
+
+### From a GitHub release
+
+A tag `vX.Y.Z` publishes a prerelease with these assets (details: [release.md](release.md)):
+
+| Asset | Contents |
+|---|---|
+| `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `sesa`, `sesad` (glibc 2.39 or newer) |
+| `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` | fully static `sesa`, `sesad` (any Linux x86_64, also what `sesa remote add` copies to servers) |
+| `sesa-gui_X.Y.Z_amd64.deb`, `sesa-gui_X.Y.Z_amd64.AppImage` | the desktop GUI |
+| `SHA256SUMS`, `*.cdx.json` | checksums and SBOMs |
+
+```bash
+gh release download vX.Y.Z --repo ddimension/sesa --dir sesa-release   # or download in the browser
+cd sesa-release && sha256sum -c SHA256SUMS --ignore-missing
+tar xzf sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+install -m 755 sesa sesad ~/bin/          # or any directory on PATH
+sudo apt install ./sesa-gui_X.Y.Z_amd64.deb   # GUI (or: chmod +x the .AppImage and run it)
+```
+
+The tarball contains only the CLI and the daemon; the GUI is a separate package. The two binaries find each other (`sesad` is looked up next to `sesa`, then in `PATH`).
+
+### From source
+
+```bash
+scripts/build.sh              # release build into $SESA_RELEASE_ROOT/<version>/<platform>/ (also the static musl build; --no-static skips it)
+scripts/build.sh --with-gui   # also the GUI (Docker build container)
+scripts/install.sh            # copies sesa, sesad (and sesa-gui, if built) to ~/bin
+scripts/install.sh --desktop  # also the application menu entry and icon of the GUI
+```
+
+`scripts/install.sh` also creates the helper symlinks `~/bin/docker-credential-sesa` and `~/bin/git-credential-sesa` (both point to `sesa`, see [section 11](#11-ssh-agent-credential-helpers-sends)) and copies the static binaries to `~/.local/share/sesa/remote/linux-x86_64-musl` for `sesa remote`. Make sure `~/bin` is on the `PATH` of your shells **and** of the shells your agents use. Build details: [operations.md](operations.md).
+
+## 3. First start
+
+- **Daemon.** Nothing has to be started by hand: every `sesa` command that needs the daemon, `sesa mcp` and the GUI start `sesad` themselves when nothing answers on the socket (log: `<state dir>/sesad.log`). Disable with `autostart_daemon = false` in `config.toml` or `SESA_NO_AUTOSTART=1`. Control it explicitly:
+
+  ```bash
+  sesa daemon status      # running? pid, version (warns when it differs from the installed sesa)
+  sesa daemon start       # also works when autostart is disabled
+  sesa daemon restart     # needed after an update; locks all accounts
+  ```
+
+- **systemd (optional).** `contrib/systemd/sesad.service` is a user unit; install it manually: `install -Dm644 contrib/systemd/sesad.service ~/.config/systemd/user/sesad.service && systemctl --user enable --now sesad`. A daemon started by systemd has no display, so it never launches the GUI on demand. See [operations](operations.md#systemd-user-unit).
+- **GUI.** Start `sesa-gui` (application menu, or from a shell). It opens the dashboard; `sesa-gui --background` starts only the tray icon and opens windows when an approval arrives. The sidebar shows Approvals, Status, Inbox, Grants, Agents, Activity, Items, Servers & Accounts, Hubs and Settings. A second `sesa-gui` only opens the dashboard of the running one. If `sesad` is not running a banner offers **Start sesad**.
+- **Tray.** Menu entries: *Pending approvals (n)*, *Reopen approval window*, *Open dashboard*, *Lock all*, *Quit*. The icon gets a red dot while requests wait. Stock GNOME needs the AppIndicator extension; without a tray the notifications and the approval window still work.
+- **GUI autostart at login:** Settings page, switch *autostart* (writes `~/.config/autostart/sesa-gui.desktop`). The reverse also works: when an approval is pending and no approver is connected, `sesad` starts `sesa-gui` itself if it has a display (`[gui] autostart_on_approval`).
+
+More: [gui.md](gui.md#windows), [operations](operations.md#autostart-p28).
+
+## 4. Connect Vaultwarden
+
+### Add a server and an account
+
+GUI: **Servers & Accounts**, *Add server* (enter the URL and press *Test connection*; the id and the SSO flag are suggested), then *Add account* (server, email, master password or SSO, default).
+
+CLI:
+
+```bash
+sesa server add --id home --url https://vault.example.com --sso auto    # connection test + SSO detection
+sesa server list
+sesa server test home
+sesa account add --server home --email alice@example.com --auth password --default
+sesa account list
+```
+
+Without arguments `sesa server add` and `sesa account add` run a wizard. `--skip-test` (with an explicit `--sso true|false`) does not contact the server. Both commands write `config.toml` with comments kept and reload the daemon. `sesa server edit|remove` and `sesa account remove` change or delete entries.
+
+Authentication methods:
+
+| `--auth` | Login |
+|---|---|
+| `password` | email + master password, then a TOTP prompt if two-step login is on |
+| `sso` | browser login (sesa opens the URL and prints it), then the master password to unlock; only for instances with `sso = true` |
+
+An API-key login (`auth = api_key`) exists in the configuration schema but the backend does not support it yet ([vaultwarden-backends.md](vaultwarden-backends.md)); use password or SSO.
+
+**Several servers, accounts and organisations.** Add as many `server`/`account` pairs as you like (`--default` marks the account used when none is named). Items of the organisations an account belongs to appear under that account (item references look like `vw://home/alice/org:Ops/<uuid>`, see section 7); there is nothing extra to configure.
+
+### Login, unlock, lock
+
+```bash
+sesa login alice                  # master password (no echo), TOTP or SSO browser as needed; also opens a CLI approver session
+sesa login alice --device         # "login with device": approve on another logged-in device, compare the fingerprint phrase
+sesa lock alice                   # lock one account (no argument: all)
+sesa unlock alice                 # quick unlock if available, else the full login
+```
+
+In the GUI use *Log in* / *Lock* on the account row; the login dialog asks for what the daemon needs (quick unlock PIN, master password, TOTP, SSO browser).
+
+`--device` only works when the account allows it: `unlock = ["password", "device"]` in the `[[account]]` entry (see [examples/config.toml](examples/config.toml)).
+
+### Quick unlock (PIN, polkit, fingerprint)
+
+After a lock the vault key stays in memory wrapped by a PIN or released by polkit or a fingerprint reader:
+
+```bash
+sesa quick-unlock enable alice --method pin --lifetime 24h    # while unlocked; asks for the PIN
+sesa quick-unlock status
+sesa quick-unlock disable alice                               # wipes the key
+```
+
+The GUI Settings page has the same table per account. The remember token for two-step login goes to the desktop keyring when there is one (file fallback on headless hosts). Details: [operations](operations.md#quick-unlock-device-login-keyring-p29), [ADR 0010](adr/0010-quick-unlock-and-device-login.md).
+
+### Auto-lock
+
+The `[lock]` section locks all accounts on screen lock (`on_screen_lock`), suspend (`on_sleep`) and, optionally, after idle time: `sesa config set lock.idle_lock_secs 15m` (`off` disables it). Grants stay valid while locked; accesses simply fail until you unlock again. The GUI tray has **Lock all**.
+
+## 5. Connect an agent
+
+An agent must be **paired** once; you approve the pairing. The agent then authenticates with an Ed25519 key (`~/.config/sesa/agents/<name>.key`, mode 0600) that never leaves its machine.
+
+### Recommended: per-project self-pairing over MCP
+
+```bash
+claude mcp add --scope user sesa -- sesa mcp --agent auto
+```
+
+Start the agent in a project. On the first call it is told to call `pair_project`; you see "Pairing request: claude-code@myproj (claude-code) for project /path/to/myproj" in the GUI or in `sesa approve` and approve it. sesa writes `<project>/.sesa/agent.toml` (no secrets), adds `.sesa/` to the project's `.gitignore` when the project is a git repository (never commit it), and the agent documents its usage in the project's `CLAUDE.md` or `AGENTS.md`. Details: [agent-auth.md](agent-auth.md#per-project-self-pairing-p24).
+
+### Fixed identity with `sesa pair`
+
+```bash
+sesa pair --name my-agent                      # creates agents/my-agent.key, waits for your approval
+sesa pair --name my-agent --scope 'collection:alice/Ops/Infra'   # also propose a search scope (section 10)
+# approve on the other side:
+sesa approve                                   # interactive terminal approver
+sesa pending                                   # or list and decide headlessly
+sesa decide <request-id> --approve --renew 1h
+SESA_AGENT=my-agent sesa run --item db-prod --map DB_PASS=password --reason "migrate" -- ./migrate.sh
+```
+
+`--bearer` pairs with a token file instead (older mode). Agent commands pick their identity from `--agent`/`--key-file`/`--token-file`, `SESA_AGENT`/`SESA_TOKEN_FILE`, or the `.sesa/agent.toml` of the current project.
+
+### Claude Code, Codex and others
+
+| Agent | Guide | Registration |
+|---|---|---|
+| Claude Code | [claude-code.md](integration/claude-code.md) | `claude mcp add --scope user sesa -- sesa mcp --agent auto` |
+| Codex | [codex.md](integration/codex.md) | `[mcp_servers.sesa]` with `args = ["mcp", "--agent", "auto"]` in `~/.codex/config.toml` |
+| OpenCode, Gemini CLI | [opencode.md](integration/opencode.md), [gemini.md](integration/gemini.md) | same idea, see the guides |
+| Anything with a shell | [generic.md](integration/generic.md) | `sesa run ...` |
+
+Most client configurations are documented but were not run against every real client; each guide says which ones were.
+
+### Agent rules
+
+The MCP server hands the agent a fixed set of rules (never print or store values, remember only grant ids, no workarounds on denial, ...) and the tool descriptions repeat them. They are hints; everything that matters is enforced by the daemon. Text and background: [agent-rules.md](integration/agent-rules.md). Optional project snippet for `CLAUDE.md`/`AGENTS.md` is at the end of that file.
+
+## 6. Approvals and grants
+
+### The approval window
+
+Every request opens the approval window (GUI) or shows up in `sesa approve`: agent, caller process chain, directory, host (`remote:` marker for relays), item, requested fields (names only), command, reason and why the prompt appears. **Deny is the default** (Enter and Esc deny); Approve is enabled one second after the window appears. An unanswered request is denied after `[policy] approval_timeout_secs`.
+
+Decisions you can make while approving:
+
+- **Duration:** `once`, `15m`, `1h` (default), `8h`, `1d`, `7d`, `30d`, `unlimited` (needs an extra confirmation).
+- **Renew interval:** how often the agent's lease must be renewed (`1m` to `30d`).
+- **Output mode:** `masked` (default), `exit-code-only` or `none`, which limits what the agent sees of command output.
+- **Command pattern:** bind the grant to one command, the first word plus ` *`, or a glob (`*`, `?`).
+- **Mapping:** untick fields or rename target variables.
+- **Bindings:** project directory, relay host, container (service, image, devcontainer); *Confirm every use* makes each use ask again.
+
+Headless equivalent:
+
+```bash
+sesa pending
+sesa decide <request-id> --approve --duration 8h --output-mode masked --command-pattern 'psql *' --confirm-each-use
+sesa decide <request-id> --deny
+sesa approve <request-id> --item db-prod --map DB_USER=username,DB_PASS=password   # request without an item: you choose it
+```
+
+Requests without an item (`--hint netbox`), several parts in one call and `uri:` requests are handled by the same dialog (item picker, "extend an existing grant"); see [gui.md](gui.md#item-less-multi-part-and-extend-requests-p26d) and [cli.md](cli.md#interactive-approver-sesa-approve).
+
+### Grants
+
+```bash
+sesa grants [--agent my-agent]       # list
+sesa grants add --agent my-agent --item db-prod --map DB_PASS=password --expires 8h --command-pattern 'psql *'
+sesa grants edit <grant-id> --expires 1d --output exit-code-only --confirm-each-use
+sesa grants duplicate <grant-id> --agent other-agent
+sesa revoke <grant-id>
+sesa my-grants                       # agent side: own grants
+sesa renew                           # agent side: extend the lease
+```
+
+GUI: **Grants** page (table with Edit, Duplicate, Revoke, *New grant*; search; grouped by agent and item). Once-grants are consumed by their first use. Items can require a fresh confirmation for every use even with a live grant: `sesa items policy db-prod --confirm always`.
+
+### Approving on a terminal
+
+The CLI approver (`approve`, `decide`, `grants`, `login`, ...) needs a **presence check** on a terminal: the first command asks for your quick-unlock PIN or master password and the session then covers that terminal for `[approver] cli_session` (default 10 minutes). Control it with `sesa approver unlock|lock|status`. Scripts and agents without a terminal cannot approve (by design); `[approver] cli = false` makes the GUI the only approver. [ADR 0023](adr/0023-approver-presence.md).
+
+### The vault mirror and revoking from Vaultwarden
+
+For every grant sesa writes a text custom field `agent_<name>_<grant-id>` into the item in Vaultwarden (agent, fields, expiry, output mode, bindings; never values). The local database is authoritative, but **deleting that field in any Vaultwarden client revokes the grant**. `[mirror] on_revoke` decides whether a revoked field is marked or removed. Format: [grant-field-format.md](grant-field-format.md), [ADR 0004](adr/0004-grant-mirror-in-item.md).
+
+## 7. Using secrets
+
+### `sesa run`
+
+```bash
+# one item, mapped to environment variables of the command only
+sesa run --item db-prod --map DB_USER=username,DB_PASS=password --reason "run migrations" -- ./migrate.sh
+
+# reuse the approval later by its grant id (printed as "sesa: grant <id>" on stderr)
+sesa run --grant <grant-id> -- ./migrate.sh
+
+# several items in ONE call (one combined approval); never nest sesa run
+sesa run --item netbox --map NETBOX_TOKEN=password --item "core switch" --map SWITCH_PASS=password -- netboxctl sync
+
+# the approver picks the item
+sesa run --map DB_USER,DB_PASS --hint "production database" --reason "migrate" -- ./migrate.sh
+
+# find the item by URL
+sesa run --item uri:https://netbox.example.com --map NETBOX_TOKEN=password -- ./sync.sh
+
+# interactive tools: command on a pseudo terminal (use sshpass -e, never -p)
+sesa run --pty --item ssh-host --map SSHPASS=password -- sshpass -e ssh admin@host.example.com
+
+# config file with secrets, rendered to a private temporary file
+sesa run --item db-prod --map DB_USER=username,DB_PASS=password --render app.conf.tpl -- ./migrate --config '{{file:app.conf.tpl}}'
+
+# a field or an attachment as a FILE (kubeconfig, client certificates, keys)
+sesa run --item cluster --file KUBECONFIG=attachment:kubeconfig.yaml -- kubectl get pods
+sesa run --item api --file CERT=attachment:client.pem --file KEY=ssh.private_key -- curl --cert '{{file:CERT}}' --key '{{file:KEY}}' https://api.example.com
+
+# store what a command prints as a new secret (capture-only: you approve the command itself)
+sesa run --capture "ha token" --reason "import" -- sh -c "tr -d '\n' < secrets/ha_token"
+```
+
+Templates use `{{ NAME }}` with the filters `| json|yaml|shell|url`. `--file-mode memfd|fifo|tmpfs` chooses how files are handed over. Output is masked (`<concealed by sesa>`; `--no-mask` disables it); `sesa run` returns the exit code of the command; `--no-wait` exits with code 6 instead of waiting. `sesa get` prints values and is denied unless `[policy] allow_reveal = true`. Full description, exit codes and masking limits: [cli.md](cli.md#agent-commands).
+
+Selectors for `--map`: `username`, `password`, `totp`, `notes`, `uri[n]`, `field:<name>`; cards: `card.number`, `card.code`, ...; identities: `identity.first_name`, ...; SSH keys: `ssh.private_key`, `ssh.public_key`. Table: [cli.md](cli.md#items-by-uri-cards-and-identities-p210b-adr-0013).
+
+### Item references, secret ids, grant ids
+
+An item is named by its name, its UUID, a `uri:<url>` or a full reference `vw://<server>/<account>/<scope>/<item>` (scope `personal`, `org:<org>` or `org:<org>/col:<collection>`). Every result also carries a stable `secret_id` (survives renames and moves) that you can use as `--item secret:<id>` or `--secret <id> --map NAME`, and a `grant_id` for `--grant`. Agents remember these ids instead of searching again.
+
+### Field picker and profiles
+
+Humans browse items in the GUI **Items** page: pick an item and fields, name the targets, copy the ready `sesa run` command or save a *profile*. On the CLI, item browsing needs an agent identity and shows only that agent's search scope:
+
+```bash
+sesa pick --agent my-agent --item db-prod --auto --prefix DB --format run   # prints a ready sesa run command
+sesa pick --agent my-agent --item db-prod --auto --save db                  # also stores profile "db"
+sesa profile save db --item db-prod --map DB_USER=username,DB_PASS=password
+sesa profile list
+sesa run --profile db --reason "migrate" -- ./migrate.sh
+```
+
+### Compare without revealing
+
+```bash
+sesa verify --item db-prod --field password --candidate-file config/db.env --extract env:DB_PASS --reason "drift check"
+```
+
+Prints `match` (exit 0) or `no_match` (exit 7); the value is never shown. See [ADR 0019](adr/0019-verify-and-secret-ids.md).
+
+## 8. MCP tools for agents
+
+`sesa mcp` is a stdio MCP server. No tool returns a secret value.
+
+| Tool | What it does |
+|---|---|
+| `pair_project` | pairs the current project (only with `--agent auto`); you approve the pairing |
+| `list_access` | lists the agent's own grants as handles (grant id, item, target names, status, expiry) |
+| `list_items` | searches item metadata (names, paths, field names, attachment names) **inside the agent's search scope**; optional `query`, `type`, `path`, `uri` |
+| `request_access` | asks for access to an item and fields (or without an item: `targets` + `hint`, you pick); returns a grant id. A dry run, no values are read |
+| `run_with_secrets` | runs a command with secrets injected and masked output; takes `grant`, `item` + `mapping`, several `grants`/`items`, `files` (rendered templates), `file_mapping` (files and attachments) and `capture` (store output as a new secret) |
+| `create_secret` | asks sesa to GENERATE a new secret (password, passphrase, hex, base64, uuid, with presets such as `strong_shell_safe`), or to import a file with `value_file`, or to store an attachment; the entry lands in your inbox |
+| `verify_secret` | answers `match` or `no_match` for a candidate file, command or literal against a stored field |
+| `share_via_send` | shares a granted secret with a third party through a Bitwarden Send link; off by default, every call needs a fresh approval |
+
+Arguments and examples: [generic.md](integration/generic.md#mcp-server-sesa-mcp).
+
+## 9. Agent-created secrets and the inbox
+
+Agents never choose where a new secret lives. They create it and you place it:
+
+```bash
+sesa secret new --name "switch admin" --username admin --uri https://sw1.example.com --purpose "switch admin password"   # sesa generates the value
+sesa secret new --name "ha token" --purpose import --value-file secrets/ha_token --remove-source                          # import a file (origin imported-file)
+sesa secret new --existing "core switch" --target-field password --purpose rotate                                         # change a field of an existing item (after placing)
+sesa secret list
+```
+
+The new entry goes to the inbox folder `sesa inbox` in the personal vault of `[inbox] account`, and the agent can use it at once through an automatic grant. Review and place it:
+
+```bash
+sesa inbox list
+sesa inbox show <secret-id>
+sesa inbox place <secret-id> --org Ops --collection Network --name "switch admin"        # new item into an organisation collection
+sesa inbox place <secret-id> --new-folder "Infra/Switches"                               # personal vault, new folder
+sesa inbox place <secret-id> --grant revoke                                              # end the agent's automatic grant
+sesa inbox place --filter agent=claude-code,kind=new --org Ops --collection Network --dry-run   # bulk review table, changes nothing
+sesa inbox place --filter origin=generated --use-hints --personal --yes                  # bulk place
+sesa inbox discard <secret-id> --yes                                                     # delete permanently, revoke its grants
+```
+
+GUI: **Inbox** page (review dialog, bulk place and discard with filters, *New folder...* / *New collection...* in the placement picker, a *Keep / Revoke* choice for the agent's grant). New collections need a role that may create them. `--confirm always` stores the policy "confirm every use" with the item.
+
+What happens to the creating agent's automatic grant is decided by `[inbox] auto_grant`: `unlimited` (default, stays), `until_placed` (revoked when you place it), `off` (no grant, every use needs an approval); loosening it is a guarded setting. `existing_item_grant_expiry` (default `1d`) applies to proposals against existing items. [ADR 0009](adr/0009-agent-created-secrets-and-inbox.md), [ADR 0032](adr/0032-adjustable-inbox-auto-grant.md), [operations](operations.md#inbox-for-agent-created-secrets-p27a).
+
+## 10. Search scope for agents
+
+An agent can only search what you assigned to it. Without scope entries `list_items` answers that nothing is assigned.
+
+```bash
+sesa agents scope add my-agent 'collection:alice/Ops/Infra'     # also: instance:, account:, vault:alice/personal, org:, folder:, item:
+sesa agents scope list my-agent
+sesa agents scope remove my-agent 'collection:alice/Ops/Infra'
+sesa agents scope clear my-agent
+sesa agents set my-agent --show-uri-hosts on --restrict-requests on
+```
+
+- **At pairing time:** the agent may propose entries with `sesa pair --scope ENTRY`; the approval shows them and you accept, edit (`--scope` / `--no-scope` when approving headlessly) or drop them.
+- **Editing in the GUI:** Agents page, **Search scope** button (tree with checkboxes and a live preview of the visible items).
+- **Override hint:** `--restrict-requests on` ("Warn when a request is outside this scope") does not forbid anything; requests outside the scope (including `uri:` requests) get a warning row in the approval, and you decide.
+
+Entry syntax and examples: [cli.md](cli.md#search-scope-of-agents), [ADR 0011](adr/0011-agent-search-scope.md).
+
+## 11. SSH agent, credential helpers, Sends
+
+### SSH agent
+
+`sesad` can serve SSH-key items of your vault through the OpenSSH agent protocol; the private key never leaves the daemon and every signature needs a grant or an approval that shows key, host and the requesting process.
+
+```bash
+sesa ssh-agent enable                  # guarded setting: confirm it in the GUI or with `sesa config accept`
+eval "$(sesa ssh-agent env)"           # exports SSH_AUTH_SOCK
+sesa ssh-agent keys                    # SSH-key items, listed/granted state, public keys
+ssh user@host.example.com              # approval window appears
+sesa grants add --agent "ssh client" --item "deploy key" --map SSH_SIGN=ssh.sign --expires 8h --command-pattern 'ssh-sign *.example.com *'
+```
+
+Which keys ssh clients see is controlled by `[ssh_agent] expose`. Details, git commit signing, forwarding warnings: [ssh-agent.md](integration/ssh-agent.md).
+
+### docker and git credentials
+
+```bash
+sesa docker setup --registry registry.example.com       # credHelpers entry; --all = credsStore; --podman for podman
+sesa docker status
+sesa docker import --dry-run                            # move plaintext auths from config.json into the inbox
+sesa git setup --host gitlab.example.com --global       # credential.helper sesa
+sesa git status
+```
+
+`docker-credential-sesa` and `git-credential-sesa` are symlinks to `sesa` created by `scripts/install.sh`; they must be on the `PATH` of docker and git. Every use needs a grant or an approval; the value goes only to the docker or git process. [credential-helpers.md](integration/credential-helpers.md).
+
+### Sends and attachments
+
+Attachments of an item are delivered only as files (`sesa run --file NAME=attachment:file.pem`, section 7) and stored with `sesa secret new --attach NAME=PATH`. Sharing with a third party through a Bitwarden Send is off by default:
+
+```bash
+sesa config set send.allowed true                       # guarded: confirm it
+sesa share --item "customer portal" --field password --recipient "Alice at ACME" --reason "handover" --max-access 1 --expires 24h
+sesa sends list
+sesa sends revoke <send-id>                             # the link stops working at once
+```
+
+Every share needs a fresh approval that creates the Send; URL and password are shown to you only (unless `[send] url_to_agent`). [ADR 0015](adr/0015-share-via-send.md).
+
+## 12. Vault-compatible API and `sesa integrate`
+
+Tools that speak the HashiCorp Vault API (Terraform/OpenTofu `vault` provider, Vault CLI, GitLab runner `secrets: vault:`) read your items through a read-only API on a Unix socket, without sesa code in the tool.
+
+```bash
+sesa config set vault_api.enabled true          # guarded: confirm it
+sesa vault status
+sesa integrate terraform --dir infra/           # writes the managed sesa_vault.tf (shows a diff and asks; --print only prints, --yes for scripts)
+sesa run --vault-tcp -- tofu plan               # loopback bridge for providers that cannot use unix:// ; VAULT_TOKEN only in this command
+sesa run --vault -- some-vault-client           # VAULT_ADDR=unix://... for tools that support it
+```
+
+Other targets of `sesa integrate`: `docker`, `git` (aliases of the `setup` commands), `gitlab-runner`, `devcontainer`, `compose`; `sesa integrate --list` shows them. [vault-api.md](integration/vault-api.md), [terraform.md](integration/terraform.md), [ADR 0026](adr/0026-vault-api-subset.md).
+
+## 13. Remote servers
+
+Run agents on a build server or dev VM while vault, approval and secrets stay on your desktop. A relay (`sesad --relay`) on the remote host forwards agent connections through an SSH-forwarded socket.
+
+```bash
+sesa remote add build --dry-run        # show every planned change (ssh config diff, remote commands)
+sesa remote add build                  # install static binaries, remote config, managed ssh block, pair (approve on this desktop)
+ssh build                              # opens the forward; run sesa run / sesa mcp there as usual
+sesa remote list
+sesa remote status build
+sesa remote upgrade --all              # after updating the desktop
+sesa remote remove build --uninstall
+```
+
+`<ssh-host>` is an alias or host name exactly as for `ssh`; it must work without a prompt. The approval shows `remote: <host>`; the process data is reported by the relay and unverified. **Trust levels:** `shared` (default; other users of the remote account can use the connection, so only short grants of up to `[relay] shared_max_grant`, 15 minutes by default) and `personal`. Change it with `sesa agents set <relay> --relay-trust personal` or when approving the pairing (`--relay-trust`). `sesa remote add build --ssh-agent` also serves an ssh-agent socket there. The GUI Status page has the same flow (*Add remote...*). [remote-ssh.md](integration/remote-ssh.md), [ADR 0016](adr/0016-ssh-relay.md), [ADR 0018](adr/0018-multi-desktop-relay-and-trust.md), [ADR 0021](adr/0021-static-server-build-and-remote-comfort.md).
+
+## 14. Containers and devcontainers
+
+Agents in local containers (devcontainer, compose, podman) mount the daemon socket and a static `sesa`, and must run under your uid. The approval then shows container, image and compose service and you can bind a grant to them.
+
+```bash
+sesa integrate devcontainer            # prints a devcontainer.json fragment (mounts, SESA_SOCKET, updateRemoteUserUID)
+sesa integrate compose --service app   # prints a compose service fragment
+sesa grants edit <grant-id> --compose-service app      # or --container-image ghcr.io/acme/app, --devcontainer-folder DIR
+sesa grants edit <grant-id> --clear-container
+sesa log --container app               # audit entries of that container
+```
+
+A connection from a container never gets the approver role; approve on the host. [containers.md](integration/containers.md), [ADR 0031](adr/0031-local-container-callers.md).
+
+## 15. Hub, OIDC workload identity, GitLab CI
+
+- **Hub.** A headless `sesad --hub` on a server holds an unlocked vault (best a dedicated Vaultwarden service account) and serves CI runner hosts without any inbound port: it opens outbound `ssh -R` tunnels to the gateways. Admins approve and unlock from their desktops.
+
+  ```bash
+  sesa hub key                                                   # on the hub: key and authorized_keys line for the gateways
+  sesa hub gateway add runner-1 --ssh sesa@runner-1.example.com  # confirms host keys; then: sesa config accept
+  sesa hub status
+  sesa hub attach office-hub --ssh admin@hub.example.com         # on your desktop: approve for the hub
+  sesa --hub office-hub pending
+  ```
+
+  The GUI **Hubs** page shows attached hubs. [hub.md](integration/hub.md), [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md), [ADR 0028](adr/0028-remote-approvers-for-the-hub.md).
+
+- **OIDC workload identity.** CI jobs authenticate with their job token instead of a stored secret. Configure `[[oidc.issuer]]` on the hub or daemon, then check a token without creating anything:
+
+  ```bash
+  sesa oidc issuers
+  sesa oidc test --issuer gitlab --token-file token.txt
+  ```
+
+  In a job: `sesa run --oidc-token-env SESA_ID_TOKEN --item switch-admin --map SW_PASS=password -- ./deploy.sh`. The first token of an unknown project waits for your approval; grants can be bound to claims (`--claim project_path=group/app`). [gitlab-ci.md](integration/gitlab-ci.md), [ADR 0029](adr/0029-oidc-workload-identity.md).
+
+- **GitLab runner hosts and templates.** `sesa integrate gitlab-runner` prepares a runner host with the docker executor; a ready-made CI template and component live in `contrib/gitlab/`. [gitlab-runner.md](integration/gitlab-runner.md), [ADR 0030](adr/0030-gitlab-runner-gateways.md).
+
+## 16. Status, activity and audit log
+
+```bash
+sesa status                       # accounts, lock state, pending requests
+sesa status --verbose --window 24h   # daemon, accounts, relays, active agents, counters, endpoints
+sesa status --json | jq .         # stable fields for monitoring
+sesa log -n 50                    # audit log (never values)
+sesa log --follow                 # keep printing
+sesa log --container app          # filter by container id, name, image or service
+```
+
+GUI: **Status** page (same report, refreshed every 5 seconds; a problem counter above 0 links to **Activity** with a filter) and **Activity** page (audit events). The audit log is `<state dir>/audit.jsonl`. Monitoring recipes: [operations](operations.md#status-and-monitoring-g2).
+
+## 17. Settings
+
+- **GUI:** Settings page. Every setting of `config.toml` is a form generated from a schema (search box, *Reset* returns to the default, comments in the file are kept). A shield marks guarded settings.
+- **CLI:**
+
+  ```bash
+  sesa config get                          # all settings with value, source (file/default) and guarded flag
+  sesa config get policy.allow_reveal
+  sesa config set lock.idle_lock_secs 15m
+  sesa config unset lock.idle_lock_secs    # default applies again
+  sesa daemon reload                       # after editing config.toml by hand
+  ```
+
+- **File:** `$XDG_CONFIG_HOME/sesa/config.toml`; a commented reference is [examples/config.toml](examples/config.toml). The daemon re-reads it on `sesa daemon reload` (SIGHUP).
+- **Guarded settings.** A change that makes a security setting weaker (`policy.allow_reveal`, `approver.cli_presence = "off"`, longer grants, enabling the ssh-agent or Vault API, another server URL, ...) is held by the daemon until you confirm it. Stricter changes apply at once. The GUI shows a banner "Configuration change waiting for confirmation" (and a confirm dialog when you save in Settings); on the CLI:
+
+  ```bash
+  sesa config pending                      # setting, value in effect, requested value
+  sesa config accept                       # asks (--yes to skip the question; required without a terminal)
+  sesa config reject
+  ```
+
+  [ADR 0024](adr/0024-guarded-configuration-changes.md), [ADR 0025](adr/0025-settings-editor-schema.md).
+
+## 18. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `sesa: warning: sesad X is running, installed is Y` / GUI banner "sesad is outdated" | The old daemon still runs after an update: `sesa daemon restart` (or *Restart daemon* in the GUI). All accounts are locked afterwards, unlock them again. |
+| Exit code 4, "daemon not reachable" | `sesa daemon status`, `sesa daemon start`; log in `<state dir>/sesad.log`. Autostart disabled? (`SESA_NO_AUTOSTART`, `autostart_daemon`). |
+| Exit code 5, "account locked" | `sesa unlock <account>` or *Log in* in the GUI. After a restart or a screen lock accounts are locked; grants stay valid. |
+| Exit code 5, "presence required" | A CLI approver command without a terminal or without a session: run it on a terminal and answer the PIN/password prompt (`sesa approver unlock`), or use the GUI. |
+| "the CLI approver is disabled; use the sesa GUI" | `[approver] cli = false`; approve in the GUI. |
+| Exit code 3 | Denied or timed out. `sesa run` also prints the reason code for a grant (`expired`, `revoked`, `command_not_covered`, `binding_mismatch`, `lease_expired`): approve again or `sesa renew`. A mapped field that is empty or missing is rejected before any prompt. |
+| "This project is not paired" | The agent calls `pair_project` (or `sesa pair --name ...`); approve the pairing. |
+| Agent finds no items | The agent has no search scope: `sesa agents scope add ...` (section 10). |
+| A config change seems ignored | It may be held: `sesa config pending`, then `sesa config accept`. |
+| Tool cannot find `docker-credential-sesa` | `~/bin` is not on the `PATH` of that shell. |
+| ssh or git signing hangs | An approval is pending (GUI or `sesa pending`); or the account is locked (`sesa unlock`). |
+| Nested `sesa run` exits 2 | Pass several `--item`/`--grant` to one `sesa run` instead. |
+| Remote host: "connection closed" or no forward | Open the forward with `ssh <host>`; `sesa remote status`. [remote-ssh.md](integration/remote-ssh.md#troubleshooting) |
+| Container caller: "connection closed" | The container's uid differs from yours (audit event `container_uid_rejected`); see [containers.md](integration/containers.md). |
+
+Exit codes of all commands: [cli.md](cli.md#exit-codes). Open issues and status: [roadmap.md](roadmap.md).

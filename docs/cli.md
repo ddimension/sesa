@@ -1,6 +1,6 @@
 # `sesa` command line
 
-`sesa` talks to `sesad` over the Unix socket (library: `crates/sesa-client`). Approver commands authenticate with `approver.key` in the state directory; agent commands with the agent token.
+`sesa` talks to `sesad` over the Unix socket (library: `crates/sesa-client`). Approver commands authenticate with `approver.key` in the state directory; agent commands with the agent token. New to sesa? Start with the [user guide](howto.md).
 
 ## Global options and environment
 

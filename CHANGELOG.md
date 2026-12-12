@@ -4,6 +4,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Docs: user guide `docs/howto.md` (install, first start, Vaultwarden, agents, approvals, secrets, MCP, inbox, search scope, ssh-agent and credential helpers, Vault API, remote hosts, containers, hub and CI, status, settings, troubleshooting); linked from the README, `docs/cli.md` and `docs/gui.md`.
+
 ## [0.1.0] - 2026-12-12
 
 First release (prerelease, Linux x86_64). Built by the release workflow (`docs/release.md`).

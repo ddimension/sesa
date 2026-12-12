@@ -2,6 +2,8 @@
 
 Tauri v2 application (Rust backend, Svelte 5 + TypeScript frontend) that acts as **approver** of `sesad`: tray icon, notifications, approval window and dashboard. It authenticates like the CLI (reads `approver.key` from the state directory; socket/state/config resolution is identical, see [cli.md](cli.md)). Status: P2.1 foundation and P2.2 pages (Grants, Agents, Items with field picker, Servers & Accounts with login dialog, Settings) implemented; the click-through on a real desktop session is still open (see the end).
 
+New to sesa? Start with the [user guide](howto.md).
+
 ## Windows
 
 | Window | Opens | Content |
