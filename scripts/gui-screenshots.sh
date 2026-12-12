@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
@@ -81,6 +81,8 @@ for theme in light dark; do
     # field editor opened (only the tall window: the editor does not fit the small one without scrolling)
     if [ "$size" = 680x820 ]; then shot "approval-attach-editor-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=attach&editor&theme=$theme"; fi
     # P2.10b: item-less request with a chosen item: card, identity, login with linked fields; uri request with an item chosen
+    # P2.12: result dialog of an approved Send (URL and password), also of a send without password
+    shot "approval-sendresult-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=sendtext&sendresult&theme=$theme"
     for c in card-1 id-1 lk-1 att-1; do
       shot "approval-pickchoose-$c-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=pick&choose=$c&theme=$theme"
     done
@@ -133,6 +135,9 @@ for theme in light dark; do
     shot "dash-inbox-attach-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&search=certificate&theme=$theme"
     shot "dash-inbox-place-attach-existing-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=10&theme=$theme"
     shot "dash-inbox-place-attach-new-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=11&theme=$theme"
+    # sends list (P2.12): section on the Grants page, empty state
+    shot "dash-sends-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&fewgrants&theme=$theme"
+    shot "dash-sends-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&nosends&theme=$theme"
     shot "dash-grants-dup-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&dup=grant-1&theme=$theme"
   done
 done

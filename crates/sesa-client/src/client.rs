@@ -19,8 +19,8 @@ use sesa_ipc::proto::{
     AccessPart, AccountPlacements, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind,
     ClientProof, Event, GrantChanges, GrantHandle, GrantedPart, HelloReply, InboxEntry, ListedItem,
     LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement, QuickUnlockOutcome,
-    Request, RequestEnvelope, Response, Role, SecretInfo, SecretStatus, SecretValue, ServerMessage,
-    read_frame, write_frame,
+    Request, RequestEnvelope, Response, Role, SecretInfo, SecretStatus, SecretValue, SendDecision,
+    SendDeliver, SendInfo, ServerMessage, read_frame, write_frame,
 };
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
@@ -72,6 +72,51 @@ pub enum CaptureApproval {
     Denied {
         reason: String,
     },
+}
+
+/// Parameters of a `share_via_send` request (P2.12).
+#[derive(Debug, Clone, Default)]
+pub struct ShareParams {
+    pub item: String,
+    pub fields: Vec<String>,
+    pub attachment: Option<String>,
+    pub recipient_hint: String,
+    pub reason: String,
+    pub max_access_count: Option<u32>,
+    pub expires_in_secs: Option<u64>,
+    pub password_protect: bool,
+    pub hide_email: Option<bool>,
+    pub deliver: Option<SendDeliver>,
+    pub wait: bool,
+}
+
+/// Result of a `share_via_send` request for the AGENT side.
+#[derive(Debug, Clone)]
+pub enum ShareOutcome {
+    Shared {
+        send_id: String,
+        /// `Some` only when the daemon delivers the URL to the agent.
+        url: Option<SecretString>,
+        expires_at: DateTime<Utc>,
+        max_access_count: u32,
+        password_protected: bool,
+        deliver: SendDeliver,
+    },
+    Pending {
+        request_id: RequestId,
+    },
+    Denied {
+        reason: String,
+    },
+}
+
+/// Approver-side result of approving a send request: URL and password (if any) are for the
+/// approver only.
+#[derive(Debug, Clone)]
+pub struct SendApproved {
+    pub send: SendInfo,
+    pub url: SecretString,
+    pub password: Option<SecretString>,
 }
 
 /// Answer of [`Client::create_secret`] (ids only).
@@ -642,6 +687,60 @@ impl Client {
         Ok(out)
     }
 
+    fn share_outcome(r: Response) -> Result<ShareOutcome> {
+        match check(r)? {
+            Response::SendShared {
+                send_id,
+                url,
+                expires_at,
+                max_access_count,
+                password_protected,
+                deliver,
+            } => Ok(ShareOutcome::Shared {
+                send_id,
+                url: url.map(|u| u.into_inner()),
+                expires_at,
+                max_access_count,
+                password_protected,
+                deliver,
+            }),
+            Response::AccessPending { request_id } => Ok(ShareOutcome::Pending { request_id }),
+            Response::AccessDenied { reason } => Ok(ShareOutcome::Denied { reason }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Asks to share secrets with a third party through a Send (always needs an approval).
+    /// With `wait` the daemon holds the answer until decided.
+    pub async fn share_via_send(&self, p: ShareParams) -> Result<ShareOutcome> {
+        Self::share_outcome(
+            self.call(Request::ShareViaSend {
+                item: p.item,
+                fields: p.fields,
+                attachment: p.attachment,
+                recipient_hint: p.recipient_hint,
+                reason: p.reason,
+                max_access_count: p.max_access_count,
+                expires_in_secs: p.expires_in_secs,
+                password_protect: p.password_protect,
+                hide_email: p.hide_email,
+                deliver: p.deliver,
+                wait: p.wait,
+            })
+            .await?,
+        )
+    }
+
+    /// Like [`Client::share_via_send`], waiting for the decision (loops over `wait_decision`).
+    pub async fn share_via_send_blocking(&self, mut p: ShareParams) -> Result<ShareOutcome> {
+        p.wait = true;
+        let mut out = self.share_via_send(p).await?;
+        while let ShareOutcome::Pending { request_id } = out {
+            out = Self::share_outcome(self.call(Request::WaitDecision { request_id }).await?)?;
+        }
+        Ok(out)
+    }
+
     pub async fn renew(&self) -> Result<DateTime<Utc>> {
         match self.call(Request::Renew).await? {
             Response::Renewed { lease_expires_at } => Ok(lease_expires_at),
@@ -807,6 +906,47 @@ impl Client {
             scope: d.scope,
         })
         .await
+    }
+
+    /// Approves a send request with the chosen limits; returns the URL and password for the
+    /// approver.
+    pub async fn decide_send(
+        &self,
+        request_id: RequestId,
+        decision: SendDecision,
+    ) -> Result<SendApproved> {
+        match self
+            .call(Request::DecideSend {
+                request_id,
+                decision,
+            })
+            .await?
+        {
+            Response::SendCreated {
+                send,
+                url,
+                password,
+            } => Ok(SendApproved {
+                send,
+                url: url.into_inner(),
+                password: password.map(|p| p.into_inner()),
+            }),
+            r => check(r).and_then(|r| Err(Error::Unexpected(r.type_name()))),
+        }
+    }
+
+    /// Sends created through sesa (newest first).
+    pub async fn list_sends(&self) -> Result<Vec<SendInfo>> {
+        match self.call(Request::ListSends).await? {
+            Response::Sends { sends } => Ok(sends),
+            r => check(r).and_then(|r| Err(Error::Unexpected(r.type_name()))),
+        }
+    }
+
+    /// Deletes a Send on the server.
+    pub async fn revoke_send(&self, id: &str) -> Result<()> {
+        self.call_ok(Request::RevokeSend { id: id.to_owned() })
+            .await
     }
 
     pub async fn list_agents(&self) -> Result<Vec<AgentInfo>> {

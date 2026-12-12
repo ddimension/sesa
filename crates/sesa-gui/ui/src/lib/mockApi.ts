@@ -38,13 +38,16 @@ import type {
   ServersView,
   QuickMethod,
   QuickUnlockOutcome,
+  SendDecisionInput,
+  SendInfo,
+  SendResult,
   SettingsView,
   SshAgentStatus,
   SshSignInfo,
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -172,6 +175,28 @@ function pending(kind: MockKind): PendingApproval {
       cwd: PROJECT,
       captures: ['INGESTION_K8S_TOKEN', 'ingestion-pipeline-service-account-token-with-a-long-name'],
       reason: 'Create a short-lived service account token for the ingestion pipeline and store it as a new secret; the value must not pass through the model',
+    };
+    return { ...base, kind: k };
+  }
+  if (kind === 'sendtext' || kind === 'sendfile' || kind === 'sendagent') {
+    const file = kind === 'sendfile';
+    const k: PendingKind = {
+      type: 'send',
+      agent_id: AGENT_ID,
+      item: `vw://vault.example.invalid/personal-account-with-long-id/personal/${file ? 'att-1' : '0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10'}`,
+      item_display: file ? 'Staging cluster access' : 'Customer portal test account',
+      fields: file ? [] : ['username', 'password'],
+      attachment: file ? { name: 'kubeconfig', size: 3072 } : null,
+      recipient_hint: file ? 'Bob Example (contractor, bob@example.invalid)' : 'Alice Example, new colleague in the support team',
+      reason: file ? 'Bob needs the kubeconfig of the staging cluster to debug the ingestion pipeline during his on-call shift.' : 'Alice asked in the onboarding ticket for the test account of the customer portal.',
+      max_access_count: kind === 'sendagent' ? 1 : 3,
+      expires_in_secs: kind === 'sendagent' ? 86400 : 2 * 86400,
+      password_protect: kind === 'sendtext',
+      hide_email: true,
+      deliver: kind === 'sendagent' ? 'agent' : 'approver',
+      max_expiry_secs: 7 * 86400,
+      max_access_cap: 10,
+      url_to_agent: kind === 'sendagent',
     };
     return { ...base, kind: k };
   }
@@ -450,7 +475,7 @@ Object.assign(GRANTS[6], {
   output_mode: 'masked',
 });
 
-const KINDS: AuditKind[] = ['access_allowed', 'access_denied', 'approval_requested', 'approval_granted', 'approval_denied', 'grant_revoked', 'lease_renewed'];
+const KINDS: AuditKind[] = ['access_allowed', 'access_denied', 'approval_requested', 'approval_granted', 'approval_denied', 'grant_revoked', 'lease_renewed', 'send_created', 'send_revoked'];
 const AUDIT: AuditEvent[] = Array.from({ length: 60 }, (_, i) => ({
   timestamp: new Date(Date.UTC(2026, 11, 10, 9, 0, 0) - i * 60000).toISOString(),
   kind: KINDS[i % KINDS.length],
@@ -460,6 +485,26 @@ const AUDIT: AuditEvent[] = Array.from({ length: 60 }, (_, i) => ({
   caller: `${LONG_PATH}/stage-${(i % 8) + 1}/wrapper-script-number-${(i % 8) + 1}-with-an-extremely-long-name.sh`,
   detail: i % 3 === 0 ? LONG_CMD.slice(0, 200) : null,
 }));
+
+const SEND_URL = 'https://vault.example.invalid/#/send/abc123/DUMMYKEYDUMMYKEY';
+const SEND_PASSWORD = 'dummy-pass-word-demo';
+const hoursAgo = (h: number) => new Date(Date.UTC(2026, 11, 10, 9, 0, 0) - h * 3600000).toISOString();
+function sampleSend(i: number, o: Partial<SendInfo>): SendInfo {
+  return {
+    id: `send-${i}`, agent_id: AGENT_ID, agent_name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name', account: 'personal',
+    item: 'Customer portal test account', fields: ['username', 'password'], kind: 'text', recipient_hint: 'Alice Example', reason: 'onboarding',
+    created_at: hoursAgo(2), expires_at: hoursAgo(-46), max_access_count: 3, access_count: 0, password_protected: true, deliver: 'approver', state: 'active', ...o,
+  };
+}
+const SENDS: SendInfo[] = [
+  sampleSend(1, {}),
+  sampleSend(2, { item: 'Staging cluster access', kind: 'file', fields: ['attachment:kubeconfig'], recipient_hint: 'Bob Example (contractor)', max_access_count: 1, access_count: 0, password_protected: false, created_at: hoursAgo(5) }),
+  sampleSend(3, { item: LONG_NAME, fields: ['password', 'field:db_host_primary_eu_central'], recipient_hint: 'the external auditor of the finance department, via the secure channel', max_access_count: 5, access_count: 2, created_at: hoursAgo(30), expires_at: hoursAgo(-100) }),
+  sampleSend(4, { item: 'Wi-Fi guest network', fields: ['password'], max_access_count: 1, access_count: 1, state: 'exhausted', password_protected: false, created_at: hoursAgo(50), expires_at: hoursAgo(26) }),
+  sampleSend(5, { item: 'Old VPN profile', kind: 'file', fields: ['attachment:vpn.ovpn'], state: 'expired', access_count: 0, created_at: hoursAgo(200), expires_at: hoursAgo(32) }),
+  sampleSend(6, { item: 'Shared mailbox', fields: ['password'], state: 'revoked', access_count: 1, created_at: hoursAgo(80), expires_at: hoursAgo(-20) }),
+  sampleSend(7, { item: 'Decommissioned router', fields: ['password'], state: 'gone', access_count: null, created_at: hoursAgo(300), expires_at: hoursAgo(100) }),
+];
 
 const SERVERS: ServersView = {
   config_file: '/home/someone-with-a-long-user-name/.config/sesa/config.toml',
@@ -658,6 +703,23 @@ export class MockApi implements Api {
     this.p.view === 'approval' ? [pending(this.p.kind)] : MOCK_KINDS.map(pending);
   approvalContext = async (_id: string): Promise<ApprovalContext> => context(this.p.kind);
   decide = async (): Promise<void> => {};
+  decideSend = async (_id: string, i: SendDecisionInput): Promise<SendResult> => {
+    const kind = pending(this.p.kind).kind;
+    const file = kind.type === 'send' && kind.attachment != null;
+    const send = sampleSend(SENDS.length + 1, {
+      item: kind.type === 'send' ? kind.item_display : 'item', kind: file ? 'file' : 'text', fields: kind.type === 'send' ? (kind.fields?.length ? kind.fields : [`attachment:${kind.attachment?.name}`]) : [],
+      max_access_count: i.max_access_count, expires_at: new Date(Date.now() + i.expires_in_secs * 1000).toISOString(), created_at: new Date().toISOString(), password_protected: i.password_protect, deliver: i.deliver,
+    });
+    SENDS.unshift(send);
+    return { send, url: SEND_URL, password: i.password_protect ? SEND_PASSWORD : null };
+  };
+  listSends = async (): Promise<SendInfo[]> => (this.q.has('nosends') ? [] : SENDS.map((s) => ({ ...s })));
+  revokeSend = async (id: string): Promise<void> => {
+    const s = SENDS.find((x) => x.id === id);
+    if (!s) throw new Error('no such send');
+    s.state = 'revoked';
+  };
+  releaseApproval = async (): Promise<void> => {};
   auditTail = async (_n: number): Promise<AuditEvent[]> => AUDIT.slice().reverse();
   // The first items match the grants' item ids (so the edit dialog can offer their fields).
   scopeCatalog = async (): Promise<CatalogAccount[]> => CATALOG;
@@ -686,7 +748,7 @@ export class MockApi implements Api {
   lock = async (): Promise<void> => {};
   mappingBuild = async (entries: { target: string; selector: string }[]): Promise<string> => entries.map((e) => `${e.target}=${e.selector}`).join(',');
   mappingSuggest = async (p: string, selectors: string[]) => selectors.map((s) => ({ target: autoTarget(p, s), selector: s }));
-  listGrants = async (): Promise<Grant[]> => GRANTS;
+  listGrants = async (): Promise<Grant[]> => (this.q.has('fewgrants') ? GRANTS.slice(0, 2) : GRANTS);
   revoke = async (): Promise<void> => {};
   // Applies the changes to the mock grant. Simulates the server-side mapping validation: the
   // item of `grant-3` has an empty username, so any mapping with `username` is refused.

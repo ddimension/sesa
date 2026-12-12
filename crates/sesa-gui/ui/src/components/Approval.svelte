@@ -18,6 +18,10 @@
   import type { OutputMode } from '../lib/types';
   import { fitWindow } from '../lib/autosize';
   import MappingEditor from './MappingEditor.svelte';
+  import SendRequest from './SendRequest.svelte';
+  import SendResultDialog from './SendResultDialog.svelte';
+  import { initSendEdit, sendProblems, toDecision, type SendEdit } from '../lib/send';
+  import type { SendResult } from '../lib/types';
 
   let { api, store }: { api: Api; store: Store } = $props();
 
@@ -66,6 +70,10 @@
   const pick = $derived(current?.kind.type === 'pick_item' ? current.kind : null);
   const multi = $derived(current?.kind.type === 'multi' ? current.kind : null);
   const capture = $derived(current?.kind.type === 'capture_command' ? current.kind : null);
+  const sendReq = $derived(current?.kind.type === 'send' ? current.kind : null);
+  let sendEdit = $state<SendEdit>({ max: 1, expValue: 1, expUnit: 'd', password: false, hideEmail: true, deliver: 'approver' });
+  // URL and password of an approved send: component state only (never stored or logged)
+  let sendResult = $state<SendResult | null>(null);
   const pairing = $derived(current?.kind.type === 'pairing' ? current.kind : null);
   const req = $derived(access ?? pick ?? multi);
   // The agent's project root (capture requests only; from the agent list).
@@ -110,6 +118,7 @@
     outputMode = 'masked';
     patternChoice = p?.kind.type === 'capture_command' ? 'exact' : 'any';
     agentInfo = null;
+    if (p?.kind.type === 'send') sendEdit = initSendEdit(p.kind);
     customPattern = '';
     repromptName = '';
     confirmReveal = false;
@@ -124,6 +133,10 @@
     rows = [];
     scopeEntries = p?.kind.type === 'pairing' ? (p.kind.proposed_scope ?? []).map((i) => ({ ...i.entry })) : [];
     if (!p) return;
+    // Screenshot harness (mock only): `&sendresult` shows the result dialog of a send directly.
+    if (p.kind.type === 'send' && new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('sendresult')) {
+      void api.decideSend(p.id, toDecision(sendEdit)).then((r) => (sendResult = r));
+    }
     if (p.kind.type === 'access' && (p.kind.existing_grants?.length ?? 0) > 0 && p.kind.why !== 'lease_expired') {
       // A handle whose command is not covered: extending that grant is preselected.
       const k = p.kind;
@@ -210,7 +223,9 @@
       if (ctx?.reprompt && repromptName !== ctx.item?.item.name) out.push('reprompt');
     }
     if (reveal && !confirmReveal) out.push('reveal');
-    if (renewSecs === null) out.push('renew');
+    if (sendReq) {
+      if (sendProblems(sendReq, sendEdit).length > 0) out.push('send limits');
+    } else if (renewSecs === null) out.push('renew');
     if (access && !ctx) out.push('loading');
     return out;
   });
@@ -221,7 +236,30 @@
     await send({ request_id: current.id, approve: false });
   }
 
+  async function approveSend() {
+    if (!current || !sendReq || !canApprove) return;
+    busy = true;
+    error = null;
+    try {
+      sendResult = await api.decideSend(current.id, toDecision(sendEdit));
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function closeResult() {
+    sendResult = null;
+    try {
+      await api.releaseApproval();
+    } catch {
+      // the window can still be closed by hand
+    }
+  }
+
   async function approve() {
+    if (sendReq) return approveSend();
     if (!current || !canApprove) return;
     const input = {
       request_id: current.id,
@@ -277,6 +315,8 @@
   // Enter and Escape deny (the default action). Enter on a focused button or inside a text
   // field keeps its normal meaning, so the user can still confirm deliberately.
   function onKey(e: KeyboardEvent) {
+    // the result dialog is open: nothing is denied, and it is only closed with its button
+    if (sendResult) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       void deny();
@@ -310,7 +350,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -324,6 +364,9 @@
 
     <div class="body">
      <div class="content" bind:this={contentEl}>
+      {#if sendReq}
+        <SendRequest kind={sendReq} agent={current.agent_name} bind:edit={sendEdit} />
+      {:else}
       <section class="card">
         <dl>
           <dt>Agent</dt>
@@ -422,6 +465,7 @@
           {/if}
         </dl>
       </section>
+      {/if}
 
       {#if multi}
         <section class="card parts" aria-label="Parts of this request">
@@ -533,6 +577,7 @@
     </div>
 
     <footer bind:this={footEl}>
+      {#if !sendReq}
       <div class="opts">
         {#if grantish}
           <div class="opt">
@@ -587,6 +632,7 @@
           <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
         </div>
       </div>
+      {/if}
       {#if (grantish || remembering) && !ssh && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
@@ -621,12 +667,16 @@
       <div class="btns">
         <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus>Deny (Enter / Esc)</button>
         <button type="button" class="primary" onclick={approve} disabled={!canApprove}>
-          {renewing ? 'Approve (renew lease)' : 'Approve'}
+          {sendReq ? 'Create Send link' : renewing ? 'Approve (renew lease)' : 'Approve'}
           {#if !approveEnabled(shownAt, now)}&hellip;{/if}
         </button>
       </div>
     </footer>
   </form>
+{/if}
+
+{#if sendResult}
+  <SendResultDialog result={sendResult} onclose={closeResult} />
 {/if}
 
 <style>

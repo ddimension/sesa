@@ -8,6 +8,7 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import GrantCreateDialog from './GrantCreateDialog.svelte';
   import GrantEditDialog from './GrantEditDialog.svelte';
+  import SendsSection from './SendsSection.svelte';
 
   let { api }: { api: Api } = $props();
 
@@ -92,7 +93,7 @@
 {#if shown.length === 0}
   <p class="muted">No grants{rows.length > 0 ? ' match the filter' : ''}.</p>
 {:else}
-  <div class="scroll">
+  <div class="scroll" style="min-height: 7rem">
   <table class="data fixed" style="min-width: 92rem">
     <colgroup>
       <col style="width: 9rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />
@@ -153,6 +154,7 @@
   </table>
   </div>
 {/if}
+<SendsSection {api} />
 {#if editRow}
   <GrantEditDialog {api} row={editRow} {mirrorOn} onclose={() => (editing = null)} onsaved={saved} />
 {/if}

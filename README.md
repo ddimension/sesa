@@ -12,6 +12,8 @@ Files stored as Vaultwarden attachments (kubeconfigs, TLS client certificates, k
 
 SSH keys stored in Vaultwarden can be used through an optional ssh-agent served by `sesad` (`sesa ssh-agent enable`): the private key never leaves the daemon and every signature needs a grant or an approval that shows the key, host and requesting process, see [ssh-agent guide](docs/integration/ssh-agent.md) and [ADR 0012](docs/adr/0012-ssh-agent.md).
 
+An agent can share a granted secret with a third party through a Bitwarden Send (`sesa share`, MCP `share_via_send`): off by default (`[send] allowed`), always a fresh approval, the value never passes the agent, see [ADR 0015](docs/adr/0015-share-via-send.md).
+
 ## Quick start
 
 ```bash

@@ -91,3 +91,23 @@ Placement of agent-created attachments: the attachment is uploaded to the inbox 
 - `export_user_key` / `unlock_with_user_key`: the SDK backend re-initialises crypto with `InitUserCryptoMethod::DecryptedKey`, re-syncs and rebuilds the cache. Tokens are kept across `lock()`; a token request happens only if the access token has expired.
 - Login with device: see [spike C](spikes/spike-c-login-with-device.md); implemented in `sesa-backend-sdk/src/device_login.rs` (`InitUserCryptoMethod::AuthRequest`).
 - Remember token store: `keyring` crate v3 (Secret Service via libdbus, vendored; MIT/Apache-2.0), file fallback, `SESA_KEYRING=off`.
+
+## Sends (P2.12)
+
+The SDK backend implements `create_send`, `send_statuses` and `delete_send` (`Capabilities.sends = true`); code in `crates/sesa-backend-sdk/src/send.rs` plus thin glue in `backend.rs`.
+
+Endpoints (all below `/api`, bearer token as for the other calls):
+
+- text Send: `POST /sends`; file Send: `POST /sends/file/v2`, then multipart `POST /sends/<id>/file/<fileId>` (field `data`) with the encrypted bytes (Vaultwarden 1.37.5 supports the direct upload type only; a failed upload deletes the Send again).
+- `GET /sends` (access count, max access, expiration/deletion date, disabled; either key casing), `DELETE /sends/<id>` (404 counts as deleted).
+
+Construction (same as the Bitwarden clients):
+
+- send key `k` = 16 random bytes; the shareable key is derived from `k` with the SDK key store (`derive_shareable_key(k, "send", Some("send"))`, HKDF to an AES-256-CBC-HMAC key).
+- name, notes, text and file name are encrypted with the shareable key (EncString); file bytes are encrypted with the same key (`fileLength` = ciphertext length). `k` itself is encrypted with the user key into the request field `key`.
+- password protection: `password` = base64(PBKDF2-HMAC-SHA256(password, salt = k, 100000 iterations)); the plaintext password never leaves the process.
+- URL = `<instance base URL>/#/send/<accessId>/<base64url-no-padding(k)>`; the fragment holds the key, so the URL is a secret and is never logged. Plaintext is limited to 16 MiB (`TooLarge`) on top of the daemon's `[limits]` check.
+
+Why not the `bitwarden-send` crate: it needs `bitwarden-auth`, a state repository and a platform `Client` state that sesa does not have (it does its own HTTP, like for attachments). The construction is re-implemented with `bitwarden-crypto` primitives; PBKDF2 uses `sha2` (no extra dependency) and is checked against a Python vector in the unit tests.
+
+Server prerequisites: Vaultwarden has `SENDS_ALLOWED=true` by default (admin setting "Allow Sends"); with `false` the server refuses creation. For organizations, the policy "Disable Send" blocks creating Sends for its members. sesa additionally requires `[send] allowed = true` in its own config.

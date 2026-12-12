@@ -32,6 +32,9 @@ import type {
   ScopePreview,
   MapEntry,
   PendingApproval,
+  SendDecisionInput,
+  SendInfo,
+  SendResult,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -50,6 +53,14 @@ export interface Api {
   listPending(): Promise<PendingApproval[]>;
   approvalContext(requestId: string): Promise<ApprovalContext>;
   decide(input: DecideInput, confirmReveal?: boolean): Promise<void>;
+  /** Approves a send request with the chosen limits and creates the Send (P2.12); the result holds URL and password. */
+  decideSend(requestId: string, input: SendDecisionInput): Promise<SendResult>;
+  /** Sends created through sesa (metadata only), newest first. */
+  listSends(): Promise<SendInfo[]>;
+  /** Deletes a Send on the server; the link stops working at once. */
+  revokeSend(id: string): Promise<void>;
+  /** The Send result dialog was closed: the approval window may close again. */
+  releaseApproval(): Promise<void>;
   auditTail(n: number): Promise<AuditEvent[]>;
   /** `scopeOf`: only items inside that agent's search scope (picker for restricted agents). */
   listItems(account?: string, scopeOf?: string): Promise<ListedItem[]>;

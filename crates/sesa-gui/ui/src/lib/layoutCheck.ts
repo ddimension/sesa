@@ -27,6 +27,13 @@ export function runLayoutCheck(view: 'approval' | 'dashboard'): CheckResult {
     buttons.forEach((b) => inside(b, `button "${b.textContent?.trim()}"`));
     // every footer control must be visible too
     document.querySelectorAll('footer select, footer input').forEach((el) => inside(el, `footer control #${el.id}`));
+    // result dialog of a Send
+    const modal = document.querySelector('.modal');
+    if (modal) {
+      inside(modal, 'modal');
+      if (modal.scrollWidth > modal.clientWidth) problems.push(`modal scrollWidth ${modal.scrollWidth} > clientWidth ${modal.clientWidth}`);
+      document.querySelectorAll('.modal .actions button').forEach((b) => inside(b, `modal button "${b.textContent?.trim()}"`));
+    }
   } else {
     const modal = document.querySelector('.modal');
     if (modal) {

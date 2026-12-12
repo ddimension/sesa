@@ -45,7 +45,10 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
     tracing::debug!(request = req.type_name(), "request");
     if matches!(
         req,
-        Request::Access { .. } | Request::WaitDecision { .. } | Request::CaptureCommand { .. }
+        Request::Access { .. }
+            | Request::WaitDecision { .. }
+            | Request::CaptureCommand { .. }
+            | Request::ShareViaSend { .. }
     ) {
         inner.touch_activity();
     }
@@ -106,6 +109,42 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         cwd,
                         captures,
                         reason,
+                        wait,
+                    },
+                )
+                .await
+        }
+        Request::ShareViaSend {
+            item,
+            fields,
+            attachment,
+            recipient_hint,
+            reason,
+            max_access_count,
+            expires_in_secs,
+            password_protect,
+            hide_email,
+            deliver,
+            wait,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .share_via_send(
+                    agent_id,
+                    &conn.caller,
+                    crate::send::SendArgs {
+                        item,
+                        fields,
+                        attachment,
+                        recipient_hint,
+                        reason,
+                        max_access_count,
+                        expires_in_secs,
+                        password_protect,
+                        hide_email,
+                        deliver,
                         wait,
                     },
                 )
@@ -305,6 +344,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
+        Request::DecideSend {
+            request_id,
+            decision,
+        } => inner.decide_send(request_id, decision).await,
+        Request::ListSends => inner.list_sends().await,
+        Request::RevokeSend { id } => inner.revoke_send(&id).await,
         Request::ListAgents => match inner.store.agents() {
             Ok(a) => {
                 let mut agents = Vec::new();

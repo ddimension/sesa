@@ -38,6 +38,10 @@ pub enum ConfigError {
     UnknownInboxAccount(String),
     #[error("[limits] attachment_max_bytes must be between 1 and 16 MiB (16777216)")]
     BadLimits,
+    #[error("[send] max_expiry must be between 1m and 30d")]
+    BadSend,
+    #[error("[send] max_access_count must be between 1 and 100")]
+    BadSendAccess,
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
     #[error("neither $HOME nor an XDG variable is set")]
@@ -238,6 +242,57 @@ impl Default for InboxConfig {
     }
 }
 
+/// Default `[send] max_expiry`: 7 days.
+pub const DEFAULT_SEND_MAX_EXPIRY_SECS: u64 = 7 * 86_400;
+/// Longest `[send] max_expiry` (the deletion date is expiry + 1 day, Bitwarden allows 31 days).
+pub const MAX_SEND_EXPIRY_SECS: u64 = 30 * 86_400;
+/// Default `[send] max_access_count`.
+pub const DEFAULT_SEND_MAX_ACCESS: u32 = 10;
+/// Defaults of a Send request without explicit limits.
+pub const DEFAULT_SEND_ACCESS: u32 = 1;
+pub const DEFAULT_SEND_EXPIRY_SECS: u64 = 86_400;
+
+mod dur_str {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&crate::duration::format_secs(*v))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        let t = String::deserialize(d)?;
+        crate::duration::parse_secs(&t).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Sharing a secret with a third party through a Bitwarden Send (P2.12, ADR 0015).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SendConfig {
+    /// `share_via_send` / `sesa share` work only when this is true (default false).
+    pub allowed: bool,
+    /// Longest validity of a Send (`<n>[smhd]`, 1m to 30d, default 7d); longer requests are
+    /// clamped. The server deletes the Send one day after it expires.
+    #[serde(rename = "max_expiry", with = "dur_str")]
+    pub max_expiry_secs: u64,
+    /// Largest `max_access_count` an agent or approver may set (1..=100, default 10).
+    pub max_access_count: u32,
+    /// The agent receives the Send URL (default false: only the approver sees it and
+    /// forwards it; the agent gets the Send id).
+    pub url_to_agent: bool,
+}
+
+impl Default for SendConfig {
+    fn default() -> Self {
+        Self {
+            allowed: false,
+            max_expiry_secs: DEFAULT_SEND_MAX_EXPIRY_SECS,
+            max_access_count: DEFAULT_SEND_MAX_ACCESS,
+            url_to_agent: false,
+        }
+    }
+}
+
 /// Upper bound of `[limits] attachment_max_bytes` (the IPC frame must hold the base64 form).
 pub const MAX_ATTACHMENT_BYTES_CAP: u64 = 16 * 1024 * 1024;
 /// Default `[limits] attachment_max_bytes`: 10 MiB.
@@ -401,6 +456,7 @@ pub struct Config {
     pub quick_unlock: QuickUnlockConfig,
     pub ssh_agent: SshAgentConfig,
     pub limits: LimitsConfig,
+    pub send: SendConfig,
     /// Seconds the other device has to approve a "login with device" request.
     pub device_login_timeout_secs: u64,
     pub paths: Paths,
@@ -420,6 +476,7 @@ impl Default for Config {
             quick_unlock: QuickUnlockConfig::default(),
             ssh_agent: SshAgentConfig::default(),
             limits: LimitsConfig::default(),
+            send: SendConfig::default(),
             device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
@@ -473,6 +530,12 @@ impl Config {
             || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
         {
             return Err(ConfigError::BadLimits);
+        }
+        if !(60..=MAX_SEND_EXPIRY_SECS).contains(&self.send.max_expiry_secs) {
+            return Err(ConfigError::BadSend);
+        }
+        if !(1..=100).contains(&self.send.max_access_count) {
+            return Err(ConfigError::BadSendAccess);
         }
         let mut ids = HashSet::new();
         for i in &self.instances {
@@ -562,6 +625,29 @@ url = "http://b.example"
 
     fn with(extra: &str) -> Result<Config, ConfigError> {
         Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn send_defaults_and_override() {
+        let c = Config::default();
+        assert!(!c.send.allowed && !c.send.url_to_agent);
+        assert_eq!(c.send.max_expiry_secs, 7 * 86_400);
+        assert_eq!(c.send.max_access_count, 10);
+        let c = Config::from_toml_str(
+            "[send]\nallowed = true\nmax_expiry = \"2d\"\nmax_access_count = 3\nurl_to_agent = true\n",
+        )
+        .unwrap();
+        assert!(c.send.allowed && c.send.url_to_agent);
+        assert_eq!(
+            (c.send.max_expiry_secs, c.send.max_access_count),
+            (172_800, 3)
+        );
+        assert!(Config::from_toml_str("[send]\nmax_expiry = \"31d\"\n").is_err());
+        assert!(Config::from_toml_str("[send]\nmax_expiry = \"x\"\n").is_err());
+        assert!(Config::from_toml_str("[send]\nmax_access_count = 0\n").is_err());
+        assert!(Config::from_toml_str("[send]\nbogus = 1\n").is_err());
+        let back = toml::to_string(&Config::default()).unwrap();
+        assert!(Config::from_toml_str(&back).is_ok());
     }
 
     #[test]

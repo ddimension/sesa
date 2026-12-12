@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { AccountInput, Api, Unsubscribe } from './api';
-import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome } from './types';
+import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -13,6 +13,10 @@ export class TauriApi implements Api {
   status = () => invoke<Awaited<ReturnType<Api['status']>>>('status');
   listPending = () => invoke<PendingApproval[]>('list_pending');
   approvalContext = (requestId: string) => invoke<Awaited<ReturnType<Api['approvalContext']>>>('approval_context', { requestId });
+  decideSend = (requestId: string, input: SendDecisionInput) => invoke<SendResult>('decide_send', { requestId, input });
+  listSends = () => invoke<SendInfo[]>('list_sends');
+  revokeSend = (id: string) => invoke<void>('revoke_send', { id });
+  releaseApproval = () => invoke<void>('release_approval');
   decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
     invoke<void>('decide', { input, confirmReveal });
   auditTail = (n: number) => invoke<Awaited<ReturnType<Api['auditTail']>>>('audit_tail', { n });

@@ -27,6 +27,9 @@
           {:else if p.kind.type === 'capture_command'}
             wants to run a command outside its sandbox (output captured, no secrets injected)
             <div class="muted clamp2 mono" title={clean(p.kind.command)}>{clean(p.kind.command)} &middot; {clean(p.kind.reason)}</div>
+          {:else if p.kind.type === 'send'}
+            wants to share <strong class="name">{clean(p.kind.item_display)}</strong> with a third party through a Send link
+            <div class="muted clamp2" title={clean(p.kind.reason)}>{clean(p.kind.recipient_hint)} &middot; {clean(p.kind.reason)}</div>
           {:else}
             wants to pair (code <span class="mono">{clean(p.kind.code)}</span>)
           {/if}

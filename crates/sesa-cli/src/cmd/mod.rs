@@ -10,6 +10,7 @@ mod pick;
 mod profile_cmd;
 mod secret;
 mod server;
+mod share;
 mod ssh_agent;
 
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
@@ -57,6 +58,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::MyGrants(t) => agent::my_grants(&ctx, t).await,
         Command::Mcp(t) => mcp(&ctx, t).await,
         Command::Secret(c) => secret::run(&ctx, c).await,
+        Command::Share(a) => share::share(&ctx, *a).await,
+        Command::Sends { cmd } => share::sends(&ctx, cmd).await,
         Command::Inbox(c) => inbox::run(&ctx, c).await,
         Command::SshAgent(c) => ssh_agent::run(&ctx, c).await,
     }

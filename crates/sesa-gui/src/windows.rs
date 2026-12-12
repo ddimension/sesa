@@ -1,10 +1,20 @@
 //! Window management: dashboard and approval window (one frontend bundle, view selected by
 //! an initialization script).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const DASHBOARD: &str = "dashboard";
 pub const APPROVAL: &str = "approval";
+
+/// While true the approval window stays open although the queue is empty: it shows the result
+/// dialog of an approved Send (URL and password, shown once). Reset by `release_approval`.
+static HOLD_APPROVAL: AtomicBool = AtomicBool::new(false);
+
+pub fn hold_approval(hold: bool) {
+    HOLD_APPROVAL.store(hold, Ordering::SeqCst);
+}
 
 fn view_script(view: &str) -> String {
     format!("window.__SESA_VIEW__ = '{view}';")
@@ -32,6 +42,7 @@ pub fn open_approval(app: &AppHandle) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(APPROVAL) {
         if !w.is_visible().unwrap_or(true) {
             // Reused window: reload the page so that no state of the previous request is left.
+            hold_approval(false);
             let _ = w.eval("window.location.reload()");
         }
         let _ = w.unminimize();
@@ -61,7 +72,11 @@ pub fn open_approval(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Hides the approval window (not while it shows a Send result, see `hold_approval`).
 pub fn close_approval(app: &AppHandle) {
+    if HOLD_APPROVAL.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(w) = app.get_webview_window(APPROVAL) {
         let _ = w.hide();
     }

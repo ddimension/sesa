@@ -40,6 +40,76 @@ export interface CaptureCommandKind {
   reason: string;
 }
 
+export type SendDeliver = 'agent' | 'approver';
+
+/**
+ * Request to share a secret with a third party through a Bitwarden Send (P2.12, ADR 0015,
+ * `kind.type === 'send'`). Always needs a fresh decision; the approver edits the limits.
+ */
+export interface SendKind {
+  type: 'send';
+  agent_id: Id;
+  item: string;
+  item_display: string;
+  /** Labels of the shared fields (empty for an attachment send). */
+  fields?: string[];
+  attachment?: { name: string; size?: number | null } | null;
+  recipient_hint: string;
+  reason: string;
+  /** Requested limits, already clamped to the policy. */
+  max_access_count: number;
+  expires_in_secs: number;
+  password_protect: boolean;
+  hide_email: boolean;
+  /** Effective delivery (`agent` only when the policy allows it). */
+  deliver: SendDeliver;
+  /** Policy limits the approver may not exceed. */
+  max_expiry_secs: number;
+  max_access_cap: number;
+  /** The policy allows `deliver = agent`: the approver may only downgrade it. */
+  url_to_agent: boolean;
+}
+
+export type SendFileKind = 'text' | 'file';
+export type SendState = 'active' | 'expired' | 'exhausted' | 'revoked' | 'gone';
+
+/** A Send created by sesad (metadata only; never the URL, key, password or content). */
+export interface SendInfo {
+  id: string;
+  agent_id: Id;
+  agent_name: string;
+  account: string;
+  item: string;
+  /** Shared field labels or `attachment:<name>`. */
+  fields: string[];
+  kind: SendFileKind;
+  recipient_hint: string;
+  reason: string;
+  created_at: string;
+  expires_at: string;
+  max_access_count: number;
+  access_count?: number | null;
+  password_protected: boolean;
+  deliver: SendDeliver;
+  state: SendState;
+}
+
+/** Limits the approver chose for a send request (validated again in Rust). */
+export interface SendDecisionInput {
+  max_access_count: number;
+  expires_in_secs: number;
+  password_protect: boolean;
+  hide_email: boolean;
+  deliver: SendDeliver;
+}
+
+/** Answer to the approver after the Send was created: URL and password exist only here. */
+export interface SendResult {
+  send: SendInfo;
+  url: string;
+  password?: string | null;
+}
+
 /** What an ssh signature request is about (metadata only). */
 export interface SshSignInfo {
   key_name: string;
@@ -99,6 +169,7 @@ export type PendingKind =
   | PickItemKind
   | MultiKind
   | CaptureCommandKind
+  | SendKind
   | {
       type: 'pairing';
       code: string;
@@ -247,7 +318,9 @@ export type AuditKind =
   | 'agent_removed'
   | 'unlocked'
   | 'locked'
-  | 'mirror_failed';
+  | 'mirror_failed'
+  | 'send_created'
+  | 'send_revoked';
 
 export interface AuditEvent {
   timestamp: string;

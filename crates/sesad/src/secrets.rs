@@ -100,7 +100,7 @@ impl SecretIndex {
 }
 
 /// Generates a value (Bitwarden SDK generator for passwords/passphrases).
-fn generate_value(spec: &GenSpec) -> Result<String, String> {
+pub(crate) fn generate_value(spec: &GenSpec) -> Result<String, String> {
     #[cfg(feature = "sdk")]
     {
         use secrecy::ExposeSecret;

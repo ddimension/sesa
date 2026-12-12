@@ -4,10 +4,11 @@
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use secrecy::ExposeSecret;
 use serde::Serialize;
 use sesa_client::proto::{
     AccountPlacements, AccountStatus, AgentInfo, GrantChanges, InboxEntry, ListedItem,
-    PendingApproval, PendingKind, Placement,
+    PendingApproval, PendingKind, Placement, SendInfo,
 };
 use sesa_core::ids::{AccountId, GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, AuditEvent, Grant};
@@ -15,8 +16,8 @@ use tauri::{AppHandle, State};
 
 use crate::core::{ConnState, Core};
 use crate::logic::{
-    self, DecideInput, MapEntry, check_reprompt, check_reprompt_all, check_ssh_decision,
-    chosen_items, find_item, find_sesad, is_renewal,
+    self, DecideInput, MapEntry, SendDecisionInput, build_send_decision, check_reprompt,
+    check_reprompt_all, check_ssh_decision, chosen_items, find_item, find_sesad, is_renewal,
 };
 use crate::windows;
 
@@ -152,6 +153,57 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
         }
     }
     core.client()?.decide(params).await.map_err(err)
+}
+
+/// Result of approving a send request, for the approver's result dialog only. URL and
+/// password are intentionally returned here (and nowhere else); the frontend keeps them in
+/// component state only.
+#[derive(Serialize)]
+pub struct SendResult {
+    pub send: SendInfo,
+    pub url: String,
+    pub password: Option<String>,
+}
+
+/// Approves a send request with the limits the approver chose (validated against the policy
+/// limits of the request) and creates the Send.
+#[tauri::command]
+pub async fn decide_send(
+    core: Ctx<'_>,
+    request_id: RequestId,
+    input: SendDecisionInput,
+) -> Res<SendResult> {
+    let p = core
+        .pending_by_id(request_id)
+        .ok_or("request is no longer pending")?;
+    let decision = build_send_decision(&p.kind, &input)?;
+    // Keep the approval window open: it shows the URL and password once.
+    let client = core.client()?;
+    windows::hold_approval(true);
+    let r = match client.decide_send(request_id, decision).await {
+        Ok(r) => r,
+        Err(e) => {
+            windows::hold_approval(false);
+            return Err(err(e));
+        }
+    };
+    Ok(SendResult {
+        send: r.send,
+        url: r.url.expose_secret().to_owned(),
+        password: r.password.map(|p| p.expose_secret().to_owned()),
+    })
+}
+
+/// Sends created through sesa (metadata only), newest first.
+#[tauri::command]
+pub async fn list_sends(core: Ctx<'_>) -> Res<Vec<SendInfo>> {
+    core.client()?.list_sends().await.map_err(err)
+}
+
+/// Deletes a Send on the server (the link stops working at once).
+#[tauri::command]
+pub async fn revoke_send(core: Ctx<'_>, id: String) -> Res<()> {
+    core.client()?.revoke_send(&id).await.map_err(err)
 }
 
 /// State of the ssh-agent and its keys (ADR 0012; metadata and public keys only).
@@ -402,6 +454,16 @@ pub fn open_approval(app: AppHandle) -> Res<()> {
 #[tauri::command]
 pub fn close_approval(app: AppHandle) {
     windows::close_approval(&app);
+}
+
+/// The Send result dialog was closed: the approval window may close again (when no request
+/// is pending).
+#[tauri::command]
+pub fn release_approval(app: AppHandle, core: Ctx) {
+    windows::hold_approval(false);
+    if core.pending().is_empty() {
+        windows::close_approval(&app);
+    }
 }
 
 #[tauri::command]

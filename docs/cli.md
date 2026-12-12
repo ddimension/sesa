@@ -57,6 +57,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `agents`, `agents remove <id\|name>`, `agents renew-interval <id\|name> <dur>` | manage agents (the list shows the number of scope entries) |
 | `agents scope list\|add\|remove\|clear <agent> [ENTRY] [--this-level-only]`, `agents set <agent> [--show-uri-hosts on\|off] [--restrict-requests on\|off]` | search scope of an agent, see [below](#search-scope-of-agents) |
 | `pair --scope ENTRY` (repeatable), `decide`/`approve <id> --scope ENTRY` (repeatable) / `--no-scope` | propose a scope when pairing; the approver replaces or drops it (pairing requests only; without either flag the proposal is applied) |
+| `sends [list]`, `sends revoke <id>` | Sends created through sesa (see [Sharing via Send](#sharing-via-send)): id, item, kind, fields, recipient, expiry, accesses `n/max`, password yes/no, state, agent; `revoke` deletes the Send on the server (the link stops working at once) |
 | `log [-n N] [--follow]` | audit log |
 | `items [--account A] [--search S]` | items with their fields (never values) |
 | `pick ...`, `profile ...` | field picker and profiles |
@@ -306,6 +307,34 @@ It prints `secret_id`, `grant_id`, `status` (`inbox`), the field and the origin.
 Capturing a command's output as a secret is available through the MCP tool `run_with_secrets` (`capture`), see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp).
 
 `--agent auto` (or `SESA_AGENT=auto`) pairs per project: root from `--project`/`SESA_PROJECT`, MCP roots, the anchor agent's cwd, own cwd (`SESA_AGENT_TYPE` overrides the detected type); tool `pair_project` starts the pairing, which you approve with `sesa approve` ("Pairing request: <name> (<type>) for project <root>"). `sesa agents` has a PROJECT column. Details: [agent-auth.md](agent-auth.md#per-project-self-pairing-p24).
+
+### Sharing via Send
+
+`sesa share` lets an agent hand a secret to a THIRD PARTY through a Bitwarden/Vaultwarden Send link ([ADR 0015](adr/0015-share-via-send.md)). `sesad` creates the Send after a human approved it, reads the values itself and never hands them to the agent. Every call needs a fresh approval (no grant covers it). The feature is off by default (`[send] allowed = false`); then the request is denied with a message that names the switch.
+
+```bash
+sesa share --item "customer portal" --field password --field username --recipient "Alice at ACME" \
+  --reason "handover of the portal login" --max-access 1 --expires 24h [--password] [--hide-email|--show-email] \
+  [--deliver agent|approver] [--no-wait]
+sesa share --item "vpn" --attachment client.ovpn --recipient "Bob" --reason "onboarding"
+```
+
+| Flag | Meaning |
+|---|---|
+| `--item REF` | item (name, UUID, `vw://`, `uri:URL`) |
+| `--field SELECTOR` (repeatable or comma separated) / `--attachment NAME` | what to share; exactly one of them is required. One field is sent raw, several fields as `key: value` lines; `*`, `ssh.sign` and `agent_*` fields are refused |
+| `--recipient TEXT`, `--reason TEXT` | who gets the link and why (both shown to the approver; the reason is required) |
+| `--max-access N`, `--expires DUR` | limits (default 1 access, 24h; the policy caps them: `[send] max_access_count`, `max_expiry`) |
+| `--password` | protect the link with a generated password that only the approver sees |
+| `--hide-email` / `--show-email` | show the sender's email on the Send page (default hidden) |
+| `--deliver agent\|approver` | who should receive the URL; the policy decides (default `[send] url_to_agent = false`: only the approver) |
+| `--no-wait` | do not wait for the decision: exit 6 with the request id |
+
+Output: send id, expiry, max accesses, password yes/no, delivery and, only when the daemon delivered it to the agent, the URL (stdout; a note on stderr says "link + key = access"). Without a URL the approver received it and forwards it. The agent never gets a password. Exit codes as for `sesa run` (3 denied, 6 pending).
+
+**Approver side.** `sesa approve` shows the request (agent, item, fields or attachment name and size, recipient, reason, limits, password, delivery) with the warning "This creates a link that anyone with the URL can open. The value leaves your vault." Keys: `a` approve (creates the Send), `d` deny, `m` max access (1 to the policy cap), `t` expiry (up to the policy maximum), `w` password on/off, `v` deliver to the approver only (a downgrade; never an upgrade to the agent). After approval the approver's terminal prints the URL (last line, for copying) and the password, if any ("give the password to the recipient on a separate channel"); neither is logged or audited. Headless: `sesa approve <request-id> [--max-access N] [--expires 24h] [--password|--no-password] [--deliver approver]` (or `sesa decide <id> --approve ...`; `--json` includes `url` and `password`); `sesa decide <id> --deny` denies. `sesa pending` lists send requests with a "SEND" marker.
+
+`sesa sends list [--json]` shows the Sends created through sesa (never URL, key, password or content), `sesa sends revoke <id>` deletes one on the server.
 
 ## Examples (headless)
 

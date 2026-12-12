@@ -121,6 +121,12 @@ SSO interactive login is covered by the backend integration test (`scripts/hostn
 - Keycloak users need the realm role `default-roles-sesa` (contains `offline_access`); set in the realm import, for an already imported environment add via the admin API or `--purge`.
 - `--purge` deletes data via a throwaway container (files belong to container UIDs).
 
+## P2.12 tests (share via Send)
+
+- Unit and integration tests (`cargo test -p sesad` and the other crates) use the mock backend (`MockBackend::sends()`) and do not need the test environment.
+- The Vaultwarden container needs no extra setting for Sends: `SENDS_ALLOWED` defaults to `true`. The e2e config sets `[send] allowed = true` for the throwaway `sesad`.
+- The end-to-end steps are part of `scripts/e2e-testenv.sh`: a text Send and a file Send are created through the CLI approver (`sesa share` + headless `sesa decide`); the Send is then opened as a third party would, by the SDK test probe `probe_send_fetch` (`crates/sesa-backend-sdk/tests/testenv.rs`): Vaultwarden 1.37 no longer has the anonymous `POST /api/sends/access/<id>`, a recipient first requests a `send_access` token (`POST /identity/connect/token`, `grant_type=send_access`, `client_id=send`, `send_id=<access id>`, `password_hash_b64` for password Sends) and then calls `POST /api/sends/access` (and `POST /api/sends/access/file/<file id>` for the download URL of a file Send) with the bearer token; the key from the URL fragment is used to decrypt, and the SHA-256 of the result is compared with the source value; a second access fails for a Send with maximum access count 1; `sesa sends revoke` deletes the Send and a later access fails. The token endpoint shares the login rate limit (burst 10), so keep the 4 minute gap between runs. Dummy data only; the URL, key and password are not written to logs.
+
 ## P2.10 tests (ssh-agent)
 
 - Unit and integration tests (`cargo test -p sesad`, `crates/sesad/tests/sshagent.rs`) use the mock backend and throwaway keys generated at test time; they also run `ssh-add -L` and `ssh-keygen -Y sign` / `verify` against an in-process daemon when OpenSSH is installed (skipped otherwise). They do not need the test environment.

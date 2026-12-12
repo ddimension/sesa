@@ -169,6 +169,25 @@ expose = "granted"             # "granted" | "all_in_scope" | "list"
 - **Troubleshooting:** see the table in [integration/ssh-agent.md](integration/ssh-agent.md#troubleshooting); audit entries are `ssh_sign` (`sesa log`).
 - **Build notes:** new dependencies `ssh-key`, `rsa`, `hmac`, `sha1`; the root `Cargo.toml` raises the optimisation level of `num-bigint-dig`, `rsa`, `num-integer` and `num-traits` in `[profile.dev.package.*]` because RSA key generation in the tests is far too slow unoptimised.
 
+## Sharing through Bitwarden Sends (P2.12)
+
+Agents can ask to share a secret with a third party through a Send ([ADR 0015](adr/0015-share-via-send.md)). The feature is **off by default**.
+
+```toml
+[send]
+allowed = true          # default false: must be enabled
+max_expiry = "7d"       # default 7d, valid 1m..30d; longer requests are clamped
+max_access_count = 10   # cap for the maximum access count (default 10, valid 1..100)
+url_to_agent = false    # default false: the URL goes only to the approver
+```
+
+- **Defaults of a request:** maximum access count 1, expiry 24 h, deletion date = expiry + 1 day, email hidden, no password. Requested values above `max_expiry` / `max_access_count` are clamped (also at decision time); zero values are errors. With `allowed = false` a request is denied with a message naming `[send] allowed` and audited as `access_denied`.
+- **URL delivery:** `url_to_agent = false` means the agent only ever gets the Send id and the approver forwards the URL. With `true` the agent may ask for `deliver = agent` and then sees link and key (see the [threat model](security/threat-model.md#sharing-with-a-third-party-bitwarden-send-p212-adr-0015)); the approver can still downgrade.
+- **Server side:** Vaultwarden must allow Sends: `SENDS_ALLOWED` (default `true`) and no organization policy "Disable Send" that applies to the account; otherwise creation fails with the server's error.
+- **Audit:** `send_created` and `send_revoked` in `audit.jsonl` / `sesa log` (URL without the key fragment, never key, password or values).
+- **Management:** `sesa sends list` shows the Sends created through sesa (item, agent, recipient hint, limits, access count, state `active|expired|exhausted|revoked|gone`); `sesa sends revoke <id>` deletes the Send on the server. The GUI has the same in the "Sends" section. The list is kept in `sesa.db` (no URL, key, password or values).
+- Changes apply on `SIGHUP` like the rest of the configuration.
+
 ## Quick unlock, device login, keyring (P2.9)
 
 - **Quick unlock** (`[quick_unlock]` in `config.toml`, `sesa quick-unlock enable|disable|status`, GUI Settings): `enabled`, `method = pin|polkit|fprint`, `lifetime_secs` (default 86400, counted from the last full unlock), `max_pin_attempts` (default 5). Runtime changes are stored in `<state dir>/quick-unlock.json` (0600; settings only, never keys) and layered over the config. PIN: 4 to 64 characters, Argon2id (m = 64 MiB, t = 3, p = 1, 16-byte random salt), key seals the user key with XChaCha20-Poly1305 (AAD = account id); a derivation takes about 0.2 s. Keys live in mlock'ed memory and are zeroized on drop. A new PIN is needed after a wipe or daemon restart (status: `needs a PIN`, set while unlocked).

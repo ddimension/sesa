@@ -76,6 +76,14 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [limits]
 # attachment_max_bytes = 10485760   # 10 MiB
 
+# Sharing secrets with third parties through Bitwarden Sends (ADR 0015). Off by default; every
+# share needs a fresh approval.
+# [send]
+# allowed = false               # must be set to true to enable `sesa share` / MCP share_via_send
+# max_expiry = "7d"             # longest expiry an agent/approver may choose (1m..30d)
+# max_access_count = 10         # cap for the maximum access count (1..100)
+# url_to_agent = false          # true: the agent may receive the URL (deliver = agent); default: approver only
+
 # [paths]
 # state_dir = "/var/lib/sesa"
 # socket = "/run/user/1000/sesa/sesad.sock"

@@ -414,6 +414,44 @@ fn requests() -> Vec<Request> {
             reason: "import".into(),
             wait: true,
         },
+        Request::ShareViaSend {
+            item: "vw://home/alice/db".into(),
+            fields: vec!["password".into(), "field:token".into()],
+            attachment: None,
+            recipient_hint: "vendor support".into(),
+            reason: "ticket 42".into(),
+            max_access_count: Some(1),
+            expires_in_secs: Some(3600),
+            password_protect: true,
+            hide_email: Some(true),
+            deliver: Some(SendDeliver::Approver),
+            wait: true,
+        },
+        Request::ShareViaSend {
+            item: "db".into(),
+            fields: vec![],
+            attachment: Some("kubeconfig".into()),
+            recipient_hint: String::new(),
+            reason: "r".into(),
+            max_access_count: None,
+            expires_in_secs: None,
+            password_protect: false,
+            hide_email: None,
+            deliver: None,
+            wait: false,
+        },
+        Request::DecideSend {
+            request_id: RequestId::new(),
+            decision: SendDecision {
+                max_access_count: Some(2),
+                expires_in_secs: Some(7200),
+                password_protect: Some(true),
+                hide_email: Some(false),
+                deliver: Some(SendDeliver::Approver),
+            },
+        },
+        Request::ListSends,
+        Request::RevokeSend { id: "abc".into() },
         Request::ListSecrets,
         Request::InboxList,
         Request::InboxPlace {
@@ -560,6 +598,26 @@ fn responses() -> Vec<Response> {
             requests: vec![
                 access_pending(),
                 pick_pending(),
+                pending(PendingKind::Send {
+                    agent_id: AgentId::new(),
+                    item: "db".parse().unwrap(),
+                    item_display: "db".into(),
+                    fields: vec!["Password".into()],
+                    attachment: Some(SendAttachmentInfo {
+                        name: "kubeconfig".into(),
+                        size: Some(3072),
+                    }),
+                    recipient_hint: "vendor".into(),
+                    reason: "r".into(),
+                    max_access_count: 1,
+                    expires_in_secs: 86_400,
+                    password_protect: false,
+                    hide_email: true,
+                    deliver: SendDeliver::Approver,
+                    max_expiry_secs: 604_800,
+                    max_access_cap: 10,
+                    url_to_agent: false,
+                }),
                 pending(PendingKind::Pairing {
                     code: "ABC234".into(),
                     project: Some("/p".into()),
@@ -600,7 +658,44 @@ fn responses() -> Vec<Response> {
         Response::Audit {
             events: vec![AuditEvent::new(ts(), AuditKind::AccessAllowed)],
         },
+        Response::SendShared {
+            send_id: "s1".into(),
+            url: Some(SecretValue::new("https://v.example.invalid/#/send/a/k")),
+            expires_at: ts(),
+            max_access_count: 1,
+            password_protected: true,
+            deliver: SendDeliver::Agent,
+        },
+        Response::SendCreated {
+            send: send_info(),
+            url: SecretValue::new("https://v.example.invalid/#/send/a/k"),
+            password: Some(SecretValue::new("dummy-pass-phrase")),
+        },
+        Response::Sends {
+            sends: vec![send_info()],
+        },
     ]
+}
+
+fn send_info() -> SendInfo {
+    SendInfo {
+        id: "s1".into(),
+        agent_id: AgentId::new(),
+        agent_name: "a".into(),
+        account: "alice".into(),
+        item: "db".into(),
+        fields: vec!["Password".into()],
+        kind: SendKind::Text,
+        recipient_hint: "vendor".into(),
+        reason: "r".into(),
+        created_at: ts(),
+        expires_at: ts(),
+        max_access_count: 1,
+        access_count: Some(0),
+        password_protected: false,
+        deliver: SendDeliver::Approver,
+        state: SendState::Active,
+    }
 }
 
 fn events() -> Vec<Event> {
@@ -824,6 +919,7 @@ fn approver_only_classification() {
                 | "pair_wait"
                 | "create_secret"
                 | "capture_command"
+                | "share_via_send"
                 | "list_secrets"
                 | "search_items"
         );

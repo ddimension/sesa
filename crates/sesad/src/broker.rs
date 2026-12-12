@@ -145,6 +145,13 @@ pub enum EntryKind {
     },
     /// Capture-only command waiting for approval (no secret access).
     CaptureCommand { agent_id: AgentId, command: String },
+    /// A Send share request waiting for the approver (ADR 0015); never covered by a grant.
+    Send { ctx: Box<crate::send::SendCtx> },
+    /// An approved Send share request: what the agent may collect (once).
+    SendDone {
+        agent_id: AgentId,
+        done: Box<crate::send::SendDone>,
+    },
     Pairing {
         display_name: String,
         /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
@@ -175,7 +182,7 @@ impl Broker {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn insert(&self, pending: PendingApproval, kind: EntryKind) {
+    pub(crate) fn insert(&self, pending: PendingApproval, kind: EntryKind) {
         let (tx, _) = watch::channel(None);
         self.m().insert(
             pending.id,
@@ -208,7 +215,7 @@ impl Broker {
             .count()
     }
 
-    fn open_kind(&self, id: RequestId) -> Option<(EntryKind, PendingApproval)> {
+    pub(crate) fn open_kind(&self, id: RequestId) -> Option<(EntryKind, PendingApproval)> {
         self.m()
             .get(&id)
             .filter(|e| e.resolved_at.is_none())
@@ -216,7 +223,7 @@ impl Broker {
     }
 
     /// Resolves an open request; false if unknown or already resolved.
-    fn resolve(
+    pub(crate) fn resolve(
         &self,
         id: RequestId,
         outcome: Outcome,
@@ -249,8 +256,12 @@ impl Broker {
             (EntryKind::Multi { ctx }, Some(a)) if ctx.agent_id != a => None,
             (EntryKind::MultiApproved { agent_id, .. }, Some(a)) if *agent_id != a => None,
             (EntryKind::CaptureCommand { agent_id, .. }, Some(a)) if *agent_id != a => None,
+            (EntryKind::Send { ctx }, Some(a)) if ctx.agent_id != a => None,
+            (EntryKind::SendDone { agent_id, .. }, Some(a)) if *agent_id != a => None,
             (
                 EntryKind::CaptureCommand { .. }
+                | EntryKind::Send { .. }
+                | EntryKind::SendDone { .. }
                 | EntryKind::Access { .. }
                 | EntryKind::PickItem { .. }
                 | EntryKind::Multi { .. }
@@ -264,7 +275,7 @@ impl Broker {
 
     /// Replaces the kind of an open request (an item-less request becomes an ordinary access
     /// request once the approver picked the item).
-    fn replace_kind(&self, id: RequestId, kind: EntryKind) {
+    pub(crate) fn replace_kind(&self, id: RequestId, kind: EntryKind) {
         if let Some(e) = self.m().get_mut(&id) {
             e.kind = kind;
         }
@@ -322,8 +333,14 @@ fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
         }
         EntryKind::PickItem { ctx } => ev.agent_id = Some(ctx.agent_id),
         EntryKind::Multi { ctx } => ev.agent_id = Some(ctx.agent_id),
-        EntryKind::MultiApproved { agent_id, .. } | EntryKind::CaptureCommand { agent_id, .. } => {
+        EntryKind::MultiApproved { agent_id, .. }
+        | EntryKind::CaptureCommand { agent_id, .. }
+        | EntryKind::SendDone { agent_id, .. } => {
             ev.agent_id = Some(*agent_id);
+        }
+        EntryKind::Send { ctx } => {
+            ev.agent_id = Some(ctx.agent_id);
+            ev.item = Some(ctx.item_display.clone());
         }
         EntryKind::Pairing { .. } => {}
     }
@@ -349,7 +366,7 @@ fn merge_mappings(old: &Mapping, new: &Mapping) -> Mapping {
 }
 
 impl Inner {
-    fn schedule_timeout(self: &Arc<Self>, id: RequestId) {
+    pub(crate) fn schedule_timeout(self: &Arc<Self>, id: RequestId) {
         let secs = self.cfg().policy.approval_timeout_secs;
         let me = self.clone();
         tokio::spawn(async move {
@@ -718,6 +735,19 @@ impl Inner {
                 Some(EntryKind::Access { ctx, .. }) => self.serve_approved(&ctx, grant_id).await,
                 Some(EntryKind::MultiApproved { parts, .. }) => self.serve_multi(parts).await,
                 Some(EntryKind::CaptureCommand { .. }) => Response::Ok,
+                Some(EntryKind::SendDone { agent_id, done }) => {
+                    // Drop the URL from the entry: it is delivered once.
+                    let mut rest = done.clone();
+                    rest.url = None;
+                    self.broker.replace_kind(
+                        id,
+                        EntryKind::SendDone {
+                            agent_id,
+                            done: rest,
+                        },
+                    );
+                    done.into_response()
+                }
                 _ => Response::AccessDenied {
                     reason: "decision was already delivered".into(),
                 },
@@ -1036,8 +1066,11 @@ impl Inner {
                     Err(r) => return r,
                 }
             }
-            EntryKind::MultiApproved { .. } => {
+            EntryKind::MultiApproved { .. } | EntryKind::SendDone { .. } => {
                 return err(ErrorCode::Conflict, "request is already decided");
+            }
+            EntryKind::Send { .. } => {
+                return bad("a send request is approved with decide_send (it needs limits)");
             }
         };
         self.broker.resolve(id, result.0, result.1, now);

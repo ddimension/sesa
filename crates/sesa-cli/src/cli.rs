@@ -156,14 +156,109 @@ pub enum Command {
     /// Create secrets that sesa generates (agent) and list them
     #[command(subcommand)]
     Secret(SecretCmd),
+    /// Share a secret with a third party through a Bitwarden Send link (agent; a human approves
+    /// every time and the value never passes through the agent)
+    Share(Box<ShareArgs>),
 
     // ---- approver ----
+    /// Sends created through sesa: list (default) or revoke
+    Sends {
+        #[command(subcommand)]
+        cmd: Option<SendsCmd>,
+    },
     /// Inbox of agent-created secrets: list, show, place, discard
     #[command(subcommand)]
     Inbox(InboxCmd),
     /// ssh-agent served by sesad (SSH-key items, per-use approval): status, env, keys
     #[command(name = "ssh-agent", subcommand)]
     SshAgent(SshAgentCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SendsCmd {
+    /// List the Sends created through sesa (id, item, recipient, expiry, accesses, state)
+    List,
+    /// Delete a Send on the server: the link stops working at once
+    Revoke { id: String },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum DeliverArg {
+    Agent,
+    Approver,
+}
+
+impl DeliverArg {
+    pub fn into_proto(self) -> sesa_client::proto::SendDeliver {
+        match self {
+            Self::Agent => sesa_client::proto::SendDeliver::Agent,
+            Self::Approver => sesa_client::proto::SendDeliver::Approver,
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("what").required(true).args(["field", "attachment"])))]
+pub struct ShareArgs {
+    /// Item to share from (name, UUID, vw:// reference or uri:URL)
+    #[arg(long, value_name = "REF")]
+    pub item: String,
+    /// Field selector to share (password, username, totp, notes, field:NAME, ...);
+    /// repeatable or comma separated; several fields become `key: value` lines
+    #[arg(long, value_name = "SELECTOR", value_delimiter = ',')]
+    pub field: Vec<String>,
+    /// Share an attachment (file Send) instead of fields
+    #[arg(long, value_name = "NAME")]
+    pub attachment: Option<String>,
+    /// Who receives the link (shown to the approver)
+    #[arg(long, value_name = "TEXT")]
+    pub recipient: Option<String>,
+    /// Why the secret is shared (shown to the approver)
+    #[arg(long)]
+    pub reason: String,
+    /// How often the link may be opened (default 1; the policy caps it)
+    #[arg(long, value_name = "N")]
+    pub max_access: Option<u32>,
+    /// Lifetime of the link, e.g. 2h, 24h, 2d (default 24h; the policy caps it)
+    #[arg(long, value_name = "DURATION")]
+    pub expires: Option<String>,
+    /// Protect the link with a password that only the approver gets
+    #[arg(long)]
+    pub password: bool,
+    /// Hide the sender's email on the Send page (default)
+    #[arg(long, conflicts_with = "show_email")]
+    pub hide_email: bool,
+    /// Show the sender's email on the Send page
+    #[arg(long)]
+    pub show_email: bool,
+    /// Who should receive the URL; the daemon policy decides (default: only the approver)
+    #[arg(long, value_enum)]
+    pub deliver: Option<DeliverArg>,
+    /// Do not wait for the approval; exit 6 with the request id
+    #[arg(long)]
+    pub no_wait: bool,
+    #[command(flatten)]
+    pub token: TokenArg,
+}
+
+/// Limits of a send request that the approver may change (headless path).
+#[derive(Args, Debug, Default, Clone)]
+pub struct SendLimitArgs {
+    /// Send requests only: maximum number of accesses
+    #[arg(long, value_name = "N", requires = "request_id")]
+    pub max_access: Option<u32>,
+    /// Send requests only: lifetime of the link, e.g. 24h (at most the policy maximum)
+    #[arg(long, value_name = "DURATION", requires = "request_id")]
+    pub expires: Option<String>,
+    /// Send requests only: protect the link with a generated password (shown to you only)
+    #[arg(long, requires = "request_id", conflicts_with = "no_password")]
+    pub password: bool,
+    /// Send requests only: no password protection
+    #[arg(long, requires = "request_id")]
+    pub no_password: bool,
+    /// Send requests only: `approver` keeps the URL for you (a downgrade is the only change)
+    #[arg(long, value_enum, requires = "request_id")]
+    pub deliver: Option<DeliverArg>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -514,6 +609,8 @@ pub struct DecideArgs {
     /// Pairing only: give the new agent no search scope (ignores the agent's proposal)
     #[arg(long, conflicts_with = "scope")]
     pub no_scope: bool,
+    #[command(flatten)]
+    pub send: SendLimitArgs,
 }
 
 #[derive(Args, Debug)]
@@ -554,6 +651,8 @@ pub struct ApproveArgs {
     /// Note; `reprompt-confirmed` for re-prompt items
     #[arg(long, requires = "request_id")]
     pub note: Option<String>,
+    #[command(flatten)]
+    pub send: SendLimitArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1118,5 +1217,102 @@ mod tests {
         assert!(Cli::try_parse_from(["sesa", "decide", "abc"]).is_err());
         assert!(Cli::try_parse_from(["sesa", "decide", "abc", "--approve", "--deny"]).is_err());
         assert!(Cli::try_parse_from(["sesa", "decide", "abc", "--deny"]).is_ok());
+    }
+
+    #[test]
+    fn share_and_sends_parse() {
+        let c = Cli::try_parse_from([
+            "sesa",
+            "share",
+            "--item",
+            "Demo",
+            "--field",
+            "password,username",
+            "--field",
+            "field:token",
+            "--recipient",
+            "Alice",
+            "--reason",
+            "handover",
+            "--max-access",
+            "2",
+            "--expires",
+            "48h",
+            "--password",
+            "--show-email",
+            "--deliver",
+            "approver",
+            "--no-wait",
+        ])
+        .unwrap();
+        let Command::Share(a) = c.command else {
+            panic!()
+        };
+        assert_eq!(a.field, ["password", "username", "field:token"]);
+        assert_eq!(a.max_access, Some(2));
+        assert_eq!(a.expires.as_deref(), Some("48h"));
+        assert!(a.password && a.show_email && a.no_wait && !a.hide_email);
+        assert_eq!(a.deliver, Some(DeliverArg::Approver));
+        let base = ["sesa", "share", "--item", "i", "--reason", "r"];
+        let with = |extra: &[&str]| Cli::try_parse_from(base.iter().chain(extra));
+        assert!(with(&["--attachment", "a.pem"]).is_ok());
+        assert!(with(&[]).is_err(), "fields or attachment are required");
+        assert!(with(&["--field", "password", "--attachment", "a"]).is_err());
+        assert!(with(&["--field", "p", "--hide-email", "--show-email"]).is_err());
+        assert!(with(&["--field", "p", "--deliver", "everyone"]).is_err());
+        assert!(Cli::try_parse_from(["sesa", "share", "--item", "i", "--field", "p"]).is_err());
+
+        let c = Cli::try_parse_from(["sesa", "sends"]).unwrap();
+        assert!(matches!(c.command, Command::Sends { cmd: None }));
+        let c = Cli::try_parse_from(["sesa", "--json", "sends", "list"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Command::Sends {
+                cmd: Some(SendsCmd::List)
+            }
+        ));
+        let c = Cli::try_parse_from(["sesa", "sends", "revoke", "abc"]).unwrap();
+        let Command::Sends {
+            cmd: Some(SendsCmd::Revoke { id }),
+        } = c.command
+        else {
+            panic!()
+        };
+        assert_eq!(id, "abc");
+        assert!(Cli::try_parse_from(["sesa", "sends", "revoke"]).is_err());
+    }
+
+    #[test]
+    fn approve_and_decide_take_send_limits() {
+        let c = Cli::try_parse_from([
+            "sesa",
+            "approve",
+            "req1",
+            "--max-access",
+            "3",
+            "--expires",
+            "12h",
+            "--no-password",
+            "--deliver",
+            "approver",
+        ])
+        .unwrap();
+        let Command::Approve(a) = c.command else {
+            panic!()
+        };
+        assert_eq!(a.send.max_access, Some(3));
+        assert_eq!(a.send.expires.as_deref(), Some("12h"));
+        assert!(a.send.no_password && !a.send.password);
+        assert_eq!(a.send.deliver, Some(DeliverArg::Approver));
+        let c = Cli::try_parse_from(["sesa", "decide", "r", "--approve", "--password"]).unwrap();
+        let Command::Decide(d) = c.command else {
+            panic!()
+        };
+        assert!(d.send.password);
+        // the interactive approver has no send flags
+        assert!(Cli::try_parse_from(["sesa", "approve", "--max-access", "2"]).is_err());
+        assert!(
+            Cli::try_parse_from(["sesa", "approve", "r", "--password", "--no-password"]).is_err()
+        );
     }
 }

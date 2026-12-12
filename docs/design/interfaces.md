@@ -164,6 +164,7 @@ See `docs/examples/config.toml`. Unknown keys are rejected.
 | `[inbox]` (P2.7a) | `account` (default: default account; must be a configured account; its PERSONAL vault holds the folder `sesa inbox`), `max_open_per_agent` (default 20) |
 | `[ssh_agent]` (P2.10) | `enabled` (false), `socket` (default `ssh-agent.sock` in the directory of the daemon socket), `expose` = `granted` (default)\|`all_in_scope`\|`list`, `keys` (item references, for `list`), `known_hosts` (files; default `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`) |
 | `[limits]` (P2.11) | `attachment_max_bytes` (default 10485760 = 10 MiB, valid 1..16 MiB = 16777216; larger attachments are refused with an error naming the limit) |
+| `[send]` (P2.12) | `allowed` (default false: sharing through Sends must be enabled), `max_expiry` (default `7d`, valid 1m..30d), `max_access_count` (cap for the maximum access count, default 10, valid 1..100), `url_to_agent` (default false: the agent never receives the URL) |
 | `[paths]` | `state_dir`, `socket` |
 
 Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/sesa/`, socket `$XDG_RUNTIME_DIR/sesa/sesad.sock` (fallback `<state>/run/sesad.sock`). Validation: unique ids, account to existing instance, `sso` auth needs `sso = true`, at most one default account, valid policy bounds.
@@ -248,3 +249,23 @@ Details and rationale: [ADR 0014](../adr/0014-attachments-and-file-delivery.md).
 - Creation: `create_secret` with an attachment target (`target` selector `attachment:<name>`, `binary: true`, content base64 in the value) uploads the attachment to the inbox item at once and creates the automatic grant on `attachment:<name>`; `inbox_place` moves/recreates/uploads as described in [vaultwarden-backends.md](../vaultwarden-backends.md#attachments).
 - Memory: `sesa_ipc::secmem::LockedBytes` (`Zeroizing<Vec<u8>>` plus best-effort `mlock`; `EPERM`/`ENOMEM` only logged at debug level).
 
+
+## Share via Send (P2.12, additive, protocol stays v2)
+
+Details and rationale: [ADR 0015](../adr/0015-share-via-send.md). MCP tool `share_via_send`, CLI `sesa share`, `sesa sends list|revoke`.
+
+| Request (`type`) | Role | Response |
+|---|---|---|
+| `share_via_send{item, fields[], attachment?, recipient_hint, reason, max_access_count?, expires_in_secs?, password_protect (default false), hide_email?, deliver?: agent\|approver, wait}` | agent | `access_pending{request_id}` (then `wait_decision`), with `wait` held until decided: `send_shared{...}` or `access_denied{reason}`. `fields` (selectors) and `attachment` (name) are mutually exclusive, one is required; `*`/`all`, `ssh.sign` and `agent_*` are refused. Disabled by `[send] allowed = false` (default): `access_denied` naming the switch. Limits above the policy are clamped; zero values are errors; defaults: 1 access, 24 h, no password, email hidden. Always needs a fresh approval (never covered by a grant) |
+| `decide_send{request_id, decision: SendDecision{max_access_count?, expires_in_secs?, password_protect?, hide_email?, deliver?}}` | approver | `send_created{send: SendInfo, url, password?}`; `None` = as requested, values are clamped again, `deliver` may only downgrade `agent` to `approver`. `decide{approve: true}` on a send request is refused, `decide{approve: false}` denies it |
+| `list_sends` | approver | `sends{sends[SendInfo]}`, newest first, access count and state refreshed from the server (best effort) |
+| `revoke_send{id}` | approver | `ok`; deletes the Send on the server, state `revoked`, audit `send_revoked` |
+
+- `send_shared{send_id, url?, expires_at, max_access_count, password_protected, deliver}` goes to the agent. `url` (a `SecretValue`) is set only when the effective delivery is `agent`, which needs `[send] url_to_agent = true`; otherwise only the approver gets the URL. The password is never part of it.
+- `send_created{send, url, password?}` goes to the approver only: `url` includes the key in the fragment, `password` is the generated passphrase when protection is on.
+- `SendInfo{id, agent_id, agent_name, account, item, fields[], kind: text|file, recipient_hint, reason, created_at, expires_at, max_access_count, access_count?, password_protected, deliver, state: active|expired|exhausted|revoked|gone}`: metadata only, never URL, key, password or content.
+- Pending kind `send{agent_id, item, item_display, fields[], attachment?{name, size?}, recipient_hint, reason, max_access_count, expires_in_secs, password_protect, hide_email, deliver, max_expiry_secs, max_access_cap, url_to_agent}`: limits as requested but already clamped, plus the policy bounds the approver may not exceed.
+- Types: `SendDeliver` (`agent`, `approver`), `SendKind`, `SendState`, `SendDecision`, `SendAttachmentInfo`.
+- Backend: `VaultBackend::create_send(NewSend{name, content: text|file, max_access_count, expires_at, deletion_date, password?, hide_email}) -> CreatedSend{id, access_id, url}`, `send_statuses() -> Vec<SendStatus>` (id, access count, dates), `delete_send(id)`; `Capabilities.sends`. Default `Unsupported`.
+- Store: table of created Sends (item ref, agent, account, created, expiry, maximum, kind, field labels, recipient hint, reason, password yes/no, deliver, state; never URL, key, password or values).
+- Config: `[send]` `allowed` (false), `max_expiry` (default `7d`, valid 1m..30d), `max_access_count` (cap, default 10, valid 1..100), `url_to_agent` (false). Audit kinds `send_created`, `send_revoked`.

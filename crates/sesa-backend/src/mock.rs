@@ -20,8 +20,9 @@ use sesa_core::secret::{
 
 use crate::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
-    FieldDescriptor, FieldUnavailableReason, FolderInfo, ItemKind, ItemSummary, LoginInteractor,
-    MetaItem, MoveItem, OrgInfo, Result, UpdateItem, VaultBackend,
+    CreatedSend, FieldDescriptor, FieldUnavailableReason, FolderInfo, ItemKind, ItemSummary,
+    LoginInteractor, MetaItem, MoveItem, NewSend, NewSendContent, OrgInfo, Result, SendStatus,
+    UpdateItem, VaultBackend,
 };
 
 /// A custom field of a mock item.
@@ -228,9 +229,32 @@ pub enum Call {
     UnlockWithKey,
     ReadAttachment(Uuid, String),
     AddAttachment(Uuid, String),
+    CreateSend,
+    DeleteSend(String),
+}
+
+/// A Send created through the mock (dummy data; tests inspect it).
+#[derive(Debug, Clone)]
+pub struct MockSend {
+    pub id: String,
+    pub access_id: String,
+    pub name: String,
+    pub notes: Option<String>,
+    /// Text content (text sends).
+    pub text: Option<String>,
+    /// `(file name, bytes)` (file sends).
+    pub file: Option<(String, Vec<u8>)>,
+    pub max_access_count: u32,
+    pub expiration: chrono::DateTime<Utc>,
+    pub deletion: chrono::DateTime<Utc>,
+    /// Plaintext password the Send is protected with.
+    pub password: Option<String>,
+    pub hide_email: bool,
+    pub access_count: u32,
 }
 
 struct State {
+    sends: Vec<MockSend>,
     status: BackendStatus,
     master_password: String,
     totp: Option<String>,
@@ -358,6 +382,7 @@ impl MockBackend {
         Self {
             account: account.into(),
             state: Mutex::new(State {
+                sends: Vec::new(),
                 status: BackendStatus::LoggedOut,
                 master_password: "mock-master-password".to_owned(),
                 totp: None,
@@ -494,6 +519,18 @@ impl MockBackend {
     pub fn has_item(&self, id: Uuid) -> bool {
         self.st().items.iter().any(|(i, _)| i.id == id)
     }
+    /// Sends that exist on the mock server (not deleted).
+    pub fn sends(&self) -> Vec<MockSend> {
+        self.st().sends.clone()
+    }
+
+    /// Simulates recipients opening a Send.
+    pub fn set_send_access_count(&self, id: &str, n: u32) {
+        if let Some(x) = self.st().sends.iter_mut().find(|x| x.id == id) {
+            x.access_count = n;
+        }
+    }
+
     pub fn item_ids(&self) -> Vec<Uuid> {
         self.st().items.iter().map(|(i, _)| i.id).collect()
     }
@@ -598,6 +635,7 @@ impl VaultBackend for MockBackend {
             watch: true,
             quick_unlock: true,
             device_login: s.device_login.is_some(),
+            sends: true,
         }
     }
 
@@ -1260,6 +1298,61 @@ impl VaultBackend for MockBackend {
             *rev = Utc::now();
         }
         self.emit(BackendEvent::ItemChanged(item_id));
+        Ok(())
+    }
+
+    async fn create_send(&self, send: NewSend) -> Result<CreatedSend> {
+        let mut s = self.begin(Call::CreateSend)?;
+        let n = s.sends.len() + 1;
+        let id = format!("mock-send-{n}-{}", Uuid::new_v4().simple());
+        let access_id = format!("mockaccess{n}");
+        let (text, file) = match &send.content {
+            NewSendContent::Text(t) => (Some(t.expose_secret().to_owned()), None),
+            NewSendContent::File { file_name, content } => {
+                (None, Some((file_name.clone(), content.to_vec())))
+            }
+        };
+        s.sends.push(MockSend {
+            id: id.clone(),
+            access_id: access_id.clone(),
+            name: send.name,
+            notes: send.notes,
+            text,
+            file,
+            max_access_count: send.max_access_count,
+            expiration: send.expiration,
+            deletion: send.deletion,
+            password: send.password.map(|p| p.expose_secret().to_owned()),
+            hide_email: send.hide_email,
+            access_count: 0,
+        });
+        Ok(CreatedSend {
+            id,
+            url: SecretString::from(format!(
+                "https://mock.invalid/#/send/{access_id}/mock-send-key-{n}"
+            )),
+            access_id,
+        })
+    }
+
+    async fn send_statuses(&self) -> Result<Vec<SendStatus>> {
+        let s = self.begin(Call::ListItems)?;
+        Ok(s.sends
+            .iter()
+            .map(|x| SendStatus {
+                id: x.id.clone(),
+                access_count: x.access_count,
+                max_access_count: Some(x.max_access_count),
+                expiration: Some(x.expiration),
+                deletion: Some(x.deletion),
+                disabled: false,
+            })
+            .collect())
+    }
+
+    async fn delete_send(&self, id: &str) -> Result<()> {
+        let mut s = self.begin(Call::DeleteSend(id.to_owned()))?;
+        s.sends.retain(|x| x.id != id);
         Ok(())
     }
 

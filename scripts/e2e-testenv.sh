@@ -119,6 +119,11 @@ enabled = true
 expose = "list"
 keys = ["testenv-ssh-key"]
 known_hosts = ["$W/known_hosts"]
+
+# Sends (P2.12): off by default; the e2e run enables them and lets the agent receive the URL.
+[send]
+allowed = true
+url_to_agent = true
 TOML
 chmod 600 "$XDG_CONFIG_HOME/sesa/config.toml"
 
@@ -507,8 +512,76 @@ e2e_multi_items
 e2e_render
 e2e_pty
 e2e_uri_items
+# Sends (P2.12): the agent shares a value through a Bitwarden Send; the approver (headless
+# `decide`) gets URL and password; an anonymous recipient (SDK probe `probe_send_fetch`) opens it and
+# the content hash is compared. Only hashes are printed.
+sendprobe() { # sendprobe MODE SHA256 URL [PASSWORD] [expect-fail]
+  SESA_PROBE_SEND_MODE="$1" SESA_PROBE_SEND_SHA256="$2" SESA_PROBE_SEND_URL="$3" SESA_PROBE_SEND_PW="${4:-}" SESA_PROBE_SEND_EXPECT="${5:-}" \
+    "$SESA_PROBE_EXE" --ignored --exact probe_send_fetch --nocapture >"$W/snd-probe.out" 2>&1
+  grep -q 'PROBE-OK' "$W/snd-probe.out" || { grep -E -A4 "panicked|PROBE-|file access" "$W/snd-probe.out" | cut -c1-300; return 1; }
+}
+# Approves the next pending send request headless; prints the approver JSON to $1.
+approve_send_next() {
+  local i id
+  for ((i = 0; i < 300; i++)); do
+    id="$("$SESA" pending --json 2>/dev/null | tr -d ' \n' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+    if [ -n "$id" ]; then "$SESA" --json decide "$id" --approve $2 >"$1" 2>/dev/null; return $?; fi
+    sleep 0.1
+  done
+  return 1
+}
+jget() { python3 -c 'import sys,json; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or "")' "$1" "$2" 2>/dev/null \
+  || sed -n 's/.*"'"$2"'": *"\([^"]*\)".*/\1/p' "$1" | head -1; }
+e2e_sends() {
+  local want_h rc ap url pw sid att_h
+  # reference hash of the value, computed the way a command would see it (no output of the value)
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'DB prod (test)' --map P=password --reason e2e-send-ref -- sh -c 'printf %s "$P" | sha256sum' >"$W/snd-ref.out" 2>/dev/null
+  wait $ap
+  want_h="$(cut -d' ' -f1 <"$W/snd-ref.out" | head -1)"
+  check "send: reference hash of the item value" test "${#want_h}" -eq 64 || return 0
+  # 1. text send, one field, password protected, URL delivered to the agent too
+  approve_send_next "$W/snd-appr1.json" "--password --max-access 1 --expires 1h" &
+  ap=$!
+  "$SESA" --json share --item 'DB prod (test)' --field password --recipient e2e-recipient --reason e2e-send \
+    --max-access 1 --expires 1h --password --deliver agent >"$W/snd-agent1.json" 2>"$W/snd-agent1.err"
+  rc=$?; wait $ap
+  url="$(jget "$W/snd-agent1.json" url)"; pw="$(jget "$W/snd-appr1.json" password)"; sid="$(jget "$W/snd-agent1.json" send_id)"
+  local aurl; aurl="$(jget "$W/snd-appr1.json" url)"
+  check "send: share approved, agent got id and URL, approver got URL and password" bash -c "[ $rc -eq 0 ] && [ -n '$url' ] && [ -n '$pw' ] && [ -n '$sid' ] && [ '$url' = '$aurl' ]"
+  check "send: agent output has no password" bash -c "! grep -qF -e '$pw' '$W/snd-agent1.json' '$W/snd-agent1.err'"
+  check "send: anonymous recipient opens the text Send with the password, hash matches" sendprobe text "$want_h" "$url" "$pw"
+  check "send: second access fails (max access 1)" sendprobe text "$want_h" "$url" "$pw" fail
+  check "send: sends list shows it as exhausted or accessed" bash -c "'$SESA' sends list | grep -q '$sid'"
+  check "send: audit has send_created without the key" bash -c "'$SESA' log -n 50 | grep -q send_created && ! '$SESA' log -n 50 | grep -qF '${url##*/}'"
+  # 2. file send (attachment), URL for the approver only (deliver approver)
+  att_h="$(printf '%s\n%s\n%s\n%s\n' '-----BEGIN DUMMY CERTIFICATE-----' 'ZHVtbXktY2VydC1saW5lLW9uZS0wMDAx' 'ZHVtbXktY2VydC1saW5lLXR3by0wMDAy' '-----END DUMMY CERTIFICATE-----' | sha256sum | cut -d' ' -f1)"
+  approve_send_next "$W/snd-appr2.json" "--deliver approver" &
+  ap=$!
+  "$SESA" --json share --item 'attachment-demo (test)' --attachment dummy.pem --recipient e2e-recipient --reason e2e-send \
+    --max-access 1 --expires 1h >"$W/snd-agent2.json" 2>"$W/snd-agent2.err"
+  rc=$?; wait $ap
+  url="$(jget "$W/snd-appr2.json" url)"; sid="$(jget "$W/snd-agent2.json" send_id)"
+  check "send: file send approved, approver has the URL, agent only the id" bash -c "[ $rc -eq 0 ] && [ -n '$url' ] && [ -n '$sid' ] && ! grep -q '#/send/' '$W/snd-agent2.json'"
+  check "send: anonymous recipient downloads the file Send, sha256 matches" sendprobe file "$att_h" "$url"
+  check "send: file send second access fails" sendprobe file "$att_h" "$url" "" fail
+  # 3. revoke
+  approve_send_next "$W/snd-appr3.json" "--max-access 3 --expires 1h" &
+  ap=$!
+  "$SESA" --json share --item 'DB prod (test)' --field password --recipient e2e-recipient --reason e2e-send --max-access 3 --expires 1h --deliver agent >"$W/snd-agent3.json" 2>/dev/null
+  wait $ap
+  url="$(jget "$W/snd-agent3.json" url)"; sid="$(jget "$W/snd-agent3.json" send_id)"
+  check "send: third Send works before the revoke" sendprobe text "$want_h" "$url"
+  check "send: sends revoke" "$SESA" sends revoke "$sid"
+  check "send: revoked Send can no longer be opened" sendprobe text "$want_h" "$url" "" fail
+  check "send: sends list shows revoked" bash -c "'$SESA' sends list | grep '$sid' | grep -q revoked"
+  check "send: no URL key or password in the daemon log" bash -c "! grep -qF -e '${url##*/}' -e '$pw' '$W/sesad.log'"
+}
+
 SUFA="$(date +%s)"
 e2e_attachments
+e2e_sends
 if have_sshpass; then e2e_ssh_agent; else skip "ssh-agent section (openssh-client not installable in the container)"; fi
 
 SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"

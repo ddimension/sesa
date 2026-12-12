@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sesa_client::DecideParams;
 use sesa_client::ItemSummary;
-use sesa_client::proto::{ListedItem, PendingApproval, PendingKind};
+use sesa_client::proto::{ListedItem, PendingApproval, PendingKind, SendDecision, SendDeliver};
 use sesa_core::duration::{GrantDuration, check_renew};
 use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::item_ref::ItemKey;
@@ -254,6 +254,55 @@ pub fn is_renewal(p: &PendingApproval) -> bool {
     )
 }
 
+/// Limits the approver chose for a send request, as sent by the frontend.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SendDecisionInput {
+    pub max_access_count: u32,
+    pub expires_in_secs: u64,
+    pub password_protect: bool,
+    pub hide_email: bool,
+    pub deliver: SendDeliver,
+}
+
+/// Validates the approver's send limits against the policy limits carried by the request and
+/// builds the decision: access count `1..=max_access_cap`, expiry `1..=max_expiry_secs`, and
+/// the delivery may only be downgraded (`agent` -> `approver`), never upgraded.
+pub fn build_send_decision(
+    kind: &PendingKind,
+    input: &SendDecisionInput,
+) -> Result<SendDecision, String> {
+    let PendingKind::Send {
+        max_access_cap,
+        max_expiry_secs,
+        url_to_agent,
+        deliver,
+        ..
+    } = kind
+    else {
+        return Err("request is not a send request".into());
+    };
+    if input.max_access_count == 0 || input.max_access_count > *max_access_cap {
+        return Err(format!(
+            "maximum access count must be between 1 and {max_access_cap}"
+        ));
+    }
+    if input.expires_in_secs == 0 || input.expires_in_secs > *max_expiry_secs {
+        return Err(format!(
+            "expiry must be between 1 second and {max_expiry_secs} seconds"
+        ));
+    }
+    if input.deliver == SendDeliver::Agent && (*deliver != SendDeliver::Agent || !*url_to_agent) {
+        return Err("the URL can only be delivered to the agent if it was requested and allowed by the policy".into());
+    }
+    Ok(SendDecision {
+        max_access_count: Some(input.max_access_count),
+        expires_in_secs: Some(input.expires_in_secs),
+        password_protect: Some(input.password_protect),
+        hide_email: Some(input.hide_email),
+        deliver: Some(input.deliver),
+    })
+}
+
 /// One mapping line for the editor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapEntry {
@@ -398,6 +447,18 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
             format!(
                 "{agent} wants to run a command outside its sandbox: {}",
                 clean(command)
+            ),
+        ),
+        PendingKind::Send {
+            item_display,
+            recipient_hint,
+            ..
+        } => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} wants to share {} with a third party ({}) through a Send link",
+                clean(item_display),
+                clean(recipient_hint)
             ),
         ),
         PendingKind::Pairing { code, project, .. } => (
@@ -820,6 +881,59 @@ mod tests {
         assert_eq!(new.len(), 1);
         assert!(q.remove(p.id) && !q.remove(p.id));
         assert_eq!(q.to_vec(), vec![p2]);
+    }
+
+    fn send_kind(deliver: SendDeliver, url_to_agent: bool) -> PendingKind {
+        PendingKind::Send {
+            agent_id: AgentId::new(),
+            item: "demo-login".parse().unwrap(),
+            item_display: "demo-login".into(),
+            fields: vec!["Password".into()],
+            attachment: None,
+            recipient_hint: "Alice".into(),
+            reason: "r".into(),
+            max_access_count: 1,
+            expires_in_secs: 86400,
+            password_protect: false,
+            hide_email: true,
+            deliver,
+            max_expiry_secs: 7 * 86400,
+            max_access_cap: 10,
+            url_to_agent,
+        }
+    }
+
+    #[test]
+    fn send_decision_is_validated() {
+        let input = |n, e, d| SendDecisionInput {
+            max_access_count: n,
+            expires_in_secs: e,
+            password_protect: true,
+            hide_email: true,
+            deliver: d,
+        };
+        let k = send_kind(SendDeliver::Agent, true);
+        let d = build_send_decision(&k, &input(3, 3600, SendDeliver::Agent)).unwrap();
+        assert_eq!(d.max_access_count, Some(3));
+        assert_eq!(d.password_protect, Some(true));
+        assert!(build_send_decision(&k, &input(0, 3600, SendDeliver::Agent)).is_err());
+        assert!(build_send_decision(&k, &input(11, 3600, SendDeliver::Agent)).is_err());
+        assert!(build_send_decision(&k, &input(1, 0, SendDeliver::Agent)).is_err());
+        assert!(build_send_decision(&k, &input(1, 8 * 86400, SendDeliver::Agent)).is_err());
+        assert!(build_send_decision(&k, &input(1, 60, SendDeliver::Approver)).is_ok());
+        // never upgrade: the request said approver, or the policy forbids it
+        let k = send_kind(SendDeliver::Approver, true);
+        assert!(build_send_decision(&k, &input(1, 60, SendDeliver::Agent)).is_err());
+        let k = send_kind(SendDeliver::Agent, false);
+        assert!(build_send_decision(&k, &input(1, 60, SendDeliver::Agent)).is_err());
+        let (_, body) = notification_text(&pending_send());
+        assert!(body.contains("Send link"));
+    }
+
+    fn pending_send() -> PendingApproval {
+        let mut p = pending(ApprovalReason::NoGrant);
+        p.kind = send_kind(SendDeliver::Approver, false);
+        p
     }
 
     #[test]

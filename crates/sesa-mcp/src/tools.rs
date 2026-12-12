@@ -14,9 +14,10 @@ use sesa_client::exec::{
 use sesa_client::project::{
     self, AnchorInfo, Pairing, ProjectFile, RootInputs, agent_type_for_label, ensure_gitignore,
 };
-use sesa_client::proto::{ClientKind, ErrorCode, GrantHandle};
+use sesa_client::proto::{ClientKind, ErrorCode, GrantHandle, SendDeliver};
 use sesa_client::{
-    AccessOutcome, AccessParams, AgentKey, Client, Error as ClientError, PairOutcome,
+    AccessOutcome, AccessParams, AgentKey, Client, Error as ClientError, PairOutcome, ShareOutcome,
+    ShareParams,
 };
 use sesa_core::ids::GrantId;
 use sesa_core::model::{AccessMode, GrantStatus, OutputMode};
@@ -171,6 +172,28 @@ pub fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         },
         {
+            "name": "share_via_send",
+            "title": "Share a secret with a third party (Send link)",
+            "description": "Share an item's fields or an attachment with a THIRD PARTY through a Bitwarden/Vaultwarden Send link: sesa itself creates the Send after the user approved it; the value never passes through you. Use this ONLY when the user explicitly asked you to share a secret with someone else (never to read a secret yourself; use run_with_secrets for that). The link is a bearer credential: ANYONE with the URL can open the secret (until it expires or the access count is used up). Every call needs a fresh human approval (never covered by a grant) and the approver may lower the limits, add a password or keep the URL for themselves. The feature can be disabled by the policy (`[send] allowed`). `item` is an item_ref or name; give `fields` (selectors such as `password`, `username`, `field:token`; several fields become `key: value` lines) OR `attachment` (an attachment name), not both. `recipient_hint` says who gets it (shown to the approver), `reason` is mandatory. Defaults: max_access_count 1, expires_in 24h, no extra password. `password_protect: true` makes sesa generate a password that only the approver sees and passes on separately; you never get it and must never ask for it. `deliver` (agent|approver) says who should receive the URL; the daemon policy decides (by default the approver gets the URL and forwards it, you only get the send id). If you do receive a URL: it is meant only for the intended recipient; never paste it into public channels, tickets, commit messages, logs or files beyond that recipient.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "The item to share from: item_ref (from list_items/request_access) or item name."},
+                    "fields": {"type": "array", "items": {"type": "string"}, "description": "Field selectors to share (e.g. [\"password\"], [\"username\", \"password\"], [\"field:token\"]). Mutually exclusive with `attachment`; `*`/`all`, ssh.sign and agent_* fields are refused."},
+                    "attachment": {"type": "string", "description": "Name of an item attachment to share as a file Send. Mutually exclusive with `fields`."},
+                    "recipient_hint": {"type": "string", "description": "Who receives the link (shown to the approver), e.g. \"Alice at ACME (alice@example.org)\"."},
+                    "reason": {"type": "string", "description": "Why the secret is shared (shown to the approver)."},
+                    "max_access_count": {"type": "integer", "minimum": 1, "description": "How often the link may be opened (default 1; the policy caps it)."},
+                    "expires_in": {"type": "string", "description": "Lifetime of the link, e.g. \"2h\", \"24h\", \"2d\" (default 24h; the policy caps it)."},
+                    "password_protect": {"type": "boolean", "description": "Protect the link with a password that only the approver gets (default false)."},
+                    "deliver": {"type": "string", "enum": ["agent", "approver"], "description": "Who should receive the URL. The daemon policy decides; by default only the approver."}
+                },
+                "required": ["item", "recipient_hint", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": true}
+        },
+        {
             "name": "run_with_secrets",
             "title": "Run a command with secrets",
             "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused. A secret you created (create_secret) is addressed with `secret` (its secret_id) + `mapping` (an environment variable name). `capture` stores a command's output as a NEW secret (e.g. an API token the command prints): the output is never shown to you and is masked; if the command fails or the extraction finds nothing, nothing is stored; the result lists the new secret_id/grant_id. CAPTURE-ONLY: with `capture` and WITHOUT `grant`/`profile`/`item`/`items`/`targets` no secret is injected; this is how you import a value a command prints (e.g. `tr -d '\\n' < secrets/token`) without seeing it. Because sesa runs the command outside your sandbox, the USER must approve the COMMAND itself (once, or remembered for a command pattern); a denied or pending approval stores nothing. Never borrow an unrelated grant for a capture. To import a plain file use create_secret { value_file } instead.",
@@ -235,6 +258,21 @@ struct RequestArgs {
     reason: String,
     command: Option<String>,
     wait: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ShareArgs {
+    item: String,
+    #[serde(default)]
+    fields: Vec<String>,
+    attachment: Option<String>,
+    recipient_hint: String,
+    reason: String,
+    max_access_count: Option<u32>,
+    expires_in: Option<String>,
+    #[serde(default)]
+    password_protect: bool,
+    deliver: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -858,6 +896,7 @@ impl State {
                     | "request_access"
                     | "run_with_secrets"
                     | "create_secret"
+                    | "share_via_send"
             )
         {
             // Unpaired projects get guidance instead of an error flood.
@@ -881,6 +920,10 @@ impl State {
             },
             "create_secret" => match serde_json::from_value::<CreateArgs>(args) {
                 Ok(a) => self.create_secret(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "share_via_send" => match serde_json::from_value::<ShareArgs>(args) {
+                Ok(a) => self.share_via_send(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "run_with_secrets" => match serde_json::from_value::<RunArgs>(args) {
@@ -1359,6 +1402,21 @@ impl State {
         }
     }
 
+    async fn share_via_send(&self, a: ShareArgs) -> ToolOut {
+        let params = match share_params(a) {
+            Ok(p) => p,
+            Err(e) => return ToolOut::err(e),
+        };
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        match c.share_via_send_blocking(params).await {
+            Ok(o) => share_result(o),
+            Err(e) => self.cerr(e),
+        }
+    }
+
     async fn run(&self, a: RunArgs) -> ToolOut {
         if a.command.trim().is_empty() {
             return ToolOut::err("`command` must not be empty");
@@ -1632,6 +1690,116 @@ fn handle_json(h: &GrantHandle) -> Value {
     })
 }
 
+/// Validates the `share_via_send` arguments and builds the client request.
+fn share_params(a: ShareArgs) -> Result<ShareParams, String> {
+    if a.item.trim().is_empty() {
+        return Err("`item` must not be empty".into());
+    }
+    if a.reason.trim().is_empty() {
+        return Err("`reason` must not be empty".into());
+    }
+    if a.recipient_hint.trim().is_empty() {
+        return Err("`recipient_hint` must not be empty (who gets the link?)".into());
+    }
+    let fields: Vec<String> = a
+        .fields
+        .into_iter()
+        .map(|f| f.trim().to_owned())
+        .filter(|f| !f.is_empty())
+        .collect();
+    let attachment = a.attachment.filter(|n| !n.trim().is_empty());
+    match (fields.is_empty(), attachment.is_some()) {
+        (true, false) => return Err("give `fields` or `attachment`".into()),
+        (false, true) => return Err("`fields` and `attachment` are mutually exclusive".into()),
+        _ => {}
+    }
+    if a.max_access_count == Some(0) {
+        return Err("`max_access_count` must be at least 1".into());
+    }
+    let expires_in_secs = match a.expires_in.as_deref() {
+        None => None,
+        Some(e) => match sesa_core::duration::parse_secs(e) {
+            Ok(0) => return Err("`expires_in` must be greater than 0".into()),
+            Ok(n) => Some(n),
+            Err(err) => return Err(format!("invalid `expires_in` (use e.g. 24h, 2d): {err}")),
+        },
+    };
+    let deliver = match a.deliver.as_deref() {
+        None => None,
+        Some("agent") => Some(SendDeliver::Agent),
+        Some("approver") => Some(SendDeliver::Approver),
+        Some(o) => return Err(format!("invalid `deliver` {o:?}: use agent or approver")),
+    };
+    Ok(ShareParams {
+        item: a.item,
+        fields,
+        attachment,
+        recipient_hint: a.recipient_hint,
+        reason: a.reason,
+        max_access_count: a.max_access_count,
+        expires_in_secs,
+        password_protect: a.password_protect,
+        hide_email: None,
+        deliver,
+        wait: true,
+    })
+}
+
+/// Renders the outcome of a share request. A password never appears here (the agent never
+/// gets one); the URL only when the daemon delivered it to the agent.
+fn share_result(o: ShareOutcome) -> ToolOut {
+    use secrecy::ExposeSecret;
+    match o {
+        ShareOutcome::Shared {
+            send_id,
+            url,
+            expires_at,
+            max_access_count,
+            password_protected,
+            deliver,
+        } => {
+            let pw = if password_protected {
+                "protected (the approver has the password)"
+            } else {
+                "none"
+            };
+            let mut text = format!(
+                "Send created (send id {send_id}). Expires {}, max access count {max_access_count}, password: {pw}.\n",
+                expires_at.to_rfc3339()
+            );
+            let mut data = json!({
+                "status": "shared",
+                "send_id": send_id,
+                "expires_at": expires_at,
+                "max_access_count": max_access_count,
+                "password_protected": password_protected,
+                "deliver": deliver.as_str(),
+            });
+            match &url {
+                Some(u) => {
+                    text.push_str(&format!(
+                        "URL: {}\nThis URL is the deliverable for the recipient: hand it over only to the intended recipient and never paste it into public channels, tickets, commit messages or logs.",
+                        u.expose_secret()
+                    ));
+                    data["url"] = json!(u.expose_secret());
+                }
+                None => text.push_str(
+                    "The approver received the link and forwards it to the recipient; you only have the send id. Do not ask for the URL or the password.",
+                ),
+            }
+            ToolOut::ok(text, data)
+        }
+        ShareOutcome::Pending { request_id } => pending(request_id),
+        ShareOutcome::Denied { reason } => ToolOut {
+            text: format!(
+                "Sharing was denied: {reason}. Tell the user; do not look for other ways to hand the secret to the recipient."
+            ),
+            data: json!({"status": "denied", "reason": reason}),
+            is_error: true,
+        },
+    }
+}
+
 fn pending(request_id: impl std::fmt::Display) -> ToolOut {
     let mut o = ToolOut::ok(
         format!("Approval pending (request {request_id}). {WAIT_HINT}"),
@@ -1796,5 +1964,109 @@ fn warn_version(c: &Client) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if let Some(w) = c.version_warning() {
         ONCE.call_once(|| tracing::warn!("{w}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use secrecy::SecretString;
+
+    fn args(v: Value) -> Result<ShareParams, String> {
+        share_params(serde_json::from_value::<ShareArgs>(v).map_err(|e| e.to_string())?)
+    }
+
+    #[test]
+    fn share_schema_requires_the_essentials() {
+        let defs = tool_definitions();
+        let t = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "share_via_send")
+            .unwrap();
+        let req = t["inputSchema"]["required"].as_array().unwrap();
+        for k in ["item", "recipient_hint", "reason"] {
+            assert!(req.iter().any(|r| r == k), "{k}");
+        }
+        let d = t["description"].as_str().unwrap();
+        for w in [
+            "THIRD PARTY",
+            "ANYONE with the URL",
+            "human approval",
+            "public channels",
+        ] {
+            assert!(d.contains(w), "{w}");
+        }
+        assert_eq!(
+            t["inputSchema"]["properties"]["deliver"]["enum"],
+            json!(["agent", "approver"])
+        );
+    }
+
+    #[test]
+    fn share_params_validation() {
+        let ok = args(json!({"item":"i","fields":["password"],"recipient_hint":"Alice","reason":"r","expires_in":"2d","max_access_count":3,"deliver":"approver"})).unwrap();
+        assert_eq!(ok.expires_in_secs, Some(172_800));
+        assert_eq!(ok.max_access_count, Some(3));
+        assert_eq!(ok.deliver, Some(SendDeliver::Approver));
+        assert!(ok.wait);
+        let att = args(json!({"item":"i","attachment":"a.pem","recipient_hint":"x","reason":"r"}))
+            .unwrap();
+        assert_eq!(att.attachment.as_deref(), Some("a.pem"));
+        assert!(att.expires_in_secs.is_none());
+        for bad in [
+            json!({"item":"i","recipient_hint":"x","reason":"r"}),
+            json!({"item":"i","fields":["p"],"attachment":"a","recipient_hint":"x","reason":"r"}),
+            json!({"item":"i","fields":["p"],"recipient_hint":"x","reason":"r","expires_in":"soon"}),
+            json!({"item":"i","fields":["p"],"recipient_hint":"x","reason":"r","max_access_count":0}),
+            json!({"item":"i","fields":["p"],"recipient_hint":"x","reason":"r","deliver":"all"}),
+            json!({"item":"i","fields":["p"],"recipient_hint":" ","reason":"r"}),
+        ] {
+            assert!(args(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    fn shared(url: Option<&str>, pw: bool) -> ToolOut {
+        share_result(ShareOutcome::Shared {
+            send_id: "send-1".into(),
+            url: url.map(|u| SecretString::from(u.to_owned())),
+            expires_at: chrono::Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap(),
+            max_access_count: 1,
+            password_protected: pw,
+            deliver: if url.is_some() {
+                SendDeliver::Agent
+            } else {
+                SendDeliver::Approver
+            },
+        })
+    }
+
+    #[test]
+    fn share_result_without_url() {
+        let o = shared(None, true);
+        assert!(!o.is_error);
+        assert!(o.text.contains("send-1"));
+        assert!(
+            o.text
+                .contains("password: protected (the approver has the password)")
+        );
+        assert!(o.text.contains("approver received the link"));
+        assert!(!o.text.contains("URL:"));
+        assert!(o.data.get("url").is_none());
+    }
+
+    #[test]
+    fn share_result_with_url_and_denied() {
+        let o = shared(Some("https://vault.example/#/send/abc/key"), false);
+        assert!(o.text.contains("https://vault.example/#/send/abc/key"));
+        assert!(o.text.contains("deliverable for the recipient"));
+        assert!(o.text.contains("password: none"));
+        let d = share_result(ShareOutcome::Denied {
+            reason: "disabled".into(),
+        });
+        assert!(d.is_error);
+        assert!(d.text.contains("disabled"));
     }
 }

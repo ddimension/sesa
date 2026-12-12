@@ -376,6 +376,11 @@ pub enum AuditKind {
     /// The ssh-agent signed (or refused to sign) a request (detail: key fingerprint, host,
     /// outcome; never the data).
     SshSign,
+    /// A Send was created for a third party (detail: id, type, field names, limits; the URL
+    /// is logged without its fragment, never the key or the content).
+    SendCreated,
+    /// A Send was revoked (deleted on the server) by an approver.
+    SendRevoked,
 }
 
 /// Audit log entry. Never contains secret values.

@@ -105,6 +105,7 @@ Tools (no reveal tool):
 | `request_access` | `grant` (alias `grant_id`) or `item` (name, `item_ref`, `secret:<id>` or `uri:<url>`)+`mapping` or `profile` or (no item) `targets`+`hint?`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied / grant_rejected, `grant_id`, `item`, `output_mode`, hint ("remember only the grant id"). A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
 | `create_secret` | `name` (+ `item_type`, `username`, `uris: [{uri, match?}]`, `notes`, `fields: [{name, value, type: text\|boolean}]`, `placement: {account?, org?, collections?, folder?}` hints, `field` (default `password`; `username`, `totp`, `notes`, `field:<name>`)) or `existing: {item, field}`, `generate: {kind: password\|passphrase\|hex\|base64\|uuid, preset?, length?, lowercase?, uppercase?, digits?, symbols?, avoid_ambiguous?, require_each_class?, min_lowercase?, min_uppercase?, min_digits?, min_symbols?, words?, separator?, capitalize?, include_number?, bytes?}` (default: password with preset `strong_shell_safe`, see below), `value?` (agent-supplied: allowed, flagged, discouraged), `attachment?: {file_name, value_file? | generate?, remove_source?}` (P2.11: store the secret as an attachment of the new or `existing` item instead of a field; `value_file` is confined to the project root like the field `value_file`, binary safe, at most `[limits] attachment_max_bytes`; `generate` uses the generator spec, e.g. `{kind: base64, bytes: 64}`; excludes `value`, `value_file`, `generate` and `field`), `value_file?` (path relative to the project root, confined; `trim: newline\|none`, `remove_source: true` deletes the file after it was stored; origin `imported-file`), `purpose` (required) | `secret_id`, `grant_id`, `field`, `item`, `placement` (`inbox`), `origin`; never a value. No approval; the entry waits in the user's inbox and is usable at once |
 | `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, optionally `grants: [..]`, `items: [{item, mapping}, ..]` (several secrets, one call, one approval), `files: [{template, target?}]` (rendered config files, `{{file:NAME}}` in the command), `file_mapping` (P2.11: `NAME=selector` pairs delivered as FILES, e.g. `CERT=attachment:client.pem,KEY=ssh.private_key`; the command gets the path in NAME and in `{{file:NAME}}`; attachments must be requested this way, never via `mapping`), `file_mode` (`memfd` default on Linux, `fifo` = read once, `tmpfs`), `secret` (a `secret_id`; `mapping` is then the variable name, default `SECRET`; also in `items[]` and `request_access`), `capture: [{name.../existing, field?, purpose, extract: "stdout"\|"first_line"\|{regex}}]` (store the command's stdout as a new secret; see below), `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
+| `share_via_send` | `item`, `fields: [selector, ..]` or `attachment` (file name; exactly one of them), `recipient_hint`, `reason` (required), `max_access_count?` (default 1), `expires_in?` (default 24h), `password_protect?`, `deliver?` (`agent`\|`approver`), `wait?` | `status` shared / pending / denied; when shared: `send_id`, `expires_at`, `max_access_count`, `password_protected`, `deliver` and the `url` only if the user allowed it (`[send] url_to_agent`). The value never passes the agent; always needs a fresh approval; disabled unless `[send] allowed = true` |
 
 Examples (MCP):
 
@@ -140,6 +141,26 @@ Examples (MCP):
 **Example: migrate a `secrets/` directory into sesa.** For each file call `create_secret { name: "<file name>", purpose: "<what it is for>", value_file: "secrets/<file>", remove_source: true }`. The agent never reads the files; each value lands in the user's inbox (origin `imported-file`, path recorded), the source file is deleted only after the secret was stored, and the user places the entries later. Add the rewritten usage (`secret:<secret_id>` in `run_with_secrets`) to the project instructions without values.
 
 The waiting time for an approval is bounded by the daemon (`policy.approval_timeout_secs`). `SESA_TOKEN*` are removed from the command's environment.
+
+## Sharing with a third party (`share_via_send`, `sesa share`, P2.12)
+
+For the case "the user asked me to give this secret to someone else". `sesad` creates a Vaultwarden/Bitwarden Send after the user approved it; the value is read by the daemon and never passes the agent. Off unless the user set `[send] allowed = true` (otherwise the request is denied with a message naming that switch).
+
+```bash
+sesa share --item "wifi guest" --field password --recipient "Anna (contractor)" \
+           --max-access 1 --expires 24h --password --reason "Anna needs the guest wifi on site"
+sesa share --item cluster --attachment kubeconfig.yaml --recipient "ops team lead" --reason "handover"
+sesa sends list                    # Sends created through sesa, with access count and state
+sesa sends revoke <send-id>        # deletes the Send on the server (approver only)
+```
+
+MCP: `{"tool": "share_via_send", "arguments": {"item": "wifi guest", "fields": ["password"], "recipient_hint": "Anna (contractor)", "reason": "..."}}`.
+
+- Every call needs a fresh approval (`sesa approve` or the GUI; never covered by a grant). The approver may reduce access count and expiry, switch the password on or off and choose who gets the URL.
+- Several fields make a text Send with `key: value` lines, one field the raw value, an attachment a file Send (size limit `[limits] attachment_max_bytes`). `*`/`all`, `ssh.sign` and `agent_*` are refused.
+- By default only the approver receives the URL (the agent gets the Send id and tells the user to ask the approver to forward the link); with `[send] url_to_agent = true` and `deliver = agent` the agent receives the URL. A password is shown to the approver only.
+- Defaults: 1 access, 24 h, email hidden; larger values are clamped to `[send] max_expiry` / `max_access_count`.
+- Agent rule: use it only when the user asked to share with a third party; never paste the URL anywhere beyond the intended recipient. Rules: [agent-rules.md](agent-rules.md). Decision: [ADR 0015](../adr/0015-share-via-send.md).
 
 ## Output mode and command binding
 

@@ -426,6 +426,103 @@ pub struct SshIdentityInfo {
     pub exposed: bool,
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sends (P2.12, ADR 0015)
+
+/// Who receives the Send URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendDeliver {
+    /// The URL goes to the agent (only when `[send] url_to_agent = true`).
+    Agent,
+    /// The URL is shown only to the approver, who forwards it; the agent gets the Send id.
+    Approver,
+}
+
+impl SendDeliver {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Approver => "approver",
+        }
+    }
+}
+
+/// Type of a Send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendKind {
+    Text,
+    File,
+}
+
+/// State of a Send as far as sesad knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendState {
+    Active,
+    /// The expiration date has passed.
+    Expired,
+    /// The maximum access count is reached.
+    Exhausted,
+    /// Revoked (deleted on the server) through sesa.
+    Revoked,
+    /// No longer on the server (deleted there or after its deletion date).
+    Gone,
+}
+
+/// A Send created by sesad (metadata only: never the URL, the key, the content or the
+/// password).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendInfo {
+    /// Server id of the Send (used for `revoke_send`).
+    pub id: String,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    pub account: AccountId,
+    /// Display name of the shared item.
+    pub item: String,
+    /// Shared field labels or the attachment name (`attachment:<name>`).
+    pub fields: Vec<String>,
+    pub kind: SendKind,
+    pub recipient_hint: String,
+    pub reason: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub max_access_count: u32,
+    /// Access count reported by the server at the last refresh (`None` = not known).
+    #[serde(default)]
+    pub access_count: Option<u32>,
+    pub password_protected: bool,
+    pub deliver: SendDeliver,
+    pub state: SendState,
+}
+
+/// Limits the approver chose for a Send (every field `None` = as requested). Values above the
+/// policy maximum are clamped by the daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendDecision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_access_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_protect: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_email: Option<bool>,
+    /// The approver may only downgrade `agent` to `approver`, never the reverse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<SendDeliver>,
+}
+
+/// An attachment that a Send shares (name and size only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendAttachmentInfo {
+    pub name: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -520,6 +617,35 @@ pub enum PendingKind {
         #[serde(default)]
         captures: Vec<String>,
         reason: String,
+    },
+    /// An agent wants to share a secret with a third party through a Bitwarden Send (ADR 0015).
+    /// Always needs a fresh decision (never covered by a grant). The decision carries
+    /// [`SendDecision`]; the answer to the approver is [`Response::SendCreated`].
+    Send {
+        agent_id: AgentId,
+        item: ItemRefInput,
+        /// Display name of the item.
+        item_display: String,
+        /// Labels of the fields to share (`Password`, `field:token`, ...); empty for an
+        /// attachment send.
+        #[serde(default)]
+        fields: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment: Option<SendAttachmentInfo>,
+        recipient_hint: String,
+        reason: String,
+        /// Limits as requested by the agent, already clamped to the policy.
+        max_access_count: u32,
+        expires_in_secs: u64,
+        password_protect: bool,
+        hide_email: bool,
+        /// Effective delivery (never `agent` unless `[send] url_to_agent` is true).
+        deliver: SendDeliver,
+        /// Policy limits the approver may not exceed.
+        max_expiry_secs: u64,
+        max_access_cap: u32,
+        /// The policy would allow `deliver = agent` (so the approver can only downgrade).
+        url_to_agent: bool,
     },
     Pairing {
         /// Six-character code shown by the agent and by the approver.
@@ -874,6 +1000,33 @@ pub enum Request {
         reason: String,
         wait: bool,
     },
+    /// Share a secret with a third party through a Bitwarden Send (P2.12, ADR 0015). Always
+    /// needs a fresh approval (the value leaves the machine). `fields` are selectors
+    /// (`password`, `field:token`, ...) or `attachment` is an attachment name; exactly one of
+    /// them. Answered with `access_pending` (or, with `wait`, held until decided and then
+    /// `send_shared` / `access_denied`; use `wait_decision` otherwise). Limits above the policy
+    /// are clamped; defaults: 1 access, 24 h, no password, email hidden.
+    ShareViaSend {
+        item: String,
+        #[serde(default)]
+        fields: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment: Option<String>,
+        #[serde(default)]
+        recipient_hint: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_access_count: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in_secs: Option<u64>,
+        #[serde(default)]
+        password_protect: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hide_email: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deliver: Option<SendDeliver>,
+        wait: bool,
+    },
     /// The agent's own secrets (metadata only).
     ListSecrets,
     /// Search the items inside the agent's search scope (metadata only, ADR 0011). Answered
@@ -980,6 +1133,23 @@ pub enum Request {
         #[serde(default)]
         scope: Option<Vec<ScopeEntry>>,
     },
+    /// Approves a [`PendingKind::Send`] request with the limits the approver chose (ADR 0015);
+    /// creates the Send and answers with [`Response::SendCreated`] (URL and password only for
+    /// the approver). Denying uses `decide` with `approve = false`; `decide` with
+    /// `approve = true` is refused for send requests.
+    DecideSend {
+        request_id: RequestId,
+        #[serde(default)]
+        decision: SendDecision,
+    },
+    /// Sends created through sesa, newest first, with the access count refreshed from the
+    /// server where possible. Answered with [`Response::Sends`].
+    ListSends,
+    /// Deletes a Send on the server (the link stops working at once); the record stays with
+    /// state `revoked`.
+    RevokeSend {
+        id: String,
+    },
     ListAgents,
     /// State of the ssh-agent and the identities of all unlocked accounts (ADR 0012).
     SshAgentInfo,
@@ -1070,6 +1240,10 @@ impl Request {
             Self::PairWait { .. } => "pair_wait",
             Self::CreateSecret { .. } => "create_secret",
             Self::CaptureCommand { .. } => "capture_command",
+            Self::ShareViaSend { .. } => "share_via_send",
+            Self::DecideSend { .. } => "decide_send",
+            Self::ListSends => "list_sends",
+            Self::RevokeSend { .. } => "revoke_send",
             Self::ListSecrets => "list_secrets",
             Self::SearchItems { .. } => "search_items",
             Self::SshAgentInfo => "ssh_agent_info",
@@ -1113,6 +1287,7 @@ impl Request {
                 | Self::ListGrants
                 | Self::CreateSecret { .. }
                 | Self::CaptureCommand { .. }
+                | Self::ShareViaSend { .. }
                 | Self::ListSecrets
                 | Self::SearchItems { .. }
                 | Self::PairStart { .. }
@@ -1318,6 +1493,29 @@ pub enum Response {
     ScopeResolved {
         entry: ScopeEntryInfo,
     },
+    /// Answer to the AGENT for an approved `share_via_send`. `url` is set only when the
+    /// delivery is `agent` (policy `[send] url_to_agent`); otherwise the approver has the URL.
+    SendShared {
+        send_id: String,
+        #[serde(default)]
+        url: Option<SecretValue>,
+        expires_at: DateTime<Utc>,
+        max_access_count: u32,
+        password_protected: bool,
+        deliver: SendDeliver,
+    },
+    /// Answer to the APPROVER's `decide` of a send request: the URL (with the key in the
+    /// fragment) and the generated password, if any. Never sent to an agent.
+    SendCreated {
+        send: SendInfo,
+        url: SecretValue,
+        #[serde(default)]
+        password: Option<SecretValue>,
+    },
+    /// Answer of `list_sends`.
+    Sends {
+        sends: Vec<SendInfo>,
+    },
 }
 
 impl Response {
@@ -1353,6 +1551,9 @@ impl Response {
             Self::ScopeCatalog { .. } => "scope_catalog",
             Self::ScopePreview { .. } => "scope_preview",
             Self::ScopeResolved { .. } => "scope_resolved",
+            Self::SendShared { .. } => "send_shared",
+            Self::SendCreated { .. } => "send_created",
+            Self::Sends { .. } => "sends",
         }
     }
 }

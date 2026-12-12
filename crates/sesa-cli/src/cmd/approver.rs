@@ -518,6 +518,29 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                     .map(|c| format!(" cmd: {}", crate::cmd::approve::clean(c)))
                     .unwrap_or_default(),
             ),
+            PendingKind::Send {
+                item_display,
+                fields,
+                attachment,
+                recipient_hint,
+                max_access_count,
+                expires_in_secs,
+                password_protect,
+                deliver,
+                ..
+            } => format!(
+                "SEND (creates a link anyone can open) {} [{}] to \"{}\", max {} access(es), {}, password {}, deliver {}",
+                clean(item_display),
+                match attachment {
+                    Some(a) => format!("attachment {}", clean(&a.name)),
+                    None => clean(&fields.join(", ")),
+                },
+                clean(recipient_hint),
+                max_access_count,
+                sesa_core::duration::format_secs(*expires_in_secs),
+                if *password_protect { "yes" } else { "no" },
+                deliver.as_str(),
+            ),
             PendingKind::Access {
                 item,
                 item_display,
@@ -598,6 +621,27 @@ pub fn mapping_names(m: &sesa_core::mapping::Mapping) -> String {
 pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
     let c = ctx.approver().await?;
     let request_id: RequestId = a.request_id.parse()?;
+    // A send request is approved through `decide_send` (limits, URL and password for the
+    // approver); denying works like for every other request.
+    let pending_send = if a.approve {
+        c.list_pending()
+            .await?
+            .into_iter()
+            .find(|p| p.id == request_id)
+            .filter(|p| matches!(p.kind, PendingKind::Send { .. }))
+    } else {
+        None
+    };
+    if let Some(p) = pending_send {
+        let e = super::share::edit_from_flags(&p.kind, &a.send)?;
+        let done = super::share::approve_send(&c, request_id, e.decision(&p.kind)).await?;
+        return super::share::print_approved(&done, ctx.json);
+    }
+    if super::share::has_send_flags(&a.send) {
+        return Err(CliError::err(
+            "--max-access, --expires, --password, --no-password and --deliver apply to send requests only",
+        ));
+    }
     let duration: GrantDuration = a.duration.as_deref().unwrap_or("1h").parse()?;
     let renew_secs = a.renew.as_deref().map(parse_renew).transpose()?;
     let extend_grant: Option<GrantId> = a.extend.as_deref().map(str::parse).transpose()?;
@@ -673,6 +717,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             command_pattern: a.command_pattern,
             scope: a.scope,
             no_scope: a.no_scope,
+            send: a.send,
         },
     )
     .await

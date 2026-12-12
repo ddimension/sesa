@@ -22,6 +22,7 @@ pub mod multi;
 pub mod quick;
 pub mod scope;
 pub mod secrets;
+pub mod send;
 pub mod session_watch;
 pub mod sshagent;
 pub mod store;

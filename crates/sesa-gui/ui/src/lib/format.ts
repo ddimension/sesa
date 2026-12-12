@@ -37,8 +37,13 @@ export function ts(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
+const AUDIT_LABELS: Partial<Record<AuditEvent['kind'], string>> = {
+  send_created: 'send link created',
+  send_revoked: 'send link revoked',
+};
+
 export function auditLine(e: AuditEvent): string {
-  return [e.kind.replace(/_/g, ' '), e.item, e.detail].filter(Boolean).map((s) => clean(s)).join(' – ');
+  return [AUDIT_LABELS[e.kind] ?? e.kind.replace(/_/g, ' '), e.item, e.detail].filter(Boolean).map((s) => clean(s)).join(' – ');
 }
 
 /** Human-readable byte size (`1.2 KiB`, `512 B`). */

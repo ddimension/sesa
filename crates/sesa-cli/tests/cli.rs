@@ -721,6 +721,7 @@ async fn mcp_server_never_leaks_values() {
             "list_items",
             "request_access",
             "create_secret",
+            "share_via_send",
             "run_with_secrets"
         ]
     );

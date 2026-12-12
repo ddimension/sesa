@@ -25,8 +25,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
-    FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, OrgInfo, Result, UpdateItem,
-    VaultBackend,
+    CreatedSend, FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, NewSend, OrgInfo,
+    Result, SendStatus, UpdateItem, VaultBackend,
 };
 use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
@@ -73,6 +73,11 @@ enum UnlockKey {
     },
     /// The decrypted user key (base64), e.g. from a quick unlock.
     UserKey(SecretString),
+}
+
+/// Server ids that are safe to put into a URL path.
+fn is_path_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 fn internal(e: impl std::fmt::Display) -> BackendError {
@@ -1182,6 +1187,16 @@ impl Inner {
         enc_name: &str,
         data: &[u8],
     ) -> Result<()> {
+        self.upload_multipart(
+            &format!("/ciphers/{item_id}/attachment/{att_id}"),
+            enc_name,
+            data,
+        )
+        .await
+    }
+
+    /// Authenticated multipart `POST` (field `data`, file name = encrypted name) below `/api`.
+    async fn upload_multipart(&self, path: &str, enc_name: &str, data: &[u8]) -> Result<()> {
         let boundary = format!("sesa{:032x}", rand::random::<u128>());
         let safe_name: String = enc_name
             .chars()
@@ -1196,9 +1211,7 @@ impl Inner {
         );
         body.extend_from_slice(data);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let url = self
-            .http
-            .api(&format!("/ciphers/{item_id}/attachment/{att_id}"));
+        let url = self.http.api(path);
         for attempt in 0..2 {
             let tok = self.access_token().await?;
             let ct = format!("multipart/form-data; boundary={boundary}");
@@ -1223,6 +1236,122 @@ impl Inner {
             return Err(map_api_error(st, &text, None));
         }
         Err(BackendError::Auth("unauthorized".into()))
+    }
+
+    /// Creates a Send on the server (P2.12); see `send.rs`. Never logs content, key or URL.
+    async fn create_send(&self, send: NewSend) -> Result<CreatedSend> {
+        let sdk = self.sdk()?;
+        let built =
+            crate::send::build(sdk.internal.get_key_store(), &send, crate::send::new_key())?;
+        drop(send);
+        let str_field = |v: &Value, a: &str| {
+            v[a].as_str()
+                .or_else(|| v[a[..1].to_uppercase() + &a[1..]].as_str())
+                .map(str::to_owned)
+        };
+        let (id, access_id) = if built.is_file() {
+            let text = self
+                .api_ok(Method::POST, "/sends/file/v2", Some(&built.body))
+                .await?;
+            let resp: Value = serde_json::from_str(&text).map_err(internal)?;
+            let sr = if resp["sendResponse"].is_object() {
+                &resp["sendResponse"]
+            } else {
+                &resp["SendResponse"]
+            };
+            let id = str_field(sr, "id").ok_or_else(|| internal("send response without id"))?;
+            let access_id = str_field(sr, "accessId")
+                .ok_or_else(|| internal("send response without access id"))?;
+            let file = if sr["file"].is_object() {
+                &sr["file"]
+            } else {
+                &sr["File"]
+            };
+            let file_id = str_field(file, "id");
+            let ft = resp["fileUploadType"]
+                .as_i64()
+                .or_else(|| resp["FileUploadType"].as_i64())
+                .unwrap_or(0);
+            let up = match (ft, file_id) {
+                (0, Some(fid)) if is_path_id(&id) && is_path_id(&fid) => {
+                    let name = built.body["file"]["fileName"].as_str().unwrap_or_default();
+                    let data = built.file_data.as_deref().unwrap_or_default();
+                    self.upload_multipart(&format!("/sends/{id}/file/{fid}"), name, data)
+                        .await
+                }
+                _ => Err(BackendError::Unsupported),
+            };
+            if let Err(e) = up {
+                let _ = self.delete_send(&id).await;
+                return Err(e);
+            }
+            (id, access_id)
+        } else {
+            let text = self
+                .api_ok(Method::POST, "/sends", Some(&built.body))
+                .await?;
+            let resp: Value = serde_json::from_str(&text).map_err(internal)?;
+            (
+                str_field(&resp, "id").ok_or_else(|| internal("send response without id"))?,
+                str_field(&resp, "accessId")
+                    .ok_or_else(|| internal("send response without access id"))?,
+            )
+        };
+        let url = crate::send::access_url(self.http.base(), &access_id, &built.key);
+        Ok(CreatedSend {
+            id,
+            access_id,
+            url: SecretString::from(url),
+        })
+    }
+
+    async fn send_statuses(&self) -> Result<Vec<SendStatus>> {
+        let text = self.api_ok(Method::GET, "/sends", None).await?;
+        let v: Value = serde_json::from_str(&text).map_err(internal)?;
+        let list = v["data"].as_array().or_else(|| v["Data"].as_array());
+        let get = |o: &Value, k: &str| -> Value {
+            let alt = k[..1].to_uppercase() + &k[1..];
+            if o[k].is_null() {
+                o[alt.as_str()].clone()
+            } else {
+                o[k].clone()
+            }
+        };
+        let date = |o: &Value, k: &str| {
+            get(o, k)
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&chrono::Utc))
+        };
+        Ok(list
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                Some(SendStatus {
+                    id: get(o, "id").as_str()?.to_owned(),
+                    access_count: get(o, "accessCount").as_u64().unwrap_or(0) as u32,
+                    max_access_count: get(o, "maxAccessCount").as_u64().map(|n| n as u32),
+                    expiration: date(o, "expirationDate"),
+                    deletion: date(o, "deletionDate"),
+                    disabled: get(o, "disabled").as_bool().unwrap_or(false),
+                })
+            })
+            .collect())
+    }
+
+    /// `DELETE /sends/{id}`; an unknown Send (404) counts as deleted.
+    async fn delete_send(&self, id: &str) -> Result<()> {
+        if !is_path_id(id) {
+            return Err(BackendError::NotFound);
+        }
+        let (st, text) = self
+            .api(Method::DELETE, &format!("/sends/{id}"), None)
+            .await?;
+        if st == 404 || (200..300).contains(&st) {
+            Ok(())
+        } else {
+            Err(map_api_error(st, &text, None))
+        }
     }
 
     /// Fresh `GET /ciphers/{id}`, decrypted. Returns the raw JSON and the view.
@@ -1426,6 +1555,7 @@ impl VaultBackend for SdkBackend {
             watch: true,
             quick_unlock: true,
             device_login: true,
+            sends: true,
         }
     }
 
@@ -2001,6 +2131,18 @@ impl VaultBackend for SdkBackend {
 
     async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
         self.inner.add_attachment(item_id, file_name, content).await
+    }
+
+    async fn create_send(&self, send: NewSend) -> Result<CreatedSend> {
+        self.inner.create_send(send).await
+    }
+
+    async fn send_statuses(&self) -> Result<Vec<SendStatus>> {
+        self.inner.send_statuses().await
+    }
+
+    async fn delete_send(&self, id: &str) -> Result<()> {
+        self.inner.delete_send(id).await
     }
 
     async fn delete_item_permanent(&self, id: Uuid) -> Result<()> {

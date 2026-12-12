@@ -1573,3 +1573,180 @@ async fn spike_c_bob_device_login_2fa() {
     let svc = find(&a1, "bob-a", "Service API (test)").await;
     assert!(!read(&a1, svc.id, FieldSelector::Password).await.is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// P2.12: anonymous recipient of a Send (driven by scripts/e2e-testenv.sh)
+
+fn probe_pbkdf2(password: &[u8], salt: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    fn hmac(key: &[u8], data: &[&[u8]]) -> [u8; 32] {
+        let mut k = [0u8; 64];
+        if key.len() > 64 {
+            k[..32].copy_from_slice(&Sha256::digest(key));
+        } else {
+            k[..key.len()].copy_from_slice(key);
+        }
+        let mut i = Sha256::new();
+        i.update(k.map(|b| b ^ 0x36));
+        for d in data {
+            i.update(d);
+        }
+        let ih = i.finalize();
+        let mut o = Sha256::new();
+        o.update(k.map(|b| b ^ 0x5c));
+        o.update(ih);
+        o.finalize().into()
+    }
+    let mut u = hmac(password, &[salt, &1u32.to_be_bytes()]);
+    let mut out = u;
+    for _ in 1..100_000 {
+        u = hmac(password, &[&u]);
+        for (o, x) in out.iter_mut().zip(u.iter()) {
+            *o ^= x;
+        }
+    }
+    out
+}
+
+/// Opens a Send like a recipient would (no login): `SESA_PROBE_SEND_URL` (`.../#/send/<id>/<key>`),
+/// optional `SESA_PROBE_SEND_PW`, `SESA_PROBE_SEND_SHA256` (hex digest of the expected content),
+/// `SESA_PROBE_SEND_MODE` = `text` | `file`. With `SESA_PROBE_SEND_EXPECT=fail` the access must
+/// be refused (exhausted, revoked or expired). Prints `PROBE-OK` on success; never prints content.
+#[tokio::test]
+#[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
+async fn probe_send_fetch() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use bitwarden_core::key_management::KeySlotIds;
+    use bitwarden_crypto::{Decryptable, EncString, KeyStore};
+    use sha2::{Digest, Sha256};
+    let get = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+    let url = get("SESA_PROBE_SEND_URL");
+    let (base, rest) = url.split_once("/#/send/").expect("send url");
+    let (access_id, key_b64) = rest.split_once('/').expect("send url key");
+    let key = URL_SAFE_NO_PAD.decode(key_b64).expect("key base64");
+    assert_eq!(key.len(), 16);
+    let expect_fail = std::env::var("SESA_PROBE_SEND_EXPECT").is_ok_and(|v| v == "fail");
+    let http = reqwest::Client::new();
+    // Vaultwarden 1.37: a `send_access` token (identity endpoint), then `POST /api/sends/access`
+    // with the bearer token (the old anonymous `/api/sends/access/<id>` is gone).
+    let mut form = vec![
+        ("grant_type", "send_access".to_owned()),
+        ("client_id", "send".to_owned()),
+        ("send_id", access_id.to_owned()),
+    ];
+    if let Some(p) = std::env::var("SESA_PROBE_SEND_PW")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        form.push((
+            "password_hash_b64",
+            STANDARD.encode(probe_pbkdf2(p.as_bytes(), &key)),
+        ));
+    }
+    let r = http
+        .post(format!("{base}/identity/connect/token"))
+        .form(&form)
+        .send()
+        .await
+        .expect("token request");
+    let mut status = r.status();
+    let mut token = None;
+    if status.is_success() {
+        let j: serde_json::Value = r.json().await.expect("token json");
+        token = j["access_token"].as_str().map(str::to_owned);
+    } else if !expect_fail {
+        let t = r.text().await.unwrap_or_default();
+        panic!(
+            "send token failed: {status} (access id {access_id}, body {})",
+            t.chars().take(200).collect::<String>()
+        );
+    }
+    let bearer = token.clone().unwrap_or_default();
+    let r = if token.is_some() {
+        Some(
+            http.post(format!("{base}/api/sends/access"))
+                .bearer_auth(&bearer)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .expect("access request"),
+        )
+    } else {
+        None
+    };
+    if let Some(r) = &r {
+        status = r.status();
+    }
+    if expect_fail {
+        assert!(
+            r.as_ref().is_none_or(|r| !r.status().is_success()),
+            "access must be refused, got {status}"
+        );
+        println!("PROBE-OK refused {status}");
+        return;
+    }
+    let r = r.expect("access response");
+    if !status.is_success() {
+        let t = r.text().await.unwrap_or_default();
+        panic!(
+            "access failed: {status} (access id {access_id}, body {})",
+            t.chars().take(200).collect::<String>()
+        );
+    }
+    let v: serde_json::Value = r.json().await.expect("json");
+    let pick = |v: &serde_json::Value, k: &[&str]| {
+        k.iter()
+            .find_map(|k| v.get(*k).filter(|x| !x.is_null()).cloned())
+    };
+    let store: KeyStore<KeySlotIds> = KeyStore::default();
+    let mut ctx = store.context_mut();
+    let sk = ctx
+        .derive_shareable_key(
+            zeroize::Zeroizing::new(key.as_slice().try_into().unwrap()),
+            "send",
+            Some("send"),
+        )
+        .expect("derive");
+    let plain: Vec<u8> = if get("SESA_PROBE_SEND_MODE") == "text" {
+        let t = pick(&v, &["text", "Text"]).expect("text object");
+        let enc = pick(&t, &["text", "Text"]).expect("text field");
+        let e: EncString = enc.as_str().unwrap().parse().unwrap();
+        e.decrypt(&mut ctx, sk).expect("decrypt text")
+    } else {
+        let f = pick(&v, &["file", "File"]).expect("file object");
+        let fid = pick(&f, &["id", "Id"]).expect("file id");
+        let r = http
+            .post(format!(
+                "{base}/api/sends/access/file/{}",
+                fid.as_str().unwrap()
+            ))
+            .bearer_auth(&bearer)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .expect("file access");
+        assert!(
+            r.status().is_success(),
+            "file access refused: {}",
+            r.status()
+        );
+        let j: serde_json::Value = r.json().await.unwrap();
+        let u = pick(&j, &["url", "Url"]).expect("download url");
+        let u = u.as_str().unwrap();
+        let u = if u.starts_with("http") {
+            u.to_owned()
+        } else {
+            format!("{base}{u}")
+        };
+        let bytes = http.get(u).send().await.unwrap().bytes().await.unwrap();
+        let e = EncString::from_buffer(&bytes).expect("enc buffer");
+        e.decrypt(&mut ctx, sk).expect("decrypt file")
+    };
+    let hex: String = Sha256::digest(&plain)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(hex, get("SESA_PROBE_SEND_SHA256"), "content hash differs");
+    println!("PROBE-OK sha256 matches");
+}

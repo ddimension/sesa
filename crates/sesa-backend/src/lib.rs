@@ -108,6 +108,9 @@ pub struct Capabilities {
     /// Supports "login with device" ([`UnlockMethod::Device`]).
     #[serde(default)]
     pub device_login: bool,
+    /// Can create and delete Bitwarden Sends (P2.12, ADR 0015).
+    #[serde(default)]
+    pub sends: bool,
 }
 
 /// Callbacks for interactive login; implemented by the daemon (prompting an approver).
@@ -307,6 +310,54 @@ pub struct MoveItem {
     pub folder: Option<Option<Uuid>>,
 }
 
+/// Content of a new Send (P2.12). Text sends carry the value, file sends the bytes of an
+/// attachment; both are zeroized after use.
+pub enum NewSendContent {
+    Text(SecretString),
+    File {
+        file_name: String,
+        content: zeroize::Zeroizing<Vec<u8>>,
+    },
+}
+
+/// A Send to create. `name`/`notes` are encrypted with the send key like the content and must
+/// not contain secrets (the recipient sees the name).
+pub struct NewSend {
+    pub name: String,
+    pub notes: Option<String>,
+    pub content: NewSendContent,
+    pub max_access_count: u32,
+    /// Date after which the Send cannot be opened any more.
+    pub expiration: DateTime<Utc>,
+    /// Date at which the server deletes the Send (later than `expiration`).
+    pub deletion: DateTime<Utc>,
+    /// Plaintext access password (the backend hashes it for the server), if any.
+    pub password: Option<SecretString>,
+    pub hide_email: bool,
+}
+
+/// A Send that was created on the server.
+pub struct CreatedSend {
+    /// Server id of the Send (used for `delete_send` / `send_statuses`).
+    pub id: String,
+    /// Access id (the public part of the URL).
+    pub access_id: String,
+    /// Full access URL `<web base>/#/send/<accessId>/<key>`; the fragment holds the key, so
+    /// this is a secret: never log it.
+    pub url: SecretString,
+}
+
+/// Server-side state of one of the user's Sends (no content, no key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendStatus {
+    pub id: String,
+    pub access_count: u32,
+    pub max_access_count: Option<u32>,
+    pub expiration: Option<DateTime<Utc>>,
+    pub deletion: Option<DateTime<Utc>>,
+    pub disabled: bool,
+}
+
 /// Access to one Vaultwarden account.
 ///
 /// Write operations are restricted to the grant mirror: `upsert_text_field` and
@@ -438,6 +489,22 @@ pub trait VaultBackend: Send + Sync {
     }
     /// Deletes an item permanently (not into the trash).
     async fn delete_item_permanent(&self, _id: Uuid) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
+
+    // ---- Sends (P2.12, ADR 0015); defaults: `Unsupported` ----
+
+    /// Creates a Send (text or file) with a fresh send key. Never logs content, key or URL.
+    async fn create_send(&self, _send: NewSend) -> Result<CreatedSend> {
+        Err(BackendError::Unsupported)
+    }
+    /// State of all Sends of the account (access counts come from the server).
+    async fn send_statuses(&self) -> Result<Vec<SendStatus>> {
+        Err(BackendError::Unsupported)
+    }
+    /// Deletes a Send on the server (the link stops working at once). A Send that no longer
+    /// exists is not an error.
+    async fn delete_send(&self, _id: &str) -> Result<()> {
         Err(BackendError::Unsupported)
     }
 

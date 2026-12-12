@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sesa_core::ids::{AgentId, GrantId};
 use sesa_core::item_ref::ItemKey;
 use sesa_core::model::{Agent, Grant, GrantStatus};
+use sesa_ipc::proto::SendInfo;
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
@@ -38,6 +39,19 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX grants_agent ON grants(agent_id);
      CREATE INDEX grants_item ON grants(account, item_id);
      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    // 2: Sends created through `share_via_send` (P2.12). Metadata only: never the URL, the
+    // key, the password or the shared values.
+    "CREATE TABLE sends (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        account TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        data TEXT NOT NULL
+     );
+     CREATE INDEX sends_account ON sends(account);",
 ];
 
 pub struct Store {
@@ -273,6 +287,79 @@ impl Store {
             .filter_map(|r| r.ok())
             .filter_map(|s| s.parse().ok())
             .collect())
+    }
+}
+
+/// A stored Send: the public record plus the item it was made from.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSend {
+    info: SendInfo,
+    item_id: Uuid,
+}
+
+impl Store {
+    // --- sends ---
+
+    /// Inserts or replaces the record of a Send.
+    pub fn put_send(&self, info: &SendInfo, item_id: Uuid) -> Result<()> {
+        let data = serde_json::to_string(&StoredSend {
+            info: info.clone(),
+            item_id,
+        })?;
+        let state = serde_json::to_value(info.state)?
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        self.c().execute(
+            "INSERT INTO sends (id, agent_id, account, item_id, state, created_at, expires_at, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET state = ?5, expires_at = ?7, data = ?8",
+            params![
+                info.id,
+                info.agent_id.to_string(),
+                info.account.as_str(),
+                item_id.to_string(),
+                state,
+                info.created_at.to_rfc3339(),
+                info.expires_at.to_rfc3339(),
+                data
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Writes a changed record (state, access count) of a known Send.
+    pub fn update_send(&self, info: &SendInfo) -> Result<()> {
+        let item_id = self.stored_send(&info.id)?.map(|s| s.item_id);
+        match item_id {
+            Some(i) => self.put_send(info, i),
+            None => Ok(()),
+        }
+    }
+
+    fn stored_send(&self, id: &str) -> Result<Option<StoredSend>> {
+        let s: Option<String> = self
+            .c()
+            .query_row("SELECT data FROM sends WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        s.map(|s| serde_json::from_str(&s).map_err(Error::from))
+            .transpose()
+    }
+
+    pub fn send(&self, id: &str) -> Result<Option<SendInfo>> {
+        Ok(self.stored_send(id)?.map(|s| s.info))
+    }
+
+    /// All Sends, newest first.
+    pub fn sends(&self) -> Result<Vec<SendInfo>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT data FROM sends ORDER BY created_at DESC, rowid DESC")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(serde_json::from_str::<StoredSend>(&r?)?.info);
+        }
+        Ok(out)
     }
 }
 

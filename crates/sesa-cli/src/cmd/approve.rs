@@ -43,6 +43,8 @@ pub struct State {
     /// Further items picked for the remaining targets of an item-less request:
     /// `(reference, display name, mapping)`.
     pub more: Vec<(String, String, Mapping)>,
+    /// Editable values of a send request (`None` for other requests).
+    pub send: Option<super::share::SendEdit>,
 }
 
 /// Lines describing an ssh signature request (metadata only).
@@ -107,7 +109,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             PendingKind::Access { agent_id, .. }
             | PendingKind::PickItem { agent_id, .. }
             | PendingKind::Multi { agent_id, .. }
-            | PendingKind::CaptureCommand { agent_id, .. } => agent_id.to_string(),
+            | PendingKind::CaptureCommand { agent_id, .. }
+            | PendingKind::Send { agent_id, .. } => agent_id.to_string(),
             PendingKind::Pairing { .. } => "new, not yet paired".into(),
         }
     ));
@@ -174,6 +177,11 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 }
             }
             o.push_str("\n[a] approve   [d] deny (default)   [r] renew interval   [q] quit\n");
+        }
+        PendingKind::Send { .. } => {
+            if let Some(e) = &st.send {
+                o.push_str(&super::share::render_send(&p.kind, e));
+            }
         }
         PendingKind::CaptureCommand {
             command,
@@ -822,7 +830,8 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         PendingKind::Access { agent_id, .. }
         | PendingKind::PickItem { agent_id, .. }
         | PendingKind::Multi { agent_id, .. }
-        | PendingKind::CaptureCommand { agent_id, .. } => c
+        | PendingKind::CaptureCommand { agent_id, .. }
+        | PendingKind::Send { agent_id, .. } => c
             .list_agents()
             .await
             .ok()
@@ -854,6 +863,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         },
         picked: None,
         more: Vec::new(),
+        send: super::share::SendEdit::from_kind(&p.kind),
     };
     eprint!("\x07");
     loop {
@@ -862,6 +872,55 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         let Some(key) = read_key_debounced(shown) else {
             return Ok(Flow::Quit);
         };
+        if let (
+            Some(edit),
+            PendingKind::Send {
+                max_expiry_secs,
+                max_access_cap,
+                url_to_agent,
+                ..
+            },
+        ) = (st.send.as_mut(), &p.kind)
+        {
+            match key {
+                Key::Char('q') | Key::CtrlC => return Ok(Flow::Quit),
+                Key::Char('d' | 'D') | Key::Enter | Key::Escape => {
+                    send(c, DecideParams::deny(p.id)).await;
+                    return Ok(Flow::Next);
+                }
+                Key::Char('m' | 'M') => {
+                    if let Err(e) = super::share::prompt_max_access(edit, *max_access_cap) {
+                        eprintln!("{}", e.msg);
+                    }
+                }
+                Key::Char('t' | 'T') => {
+                    if let Err(e) = super::share::prompt_expiry(edit, *max_expiry_secs) {
+                        eprintln!("{}", e.msg);
+                    }
+                }
+                Key::Char('w' | 'W') => edit.password = !edit.password,
+                Key::Char('v' | 'V') => {
+                    if *url_to_agent {
+                        // Only a downgrade: agent -> approver.
+                        edit.deliver = sesa_client::proto::SendDeliver::Approver;
+                    }
+                }
+                Key::Char('a' | 'A') => {
+                    let decision = edit.decision(&p.kind);
+                    match super::share::approve_send(c, p.id, decision).await {
+                        Ok(done) => {
+                            println!("-> approved");
+                            print!("{}", super::share::render_approved(&done));
+                            super::share::pause_after_result();
+                        }
+                        Err(e) => println!("-> not applied: {}", e.msg),
+                    }
+                    return Ok(Flow::Next);
+                }
+                _ => {}
+            }
+            continue;
+        }
         let is_access = matches!(
             p.kind,
             PendingKind::Access { .. } | PendingKind::PickItem { .. } | PendingKind::Multi { .. }
@@ -897,7 +956,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     PendingKind::Access { command, .. }
                     | PendingKind::PickItem { command, .. }
                     | PendingKind::Multi { command, .. } => command.clone(),
-                    PendingKind::Pairing { .. } => None,
+                    PendingKind::Pairing { .. } | PendingKind::Send { .. } => None,
                 };
                 let first = if is_capture {
                     "this exact command"
@@ -1283,6 +1342,7 @@ mod tests {
             extend: None,
             picked: None,
             more: Vec::new(),
+            send: None,
         }
     }
 
@@ -1431,6 +1491,7 @@ mod tests {
             extend: None,
             picked: None,
             more: Vec::new(),
+            send: None,
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -1466,6 +1527,7 @@ mod tests {
             extend: None,
             picked: None,
             more: Vec::new(),
+            send: None,
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -1499,6 +1561,7 @@ mod tests {
             extend: None,
             picked: None,
             more: Vec::new(),
+            send: None,
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));
