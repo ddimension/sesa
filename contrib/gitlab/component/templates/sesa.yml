@@ -1,0 +1,72 @@
+spec:
+  inputs:
+    audience:
+      description: "Audience of the id_token; must be one of `audiences` of the hub's [[oidc.issuer]]"
+    job_name:
+      default: "sesa-run"
+      description: "Name of the job"
+    stage:
+      default: "deploy"
+    image:
+      default: "alpine:3"
+      description: "Job image (needs only a shell; the static sesa binary is mounted by the runner host)"
+    tags:
+      type: array
+      default: []
+      description: "Runner tags (use protected runners that you control)"
+    socket_path:
+      default: "/run/sesa-jobs/agent.sock"
+      description: "The jobs socket inside the container (default of `sesa integrate gitlab-runner`)"
+    sesa_bin:
+      default: "sesa"
+      description: "Command or path of the static sesa binary inside the container"
+    item:
+      description: "Item name or id in the vault"
+    map:
+      default: ""
+      description: "Space separated ENV=field pairs, e.g. `DB_USER=username DB_PASS=password`"
+    reason:
+      default: ""
+      description: "Text shown in the approval"
+    command:
+      description: "Shell command line that gets the values (write $$VAR for a variable the command should expand)"
+---
+$[[ inputs.job_name ]]:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  tags: $[[ inputs.tags ]]
+  id_tokens:
+    SESA_ID_TOKEN:
+      aud: $[[ inputs.audience ]]
+  variables:
+    SESA_BIN: "$[[ inputs.sesa_bin ]]"
+    SESA_SOCKET: "$[[ inputs.socket_path ]]"
+    SESA_ITEM: "$[[ inputs.item ]]"
+    SESA_MAP: "$[[ inputs.map ]]"
+    SESA_REASON: "$[[ inputs.reason ]]"
+    SESA_COMMAND: "$[[ inputs.command ]]"
+  before_script:
+    - |
+      if [ -z "${SESA_ID_TOKEN:-}" ]; then
+        echo "sesa: SESA_ID_TOKEN is empty: the job needs id_tokens (extend .sesa or use the component) and a GitLab version that supports them" >&2
+        exit 1
+      fi
+      if ! command -v "$SESA_BIN" >/dev/null 2>&1; then
+        echo "sesa: '$SESA_BIN' not found in the job container. The runner host must mount the static sesa binary (run 'sesa integrate gitlab-runner' on it), or set SESA_BIN." >&2
+        exit 1
+      fi
+      if [ ! -S "$SESA_SOCKET" ]; then
+        echo "sesa: socket '$SESA_SOCKET' not found. The runner host must mount the jobs socket directory read-only (run 'sesa integrate gitlab-runner' on it), or set SESA_SOCKET." >&2
+        exit 1
+      fi
+      "$SESA_BIN" --version
+  script:
+    - |
+      if [ -z "${SESA_ITEM:-}" ] || [ -z "${SESA_COMMAND:-}" ]; then
+        echo "sesa: SESA_ITEM and SESA_COMMAND must be set" >&2
+        exit 1
+      fi
+      set -- "$SESA_BIN" run --oidc-token-env SESA_ID_TOKEN --item "$SESA_ITEM"
+      for m in ${SESA_MAP:-}; do set -- "$@" --map "$m"; done
+      if [ -n "${SESA_REASON:-}" ]; then set -- "$@" --reason "$SESA_REASON"; fi
+      "$@" -- sh -c "$SESA_COMMAND"

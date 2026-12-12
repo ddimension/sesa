@@ -1,0 +1,83 @@
+# Examples for the sesa CI template. All values are placeholders.
+# Prerequisites: the hub trusts your GitLab ([[oidc.issuer]], audience "sesa") and the runner host was prepared
+# with `sesa integrate gitlab-runner` (docs/integration/gitlab-runner.md).
+
+include:
+  # a copy of contrib/gitlab/templates/sesa.yml in a project of yours (any of: project, local, remote)
+  - project: 'infra/ci-templates'
+    ref: v1
+    file: '/sesa.yml'
+  # or, as a CI/CD component (GitLab 16.x+; see contrib/gitlab/component):
+  # - component: $CI_SERVER_FQDN/infra/sesa-ci/sesa@1.0.0
+  #   inputs:
+  #     audience: sesa
+  #     item: switch-admin
+  #     map: "SW_PASS=password"
+  #     command: "./deploy.sh"
+
+stages: [plan, deploy]
+
+# 1. Simple deploy with an item mapping (pattern A, every GitLab tier).
+deploy-switches:
+  extends: .sesa-run
+  stage: deploy
+  tags: [protected-runner]            # a runner that you control
+  variables:
+    SESA_ITEM: "switch-admin"
+    SESA_MAP: "SW_USER=username SW_PASS=password"
+    SESA_REASON: "deploy switch configuration"
+    SESA_COMMAND: "./deploy.sh"       # $SW_USER and $SW_PASS exist only in this command
+
+# 2. OpenTofu: plan on every branch, apply on the protected default branch.
+#    The configuration reads secrets with an ephemeral resource, e.g.
+#      ephemeral "vault_kv_secret_v2" "db" { mount = "sesa"  name = "vw-main/alice/personal/db-admin" }
+#    and never with a data source (the value would land in the state).
+tofu-plan:
+  extends: .sesa-tofu
+  stage: plan
+  tags: [protected-runner]
+  image: ghcr.io/opentofu/opentofu:1.11   # any image with tofu and a shell
+
+tofu-apply:
+  extends: .sesa-tofu-apply
+  stage: deploy
+  tags: [protected-runner]
+  image: ghcr.io/opentofu/opentofu:1.11
+  needs: [tofu-plan]
+  rules:
+    - if: $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# 3. Protected branches only. The rule keeps the job from starting elsewhere; the real protection is the
+#    grant on the hub: approve with the constraint ref_protected=true (and environment=prod), then a job on an
+#    unprotected branch gets a new approval instead of the value.
+deploy-prod:
+  extends: .sesa-run
+  stage: deploy
+  environment: prod                    # becomes the `environment` claim of the token
+  tags: [protected-runner]
+  rules:
+    - if: $CI_COMMIT_REF_PROTECTED == "true"
+  variables:
+    SESA_ITEM: "prod-db"
+    SESA_MAP: "DB_PASS=password"
+    SESA_COMMAND: "./migrate.sh"
+
+# 4. Pattern B: GitLab's own `secrets: vault:` (Premium/Ultimate). The runner process on the host reads the value
+#    through the jobs Vault socket before the container starts. Set these as CI/CD variables:
+#      VAULT_SERVER_URL = unix:///run/sesa-jobs/vault.sock     (the HOST path)
+#      VAULT_AUTH_PATH  = jwt                                  (the default)
+#      VAULT_AUTH_ROLE  = gitlab                               (name of the [[oidc.issuer]])
+#    and in the runner's service environment VAULT_CLIENT_TIMEOUT=300 (the first approval takes time).
+read-secret:
+  stage: deploy
+  tags: [protected-runner]
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: sesa
+  secrets:
+    DEPLOY_PASSWORD:
+      vault: vw-main/alice/personal/switch-admin/password@sesa
+      token: $VAULT_ID_TOKEN
+      file: false
+  script:
+    - ./deploy.sh                      # value in $DEPLOY_PASSWORD (masked in the log, visible to the whole job)

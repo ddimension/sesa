@@ -1,0 +1,108 @@
+# sesa CI template: secrets for GitLab jobs without a stored credential (pattern A, every GitLab tier).
+# Docs: docs/integration/gitlab-ci.md. Include it (local/project/remote) and `extends:` the hidden jobs:
+#
+#   include:
+#     - project: 'infra/ci-templates'   # the project that holds a copy of this file
+#       ref: v1
+#       file: '/sesa.yml'
+#
+#   deploy:
+#     extends: .sesa-run
+#     variables:
+#       SESA_ITEM: "switch-admin"
+#       SESA_MAP: "SW_PASS=password"
+#       SESA_COMMAND: "./deploy.sh"
+#
+# Requirements on the runner host (docker executor): `sesa integrate gitlab-runner` mounts the jobs socket
+# directory and the static sesa binary read-only into the job container. Nothing here contains a secret.
+
+# Base: the job gets an id_token for sesa and checks that sesa is reachable.
+# Override variables per job. A job's own `before_script:` replaces this one: keep it with
+#   before_script:
+#     - !reference [.sesa, before_script]
+#     - your own commands
+.sesa:
+  id_tokens:
+    SESA_ID_TOKEN:
+      aud: $SESA_AUDIENCE
+  variables:
+    SESA_AUDIENCE: "sesa"                       # must be one of `audiences` of the hub's [[oidc.issuer]]
+    SESA_BIN: "sesa"                            # command or path of the static sesa binary inside the job container
+    SESA_SOCKET: "/run/sesa-jobs/agent.sock"    # the jobs socket (default of `sesa integrate gitlab-runner`)
+  before_script:
+    - |
+      if [ -z "${SESA_ID_TOKEN:-}" ]; then
+        echo "sesa: SESA_ID_TOKEN is empty: the job needs id_tokens (extend .sesa or use the component) and a GitLab version that supports them" >&2
+        exit 1
+      fi
+      if ! command -v "$SESA_BIN" >/dev/null 2>&1; then
+        echo "sesa: '$SESA_BIN' not found in the job container. The runner host must mount the static sesa binary (run 'sesa integrate gitlab-runner' on it), or set SESA_BIN." >&2
+        exit 1
+      fi
+      if [ ! -S "$SESA_SOCKET" ]; then
+        echo "sesa: socket '$SESA_SOCKET' not found. The runner host must mount the jobs socket directory read-only (run 'sesa integrate gitlab-runner' on it), or set SESA_SOCKET." >&2
+        exit 1
+      fi
+      "$SESA_BIN" --version
+
+# Generic job: run SESA_COMMAND with the fields of SESA_ITEM in its environment.
+#   SESA_ITEM     item name (or id) in the vault, required
+#   SESA_MAP      space separated ENV=field pairs, e.g. "DB_USER=username DB_PASS=password"
+#   SESA_REASON   text shown in the approval (optional)
+#   SESA_COMMAND  shell command line, required. GitLab expands $VARS in variable values: write $$VAR for a
+#                 variable that the command itself should expand.
+# The values reach only that command (output is masked); the id_token is removed from its environment.
+.sesa-run:
+  extends: .sesa
+  script:
+    - |
+      if [ -z "${SESA_ITEM:-}" ] || [ -z "${SESA_COMMAND:-}" ]; then
+        echo "sesa: SESA_ITEM and SESA_COMMAND must be set" >&2
+        exit 1
+      fi
+      set -- "$SESA_BIN" run --oidc-token-env SESA_ID_TOKEN --item "$SESA_ITEM"
+      for m in ${SESA_MAP:-}; do set -- "$@" --map "$m"; done
+      if [ -n "${SESA_REASON:-}" ]; then set -- "$@" --reason "$SESA_REASON"; fi
+      "$@" -- sh -c "$SESA_COMMAND"
+
+# OpenTofu / Terraform: the vault provider cannot use a Unix socket, `sesa run --vault-tcp` opens an ephemeral
+# loopback bridge for the duration of the command. Read secrets with `ephemeral "vault_kv_secret_v2"` (mount
+# "sesa"), never with a data source (it stores the value in the state). See docs/integration/terraform.md.
+# Needs the jobs Vault socket (jobs_vault_socket) and an image that contains tofu (or terraform: SESA_IAC).
+.sesa-tofu:
+  extends: .sesa
+  variables:
+    SESA_IAC: "tofu"                             # or "terraform"
+    SESA_VAULT_SOCKET: "/run/sesa-jobs/vault.sock"
+    VAULT_CLIENT_TIMEOUT: "300"                  # the first read waits for the approval
+    TF_IN_AUTOMATION: "true"
+    TF_INPUT: "0"
+    TF_PLUGIN_CACHE_DIR: "$CI_PROJECT_DIR/.plugin-cache"
+  cache:
+    key: sesa-iac-plugins
+    paths:
+      - .plugin-cache/
+  before_script:
+    - !reference [.sesa, before_script]
+    - |
+      if [ ! -S "$SESA_VAULT_SOCKET" ]; then
+        echo "sesa: Vault socket '$SESA_VAULT_SOCKET' not found. Set jobs_vault_socket in the relay's [relay] section and re-run 'sesa integrate gitlab-runner'." >&2
+        exit 1
+      fi
+      mkdir -p "$TF_PLUGIN_CACHE_DIR"
+  script:
+    - '"$SESA_BIN" run --oidc-token-env SESA_ID_TOKEN --vault-tcp -- "$SESA_IAC" init'
+    - '"$SESA_BIN" run --oidc-token-env SESA_ID_TOKEN --vault-tcp -- "$SESA_IAC" plan -out=plan.tfplan'
+  # plan.tfplan can contain values: keep it out of artifacts, or encrypt it.
+
+.sesa-terraform:
+  extends: .sesa-tofu
+  variables:
+    SESA_IAC: "terraform"
+
+# Apply: same as .sesa-tofu, but apply with -auto-approve. Restrict it to protected branches with `rules:`.
+.sesa-tofu-apply:
+  extends: .sesa-tofu
+  script:
+    - '"$SESA_BIN" run --oidc-token-env SESA_ID_TOKEN --vault-tcp -- "$SESA_IAC" init'
+    - '"$SESA_BIN" run --oidc-token-env SESA_ID_TOKEN --vault-tcp -- "$SESA_IAC" apply -auto-approve'

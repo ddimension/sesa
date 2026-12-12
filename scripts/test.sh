@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
 cd "$(dirname "$SCRIPT_DIR")"
+# GitLab CI template validation (offline, cheap)
+if ! out="$("$SCRIPT_DIR/check-gitlab-templates.sh" 2>&1)"; then echo "$out" >&2; exit 1; fi
 if cargo nextest --version >/dev/null 2>&1; then
   if [ "$#" -eq 0 ]; then set -- --workspace; fi
   cargo nextest run --no-fail-fast "$@"

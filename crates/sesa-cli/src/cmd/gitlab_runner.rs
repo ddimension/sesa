@@ -272,7 +272,10 @@ pub fn line_diff(old: &str, new: &str) -> String {
 /// API socket, pattern B (`secrets: vault:`, GitLab Premium or Ultimate).
 pub fn job_snippets(plan: &Plan, audience: &str, issuer: &str) -> String {
     let mut s = format!(
-        r#"# Pattern A (every GitLab tier): the job asks sesa itself.
+        r#"# Ready-made template and CI/CD component (no copy-paste): contrib/gitlab in the sesa repository,
+# docs/integration/gitlab-ci.md ("include:" the template and `extends: .sesa-run`).
+#
+# Pattern A (every GitLab tier): the job asks sesa itself.
 deploy:
   id_tokens:
     SESA_ID_TOKEN:

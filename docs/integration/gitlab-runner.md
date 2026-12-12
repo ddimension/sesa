@@ -74,6 +74,7 @@ It checks the relay (running, paired, a live upstream, the jobs socket; the issu
 Comments and everything else stay; the file is backed up (`config.toml.sesa-backup-<time>`), replaced atomically and keeps its mode and owner; a second run changes nothing. A conflicting entry (the container path already mounted from elsewhere, another `SESA_SOCKET`) leaves that runner untouched and is reported; a volume that is not read-only is kept but warned about (a read-write mount would let a container replace sockets or the binary). The runner is **not restarted**: it re-reads `config.toml` every few seconds (`sudo gitlab-runner restart` forces it). Shell and other executors are skipped.
 
 ## 4. Pattern A in `.gitlab-ci.yml`
+The [CI template and component](gitlab-ci.md#ci-template-and-component-h3) provide these jobs ready-made (`include:` and `extends: .sesa-run`); the plain snippets:
 ```yaml
 deploy:
   id_tokens:

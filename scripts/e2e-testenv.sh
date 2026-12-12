@@ -82,12 +82,21 @@ for l in sys.stdin:
     mkdir -p "$SESA_RELEASE_ROOT/cache/tofu-plugins"
     TOFU_ENV=(-v "$(command -v tofu):/usr/local/bin/tofu:ro" -v "$SESA_RELEASE_ROOT/cache/tofu-plugins:/tofu-plugins-ro:ro")
   fi
-  exec docker run --rm --network host "${RELAY_ENV[@]}" "${JOBS_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" \
+  # GitLab CI template (H3): the script of the template's generic job (.sesa-run, before_script + script, extends
+  # resolved) is extracted here and run by the emulated job inside the container; without PyYAML it is skipped.
+  H3_ENV=()
+  H3_JOB="$(mktemp "${TMPDIR:-/tmp}/sesa-h3-job.XXXXXX")"
+  trap 'rm -f "$H3_JOB"' EXIT
+  if "$ROOT/scripts/check-gitlab-templates.sh" --extract contrib/gitlab/templates/sesa.yml .sesa-run >"$H3_JOB" 2>/dev/null && [ -s "$H3_JOB" ]; then
+    H3_ENV=(-v "$H3_JOB:/h3-job.sh:ro")
+  fi
+  docker run --rm --network host "${RELAY_ENV[@]}" "${JOBS_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" "${H3_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
     -e "SESA_BINDIR=/t/$PROFILE" -e "SESA_PROBE_EXE=/t/${exe#"$CARGO_TARGET_DIR"/}" \
     debian:trixie-slim bash /e2e.sh
+  exit $?
 fi
 
 # ---------------- inside the container ----------------
@@ -1197,6 +1206,41 @@ EOS
   check "runner jobs: the job's request reaches the hub as a workload through the jobs socket (approval shows listener jobs, gateway host, claims)" bash -c "$(declare -f desk_decide); DS='$DS'; desk_decide 10m '$RO/run.json' && j=\$(tr -d ' \n' <'$RO/run.json') && echo \"\$j\" | grep -q '\"listener\":\"jobs\"' && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-hub-gw\"' && echo \"\$j\" | grep -q '\"ref_protected\":\"true\"'" || rdiag x "$RO/run.json"
   wait $RJ; local rcj=$?
   check "runner jobs: the job process (other uid) got the value; the token is not in the child's environment" bash -c "[ $rcj -eq 0 ] && grep -q '$want' '$RO/run.out' && grep -q 'jwt-not-in-child' '$RO/run.out'"
+  # 1b. GitLab CI template (H3): the script of the template's generic job (.sesa-run: sanity checks + `sesa run
+  # --oidc-token-env SESA_ID_TOKEN --item ... --map ...`, extracted from contrib/gitlab/templates/sesa.yml) run as the job uid
+  if [ -s /h3-job.sh ]; then
+    rssh "cat > /tmp/e2e-h3-job.sh; chmod 644 /tmp/e2e-h3-job.sh" </h3-job.sh >/dev/null 2>&1
+    rssh "cat > /tmp/e2e-h3-run.sh; chmod 755 /tmp/e2e-h3-run.sh" >/dev/null 2>&1 <<'EOS'
+#!/bin/sh
+# emulated job environment of the template: the variables GitLab sets from id_tokens and the job's `variables:`
+SESA_ID_TOKEN=$(cat /tmp/e2e-job.jwt); export SESA_ID_TOKEN
+export SESA_NO_AUTOSTART=1 SESA_BIN=/opt/sesa-job/run SESA_SOCKET=/tmp/sesa-jobs-e2e/agent.sock
+export SESA_ITEM="DB prod (test)" SESA_MAP="X=username" SESA_REASON="e2e-h3-template"
+export SESA_COMMAND='printf %s "$X" | sha256sum; test -z "${SESA_ID_TOKEN:-}" && echo jwt-not-in-child'
+case "$1" in
+  ok) ;;
+  nosock) SESA_SOCKET=/nonexistent/agent.sock ;;
+  nobin) SESA_BIN=/nonexistent/sesa ;;
+  notoken) SESA_ID_TOKEN= ;;
+  nocmd) SESA_COMMAND= ;;
+esac
+export SESA_BIN SESA_SOCKET SESA_ID_TOKEN SESA_COMMAND
+exec sh -e /tmp/e2e-h3-job.sh
+EOS
+    rssh "$JU /tmp/e2e-h3-run.sh ok" >"$RO/h3.out" 2>"$RO/h3.err" &
+    local HJ=$!
+    desk_decide 10m "$RO/h3.json" >/dev/null 2>&1 &
+    local HA=$!
+    wait $HJ; local rch=$?; kill $HA 2>/dev/null; wait $HA 2>/dev/null
+    check "template job: the extracted .sesa-run script ran as the job uid (sesa --version, socket checks, sesa run with item and map), got the value, the token is not in the child's environment" bash -c "[ $rch -eq 0 ] && grep -q '$want' '$RO/h3.out' && grep -q 'jwt-not-in-child' '$RO/h3.out'" || { echo "---- h3 stderr:" >&2; head -c 600 "$RO/h3.err" >&2; }
+    for c in nosock:"socket '/nonexistent/agent.sock' not found" nobin:"'/nonexistent/sesa' not found" notoken:"SESA_ID_TOKEN is empty" nocmd:"SESA_ITEM and SESA_COMMAND must be set"; do
+      rssh "$JU /tmp/e2e-h3-run.sh ${c%%:*}" >"$RO/h3-${c%%:*}.out" 2>&1; local rcn=$?
+      check "template job: ${c%%:*} fails fast with a clear message" bash -c "[ $rcn -ne 0 ] && grep -qF \"${c#*:}\" '$RO/h3-${c%%:*}.out'" || { echo "---- h3 ${c%%:*} output:" >&2; head -c 400 "$RO/h3-${c%%:*}.out" >&2; }
+    done
+    rssh "rm -f /tmp/e2e-h3-job.sh /tmp/e2e-h3-run.sh" >/dev/null 2>&1
+  else
+    skip "template job (the extracted script is not available: PyYAML missing on the host)"
+  fi
   # 2. a bearer-token hello on the jobs socket is refused by the relay
   rssh "$JU /tmp/e2e-job-run.sh bearer" >"$RO/bearer.out" 2>&1
   check "runner jobs: a bearer token on the jobs socket is refused (CI job tokens only)" bash -c "grep -q 'CI job tokens only' '$RO/bearer.out'" || { echo "---- bearer output:" >&2; head -c 500 "$RO/bearer.out" >&2; }
