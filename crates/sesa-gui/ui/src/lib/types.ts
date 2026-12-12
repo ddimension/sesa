@@ -930,6 +930,38 @@ export interface InboxEntry {
   proposal?: NewItemSpec | null;
   /** Staged attachment: size in bytes (the content is never shown). */
   attachment_size?: number | null;
+  /** The automatic grant of the creating agent, if one exists (ADR 0032). */
+  auto_grant?: AutoGrantInfo | null;
+  /** `[inbox] auto_grant` and `existing_item_grant_expiry` as the daemon runs them. */
+  auto_grant_setting?: AutoGrantSetting | null;
+}
+
+export type AutoGrantMode = 'unlimited' | 'until_placed' | 'off';
+
+export interface AutoGrantSetting {
+  mode: AutoGrantMode;
+  existing_expiry_secs: number;
+}
+
+/** Summary of the automatic grant of an inbox entry (no values). */
+export interface AutoGrantInfo {
+  grant_id: Id;
+  status: GrantStatus;
+  /** `null` = no time limit. */
+  expires_at?: string | null;
+  confirm_each_use?: boolean;
+  output_mode: OutputMode;
+  bindings: Bindings;
+  /** One-line rendering of the bindings (empty = unrestricted). */
+  bindings_summary?: string;
+}
+
+/** The approver's decision about the automatic grant while placing (ADR 0032). */
+export interface AutoGrantAdjust {
+  keep: boolean;
+  /** `unlimited` or `<n>[smhd]`, counted from now; absent = unchanged. */
+  expires_in?: string;
+  confirm_each_use?: boolean;
 }
 
 export interface ItemEdits {
@@ -952,6 +984,8 @@ export interface Placement {
   /** Stores the item policy with the placed item. */
   confirm?: 'always' | 'off' | null;
   edits?: ItemEdits;
+  /** What happens to the creating agent's automatic grant (absent = per `[inbox] auto_grant`). */
+  auto_grant?: AutoGrantAdjust;
 }
 
 export interface FolderInfo { id: Id; name: string }

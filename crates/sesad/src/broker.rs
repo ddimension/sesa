@@ -81,6 +81,38 @@ fn new_bindings(b: Option<Bindings>, opts: &ApproverGrantOpts) -> Bindings {
     b
 }
 
+/// The bindings the approval dialog suggests for a new grant of `caller`: the container (local,
+/// inspected callers; compose service, else devcontainer, else image), the relay host of a
+/// remote caller (via [`new_bindings`]) and the project root of the agent. The automatic
+/// grant of an agent-created secret uses the same bindings (ADR 0032).
+pub(crate) fn suggested_bindings(
+    caller: &sesa_core::model::CallerContext,
+    project: Option<&std::path::Path>,
+) -> Bindings {
+    let opts = ApproverGrantOpts {
+        remote_host: if caller.remote {
+            caller.host.clone()
+        } else {
+            None
+        },
+        ..ApproverGrantOpts::default()
+    };
+    let b = Bindings {
+        cwd_prefix: project.map(std::path::Path::to_path_buf),
+        container: if caller.remote {
+            None
+        } else {
+            caller
+                .container
+                .as_ref()
+                .filter(|k| !k.reported)
+                .and_then(|k| k.suggested_binding())
+        },
+        ..Bindings::default()
+    };
+    new_bindings(Some(b), &opts)
+}
+
 /// What the broker remembers about an access request.
 #[derive(Debug, Clone)]
 pub struct AccessCtx {

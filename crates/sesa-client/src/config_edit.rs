@@ -648,6 +648,7 @@ fn attribute(e: &ConfigError, changed: &[&str]) -> Vec<FieldError> {
         ConfigError::Policy(PolicyError::VerifyRate) => vec!["policy.verify_max_per_hour"],
         ConfigError::Policy(_) => vec!["policy.default_renew_secs", "policy.max_renew_secs"],
         ConfigError::UnknownInboxAccount(_) => vec!["inbox.account"],
+        ConfigError::BadInbox(_) => vec!["inbox.existing_item_grant_expiry"],
         _ => vec![],
     };
     let hit: Vec<FieldError> = candidates

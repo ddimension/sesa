@@ -21,6 +21,8 @@
     type PlaceForm,
   } from '../lib/inbox';
   import type { AccountPlacements, InboxEntry, ListedItem } from '../lib/types';
+  import { buildAutoGrant, defaultGrantForm, type GrantForm } from '../lib/autoGrant';
+  import AutoGrantSection from './AutoGrantSection.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import PlacementPicker from './PlacementPicker.svelte';
 
@@ -44,6 +46,7 @@
   let target = $state<ListedItem | null>(null);
   let form = $state<PlaceForm>(initialForm(e, []));
   const fieldCount = e.proposal?.fields?.length ?? 0;
+  let grant = $state<GrantForm>(defaultGrantForm(e));
   let confirmReplace = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -79,7 +82,10 @@
     busy = true;
     error = null;
     try {
-      const placed = await api.inboxPlace(e.secret.secret_id, isNew ? buildPlacement(e, form) : {});
+      const placement = isNew ? buildPlacement(e, form) : {};
+      const ag = buildAutoGrant(e, grant);
+      if (ag) placement.auto_grant = ag;
+      const placed = await api.inboxPlace(e.secret.secret_id, placement);
       ondone(placed.notes ?? []);
     } catch (x) {
       error = String(x);
@@ -135,7 +141,7 @@
           <label class="check warn"><input type="checkbox" bind:checked={confirmReplace} /> I confirm: replace the current value of this field</label>
         {/if}
       </div>
-      <p class="muted">The target item is only changed when you save. The agent's grant keeps working.</p>
+      <p class="muted">The target item is only changed when you save.</p>
     {:else if options.length === 0}
       <p class="banner warn" role="status">No unlocked account. Unlock an account under Servers &amp; Accounts, then try again.</p>
     {:else}
@@ -184,9 +190,11 @@
         <div><button type="button" class="small" onclick={addField}>Add field</button></div>
       </div>
       <p class="muted">
-        The secret itself (<span class="mono">{selectorLabel(e.secret.selector)}</span>) is stored as proposed; the agent's grant follows the item.
+        The secret itself (<span class="mono">{selectorLabel(e.secret.selector)}</span>) is stored as proposed; the agent's grant (if kept) follows the item.
       </p>
     {/if}
+
+    {#if !loading && !loadError}<AutoGrantSection entries={[e]} bind:form={grant} disabled={busy} idp="pg" />{/if}
 
     {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
     <div class="actions">

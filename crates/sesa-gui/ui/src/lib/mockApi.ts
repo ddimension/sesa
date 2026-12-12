@@ -27,6 +27,7 @@ import type {
   AccountPlacements,
   ApprovalContext,
   DaemonVersionStatus,
+  AutoGrantMode,
   InboxEntry,
   PlacedItem,
   Placement,
@@ -1331,7 +1332,27 @@ export class MockApi implements Api {
   restartDaemon = async (): Promise<void> => {
     this.mismatch = false;
   };
-  inboxList = async (): Promise<InboxEntry[]> => (this.q.has('emptyinbox') ? [] : this.inbox.slice());
+  // `&ag=until_placed|off` changes `[inbox] auto_grant` of the mock daemon (ADR 0032).
+  inboxList = async (): Promise<InboxEntry[]> => {
+    if (this.q.has('emptyinbox')) return [];
+    const mode = (this.q.get('ag') ?? 'unlimited') as AutoGrantMode;
+    return this.inbox.map((e) => ({
+      ...e,
+      auto_grant:
+        mode === 'off'
+          ? null
+          : {
+              grant_id: e.secret.grant_id ?? `grant-${e.secret.secret_id}`,
+              status: 'active' as const,
+              expires_at: null,
+              confirm_each_use: false,
+              output_mode: 'masked' as const,
+              bindings: { cwd_prefix: '/home/user/projects/customer-analytics-platform', anchor_exe: null, host: null },
+              bindings_summary: 'cwd=/home/user/projects/customer-analytics-platform',
+            },
+      auto_grant_setting: { mode, existing_expiry_secs: 86400 },
+    }));
+  };
   // `&pl=single` (one writable collection among read-only ones) / `&pl=empty` (only read-only ones)
   placementOptions = async (account?: string): Promise<AccountPlacements[]> => {
     const pl = this.q.get('pl');

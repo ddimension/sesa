@@ -542,7 +542,8 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
                     eprintln!(
                         "sesa: captured secret {} (grant {}, {})",
                         c.secret_id,
-                        c.grant_id,
+                        c.grant_id
+                            .map_or_else(|| "none".to_owned(), |g| g.to_string()),
                         crate::cmd::secret::status_name(c.status)
                     );
                 }

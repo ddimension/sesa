@@ -2918,6 +2918,170 @@ async fn cli_secret_new_list_and_inbox_commands() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inbox_place_adjusts_the_automatic_grant() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let ap = env.approver().await;
+    let new = |name: &'static str| {
+        let t = t.clone();
+        let env = &env;
+        async move {
+            let o = env
+                .out(&[
+                    "--json",
+                    "secret",
+                    "new",
+                    "--name",
+                    name,
+                    "--purpose",
+                    "p",
+                    "--token-file",
+                    &t,
+                ])
+                .await;
+            assert!(o.status.success(), "{}", text(&o.stderr));
+            let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            (
+                j["secret_id"].as_str().unwrap().to_owned(),
+                j["grant_id"].as_str().unwrap().to_owned(),
+            )
+        }
+    };
+    let grant = |gid: String| {
+        let ap = &ap;
+        async move {
+            ap.list_all_grants()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|g| g.id.to_string() == gid)
+                .unwrap()
+        }
+    };
+    // the list shows the grant column
+    let (s1, g1) = new("adj one").await;
+    let o = env.out(&["inbox", "list"]).await;
+    assert!(text(&o.stdout).contains("AGENT ACCESS") && text(&o.stdout).contains("unlimited"));
+    // contradicting flags are refused before anything happens
+    let o = env
+        .out(&[
+            "inbox",
+            "place",
+            &s1,
+            "--personal",
+            "--grant",
+            "revoke",
+            "--grant-confirm",
+        ])
+        .await;
+    assert!(!o.status.success());
+    assert!(
+        text(&o.stderr).contains("--grant keep"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 1);
+    // keep with expiry and confirmation
+    let o = env
+        .out(&[
+            "inbox",
+            "place",
+            &s1,
+            "--personal",
+            "--grant",
+            "keep",
+            "--grant-expires",
+            "1h",
+            "--grant-confirm",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let g = grant(g1).await;
+    assert!(g.expires_at.is_some() && g.confirm_each_use);
+    assert_eq!(g.status, sesa_core::model::GrantStatus::Active);
+    // revoke
+    let (s2, g2) = new("adj two").await;
+    let o = env
+        .out(&["inbox", "place", &s2, "--personal", "--grant", "revoke"])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(
+        grant(g2).await.status,
+        sesa_core::model::GrantStatus::Revoked
+    );
+    // bulk: one choice for all entries; the review names it
+    let (_, g3) = new("adj three").await;
+    let (_, g4) = new("adj four").await;
+    let o = env
+        .out(&[
+            "inbox",
+            "place",
+            "--all",
+            "--personal",
+            "--grant",
+            "keep",
+            "--grant-expires",
+            "never",
+            "--dry-run",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("agent grant: keep"),
+        "{}",
+        text(&o.stdout)
+    );
+    let o = env
+        .out(&[
+            "inbox",
+            "place",
+            "--all",
+            "--personal",
+            "--yes",
+            "--grant",
+            "revoke",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    for g in [g3, g4] {
+        assert_eq!(
+            grant(g).await.status,
+            sesa_core::model::GrantStatus::Revoked
+        );
+    }
+    // an existing item: the grant is kept with the configured expiry (default 1d)
+    let o = env
+        .out(&[
+            "--json",
+            "secret",
+            "new",
+            "--existing",
+            "demo-login",
+            "--target-field",
+            "password",
+            "--purpose",
+            "p",
+            "--token-file",
+            &t,
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let (sid, gid) = (
+        j["secret_id"].as_str().unwrap().to_owned(),
+        j["grant_id"].as_str().unwrap().to_owned(),
+    );
+    let o = env.out(&["inbox", "place", &sid]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let g = grant(gid).await;
+    let left = g.expires_at.unwrap() - chrono::Utc::now();
+    assert!(
+        left > chrono::Duration::hours(23) && left <= chrono::Duration::hours(24),
+        "{left}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn version_mismatch_warns_on_stderr_once() {
     let env = Env::start_version(Some("0.0.1+old")).await;
     let o = env.out(&["status"]).await;

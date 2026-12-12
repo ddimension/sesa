@@ -137,11 +137,14 @@ The socket is created with mode 0600 inside a 0700 directory. A stale socket fil
 [inbox]
 account = "home"          # default: the default account; its PERSONAL vault holds the folder
 max_open_per_agent = 20   # open (not yet placed) entries per agent
+auto_grant = "unlimited"  # grant of the creating agent: unlimited | until_placed | off (ADR 0032)
+existing_item_grant_expiry = "1d"   # expiry preselected for proposals against existing items (1m..30d)
 ```
 
 - The folder `sesa inbox` is created in the personal vault of the inbox account on first use. Creating a secret needs that account unlocked; otherwise `create_secret` fails with `locked` (no entry is written).
 - Entries are ordinary Vaultwarden ciphers: list and place them with `sesa inbox list|place|discard` ([cli.md](cli.md)). Anything you place by hand in another client must remove the `sesa_inbox` field.
 - Clean-up of stale entries: `sesa inbox list` shows agent and age; `sesa inbox discard <id>` deletes the cipher permanently and revokes its grants. A full per-agent inbox answers `rate_limited`.
+- **Access of the creating agent ([ADR 0032](adr/0032-adjustable-inbox-auto-grant.md)).** `auto_grant = "unlimited"` (default) gives the agent an unlimited, masked grant that stays after placement; `"until_placed"` revokes it when the entry is placed unless the approver keeps it in the place dialog (`sesa inbox place --grant keep`); `"off"` creates no grant, the agent gets only the `secret_id` and every use needs the normal approval. The grant is bound like an approval would bind it (project root, relay host, container of the caller). The place dialog and `sesa inbox place` let the approver keep or revoke it and set an expiry and "confirm each use"; `existing_item_grant_expiry` (default `1d`) is preselected for proposals against existing items. Both keys are guarded configuration ([ADR 0024](adr/0024-guarded-configuration-changes.md)): loosening (`off` -> `until_placed` -> `unlimited`, a longer expiry) waits for a confirmation, tightening applies at once.
 - Changes apply on `SIGHUP` like the rest of the configuration.
 
 ### Quickstart from zero (real Vaultwarden)

@@ -89,7 +89,8 @@ pub struct CaptureSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedSecret {
     pub secret_id: SecretId,
-    pub grant_id: GrantId,
+    /// `None` when `[inbox] auto_grant = "off"` (ADR 0032).
+    pub grant_id: Option<GrantId>,
     pub status: SecretStatus,
     pub selector: String,
     pub item_name: String,

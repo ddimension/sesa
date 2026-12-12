@@ -14,6 +14,8 @@ use sesa_backend::{
     BackendError, BackendStatus, CreateItem, FolderInfo, ItemSummary, MoveItem, UpdateItem,
     VaultBackend,
 };
+use sesa_core::config::AutoGrant;
+use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, SecretId};
 use sesa_core::item_ref::{ItemKey, ItemRef, ItemRefInput};
 use sesa_core::mapping::{EnvName, Mapping, MappingEntry, auto_target};
@@ -26,8 +28,8 @@ use sesa_core::secret::{
 };
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::{
-    AccountPlacements, ErrorCode, Event, InboxEntry, ItemEdits, Placement, Response, SecretInfo,
-    SecretStatus, SecretValue,
+    AccountPlacements, AutoGrantAdjust, AutoGrantInfo, AutoGrantSetting, ErrorCode, Event,
+    InboxEntry, ItemEdits, Placement, Response, SecretInfo, SecretStatus, SecretValue,
 };
 use uuid::Uuid;
 
@@ -37,6 +39,34 @@ use crate::{Inner, bad, err, internal};
 
 /// Granted-by text of the automatic grant of an agent-created secret.
 pub const GRANTED_BY: &str = "sesa (agent-created secret)";
+
+/// What happens to the automatic grant of an inbox entry when it is placed (ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrantPlan {
+    /// Leave the grant as it is.
+    Leave,
+    Revoke,
+    /// Keep the grant; `expires_in` `None` = unchanged expiry.
+    Keep {
+        expires_in: Option<GrantDuration>,
+        confirm_each_use: bool,
+    },
+}
+
+/// The approver's decision, or the behaviour of `[inbox] auto_grant` when there is none.
+pub(crate) fn plan_grant(adjust: Option<&AutoGrantAdjust>, mode: AutoGrant) -> GrantPlan {
+    match adjust {
+        Some(a) if a.keep => GrantPlan::Keep {
+            expires_in: a.expires_in,
+            confirm_each_use: a.confirm_each_use,
+        },
+        Some(_) => GrantPlan::Revoke,
+        None => match mode {
+            AutoGrant::UntilPlaced => GrantPlan::Revoke,
+            AutoGrant::Unlimited | AutoGrant::Off => GrantPlan::Leave,
+        },
+    }
+}
 
 /// One secret found in a vault item.
 #[derive(Debug, Clone)]
@@ -692,57 +722,70 @@ impl Inner {
             Ok(x) => x,
             Err(e) => return backend_err(&e),
         };
-        // --- automatic grant ---
-        let tsel = if detail_kind == "new" {
-            sel.clone()
+        // --- automatic grant (ADR 0009, 0032) ---
+        let mode = self.cfg().inbox.auto_grant;
+        let grant: Option<Grant> = if mode == AutoGrant::Off {
+            None
         } else {
-            meta.target_field
-                .as_deref()
-                .and_then(|f| f.parse().ok())
-                .unwrap_or_else(|| sel.clone())
-        };
-        let target_name =
-            match auto_target(&grant_prefix, &tsel).or_else(|_| EnvName::new("SECRET")) {
-                Ok(t) => t,
+            let tsel = if detail_kind == "new" {
+                sel.clone()
+            } else {
+                meta.target_field
+                    .as_deref()
+                    .and_then(|f| f.parse().ok())
+                    .unwrap_or_else(|| sel.clone())
+            };
+            let target_name =
+                match auto_target(&grant_prefix, &tsel).or_else(|_| EnvName::new("SECRET")) {
+                    Ok(t) => t,
+                    Err(e) => return bad(e.to_string()),
+                };
+            let mapping = match Mapping::new(vec![MappingEntry {
+                target: target_name,
+                selector: grant_sel,
+            }]) {
+                Ok(m) => m,
                 Err(e) => return bad(e.to_string()),
             };
-        let mapping = match Mapping::new(vec![MappingEntry {
-            target: target_name,
-            selector: grant_sel,
-        }]) {
-            Ok(m) => m,
-            Err(e) => return bad(e.to_string()),
+            let g = Grant {
+                id: GrantId::new(),
+                agent_id,
+                item: ResolvedItem {
+                    item_ref,
+                    display_name: summary.name.clone(),
+                },
+                mapping,
+                reason: if purpose.is_empty() {
+                    "agent-created secret".into()
+                } else {
+                    purpose.clone()
+                },
+                granted_at: now,
+                granted_by: GRANTED_BY.into(),
+                expires_at: None,
+                once: false,
+                uses: 0,
+                last_access_at: None,
+                // The bindings the approval dialog would suggest for this caller.
+                bindings: crate::broker::suggested_bindings(
+                    caller,
+                    agent
+                        .project
+                        .as_deref()
+                        .or(agent.bindings.cwd_prefix.as_deref()),
+                ),
+                status: GrantStatus::Active,
+                output_mode: OutputMode::Masked,
+                command_pattern: None,
+                secret_id: Some(id),
+                kind: sesa_core::model::GrantKind::Secret,
+                confirm_each_use: false,
+            };
+            if let Err(e) = self.store.put_grant(&g) {
+                return internal(&e);
+            }
+            Some(g)
         };
-        let grant = Grant {
-            id: GrantId::new(),
-            agent_id,
-            item: ResolvedItem {
-                item_ref,
-                display_name: summary.name.clone(),
-            },
-            mapping,
-            reason: if purpose.is_empty() {
-                "agent-created secret".into()
-            } else {
-                purpose.clone()
-            },
-            granted_at: now,
-            granted_by: GRANTED_BY.into(),
-            expires_at: None,
-            once: false,
-            uses: 0,
-            last_access_at: None,
-            bindings: sesa_core::model::Bindings::default(),
-            status: GrantStatus::Active,
-            output_mode: OutputMode::Masked,
-            command_pattern: None,
-            secret_id: Some(id),
-            kind: sesa_core::model::GrantKind::Secret,
-            confirm_each_use: false,
-        };
-        if let Err(e) = self.store.put_grant(&grant) {
-            return internal(&e);
-        }
         let kind = if origin == SecretOrigin::Captured {
             AuditKind::SecretCaptured
         } else {
@@ -750,30 +793,38 @@ impl Inner {
         };
         let mut ev = self.ev(kind);
         ev.agent_id = Some(agent_id);
-        ev.grant_id = Some(grant.id);
+        ev.grant_id = grant.as_ref().map(|g| g.id);
         ev.item = Some(item_name.clone());
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
-            "secret_id={id} selector={sel} origin={origin} kind={detail_kind}{}{}",
+            "secret_id={id} selector={sel} origin={origin} kind={detail_kind} auto_grant={mode}{}{}",
             spec_text.map(|s| format!(" spec={s}")).unwrap_or_default(),
             source_path
                 .map(|p| format!(" source={p}"))
                 .unwrap_or_default()
         ));
         self.audit.record(ev);
-        let _ = self.events.send(Event::GrantChanged {
-            grant_id: grant.id,
-            status: grant.status,
-        });
-        self.mirror(MirrorJob::grant(grant.id, Cause::Created));
+        if let Some(g) = &grant {
+            let _ = self.events.send(Event::GrantChanged {
+                grant_id: g.id,
+                status: g.status,
+            });
+            self.mirror(MirrorJob::grant(g.id, Cause::Created));
+        }
         let _ = self.events.send(Event::InboxChanged);
         Response::SecretCreated {
             secret_id: id,
-            grant_id: grant.id,
+            grant_id: grant.as_ref().map(|g| g.id),
             selector: sel.to_string(),
             item_name,
             status: SecretStatus::Inbox,
             origin,
+            hint: grant.is_none().then(|| {
+                format!(
+                    "no automatic grant ([inbox] auto_grant = off): request access with the \
+                     secret id {id}; every use needs an approval"
+                )
+            }),
         }
     }
 
@@ -857,8 +908,26 @@ impl Inner {
         Response::Secrets { secrets: out }
     }
 
+    /// The automatic grant of a secret (latest live one made by sesa), if any.
+    fn auto_grant_of(&self, id: SecretId) -> Option<Grant> {
+        self.store
+            .all_grants()
+            .ok()?
+            .into_iter()
+            .filter(|g| g.secret_id == Some(id) && g.granted_by == GRANTED_BY)
+            .filter(|g| g.status == GrantStatus::Active)
+            .max_by_key(|g| g.granted_at)
+    }
+
     pub(crate) async fn inbox_list(&self) -> Response {
         self.refresh_all_secrets().await;
+        let setting = {
+            let c = self.cfg();
+            AutoGrantSetting {
+                mode: c.inbox.auto_grant,
+                existing_expiry_secs: c.inbox.existing_expiry_secs().unwrap_or(86_400),
+            }
+        };
         let mut entries = Vec::new();
         let mut all: Vec<SecretEntry> = self
             .secrets
@@ -904,6 +973,7 @@ impl Inner {
                 }
                 _ => None,
             };
+            let auto = self.auto_grant_of(e.id);
             let grant = self.secret_grant(e.id).map(|g| g.id);
             let attachment_size = match e.line.selector.parse::<FieldSelector>() {
                 Ok(sel) if sel.is_attachment() => {
@@ -930,6 +1000,16 @@ impl Inner {
                 target_field: m.target_field.clone(),
                 proposal,
                 attachment_size,
+                auto_grant: auto.map(|g| AutoGrantInfo {
+                    grant_id: g.id,
+                    status: g.status,
+                    expires_at: g.expires_at,
+                    confirm_each_use: g.confirm_each_use,
+                    output_mode: g.output_mode,
+                    bindings_summary: g.bindings.summary(),
+                    bindings: g.bindings,
+                }),
+                auto_grant_setting: Some(setting),
             });
         }
         Response::Inbox { entries }
@@ -1079,6 +1159,11 @@ impl Inner {
         secret_id: SecretId,
         placement: Placement,
     ) -> Response {
+        if let Some(a) = &placement.auto_grant
+            && let Err(m) = self.check_adjust(a)
+        {
+            return bad(m);
+        }
         let _op = self.op_lock.lock().await;
         let Some(e) = self.lookup_secret(secret_id).await else {
             return err(ErrorCode::NotFound, "no such secret");
@@ -1123,10 +1208,13 @@ impl Inner {
                 self.repoint_grant(g, &item_ref, &summary.name, &selector);
             }
         }
+        // The automatic grant, only after the placement succeeded.
+        let plan = plan_grant(placement.auto_grant.as_ref(), self.cfg().inbox.auto_grant);
+        let grant_note = self.apply_grant_plan(secret_id, plan, placement.auto_grant.is_some());
         let mut ev = self.ev(AuditKind::SecretPlaced);
         ev.agent_id = meta.agent_id;
         ev.item = Some(item_name.clone());
-        ev.detail = Some(format!("secret_id={secret_id} {detail}"));
+        ev.detail = Some(format!("secret_id={secret_id} {detail}{grant_note}"));
         self.audit.record(ev);
         let _ = self.events.send(Event::InboxChanged);
         Response::Placed {
@@ -1134,6 +1222,114 @@ impl Inner {
             item_id,
             item_name,
             notes,
+        }
+    }
+
+    /// Validation of an adjustment before anything is placed.
+    fn check_adjust(&self, a: &AutoGrantAdjust) -> Result<(), String> {
+        match a.expires_in {
+            Some(GrantDuration::Once) => {
+                Err("the automatic grant cannot be limited to one use".into())
+            }
+            Some(d @ GrantDuration::For(_)) if a.keep => self
+                .cfg()
+                .policy
+                .check_duration(d)
+                .map_err(|e| e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies the plan to the automatic grants of the secret (the ones sesa made; grants an
+    /// approver created later are not touched). Returns a text for the placement audit event.
+    fn apply_grant_plan(&self, secret_id: SecretId, plan: GrantPlan, explicit: bool) -> String {
+        if plan == GrantPlan::Leave {
+            return String::new();
+        }
+        let now = self.clock.now();
+        let source = if explicit {
+            "adjusted at placement"
+        } else {
+            "until_placed"
+        };
+        let grants: Vec<Grant> = self
+            .store
+            .all_grants()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|g| {
+                g.secret_id == Some(secret_id)
+                    && g.granted_by == GRANTED_BY
+                    && g.status == GrantStatus::Active
+            })
+            .collect();
+        let mut n = 0;
+        for mut g in grants {
+            match plan {
+                GrantPlan::Leave => {}
+                GrantPlan::Revoke => {
+                    if self.revoke_grant(g.id, source, true) {
+                        n += 1;
+                    }
+                }
+                GrantPlan::Keep {
+                    expires_in,
+                    confirm_each_use,
+                } => {
+                    let mut changed = Vec::new();
+                    match expires_in {
+                        Some(GrantDuration::For(secs)) => {
+                            g.expires_at = Some(
+                                now + chrono::Duration::seconds(
+                                    i64::try_from(secs).unwrap_or(i64::MAX / 1000),
+                                ),
+                            );
+                            g.once = false;
+                            changed.push("expires");
+                        }
+                        Some(GrantDuration::Unlimited) => {
+                            g.expires_at = None;
+                            g.once = false;
+                            changed.push("expires");
+                        }
+                        Some(GrantDuration::Once) | None => {}
+                    }
+                    if g.confirm_each_use != confirm_each_use {
+                        g.confirm_each_use = confirm_each_use;
+                        changed.push("confirm_each_use");
+                    }
+                    if self.store.put_grant(&g).is_err() {
+                        continue;
+                    }
+                    let mut ev = self.ev(AuditKind::GrantUpdated);
+                    ev.agent_id = Some(g.agent_id);
+                    ev.grant_id = Some(g.id);
+                    ev.item = Some(g.item.display_name.clone());
+                    ev.detail = Some(format!(
+                        "adjusted at placement changed={}",
+                        changed.join(",")
+                    ));
+                    self.audit.record(ev);
+                    let _ = self.events.send(Event::GrantChanged {
+                        grant_id: g.id,
+                        status: g.status,
+                    });
+                    self.mirror(MirrorJob::Grant {
+                        id: g.id,
+                        cause: Cause::Updated,
+                        ctx: Some("approver".to_owned()),
+                        attempt: 0,
+                    });
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 {
+            return String::new();
+        }
+        match plan {
+            GrantPlan::Revoke => " agent grant revoked".to_owned(),
+            _ => " agent grant kept".to_owned(),
         }
     }
 
@@ -1567,5 +1763,42 @@ impl Inner {
         self.audit.record(ev);
         let _ = self.events.send(Event::InboxChanged);
         Response::Ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adj(keep: bool, expires: Option<GrantDuration>, confirm: bool) -> AutoGrantAdjust {
+        AutoGrantAdjust {
+            keep,
+            expires_in: expires,
+            confirm_each_use: confirm,
+        }
+    }
+
+    #[test]
+    fn plan_without_decision_follows_the_setting() {
+        assert_eq!(plan_grant(None, AutoGrant::Unlimited), GrantPlan::Leave);
+        assert_eq!(plan_grant(None, AutoGrant::Off), GrantPlan::Leave);
+        assert_eq!(plan_grant(None, AutoGrant::UntilPlaced), GrantPlan::Revoke);
+    }
+
+    #[test]
+    fn an_explicit_decision_wins_over_the_setting() {
+        for mode in [AutoGrant::Unlimited, AutoGrant::UntilPlaced, AutoGrant::Off] {
+            assert_eq!(
+                plan_grant(Some(&adj(false, None, false)), mode),
+                GrantPlan::Revoke
+            );
+            assert_eq!(
+                plan_grant(Some(&adj(true, Some(GrantDuration::For(3600)), true)), mode),
+                GrantPlan::Keep {
+                    expires_in: Some(GrantDuration::For(3600)),
+                    confirm_each_use: true
+                }
+            );
+        }
     }
 }

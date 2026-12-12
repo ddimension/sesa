@@ -6,7 +6,7 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); desktop GUI (P2.1/P2.2, `docs/gui.md`): tray, approvals, grants, agents, item field picker, servers/accounts with login dialog, settings; click-through on a desktop session pending. For details on the phases see the plan in `docs/concept.md` and `docs/architecture.md`.
 
-Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md).
+Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md). The creating agent's automatic grant is bound to its caller and can be kept, limited or revoked when placing (`[inbox] auto_grant`, [ADR 0032](docs/adr/0032-adjustable-inbox-auto-grant.md)).
 
 Files stored as Vaultwarden attachments (kubeconfigs, TLS client certificates, key files) and any secret field can be handed to a command as a file with `sesa run --file NAME=attachment:client.pem` (memfd, fifo or tmpfs, the path in `NAME` and `{{file:NAME}}`); the agent never receives the bytes, see [ADR 0014](docs/adr/0014-attachments-and-file-delivery.md).
 

@@ -1568,6 +1568,52 @@ pub struct InboxEntry {
     /// Size of the staged attachment in bytes (attachment secrets only; never the content).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_size: Option<u64>,
+    /// The automatic grant of the creating agent, if one exists (ADR 0032).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_grant: Option<AutoGrantInfo>,
+    /// The `[inbox]` settings that decide the place dialog's preselection (ADR 0032).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_grant_setting: Option<AutoGrantSetting>,
+}
+
+/// Summary of the automatic grant of an inbox entry (no values).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoGrantInfo {
+    pub grant_id: GrantId,
+    pub status: GrantStatus,
+    /// `None` = no time limit.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub confirm_each_use: bool,
+    pub output_mode: OutputMode,
+    #[serde(default)]
+    pub bindings: Bindings,
+    /// One-line rendering of `bindings` (empty = unrestricted).
+    #[serde(default)]
+    pub bindings_summary: String,
+}
+
+/// `[inbox] auto_grant` and `existing_item_grant_expiry` as the daemon runs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoGrantSetting {
+    pub mode: sesa_core::config::AutoGrant,
+    pub existing_expiry_secs: u64,
+}
+
+/// What the approver decides about the automatic grant when placing (ADR 0032). Absent in a
+/// [`Placement`] = the behaviour of `[inbox] auto_grant`. Applied after a successful placement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoGrantAdjust {
+    /// `false` revokes the grant; `true` keeps it (with the changes below).
+    pub keep: bool,
+    /// New validity counted from now (`unlimited` = never expires); `None` = unchanged.
+    /// `once` is not allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<GrantDuration>,
+    /// Every use of the kept grant needs a fresh confirmation.
+    #[serde(default)]
+    pub confirm_each_use: bool,
 }
 
 /// Edits of the proposal made by the approver when placing a new item (absent = keep).
@@ -1617,6 +1663,9 @@ pub struct Placement {
     pub confirm: Option<sesa_core::item_policy::ConfirmMode>,
     #[serde(default)]
     pub edits: ItemEdits,
+    /// The approver's decision about the automatic grant of the creating agent (ADR 0032).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_grant: Option<AutoGrantAdjust>,
 }
 
 /// Why and for which grant a pending request only asks for a light confirmation (I1).
@@ -2534,11 +2583,16 @@ pub enum Response {
     /// Answer of `create_secret`: ids only, never the value.
     SecretCreated {
         secret_id: SecretId,
-        grant_id: GrantId,
+        /// `None` when `[inbox] auto_grant = "off"`: request access with the `secret_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant_id: Option<GrantId>,
         selector: String,
         item_name: String,
         status: SecretStatus,
         origin: SecretOrigin,
+        /// Explains what the agent has to do when it got no usable grant (ADR 0032).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
     Secrets {
         secrets: Vec<SecretInfo>,

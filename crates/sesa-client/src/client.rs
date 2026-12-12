@@ -138,11 +138,14 @@ pub struct SendApproved {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedSecret {
     pub secret_id: SecretId,
-    pub grant_id: GrantId,
+    /// `None` when the daemon creates no automatic grant (`[inbox] auto_grant = "off"`).
+    pub grant_id: Option<GrantId>,
     pub selector: String,
     pub item_name: String,
     pub status: SecretStatus,
     pub origin: SecretOrigin,
+    /// What the agent has to do without a grant (ADR 0032).
+    pub hint: Option<String>,
 }
 
 /// Parameters of [`Client::helper_credential`].
@@ -1540,6 +1543,7 @@ impl Client {
                 item_name,
                 status,
                 origin,
+                hint,
             } => Ok(CreatedSecret {
                 secret_id,
                 grant_id,
@@ -1547,6 +1551,7 @@ impl Client {
                 item_name,
                 status,
                 origin,
+                hint,
             }),
             r => Err(Error::Unexpected(r.type_name())),
         }

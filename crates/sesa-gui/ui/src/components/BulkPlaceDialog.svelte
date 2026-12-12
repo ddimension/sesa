@@ -19,6 +19,8 @@
     type PlaceForm,
   } from '../lib/inbox';
   import type { AccountPlacements, InboxEntry, ListedItem } from '../lib/types';
+  import { bulkDefault, buildAutoGrant, type GrantForm } from '../lib/autoGrant';
+  import AutoGrantSection from './AutoGrantSection.svelte';
   import PlacementPicker from './PlacementPicker.svelte';
 
   let {
@@ -46,6 +48,7 @@
   let items = $state<ListedItem[]>([]);
   let common = $state<PlaceForm>(initialForm(all.find((e) => e.kind === 'new') ?? all[0], []));
   let useProposals = $state(all.some((e) => e.kind === 'new' && (e.proposal?.hints?.org || e.hints?.org || e.proposal?.hints?.account || e.hints?.account || e.proposal?.hints?.folder || e.hints?.folder)));
+  let grant = $state<GrantForm>(bulkDefault(all));
   let names = $state<Record<string, string>>({});
   let excluded = $state(new Set<string>());
   let confirmed = $state(new Set<string>());
@@ -101,7 +104,11 @@
     report = await runSequential(
       todo.map((r) => ({ id: r.id, name: r.name })),
       async (id) => {
-        const placed = await api.inboxPlace(id, byId.get(id)!.placement ?? {});
+        const row = byId.get(id)!;
+        const placement = { ...(row.placement ?? {}) };
+        const ag = buildAutoGrant(row.entry, grant);
+        if (ag) placement.auto_grant = ag;
+        const placed = await api.inboxPlace(id, placement);
         for (const n of placed.notes ?? []) seen.add(n);
         reportNotes = [...seen];
       },
@@ -149,6 +156,8 @@
         </details>
         <label class="check useprop"><input type="checkbox" bind:checked={useProposals} disabled={running} /> Use the agents' proposals where present <span class="muted">(the common placement only fills gaps)</span></label>
       {/if}
+
+      <AutoGrantSection entries={all} bind:form={grant} disabled={running} idp="bg" />
 
       <div class="scroll">
         <table class="data review" aria-label="Review">

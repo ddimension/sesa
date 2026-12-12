@@ -326,7 +326,7 @@ async fn agent_created_attachment_new_item_roundtrip() {
             .is_none()
     );
     // usable at once through the automatic grant
-    let r = agent.access_grant(grant_id, None, true).await;
+    let r = agent.access_grant(grant_id.unwrap(), None, true).await;
     let (vals, binary) = values(&r);
     assert_eq!(vals[0].1.expose(), b64(BIN));
     assert_eq!(binary.len(), 1);
@@ -341,7 +341,7 @@ async fn agent_created_attachment_new_item_roundtrip() {
         panic!("{r:?}")
     };
     assert_eq!(b.attachment_content(item_id, "client.pem").unwrap(), BIN);
-    let r = agent.access_grant(grant_id, None, true).await;
+    let r = agent.access_grant(grant_id.unwrap(), None, true).await;
     assert_eq!(values(&r).0[0].1.expose(), b64(BIN));
 }
 

@@ -302,6 +302,28 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    /// Single-line summary for lists and dialogs (`cwd=/work host=build-1 container=...`);
+    /// empty text when nothing is restricted. Control characters are not filtered here.
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(p) = &self.cwd_prefix {
+            parts.push(format!("cwd={}", p.display()));
+        }
+        if let Some(p) = &self.anchor_exe {
+            parts.push(format!("exe={}", p.display()));
+        }
+        if let Some(h) = &self.host {
+            parts.push(format!("host={h}"));
+        }
+        if let Some(c) = &self.container {
+            parts.push(format!("container={}", c.to_line()));
+        }
+        if !self.claims.is_empty() {
+            parts.push(format!("claims={}", self.claims.len()));
+        }
+        parts.join(" ")
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cwd_prefix.is_none()
             && self.anchor_exe.is_none()

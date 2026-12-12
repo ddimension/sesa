@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{
-    ApproverConfig, AuthMethod, CliPresence, Config, CredentialHelpersConfig, HelperList,
-    HelperStore, HubApprover, HubConfig, HubGateway, HubNotify, LimitsConfig, LockConfig, Paths,
-    QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig, SshExpose, SshForwardConfig,
-    VaultApiConfig,
+    ApproverConfig, AuthMethod, AutoGrant, CliPresence, Config, CredentialHelpersConfig,
+    HelperList, HelperStore, HubApprover, HubConfig, HubGateway, HubNotify, LimitsConfig,
+    LockConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig, SshExpose,
+    SshForwardConfig, VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -99,6 +99,8 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_forward.ssh_clients",
     "device_login_timeout",
     "inbox.account",
+    "inbox.auto_grant",
+    "inbox.existing_item_grant_expiry",
     "paths.state_dir",
     "paths.socket",
 ];
@@ -174,6 +176,10 @@ pub struct GuardedSettings {
     pub ssh_forward: SshForwardConfig,
     pub device_login_timeout_secs: u64,
     pub inbox_account: Option<AccountId>,
+    /// `[inbox] auto_grant` (ADR 0032).
+    pub inbox_auto_grant: AutoGrant,
+    /// `[inbox] existing_item_grant_expiry` (ADR 0032).
+    pub inbox_existing_expiry: String,
     pub paths: Paths,
     pub instances: BTreeMap<String, InstanceGuard>,
     pub accounts: BTreeMap<String, AccountGuard>,
@@ -206,6 +212,8 @@ impl GuardedSettings {
             ssh_forward: c.ssh_forward.clone(),
             device_login_timeout_secs: c.device_login_timeout_secs,
             inbox_account: c.inbox.account.clone(),
+            inbox_auto_grant: c.inbox.auto_grant,
+            inbox_existing_expiry: c.inbox.existing_item_grant_expiry.clone(),
             paths: c.paths.clone(),
             instances: c
                 .instances
@@ -1102,6 +1110,22 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     );
     hold(
         out,
+        "inbox.auto_grant",
+        &a.inbox_auto_grant,
+        &mut c.inbox.auto_grant,
+        |a, r| r.rank() > a.rank(),
+        |v| v.to_string(),
+    );
+    hold(
+        out,
+        "inbox.existing_item_grant_expiry",
+        &a.inbox_existing_expiry,
+        &mut c.inbox.existing_item_grant_expiry,
+        |a, r| dur_secs(r) > dur_secs(a),
+        show_str,
+    );
+    hold(
+        out,
         "paths.state_dir",
         &a.paths.state_dir,
         &mut c.paths.state_dir,
@@ -1408,6 +1432,45 @@ mod tests {
         assert_eq!(w[0].requested, "unlimited");
         assert_eq!(w[0].accepted, "1h");
         assert_eq!(e.policy.max_grant_secs, Some(3600));
+    }
+
+    #[test]
+    fn inbox_auto_grant_loosening_is_held_tightening_applies() {
+        // off -> until_placed -> unlimited is held, step by step and in one go
+        let off = acc("[inbox]\nauto_grant = \"off\"\n");
+        for to in ["until_placed", "unlimited"] {
+            let new = cfg(&format!("[inbox]\nauto_grant = \"{to}\"\n"));
+            let (e, w) = guard(&off, &new);
+            assert_eq!(keys(&w), ["inbox.auto_grant"], "{to}");
+            assert_eq!(w[0].accepted, "off");
+            assert_eq!(w[0].requested, to);
+            assert_eq!(e.inbox.auto_grant, AutoGrant::Off);
+        }
+        let until = acc("[inbox]\nauto_grant = \"until_placed\"\n");
+        let (_, w) = guard(&until, &cfg("[inbox]\nauto_grant = \"unlimited\"\n"));
+        assert_eq!(keys(&w), ["inbox.auto_grant"]);
+        // tightening applies at once; the default (unlimited) is the loosest
+        let unl = GuardedSettings::default();
+        for to in ["until_placed", "off"] {
+            let new = cfg(&format!("[inbox]\nauto_grant = \"{to}\"\n"));
+            let (e, w) = guard(&unl, &new);
+            assert!(w.is_empty(), "{to}: {w:?}");
+            assert_eq!(e, new);
+        }
+        let (_, w) = guard(&until, &cfg("[inbox]\nauto_grant = \"off\"\n"));
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn inbox_existing_expiry_longer_is_held() {
+        let a = acc("[inbox]\nexisting_item_grant_expiry = \"1h\"\n");
+        let (e, w) = guard(&a, &cfg("[inbox]\nexisting_item_grant_expiry = \"7d\"\n"));
+        assert_eq!(keys(&w), ["inbox.existing_item_grant_expiry"]);
+        assert_eq!(e.inbox.existing_item_grant_expiry, "1h");
+        let (e, w) = guard(&a, &cfg("[inbox]\nexisting_item_grant_expiry = \"10m\"\n"));
+        assert!(w.is_empty());
+        assert_eq!(e.inbox.existing_item_grant_expiry, "10m");
+        assert_eq!(guard_key_of("inbox.auto_grant"), Some("inbox.auto_grant"));
     }
 
     #[test]

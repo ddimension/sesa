@@ -100,6 +100,10 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [inbox]                     # agent-created secrets are staged in the folder "sesa inbox"
 # account = "home"            # account whose PERSONAL vault holds the inbox; default: default account
 # max_open_per_agent = 20     # open (not yet placed) inbox entries per agent
+# auto_grant = "unlimited"    # grant of the creating agent (ADR 0032): "unlimited" (default; adjustable
+#                             # when placing), "until_placed" (revoked at placement unless kept) or "off"
+#                             # (no grant, every use needs an approval); loosening is held until confirmed
+# existing_item_grant_expiry = "1d"   # expiry preselected when placing a proposal for an EXISTING item (1m..30d)
 
 # Attachments (ADR 0014): largest attachment (decrypted bytes) that is delivered to a command
 # (`sesa run --file`) or uploaded (`sesa secret new --attach`). Valid: 1..16777216 (16 MiB).

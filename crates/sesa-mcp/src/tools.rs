@@ -40,7 +40,8 @@ const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. T
 const UNPAIRED: &str =
     "This project is not paired with sesa. Call pair_project (the user must approve it in sesa).";
 const DOC_HINT: &str = "After the user approved: add or update a short section \"Credentials via sesa\" in this project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Do not commit the .sesa/ directory.";
-const SECRET_HINT: &str = "Remember only the secret_id and grant_id, never values. The secret is in the user's sesa inbox until the user places it; you can use it at once: run_with_secrets { secret: \"<secret_id>\", mapping: \"ENV_NAME\", command } or { grant: \"<grant_id>\", command }. Never print the value.";
+const SECRET_HINT: &str = "Remember only the secret_id (and grant_id), never values. The secret is in the user's sesa inbox until the user places it; you can use it at once: run_with_secrets { secret: \"<secret_id>\", mapping: \"ENV_NAME\", command } or { grant: \"<grant_id>\", command }. Your access may end when the user places the secret (or need an approval from then on): if a call is refused, request access with the secret_id you got (request_access { item: \"<secret_id>\" }) and never search for the secret again. Never print the value.";
+const NO_GRANT_HINT: &str = "No automatic grant was created (the user's setting [inbox] auto_grant = off): every use of the secret needs an approval. Request access with the secret_id you got (request_access { item: \"<secret_id>\", ... } or run_with_secrets { secret: \"<secret_id>\", ... }) and wait; never search for the secret again. Remember only the secret_id, never values. Never print the value.";
 const HANDLE_HINT: &str = "Remember only the grant_id: reuse it with run_with_secrets { grant, command } while it is valid. Values were not stored.";
 const REJECT_HINT: &str = "The grant cannot be used (any more): call request_access again, with the item or with targets and a hint. Do not look for other sources of the secret.";
 const VERIFY_HINT: &str = "Only match / no_match was returned; the stored value was not revealed and nothing else about it is known. Do not try to learn it by repeated compares (they are rate limited and need a fresh approval).";
@@ -148,7 +149,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "create_secret",
             "title": "Create a secret",
-            "description": "Create a NEW secret that sesa generates itself: the value never reaches you. Default: a 32 character shell-safe password (preset strong_shell_safe) for a new item (`name`, optional username/uris/notes/fields/placement hints); or add/overwrite a field of an `existing` item. `generate` selects the generator: {kind: password (preset strong_shell_safe (default: 32 chars, a-z A-Z 0-9 and the symbols @%+=_-.,: without ambiguous characters Il1O0o|, every class present, never starting with `-`; safe unquoted in shells, URLs and config files) | strong (32 chars, symbols !@#$%^&*) | config_safe (32 chars, symbols _-.) | alnum (32 chars, no symbols); explicit fields override the preset: length 8-128, lowercase, uppercase, digits, symbols (none | bitwarden | shell_safe | config_safe | custom:<chars>; printable ASCII without spaces, letters, digits or duplicates; legacy true = bitwarden, false = none), avoid_ambiguous, require_each_class (default true), min_lowercase, min_uppercase, min_digits, min_symbols),  passphrase (words 3-20, separator, capitalize, include_number), hex|base64 (bytes), uuid}. No approval is needed; the entry lands in the user's sesa inbox (the user places it into an organization/collection/folder or discards it) and you can use it immediately. Result: secret_id and grant_id (remember only these; use `secret:<secret_id>` or the grant with run_with_secrets). Prefer `generate` (or `capture` in run_with_secrets) over `value`. `value` lets you pass a value you already know; it is allowed but flagged in the inbox and audit as agent-supplied (seen by the model) - never use it for existing secrets. To import an existing secret FILE use `value_file` (never read the file yourself; `remove_source: true` deletes it after it was stored). You never receive the value; never print it. Field names agent_* and sesa_secret_id are reserved.",
+            "description": "Create a NEW secret that sesa generates itself: the value never reaches you. Default: a 32 character shell-safe password (preset strong_shell_safe) for a new item (`name`, optional username/uris/notes/fields/placement hints); or add/overwrite a field of an `existing` item. `generate` selects the generator: {kind: password (preset strong_shell_safe (default: 32 chars, a-z A-Z 0-9 and the symbols @%+=_-.,: without ambiguous characters Il1O0o|, every class present, never starting with `-`; safe unquoted in shells, URLs and config files) | strong (32 chars, symbols !@#$%^&*) | config_safe (32 chars, symbols _-.) | alnum (32 chars, no symbols); explicit fields override the preset: length 8-128, lowercase, uppercase, digits, symbols (none | bitwarden | shell_safe | config_safe | custom:<chars>; printable ASCII without spaces, letters, digits or duplicates; legacy true = bitwarden, false = none), avoid_ambiguous, require_each_class (default true), min_lowercase, min_uppercase, min_digits, min_symbols),  passphrase (words 3-20, separator, capitalize, include_number), hex|base64 (bytes), uuid}. No approval is needed; the entry lands in the user's sesa inbox (the user places it into an organization/collection/folder or discards it) and you can use it immediately. Result: secret_id and grant_id (remember only these; use `secret:<secret_id>` or the grant with run_with_secrets). Your access may end when the user places the secret or need an approval from then on; with the user's setting auto_grant = off there is no grant_id at all: then request access with the secret_id you got and never search for the secret again. Prefer `generate` (or `capture` in run_with_secrets) over `value`. `value` lets you pass a value you already know; it is allowed but flagged in the inbox and audit as agent-supplied (seen by the model) - never use it for existing secrets. To import an existing secret FILE use `value_file` (never read the file yourself; `remove_source: true` deletes it after it was stored). You never receive the value; never print it. Field names agent_* and sesa_secret_id are reserved.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1930,10 +1931,16 @@ fn status_name(s: sesa_client::proto::SecretStatus) -> &'static str {
 }
 
 fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str) -> ToolOut {
+    let hint = if r.grant_id.is_some() {
+        SECRET_HINT
+    } else {
+        NO_GRANT_HINT
+    };
     let mut text = format!(
         "Secret created: secret_id {}, grant_id {}, field {} of \"{}\", status {}, origin {}.",
         r.secret_id,
-        r.grant_id,
+        r.grant_id
+            .map_or_else(|| "none".to_owned(), |g| g.to_string()),
         r.selector,
         r.item_name,
         status_name(r.status),
@@ -1945,8 +1952,8 @@ fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str)
         );
     }
     text.push(' ');
-    text.push_str(SECRET_HINT);
-    let remember = remember_line(Some(&r.secret_id.to_string()), Some(r.grant_id), purpose);
+    text.push_str(hint);
+    let remember = remember_line(Some(&r.secret_id.to_string()), r.grant_id, purpose);
     if let Some(l) = &remember {
         text.push(' ');
         text.push_str(l);
@@ -1962,7 +1969,7 @@ fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str)
             "item": r.item_name,
             "placement": status_name(r.status),
             "origin": r.origin.label(),
-            "hint": SECRET_HINT,
+            "hint": hint,
         }),
     )
 }
@@ -2216,11 +2223,16 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
             text.push_str(&format!(
                 "captured secret: secret_id {}, grant_id {}, status {}\n",
                 c.secret_id,
-                c.grant_id,
+                c.grant_id
+                    .map_or_else(|| "none".to_owned(), |g| g.to_string()),
                 status_name(c.status)
             ));
         }
-        text.push_str(SECRET_HINT);
+        text.push_str(if o.captured.iter().all(|c| c.grant_id.is_none()) {
+            NO_GRANT_HINT
+        } else {
+            SECRET_HINT
+        });
         text.push('\n');
     }
     if let Some(e) = &o.capture_error {

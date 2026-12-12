@@ -480,7 +480,31 @@ pub async fn place(ctx: &Ctx, a: InboxPlaceArgs, common: Option<Placement>) -> R
         return Ok(EXIT_OK);
     }
     let items = c.list_items(None).await.unwrap_or_default();
-    let rows = build_rows(&sel, common.as_ref(), a.use_hints, &items);
+    let mut rows = build_rows(&sel, common.as_ref(), a.use_hints, &items);
+    for (r, e) in rows.iter_mut().zip(&sel) {
+        let adj = super::inbox::grant_adjust(&a, e)?;
+        if let Some(x) = &adj {
+            r.change.push_str(&format!(
+                "; agent grant: {}",
+                if !x.keep {
+                    "revoke".to_owned()
+                } else {
+                    format!(
+                        "keep{}{}",
+                        x.expires_in
+                            .map(|d| format!(", expires {d}"))
+                            .unwrap_or_default(),
+                        if x.confirm_each_use {
+                            ", confirm each use"
+                        } else {
+                            ""
+                        }
+                    )
+                }
+            ));
+        }
+        r.placement.auto_grant = adj;
+    }
     if a.dry_run {
         if ctx.json {
             return print_json(&rows_json(&rows));
@@ -653,6 +677,8 @@ mod tests {
                 hints: Default::default(),
             }),
             attachment_size: None,
+            auto_grant: None,
+            auto_grant_setting: None,
         }
     }
 

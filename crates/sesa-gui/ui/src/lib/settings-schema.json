@@ -643,6 +643,55 @@
       "relay_only": false
     },
     {
+      "key": "inbox.auto_grant",
+      "section": "inbox",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "unlimited",
+            "help": "the creating agent keeps an unlimited grant (adjustable when placing)"
+          },
+          {
+            "value": "until_placed",
+            "help": "the grant ends at placement unless the approver keeps it"
+          },
+          {
+            "value": "off",
+            "help": "no automatic grant: every use needs an approval"
+          }
+        ]
+      },
+      "default": "unlimited",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Access of the creating agent to its own secret: unlimited, until_placed or off (ADR 0032).",
+      "guarded": true,
+      "guard_key": "inbox.auto_grant",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "inbox.existing_item_grant_expiry",
+      "section": "inbox",
+      "kind": {
+        "type": "duration",
+        "min": 60,
+        "max": 2592000,
+        "allow_once": false
+      },
+      "default": "1d",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Expiry preselected in the place dialog for proposals against an existing item (1m to 30d).",
+      "guarded": true,
+      "guard_key": "inbox.existing_item_grant_expiry",
+      "restart": false,
+      "relay_only": false
+    },
+    {
       "key": "gui.autostart_on_approval",
       "section": "gui",
       "kind": {

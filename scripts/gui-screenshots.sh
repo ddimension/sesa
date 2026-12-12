@@ -118,6 +118,11 @@ for theme in light dark; do
     shot "dash-inbox-bulk-review-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&theme=$theme"
     shot "dash-inbox-bulk-report-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&ack&autorun&bulkfail&theme=$theme"
     shot "dash-inbox-bulk-discard-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,7,8&bulk=discard&theme=$theme"
+    # agent access of the place dialogs (I2): until_placed preselection, no grant (auto_grant = off), mixed bulk hint
+    shot "dash-inbox-place-agentaccess-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&ag=until_placed&theme=$theme"
+    shot "dash-inbox-place-existing-agentaccess-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=4&theme=$theme"
+    shot "dash-inbox-place-agentoff-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&ag=off&theme=$theme"
+    shot "dash-inbox-bulk-agentaccess-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5&bulk=place&ag=until_placed&theme=$theme"
     # status page (G2): no relays/agents, version mismatch hint, 7 d window, Activity filtered by a problem counter
     shot "dash-status-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptystatus&theme=$theme"
     shot "dash-status-mismatch-$size-$theme" "${size%x*}" "${size#*x}" "page=status&mismatch&window=7d&theme=$theme"

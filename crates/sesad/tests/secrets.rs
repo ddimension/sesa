@@ -71,7 +71,7 @@ fn created(r: &Response) -> (SecretId, sesa_core::ids::GrantId) {
             secret_id,
             grant_id,
             ..
-        } => (*secret_id, *grant_id),
+        } => (*secret_id, grant_id.expect("automatic grant")),
         other => panic!("expected secret_created, got {other:?}"),
     }
 }

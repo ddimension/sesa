@@ -38,6 +38,8 @@ pub enum ConfigError {
     BadUrl(String),
     #[error("[inbox] account `{0}` is not a configured account")]
     UnknownInboxAccount(String),
+    #[error("[inbox] {0}")]
+    BadInbox(String),
     #[error("[limits] attachment_max_bytes must be between 1 and 16 MiB (16777216)")]
     BadLimits,
     #[error("[send] max_expiry must be between 1m and 30d")]
@@ -378,6 +380,49 @@ impl Default for LockConfig {
     }
 }
 
+/// `[inbox] auto_grant`: what access the creating agent gets to its own secret (ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoGrant {
+    /// An unlimited, masked grant that stays after placement (default, the behaviour of ADR 0009).
+    #[default]
+    Unlimited,
+    /// The grant is revoked when the secret is placed unless the approver chooses to keep it.
+    UntilPlaced,
+    /// No automatic grant: every use of the secret needs the normal approval.
+    Off,
+}
+
+impl AutoGrant {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unlimited => "unlimited",
+            Self::UntilPlaced => "until_placed",
+            Self::Off => "off",
+        }
+    }
+
+    /// Larger = more access for the agent (used by the configuration guard).
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::UntilPlaced => 1,
+            Self::Unlimited => 2,
+        }
+    }
+}
+
+impl std::fmt::Display for AutoGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Bounds of `[inbox] existing_item_grant_expiry` in seconds (1m..30d).
+pub const EXISTING_GRANT_EXPIRY_BOUNDS: std::ops::RangeInclusive<u64> = 60..=30 * 86_400;
+/// Default `[inbox] existing_item_grant_expiry`.
+pub const DEFAULT_EXISTING_GRANT_EXPIRY: &str = "1d";
+
 /// Inbox for agent-created secrets (ADR 0009).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -386,6 +431,31 @@ pub struct InboxConfig {
     pub account: Option<AccountId>,
     /// Maximum open (not yet placed) inbox entries per agent.
     pub max_open_per_agent: usize,
+    /// Automatic grant of the creating agent: `unlimited` (default), `until_placed` or `off`
+    /// (ADR 0032).
+    pub auto_grant: AutoGrant,
+    /// Expiry preselected in the place dialog for a proposal against an existing item
+    /// (`1m`..`30d`, default `1d`).
+    pub existing_item_grant_expiry: String,
+}
+
+impl InboxConfig {
+    /// `existing_item_grant_expiry` in seconds.
+    pub fn existing_expiry_secs(&self) -> Result<u64, ConfigError> {
+        let n = crate::duration::parse_secs(&self.existing_item_grant_expiry).map_err(|_| {
+            ConfigError::BadInbox(format!(
+                "bad existing_item_grant_expiry `{}`",
+                self.existing_item_grant_expiry
+            ))
+        })?;
+        if EXISTING_GRANT_EXPIRY_BOUNDS.contains(&n) {
+            Ok(n)
+        } else {
+            Err(ConfigError::BadInbox(
+                "existing_item_grant_expiry must be between 1m and 30d".into(),
+            ))
+        }
+    }
 }
 
 impl Default for InboxConfig {
@@ -393,6 +463,8 @@ impl Default for InboxConfig {
         Self {
             account: None,
             max_open_per_agent: crate::secret::DEFAULT_MAX_OPEN_PER_AGENT,
+            auto_grant: AutoGrant::default(),
+            existing_item_grant_expiry: DEFAULT_EXISTING_GRANT_EXPIRY.to_owned(),
         }
     }
 }
@@ -1361,6 +1433,7 @@ impl Config {
             return Err(ConfigError::BadQuickUnlock);
         }
         self.approver.validate()?;
+        self.inbox.existing_expiry_secs()?;
         if let Some(a) = &self.inbox.account
             && !self.accounts.iter().any(|x| &x.id == a)
         {
@@ -1491,6 +1564,31 @@ url = "http://b.example"
 
     fn with(extra: &str) -> Result<Config, ConfigError> {
         Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn inbox_auto_grant_and_expiry() {
+        let c = Config::from_toml_str("").unwrap();
+        assert_eq!(c.inbox.auto_grant, AutoGrant::Unlimited);
+        assert_eq!(c.inbox.existing_expiry_secs().unwrap(), 86_400);
+        for (t, m) in [
+            ("unlimited", AutoGrant::Unlimited),
+            ("until_placed", AutoGrant::UntilPlaced),
+            ("off", AutoGrant::Off),
+        ] {
+            let c = Config::from_toml_str(&format!("[inbox]\nauto_grant = \"{t}\"\n")).unwrap();
+            assert_eq!(c.inbox.auto_grant, m);
+            assert_eq!(m.as_str(), t);
+        }
+        assert!(Config::from_toml_str("[inbox]\nauto_grant = \"sometimes\"\n").is_err());
+        let c = Config::from_toml_str("[inbox]\nexisting_item_grant_expiry = \"30d\"\n").unwrap();
+        assert_eq!(c.inbox.existing_expiry_secs().unwrap(), 30 * 86_400);
+        for bad in ["30s", "31d", "soon", "once"] {
+            let r = Config::from_toml_str(&format!(
+                "[inbox]\nexisting_item_grant_expiry = \"{bad}\"\n"
+            ));
+            assert!(matches!(r, Err(ConfigError::BadInbox(_))), "{bad}: {r:?}");
+        }
     }
 
     #[test]

@@ -308,6 +308,28 @@ fn k_inbox_open() -> SettingKind {
         max: 10_000,
     }
 }
+fn k_auto_grant() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            (
+                "unlimited",
+                "the creating agent keeps an unlimited grant (adjustable when placing)",
+            ),
+            (
+                "until_placed",
+                "the grant ends at placement unless the approver keeps it",
+            ),
+            ("off", "no automatic grant: every use needs an approval"),
+        ]),
+    }
+}
+fn k_existing_expiry() -> SettingKind {
+    SettingKind::Duration {
+        min: *crate::config::EXISTING_GRANT_EXPIRY_BOUNDS.start(),
+        max: *crate::config::EXISTING_GRANT_EXPIRY_BOUNDS.end(),
+        allow_once: false,
+    }
+}
 fn k_attachment() -> SettingKind {
     SettingKind::Int {
         min: 1,
@@ -680,6 +702,16 @@ const DEFS: &[Def] = &[
         "inbox.max_open_per_agent",
         k_inbox_open,
         "Open (not yet placed) inbox entries per agent.",
+    ),
+    def(
+        "inbox.auto_grant",
+        k_auto_grant,
+        "Access of the creating agent to its own secret: unlimited, until_placed or off (ADR 0032).",
+    ),
+    def(
+        "inbox.existing_item_grant_expiry",
+        k_existing_expiry,
+        "Expiry preselected in the place dialog for proposals against an existing item (1m to 30d).",
     ),
     // gui
     def(

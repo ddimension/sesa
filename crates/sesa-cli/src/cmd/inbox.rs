@@ -1,13 +1,15 @@
 //! `sesa inbox list|show|place|discard` (approver).
 
 use dialoguer::{Confirm, FuzzySelect, Input, MultiSelect};
-use sesa_client::proto::{AccountPlacements, InboxEntry, ItemEdits, Placement};
+use sesa_client::proto::{AccountPlacements, AutoGrantAdjust, InboxEntry, ItemEdits, Placement};
+use sesa_core::config::AutoGrant;
+use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, SecretId};
 use sesa_core::secret::{CustomFieldKind, CustomFieldSpec, InboxKind};
 
 use super::print_json;
 use super::secret::{parse_kv, parse_uri, status_name};
-use crate::cli::{InboxCmd, InboxPlaceArgs};
+use crate::cli::{GrantChoice, InboxCmd, InboxPlaceArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
 
@@ -75,6 +77,7 @@ async fn list(ctx: &Ctx) -> Res<u8> {
         "ORIGIN".into(),
         "PURPOSE".into(),
         "CREATED".into(),
+        "AGENT ACCESS".into(),
     ]];
     for e in &entries {
         rows.push(vec![
@@ -87,6 +90,7 @@ async fn list(ctx: &Ctx) -> Res<u8> {
                 .unwrap_or_default(),
             e.secret.purpose.clone().unwrap_or_default(),
             e.secret.created.clone().unwrap_or_default(),
+            grant_column(e),
         ]);
     }
     print!("{}", table(&rows));
@@ -116,6 +120,13 @@ pub fn render_entry(e: &InboxEntry) -> String {
     }
     if let Some(g) = e.secret.grant_id {
         line("grant_id:", g.to_string());
+    }
+    if e.auto_grant.is_some() {
+        line("agent grant:", grant_column(e));
+    } else if let Some(s) = e.auto_grant_setting
+        && s.mode == AutoGrant::Off
+    {
+        line("agent grant:", "none (setting auto_grant = off)".to_owned());
     }
     if let Some(p) = &e.proposal {
         line("name:", p.name.clone());
@@ -205,7 +216,78 @@ pub fn placement_from_args(a: &InboxPlaceArgs) -> Res<Option<Placement>> {
         create_folder,
         confirm: a.confirm,
         edits,
+        auto_grant: None,
     }))
+}
+
+/// The decision about the creating agent's automatic grant (ADR 0032) for `e`, from the flags
+/// `--grant`, `--grant-expires`, `--grant-confirm`. Without flags: a proposal against an
+/// EXISTING item keeps the grant with `[inbox] existing_item_grant_expiry` (as the place dialog
+/// preselects it), everything else is left to `[inbox] auto_grant` (`None`).
+pub fn grant_adjust(a: &InboxPlaceArgs, e: &InboxEntry) -> Res<Option<AutoGrantAdjust>> {
+    let flags = a.grant.is_some() || a.grant_expires.is_some() || a.grant_confirm;
+    if !flags {
+        let setting = e.auto_grant_setting;
+        return Ok(match (&e.auto_grant, e.kind, setting) {
+            (Some(_), InboxKind::Existing, Some(s)) if s.mode != AutoGrant::Off => {
+                Some(AutoGrantAdjust {
+                    keep: true,
+                    expires_in: Some(GrantDuration::For(s.existing_expiry_secs)),
+                    confirm_each_use: false,
+                })
+            }
+            _ => None,
+        });
+    }
+    if a.grant == Some(GrantChoice::Revoke) {
+        if a.grant_expires.is_some() || a.grant_confirm {
+            return Err(CliError::err(
+                "--grant-expires and --grant-confirm need --grant keep",
+            ));
+        }
+        return Ok(Some(AutoGrantAdjust {
+            keep: false,
+            expires_in: None,
+            confirm_each_use: false,
+        }));
+    }
+    let expires_in = match a.grant_expires.as_deref().map(str::trim) {
+        None => None,
+        Some("never") => Some(GrantDuration::Unlimited),
+        Some(t) => match t.parse::<GrantDuration>() {
+            Ok(GrantDuration::For(n)) => Some(GrantDuration::For(n)),
+            _ => {
+                return Err(CliError::err(format!(
+                    "invalid --grant-expires `{t}` (use <n>[smhd] or never)"
+                )));
+            }
+        },
+    };
+    Ok(Some(AutoGrantAdjust {
+        keep: true,
+        expires_in,
+        confirm_each_use: a.grant_confirm,
+    }))
+}
+
+/// Short text of an automatic grant for lists (`-` = none).
+pub fn grant_column(e: &InboxEntry) -> String {
+    match &e.auto_grant {
+        None => "-".to_owned(),
+        Some(g) => {
+            let mut t = match g.expires_at {
+                Some(x) => format!("until {}", x.format("%Y-%m-%d %H:%M")),
+                None => "unlimited".to_owned(),
+            };
+            if g.confirm_each_use {
+                t.push_str(", confirm each use");
+            }
+            if !g.bindings_summary.is_empty() {
+                t.push_str(&format!(" [{}]", g.bindings_summary));
+            }
+            t
+        }
+    }
 }
 
 fn edits_from_args(a: &InboxPlaceArgs) -> Res<ItemEdits> {
@@ -263,6 +345,8 @@ async fn place(ctx: &Ctx, a: InboxPlaceArgs) -> Res<u8> {
         }
         (InboxKind::New, None) => return Err(needs_flags_error(e)),
     };
+    let mut placement = placement;
+    placement.auto_grant = grant_adjust(&a, e)?;
     let (account, item_id, name, notes) = c.inbox_place_notes(id, placement).await?;
     if ctx.json {
         return print_json(&serde_json::json!({
@@ -392,6 +476,7 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         create_folder,
         confirm: None,
         edits,
+        auto_grant: None,
     })
 }
 
@@ -428,6 +513,79 @@ mod tests {
     use sesa_core::secret::NewItemSpec;
     use sesa_core::secret::{PlacementHints, SecretOrigin};
 
+    fn args(grant: Option<GrantChoice>, exp: Option<&str>, confirm: bool) -> InboxPlaceArgs {
+        InboxPlaceArgs {
+            grant,
+            grant_expires: exp.map(str::to_owned),
+            grant_confirm: confirm,
+            ..Default::default()
+        }
+    }
+
+    fn with_grant(mut e: InboxEntry, kind: InboxKind, mode: AutoGrant) -> InboxEntry {
+        e.kind = kind;
+        e.auto_grant = Some(sesa_client::proto::AutoGrantInfo {
+            grant_id: sesa_core::ids::GrantId::new(),
+            status: sesa_core::model::GrantStatus::Active,
+            expires_at: None,
+            confirm_each_use: false,
+            output_mode: sesa_core::model::OutputMode::Masked,
+            bindings: Default::default(),
+            bindings_summary: String::new(),
+        });
+        e.auto_grant_setting = Some(sesa_client::proto::AutoGrantSetting {
+            mode,
+            existing_expiry_secs: 7200,
+        });
+        e
+    }
+
+    #[test]
+    fn grant_flags_build_the_adjustment() {
+        let e = entry();
+        assert_eq!(grant_adjust(&args(None, None, false), &e).unwrap(), None);
+        let r = grant_adjust(&args(Some(GrantChoice::Revoke), None, false), &e)
+            .unwrap()
+            .unwrap();
+        assert!(!r.keep);
+        let k = grant_adjust(&args(Some(GrantChoice::Keep), Some("1d"), true), &e)
+            .unwrap()
+            .unwrap();
+        assert!(k.keep && k.confirm_each_use);
+        assert_eq!(k.expires_in, Some(GrantDuration::For(86_400)));
+        let n = grant_adjust(&args(None, Some("never"), false), &e)
+            .unwrap()
+            .unwrap();
+        assert!(n.keep);
+        assert_eq!(n.expires_in, Some(GrantDuration::Unlimited));
+        // revoke with keep-only options, or a bad duration, is an error
+        assert!(grant_adjust(&args(Some(GrantChoice::Revoke), Some("1h"), false), &e).is_err());
+        assert!(grant_adjust(&args(Some(GrantChoice::Revoke), None, true), &e).is_err());
+        assert!(grant_adjust(&args(Some(GrantChoice::Keep), Some("once"), false), &e).is_err());
+        assert!(grant_adjust(&args(Some(GrantChoice::Keep), Some("soon"), false), &e).is_err());
+    }
+
+    #[test]
+    fn existing_item_proposals_preselect_keep_with_the_configured_expiry() {
+        let ex = with_grant(entry(), InboxKind::Existing, AutoGrant::Unlimited);
+        let a = grant_adjust(&args(None, None, false), &ex)
+            .unwrap()
+            .unwrap();
+        assert!(a.keep && !a.confirm_each_use);
+        assert_eq!(a.expires_in, Some(GrantDuration::For(7200)));
+        // a new item is left to the setting; no grant (mode off) = nothing to adjust
+        let new = with_grant(entry(), InboxKind::New, AutoGrant::UntilPlaced);
+        assert_eq!(grant_adjust(&args(None, None, false), &new).unwrap(), None);
+        let mut off = with_grant(entry(), InboxKind::Existing, AutoGrant::Off);
+        off.auto_grant = None;
+        assert_eq!(grant_adjust(&args(None, None, false), &off).unwrap(), None);
+        // explicit flags override the preselection
+        let r = grant_adjust(&args(Some(GrantChoice::Revoke), None, false), &ex)
+            .unwrap()
+            .unwrap();
+        assert!(!r.keep);
+    }
+
     fn entry() -> InboxEntry {
         InboxEntry {
             secret: SecretInfo {
@@ -463,6 +621,8 @@ mod tests {
                 hints: Default::default(),
             }),
             attachment_size: None,
+            auto_grant: None,
+            auto_grant_setting: None,
         }
     }
 

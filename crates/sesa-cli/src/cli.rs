@@ -669,6 +669,24 @@ pub struct InboxPlaceArgs {
     /// Set a non-secret text field NAME=VALUE (repeatable)
     #[arg(long = "field", value_name = "NAME=VALUE")]
     pub field: Vec<String>,
+    /// What happens to the creating agent's automatic grant: `keep` it or `revoke` it. Without
+    /// the flag: the setting `[inbox] auto_grant` decides; for a proposal against an EXISTING
+    /// item the grant is kept with the expiry `[inbox] existing_item_grant_expiry`
+    #[arg(long, value_enum, value_name = "keep|revoke")]
+    pub grant: Option<GrantChoice>,
+    /// New expiry of the kept grant, counted from now: `1h`, `1d`, ... or `never`
+    #[arg(long, value_name = "DURATION|never")]
+    pub grant_expires: Option<String>,
+    /// Every use of the kept grant needs a fresh confirmation
+    #[arg(long)]
+    pub grant_confirm: bool,
+}
+
+/// `sesa inbox place --grant`.
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum GrantChoice {
+    Keep,
+    Revoke,
 }
 
 #[derive(Args, Debug)]

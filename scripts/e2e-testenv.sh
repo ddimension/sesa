@@ -1894,6 +1894,33 @@ check "always confirm off: the use is covered again (no approval)" bash -c "'$SE
 check "grant flag: grants add --confirm-each-use" bash -c "'$SESA' grants add --agent e2e-agent --item '$NF3' --map X=password --expires 10m --confirm-each-use --reason e2e-confirm | grep -q 'confirm'"
 check "mcp output has no generated value" bash -c "! grep -qE '\"text\":\"[^\"]*pw=[A-Za-z0-9]{32}' '$W/mcp.out'"
 
+# 7c3. I2 (an earlier guard step may still hold an unrelated change, so only inbox.auto_grant is looked at): the automatic grant of agent-created secrets (ADR 0032). Tightening [inbox] auto_grant applies at
+# once; loosening is held (guarded). until_placed revokes at placement, keep with an expiry, existing-item
+# preselection through the CLI, and `off` creates no grant.
+grant_of() { awk '/^grant_id:/{print $2}' "$1"; }
+grant_row() { "$SESA" grants | grep "^$1"; }
+check "I2: config set inbox.auto_grant until_placed (tightening) applies at once" bash -c "'$SESA' config set inbox.auto_grant until_placed >/dev/null && sleep 1.5 && ! '$SESA' config pending | grep -q 'inbox.auto_grant' && '$SESA' config get inbox.auto_grant | grep -q until_placed"
+"$SESA" secret new --name "e2e-i2-a-$SUF" --purpose "e2e i2" >"$W/i2a.out" 2>&1
+I2S1="$(uuid_after 'secret_id:' <"$W/i2a.out")"; I2G1="$(grant_of "$W/i2a.out")"
+check "I2: create returns a grant, usable before placing" bash -c "[ -n '$I2G1' ] && '$SESA' run --grant '$I2G1' --reason e2e -- true"
+check "I2: inbox list shows the agent access column" bash -c "'$SESA' inbox list | grep -q 'AGENT ACCESS'"
+check "I2: until_placed: placing revokes the automatic grant" bash -c "'$SESA' inbox place '$I2S1' --personal >/dev/null && ! '$SESA' run --grant '$I2G1' --reason e2e -- true >/dev/null 2>&1 && '$SESA' grants | grep '^$I2G1' | grep -q revoked"
+"$SESA" secret new --name "e2e-i2-b-$SUF" --purpose "e2e i2" >"$W/i2b.out" 2>&1
+I2S2="$(uuid_after 'secret_id:' <"$W/i2b.out")"; I2G2="$(grant_of "$W/i2b.out")"
+check "I2: --grant keep --grant-expires 1h --grant-confirm keeps the grant with an expiry" bash -c "'$SESA' inbox place '$I2S2' --personal --grant keep --grant-expires 1h --grant-confirm >/dev/null && '$SESA' grants | grep '^$I2G2' | grep -q active && ! '$SESA' grants | grep '^$I2G2' | grep -q unlimited"
+check "I2: the audit log names the adjustment (no values)" bash -c "'$SESA' log -n 200 | grep -q 'adjusted at placement'"
+# existing-item proposal: the CLI preselects keep with existing_item_grant_expiry (default 1d)
+"$SESA" secret new --existing "e2e-i2-b-$SUF" --target-field password --purpose "e2e i2 existing" >"$W/i2c.out" 2>&1
+I2S3="$(uuid_after 'secret_id:' <"$W/i2c.out")"; I2G3="$(grant_of "$W/i2c.out")"
+check "I2: existing-item proposal: place without flags keeps the grant with the preselected expiry" bash -c "'$SESA' inbox place '$I2S3' >/dev/null && '$SESA' grants | grep '^$I2G3' | grep -q active && ! '$SESA' grants | grep '^$I2G3' | grep -q unlimited"
+check "I2: config set inbox.auto_grant off (tightening) applies at once" bash -c "'$SESA' config set inbox.auto_grant off >/dev/null && sleep 1.5 && ! '$SESA' config pending | grep -q 'inbox.auto_grant' && '$SESA' config get inbox.auto_grant | grep -q off"
+"$SESA" secret new --name "e2e-i2-c-$SUF" --purpose "e2e i2 off" >"$W/i2d.out" 2>&1
+check "I2: auto_grant off: no grant id and a hint to request access" bash -c "grep -q 'grant_id:  (none' '$W/i2d.out' && grep -q 'request access' '$W/i2d.out'"
+check "I2: loosening auto_grant (off -> unlimited) is held" bash -c "'$SESA' config set inbox.auto_grant unlimited | grep -q 'held' && sleep 1.5 && '$SESA' config pending | grep -q 'inbox.auto_grant'"
+check "I2: the held loosening is accepted (presence is off in this run)" bash -c "'$SESA' config accept --yes >/dev/null && sleep 1.5 && ! '$SESA' config pending | grep -q 'inbox.auto_grant' && '$SESA' config get inbox.auto_grant | grep -q unlimited"
+I2S4="$(uuid_after 'secret_id:' <"$W/i2d.out")"
+"$SESA" inbox discard "$I2S4" --yes >/dev/null 2>&1
+
 # 7d. agent search scope (P2.13): without a scope list_items fails; with a collection scope
 # (recursive) it lists the item placed above (metadata only, no values).
 mcp_send '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_items","arguments":{"query":"'"$N1"'"}}}'

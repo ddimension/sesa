@@ -1,6 +1,6 @@
 # ADR 0009: Agent-created secrets and the inbox
 
-Status: accepted (P2.7a)
+Status: accepted (P2.7a); the automatic grant is amended by [ADR 0032](0032-adjustable-inbox-auto-grant.md) (setting `[inbox] auto_grant`, bindings, adjustable while placing)
 
 ## Context
 Agents often have to create credentials (a new switch admin password, a NetBox API token, a TOTP seed), not only read them. If the agent invents or receives the value, the value enters the model context, the shell history and the logs. Agents also do not know where in the vault a secret belongs (account, organization, collections, folder), and an unapproved write into a shared organization must not happen silently.

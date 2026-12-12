@@ -287,6 +287,7 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
         return print_json(&serde_json::json!({
             "secret_id": r.secret_id,
             "grant_id": r.grant_id,
+            "hint": r.hint,
             "status": status_name(r.status),
             "field": r.selector,
             "item": r.item_name,
@@ -294,13 +295,24 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
         }));
     }
     println!("secret_id: {}", r.secret_id);
-    println!("grant_id:  {}", r.grant_id);
+    match r.grant_id {
+        Some(g) => println!("grant_id:  {g}"),
+        None => println!("grant_id:  (none, see below)"),
+    }
     println!("status:    {}", status_name(r.status));
     println!("field:     {} of \"{}\"", r.selector, r.item_name);
     println!("origin:    {}", r.origin.label());
+    if let Some(h) = &r.hint {
+        eprintln!("{h}");
+    }
     eprintln!(
-        "use it with: sesa run --secret {} --map ENV_NAME -- COMMAND   (the value is never printed)",
-        r.secret_id
+        "use it with: sesa run --secret {} --map ENV_NAME -- COMMAND   (the value is never printed{})",
+        r.secret_id,
+        if r.grant_id.is_none() {
+            "; it needs an approval"
+        } else {
+            ""
+        }
     );
     Ok(EXIT_OK)
 }
