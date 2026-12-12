@@ -130,6 +130,8 @@ The approval shows `remote: build-1` (danger color in the GUI) and a block "repo
 
 With `[relay] ssh_agent = true` (or `sesa remote add <host> --ssh-agent`) the relay also serves `ssh-agent.sock` (0600, in the relay's runtime directory). `eval "$(sesa ssh-agent env)"` on the remote host sets `SSH_AUTH_SOCK`; then `ssh`, `git` signing and `ssh-keygen -Y sign` there use the vault keys of the desktop that the session mapping chooses, approved per use on that desktop, without `ssh -A`. The relay copies the agent protocol bytes to the desktop unchanged (second hello after the relay hello, [ADR 0022](../adr/0022-ssh-agent-through-the-relay.md)); the desktop shows the remote host and the reported process chain, marks the host name "reported by relay, unverified" (the destination host KEY is verified), and applies the trust level of the relay. Details, grants and troubleshooting: [ssh-agent.md](ssh-agent.md#on-a-remote-host-through-the-relay). Without a desktop the agent answers `FAILURE` and ssh falls back to its other methods.
 
+A server instead of a laptop can be the upstream: a **hub** (`sesad --hub`) opens the `ssh -R` itself from the server, so it needs no inbound port and serves unattended CI hosts: [hub.md](hub.md).
+
 ## Several desktops on one remote account
 
 Every admin opens the forward in the SSH session in which they work; each forward is a socket `upstream-<id>.sock`. For every agent connection the relay decides which desktop to ask, in this order:
@@ -138,7 +140,7 @@ Every admin opens the forward in the SSH session in which they work; each forwar
 2. **Session:** the caller descends from an `sshd` session process (`sshd: user@pts/N`, `sshd-session`) that created one of the forwards. The relay finds it through `SO_PEERCRED` of the forward socket (the creator of the listening socket); `/proc/<pid>/fd` of the sshd child is not readable even for the same user, so inode matching is not possible. A forward that was opened by a separate connection (`ssh -N`, autossh) has no link to a login session.
 3. **No session** (tmux that outlived the login, cron, systemd): if exactly one live forward exists and its desktop is `personal`, it is used; otherwise the connection is refused with `cannot tell which desktop this request belongs to; run inside the SSH session or set SESA_UPSTREAM=<path>` and the list of live forwards by desktop name.
 
-The approval shows the result as "reported by relay (unverified)": desktop id, mapping (`explicit|session|single|legacy`), sshd session pid and client address. A wrong mapping can only send a request to a different admin's laptop, who sees the host and decides.
+The approval shows the result as "reported by relay (unverified)": desktop id, mapping (`explicit|session|single|hub|legacy`), sshd session pid and client address. A wrong mapping can only send a request to a different admin's laptop, who sees the host and decides.
 
 ## Trust levels
 

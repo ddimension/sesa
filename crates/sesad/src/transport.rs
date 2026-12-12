@@ -384,6 +384,12 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             let _ = write_frame(&mut wr, &HelloReply::Rejected { code, message }).await;
             return;
         }
+        // A hub remembers which gateway tunnel (ssh process) this relay arrived through.
+        if via_ssh {
+            inner
+                .hub
+                .note_relay(&inner.state_dir, caller.pid, *relay_id);
+        }
         // Authoritative trust level of this pairing (from the daemon's own record).
         let mut remote = remote_caller_context(*relay_id, rh);
         relay_chain = remote_chain(rh);

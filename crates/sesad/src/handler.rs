@@ -410,6 +410,13 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 Err(r) => r,
             }
         }
+        Request::HubTunnelRestart { name } => {
+            if inner.hub.restart(&name) {
+                Response::Ok
+            } else {
+                err(ErrorCode::NotFound, format!("no hub gateway `{name}`"))
+            }
+        }
         Request::LoginInput { session, value } => {
             inner.login_input(session, value.expose().to_owned()).await
         }
@@ -449,6 +456,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .hostname
                 .clone()
                 .unwrap_or_else(|| "unknown-host".to_owned()),
+            hub: inner.hub_report().is_some(),
         },
         Request::SetRelayTrust { agent_id, trust } => set_relay_trust(inner, agent_id, trust).await,
         Request::Decide {

@@ -620,6 +620,12 @@ pub enum AuditKind {
     ConfigChangeAccepted,
     /// An approver rejected the held change (detail: keys, actor).
     ConfigChangeRejected,
+    /// A hub tunnel to a gateway came up (detail: gateway name, destination).
+    HubTunnelUp,
+    /// A hub tunnel that was up ended (detail: gateway, how long it was up, exit status).
+    HubTunnelDown,
+    /// A hub tunnel could not be established (detail: gateway, exit status, last ssh error line).
+    HubTunnelFailed,
 }
 
 /// Audit log entry. Never contains secret values.

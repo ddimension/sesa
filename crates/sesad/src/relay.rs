@@ -156,8 +156,8 @@ struct Shared {
     /// Listener pid per forward `(inode of the socket file, pid)`: avoids a probe connection
     /// (an ssh channel to the laptop) for every agent connection.
     holders: Mutex<HashMap<PathBuf, (u64, u32)>>,
-    /// Desktop id and name per forward `(inode, id, name)`.
-    desktops: Mutex<HashMap<PathBuf, (u64, String, String)>>,
+    /// Desktop id, name and hub flag per forward `(inode, id, name, hub)`.
+    desktops: Mutex<HashMap<PathBuf, (u64, String, String, bool)>>,
 }
 
 /// A running relay.
@@ -384,8 +384,15 @@ impl Shared {
 
     /// Desktop id and name behind a forward (cached per socket file).
     async fn desktop(&self, path: &Path) -> Option<(String, String)> {
+        self.upstream_identity(path)
+            .await
+            .map(|(id, name, _)| (id, name))
+    }
+
+    /// Desktop id, name and whether the daemon behind `path` is a hub (cached per socket file).
+    async fn upstream_identity(&self, path: &Path) -> Option<(String, String, bool)> {
         let ino = inode_of(path)?;
-        if let Some((i, id, name)) = self
+        if let Some((i, id, name, hub)) = self
             .desktops
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -393,17 +400,17 @@ impl Shared {
             .cloned()
             && i == ino
         {
-            return Some((id, name));
+            return Some((id, name, hub));
         }
-        let (id, name) = query_desktop(path).await?;
+        let (id, name, hub) = query_desktop(path).await?;
         if !forward::valid_desktop_id(&id) {
             return None;
         }
         self.desktops
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_owned(), (ino, id.clone(), name.clone()));
-        Some((id, name))
+            .insert(path.to_owned(), (ino, id.clone(), name.clone(), hub));
+        Some((id, name, hub))
     }
 
     /// Key for desktop `id`: its own key file, else the legacy `relay.key` (moved on use).
@@ -557,6 +564,26 @@ impl Shared {
                 "relay: the only live forward is not used without a session match (needs a personal pairing)"
             );
         }
+        // 4. no session match and no personal desktop: processes that are not under any
+        // desktop's ssh session use the hub forward when exactly one live forward is a hub
+        // (ADR 0027). A desktop forward is never chosen this way; the hub's pairing decides.
+        let mut hubs = Vec::new();
+        for f in &live {
+            if self
+                .upstream_identity(f)
+                .await
+                .is_some_and(|(_, _, hub)| hub)
+            {
+                hubs.push(f.clone());
+            }
+        }
+        if hubs.len() == 1 {
+            return Ok(Selected {
+                path: hubs.remove(0),
+                mapping: "hub",
+                sshd_pid: sm.sshd_pid,
+            });
+        }
         let mut names = Vec::new();
         for f in &live {
             let n = self
@@ -570,7 +597,7 @@ impl Shared {
 }
 
 /// Asks the daemon behind a forward for its desktop id and name (pairing role, no secrets).
-async fn query_desktop(path: &Path) -> Option<(String, String)> {
+async fn query_desktop(path: &Path) -> Option<(String, String, bool)> {
     use sesa_ipc::proto::{Request, RequestEnvelope, Response, ServerMessage};
     let step = async {
         let mut s = UnixStream::connect(path).await.ok()?;
@@ -604,9 +631,14 @@ async fn query_desktop(path: &Path) -> Option<(String, String)> {
             match read_frame::<_, ServerMessage>(&mut s).await.ok()? {
                 ServerMessage::Response(r) if r.id == 1 => {
                     return match r.body {
-                        Response::Desktop { desktop_id, name } => Some((
+                        Response::Desktop {
+                            desktop_id,
+                            name,
+                            hub,
+                        } => Some((
                             desktop_id,
                             name.chars().filter(|c| !c.is_control()).take(64).collect(),
+                            hub,
                         )),
                         _ => None,
                     };

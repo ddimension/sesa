@@ -8,6 +8,7 @@ pub(crate) mod credhelper;
 mod daemon_cmd;
 mod docker_cmd;
 mod git_cmd;
+mod hub;
 mod inbox;
 mod inbox_bulk;
 mod integrate;
@@ -75,6 +76,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Config(c) => config_cmd::run(&ctx, c).await,
         Command::Relay(c) => relay::run(&ctx, c).await,
         Command::Remote(c) => remote::run(&ctx, c).await,
+        Command::Hub(c) => hub::run(&ctx, c).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
         Command::Get(a) => agent::get(&ctx, a).await,

@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Fake `ssh` for the hub tests (crates/sesad/tests/hub.rs).
+
+The test copies this script into a directory of its own, which also holds the control files:
+
+  calls.log   one JSON line per start: {"pid": ..., "args": [...]}
+  fail        if present: print its content to stderr and exit 255 (a failed connection)
+
+Otherwise it plays the part of `ssh -N -R <remote>:<local> <dest>`: it listens on the remote
+socket path (`%C` -> fake, `%r` -> tester) and copies every connection to the local socket, in
+the one process the hub supervises (like the real ssh client, which forwards from its own pid).
+"""
+import json
+import os
+import socket
+import sys
+import threading
+
+ctl = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+with open(os.path.join(ctl, "calls.log"), "a") as f:
+    f.write(json.dumps({"pid": os.getpid(), "args": args}) + "\n")
+
+fail = os.path.join(ctl, "fail")
+if os.path.exists(fail):
+    with open(fail) as f:
+        sys.stderr.write(f.read() + "\n")
+    sys.exit(255)
+
+spec = args[args.index("-R") + 1]
+remote, local = spec.split(":", 1)
+remote = remote.replace("%C", "fake").replace("%r", "tester")
+os.makedirs(os.path.dirname(remote), mode=0o700, exist_ok=True)
+if os.path.exists(remote):
+    os.unlink(remote)
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(remote)
+os.chmod(remote, 0o600)
+srv.listen(16)
+
+
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(65536)
+            if not d:
+                break
+            b.sendall(d)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+while True:
+    c, _ = srv.accept()
+    u = socket.socket(socket.AF_UNIX)
+    u.connect(local)
+    threading.Thread(target=pipe, args=(c, u), daemon=True).start()
+    threading.Thread(target=pipe, args=(u, c), daemon=True).start()

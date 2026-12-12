@@ -189,6 +189,22 @@ Trust level (approver, on the laptop): `sesa agents set|edit <relay> --relay-tru
 
 Host binding of grants (approver, on the laptop): `sesa grants add|duplicate --host H` (`*` = any caller, local or remote; default: the agent's binding, for a remote agent its relay host); `sesa grants edit <id> --host H|'*'` or `--local-only` (remove the host binding; the two conflict). `sesa approve` shows a request from a relay as `Host: REMOTE: <host>`, `Via: relay user ...`, `Caller: reported by relay (unverified)` plus the reported chain and project; a relay pairing as `RELAY PAIRING: host ... user ... machine ... (self-reported)` with the key fingerprint. Approver commands are not available on the remote host (the relay refuses the role).
 
+## Hub mode: `sesa hub` (H1a, hub host)
+
+Run on the hub (`sesad --hub`, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)); guide: [integration/hub.md](integration/hub.md). The gateway entries are edited with comment-preserving `config_edit` and the daemon is asked to reload; a new or changed gateway is a guarded change (`sesa config accept`).
+
+| Command | Description |
+|---|---|
+| `hub status` | gateways: tunnel state (`connecting`, `up`, `backoff (failures N, retry in ...)`), last connect, relay paired (host), trust, last seen, last ssh error; `--json`: `{"hub": {"gateways": [...]}}`; exit 1 when the daemon is not a hub |
+| `hub key [--force]` | creates `<state dir>/hub/id_ed25519` (ed25519, no passphrase, 0600) and prints the public key and the restricted `authorized_keys` line for the gateways |
+| `hub gateway add <name> --ssh <dest> [--ssh-option K=V]... [--trust shared\|personal] [--forward-dir DIR] [--known-host-fingerprint SHA256:...]` | validates, fetches the gateway's host keys (`ssh-keyscan`), shows the fingerprints and asks (headless: the given fingerprint must match, otherwise nothing changes), appends the confirmed keys to `<state dir>/hub/known_hosts`, adds `[[hub.gateway]]`, reloads; the daemon holds the change until `sesa config accept` |
+| `hub gateway list` | the configured gateways (name, destination, trust, options, forward directory) |
+| `hub gateway remove <name> [--forget-host-key]` | removes the entry (applies at once, the tunnel stops at the reload); `--forget-host-key` also deletes its known_hosts entry; the relay pairing stays (`sesa agents remove`) |
+| `hub gateway test <name>` | ssh login with the strict hub settings (`-N`, no forward, 8 s) and the live tunnel state; exit 0 only if the login works and the tunnel is `up` |
+| `hub tunnel restart <name>` | ends the supervised ssh process; the tunnel reconnects at once (request `hub_tunnel_restart`, approver only) |
+
+Pairing a gateway: `sesa relay pair` on the gateway, `sesa approve` / `sesa decide` on the hub. `SESA_HUB_SSH` names another ssh program. `sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]` starts the hub headless.
+
 ## Field picker and profiles
 
 **Item browsing is GUI only (S1a).** `sesa items` and `sesa pick` never list the vault for a human: without an agent identity they fail with exit code 3 ("item browsing is only available in the sesa GUI; agents use `sesa items` with their identity"). With an agent identity (`--agent`, `--key-file`, `--token-file`, `SESA_AGENT`/`SESA_TOKEN_FILE`, or `.sesa/agent.toml` of the project) they behave like the MCP tool `list_items`: only the items inside the agent's search scope, metadata only (names, type, path, field names, never values), no scope = an error naming the missing scope, outside-scope items never listed. `sesa pick` for an agent chooses from that list and prints mapping / `sesa run` command / profile (no values). `sesa items policy` is an approver command (needs a session).

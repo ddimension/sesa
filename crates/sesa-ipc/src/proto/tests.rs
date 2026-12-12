@@ -1319,7 +1319,12 @@ fn relay_trust_and_route_additions_roundtrip_and_stay_compatible() {
     roundtrip(&Response::Desktop {
         desktop_id: "desk-0123456789abcdef".into(),
         name: "laptop".into(),
+        hub: true,
     });
+    // An answer of an older daemon has no `hub` field.
+    let old: Response =
+        serde_json::from_str(r#"{"type":"desktop","desktop_id":"d","name":"n"}"#).unwrap();
+    assert!(matches!(old, Response::Desktop { hub: false, .. }));
     roundtrip(&ClientHints {
         upstream: Some("/tmp/sesa-ci/upstream-a.sock".into()),
         ssh_connection: Some("203.0.113.7 5000 10.0.0.1 22".into()),

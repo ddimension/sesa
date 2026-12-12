@@ -993,6 +993,7 @@ impl Inner {
                     relay: relay.clone().map(|mut r| {
                         r.trust = Some(
                             opts.relay_trust
+                                .or_else(|| self.hub.trust_for_pid(pending.caller.pid))
                                 .unwrap_or(sesa_core::model::RelayTrust::Shared),
                         );
                         r
@@ -1011,11 +1012,18 @@ impl Inner {
                 if let Err(e) = self.store.put_agent(&agent) {
                     return crate::internal(&e);
                 }
+                let hub_gateway = relay
+                    .is_some()
+                    .then(|| {
+                        self.hub
+                            .note_relay(&self.state_dir, pending.caller.pid, agent.id)
+                    })
+                    .flatten();
                 let mut ev = self.ev(AuditKind::AgentPaired);
                 ev.agent_id = Some(agent.id);
                 ev.detail = Some(
                     format!(
-                        "name={} auth={} scope_entries={}{}",
+                        "name={} auth={} scope_entries={}{}{}",
                         agent.display_name,
                         agent.auth.label(),
                         agent.scope.entries.len(),
@@ -1023,6 +1031,9 @@ impl Inner {
                             .project
                             .as_ref()
                             .map(|p| format!(" project={}", p.display()))
+                            .unwrap_or_default(),
+                        hub_gateway
+                            .map(|g| format!(" hub_gateway={g}"))
                             .unwrap_or_default()
                     ) + &agent
                         .relay

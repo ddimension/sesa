@@ -22,6 +22,7 @@ pub mod gui_launch;
 pub mod handler;
 pub mod hardening;
 pub mod helper;
+pub mod hub;
 pub mod login;
 pub mod mirror;
 pub mod multi;
@@ -110,6 +111,11 @@ pub struct DaemonOptions {
     /// `sesad --accept-config`: accept the configuration file at start without the guard
     /// (ADR 0024). Loud in the log, audited, shown in the status report.
     pub accept_config: bool,
+    /// `sesad --hub`: headless hub mode (ADR 0027). The caller also drops the GUI launcher and
+    /// the session watcher; here it only shows in the status report.
+    pub hub_mode: bool,
+    /// Program and timing of the hub tunnels.
+    pub hub: hub::HubTunables,
 }
 
 impl DaemonOptions {
@@ -135,6 +141,8 @@ impl DaemonOptions {
             quick_auth: Arc::new(quick::SystemAuth),
             quick_kdf: quick::KdfParams::default(),
             accept_config: false,
+            hub_mode: false,
+            hub: hub::HubTunables::default(),
         }
     }
 }
@@ -187,6 +195,8 @@ pub struct Inner {
     pub(crate) vault: vault_api::VaultState,
     /// Credential helper state (ADR 0017).
     pub(crate) helper: helper::HelperState,
+    /// Hub mode: tunnels to the gateways (ADR 0027).
+    pub(crate) hub: hub::HubState,
     /// Path of the daemon socket (the ssh-agent socket defaults to its directory).
     pub(crate) daemon_socket: PathBuf,
     /// Start time (daemon clock) for the status report.
@@ -257,6 +267,7 @@ impl Inner {
         }
         inner.ssh_reconcile(&self.daemon_socket).await;
         inner.vault_reconcile(&self.daemon_socket).await;
+        inner.hub_reconcile();
         report
     }
 }
@@ -298,6 +309,7 @@ impl Daemon {
         let listener = transport::bind(&opts.socket).await?;
         let quick = quick::QuickState::load(&opts.state_dir, opts.quick_auth, opts.quick_kdf);
         let started_at = opts.clock.now();
+        let hub_state = hub::HubState::new(opts.hub, opts.hub_mode, &opts.state_dir);
         let inner = Arc::new(Inner {
             clock: opts.clock,
             config: RwLock::new(Arc::new(Config::default())),
@@ -340,6 +352,7 @@ impl Daemon {
             ssh: sshagent::SshState::default(),
             vault: vault_api::VaultState::default(),
             helper: helper::HelperState::default(),
+            hub: hub_state,
             daemon_socket: opts.socket.clone(),
             started_at,
             activity: activity::Activity::default(),
@@ -451,6 +464,7 @@ impl Daemon {
         let _ = self.shutdown_tx.send(true);
         self.inner.ssh.stop();
         self.inner.vault.stop();
+        self.inner.hub.stop();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
         for t in tasks {

@@ -4,7 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Done
 
-Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) I1 (new folders/collections while placing, always confirm for items and grants, [ADR 0020](adr/0020-always-confirm-and-placement-targets.md)) G2 (status page in the GUI and `sesa status --verbose/--json`) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). and H4a (Vault-compatible read-only API on the laptop daemon and through the relay, `sesa integrate terraform`, [ADR 0026](adr/0026-vault-api-subset.md)). Details: [CHANGELOG](../CHANGELOG.md).
+Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) I1 (new folders/collections while placing, always confirm for items and grants, [ADR 0020](adr/0020-always-confirm-and-placement-targets.md)) G2 (status page in the GUI and `sesa status --verbose/--json`) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). and H4a (Vault-compatible read-only API on the laptop daemon and through the relay, `sesa integrate terraform`, [ADR 0026](adr/0026-vault-api-subset.md)) and H1a (hub mode with outbound tunnels and no inbound port, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)). Details: [CHANGELOG](../CHANGELOG.md).
 
 ## Security hardening of the approver role
 
@@ -52,7 +52,8 @@ Open before M1/W2: build and test machines (macOS and Windows hosts or CI runner
 Unix sockets are preferred everywhere; TCP only on loopback and as an explicit opt-in.
 
 - **H4a (done):** Vault-compatible read-only API on the laptop `sesad` and on `sesad --relay` (variant 3: the component near the consumer holds no vault), `sesa vault token`, `sesa run --vault`, `sesa integrate terraform|docker|git` ([ADR 0026](adr/0026-vault-api-subset.md)). Not verified: the Terraform `vault` provider with a `unix://` address and ephemeral resources against a real Terraform.
-- **H1:** hub without inbound ports (outbound-only connection from the hub's consumers).
+- **H1a (done):** hub mode without inbound ports: `sesad --hub` / `[hub]`, supervised outbound `ssh -N -R` tunnels to gateways (`[[hub.gateway]]`, back-off, strict host keys, guarded config), `sesa hub status|key|gateway add|list|remove|test|tunnel restart`, `StatusReport.hub`, audit `hub_tunnel_*`, systemd units ([ADR 0027](adr/0027-hub-mode-outbound-tunnels.md), [guide](integration/hub.md)). Gateways are unchanged relays.
+- **H1b (next):** the desktop GUI attaches to a hub as remote approver over ssh, several approvers, remote unlock from the GUI, notifications (ntfy/webhook); interface notes in ADR 0027. Backlog: systemd-creds/TPM quick unlock for the hub.
 - **H2:** OIDC workload identity for GitLab `id_tokens` (JWT login endpoint `auth/jwt/login`, answered 501 until then).
 - **H4b:** relay with a hub upstream and `sesa integrate gitlab-runner` on docker runner hosts (no Kubernetes).
 - **H3:** GitLab CI template.

@@ -157,6 +157,7 @@ impl Inner {
                 endpoints,
                 approver: self.approver_report(),
                 config: self.guard.report(),
+                hub: self.hub_report(),
             }),
         }
     }

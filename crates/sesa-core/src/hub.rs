@@ -1,0 +1,497 @@
+//! Hub mode helpers (ADR 0027): validation of gateway settings, the `ssh` command line of a
+//! tunnel (an argument vector, never a shell string), the hub's file layout and the reconnect
+//! back-off. Pure logic: no I/O.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::config::HubGateway;
+
+/// Directory of the hub files below the state directory.
+pub const HUB_DIR: &str = "hub";
+/// Default forward directory on a gateway (`[relay] forward_dir` there); `%r` is expanded by the
+/// ssh client to the remote user.
+pub const DEFAULT_FORWARD_DIR: &str = "/tmp/sesa-%r";
+/// Longest wait between two connection attempts.
+pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// First wait after a failure.
+pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
+
+/// ssh options a gateway may set (`Key=Value`, key matched case-insensitively). Everything that
+/// can run a program (`ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `Include`, ...) or
+/// that the hub fixes for safety (`StrictHostKeyChecking`, `UserKnownHostsFile`, forwardings,
+/// multiplexing, ...) is deliberately absent; `ProxyJump` replaces `ProxyCommand`.
+pub const ALLOWED_SSH_OPTIONS: &[&str] = &[
+    "AddressFamily",
+    "BindAddress",
+    "CertificateFile",
+    "Compression",
+    "ConnectionAttempts",
+    "ConnectTimeout",
+    "HostKeyAlias",
+    "HostName",
+    "IdentitiesOnly",
+    "IdentityAgent",
+    "IdentityFile",
+    "IPQoS",
+    "Port",
+    "PreferredAuthentications",
+    "ProxyJump",
+    "PubkeyAuthentication",
+    "TCPKeepAlive",
+    "User",
+];
+
+/// A gateway name: 1 to 32 letters, digits, `-` and `_`.
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 32
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// An ssh destination `[user@]host`: no option, no whitespace, no shell or ssh_config syntax.
+pub fn valid_destination(d: &str) -> Result<(), String> {
+    if d.is_empty() || d.len() > 255 {
+        return Err("must be 1 to 255 characters".into());
+    }
+    if d.starts_with('-') {
+        return Err("must not start with `-`".into());
+    }
+    if let Some(c) = d.chars().find(|c| {
+        !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ':' | '[' | ']' | '%'))
+    }) {
+        return Err(format!("character {c:?} is not allowed in a destination"));
+    }
+    let host = d.rsplit_once('@').map_or(d, |(_, h)| h);
+    if host.is_empty() || host.starts_with('-') {
+        return Err("host name missing or starts with `-`".into());
+    }
+    if d.matches('@').count() > 1 {
+        return Err("at most one `@`".into());
+    }
+    Ok(())
+}
+
+/// One `-o` option: `Key=Value` with an allowed key and a printable value without quotes.
+pub fn valid_ssh_option(o: &str) -> Result<(), String> {
+    let Some((k, v)) = o.split_once('=') else {
+        return Err(format!("`{o}` is not Key=Value"));
+    };
+    if !ALLOWED_SSH_OPTIONS
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(k))
+    {
+        return Err(format!(
+            "option `{k}` is not allowed (allowed: {})",
+            ALLOWED_SSH_OPTIONS.join(", ")
+        ));
+    }
+    if v.is_empty() || v.len() > 512 {
+        return Err(format!("value of `{k}` must be 1 to 512 characters"));
+    }
+    if v.chars().any(|c| c.is_control() || c == '"' || c == '\'') {
+        return Err(format!(
+            "value of `{k}` contains a control or quote character"
+        ));
+    }
+    if v.starts_with('-') && !k.eq_ignore_ascii_case("ConnectTimeout") {
+        // `-o Key=-x` is harmless for ssh, but a leading dash is never a legitimate value.
+        return Err(format!("value of `{k}` must not start with `-`"));
+    }
+    Ok(())
+}
+
+/// The forward directory on the gateway: absolute, no `:` (it separates the two paths of `-R`),
+/// no whitespace or control characters.
+pub fn valid_forward_dir(d: &str) -> Result<(), String> {
+    if !d.starts_with('/') || d.len() > 200 {
+        return Err("must be an absolute path of at most 200 characters".into());
+    }
+    if d.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == ':')
+    {
+        return Err("must not contain whitespace, control characters or `:`".into());
+    }
+    Ok(())
+}
+
+/// File layout of the hub below the state directory.
+#[derive(Debug, Clone)]
+pub struct HubPaths {
+    pub dir: PathBuf,
+}
+
+impl HubPaths {
+    pub fn new(state_dir: &Path) -> Self {
+        Self {
+            dir: state_dir.join(HUB_DIR),
+        }
+    }
+    /// Managed ssh client configuration (`ssh -F`), rewritten by the daemon.
+    pub fn ssh_config(&self) -> PathBuf {
+        self.dir.join("ssh_config")
+    }
+    /// The only known_hosts file the tunnels use.
+    pub fn known_hosts(&self) -> PathBuf {
+        self.dir.join("known_hosts")
+    }
+    /// The hub's ssh key (`sesa hub key`); used when present.
+    pub fn identity(&self) -> PathBuf {
+        self.dir.join("id_ed25519")
+    }
+    /// Which relay (agent id) belongs to which gateway.
+    pub fn pairings(&self) -> PathBuf {
+        self.dir.join("gateways.json")
+    }
+}
+
+/// Content of the managed ssh configuration: defaults for every connection of the hub. The
+/// command line repeats the security relevant values, so the file can only add to them.
+pub fn ssh_config_text() -> String {
+    "# Managed by sesad --hub; rewritten at every start. Do not edit.\n\
+     Host *\n\
+     \x20   ForwardAgent no\n\
+     \x20   ForwardX11 no\n\
+     \x20   ControlMaster no\n\
+     \x20   ControlPath none\n\
+     \x20   StrictHostKeyChecking yes\n\
+     \x20   HashKnownHosts no\n\
+     \x20   UpdateHostKeys no\n\
+     \x20   BatchMode yes\n"
+        .to_owned()
+}
+
+/// A path as the value of an ssh option (quoted when it has whitespace).
+fn opt_path(p: &Path) -> Result<OsString, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let b = p.as_os_str().as_bytes();
+    if b.iter().any(|c| *c == b'"' || *c == b'\\' || *c < 0x20) {
+        return Err(format!(
+            "path {} contains a quote, backslash or control character",
+            p.display()
+        ));
+    }
+    if b.iter().any(u8::is_ascii_whitespace) {
+        let mut q = OsString::from("\"");
+        q.push(p.as_os_str());
+        q.push("\"");
+        return Ok(q);
+    }
+    Ok(p.as_os_str().to_owned())
+}
+
+fn push_o(args: &mut Vec<OsString>, key: &str, value: impl AsRef<std::ffi::OsStr>) {
+    args.push("-o".into());
+    let mut kv = OsString::from(format!("{key}="));
+    kv.push(value.as_ref());
+    args.push(kv);
+}
+
+/// Options every ssh run of the hub starts with (tunnels and one-off sessions). They come first
+/// on the command line, where ssh takes the first value it sees, so a gateway's own options can
+/// never override them.
+fn base_args(
+    gw: &HubGateway,
+    paths: &HubPaths,
+    with_identity: bool,
+) -> Result<Vec<OsString>, String> {
+    let mut a: Vec<OsString> = vec!["-F".into(), paths.ssh_config().into_os_string()];
+    push_o(&mut a, "BatchMode", "yes");
+    push_o(&mut a, "StrictHostKeyChecking", "yes");
+    push_o(
+        &mut a,
+        "UserKnownHostsFile",
+        opt_path(&paths.known_hosts())?,
+    );
+    push_o(&mut a, "GlobalKnownHostsFile", "/dev/null");
+    push_o(&mut a, "UpdateHostKeys", "no");
+    push_o(&mut a, "ControlMaster", "no");
+    push_o(&mut a, "ControlPath", "none");
+    push_o(&mut a, "ForwardAgent", "no");
+    push_o(&mut a, "ForwardX11", "no");
+    push_o(&mut a, "ServerAliveInterval", "15");
+    push_o(&mut a, "ServerAliveCountMax", "3");
+    push_o(&mut a, "LogLevel", "ERROR");
+    if with_identity {
+        push_o(&mut a, "IdentitiesOnly", "yes");
+        a.push("-i".into());
+        a.push(paths.identity().into_os_string());
+    }
+    for o in &gw.ssh_options {
+        valid_ssh_option(o)?;
+        a.push("-o".into());
+        a.push(o.into());
+    }
+    Ok(a)
+}
+
+/// The `-R` argument: `<forward dir on the gateway>/upstream-%C.sock:<hub socket>`. The ssh
+/// client expands `%r` (remote user) and `%C` (hash of the connection) itself.
+pub fn forward_spec(gw: &HubGateway, hub_socket: &Path) -> Result<OsString, String> {
+    let dir = gw.forward_dir.as_deref().unwrap_or(DEFAULT_FORWARD_DIR);
+    let dir = dir.trim_end_matches('/');
+    if hub_socket.as_os_str().to_string_lossy().contains(':') {
+        return Err("the hub socket path must not contain `:` (ssh -R separator)".into());
+    }
+    let mut s = OsString::from(format!("{dir}/upstream-%C.sock:"));
+    s.push(hub_socket.as_os_str());
+    Ok(s)
+}
+
+/// Argument vector of the supervised tunnel
+/// `ssh -N -T -o ExitOnForwardFailure=yes ... -R <forward>:<hub socket> -- <destination>`.
+pub fn tunnel_args(
+    gw: &HubGateway,
+    paths: &HubPaths,
+    hub_socket: &Path,
+    with_identity: bool,
+) -> Result<Vec<OsString>, String> {
+    valid_destination(&gw.ssh)?;
+    let mut a = vec![OsString::from("-N"), OsString::from("-T")];
+    a.extend(base_args(gw, paths, with_identity)?);
+    push_o(&mut a, "ExitOnForwardFailure", "yes");
+    push_o(&mut a, "StreamLocalBindUnlink", "yes");
+    push_o(&mut a, "RequestTTY", "no");
+    a.push("-R".into());
+    a.push(forward_spec(gw, hub_socket)?);
+    a.push("--".into());
+    a.push((&gw.ssh).into());
+    Ok(a)
+}
+
+/// Argument vector of the login check of `sesa hub gateway test`: the strict options, `-N` (no
+/// command: a gateway key with a forced command works), no forwarding, a short connect timeout.
+pub fn check_args(
+    gw: &HubGateway,
+    paths: &HubPaths,
+    with_identity: bool,
+) -> Result<Vec<OsString>, String> {
+    valid_destination(&gw.ssh)?;
+    let mut a = vec![OsString::from("-N"), OsString::from("-T")];
+    a.extend(base_args(gw, paths, with_identity)?);
+    push_o(&mut a, "ClearAllForwardings", "yes");
+    push_o(&mut a, "ConnectTimeout", "6");
+    a.push("--".into());
+    a.push((&gw.ssh).into());
+    Ok(a)
+}
+
+/// Host and port of a destination plus `Port=` / `HostName=` options, for `ssh-keyscan`.
+pub fn scan_target(gw: &HubGateway) -> (String, Option<u16>) {
+    let dest = gw.ssh.rsplit_once('@').map_or(gw.ssh.as_str(), |(_, h)| h);
+    let opt = |key: &str| {
+        gw.ssh_options.iter().find_map(|o| {
+            o.split_once('=')
+                .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.to_owned())
+        })
+    };
+    let host = opt("HostName").unwrap_or_else(|| {
+        dest.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned()
+    });
+    (host, opt("Port").and_then(|p| p.parse().ok()))
+}
+
+/// Reconnect delay after `attempt` consecutive failures (0 = the first): `min * 2^attempt`,
+/// capped at `max`, scaled by `1 + jitter` (`jitter` in -0.2..=0.2) and capped again.
+pub fn backoff_delay(attempt: u32, min: Duration, max: Duration, jitter: f64) -> Duration {
+    let base = min.as_secs_f64() * 2f64.powi(i32::try_from(attempt.min(30)).unwrap_or(30));
+    let d = base.min(max.as_secs_f64()) * (1.0 + jitter.clamp(-0.2, 0.2));
+    Duration::from_secs_f64(d.min(max.as_secs_f64()).max(0.0))
+}
+
+/// Parses a fingerprint argument (`SHA256:...`), returning it unchanged when it is well formed.
+pub fn valid_fingerprint(f: &str) -> bool {
+    f.strip_prefix("SHA256:").is_some_and(|b| {
+        (40..=50).contains(&b.len())
+            && b.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gw() -> HubGateway {
+        HubGateway::new("runner-1", "sesa@runner-1.example.org")
+    }
+
+    fn strs(v: &[OsString]) -> Vec<String> {
+        v.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn names_destinations_and_options() {
+        assert!(valid_name("runner-1") && valid_name("a_b"));
+        assert!(!valid_name("") && !valid_name("a b") && !valid_name("a/b"));
+        assert!(!valid_name(&"x".repeat(33)));
+        for ok in [
+            "host",
+            "sesa@runner-1",
+            "u@10.0.0.1",
+            "u@[::1]",
+            "u@fe80::1%eth0",
+        ] {
+            assert!(valid_destination(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "-oProxyCommand=x",
+            "u@-host",
+            "a b",
+            "u@h;rm",
+            "u@h$(x)",
+            "u@h`x`",
+            "a@b@c",
+            "u@",
+            "h\n",
+            "h'x",
+        ] {
+            assert!(valid_destination(bad).is_err(), "{bad:?}");
+        }
+        assert!(valid_ssh_option("Port=2222").is_ok());
+        assert!(valid_ssh_option("identityfile=/var/lib/sesa/id").is_ok());
+        for bad in [
+            "ProxyCommand=nc %h %p",
+            "LocalCommand=id",
+            "PermitLocalCommand=yes",
+            "KnownHostsCommand=x",
+            "StrictHostKeyChecking=no",
+            "UserKnownHostsFile=/dev/null",
+            "RemoteForward=1:2",
+            "Include=/etc/x",
+            "Port",
+            "Port=",
+            "User=a\nProxyCommand=x",
+            "User=\"x",
+            "User=-x",
+        ] {
+            assert!(valid_ssh_option(bad).is_err(), "{bad:?}");
+        }
+        assert!(valid_forward_dir("/srv/sesa").is_ok());
+        assert!(valid_forward_dir("relative").is_err());
+        assert!(valid_forward_dir("/a:b").is_err());
+        assert!(valid_forward_dir("/a b").is_err());
+    }
+
+    #[test]
+    fn tunnel_args_are_a_vector_with_fixed_options() {
+        let paths = HubPaths::new(Path::new("/var/lib/sesa"));
+        let mut g = gw();
+        g.ssh_options = vec!["Port=2222".into(), "ProxyJump=jump@bastion".into()];
+        let a = strs(&tunnel_args(&g, &paths, Path::new("/run/sesa/sesad.sock"), false).unwrap());
+        assert_eq!(&a[..2], ["-N", "-T"]);
+        for want in [
+            "ExitOnForwardFailure=yes",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+            "StreamLocalBindUnlink=yes",
+            "StrictHostKeyChecking=yes",
+            "UserKnownHostsFile=/var/lib/sesa/hub/known_hosts",
+            "GlobalKnownHostsFile=/dev/null",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "BatchMode=yes",
+            "Port=2222",
+        ] {
+            assert!(a.iter().any(|x| x == want), "missing {want}: {a:?}");
+        }
+        // our fixed options come before the gateway's own ones (ssh: first value wins)
+        let pos = |s: &str| a.iter().position(|x| x == s).unwrap();
+        assert!(pos("StrictHostKeyChecking=yes") < pos("Port=2222"));
+        let r = pos("-R");
+        assert_eq!(
+            a[r + 1],
+            "/tmp/sesa-%r/upstream-%C.sock:/run/sesa/sesad.sock"
+        );
+        assert_eq!(a[r + 2], "--");
+        assert_eq!(a[r + 3], "sesa@runner-1.example.org");
+        assert_eq!(a.len(), r + 4);
+        assert!(!a.iter().any(|x| x == "-i"));
+        let with_key =
+            strs(&tunnel_args(&g, &paths, Path::new("/run/sesa/sesad.sock"), true).unwrap());
+        assert!(with_key.contains(&"/var/lib/sesa/hub/id_ed25519".to_owned()));
+        assert!(with_key.contains(&"IdentitiesOnly=yes".to_owned()));
+    }
+
+    #[test]
+    fn tunnel_args_reject_unsafe_input_and_quote_paths() {
+        let paths = HubPaths::new(Path::new("/var/lib/sesa"));
+        let sock = Path::new("/run/sesa/sesad.sock");
+        let mut g = gw();
+        g.ssh = "-oProxyCommand=x".into();
+        assert!(tunnel_args(&g, &paths, sock, false).is_err());
+        let mut g = gw();
+        g.ssh_options = vec!["ProxyCommand=x".into()];
+        assert!(tunnel_args(&g, &paths, sock, false).is_err());
+        assert!(tunnel_args(&gw(), &paths, Path::new("/run/a:b/s.sock"), false).is_err());
+        let spaced = HubPaths::new(Path::new("/var/lib/my sesa"));
+        let a = strs(&tunnel_args(&gw(), &spaced, sock, false).unwrap());
+        assert!(a.contains(&"UserKnownHostsFile=\"/var/lib/my sesa/hub/known_hosts\"".to_owned()));
+        let quoted = HubPaths::new(Path::new("/var/lib/my\"sesa"));
+        assert!(tunnel_args(&gw(), &quoted, sock, false).is_err());
+        let mut g = gw();
+        g.forward_dir = Some("/srv/relay/".into());
+        let a = strs(&tunnel_args(&g, &paths, sock, false).unwrap());
+        assert!(a.contains(&"/srv/relay/upstream-%C.sock:/run/sesa/sesad.sock".to_owned()));
+    }
+
+    #[test]
+    fn check_args_have_no_forwarding_and_no_command() {
+        let paths = HubPaths::new(Path::new("/s"));
+        let a = strs(&check_args(&gw(), &paths, false).unwrap());
+        assert_eq!(&a[..2], ["-N", "-T"]);
+        assert!(a.contains(&"ClearAllForwardings=yes".to_owned()));
+        assert!(!a.contains(&"-R".to_owned()));
+        let n = a.len();
+        assert_eq!(&a[n - 2..], ["--", "sesa@runner-1.example.org"]);
+    }
+
+    #[test]
+    fn scan_target_uses_host_and_port_options() {
+        let mut g = HubGateway::new("a", "u@[::1]");
+        assert_eq!(scan_target(&g), ("::1".to_owned(), None));
+        g.ssh_options = vec!["Port=2200".into(), "HostName=10.1.1.1".into()];
+        assert_eq!(scan_target(&g), ("10.1.1.1".to_owned(), Some(2200)));
+    }
+
+    #[test]
+    fn backoff_doubles_caps_and_jitters() {
+        let (min, max) = (BACKOFF_MIN, BACKOFF_MAX);
+        let secs = |n, j| backoff_delay(n, min, max, j).as_secs_f64();
+        assert_eq!(secs(0, 0.0), 1.0);
+        assert_eq!(secs(1, 0.0), 2.0);
+        assert_eq!(secs(4, 0.0), 16.0);
+        assert_eq!(secs(8, 0.0), 256.0);
+        assert_eq!(secs(9, 0.0), 300.0);
+        assert_eq!(secs(1000, 0.0), 300.0);
+        assert!((secs(3, 0.2) - 9.6).abs() < 1e-9);
+        assert!((secs(3, -0.2) - 6.4).abs() < 1e-9);
+        // jitter is clamped and never exceeds the cap
+        assert_eq!(secs(20, 0.2), 300.0);
+        assert!((secs(0, 5.0) - 1.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fingerprints() {
+        assert!(valid_fingerprint(
+            "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"
+        ));
+        assert!(!valid_fingerprint("MD5:aa:bb"));
+        assert!(!valid_fingerprint("SHA256:short"));
+        assert!(!valid_fingerprint(
+            "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8;x"
+        ));
+    }
+
+    #[test]
+    fn ssh_config_is_strict() {
+        let t = ssh_config_text();
+        assert!(t.contains("StrictHostKeyChecking yes") && t.contains("ControlMaster no"));
+    }
+}

@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{
     ApproverConfig, AuthMethod, CliPresence, Config, CredentialHelpersConfig, HelperList,
-    HelperStore, LimitsConfig, LockConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig,
-    SshAgentConfig, SshExpose, SshForwardConfig, VaultApiConfig,
+    HelperStore, HubConfig, HubGateway, LimitsConfig, LockConfig, Paths, QuickUnlockConfig,
+    RelayConfig, SendConfig, SshAgentConfig, SshExpose, SshForwardConfig, VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -83,6 +83,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "relay.forward_dir",
     "relay.ssh_agent",
     "relay.vault_api",
+    "hub.gateway",
     "ssh_forward.ssh_clients",
     "device_login_timeout",
     "inbox.account",
@@ -154,6 +155,8 @@ pub struct GuardedSettings {
     pub limits: LimitsConfig,
     /// `[relay]`, `None` normalized to the default section.
     pub relay: RelayConfig,
+    /// `[hub]`, `None` normalized to the default (no gateways).
+    pub hub: HubConfig,
     pub ssh_forward: SshForwardConfig,
     pub device_login_timeout_secs: u64,
     pub inbox_account: Option<AccountId>,
@@ -184,6 +187,7 @@ impl GuardedSettings {
             credential_helpers: c.credential_helpers.clone(),
             limits: c.limits.clone(),
             relay: c.relay.clone().unwrap_or_default(),
+            hub: c.hub.clone().unwrap_or_default(),
             ssh_forward: c.ssh_forward.clone(),
             device_login_timeout_secs: c.device_login_timeout_secs,
             inbox_account: c.inbox.account.clone(),
@@ -389,6 +393,26 @@ fn grant_secs(v: &Option<String>) -> u64 {
         Some("once") => 0,
         Some(t) => dur_secs(t),
     }
+}
+
+fn show_gateways(v: &[HubGateway]) -> String {
+    if v.is_empty() {
+        return "(none)".to_owned();
+    }
+    v.iter()
+        .map(|g| {
+            let mut t = format!("{} = {} ({}", g.name, g.ssh, g.trust);
+            if !g.ssh_options.is_empty() {
+                t.push_str(&format!(", options: {}", g.ssh_options.join(" ")));
+            }
+            if let Some(d) = &g.forward_dir {
+                t.push_str(&format!(", forward_dir: {d}"));
+            }
+            t.push(')');
+            t
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Keeps `acc` in `req` and records a weakening if `weaker(acc, req)`.
@@ -847,6 +871,21 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     );
     if c.relay.is_some() || rel != RelayConfig::default() {
         c.relay = Some(rel);
+    }
+
+    // hub: every entry the accepted configuration lacks is a new outbound connection to a host
+    // (a new gateway, another destination or option, a changed trust level) and is held
+    let mut hub = c.hub.clone().unwrap_or_default();
+    hold(
+        out,
+        "hub.gateway",
+        &a.hub.gateways,
+        &mut hub.gateways,
+        |a, r| cmp_gains(a, r),
+        |v| show_gateways(v),
+    );
+    if c.hub.is_some() || !hub.gateways.is_empty() {
+        c.hub = Some(hub);
     }
 
     // ssh forward: fewer ssh clients = fewer connections need the relay hello
@@ -1413,6 +1452,45 @@ mod tests {
             &cfg("[ssh_forward]\nssh_clients = [\"ssh\", \"autossh\"]\n"),
         );
         assert!(w.is_empty());
+    }
+
+    #[test]
+    fn hub_gateways_are_held_when_added_or_changed() {
+        let accepted = GuardedSettings::from_config(&cfg(
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"sesa@a\"\ntrust = \"personal\"\n",
+        ));
+        // equal: nothing held
+        let same = cfg("[[hub.gateway]]\nname = \"a\"\nssh = \"sesa@a\"\ntrust = \"personal\"\n");
+        assert!(guard(&accepted, &same).1.is_empty());
+        // a new gateway
+        let more = cfg(
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"sesa@a\"\ntrust = \"personal\"\n[[hub.gateway]]\nname = \"b\"\nssh = \"sesa@b\"\n",
+        );
+        let (eff, w) = guard(&accepted, &more);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].key, "hub.gateway");
+        assert!(w[0].requested.contains("b = sesa@b (shared"));
+        assert_eq!(eff.hub_gateways().len(), 1);
+        // another destination, another option and a changed trust level
+        for text in [
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"sesa@evil\"\ntrust = \"personal\"\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"sesa@a\"\ntrust = \"personal\"\nssh_options = [\"Port=22\"]\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"sesa@a\"\n",
+        ] {
+            let (eff, w) = guard(&accepted, &cfg(text));
+            assert_eq!(w.len(), 1, "{text}");
+            assert_eq!(eff.hub_gateways()[0].ssh, "sesa@a");
+        }
+        // removing a gateway or the section applies at once
+        let (eff, w) = guard(&accepted, &cfg("[hub]\n"));
+        assert!(w.is_empty() && eff.hub_gateways().is_empty());
+        let (eff, w) = guard(&accepted, &cfg(""));
+        assert!(w.is_empty() && eff.hub.is_none());
+        // from nothing: any gateway is held, the hub section stays present
+        let empty = GuardedSettings::from_config(&Config::default());
+        let (eff, w) = guard(&empty, &more);
+        assert_eq!(w.len(), 1);
+        assert!(eff.hub.is_some() && eff.hub_gateways().is_empty());
     }
 
     #[test]

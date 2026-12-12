@@ -173,6 +173,10 @@ pub enum Command {
     #[command(subcommand)]
     Remote(RemoteCmd),
 
+    /// Hub mode (`sesad --hub`): gateways that the hub reaches through outbound ssh tunnels
+    #[command(subcommand)]
+    Hub(HubCmd),
+
     // ---- agent ----
     /// Pair this agent with the daemon (waits for approval)
     Pair(PairArgs),
@@ -1231,6 +1235,71 @@ pub struct RemoteUpgradeArgs {
     pub all: bool,
     #[command(flatten)]
     pub common: RemoteCommon,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HubCmd {
+    /// Show the tunnels of all gateways: state, last connect, back-off, error, pairing, trust
+    Status,
+    /// Create the hub's ssh key (<state dir>/hub/id_ed25519) and print the public key and the
+    /// restricted `authorized_keys` line for the gateways
+    Key {
+        /// Replace an existing key
+        #[arg(long)]
+        force: bool,
+    },
+    /// Manage the gateways (`[[hub.gateway]]` in the configuration)
+    #[command(subcommand)]
+    Gateway(HubGatewayCmd),
+    /// Control the ssh tunnels
+    #[command(subcommand)]
+    Tunnel(HubTunnelCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HubGatewayCmd {
+    /// Add a gateway: shows its host key fingerprint for confirmation, stores the host key,
+    /// writes the configuration entry (a guarded change: confirm it with `sesa config accept`)
+    Add(HubGatewayAdd),
+    /// List the configured gateways (with the live tunnel state when the daemon answers)
+    List,
+    /// Remove a gateway: its tunnel stops at the next reload
+    Remove {
+        name: String,
+        /// Also delete its host key from the hub's known_hosts
+        #[arg(long)]
+        forget_host_key: bool,
+    },
+    /// Test the ssh login to a gateway with the hub's strict settings (no remote command, no
+    /// forward) and show the live tunnel state
+    Test { name: String },
+}
+
+#[derive(Args, Debug)]
+pub struct HubGatewayAdd {
+    /// Short name (letters, digits, `-`, `_`)
+    pub name: String,
+    /// ssh destination `[user@]host`, e.g. `sesa@runner-1`
+    #[arg(long, value_name = "DEST")]
+    pub ssh: String,
+    /// Extra ssh option `Key=Value` (repeatable; allow-list, e.g. Port, IdentityFile, ProxyJump)
+    #[arg(long = "ssh-option", value_name = "KEY=VALUE")]
+    pub ssh_options: Vec<String>,
+    /// Trust level of relay pairings through this tunnel
+    #[arg(long, value_parser = ["shared", "personal"], default_value = "shared")]
+    pub trust: String,
+    /// Forward directory on the gateway (`[relay] forward_dir` there; default /tmp/sesa-<user>)
+    #[arg(long, value_name = "DIR")]
+    pub forward_dir: Option<String>,
+    /// Accept the host key with this fingerprint (`SHA256:...`) without asking; for scripts
+    #[arg(long, value_name = "SHA256:...")]
+    pub known_host_fingerprint: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HubTunnelCmd {
+    /// End the ssh process of a gateway so that the tunnel reconnects at once
+    Restart { name: String },
 }
 
 #[derive(Subcommand, Debug)]

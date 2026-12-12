@@ -82,6 +82,7 @@ SESA="$SESA_BINDIR/sesa"; SESAD="$SESA_BINDIR/sesad"
 SESAD_PID=""; MCP_PID=""
 cleanup() {
   [ -n "$MCP_PID" ] && kill "$MCP_PID" 2>/dev/null
+  [ -n "${HUB_PID:-}" ] && kill "$HUB_PID" 2>/dev/null
   [ -n "$SESAD_PID" ] && kill "$SESAD_PID" 2>/dev/null && wait "$SESAD_PID" 2>/dev/null
   rm -rf "$W"
 }
@@ -778,6 +779,177 @@ e2e_vault() {
   check "vault api: sesa integrate terraform --print shows the provider with the socket" bash -c "'$SESA' integrate terraform --print | grep -q 'address .*unix://$VS'"
   mkdir -p "$W/tf" && check "vault api: sesa integrate terraform --yes writes the managed file (idempotent)" bash -c "cd '$W/tf' && '$SESA' integrate terraform --yes >/dev/null && grep -q skip_child_token sesa_vault.tf && '$SESA' integrate terraform --yes | grep -q 'up to date'"
 }
+# ---------------- hub mode (H1a, ADR 0027) ----------------
+# A second daemon `sesad --hub` (own config/state/socket below $W/hub, account alice) opens the tunnel
+# itself: `ssh -N -R` to a restricted second sshd that runs as user sesa in the sshd container on
+# 127.0.0.1:18023 (the gateway). The relay on the gateway pairs with the HUB, the hub serves a
+# `sesa run` and a Vault API read, restarts the tunnel and stops it when the gateway is removed. The
+# desktop daemon of this run must not see any of it. Called from e2e_relay (needs its staged binaries).
+HUB_PID=""
+e2e_hub() {
+  local R=/tmp/sesa-relay H="$W/hub" D=/tmp/sesa-relay/hubsshd HS="$W/hubsesa"
+  mkdir -p "$H/config/sesa" "$H/state" "$H/run" "$H/home"; chmod 700 "$H" "$H/run"
+  cat >"$HS" <<EOS
+#!/bin/bash
+export XDG_CONFIG_HOME="$H/config" XDG_STATE_HOME="$H/state" XDG_RUNTIME_DIR="$H/run" HOME="$H/home" SESA_SOCKET="$H/run/sesad.sock" SESA_STATE_DIR="$H/state/sesa"
+exec "$SESA" "\$@"
+EOS
+  chmod 700 "$HS"
+  hub_decide() { # $1 duration, $2 file for the pending JSON
+    local i id
+    for ((i = 0; i < 300; i++)); do
+      "$HS" pending --json >"$2.tmp" 2>/dev/null
+      id="$(tr -d ' \n' <"$2.tmp" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+      if [ -n "$id" ]; then mv "$2.tmp" "$2"; "$HS" decide "$id" --approve --duration "$1" --renew 1h >/dev/null 2>&1; return $?; fi
+      sleep 0.1
+    done
+    return 1
+  }
+  hub_up() { "$HS" hub status --json 2>/dev/null | tr -d ' \n' | grep -q '"name":"gw1"[^}]*"state":"up"'; }
+  hub_wait_up() { local i; for ((i = 0; i < 80; i++)); do hub_up && return 0; sleep 0.5; done; return 1; }
+  hub_ssh_pid() { local p; for p in /proc/[0-9]*; do if tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q "^ssh .*-F $H/state/sesa/hub/ssh_config"; then basename "$p"; return 0; fi; done; return 1; }
+  rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 "$@"; }
+  export SSHPASS="$SSH_PW"
+  # Diagnostics of a failed hub check: relevant outputs and log tails, secret values redacted.
+  hub_redact() { sed -e "s|$SSH_PW|<redacted>|g; s|$ALICE_PW|<redacted>|g" | cut -c1-300; }
+  hub_diag() {
+    {
+      echo "---- hub diagnostics for: $1"
+      echo "-- hub status"; "$HS" hub status 2>&1 | tail -n 8
+      echo "-- gateway forward dir"; rssh "ls -la /tmp/sesa-sesa/ 2>&1" 2>&1 | tail -n 8
+      echo "-- relay status on the gateway"; rssh ". $R/env.sh; sesa relay status" 2>&1 | tail -n 8
+      local f
+      for f in hub-ragent hub-run hub-run2 hub-vault; do
+        [ -f "$W/$f.err" ] && { echo "-- $f stderr"; tail -n 6 "$W/$f.err"; }
+        [ -f "$W/$f.out" ] && echo "-- $f stdout: $(wc -c <"$W/$f.out") bytes (not shown)"
+      done
+      [ -f "$W/hub-ragent.out" ] && { echo "-- hub-ragent output"; tail -n 6 "$W/hub-ragent.out"; }
+      echo "-- relay log (gateway)"; rssh "tail -n 15 $R/hub-relay.log" 2>&1
+      echo "-- hub log"; tail -n 15 "$W/hub.log"
+      echo "-- hub audit (last kinds)"; tail -n 6 "$H/state/sesa/audit.jsonl" | grep -o '"kind":"[a-z_]*"' | tr '\n' ' '; echo
+    } 2>&1 | hub_redact >&2
+  }
+  dcheck() { check "$@" || { hub_diag "$1"; return 1; }; }
+
+  cat >"$H/config/sesa/config.toml" <<TOML
+[[instance]]
+id = "vw-sso"
+url = "http://localhost:18080"
+sso = true
+
+[[account]]
+id = "alice"
+instance = "vw-sso"
+email = "alice@sesa.test"
+auth = "password"
+default = true
+
+[hub]
+
+[vault_api]
+enabled = true
+
+[approver]
+cli_presence = "off"
+TOML
+  chmod 600 "$H/config/sesa/config.toml"
+  ( export XDG_CONFIG_HOME="$H/config" XDG_STATE_HOME="$H/state" XDG_RUNTIME_DIR="$H/run" HOME="$H/home" SESA_STATE_DIR="$H/state/sesa"
+    exec "$SESAD" --hub --foreground --socket "$H/run/sesad.sock" >"$W/hub.log" 2>&1 ) &
+  HUB_PID=$!
+  hub_up_daemon() { for _ in $(seq 100); do "$HS" status >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
+  check "hub: sesad --hub starts headless (no GUI, no session watcher), starts locked" bash -c "$(declare -f hub_up_daemon); HS='$HS'; hub_up_daemon && grep -q 'hub mode: headless' '$W/hub.log' && ! \"\$HS\" status | grep -q unlocked" || return 1
+  check "hub: unlock the vault on the hub terminal (sesa login)" bash -c "printf '%s\n' '$ALICE_PW' | '$HS' login alice --password-stdin"
+  check "hub: sesa hub status without gateways says so" bash -c "'$HS' hub status | grep -q 'no gateways'"
+
+  # The gateway: a restricted sshd of user sesa on 127.0.0.1:18023 (own host key, own authorized_keys).
+  check "hub: sesa hub key creates the hub key (0600) and prints the restricted authorized_keys line" bash -c "'$HS' hub key >'$W/hubkey.out' && [ \"\$(stat -c %a '$H/state/sesa/hub/id_ed25519')\" = 600 ] && grep -q '^restrict,port-forwarding,command=\"/bin/false\" ssh-ed25519 ' '$W/hubkey.out'"
+  local AKL; AKL="$(grep '^restrict,' "$W/hubkey.out")"
+  rssh "kill \$(cat $D/sshd.pid 2>/dev/null) 2>/dev/null; rm -rf $D; mkdir -p $D && cd $D && ssh-keygen -q -t ed25519 -N '' -f hostkey
+    printf '%s\n' '$AKL' > authorized_keys
+    printf '%s\n' 'Port 18023' 'ListenAddress 127.0.0.1' 'HostKey $D/hostkey' 'AuthorizedKeysFile $D/authorized_keys' 'PidFile $D/sshd.pid' 'StrictModes no' 'StreamLocalBindUnlink yes' 'LogLevel ERROR' 'AllowTcpForwarding remote' 'AllowStreamLocalForwarding remote' 'PermitListen none' 'PermitTTY no' > sshd_config
+    setsid /usr/sbin/sshd -f $D/sshd_config -E $D/sshd.log </dev/null >/dev/null 2>&1; sleep 1" >/dev/null 2>&1
+  local FP; FP="$(rssh "ssh-keygen -lf $D/hostkey.pub" 2>/dev/null | awk '{print $2}')"
+  check "hub: the gateway sshd answers on 18023 (host key fingerprint known)" bash -c "case '$FP' in SHA256:*) true;; *) false;; esac"
+  rssh "pkill -f '[s]esad --relay'; sleep 1; rm -rf $R/cfg/sesa/relays $R/cfg/sesa/agents $R/cfg/sesa/relay.key $R/state/sesa /tmp/sesa-sesa; mkdir -m 700 /tmp/sesa-sesa
+    printf '[relay]\nhost = \"e2e-hub-gw\"\nvault_api = true\n' > $R/cfg/sesa/config.toml
+    . $R/env.sh; setsid nohup $R/lib/ld-linux-x86-64.so.2 --library-path $R/lib $R/bin/sesad \"--relay\" >$R/hub-relay.log 2>&1 </dev/null &" >/dev/null 2>&1
+
+  # The hub key can only forward: no command, no TCP forward (OpenSSH permitlisten does not take Unix paths).
+  local HK="$H/state/sesa/hub/id_ed25519" KO="-i $H/state/sesa/hub/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p 18023"
+  check "hub: the restricted hub key runs no command on the gateway" bash -c "! ssh $KO sesa@127.0.0.1 'echo hubkey-shell-ok' 2>&1 | grep -q hubkey-shell-ok"
+  check "hub: the restricted hub key cannot open a TCP remote forward" bash -c "! timeout 6 ssh -N -o ExitOnForwardFailure=yes $KO -R 127.0.0.1:19999:127.0.0.1:1 sesa@127.0.0.1"
+
+  # Add the gateway: a wrong fingerprint is refused and changes nothing; the right one is stored.
+  cp "$H/config/sesa/config.toml" "$W/hub-cfg.before"
+  check "hub gateway add: a wrong host key fingerprint is refused, nothing is written" bash -c "! '$HS' hub gateway add gw1 --ssh sesa@127.0.0.1 --ssh-option Port=18023 --known-host-fingerprint SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA >/dev/null 2>&1 && cmp -s '$H/config/sesa/config.toml' '$W/hub-cfg.before' && [ ! -s '$H/state/sesa/hub/known_hosts' ]"
+  check "hub gateway add: an unsafe destination is refused" bash -c "! '$HS' hub gateway add bad --ssh '-oProxyCommand=x' --known-host-fingerprint '$FP' >/dev/null 2>&1 && ! '$HS' hub gateway add bad --ssh sesa@h --ssh-option ProxyCommand=x --known-host-fingerprint '$FP' >/dev/null 2>&1"
+  check "hub gateway add: the right fingerprint stores the host key, the change is held (guarded)" bash -c "'$HS' hub gateway add gw1 --ssh sesa@127.0.0.1 --ssh-option Port=18023 --known-host-fingerprint '$FP' | grep -q 'held' && grep -q '^\[127.0.0.1\]:18023 ' '$H/state/sesa/hub/known_hosts' && grep -q '^name = \"gw1\"' '$H/config/sesa/config.toml'"
+  sleep 2
+  check "hub: sesa config pending lists hub.gateway; no tunnel before the confirmation" bash -c "'$HS' config pending | grep -q 'hub.gateway' && [ -z \"\$(for p in /proc/[0-9]*; do tr '\0' ' ' <\$p/cmdline 2>/dev/null | grep '^ssh .*-F $H/state/sesa/hub/ssh_config'; done)\" ]"
+  check "hub: sesa config accept --yes applies the gateway" bash -c "'$HS' config accept --yes >/dev/null"
+  check "hub: the tunnel comes up (sesa hub status)" hub_wait_up
+  check "hub: the forward socket exists on the gateway (/tmp/sesa-%r/upstream-%C.sock, 0600)" rssh "ls -l /tmp/sesa-sesa/ | grep -q '^srw------- .*upstream-[0-9a-f]*\\.sock\$'"
+  check "hub: the hub opened it: the ssh process runs with the strict options (no inbound port: the hub has no TCP listener)" bash -c "p=\$(for p in /proc/[0-9]*; do tr '\0' ' ' <\$p/cmdline 2>/dev/null | grep -q '^ssh .*-F $H/state/sesa/hub/ssh_config' && echo \$p; done | head -1); c=\$(tr '\0' ' ' <\$p/cmdline); echo \"\$c\" | grep -q 'ExitOnForwardFailure=yes' && echo \"\$c\" | grep -q 'StrictHostKeyChecking=yes' && echo \"\$c\" | grep -q 'ServerAliveInterval=15' && echo \"\$c\" | grep -q 'ControlMaster=no'"
+  check "hub: audit has hub_tunnel_up" grep -q hub_tunnel_up "$H/state/sesa/audit.jsonl"
+  check "hub: sesa status --verbose shows the Hub section" bash -c "'$HS' status --verbose | grep -q '^Hub (gateways' && '$HS' status --verbose | grep -q 'gw1'"
+
+  # Pair the relay of the gateway with the HUB (approved on the hub).
+  rssh ". $R/env.sh; sesa relay pair" >"$W/hub-rpair.out" 2>&1 &
+  local P1=$!
+  check "hub: relay pairing request (via the hub's tunnel) shows the gateway host and a fingerprint" bash -c "$(declare -f hub_decide); HS='$HS'; hub_decide 15m '$W/hub-pair.json' && grep -q 'e2e-hub-gw' '$W/hub-pair.json' && grep -q 'SHA256:' '$W/hub-pair.json'"
+  wait $P1
+  check "hub: relay status on the gateway: paired" rssh ". $R/env.sh; sesa relay status | grep -q 'paired:     yes'"
+  check "hub: relay trust is the gateway default shared" rssh ". $R/env.sh; sesa relay status | grep -q 'trust:      shared'"
+  check "hub: sesa hub status shows the gateway paired (host, trust shared)" bash -c "'$HS' hub status | grep gw1 | grep -q 'yes (e2e-hub-gw)' && '$HS' hub status | grep gw1 | grep -q shared"
+  check "hub: the desktop daemon did not see the pairing" bash -c "! '$SESA' log -n 200 | grep -q 'e2e-hub-gw'"
+
+  # An agent on the gateway: pair through the relay, run with a secret, read through the Vault API.
+  rssh ". $R/env.sh; sesa pair --name hub-agent" >"$W/hub-ragent.out" 2>&1 &
+  local P2=$!
+  dcheck "hub: agent pairing through the relay is shown as remote on the hub" bash -c "$(declare -f hub_decide); HS='$HS'; hub_decide 15m '$W/hub-agent.json' && tr -d ' \n' <'$W/hub-agent.json' | grep -q '\"remote\":true'"
+  wait $P2
+  rssh ". $R/env.sh; sesa run --agent hub-agent --item testenv-ssh --map X=password --reason e2e-hub -- sh -c 'printf %s \"\$X\" | sha256sum'" >"$W/hub-run.out" 2>"$W/hub-run.err" &
+  local P3=$!
+  dcheck "hub: access request from the gateway reaches the hub (remote, relay host e2e-hub-gw)" bash -c "$(declare -f hub_decide); HS='$HS'; hub_decide 10m '$W/hub-run.json' && j=\$(tr -d ' \n' <'$W/hub-run.json') && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-hub-gw\"'"
+  wait $P3
+  local want; want="$(printf %s "$SSH_PW" | sha256sum | cut -d' ' -f1)"
+  dcheck "hub: the process on the gateway got the value served by the hub (sha256 matches)" grep -q "$want" "$W/hub-run.out"
+  dcheck "hub: the hub's audit has the access, the desktop's audit does not" bash -c "'$HS' log -n 100 | grep -q 'hub-agent' && ! '$SESA' log -n 300 | grep -q 'hub-agent'"
+  local VSOCK="$R/run/sesa/vault.sock" RP="http://sesa/v1/sesa/data/vw-sso/alice/personal/testenv-ssh"
+  rssh ". $R/env.sh; sesa run --vault --agent hub-agent -- sh -c '$VAULT_CURL $RP'" >"$W/hub-vault.out" 2>"$W/hub-vault.err" &
+  local P4=$!
+  dcheck "hub: Vault API read on the gateway needs an approval on the hub (helper vault, remote)" bash -c "$(declare -f hub_decide); HS='$HS'; hub_decide 10m '$W/hub-vault.json' && j=\$(tr -d ' \n' <'$W/hub-vault.json') && echo \"\$j\" | grep -q '\"helper\":\"vault\"' && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-hub-gw\"'"
+  wait $P4
+  dcheck "hub: the Vault API answer on the gateway carries the dummy password" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$W/hub-vault.out'"
+
+  # Supervision: kill the ssh process; the hub reconnects; then an explicit restart.
+  local P0; P0="$(hub_ssh_pid)"
+  check "hub: found the supervised ssh process" bash -c "[ -n '$P0' ]"
+  kill "$P0" 2>/dev/null
+  check "hub: after killing ssh the tunnel is reported down or reconnecting, then up again with a new process" bash -c "$(declare -f hub_up hub_wait_up hub_ssh_pid); HS='$HS'; H='$H'; sleep 1; hub_wait_up && n=\$(hub_ssh_pid) && [ -n \"\$n\" ] && [ \"\$n\" != '$P0' ]"
+  check "hub: audit has hub_tunnel_down" grep -q hub_tunnel_down "$H/state/sesa/audit.jsonl"
+  check "hub: the forward socket is back on the gateway" rssh "ls /tmp/sesa-sesa/ | grep -q '^upstream-.*\\.sock\$'"
+  rssh ". $R/env.sh; sesa run --agent hub-agent --item testenv-ssh --map X=password --reason again -- true" >"$W/hub-run2.out" 2>"$W/hub-run2.err" &
+  local P5=$!
+  hub_decide 10m "$W/hub-run2.json" >/dev/null 2>&1 &
+  local A5=$!
+  wait $P5; local rc5=$?; kill $A5 2>/dev/null; wait $A5 2>/dev/null
+  dcheck "hub: after the reconnect a request from the gateway is served by the hub again" bash -c "[ $rc5 -eq 0 ]"
+  local P6; P6="$(hub_ssh_pid)"
+  check "hub: sesa hub tunnel restart ends the ssh process, the tunnel returns with a new one" bash -c "$(declare -f hub_up hub_wait_up hub_ssh_pid); HS='$HS'; H='$H'; '$HS' hub tunnel restart gw1 >/dev/null && sleep 1 && hub_wait_up && n=\$(hub_ssh_pid) && [ -n \"\$n\" ] && [ \"\$n\" != '$P6' ]"
+  check "hub: sesa hub gateway test: login works with the strict settings (no command, no forward)" bash -c "'$HS' hub gateway test gw1 | grep -q 'ssh login to sesa@127.0.0.1 works'"
+
+  # Removal: the tunnel stops, the forward disappears from the gateway.
+  check "hub: sesa hub gateway remove stops the tunnel" bash -c "$(declare -f hub_ssh_pid); H='$H'; '$HS' hub gateway remove gw1 --forget-host-key >/dev/null; for i in \$(seq 30); do hub_ssh_pid >/dev/null || exit 0; sleep 0.5; done; exit 1"
+  check "hub: the status shows no gateway, the forward socket is gone from the gateway" bash -c "'$HS' hub status | grep -q 'no gateways'" && dcheck "hub: the forward is no longer live on the gateway (sshd may leave the stale socket file; the relay ignores it)" rssh "for i in \$(seq 20); do . $R/env.sh; sesa relay status 2>&1 | grep -q 'forward:    none' && exit 0; sleep 0.5; done; exit 1"
+  check "hub: the host key was forgotten (--forget-host-key)" bash -c "! grep -q '18023' '$H/state/sesa/hub/known_hosts'"
+  check "hub: sesad log and audit have no secret values" bash -c "! grep -q \"$ALICE_PW\|s3cret-Dummy-pw\|$SSH_PW\" '$W/hub.log' '$H/state/sesa/audit.jsonl'"
+
+  # Stop what this section started.
+  "$HS" lock >/dev/null 2>&1
+  kill "$HUB_PID" 2>/dev/null; wait "$HUB_PID" 2>/dev/null; HUB_PID=""
+  rssh "kill \$(cat $D/sshd.pid) 2>/dev/null; rm -rf $D" >/dev/null 2>&1
+}
 e2e_relay() {
   local R=/tmp/sesa-relay
   export SSHPASS="$SSH_PW"
@@ -891,6 +1063,7 @@ EOS" >/dev/null 2>&1
   rssh "rm -f /tmp/sesa-sesa/upstream-e2e.sock" >/dev/null 2>&1
   check "relay ssh-agent without the ssh forward: the agent answers FAILURE (ssh-add -L fails, no key)" bash -c "export SSHPASS='$SSH_PW'; ! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"SSH_AUTH_SOCK=$R/run/sesa/ssh-agent.sock ssh-add -L\" 2>&1 | grep -q 'ssh-ed25519\\|ssh-rsa'"
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
+  e2e_hub
   rssh "pkill -f '[s]esad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 e2e_vault

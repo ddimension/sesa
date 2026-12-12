@@ -124,6 +124,19 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # shared_max_grant = "15m"   # LAPTOP side: longest grant through a `shared` relay (once..1h, default 15m)
 # host = "build-1"                                  # name shown in approvals; default: system host name
 
+# Hub mode on a SERVER (ADR 0027, docs/integration/hub.md). Present = `sesad --hub`: headless, starts
+# locked, no inbound port; the hub opens an outbound `ssh -N -R` to every gateway (a host that runs
+# `sesad --relay`). Manage the entries with `sesa hub gateway add|list|remove|test` (adding or changing
+# one is a guarded change: `sesa config accept`); the host key is confirmed when the gateway is added.
+# [hub]
+#
+# [[hub.gateway]]
+# name = "runner-1"                      # letters, digits, - _
+# ssh = "sesa@runner-1.example.org"      # [user@]host
+# ssh_options = ["Port=2222"]            # Key=Value from an allow-list (Port, User, IdentityFile, ProxyJump, ...)
+# trust = "shared"                       # default trust of a relay pairing through this tunnel: shared | personal
+# forward_dir = "/tmp/sesa-%r"           # on the gateway; must match [relay] forward_dir there
+
 # Credential helpers for docker and git (ADR 0017, docs/integration/credential-helpers.md).
 # [credential_helpers]
 # store = "inbox"         # "inbox" (default): `store` creates an inbox entry; "refuse": exit 1

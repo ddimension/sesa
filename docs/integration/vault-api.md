@@ -51,3 +51,6 @@ On a relay host set `[relay] vault_api = true` (and `[vault_api] enabled = true`
 
 ## Not supported
 Writes, KV v1, listing, dynamic secrets, namespaces, wrapping, child tokens, TLS.
+
+## Behind a hub (H1a)
+A relay on a CI runner host can have a **hub** as its upstream instead of a laptop: the hub opens the tunnel itself and serves the same Vault API (`[vault_api] enabled = true` on the hub, `[relay] vault_api = true` on the gateway); tokens, approvals and grants live on the hub. See [hub.md](hub.md) and [ADR 0027](../adr/0027-hub-mode-outbound-tunnels.md).

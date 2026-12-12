@@ -583,6 +583,50 @@ pub struct EndpointsReport {
     pub inbox: u32,
 }
 
+/// One gateway of a hub in the status report (ADR 0027). No secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubGatewayReport {
+    pub name: String,
+    /// ssh destination as configured.
+    pub ssh: String,
+    /// Trust level configured for pairings through this tunnel.
+    pub trust: String,
+    /// `connecting`, `up`, `backoff` or `stopped`.
+    pub state: String,
+    /// Since when the tunnel is in this state.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    /// Last time the tunnel came up.
+    #[serde(default)]
+    pub last_connect: Option<DateTime<Utc>>,
+    /// Last ssh error line (sanitized, shortened).
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Failed attempts in a row (the back-off exponent).
+    #[serde(default)]
+    pub failures: u32,
+    /// When the next attempt starts (state `backoff`).
+    #[serde(default)]
+    pub next_retry: Option<DateTime<Utc>>,
+    /// A relay paired through this tunnel is known.
+    #[serde(default)]
+    pub paired: bool,
+    /// Host name the paired relay reported (unverified) and its trust level on this hub.
+    #[serde(default)]
+    pub relay_host: Option<String>,
+    #[serde(default)]
+    pub relay_trust: Option<String>,
+    /// Last request or connection through the paired relay.
+    #[serde(default)]
+    pub relay_last_seen: Option<DateTime<Utc>>,
+}
+
+/// Hub section of the status report (ADR 0027): present when the daemon runs as a hub.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubReport {
+    pub gateways: Vec<HubGatewayReport>,
+}
+
 /// Answer of [`Request::StatusReport`] (approver only). Field names are stable: monitoring
 /// scripts read them through `sesa status --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +644,9 @@ pub struct StatusReport {
     /// Held configuration changes (ADR 0024).
     #[serde(default)]
     pub config: ConfigGuardReport,
+    /// Hub mode: the gateways and their tunnels (ADR 0027); `None` on a normal daemon.
+    #[serde(default)]
+    pub hub: Option<HubReport>,
 }
 
 /// A configuration change the daemon holds until an approver confirms it (ADR 0024). The `hash`
@@ -1908,6 +1955,11 @@ pub enum Request {
         hash: String,
         accept: bool,
     },
+    /// Hub mode: ends the ssh process of the gateway's tunnel so that it reconnects at once
+    /// (ADR 0027). Answered with [`Response::Ok`].
+    HubTunnelRestart {
+        name: String,
+    },
 }
 
 impl Request {
@@ -1969,6 +2021,7 @@ impl Request {
             Self::ApproverLock => "approver_lock",
             Self::ConfigPending => "config_pending",
             Self::ConfigDecide { .. } => "config_decide",
+            Self::HubTunnelRestart { .. } => "hub_tunnel_restart",
         }
     }
 
@@ -2159,6 +2212,9 @@ pub enum Response {
         desktop_id: String,
         /// Name shown to the admin (the laptop's host name).
         name: String,
+        /// The daemon is a hub (`sesad --hub`, ADR 0027). Absent = false (older daemons).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hub: bool,
     },
     Paired {
         agent_id: AgentId,

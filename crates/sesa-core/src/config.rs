@@ -48,6 +48,8 @@ pub enum ConfigError {
     BadVaultApi(String),
     #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
     BadSharedMaxGrant,
+    #[error("[hub] {0}")]
+    BadHub(String),
     #[error("invalid [credential_helpers]: {0}")]
     BadCredentialHelper(String),
     #[error("invalid policy: {0}")]
@@ -760,6 +762,101 @@ impl RelayConfig {
     }
 }
 
+/// Hub mode (`sesad --hub`, ADR 0027): a headless daemon on a server that opens the connections
+/// to its gateways itself (outbound `ssh -R`), so it needs no inbound port. Present = hub mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HubConfig {
+    /// `[[hub.gateway]]`: the relay hosts this hub serves.
+    #[serde(rename = "gateway")]
+    pub gateways: Vec<HubGateway>,
+}
+
+/// One gateway: a host that runs `sesad --relay` near the consumers (`[[hub.gateway]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubGateway {
+    /// Short name (letters, digits, `-`, `_`): CLI argument, file name, audit detail.
+    pub name: String,
+    /// ssh destination `[user@]host` (never an option; see [`crate::hub::valid_destination`]).
+    pub ssh: String,
+    /// Extra ssh options `Key=Value` from a fixed allow-list ([`crate::hub::ALLOWED_SSH_OPTIONS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_options: Vec<String>,
+    /// Trust level a relay pairing through this tunnel gets unless the approver chooses another
+    /// one (default `shared`).
+    #[serde(default = "default_gateway_trust")]
+    pub trust: crate::model::RelayTrust,
+    /// Forward directory on the gateway (`[relay] forward_dir` there); default `/tmp/sesa-%r`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_dir: Option<String>,
+}
+
+fn default_gateway_trust() -> crate::model::RelayTrust {
+    crate::model::RelayTrust::Shared
+}
+
+impl HubGateway {
+    /// A gateway with defaults (`shared`, no options).
+    pub fn new(name: impl Into<String>, ssh: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ssh: ssh.into(),
+            ssh_options: Vec::new(),
+            trust: default_gateway_trust(),
+            forward_dir: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: String| Err(ConfigError::BadHub(format!("gateway `{}`: {m}", self.name)));
+        if !crate::hub::valid_name(&self.name) {
+            return Err(ConfigError::BadHub(format!(
+                "invalid gateway name `{}` (1 to 32 letters, digits, `-`, `_`)",
+                self.name
+            )));
+        }
+        if let Err(m) = crate::hub::valid_destination(&self.ssh) {
+            return bad(format!("ssh: {m}"));
+        }
+        for o in &self.ssh_options {
+            if let Err(m) = crate::hub::valid_ssh_option(o) {
+                return bad(format!("ssh_options: {m}"));
+            }
+        }
+        if let Some(d) = &self.forward_dir
+            && let Err(m) = crate::hub::valid_forward_dir(d)
+        {
+            return bad(format!("forward_dir: {m}"));
+        }
+        Ok(())
+    }
+}
+
+/// Most gateways one hub serves.
+pub const MAX_HUB_GATEWAYS: usize = 64;
+
+impl HubConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.gateways.len() > MAX_HUB_GATEWAYS {
+            return Err(ConfigError::BadHub(format!(
+                "at most {MAX_HUB_GATEWAYS} gateways"
+            )));
+        }
+        let mut seen = HashSet::new();
+        for g in &self.gateways {
+            g.validate()?;
+            if !seen.insert(g.name.as_str()) {
+                return Err(ConfigError::BadHub(format!(
+                    "duplicate gateway name `{}`",
+                    g.name
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Connections whose direct peer is one of these programs (an `ssh` client forwarding the
 /// socket) must open with a signed relay hello (ADR 0016).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -876,6 +973,9 @@ pub struct Config {
     pub send: SendConfig,
     /// Relay mode (remote host); `None` = normal daemon.
     pub relay: Option<RelayConfig>,
+    /// Hub mode (headless `sesad --hub`, outbound tunnels to gateways, ADR 0027); `None` = no
+    /// `[hub]` section.
+    pub hub: Option<HubConfig>,
     /// Hardening of forwarded connections (laptop daemon, ADR 0016).
     pub ssh_forward: SshForwardConfig,
     /// Seconds the other device has to approve a "login with device" request.
@@ -902,6 +1002,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
             relay: None,
+            hub: None,
             ssh_forward: SshForwardConfig::default(),
             device_login_timeout_secs: 300,
             paths: Paths::default(),
@@ -955,6 +1056,9 @@ impl Config {
         self.credential_helpers.validate()?;
         self.shared_max_grant_secs()?;
         self.vault_api.validate()?;
+        if let Some(h) = &self.hub {
+            h.validate()?;
+        }
         if self.limits.attachment_max_bytes == 0
             || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
         {
@@ -1063,6 +1167,16 @@ impl Config {
         self.relay.as_ref().is_some_and(RelayConfig::is_relay_mode)
     }
 
+    /// True if a `[hub]` section is present (`sesad --hub` also switches the mode on).
+    pub fn is_hub(&self) -> bool {
+        self.hub.is_some()
+    }
+
+    /// The configured gateways (empty without a `[hub]` section).
+    pub fn hub_gateways(&self) -> &[HubGateway] {
+        self.hub.as_ref().map_or(&[], |h| h.gateways.as_slice())
+    }
+
     /// `[relay] shared_max_grant` in seconds (default 15m; validated at load).
     pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
         self.relay.as_ref().map_or(
@@ -1132,6 +1246,40 @@ url = "http://b.example"
         );
         assert!(Config::default().relay.is_none());
         assert!(Config::from_toml_str("[relay]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn hub_section_and_gateways() {
+        assert!(!Config::default().is_hub());
+        let c = Config::from_toml_str("[hub]\n").unwrap();
+        assert!(c.is_hub() && c.hub_gateways().is_empty());
+        let c = Config::from_toml_str(
+            "[[hub.gateway]]\nname = \"runner-1\"\nssh = \"sesa@runner-1\"\n\n[[hub.gateway]]\nname = \"r2\"\nssh = \"r2.example.org\"\nssh_options = [\"Port=2222\", \"IdentityFile=/var/lib/sesa/key\"]\ntrust = \"personal\"\nforward_dir = \"/srv/sesa\"\n",
+        )
+        .unwrap();
+        assert!(c.is_hub());
+        let g = c.hub_gateways();
+        assert_eq!(
+            g[0].trust,
+            crate::model::RelayTrust::Shared,
+            "default trust"
+        );
+        assert!(g[0].ssh_options.is_empty() && g[0].forward_dir.is_none());
+        assert_eq!(g[1].ssh_options.len(), 2);
+        assert_eq!(g[1].trust, crate::model::RelayTrust::Personal);
+        // validation
+        for bad in [
+            "[[hub.gateway]]\nname = \"a b\"\nssh = \"h\"\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"-oProxyCommand=x\"\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"h\"\nssh_options = [\"ProxyCommand=x\"]\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"h\"\nforward_dir = \"rel\"\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"h\"\ntrust = \"full\"\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"h\"\nbogus = 1\n",
+            "[[hub.gateway]]\nname = \"a\"\nssh = \"h\"\n[[hub.gateway]]\nname = \"a\"\nssh = \"g\"\n",
+            "[hub]\nbogus = 1\n",
+        ] {
+            assert!(Config::from_toml_str(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

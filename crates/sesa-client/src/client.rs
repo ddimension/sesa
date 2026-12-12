@@ -1073,6 +1073,14 @@ impl Client {
         }
     }
 
+    /// Hub mode: restarts the ssh tunnel of a gateway (ADR 0027).
+    pub async fn hub_tunnel_restart(&self, name: &str) -> Result<()> {
+        self.call_ok(Request::HubTunnelRestart {
+            name: name.to_owned(),
+        })
+        .await
+    }
+
     pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
         self.call_ok(Request::Lock { account }).await
     }
@@ -1202,7 +1210,9 @@ impl Client {
     /// `(desktop id, name)` of the daemon behind this connection (pairing role, ADR 0018).
     pub async fn desktop_info(&self) -> Result<(String, String)> {
         match self.call(Request::DesktopInfo).await? {
-            Response::Desktop { desktop_id, name } => Ok((desktop_id, name)),
+            Response::Desktop {
+                desktop_id, name, ..
+            } => Ok((desktop_id, name)),
             r => check(r).and_then(|r| Err(Error::Unexpected(r.type_name()))),
         }
     }

@@ -177,6 +177,11 @@ pub fn render(r: &StatusReport) -> String {
         );
     }
 
+    if let Some(h) = &r.hub {
+        let _ = writeln!(o, "\nHub (gateways, outbound tunnels)");
+        o.push_str(&render_hub(h, now));
+    }
+
     let _ = writeln!(o, "\nRelays (remote hosts)");
     if r.relays.is_empty() {
         let _ = writeln!(o, "  none paired");
@@ -305,6 +310,61 @@ pub fn render(r: &StatusReport) -> String {
     o
 }
 
+/// Gateway table of a hub (`sesa status`, `sesa hub status`).
+pub fn render_hub(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> String {
+    if h.gateways.is_empty() {
+        return "  no gateways (`sesa hub gateway add <name> --ssh <destination>`)\n".to_owned();
+    }
+    let mut rows = vec![vec![
+        "GATEWAY".into(),
+        "SSH".into(),
+        "TUNNEL".into(),
+        "LAST CONNECT".into(),
+        "PAIRED".into(),
+        "TRUST".into(),
+        "RELAY SEEN".into(),
+    ]];
+    for g in &h.gateways {
+        let tunnel = match g.state.as_str() {
+            "backoff" => format!(
+                "backoff (failures {}, retry {})",
+                g.failures,
+                g.next_retry.map_or_else(
+                    || "soon".to_owned(),
+                    |t| format!(
+                        "in {}",
+                        duration_label((t - now).num_seconds().max(0).unsigned_abs())
+                    )
+                )
+            ),
+            other => other.to_owned(),
+        };
+        rows.push(vec![
+            g.name.clone(),
+            g.ssh.clone(),
+            tunnel,
+            ago(g.last_connect, now),
+            match (&g.relay_host, g.paired) {
+                (Some(h), _) => format!("yes ({h})"),
+                (None, true) => "yes".into(),
+                (None, false) => "no".into(),
+            },
+            g.relay_trust.clone().unwrap_or_else(|| g.trust.clone()),
+            ago(g.relay_last_seen, now),
+        ]);
+    }
+    let mut o = indent(&table(&rows));
+    for g in h.gateways.iter().filter(|g| g.last_error.is_some()) {
+        let _ = writeln!(
+            o,
+            "  last error ({}): {}",
+            g.name,
+            g.last_error.as_deref().unwrap_or("")
+        );
+    }
+    o
+}
+
 fn indent(t: &str) -> String {
     t.lines().fold(String::new(), |mut s, l| {
         let _ = writeln!(s, "  {l}");
@@ -329,6 +389,7 @@ mod tests {
         StatusReport {
             approver: Default::default(),
             config: Default::default(),
+            hub: None,
             generated_at: t(7200),
             daemon: DaemonReport {
                 version: "0.0.1+x".into(),
@@ -448,6 +509,52 @@ mod tests {
         ] {
             assert!(out.contains(needle), "missing `{needle}` in:\n{out}");
         }
+    }
+
+    #[test]
+    fn hub_section_shows_tunnels() {
+        use sesa_client::proto::{HubGatewayReport, HubReport};
+        let mut r = fixture();
+        assert!(!render(&r).contains("Hub (gateways"));
+        let g = |name: &str, state: &str| HubGatewayReport {
+            name: name.into(),
+            ssh: format!("sesa@{name}"),
+            trust: "shared".into(),
+            state: state.into(),
+            since: None,
+            last_connect: Some(t(7200 - 60)),
+            last_error: None,
+            failures: 0,
+            next_retry: None,
+            paired: false,
+            relay_host: None,
+            relay_trust: None,
+            relay_last_seen: None,
+        };
+        let mut down = g("runner-2", "backoff");
+        down.failures = 3;
+        down.next_retry = Some(t(7200 + 8));
+        down.last_error = Some("Permission denied (publickey).".into());
+        let mut up = g("runner-1", "up");
+        up.paired = true;
+        up.relay_host = Some("ci-1".into());
+        r.hub = Some(HubReport {
+            gateways: vec![up, down],
+        });
+        let out = render(&r);
+        for needle in [
+            "Hub (gateways, outbound tunnels)",
+            "runner-1",
+            "sesa@runner-1",
+            "up ",
+            "yes (ci-1)",
+            "backoff (failures 3, retry in 8 s)",
+            "last error (runner-2): Permission denied (publickey).",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in:\n{out}");
+        }
+        r.hub = Some(HubReport::default());
+        assert!(render(&r).contains("no gateways"));
     }
 
     #[test]

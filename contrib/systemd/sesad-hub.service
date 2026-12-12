@@ -1,0 +1,47 @@
+# System unit of a hub (ADR 0027): headless `sesad --hub` of the service user `sesa-hub`.
+#   useradd --system --create-home --home-dir /var/lib/sesa-hub --shell /usr/sbin/nologin sesa-hub
+#   install -d -m 700 -o sesa-hub /var/lib/sesa-hub/.config/sesa   # config.toml with [hub] and the account
+#   install -m 644 sesad-hub.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now sesad-hub
+# The hub starts locked: unlock it at its terminal (`sudo -u sesa-hub -H env XDG_RUNTIME_DIR=/run/sesa-hub sesa login <account>`).
+# No inbound port: the hub only opens outbound ssh connections to its gateways.
+# MemoryDenyWriteExecute is deliberately not set (not verified against the SDK and ssh).
+[Unit]
+Description=sesa hub (headless sesad with outbound tunnels to gateways)
+Documentation=https://example.invalid/sesa/docs/integration/hub.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sesa-hub
+Group=sesa-hub
+Environment=HOME=/var/lib/sesa-hub
+Environment=XDG_RUNTIME_DIR=/run/sesa-hub
+RuntimeDirectory=sesa-hub
+RuntimeDirectoryMode=0700
+StateDirectory=sesa-hub
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/sesad --hub --foreground
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/sesa-hub /run/sesa-hub
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

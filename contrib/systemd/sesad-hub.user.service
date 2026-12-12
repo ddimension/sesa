@@ -1,0 +1,27 @@
+# User unit of a hub (ADR 0027): the same as sesad-hub.service for an unprivileged user without a
+# system unit (`systemctl --user enable --now sesad-hub`; `loginctl enable-linger <user>` keeps it
+# running without a login). The hub starts locked: unlock it with `sesa login <account>`.
+# No inbound port: the hub only opens outbound ssh connections to its gateways.
+[Unit]
+Description=sesa hub (headless sesad with outbound tunnels to gateways)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/bin/sesad --hub --foreground
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Hardening (user instance)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%S/sesa %t/sesa
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

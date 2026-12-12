@@ -211,6 +211,70 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Appends a `[[hub.gateway]]` entry (the `[hub]` section is created when missing).
+    pub fn add_hub_gateway(&mut self, g: &sesa_core::config::HubGateway) -> Res<()> {
+        g.validate().map_err(|e| Error::Config(e.to_string()))?;
+        if self
+            .config_lenient()
+            .hub_gateways()
+            .iter()
+            .any(|x| x.name == g.name)
+        {
+            return Err(Error::Config(format!(
+                "gateway `{}` already exists",
+                g.name
+            )));
+        }
+        let mut t = Table::new();
+        t["name"] = value(g.name.as_str());
+        t["ssh"] = value(g.ssh.as_str());
+        if !g.ssh_options.is_empty() {
+            t["ssh_options"] = value(g.ssh_options.iter().map(String::as_str).collect::<Array>());
+        }
+        t["trust"] = value(g.trust.as_str());
+        if let Some(d) = &g.forward_dir {
+            t["forward_dir"] = value(d.as_str());
+        }
+        let hub = self
+            .doc
+            .as_table_mut()
+            .entry("hub")
+            .or_insert_with(|| {
+                let mut t = Table::new();
+                t.set_implicit(true);
+                Item::Table(t)
+            })
+            .as_table_mut()
+            .ok_or_else(|| Error::Config("`hub` in the config file is not a table".into()))?;
+        let aot = hub
+            .entry("gateway")
+            .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| {
+                Error::Config("`hub.gateway` in the config file is not [[hub.gateway]]".into())
+            })?;
+        aot.push(t);
+        Ok(())
+    }
+
+    /// Removes the `[[hub.gateway]]` entry `name`.
+    pub fn remove_hub_gateway(&mut self, name: &str) -> Res<()> {
+        let aot = self
+            .doc
+            .as_table_mut()
+            .get_mut("hub")
+            .and_then(Item::as_table_mut)
+            .and_then(|h| h.get_mut("gateway"))
+            .and_then(Item::as_array_of_tables_mut)
+            .ok_or_else(|| Error::Config(format!("no gateway `{name}`")))?;
+        let idx = aot
+            .iter()
+            .position(|t| str_of(t, &["name"]) == Some(name))
+            .ok_or_else(|| Error::Config(format!("no gateway `{name}`")))?;
+        aot.remove(idx);
+        Ok(())
+    }
+
     /// Best-effort parse that ignores validation errors (used for duplicate checks).
     fn config_lenient(&self) -> Config {
         toml::from_str(&self.text()).unwrap_or_default()
@@ -573,6 +637,39 @@ mod tests {
         std::fs::write(&p, text).unwrap();
         let c = ConfigFile::load(&p).unwrap();
         (d, c)
+    }
+
+    #[test]
+    fn hub_gateways_are_added_and_removed_keeping_comments() {
+        let (_d, mut c) = file(&format!("{SAMPLE}\n[hub] # headless\n"));
+        let mut g = sesa_core::config::HubGateway::new("runner-1", "sesa@runner-1");
+        g.ssh_options = vec!["Port=2222".into()];
+        c.add_hub_gateway(&g).unwrap();
+        c.add_hub_gateway(&sesa_core::config::HubGateway::new("b", "sesa@b"))
+            .unwrap();
+        assert!(c.add_hub_gateway(&g).is_err());
+        assert!(
+            c.add_hub_gateway(&sesa_core::config::HubGateway::new("c", "-oProxyCommand=x"))
+                .is_err()
+        );
+        c.save().unwrap();
+        let out = std::fs::read_to_string(&c.path).unwrap();
+        assert!(
+            out.contains("# headless") && out.contains("# be strict"),
+            "{out}"
+        );
+        let cfg = ConfigFile::load(&c.path).unwrap().config().unwrap();
+        assert_eq!(cfg.hub_gateways().len(), 2);
+        assert_eq!(cfg.hub_gateways()[0].ssh_options, ["Port=2222"]);
+        let mut c = ConfigFile::load(&c.path).unwrap();
+        c.remove_hub_gateway("runner-1").unwrap();
+        assert!(c.remove_hub_gateway("runner-1").is_err());
+        assert_eq!(c.config().unwrap().hub_gateways().len(), 1);
+        // a file without [hub] gets the section
+        let (_d2, mut c2) = file(SAMPLE);
+        c2.add_hub_gateway(&g).unwrap();
+        assert!(c2.text().contains("[[hub.gateway]]"), "{}", c2.text());
+        assert_eq!(c2.config().unwrap().hub_gateways().len(), 1);
     }
 
     #[test]

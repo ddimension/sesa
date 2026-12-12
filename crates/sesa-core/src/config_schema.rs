@@ -820,7 +820,12 @@ const DEFS: &[Def] = &[
 ];
 
 /// Top-level keys of `Config` that are not settings of this schema.
-pub const NOT_SETTINGS: &[&str] = &["instance", "account"];
+///
+/// `hub` holds the gateway list `[[hub.gateway]]`: an entry has a list-valued field
+/// (`ssh_options`), which the table editor of the settings pages cannot hold without loss, and
+/// every change needs a host key check; it is managed with `sesa hub gateway ...` like servers
+/// and accounts have their own commands. The guard still covers it (`hub.gateway`).
+pub const NOT_SETTINGS: &[&str] = &["instance", "account", "hub"];
 
 /// The defaults as a JSON tree: `Config::default()` with the `[relay]` section expanded.
 fn default_tree() -> Value {
@@ -1260,8 +1265,12 @@ mod tests {
     fn guarded_flags_come_from_the_guard() {
         let sch = schema();
         let guarded: Vec<_> = sch.settings.iter().filter(|s| s.guarded).collect();
-        // every guarded key of the guard belongs to exactly one setting
-        for g in crate::config_guard::GUARDED_KEYS {
+        // every guarded key of the guard belongs to exactly one setting, except the keys of
+        // the lists with their own commands
+        for g in crate::config_guard::GUARDED_KEYS
+            .iter()
+            .filter(|g| !g.starts_with("hub."))
+        {
             let n = guarded.iter().filter(|s| s.guard_key == Some(*g)).count();
             assert_eq!(n, 1, "guard key {g}");
         }

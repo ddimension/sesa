@@ -1,4 +1,5 @@
-//! `sesad [--config P] [--state-dir D] [--socket S] [--mock] [--foreground]`
+//! `sesad [--config P] [--state-dir D] [--socket S] [--mock] [--foreground]`, `sesad --hub`,
+//! `sesad --relay`
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,11 +17,13 @@ struct Cli {
     mock: bool,
     accept_config: bool,
     relay: bool,
+    hub: bool,
     upstream: Option<PathBuf>,
     relay_key: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--accept-config] [--foreground]\n       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --version | -h | --help";
+const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--accept-config] [--foreground]\n       sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]
+       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --version | -h | --help";
 
 fn parse_args() -> Result<Cli, String> {
     let mut cli = Cli::default();
@@ -34,6 +37,7 @@ fn parse_args() -> Result<Cli, String> {
             "--mock" => cli.mock = true,
             "--accept-config" => cli.accept_config = true,
             "--relay" => cli.relay = true,
+            "--hub" => cli.hub = true,
             "--upstream" => cli.upstream = Some(val("--upstream")?.into()),
             "--relay-key" => cli.relay_key = Some(val("--relay-key")?.into()),
             "--foreground" => {} // the only mode in Phase 1
@@ -109,6 +113,11 @@ async fn run() -> Result<(), String> {
         );
         Config::default()
     };
+    if cli.relay && (cli.hub || config.is_hub()) {
+        return Err(
+            "a host is either a relay or a hub, not both (--relay with --hub / [hub])".into(),
+        );
+    }
     if cli.relay {
         return run_relay(&cli, &config, &dirs, &config_file).await;
     }
@@ -121,7 +130,18 @@ async fn run() -> Result<(), String> {
     // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may
     // create it later and trigger a reload (SIGHUP). Only the built-in mock setup has no path.
     opts.accept_config = cli.accept_config;
-    opts.gui_launcher = Some(Arc::new(sesad::gui_launch::ProcessLauncher::new()));
+    let hub_mode = cli.hub || opts.config.is_hub();
+    if hub_mode {
+        // Headless (ADR 0027): no GUI, no screen-lock / suspend events; tunnels follow `[hub]`.
+        opts.hub_mode = true;
+        opts.session_source = None;
+        if let Some(p) = std::env::var_os("SESA_HUB_SSH") {
+            opts.hub.ssh_program = p;
+        }
+        tracing::info!("hub mode: headless, outbound tunnels to the configured gateways");
+    } else {
+        opts.gui_launcher = Some(Arc::new(sesad::gui_launch::ProcessLauncher::new()));
+    }
     opts.config_path = (config_file.exists() || !cli.mock).then_some(config_file);
     let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;
     tracing::info!(socket = %daemon.socket_path().display(), "sesad started");
