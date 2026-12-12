@@ -376,6 +376,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             helper,
             outside_scope,
             verify,
+            confirm_use,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -444,7 +445,22 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             if let Some(g) = grant {
                 o.push_str(&format!("Handle:   the agent used grant {g}\n"));
             }
-            if *why != ApprovalReason::LeaseExpired && !existing_grants.is_empty() {
+            if let Some(ci) = confirm_use {
+                o.push_str(&format!(
+                    "Confirm:  use grant {} now? ({})\n",
+                    ci.grant_id,
+                    match ci.reason {
+                        sesa_core::item_policy::ConfirmReason::ItemPolicy =>
+                            "the item asks for a confirmation of every use",
+                        sesa_core::item_policy::ConfirmReason::GrantFlag =>
+                            "the grant asks for a confirmation of every use",
+                    }
+                ));
+            }
+            if *why != ApprovalReason::LeaseExpired
+                && *why != ApprovalReason::ConfirmUse
+                && !existing_grants.is_empty()
+            {
                 o.push_str("Existing grants of this agent on the item (an approval creates a new grant unless you extend one):\n");
                 for g in existing_grants {
                     o.push_str(&format!("  - {}\n", describe_grant(g)));
@@ -454,7 +470,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     None => o.push_str("Will:      create a NEW grant\n"),
                 }
             }
-            if *why == ApprovalReason::LeaseExpired {
+            if *why == ApprovalReason::ConfirmUse {
+                o.push_str("\n[a] allow once   [d] deny (default)   [q] quit\n");
+            } else if *why == ApprovalReason::LeaseExpired {
                 o.push_str(&format!("Renew interval: {}\n", format_secs(st.renew)));
                 o.push_str(
                     "\n[a] renew lease   [d] deny (default)   [r] renew interval   [q] quit\n",
@@ -1035,10 +1053,11 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         crate::picker::restrict_to_candidates(&mut items, candidates);
     }
     let item = find_item(&items, &p).cloned();
+    // A lease renewal and a light use confirmation (I1) need no grant settings.
     let renewing = matches!(
         &p.kind,
         PendingKind::Access {
-            why: ApprovalReason::LeaseExpired,
+            why: ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse,
             ..
         }
     );
@@ -1563,6 +1582,7 @@ mod tests {
                 helper: None,
                 outside_scope: false,
                 verify: None,
+                confirm_use: None,
             },
         }
     }
@@ -1707,6 +1727,7 @@ mod tests {
                 revision: Utc::now(),
             },
             outside_scope: false,
+            confirm_always: false,
         };
         let items = vec![
             mk("gitlab"),

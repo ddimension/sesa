@@ -13,6 +13,7 @@ pub mod attribution;
 pub mod audit;
 pub mod broker;
 pub mod clock;
+mod confirm;
 pub mod desktop;
 pub mod error;
 pub mod gui_launch;

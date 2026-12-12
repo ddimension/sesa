@@ -69,6 +69,9 @@ pub struct DecideInput {
     /// Relay pairing requests: trust level of the new relay pairing (`shared` | `personal`).
     #[serde(default)]
     pub relay_trust: Option<String>,
+    /// New grants: every use needs a fresh confirmation (`confirm_each_use`, I1).
+    #[serde(default)]
+    pub confirm_each_use: bool,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -121,6 +124,7 @@ impl DecideInput {
             })
             .collect::<Result<_, String>>()?;
         d.output_mode = self.output_mode;
+        d.confirm_each_use = self.confirm_each_use;
         d.relay_trust = self
             .relay_trust
             .as_deref()
@@ -268,6 +272,17 @@ pub fn check_reprompt(
 }
 
 /// True if approving this request only renews the lease (no grant parameters apply).
+/// True for the light confirmation of one use of a live grant (I1): no grant parameters apply.
+pub fn is_use_confirmation(p: &PendingApproval) -> bool {
+    matches!(
+        &p.kind,
+        PendingKind::Access {
+            why: ApprovalReason::ConfirmUse,
+            ..
+        }
+    )
+}
+
 pub fn is_renewal(p: &PendingApproval) -> bool {
     matches!(
         &p.kind,
@@ -640,6 +655,7 @@ mod tests {
                 helper: None,
                 outside_scope: false,
                 verify: None,
+                confirm_use: None,
             },
         }
     }
@@ -683,6 +699,7 @@ mod tests {
             scope: None,
             host: None,
             relay_trust: None,
+            confirm_each_use: false,
         }
     }
 
@@ -888,6 +905,7 @@ mod tests {
                 revision: Utc::now(),
             },
             outside_scope: false,
+            confirm_always: false,
         };
         assert!(check_reprompt(Some(&li), None).is_err());
         assert!(check_reprompt(Some(&li), Some("prod db")).is_err());
@@ -936,6 +954,9 @@ mod tests {
         );
         assert!(!is_renewal(&p));
         assert!(is_renewal(&pending(ApprovalReason::LeaseExpired)));
+        assert!(!is_renewal(&pending(ApprovalReason::ConfirmUse)));
+        assert!(is_use_confirmation(&pending(ApprovalReason::ConfirmUse)));
+        assert!(!is_use_confirmation(&pending(ApprovalReason::NoGrant)));
 
         let mut q = PendingQueue::default();
         assert!(q.push(p.clone()));

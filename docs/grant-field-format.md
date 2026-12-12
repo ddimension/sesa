@@ -37,6 +37,7 @@ renew: 1h
 auth: ed25519
 output: masked
 command: psql *
+confirm: each_use
 last_renew: 2026-12-10 15:02
 last_access: 2026-12-10 15:01 (claude-code, ~/projects/x)
 host: laptop-av
@@ -103,6 +104,21 @@ Per grant field: if someone sets `status: revoked` or deletes the field, the dae
 ## Conflicts
 
 Before writing, `revisionDate` is checked; if the item has changed, re-read and retry.
+
+## Confirmation line `confirm:` (I1)
+
+`confirm: each_use` (after `command:`) marks a grant whose every use needs a fresh confirmation by the user, even while the grant is live ([ADR 0020](adr/0020-always-confirm-and-placement-targets.md)). Absent = the normal behaviour. Written only when the flag is set; removed when it is cleared. Editing it in Vaultwarden is picked up on sync like the other lines.
+
+## Item policy field `sesa_policy` (I1)
+
+An item can carry ONE text (not hidden) custom field `sesa_policy`, written by the user through sesa (place dialog, `sesa items policy`, GUI toggle) or edited by hand in Vaultwarden:
+
+```
+format: sesa/1
+confirm: always
+```
+
+`confirm: always` makes every use of the item (access, run, verify, ssh signature, credential helper, send) need a fresh confirmation although a live grant covers it. `confirm: off` or a missing field is the default; when only the format line is left sesa removes the field. Unknown keys are preserved; an unknown format major version is never rewritten (setting the policy through sesa then fails with a conflict) and is treated as `always` where it has to be read; a garbled `confirm` value also fails closed to `always`. The field is excluded from everything agent-visible like `agent_*` (`read_fields`, `*`, `field:sesa_policy`, `list_items`) and agents cannot set or remove it. The daemon reads it from the synced item, so it follows every item revision without an extra cache.
 
 ## Secret field `sesa_secret_id` (P2.7a)
 

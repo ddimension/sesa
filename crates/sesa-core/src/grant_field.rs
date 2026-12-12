@@ -63,7 +63,7 @@ pub fn text_format(text: &str) -> TextFormat {
 }
 
 /// Keys written by sesa in this order; every other key is preserved after them.
-const KNOWN_KEYS: [&str; 18] = [
+const KNOWN_KEYS: [&str; 19] = [
     "format",
     "grant",
     "agent",
@@ -76,6 +76,7 @@ const KNOWN_KEYS: [&str; 18] = [
     "auth",
     "output",
     "command",
+    "confirm",
     "last_renew",
     "last_access",
     "project",
@@ -326,6 +327,11 @@ impl GrantFieldValue {
         match &g.command_pattern {
             Some(c) => self.set("command", c),
             None => self.remove("command"),
+        }
+        if g.confirm_each_use {
+            self.set("confirm", "each_use");
+        } else {
+            self.remove("confirm");
         }
         if let Some(t) = input.last_renew {
             self.set("last_renew", &format_time(t, off));
@@ -850,6 +856,37 @@ mod tests {
         g.command_pattern = None;
         v.apply(&mk(&g, &a, off));
         assert_eq!(v.get("command"), None);
+    }
+
+    #[test]
+    fn confirm_line_roundtrip() {
+        let (a, mut g, off) = fixture();
+        fn mk<'a>(g: &'a Grant, a: &'a Agent, off: FixedOffset) -> MirrorInput<'a> {
+            MirrorInput {
+                grant: g,
+                agent: a,
+                host: None,
+                offset: off,
+                last_renew: None,
+                last_access_ctx: None,
+            }
+        }
+        let mut v = GrantFieldValue::from_grant(&mk(&g, &a, off));
+        assert_eq!(v.get("confirm"), None);
+        g.confirm_each_use = true;
+        v.apply(&mk(&g, &a, off));
+        assert_eq!(v.get("confirm"), Some("each_use"));
+        let text = v.to_string();
+        // canonical position: after `command` / `output`, before `status`
+        let (ci, si) = (
+            text.find("confirm:").unwrap(),
+            text.find("status:").unwrap(),
+        );
+        assert!(ci < si);
+        assert_eq!(GrantFieldValue::parse(&text).unwrap(), v);
+        g.confirm_each_use = false;
+        v.apply(&mk(&g, &a, off));
+        assert_eq!(v.get("confirm"), None);
     }
 
     #[test]

@@ -15,6 +15,8 @@ export interface GrantForm {
   cwdPrefix: string;
   /** Host binding: `''` = local only (create: default), `*` = any host, else a relay host. */
   host: string;
+  /** Every use of the grant needs a fresh confirmation. */
+  confirmEachUse: boolean;
 }
 
 export function formFromGrant(g: Grant): GrantForm {
@@ -26,6 +28,7 @@ export function formFromGrant(g: Grant): GrantForm {
     commandPattern: g.command_pattern ?? '',
     cwdPrefix: g.bindings.cwd_prefix ?? '',
     host: g.bindings.host ?? '',
+    confirmEachUse: !!g.confirm_each_use,
   };
 }
 
@@ -59,6 +62,7 @@ export function buildChanges(g: Grant, f: GrantForm): GrantChanges {
   const d = setOrClear(g.bindings.cwd_prefix, f.cwdPrefix);
   if (d !== undefined) c.cwd_prefix = d;
   if (f.host !== (g.bindings.host ?? '')) c.host = f.host === '' ? null : f.host;
+  if (f.confirmEachUse !== !!g.confirm_each_use) c.confirm_each_use = f.confirmEachUse;
   return c;
 }
 

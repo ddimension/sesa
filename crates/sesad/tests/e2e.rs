@@ -1071,6 +1071,7 @@ async fn t20_update_grant_attributes_and_mirror() {
             command_pattern: Some(Some("psql *".into())),
             cwd_prefix: Some(Some("/work".into())),
             host: None,
+            confirm_each_use: Some(false),
         },
     )
     .await;
@@ -1660,6 +1661,7 @@ async fn t35_handle_expired_consumed_lease_and_command() {
             groups: Default::default(),
             scope: None,
             relay_trust: None,
+            confirm_each_use: false,
         })
         .await;
     assert_eq!(r, Response::Ok);
@@ -1937,6 +1939,7 @@ async fn t39_create_grant_and_validation() {
         cwd_prefix: None,
         host: None,
         note: None,
+        confirm_each_use: false,
     };
     // rejected like an access request: empty/missing fields, unknown item, agent fields, no reason
     for (item, map, reason) in [
@@ -1981,6 +1984,7 @@ async fn t39_create_grant_and_validation() {
             cwd_prefix: None,
             host: None,
             note: None,
+            confirm_each_use: false,
         })
         .await;
     assert!(
@@ -2270,6 +2274,7 @@ async fn t64_itemless_targets_can_come_from_different_items() {
             .collect(),
         scope: None,
         relay_trust: None,
+        confirm_each_use: false,
     };
     // validated like a single pick: every target exactly once, nothing extra
     for bad in [

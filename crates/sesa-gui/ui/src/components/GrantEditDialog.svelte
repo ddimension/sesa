@@ -178,6 +178,9 @@
         </select>
         {#if form.host === '*'}<span class="muted">Any host: callers from every relay host and local callers match. Only widen when you trust all of them.</span>{/if}
       </div>
+      <div class="field">
+        <label class="chk"><input id="ge-conf" type="checkbox" bind:checked={form.confirmEachUse} /> Confirm every use <span class="muted">(each use of this grant asks for a fresh confirmation)</span></label>
+      </div>
     </fieldset>
 
     {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
@@ -198,6 +201,8 @@
   .inline input { flex: 1 1 auto; }
   .inline button { flex: none; white-space: nowrap; }
   .lbl { font-weight: 500; }
+  .chk { display: flex; gap: .5rem; align-items: flex-start; }
+  .chk input { margin-top: .2rem; }
   .remote { color: var(--danger); }
   .check { display: flex; gap: .5rem; align-items: center; }
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }

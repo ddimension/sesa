@@ -4,6 +4,7 @@
   import { addEmptyRow, addField, assign, emptyBuilder, isValid, problems, removeRow, rename, toEntries, type Builder } from '../lib/builder';
   import { onDaemonEvents } from '../lib/live';
   import { loadProfile, saveProfile, type Selection } from '../lib/pick';
+  import { nextPolicy, policyButtonLabel } from '../lib/itemPolicy';
   import { pickableFields, fieldType, fieldName, isAttachment } from '../lib/tree';
   import type { AccountStatus, ListedItem, MapEntry, PickOutput } from '../lib/types';
   import ItemPicker from './ItemPicker.svelte';
@@ -48,7 +49,20 @@
   async function loadProfiles() {
     profiles = await api.profileList().catch(() => []);
   }
-  void load();
+  // Screenshot harness: `?mock&select=<name part>` selects the first matching item.
+  const preSelect = new URLSearchParams(location.search).has('mock') ? new URLSearchParams(location.search).get('select') : null;
+  async function togglePolicy(li: ListedItem) {
+    try {
+      await api.setItemPolicy(li.item.id, nextPolicy(li));
+      await load();
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  void load().then(() => {
+    const m = preSelect ? items.find((i) => i.item.name.toLowerCase().includes(preSelect.toLowerCase())) : undefined;
+    if (m) void select(m);
+  });
   void loadProfiles();
   onMount(() => {
     let off: (() => void) | undefined;
@@ -189,7 +203,11 @@
     {#if !current}
       <p class="muted">Select an item in the tree, then click fields (or drag them) to build the mapping. Only names and types are shown, never values.</p>
     {:else}
-      <h2>{current.item.name} <KindPill kind={current.item.kind} /> <span class="muted">({current.account})</span></h2>
+      <h2>{current.item.name} <KindPill kind={current.item.kind} /> <span class="muted">({current.account})</span>
+        {#if current.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}</h2>
+      <div class="policy">
+        <button type="button" class="small" onclick={() => void togglePolicy(current)} title="Stores the policy with the item (sesa_policy): every use of it, also with a live grant, asks for a confirmation">{policyButtonLabel(current)}</button>
+      </div>
       <div class="chips" aria-label="Available fields">
         {#each fields as f (f.selector)}
           <button
@@ -272,6 +290,7 @@
 <style>
   .split { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: .75rem; align-items: stretch; }
   .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: .6rem .8rem; min-width: 0; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
+  .policy { margin: 0 0 .5rem; }
   .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
   .chip { border-radius: 999px; padding: .15rem .6rem; cursor: grab; }
   .chip.used { opacity: .55; }

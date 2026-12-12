@@ -142,6 +142,10 @@ pub enum ApprovalReason {
     NoGrant,
     /// More compares than `verify_max_per_hour` within the hour (ADR 0019).
     ManyCompares,
+    /// A live grant covers the request, but the item policy (`sesa_policy`) or the grant
+    /// (`confirm_each_use`) asks for a fresh confirmation of this use (I1, ADR 0020). Never
+    /// returned by [`evaluate`]: the daemon adds it after the evaluation.
+    ConfirmUse,
 }
 
 /// Result of [`evaluate`].

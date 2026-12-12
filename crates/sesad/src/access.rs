@@ -82,6 +82,8 @@ pub struct NewGrant {
     /// Host binding; `None` = inherit the agent's (a remote agent's grants stay bound to its relay host).
     pub host: Option<String>,
     pub note: Option<String>,
+    /// Every use of the grant needs a fresh confirmation (I1).
+    pub confirm_each_use: bool,
 }
 
 /// `(once, expires_at)` of a grant duration counted from `now`.
@@ -556,6 +558,20 @@ impl Inner {
                 decision = d;
             }
         }
+        // A live grant covers the request; the item policy or the grant may still ask for a
+        // fresh confirmation of this use (I1).
+        let mut confirm = None;
+        if !dry_run
+            && let Decision::Allow { grant_id } = decision
+            && let Some(ci) = self
+                .confirm_needed(&p.backend, p.summary.id, grant_id)
+                .await
+        {
+            confirm = Some(ci);
+            decision = Decision::NeedApproval {
+                why: ApprovalReason::ConfirmUse,
+            };
+        }
         match decision {
             Decision::Allow { grant_id } => {
                 if dry_run {
@@ -598,6 +614,7 @@ impl Inner {
                     helper,
                     outside_scope: p.outside_scope,
                     verify: None,
+                    confirm,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -801,6 +818,19 @@ impl Inner {
                         return backend_err(&e);
                     }
                 };
+                // The grant covers the request; the item policy or the grant may still ask
+                // for a fresh confirmation of this use (I1).
+                let mut confirm = None;
+                let mut decision = decision;
+                if !dry_run
+                    && decision == HandleDecision::Allow
+                    && let Some(ci) = self.confirm_needed(&entry.backend, summary.id, gid).await
+                {
+                    confirm = Some(ci);
+                    decision = HandleDecision::NeedApproval {
+                        why: ApprovalReason::ConfirmUse,
+                    };
+                }
                 match decision {
                     HandleDecision::Allow if dry_run => {
                         drop(op);
@@ -829,6 +859,7 @@ impl Inner {
                             helper: None,
                             outside_scope: false,
                             verify: None,
+                            confirm,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {
@@ -1195,6 +1226,7 @@ impl Inner {
             command_pattern: pattern,
             secret_id: None,
             kind: sesa_core::model::GrantKind::Secret,
+            confirm_each_use: n.confirm_each_use,
         };
         if let Err(e) = self.store.put_grant(&grant) {
             return internal(&e);
@@ -1642,6 +1674,12 @@ impl Inner {
                 g.command_pattern = p;
                 changed.push("command_pattern");
             }
+        }
+        if let Some(c) = ch.confirm_each_use
+            && c != g.confirm_each_use
+        {
+            g.confirm_each_use = c;
+            changed.push("confirm_each_use");
         }
         if let Some(c) = ch.cwd_prefix {
             if let Some(p) = &c

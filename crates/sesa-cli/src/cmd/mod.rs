@@ -50,7 +50,15 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
             AgentsCmd::Set(a) => approver::agent_set(&ctx, a).await,
         },
         Command::Log { n, follow } => approver::log(&ctx, n, follow).await,
-        Command::Items { account, search } => approver::items(&ctx, account, search).await,
+        Command::Items {
+            account,
+            search,
+            cmd: None,
+        } => approver::items(&ctx, account, search).await,
+        Command::Items {
+            cmd: Some(crate::cli::ItemsCmd::Policy(a)),
+            ..
+        } => approver::item_policy(&ctx, a).await,
         Command::Pick(a) => pick::run(&ctx, a).await,
         Command::Profile(c) => profile_cmd::run(&ctx, c),
         Command::Server(c) => server::server(&ctx, c).await,

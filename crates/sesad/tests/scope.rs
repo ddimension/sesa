@@ -482,6 +482,7 @@ async fn pairing_with_proposed_scope_and_edit() {
             groups: Vec::new(),
             scope: Some(Vec::new()),
             relay_trust: None,
+            confirm_each_use: false,
         })
         .await;
     assert_eq!(r, Response::Ok);

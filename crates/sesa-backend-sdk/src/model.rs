@@ -102,6 +102,36 @@ pub struct Ctx {
     pub collections: HashMap<Uuid, CollInfo>,
     /// Personal folders (decrypted names).
     pub folders: HashMap<Uuid, String>,
+    /// Organization role data: may the account create collections (`reason` when not), and its
+    /// membership flags (I1).
+    pub org_rules: HashMap<Uuid, OrgRule>,
+}
+
+/// What the account may do in an organization (from the `/api/sync` profile).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrgRule {
+    /// Organization user type: 0 owner, 1 admin, 2 user, 3 manager (custom roles arrive as 4).
+    pub user_type: i64,
+    pub can_create_collections: bool,
+    pub reason: Option<String>,
+}
+
+impl OrgRule {
+    /// Vaultwarden 1.37.5 (`post_organization_collections`, `ManagerHeadersLoose`): owners,
+    /// admins and managers may create collections; so may a custom role with the permission
+    /// `createNewCollections`. A manager is assigned to the new collection by the server.
+    pub fn from_profile(o: &serde_json::Value) -> Self {
+        let ty = o["type"].as_i64().unwrap_or(2);
+        let perm = o["permissions"]["createNewCollections"].as_bool() == Some(true);
+        let can = ty <= 1 || ty == 3 || perm;
+        Self {
+            user_type: ty,
+            can_create_collections: can,
+            reason: (!can).then(|| {
+                "your role in this organization may not create collections (owner, admin, manager or \"create new collections\" permission needed)".to_owned()
+            }),
+        }
+    }
 }
 
 /// Metadata of one attachment.
@@ -122,6 +152,8 @@ pub struct ItemData {
     /// Raw text of the `sesa_secret_id` / `sesa_inbox` fields (never delivered).
     pub secret_ids: Option<String>,
     pub inbox: Option<String>,
+    /// Raw text of the `sesa_policy` field (item policy, never delivered).
+    pub policy: Option<String>,
     pub collection_ids: Vec<Uuid>,
     /// Collection names, sorted.
     pub collections: Vec<String>,
@@ -222,6 +254,7 @@ impl ItemData {
         let mut agent = Vec::new();
         let mut secret_ids = None;
         let mut inbox = None;
+        let mut policy = None;
         for f in v.fields.iter().flatten() {
             let Some(name) = f.name.clone().filter(|n| !n.is_empty()) else {
                 continue;
@@ -237,6 +270,8 @@ impl ItemData {
                 if f.r#type == FieldType::Text {
                     if name.eq_ignore_ascii_case(sesa_core::secret::SECRET_ID_FIELD) {
                         secret_ids = Some(value);
+                    } else if name.eq_ignore_ascii_case(sesa_core::item_policy::POLICY_FIELD) {
+                        policy = Some(value);
                     } else {
                         inbox = Some(value);
                     }
@@ -312,6 +347,7 @@ impl ItemData {
             folder_id: v.folder_id.map(Uuid::from),
             secret_ids,
             inbox,
+            policy,
             collection_ids,
             collections,
             kind,
@@ -1063,6 +1099,7 @@ pub(crate) fn test_item(name: &str) -> ItemData {
         folder_id: None,
         secret_ids: None,
         inbox: None,
+        policy: None,
         collection_ids: vec![],
         collections: vec![],
         kind: ItemKind::Login,

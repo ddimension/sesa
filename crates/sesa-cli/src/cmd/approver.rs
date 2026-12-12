@@ -37,6 +37,7 @@ pub fn why_text(why: ApprovalReason) -> &'static str {
         ApprovalReason::ManyCompares => {
             "many compares: more than the allowed number within the hour"
         }
+        ApprovalReason::ConfirmUse => "a live grant covers this use; confirm it once",
     }
 }
 
@@ -712,6 +713,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
             })
             .collect(),
         relay_trust: a.relay_trust,
+        confirm_each_use: a.confirm_each_use,
     })
     .await?;
     if ctx.json {
@@ -748,6 +750,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             no_scope: a.no_scope,
             relay_trust: a.relay_trust,
             send: a.send,
+            confirm_each_use: false,
         },
     )
     .await
@@ -837,6 +840,7 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
         } else {
             a.host.clone().map(Some)
         },
+        confirm_each_use: a.confirm_each_use,
     })
 }
 
@@ -1005,6 +1009,9 @@ fn print_grant(g: &Grant) {
             .as_deref()
             .map_or_else(|| "-".to_owned(), clean)
     );
+    if g.confirm_each_use {
+        println!("  confirm:  every use");
+    }
 }
 
 /// `sesa grants add`: a new grant for an agent, validated like an access request.
@@ -1029,6 +1036,7 @@ pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
             cwd_prefix: a.cwd_prefix.map(Into::into),
             host: a.host,
             note: a.note,
+            confirm_each_use: a.confirm_each_use.unwrap_or(false),
         })
         .await?;
     if ctx.json {
@@ -1091,6 +1099,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
             cwd_prefix,
             host: a.host.or_else(|| g.bindings.host.clone()),
             note: a.note,
+            confirm_each_use: g.confirm_each_use,
         })
         .await?;
     if ctx.json {
@@ -1348,6 +1357,27 @@ pub async fn log(ctx: &Ctx, n: usize, follow: bool) -> Res<u8> {
     }
 }
 
+/// `sesa items policy <item> --confirm always|off`.
+pub async fn item_policy(ctx: &Ctx, a: crate::cli::ItemPolicyArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let (account, item_id, name) = c.set_item_policy(a.item, a.confirm).await?;
+    if ctx.json {
+        return print_json(&serde_json::json!({
+            "account": account, "item_id": item_id, "item": name, "confirm": a.confirm,
+        }));
+    }
+    match a.confirm {
+        sesa_core::item_policy::ConfirmMode::Always => println!(
+            "\"{}\" ({account}): every use now needs a fresh confirmation",
+            clean(&name)
+        ),
+        sesa_core::item_policy::ConfirmMode::Off => {
+            println!("\"{}\" ({account}): item policy removed", clean(&name));
+        }
+    }
+    Ok(EXIT_OK)
+}
+
 pub async fn items(ctx: &Ctx, account: Option<String>, search: Option<String>) -> Res<u8> {
     let c = ctx.approver().await?;
     let mut items = c.list_items(account.as_deref().map(Into::into)).await?;
@@ -1369,6 +1399,9 @@ pub async fn items(ctx: &Ctx, account: Option<String>, search: Option<String>) -
         let mut flags = Vec::new();
         if i.item.reprompt {
             flags.push("reprompt");
+        }
+        if i.confirm_always {
+            flags.push("confirm-always");
         }
         if !i.item.writable {
             flags.push("read-only");

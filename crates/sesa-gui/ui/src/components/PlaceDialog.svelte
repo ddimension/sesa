@@ -11,7 +11,9 @@
     findTargetItem,
     initialForm,
     itemPath,
+    hintsOf,
     originInfo,
+    projectLabel,
     optionsFor,
     selectorLabel,
     attachmentInfo,
@@ -27,11 +29,14 @@
     entry,
     onclose,
     ondone,
-  }: { api: Api; entry: InboxEntry; onclose: () => void; ondone: () => void } = $props();
+    project = null,
+  }: { api: Api; entry: InboxEntry; onclose: () => void; ondone: (notes: string[]) => void; project?: string | null } = $props();
 
   const e = untrack(() => entry);
   const isNew = e.kind === 'new';
   const origin = originInfo(e.secret.origin);
+  const hints = hintsOf(e);
+  const names = { folderHint: hints.folder, collectionHint: hints.collections?.[0], project: untrack(() => (project ? projectLabel(project) : null)), agentName: e.agent_name };
 
   let loading = $state(true);
   let loadError = $state<string | null>(null);
@@ -74,8 +79,8 @@
     busy = true;
     error = null;
     try {
-      await api.inboxPlace(e.secret.secret_id, isNew ? buildPlacement(e, form) : {});
-      ondone();
+      const placed = await api.inboxPlace(e.secret.secret_id, isNew ? buildPlacement(e, form) : {});
+      ondone(placed.notes ?? []);
     } catch (x) {
       error = String(x);
     } finally {
@@ -88,7 +93,7 @@
     error = null;
     try {
       await api.inboxDiscard(e.secret.secret_id);
-      ondone();
+      ondone([]);
     } catch (x) {
       error = String(x);
     } finally {
@@ -134,7 +139,8 @@
     {:else if options.length === 0}
       <p class="banner warn" role="status">No unlocked account. Unlock an account under Servers &amp; Accounts, then try again.</p>
     {:else}
-      <PlacementPicker {options} bind:form errs={errs} />
+      <PlacementPicker {options} bind:form errs={errs} {names} />
+      <label class="check"><input type="checkbox" bind:checked={form.confirm} /> Confirm every use <span class="muted">(each use of this item asks for a fresh confirmation)</span></label>
 
       <hr />
       <div class="field">

@@ -290,6 +290,7 @@ mod tests {
                 revision: chrono::Utc::now(),
             },
             outside_scope: false,
+            confirm_always: false,
         }
     }
 

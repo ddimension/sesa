@@ -81,6 +81,8 @@ docker (and Podman, Buildah, Skopeo, Helm, oras, crane) and git over HTTPS get r
 - [Roadmap](docs/roadmap.md) (platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)
 - [Threat model](docs/security/threat-model.md)
+Items and grants can ask for a fresh confirmation on every use (`sesa items policy <item> --confirm always`, `--confirm-each-use`), and the inbox review can create new folders/collections while placing ([ADR 0020](docs/adr/0020-always-confirm-and-placement-targets.md)).
+
 - [ADRs](docs/adr/)
 - [Changelog](CHANGELOG.md), project rules: [CLAUDE.md](CLAUDE.md)
 

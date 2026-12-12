@@ -743,6 +743,11 @@ pub enum PendingKind {
         /// Set for compare-only requests (`mode` is `verify`, ADR 0019).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         verify: Option<Box<VerifyInfo>>,
+        /// Set when a live grant covers the request but the item policy or the grant asks for
+        /// a fresh confirmation of this use (I1): only "allow once" or "deny" apply, no
+        /// duration, no new grant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm_use: Option<ConfirmUseInfo>,
     },
     /// The agent asked for access without naming an item: the approver picks the item and
     /// maps every target to a field (`Decide::item` + `Decide::mapping`).
@@ -963,6 +968,9 @@ pub struct ListedItem {
     /// scope (ADR 0011 amendment).
     #[serde(default, skip_serializing_if = "is_false")]
     pub outside_scope: bool,
+    /// The item carries `sesa_policy` with `confirm: always` (I1).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub confirm_always: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1089,11 +1097,30 @@ pub struct Placement {
     /// Folder name or id (personal folders).
     #[serde(default)]
     pub folder: Option<String>,
-    /// Create the folder if it does not exist.
+    /// Create the folder if it does not exist (the `new_folder` form: `folder` is then the
+    /// name to create, `Parent/Child` nests by name; an existing folder of that name is
+    /// selected instead of creating a second one).
     #[serde(default)]
     pub create_folder: bool,
+    /// Collections to create in `org` (I1); names nest as `Parent/Child`. An existing
+    /// collection of that name is selected instead (and reported in `Placed::notes`). Only for
+    /// organizations the account may create collections in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_collections: Vec<String>,
+    /// Item policy to store with the placed item (`sesa_policy`): `Some(Always)` sets
+    /// `confirm: always`; `None` / `Some(Off)` leave the item without a policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<sesa_core::item_policy::ConfirmMode>,
     #[serde(default)]
     pub edits: ItemEdits,
+}
+
+/// Why and for which grant a pending request only asks for a light confirmation (I1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmUseInfo {
+    /// The grant that covers the request and is used when confirmed.
+    pub grant_id: GrantId,
+    pub reason: sesa_core::item_policy::ConfirmReason,
 }
 
 /// Folders, organizations and collections of one account (picker data).
@@ -1408,6 +1435,9 @@ pub enum Request {
         /// Relay pairing requests: the trust level of the relay (ADR 0018). `None` = `shared`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         relay_trust: Option<sesa_core::model::RelayTrust>,
+        /// New grants: every use needs a fresh confirmation (`confirm_each_use`, I1).
+        #[serde(default, skip_serializing_if = "is_false")]
+        confirm_each_use: bool,
     },
     /// Approves a [`PendingKind::Send`] request with the limits the approver chose (ADR 0015);
     /// creates the Send and answers with [`Response::SendCreated`] (URL and password only for
@@ -1498,6 +1528,17 @@ pub enum Request {
         /// `reprompt-confirmed` for items that require a master password re-prompt.
         #[serde(default)]
         note: Option<String>,
+        /// Every use of the grant needs a fresh confirmation (I1).
+        #[serde(default, skip_serializing_if = "is_false")]
+        confirm_each_use: bool,
+    },
+    /// Sets the item policy `sesa_policy` of an item (approver only, I1): `always` = every use
+    /// of the item needs a fresh confirmation, `off` removes the policy. Answered with
+    /// [`Response::ItemPolicy`].
+    SetItemPolicy {
+        /// Item reference (full URI, id or unique name).
+        item: String,
+        confirm: sesa_core::item_policy::ConfirmMode,
     },
     /// Items (metadata only) for the field picker.
     ListItems {
@@ -1560,6 +1601,7 @@ impl Request {
             Self::Revoke { .. } => "revoke",
             Self::UpdateGrant { .. } => "update_grant",
             Self::CreateGrant { .. } => "create_grant",
+            Self::SetItemPolicy { .. } => "set_item_policy",
             Self::ListItems { .. } => "list_items",
             Self::AuditTail { .. } => "audit_tail",
             Self::Subscribe => "subscribe",
@@ -1624,6 +1666,9 @@ pub struct GrantChanges {
         skip_serializing_if = "Option::is_none"
     )]
     pub host: Option<Option<String>>,
+    /// Every use needs a fresh confirmation (I1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_each_use: Option<bool>,
 }
 
 impl GrantChanges {
@@ -1798,6 +1843,17 @@ pub enum Response {
         account: AccountId,
         item_id: uuid::Uuid,
         item_name: String,
+        /// What happened besides placing: created folders / collections and existing ones
+        /// that were selected instead of creating a duplicate (I1). Names only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
+    },
+    /// Answer of `set_item_policy`.
+    ItemPolicy {
+        account: AccountId,
+        item_id: uuid::Uuid,
+        item_name: String,
+        confirm: sesa_core::item_policy::ConfirmMode,
     },
     Placements {
         accounts: Vec<AccountPlacements>,
@@ -1884,6 +1940,7 @@ impl Response {
             Self::Secrets { .. } => "secrets",
             Self::Inbox { .. } => "inbox",
             Self::Placed { .. } => "placed",
+            Self::ItemPolicy { .. } => "item_policy",
             Self::Placements { .. } => "placements",
             Self::SearchResults { .. } => "search_results",
             Self::SshAgentInfo { .. } => "ssh_agent_info",

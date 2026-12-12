@@ -766,6 +766,26 @@ check "bulk: --dry-run lists both and changes nothing" bash -c "'$SESA' inbox pl
 check "bulk: without --yes and without a terminal the command refuses" bash -c "! '$SESA' inbox place --filter agent=e2e-agent,kind=new --personal </dev/null"
 check "bulk: one place --filter ... --yes call places both" bash -c "'$SESA' inbox place --filter agent=e2e-agent,kind=new --personal --yes | grep -q 'done, 0 failed'"
 check "bulk: both entries left the inbox" bash -c "! '$SESA' inbox list | grep -q -e '$NB1' -e '$NB2'"
+# 7c2. I1: new folder / new collection while placing, always confirm (item policy, grant flag)
+NF1="e2e-newplace-a-$SUF"; NF2="e2e-newplace-b-$SUF"; NF3="e2e-confirm-$SUF"
+"$SESA" secret new --name "$NF1" --purpose "e2e new folder" >"$W/n1.out" 2>&1
+"$SESA" secret new --name "$NF2" --purpose "e2e new folder" >"$W/n2.out" 2>&1
+NS1="$(uuid_after 'secret_id:' <"$W/n1.out")"; NS2="$(uuid_after 'secret_id:' <"$W/n2.out")"
+check "new-place: two inbox entries created" bash -c "[ -n '$NS1' ] && [ -n '$NS2' ]"
+check "new-place: --dry-run shows the collection to create" bash -c "'$SESA' inbox place --filter agent=e2e-agent,kind=new --org sesa-test-org --new-collection 'e2e-$SUF/Lab' --dry-run | grep -q 'e2e-$SUF/Lab (create)'"
+check "new-place: --new-collection (nested name) creates the collection and places" bash -c "'$SESA' inbox place '$NS1' --org sesa-test-org --new-collection 'e2e-$SUF/Lab' | tee '$W/n1.place' | grep -q 'created collection'"
+check "new-place: item is in the new collection (SDK read-back)" sprobe org "$NF1" "$NS1" sesa-test-org "e2e-$SUF/Lab"
+check "new-place: same name again selects the existing collection" bash -c "'$SESA' inbox place '$NS2' --org sesa-test-org --new-collection 'e2e-$SUF/Lab' | grep -q 'already exists'"
+"$SESA" secret new --name "$NF3" --purpose "e2e confirm" >"$W/n3.out" 2>&1
+NS3="$(uuid_after 'secret_id:' <"$W/n3.out")"
+check "new-place: --new-folder (nested name) creates the folder, --confirm always sets the item policy" bash -c "'$SESA' inbox place '$NS3' --new-folder 'e2e-$SUF/Switches' --confirm always | grep -q 'created folder'"
+check "always confirm: items list flags the item" bash -c "'$SESA' items --account alice | grep '$NF3' | grep -q confirm-always"
+check "always confirm: the covered use asks (confirmation, approved)" bash -c "$(declare -f approve_next approve_next_timeout); SESA='$SESA'; W='$W'; NS3='$NS3'; approve_next & ap=\$!; '$SESA' run --secret '$NS3' --map E2E_PW --reason e2e -- sh -c 'echo len=\${#E2E_PW}' >'$W/c1.out' 2>'$W/c1.err'; rc=\$?; wait \$ap; [ \$rc -eq 0 ] && grep -q 'len=32' '$W/c1.out'"
+check "always confirm: a denied use is refused, the grant stays" bash -c "$(declare -f approve_next approve_next_timeout); SESA='$SESA'; W='$W'; NS3='$NS3'; ( for i in \$(seq 1 300); do id=\$('$SESA' pending --json 2>/dev/null | tr -d ' \n' | grep -o '\"id\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); if [ -n \"\$id\" ]; then '$SESA' decide \$id --deny >/dev/null 2>&1; break; fi; sleep 0.1; done ) & ap=\$!; ! '$SESA' run --secret '$NS3' --map E2E_PW --reason e2e -- true >/dev/null 2>'$W/c2.err'; rc=\$?; wait \$ap; [ \$rc -eq 0 ]"
+check "always confirm: audit has use_confirmed and use_denied" bash -c "'$SESA' log -n 100 | grep -q use_confirmed && '$SESA' log -n 100 | grep -q use_denied"
+check "always confirm: sesa items policy --confirm off removes it" "$SESA" items policy "$NF3" --confirm off
+check "always confirm off: the use is covered again (no approval)" bash -c "'$SESA' run --secret '$NS3' --map E2E_PW --reason e2e -- true"
+check "grant flag: grants add --confirm-each-use" bash -c "'$SESA' grants add --agent e2e-agent --item '$NF3' --map X=password --expires 10m --confirm-each-use --reason e2e-confirm | grep -q 'confirm'"
 check "mcp output has no generated value" bash -c "! grep -qE '\"text\":\"[^\"]*pw=[A-Za-z0-9]{32}' '$W/mcp.out'"
 
 # 7d. agent search scope (P2.13): without a scope list_items fails; with a collection scope

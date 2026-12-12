@@ -6,6 +6,7 @@ pub mod credential;
 pub mod duration;
 pub mod grant_field;
 pub mod ids;
+pub mod item_policy;
 pub mod item_ref;
 pub mod mapping;
 pub mod model;

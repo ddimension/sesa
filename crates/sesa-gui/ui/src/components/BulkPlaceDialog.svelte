@@ -7,6 +7,7 @@
   import { clean } from '../lib/format';
   import {
     bulkSummary,
+    hintsOf,
     canPlace,
     initialForm,
     reviewRows,
@@ -52,9 +53,14 @@
   let progress = $state<[number, number]>([0, 0]);
   let commonOpen = $state(false);
   let report = $state<BulkOutcome[] | null>(null);
+  let confirms = $state(new Set<string>());
+  let reportNotes = $state<string[]>([]);
+  const firstNew = all.find((e) => e.kind === 'new');
+  const fh = firstNew ? hintsOf(firstNew) : {};
+  const pickerNames = { folderHint: fh.folder, collectionHint: fh.collections?.[0], project: null, agentName: firstNew?.agent_name };
 
   const fields = $derived<PlacementFields>(common);
-  const rows = $derived(reviewRows(all, { common: fields, useProposals, options, items, names }));
+  const rows = $derived(reviewRows(all, { common: fields, useProposals, options, items, names, confirms }));
   const included = $derived(rows.filter((r) => !excluded.has(r.id)));
   const ok = $derived(!loading && !loadError && !running && !report && canPlace(rows, excluded, confirmed));
   const pending = $derived(included.filter((r) => r.needsConfirm && !confirmed.has(r.id)).length);
@@ -91,9 +97,14 @@
     const todo = rows.filter((r) => !excluded.has(r.id));
     const byId = new Map(todo.map((r) => [r.id, r]));
     progress = [0, todo.length];
+    const seen = new Set<string>();
     report = await runSequential(
       todo.map((r) => ({ id: r.id, name: r.name })),
-      (id) => api.inboxPlace(id, byId.get(id)!.placement ?? {}),
+      async (id) => {
+        const placed = await api.inboxPlace(id, byId.get(id)!.placement ?? {});
+        for (const n of placed.notes ?? []) seen.add(n);
+        reportNotes = [...seen];
+      },
       (d, t) => (progress = [d, t]),
     );
     running = false;
@@ -116,6 +127,9 @@
       <p class="banner error" role="alert">{loadError}</p>
     {:else if report}
       <p class="summary" class:bad={failed.length > 0} data-testid="report" role="status">{bulkSummary(report)}</p>
+      {#if reportNotes.length > 0}
+        <ul class="notes">{#each reportNotes as n (n)}<li>{n}</li>{/each}</ul>
+      {/if}
       {#if failed.length > 0}
         <p class="muted">Failed entries stay selected in the inbox so that you can correct and retry them.</p>
         <ul class="fails">
@@ -129,7 +143,8 @@
         <details class="common" bind:open={commonOpen}>
           <summary><strong>Common placement (new items):</strong> <span class="mono">{targetText(common, options)}</span></summary>
           <fieldset disabled={running}>
-            <div class="pgrid"><PlacementPicker {options} bind:form={common} errs={pickerErrs} idp="bp" /></div>
+            <div class="pgrid"><PlacementPicker {options} bind:form={common} errs={pickerErrs} idp="bp" names={pickerNames} /></div>
+            <label class="check"><input type="checkbox" checked={common.confirm} onchange={(ev) => { common.confirm = ev.currentTarget.checked; confirms = ev.currentTarget.checked ? new Set(all.map((e) => e.secret.secret_id)) : new Set(); }} /> Confirm every use: apply to all rows <span class="muted">(tick or untick single rows below)</span></label>
           </fieldset>
         </details>
         <label class="check useprop"><input type="checkbox" bind:checked={useProposals} disabled={running} /> Use the agents' proposals where present <span class="muted">(the common placement only fills gaps)</span></label>
@@ -138,7 +153,7 @@
       <div class="scroll">
         <table class="data review" aria-label="Review">
           <thead>
-            <tr><th>Place</th><th>Name</th><th>Target / change</th><th>Origin</th><th>Confirm</th></tr>
+            <tr><th>Place</th><th>Name</th><th>Target / change</th><th>Origin</th><th>Confirm</th><th>Every use</th></tr>
           </thead>
           <tbody>
             {#each rows as r (r.id)}
@@ -162,6 +177,13 @@
                 <td class="narrow">
                   {#if r.needsConfirm && !ex}
                     <label class="check warn"><input type="checkbox" checked={confirmed.has(r.id)} disabled={running} onchange={() => (confirmed = toggle(confirmed, r.id))} /> {r.overwrite ? 'overwrite' : 'agent value'}</label>
+                  {:else}
+                    <span class="muted">-</span>
+                  {/if}
+                </td>
+                <td class="narrow">
+                  {#if r.entry.kind === 'new'}
+                    <label class="check"><input type="checkbox" aria-label="Confirm every use of {clean(r.name)}" checked={confirms.has(r.id)} disabled={ex || running} onchange={() => (confirms = toggle(confirms, r.id))} /> confirm</label>
                   {:else}
                     <span class="muted">-</span>
                   {/if}
@@ -194,7 +216,7 @@
   .pgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0 .75rem; }
   .useprop { margin-bottom: .5rem; }
   .scroll { overflow: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
-  table.review { min-width: 38rem; }
+  table.review { min-width: 42rem; }
   .small { font-size: .8rem; }
   .review .pill { white-space: nowrap; }
   .narrow { width: 1%; white-space: nowrap; }
@@ -210,6 +232,7 @@
   .change.overwrite { color: var(--warn); }
   .summary { font-size: 1.05rem; font-weight: 600; color: var(--ok); }
   .summary.bad { color: var(--danger); }
+  .notes { margin: 0 0 .5rem; padding-left: 1.2rem; color: var(--muted); }
   .fails { margin: 0 0 .5rem; padding-left: 1.2rem; }
   .errtext { color: var(--danger); }
 </style>

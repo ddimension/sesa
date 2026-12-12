@@ -18,6 +18,7 @@ use crate::core::{ConnState, Core};
 use crate::logic::{
     self, DecideInput, MapEntry, SendDecisionInput, build_send_decision, check_reprompt,
     check_reprompt_all, check_ssh_decision, chosen_items, find_item, find_sesad, is_renewal,
+    is_use_confirmation,
 };
 use crate::windows;
 
@@ -122,6 +123,21 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
             params.mapping = None;
             params.output_mode = None;
             params.command_pattern = None;
+            params.confirm_each_use = false;
+        } else if is_use_confirmation(p) {
+            // Light confirmation of one use (I1): no grant is created or changed; reveal
+            // requests still need the explicit confirmation.
+            params.mapping = None;
+            params.output_mode = None;
+            params.command_pattern = None;
+            params.extend_grant = None;
+            params.confirm_each_use = false;
+            if let PendingKind::Access { mode, .. } = &p.kind
+                && *mode == AccessMode::Reveal
+                && confirm_reveal != Some(true)
+            {
+                return Err("reveal requests need an explicit confirmation".into());
+            }
         } else if let PendingKind::Access { mode, ssh, .. } = &p.kind {
             if ssh.is_some() {
                 check_ssh_decision(p, &input)?;
@@ -254,6 +270,9 @@ pub struct CreateGrantInput {
     /// `reprompt-confirmed` for re-prompt items (the UI asks for the item name first).
     #[serde(default)]
     pub note: Option<String>,
+    /// Every use of the grant needs a fresh confirmation (I1).
+    #[serde(default)]
+    pub confirm_each_use: bool,
 }
 
 /// Creates a grant for an agent without a request (`sesa grants add`).
@@ -277,8 +296,23 @@ pub async fn create_grant(core: Ctx<'_>, input: CreateGrantInput) -> Res<Grant> 
             cwd_prefix: input.cwd_prefix,
             host: input.host,
             note: input.note,
+            confirm_each_use: input.confirm_each_use,
         })
         .await
+        .map_err(err)
+}
+
+/// Sets the item policy (`sesa items policy`): `always` = confirm every use, `off` = none.
+#[tauri::command]
+pub async fn set_item_policy(
+    core: Ctx<'_>,
+    item: String,
+    confirm: sesa_core::item_policy::ConfirmMode,
+) -> Res<()> {
+    core.client()?
+        .set_item_policy(item, confirm)
+        .await
+        .map(|_| ())
         .map_err(err)
 }
 
@@ -389,6 +423,8 @@ pub struct PlacedItem {
     pub account: AccountId,
     pub item_id: uuid::Uuid,
     pub item_name: String,
+    /// Created folders / collections and existing ones selected instead of duplicates.
+    pub notes: Vec<String>,
 }
 
 /// Places an inbox entry (`sesa inbox place`); the daemon validates the placement.
@@ -398,15 +434,16 @@ pub async fn inbox_place(
     secret_id: SecretId,
     placement: Placement,
 ) -> Res<PlacedItem> {
-    let (account, item_id, item_name) = core
+    let (account, item_id, item_name, notes) = core
         .client()?
-        .inbox_place(secret_id, placement)
+        .inbox_place_notes(secret_id, placement)
         .await
         .map_err(err)?;
     Ok(PlacedItem {
         account,
         item_id,
         item_name,
+        notes,
     })
 }
 

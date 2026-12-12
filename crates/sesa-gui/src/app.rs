@@ -254,6 +254,7 @@ pub fn run(background: bool) {
             commands::inbox_list,
             commands::placement_options,
             commands::inbox_place,
+            commands::set_item_policy,
             commands::inbox_discard,
             commands::mapping_parse,
             commands::mapping_build,

@@ -144,6 +144,7 @@ fn decide_req(
         groups: Vec::new(),
         scope: None,
         relay_trust,
+        confirm_each_use: false,
     }
 }
 

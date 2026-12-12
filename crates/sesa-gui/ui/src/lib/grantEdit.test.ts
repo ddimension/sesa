@@ -74,3 +74,15 @@ describe('host binding in the change set', () => {
     expect(buildChanges(g, { ...formFromGrant(g), host: 'build-2' })).toEqual({ host: 'build-2' });
   });
 });
+
+describe('confirm every use in the change set', () => {
+  it('is absent when unchanged and sent only when toggled', () => {
+    expect(formFromGrant(g).confirmEachUse).toBe(false);
+    expect(buildChanges(g, formFromGrant(g)).confirm_each_use).toBeUndefined();
+    expect(buildChanges(g, { ...formFromGrant(g), confirmEachUse: true })).toEqual({ confirm_each_use: true });
+    const on: Grant = { ...g, confirm_each_use: true };
+    expect(formFromGrant(on).confirmEachUse).toBe(true);
+    expect(buildChanges(on, formFromGrant(on))).toEqual({});
+    expect(buildChanges(on, { ...formFromGrant(on), confirmEachUse: false })).toEqual({ confirm_each_use: false });
+  });
+});

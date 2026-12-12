@@ -353,6 +353,10 @@ pub struct Grant {
     /// capture-only commands (`command_pattern` only); never grants secret access.
     #[serde(default, skip_serializing_if = "GrantKind::is_secret")]
     pub kind: GrantKind,
+    /// Every use of this grant needs a fresh, light confirmation by an approver (I1,
+    /// ADR 0020). Mirrored as `confirm: each_use`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_each_use: bool,
 }
 
 impl Grant {
@@ -585,6 +589,17 @@ pub enum AuditKind {
     /// A candidate value was compared with a stored field (detail: outcome `match`,
     /// `no_match` or `error`, source kind, field; never values, lengths or partial results).
     SecretVerified,
+    /// An approver created a personal folder while placing (detail: account and name).
+    FolderCreated,
+    /// An approver created an organization collection while placing (detail: account, org,
+    /// name).
+    CollectionCreated,
+    /// An approver confirmed one use of a grant (item policy or grant flag, I1).
+    UseConfirmed,
+    /// An approver denied (or nobody confirmed) one use of a grant; the grant stays.
+    UseDenied,
+    /// An approver changed the item policy `sesa_policy` of an item (detail: confirm mode).
+    ItemPolicyChanged,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -688,6 +703,7 @@ pub(crate) mod testutil {
             command_pattern: None,
             secret_id: None,
             kind: GrantKind::Secret,
+            confirm_each_use: false,
         }
     }
 

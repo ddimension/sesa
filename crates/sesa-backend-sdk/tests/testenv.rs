@@ -992,6 +992,154 @@ async fn alice_card_identity_linked_uri_items() {
     one("uri-multi-b (test)", "https://www.multi-uri.test/b", None);
 }
 
+/// I1: creating a folder (nested name) and an organization collection on the real backend: the
+/// names are encrypted (personal key / org key), they come back decrypted after a full sync,
+/// the creator can write to the new collection and place an item into it right away, and the
+/// org reports that the account may create collections (owner of `sesa-test-org`). The test
+/// removes what it created. One login only (Vaultwarden rate-limits logins).
+#[tokio::test]
+#[ignore = "needs the test environment"]
+async fn alice_creates_folder_and_collection() {
+    use sesa_backend::{CreateItem, MoveItem};
+    use sesa_core::secret::{NewItemKind, UriSpec};
+
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let a = sdkb(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+    a.login_and_unlock(&ui).await.unwrap();
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+
+    // folder with a nested name
+    let fname = format!("sesa-it-{suffix}/Switches");
+    let f = a.create_folder(&fname).await.unwrap();
+    assert_eq!(f.name, fname);
+
+    // org rules and collection with a nested name
+    let org = a
+        .list_orgs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|o| o.name == "sesa-test-org")
+        .expect("seeded org");
+    assert!(org.can_create_collections, "{org:?}");
+    assert!(org.create_collections_reason.is_none());
+    let cname = format!("sesa-it-{suffix}/Switches");
+    let c = a.create_collection(org.id, &cname).await.unwrap();
+    assert_eq!(
+        (c.name.as_str(), c.org_id, c.writable),
+        (cname.as_str(), org.id, true)
+    );
+    // an unknown org is refused
+    assert!(matches!(
+        a.create_collection(Uuid::new_v4(), "x").await,
+        Err(BackendError::NotFound)
+    ));
+    assert!(a.create_collection(org.id, "a//b").await.is_err());
+
+    // both survive a full sync with decrypted names
+    a.sync().await.unwrap();
+    assert!(
+        a.list_folders()
+            .await
+            .unwrap()
+            .iter()
+            .any(|x| x.id == f.id && x.name == fname)
+    );
+    let col = a
+        .list_collections()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == c.id)
+        .expect("collection after sync");
+    assert_eq!(col.name, cname);
+    assert!(
+        col.writable,
+        "creator can write to the new collection: {col:?}"
+    );
+
+    // the creator can place an item into it right away
+    let name = format!("sesa-it-{suffix}");
+    let id = a
+        .create_item(CreateItem {
+            name: name.clone(),
+            kind: NewItemKind::Login,
+            username: Some("admin".into()),
+            uris: Vec::<UriSpec>::new(),
+            notes: None,
+            fields: vec![],
+            secret_selector: FieldSelector::Password,
+            secret_value: SecretString::from("sesa-it-dummy-pw-1".to_owned()),
+            meta: vec![],
+            folder: Some(f.id),
+        })
+        .await
+        .unwrap();
+    a.move_item(
+        id,
+        MoveItem {
+            org: Some(org.id),
+            collections: vec![c.id],
+            folder: Some(None),
+        },
+    )
+    .await
+    .unwrap();
+    let it = a
+        .list_item_meta()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap();
+    assert_eq!((it.org, it.collections), (Some(org.id), vec![c.id]));
+
+    // item policy field round trip on the real server
+    a.set_meta_field(id, "sesa_policy", Some("format: sesa/1\nconfirm: always"))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.item_policy(id).await.unwrap().as_deref(),
+        Some("format: sesa/1\nconfirm: always")
+    );
+    // hidden from agents: not a field, not readable
+    let sum = a
+        .list_items()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert!(
+        sum.fields
+            .iter()
+            .all(|f| !f.selector.to_string().contains("sesa_policy"))
+    );
+    a.set_meta_field(id, "sesa_policy", None).await.unwrap();
+    assert_eq!(a.item_policy(id).await.unwrap(), None);
+
+    // cleanup
+    a.delete_item_permanent(id).await.unwrap();
+    assert!(
+        (200..300).contains(
+            &a.__api_delete(&format!("/organizations/{}/collections/{}", org.id, c.id))
+                .await
+                .unwrap()
+        )
+    );
+    assert!((200..300).contains(&a.__api_delete(&format!("/folders/{}", f.id)).await.unwrap()));
+}
+
 /// P2.7a: agent-created secrets on the real backend: generate, create in the "sesa inbox"
 /// folder, meta fields, share into the org with two collections, overwrite with password
 /// history, folder moves, permanent delete. One login only (Vaultwarden rate-limits logins).

@@ -422,6 +422,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             groups,
             scope,
             relay_trust,
+            confirm_each_use,
         } => {
             inner
                 .decide(
@@ -441,6 +442,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         scope,
                         remote_host: None,
                         relay_trust,
+                        confirm_each_use,
                     },
                 )
                 .await
@@ -553,6 +555,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
         }
         Request::UpdateGrant { grant_id, changes } => inner.update_grant(grant_id, changes).await,
+        Request::SetItemPolicy { item, confirm } => inner.set_item_policy(item, confirm).await,
         Request::CreateGrant {
             agent_id,
             item,
@@ -564,9 +567,11 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             cwd_prefix,
             host,
             note,
+            confirm_each_use,
         } => {
             inner
                 .create_grant(crate::access::NewGrant {
+                    confirm_each_use,
                     host,
                     agent_id,
                     item,
@@ -608,11 +613,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     _ => None,
                 };
                 match e.backend.list_items().await {
-                    Ok(v) => items.extend(v.into_iter().map(|item| ListedItem {
-                        account: id.clone(),
-                        outside_scope: allowed.as_ref().is_some_and(|s| !s.contains(&item.id)),
-                        item,
-                    })),
+                    Ok(v) => {
+                        for item in v {
+                            let raw = e.backend.item_policy(item.id).await.ok().flatten();
+                            items.push(ListedItem {
+                                account: id.clone(),
+                                outside_scope: allowed
+                                    .as_ref()
+                                    .is_some_and(|s| !s.contains(&item.id)),
+                                confirm_always: crate::confirm::policy_confirms(raw.as_deref()),
+                                item,
+                            });
+                        }
+                    }
                     Err(er) => return backend_err(&er),
                 }
             }

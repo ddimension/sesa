@@ -3315,6 +3315,30 @@ async fn cli_run_capture_only_and_project_identity_autodetect() {
     assert_eq!(stored_value(&env, &entries[0]).await, "cli-capture-token-1");
 }
 
+/// Removes every UUID-shaped substring (8-4-4-4-12 hex digits) from `s`.
+fn without_uuids(s: &str) -> String {
+    let b = s.as_bytes();
+    let is_uuid = |w: &[u8]| {
+        w.len() == 36
+            && w.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if i + 36 <= b.len() && is_uuid(&b[i..i + 36]) {
+            i += 36;
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// URI references through the CLI and MCP (ADR 0013): resolution, masking, secret scan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn uri_reference_cli_and_mcp() {
@@ -3445,8 +3469,10 @@ async fn uri_reference_cli_and_mcp() {
         .collect();
     assert_eq!(names.len(), 2, "{r}");
     assert!(names.iter().all(|n| n.starts_with("uri-two")));
-    // metadata only: no value, no stored URI
-    let all = r.to_string();
+    // metadata only: no value, no stored URI. Item ids are random UUIDs whose hex digits can
+    // contain short dummy values like `4111` or `987` by chance (the cause of a rare flaky
+    // failure), so the ids are removed before the scan.
+    let all = without_uuids(&r.to_string());
     for s in secrets::ALL
         .iter()
         .copied()

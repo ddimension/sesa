@@ -54,6 +54,7 @@ fn access_pending() -> PendingApproval {
         helper: None,
         outside_scope: true,
         verify: None,
+        confirm_use: None,
     })
 }
 
@@ -86,6 +87,7 @@ fn ssh_pending() -> PendingApproval {
         helper: None,
         outside_scope: false,
         verify: None,
+        confirm_use: None,
     })
 }
 
@@ -189,6 +191,7 @@ fn grant() -> Grant {
         command_pattern: Some("npm *".into()),
         secret_id: None,
         kind: sesa_core::model::GrantKind::Secret,
+        confirm_each_use: false,
     }
 }
 
@@ -312,6 +315,7 @@ fn requests() -> Vec<Request> {
                 },
             )]),
             relay_trust: None,
+            confirm_each_use: true,
         },
         Request::Decide {
             request_id: RequestId::new(),
@@ -328,6 +332,7 @@ fn requests() -> Vec<Request> {
             groups: vec![],
             scope: None,
             relay_trust: None,
+            confirm_each_use: false,
         },
         Request::ListAgents,
         Request::RemoveAgent {
@@ -351,6 +356,7 @@ fn requests() -> Vec<Request> {
                 command_pattern: Some(None),
                 cwd_prefix: Some(Some("/tmp".into())),
                 host: Some(Some("build-1".into())),
+                confirm_each_use: Some(true),
             },
         },
         Request::CreateGrant {
@@ -364,6 +370,7 @@ fn requests() -> Vec<Request> {
             cwd_prefix: Some("/x".into()),
             host: Some("*".into()),
             note: None,
+            confirm_each_use: true,
         },
         Request::VerifySecret {
             item: Some("vw://home/alice/7c1e0000-0000-4000-8000-000000000001".into()),
@@ -704,6 +711,7 @@ fn responses() -> Vec<Response> {
             items: vec![ListedItem {
                 account: "alice".into(),
                 item: summary(),
+                confirm_always: true,
                 outside_scope: true,
             }],
         },

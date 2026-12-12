@@ -195,6 +195,7 @@ async fn decide(
         groups: Default::default(),
         scope: None,
         relay_trust: None,
+        confirm_each_use: false,
     })
     .await
 }
@@ -862,4 +863,83 @@ async fn ssh_grants_are_mirrored_with_field_and_host_pattern() {
     );
     assert!(fields[0].1.contains("ssh-sign * *"), "{}", fields[0].1);
     assert!(!fields[0].1.contains("OPENSSH"));
+}
+
+/// "Always confirm" (I1): a remembered grant covers the signature, but the item policy or the
+/// grant flag asks for a fresh confirmation of every signature; denying refuses this one only.
+#[tokio::test]
+async fn sign_honours_always_confirm() {
+    use sesa_backend::VaultBackend;
+    let k = TestKey::new(Algorithm::Ed25519);
+    let h = start(CFG_LIST, &[("deploy key", &k)]).await;
+    let mut ap = h.approver().await;
+    let data = b"data to sign";
+    let (sig, _) = sign_with_decision(
+        &h,
+        &mut ap,
+        &k.blob(),
+        data,
+        0,
+        true,
+        GrantDuration::For(3600),
+        None,
+    )
+    .await;
+    assert!(sig.is_some());
+    let mut c = SshClient::connect(&h).await;
+    assert!(c.sign(&k.blob(), b"covered", 0).await.is_some());
+
+    // item policy: every signature needs a confirmation
+    let b = h.factory.backend(&AccountId::new("alice")).unwrap();
+    let item = b
+        .resolve(&"vw://home/alice/personal/deploy key".parse().unwrap())
+        .await
+        .unwrap()
+        .id;
+    b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always"));
+    let confirm_of = |p: &PendingApproval| match &p.kind {
+        PendingKind::Access {
+            why, confirm_use, ..
+        } => (*why, confirm_use.clone()),
+        _ => panic!("not an access request"),
+    };
+    let mut c = SshClient::connect(&h).await;
+    let (blob, d) = (k.blob(), data.to_vec());
+    let t = tokio::spawn(async move { c.sign(&blob, &d, 0).await });
+    let p = next_ssh_pending(&mut ap).await;
+    let (why, ci) = confirm_of(&p);
+    assert_eq!(why, sesa_core::policy::ApprovalReason::ConfirmUse);
+    assert_eq!(
+        ci.unwrap().reason,
+        sesa_core::item_policy::ConfirmReason::ItemPolicy
+    );
+    assert_eq!(
+        decide(&mut ap, p.id, true, GrantDuration::Once, None).await,
+        Response::Ok
+    );
+    assert!(verify(&k, data, &t.await.unwrap().expect("signature")));
+
+    // denied: this signature only, the grant stays
+    let (sig, _) = sign_with_decision(
+        &h,
+        &mut ap,
+        &k.blob(),
+        data,
+        0,
+        false,
+        GrantDuration::Once,
+        None,
+    )
+    .await;
+    assert!(sig.is_none());
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
+        panic!()
+    };
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].status, sesa_core::model::GrantStatus::Active);
+
+    // policy off: signs without a question again
+    b.external_set_field(item, "sesa_policy", None);
+    let mut c = SshClient::connect(&h).await;
+    assert!(c.sign(&k.blob(), b"free", 0).await.is_some());
 }

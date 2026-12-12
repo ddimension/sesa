@@ -83,8 +83,9 @@
     const [t] = (e.secret.created ?? '').split(' by ');
     return t ? ts(t) : '';
   }
-  async function done() {
+  async function done(notes: string[] = []) {
     placing = null;
+    if (notes.length > 0) notice = notes.join('\n');
     await store.loadInbox();
   }
   async function bulkDone(failed: string[]) {
@@ -173,7 +174,7 @@
       <button class="small danger" onclick={() => (bulk = 'discard')}>Discard…</button>
     {/if}
   </div>
-  {#if notice}<p class="banner warn" role="status">{notice} <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
+  {#if notice}<p class="banner warn" role="status"><span class="lines">{notice}</span> <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
   <div class="scroll">
     <table class="data fixed" style="min-width: 64rem">
       <colgroup>
@@ -230,7 +231,7 @@
 {/if}
 
 {#if placeEntry}
-  <PlaceDialog {api} entry={placeEntry} onclose={() => (placing = null)} ondone={done} />
+  <PlaceDialog {api} entry={placeEntry} project={project(placeEntry)} onclose={() => (placing = null)} ondone={done} />
 {/if}
 {#if bulk === 'place' && chosen.length > 0}
   <BulkPlaceDialog {api} entries={chosen} onclose={() => (bulk = null)} ondone={bulkDone} />
@@ -256,6 +257,7 @@
 {/if}
 
 <style>
+  .lines { white-space: pre-line; }
   tr.clickable { cursor: pointer; }
   tr.clickable:hover td { background: var(--bg); }
   .warnText { color: var(--warn); font-size: .8rem; }

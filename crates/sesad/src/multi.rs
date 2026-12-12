@@ -190,6 +190,19 @@ impl Inner {
                             decision = d;
                         }
                     }
+                    // A covered part may still need a fresh confirmation of this use (I1).
+                    let mut confirm = None;
+                    if !dry_run
+                        && let Decision::Allow { grant_id } = decision
+                        && let Some(ci) = self
+                            .confirm_needed(&p.backend, p.summary.id, grant_id)
+                            .await
+                    {
+                        confirm = Some(ci);
+                        decision = Decision::NeedApproval {
+                            why: ApprovalReason::ConfirmUse,
+                        };
+                    }
                     let state = match decision {
                         Decision::Allow { grant_id } => State::Covered(grant_id),
                         Decision::NeedApproval { why } => State::Needs(why),
@@ -222,6 +235,7 @@ impl Inner {
                             helper: None,
                             outside_scope: p.outside_scope,
                             verify: None,
+                            confirm,
                         },
                         backend: p.backend,
                         summary: p.summary,
@@ -284,6 +298,16 @@ impl Inner {
                             d = d2;
                         }
                     }
+                    let mut confirm = None;
+                    if !dry_run
+                        && d == HandleDecision::Allow
+                        && let Some(ci) = self.confirm_needed(&backend, summary.id, grant.id).await
+                    {
+                        confirm = Some(ci);
+                        d = HandleDecision::NeedApproval {
+                            why: ApprovalReason::ConfirmUse,
+                        };
+                    }
                     let state = match d {
                         HandleDecision::Allow => State::Covered(grant.id),
                         HandleDecision::NeedApproval { why } => State::Needs(why),
@@ -325,6 +349,7 @@ impl Inner {
                             helper: None,
                             outside_scope: false,
                             verify: None,
+                            confirm,
                         },
                         backend,
                         summary,

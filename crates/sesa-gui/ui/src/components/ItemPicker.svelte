@@ -75,6 +75,7 @@
             >{n.label}</button>
             <KindPill kind={n.item.item.kind} />
             {#if n.item.item.reprompt}<span class="pill warn" title="Master password re-prompt required">re-prompt</span>{/if}
+            {#if n.item.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}
             {#if n.item.outside_scope}<span class="pill warn" title="Outside the agent's search scope">outside scope</span>{/if}
           {:else}
             <span class:muted={n.kind !== 'account'}>{n.label}</span>

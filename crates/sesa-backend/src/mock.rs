@@ -225,6 +225,7 @@ pub enum Call {
     Move(Uuid),
     DeletePermanent(Uuid),
     CreateFolder(String),
+    CreateCollection(Uuid, String),
     ExportKey,
     UnlockWithKey,
     ReadAttachment(Uuid, String),
@@ -514,8 +515,29 @@ impl MockBackend {
         self.st().orgs.push(OrgInfo {
             id,
             name: name.to_owned(),
+            can_create_collections: true,
+            create_collections_reason: None,
         });
         id
+    }
+    /// Sets whether the account may create collections in an organization (default: yes).
+    pub fn set_can_create_collections(&self, org: Uuid, can: bool) {
+        for o in &mut self.st().orgs {
+            if o.id == org {
+                o.can_create_collections = can;
+                o.create_collections_reason = (!can).then(|| {
+                    "your role in this organization may not create collections".to_owned()
+                });
+            }
+        }
+    }
+    /// Collections of the mock (all, writable or not), for tests.
+    pub fn collections_snapshot(&self) -> Vec<CollectionInfo> {
+        self.st().collections.clone()
+    }
+    /// Folders of the mock, for tests.
+    pub fn folders_snapshot(&self) -> Vec<FolderInfo> {
+        self.st().folders.clone()
     }
     pub fn add_collection(&self, org: Uuid, name: &str, writable: bool) -> Uuid {
         let id = Uuid::new_v4();
@@ -1008,6 +1030,37 @@ impl VaultBackend for MockBackend {
 
     async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
         Ok(self.begin(Call::ListItems)?.orgs.clone())
+    }
+
+    async fn create_collection(&self, org: Uuid, name: &str) -> Result<CollectionInfo> {
+        let mut s = self.begin(Call::CreateCollection(org, name.to_owned()))?;
+        let o = s
+            .orgs
+            .iter()
+            .find(|o| o.id == org)
+            .ok_or(BackendError::NotFound)?;
+        if !o.can_create_collections {
+            return Err(BackendError::Forbidden);
+        }
+        let c = CollectionInfo {
+            id: Uuid::new_v4(),
+            org_id: org,
+            name: name.to_owned(),
+            writable: true,
+            reason: None,
+        };
+        s.collections.push(c.clone());
+        Ok(c)
+    }
+
+    async fn item_policy(&self, id: Uuid) -> Result<Option<String>> {
+        let s = self.begin(Call::ListItems)?;
+        Ok(s.items.iter().find(|(i, _)| i.id == id).and_then(|(i, _)| {
+            i.custom
+                .iter()
+                .find(|c| c.name == sesa_core::item_policy::POLICY_FIELD)
+                .map(|c| c.value.clone())
+        }))
     }
 
     async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {

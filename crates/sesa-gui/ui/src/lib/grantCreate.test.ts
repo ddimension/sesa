@@ -63,3 +63,18 @@ describe('host binding of new and duplicated grants', () => {
     expect(differences(g, { ...f, mapping: g.mapping, host: '*' })).toEqual(['host']);
   });
 });
+
+describe('confirm every use of new and duplicated grants', () => {
+  it('is omitted by default and passed through when set', () => {
+    const base = { ...blankForm(), mapping: 'A=password', reason: 'r' };
+    expect(createInput('a1', 'u1', base).confirm_each_use).toBeUndefined();
+    expect(createInput('a1', 'u1', { ...base, confirmEachUse: true }).confirm_each_use).toBe(true);
+  });
+  it('a duplicate keeps the flag of the original', () => {
+    const g = grant({ confirm_each_use: true });
+    const f = duplicateForm(g);
+    expect(f.confirmEachUse).toBe(true);
+    expect(differences(g, { ...f, mapping: g.mapping })).toEqual([]);
+    expect(differences(g, { ...f, mapping: g.mapping, confirmEachUse: false })).toEqual(['confirmation']);
+  });
+});

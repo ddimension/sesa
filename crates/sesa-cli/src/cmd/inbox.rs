@@ -177,6 +177,9 @@ pub fn placement_from_args(a: &InboxPlaceArgs) -> Res<Option<Placement>> {
         || a.org.is_some()
         || !a.collection.is_empty()
         || a.folder.is_some()
+        || a.new_folder.is_some()
+        || !a.new_collection.is_empty()
+        || a.confirm.is_some()
         || a.personal
         || edits != ItemEdits::default();
     if !a.collection.is_empty() && a.org.is_none() {
@@ -185,12 +188,22 @@ pub fn placement_from_args(a: &InboxPlaceArgs) -> Res<Option<Placement>> {
     if a.create_folder && a.folder.is_none() {
         return Err(CliError::err("--create-folder needs --folder"));
     }
+    for n in a.new_folder.iter().chain(&a.new_collection) {
+        sesa_core::item_policy::validate_container_name(n)
+            .map_err(|m| CliError::err(format!("invalid name \"{n}\": {m}")))?;
+    }
+    let (folder, create_folder) = match &a.new_folder {
+        Some(n) => (Some(n.clone()), true),
+        None => (a.folder.clone(), a.create_folder),
+    };
     Ok(any.then(|| Placement {
         account: a.account.as_deref().map(AccountId::new),
         org: a.org.clone(),
         collections: a.collection.clone(),
-        folder: a.folder.clone(),
-        create_folder: a.create_folder,
+        new_collections: a.new_collection.clone(),
+        folder,
+        create_folder,
+        confirm: a.confirm,
         edits,
     }))
 }
@@ -224,7 +237,7 @@ pub fn needs_flags_error(e: &InboxEntry) -> CliError {
         "no placement given and no terminal for the picker\n{}",
         render_entry(e).trim_end()
     ))
-    .hint("give --personal or --org ORG [--collection C]... [--folder F [--create-folder]] [--account A]")
+    .hint("give --personal or --org ORG [--collection C | --new-collection C]... [--folder F [--create-folder] | --new-folder F] [--account A]")
 }
 
 async fn place(ctx: &Ctx, a: InboxPlaceArgs) -> Res<u8> {
@@ -250,11 +263,15 @@ async fn place(ctx: &Ctx, a: InboxPlaceArgs) -> Res<u8> {
         }
         (InboxKind::New, None) => return Err(needs_flags_error(e)),
     };
-    let (account, item_id, name) = c.inbox_place(id, placement).await?;
+    let (account, item_id, name, notes) = c.inbox_place_notes(id, placement).await?;
     if ctx.json {
         return print_json(&serde_json::json!({
             "placed": true, "account": account, "item_id": item_id, "item": name,
+            "notes": notes,
         }));
+    }
+    for n in &notes {
+        println!("{n}");
     }
     println!("placed in account {account}: \"{name}\" ({item_id})");
     Ok(EXIT_OK)
@@ -370,8 +387,10 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         account: Some(ap.account.clone()),
         org,
         collections,
+        new_collections: Vec::new(),
         folder,
         create_folder,
+        confirm: None,
         edits,
     })
 }

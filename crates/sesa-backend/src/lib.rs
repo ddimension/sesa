@@ -242,6 +242,13 @@ pub struct FolderInfo {
 pub struct OrgInfo {
     pub id: Uuid,
     pub name: String,
+    /// The account may create collections in this organization (owner, admin, manager, or a
+    /// custom role with "create new collections"; I1).
+    #[serde(default)]
+    pub can_create_collections: bool,
+    /// Why not (`None` when it may).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_collections_reason: Option<String>,
 }
 
 /// A collection of an organization. `writable` = the user may add items to it.
@@ -429,6 +436,16 @@ pub trait VaultBackend: Send + Sync {
     async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
         Err(BackendError::Unsupported)
     }
+    /// Creates a collection (encrypted name, org key) in an organization the account may create
+    /// collections in; the creator can write to it right away. `Forbidden` otherwise.
+    async fn create_collection(&self, _org: Uuid, _name: &str) -> Result<CollectionInfo> {
+        Err(BackendError::Unsupported)
+    }
+    /// Raw text of the `sesa_policy` field of an item (from the decrypted cache, so it follows
+    /// the item revision), `None` if the item has none. Never delivered to agents.
+    async fn item_policy(&self, _id: Uuid) -> Result<Option<String>> {
+        Ok(None)
+    }
     /// Collections the user can see, with write permission.
     async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {
         Err(BackendError::Unsupported)
@@ -453,7 +470,8 @@ pub trait VaultBackend: Send + Sync {
     ) -> Result<()> {
         Err(BackendError::Unsupported)
     }
-    /// Sets (`Some`) or removes (`None`) the text custom field `sesa_secret_id` or `sesa_inbox`.
+    /// Sets (`Some`) or removes (`None`) the text custom field `sesa_secret_id`, `sesa_inbox` or
+    /// `sesa_policy`.
     async fn set_meta_field(&self, _id: Uuid, _name: &str, _value: Option<&str>) -> Result<()> {
         Err(BackendError::Unsupported)
     }

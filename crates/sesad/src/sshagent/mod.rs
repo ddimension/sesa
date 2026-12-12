@@ -523,6 +523,19 @@ impl Inner {
                 decision = d;
             }
         }
+        // A live grant covers the signature; the item policy or the grant may still ask for a
+        // fresh confirmation of this use (I1).
+        let mut confirm = None;
+        if let Decision::Allow { grant_id } = decision
+            && let Some(ci) = self
+                .confirm_needed(&ident.backend, ident.summary.id, grant_id)
+                .await
+        {
+            confirm = Some(ci);
+            decision = Decision::NeedApproval {
+                why: sesa_core::policy::ApprovalReason::ConfirmUse,
+            };
+        }
         match decision {
             Decision::Allow { grant_id } => {
                 let r = self
@@ -560,6 +573,7 @@ impl Inner {
                     helper: None,
                     outside_scope: false,
                     verify: None,
+                    confirm,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 self.ssh_after_approval(id, &ident, agent.id, data, flags, &req, &info)

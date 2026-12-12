@@ -286,6 +286,8 @@ pub struct DecideParams {
     pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
     /// Relay pairing: trust level (`None` = `shared`, ADR 0018).
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// New grants: every use needs a fresh confirmation (I1).
+    pub confirm_each_use: bool,
 }
 
 impl DecideParams {
@@ -305,6 +307,7 @@ impl DecideParams {
             groups: Vec::new(),
             scope: None,
             relay_trust: None,
+            confirm_each_use: false,
         }
     }
 }
@@ -343,6 +346,8 @@ pub struct CreateGrantParams {
     /// Host binding (relay host, `*` = any); `None` inherits the agent's.
     pub host: Option<String>,
     pub note: Option<String>,
+    /// Every use of the grant needs a fresh confirmation (I1).
+    pub confirm_each_use: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1056,6 +1061,7 @@ impl Client {
             groups: d.groups,
             scope: d.scope,
             relay_trust: d.relay_trust,
+            confirm_each_use: d.confirm_each_use,
         })
         .await
     }
@@ -1174,6 +1180,7 @@ impl Client {
                 cwd_prefix: p.cwd_prefix,
                 host: p.host,
                 note: p.note,
+                confirm_each_use: p.confirm_each_use,
             })
             .await?
         {
@@ -1360,6 +1367,17 @@ impl Client {
         secret_id: SecretId,
         placement: Placement,
     ) -> Result<(AccountId, Uuid, String)> {
+        let (a, i, n, _) = self.inbox_place_notes(secret_id, placement).await?;
+        Ok((a, i, n))
+    }
+
+    /// Like [`Client::inbox_place`], plus the notes of the daemon (created folders and
+    /// collections, existing ones selected instead of duplicates; names only).
+    pub async fn inbox_place_notes(
+        &self,
+        secret_id: SecretId,
+        placement: Placement,
+    ) -> Result<(AccountId, Uuid, String, Vec<String>)> {
         match self
             .call(Request::InboxPlace {
                 secret_id,
@@ -1371,6 +1389,24 @@ impl Client {
                 account,
                 item_id,
                 item_name,
+                notes,
+            } => Ok((account, item_id, item_name, notes)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Sets the item policy `sesa_policy` (`always` = confirm every use, `off` = remove).
+    pub async fn set_item_policy(
+        &self,
+        item: String,
+        confirm: sesa_core::item_policy::ConfirmMode,
+    ) -> Result<(AccountId, Uuid, String)> {
+        match self.call(Request::SetItemPolicy { item, confirm }).await? {
+            Response::ItemPolicy {
+                account,
+                item_id,
+                item_name,
+                ..
             } => Ok((account, item_id, item_name)),
             r => Err(Error::Unexpected(r.type_name())),
         }

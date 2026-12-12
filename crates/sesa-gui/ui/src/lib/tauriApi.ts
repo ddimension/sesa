@@ -71,6 +71,7 @@ export class TauriApi implements Api {
   restartDaemon = () => invoke<void>('restart_daemon');
   inboxList = () => invoke<InboxEntry[]>('inbox_list');
   placementOptions = (account?: string) => invoke<AccountPlacements[]>('placement_options', { account: account ?? null });
+  setItemPolicy = (item: string, confirm: 'always' | 'off') => invoke<void>('set_item_policy', { item, confirm });
   inboxPlace = (secretId: string, placement: Placement) => invoke<PlacedItem>('inbox_place', { secretId, placement });
   inboxDiscard = (secretId: string) => invoke<void>('inbox_discard', { secretId });
   openDashboard = () => invoke<void>('open_dashboard');

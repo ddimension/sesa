@@ -299,6 +299,19 @@ impl Inner {
                 why: ApprovalReason::ManyCompares,
             };
         }
+        // A live grant covers the compare; the item policy or the grant may still ask for a
+        // fresh confirmation of this use (I1).
+        let mut confirm = None;
+        if let Decision::Allow { grant_id } = decision
+            && let Some(ci) = self
+                .confirm_needed(&p.backend, p.summary.id, grant_id)
+                .await
+        {
+            confirm = Some(ci);
+            decision = Decision::NeedApproval {
+                why: ApprovalReason::ConfirmUse,
+            };
+        }
         match decision {
             Decision::Allow { grant_id } => {
                 let r = self
@@ -336,6 +349,7 @@ impl Inner {
                         many_compares: over_limit,
                         ..vctx
                     })),
+                    confirm,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {

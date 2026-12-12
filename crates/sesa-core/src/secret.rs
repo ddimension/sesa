@@ -41,9 +41,12 @@ pub const MAX_ITEM_BYTES: usize = 32 * 1024;
 /// Default for `[inbox] max_open_per_agent`.
 pub const DEFAULT_MAX_OPEN_PER_AGENT: usize = 20;
 
-/// True for the reserved meta fields `sesa_secret_id` and `sesa_inbox` (case-insensitive).
+/// True for the reserved meta fields `sesa_secret_id`, `sesa_inbox` and `sesa_policy`
+/// (case-insensitive).
 pub fn is_meta_field(name: &str) -> bool {
-    name.eq_ignore_ascii_case(SECRET_ID_FIELD) || name.eq_ignore_ascii_case(INBOX_FIELD)
+    name.eq_ignore_ascii_case(SECRET_ID_FIELD)
+        || name.eq_ignore_ascii_case(INBOX_FIELD)
+        || name.eq_ignore_ascii_case(crate::item_policy::POLICY_FIELD)
 }
 
 /// True for names agents may not set or read: `agent_*` and the meta fields.

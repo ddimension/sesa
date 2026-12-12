@@ -47,7 +47,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -290,6 +290,11 @@ function pending(kind: MockKind): PendingApproval {
     ...extra,
   };
   if (kind === 'verifymany') k.why = 'many_compares';
+  if (kind === 'confirmuse' || kind === 'confirmitem') {
+    k.why = 'confirm_use';
+    k.grant = 'grant-1';
+    k.confirm_use = { grant_id: '7c1d0e52-3c1e-4d0a-9a77-5f1e2c8d9b10', reason: kind === 'confirmitem' ? 'item_policy' : 'grant_flag' };
+  }
   return { ...base, kind: k };
 }
 
@@ -518,6 +523,7 @@ const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
   status: i < 8 ? 'active' : i < 10 ? 'revoked' : 'expired',
   output_mode: i % 2 ? 'masked' : 'exit_code_only',
   command_pattern: i < 4 ? VARIANT_PATTERNS[i] : i % 2 ? LONG_CMD.slice(0, 120) + '*' : null,
+  confirm_each_use: i === 2 ? true : undefined,
 }));
 
 // A grant with attachments (P2.11), for the edit dialog.
@@ -738,7 +744,7 @@ const PLACEMENTS: AccountPlacements[] = [
   {
     account: SW_ACCOUNT,
     folders: [{ id: 'f-net', name: 'Network' }, { id: 'f-hosting', name: 'Hosting and domains with a rather long folder name' }, ...Array.from({ length: 6 }, (_, i) => ({ id: `f-${i}`, name: `Folder ${i + 1}` }))],
-    orgs: [{ id: 'o-infra', name: 'Infra Team' }, { id: 'o-fin', name: 'Finance' }],
+    orgs: [{ id: 'o-infra', name: 'Infra Team', can_create_collections: true }, { id: 'o-fin', name: 'Finance', can_create_collections: false, create_collections_reason: 'Your role in this organization does not allow creating collections' }],
     collections: [
       { id: 'c-sw', org_id: 'o-infra', name: 'Switches', writable: true },
       { id: 'c-core', org_id: 'o-infra', name: 'Core network', writable: true },
@@ -748,7 +754,7 @@ const PLACEMENTS: AccountPlacements[] = [
       { id: 'c-fro', org_id: 'o-fin', name: 'Audit (read only)', writable: false },
     ],
   },
-  { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org' }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }, { id: 'c-w2', org_id: 'o-work', name: 'Finance', writable: false, reason: 'read-only access to this collection' }] },
+  { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org', can_create_collections: true }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }, { id: 'c-w2', org_id: 'o-work', name: 'Finance', writable: false, reason: 'read-only access to this collection' }] },
 ];
 
 export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; page: string | null; theme: string | null } {
@@ -765,6 +771,8 @@ export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; 
 export class MockApi implements Api {
   private p = mockParams();
   private inbox = INBOX_ENTRIES();
+  // items with the policy "confirm every use" (ids)
+  private policy = new Set<string>([ITEM.item.id, NB_PROD.item.id]);
   private q = new URLSearchParams(location.search);
   private noop = async (): Promise<Unsubscribe> => () => {};
   connection = async (): Promise<ConnState> => ({ state: 'connected' });
@@ -826,7 +834,11 @@ export class MockApi implements Api {
       item: { ...ITEM.item, id: i < ids.length ? ids[i] : `item-${i}`, name: i % 3 === 0 ? LONG_NAME : `Item number ${i}` },
     }));
     out.push(NB_PROD, NB_STAGING, NB_LINKED, NOT_A_CANDIDATE, CARD, IDENTITY, NOTE, ATT_ITEM);
-    return out;
+    return out.map((x) => (this.policy.has(x.item.id) ? { ...x, confirm_always: true } : x));
+  };
+  setItemPolicy = async (item: string, confirm: 'always' | 'off'): Promise<void> => {
+    if (confirm === 'always') this.policy.add(item);
+    else this.policy.delete(item);
   };
   lock = async (): Promise<void> => {};
   mappingBuild = async (entries: { target: string; selector: string }[]): Promise<string> => entries.map((e) => `${e.target}=${e.selector}`).join(',');
@@ -854,6 +866,7 @@ export class MockApi implements Api {
     if (c.command_pattern !== undefined) g.command_pattern = c.command_pattern;
     if (c.cwd_prefix !== undefined) g.bindings = { ...g.bindings, cwd_prefix: c.cwd_prefix };
     if (c.host !== undefined) g.bindings = { ...g.bindings, host: c.host };
+    if (c.confirm_each_use !== undefined) g.confirm_each_use = c.confirm_each_use || undefined;
     return g;
   };
   // Mock of `create_grant`: appends a grant with the given settings (P2.6b).
@@ -872,6 +885,7 @@ export class MockApi implements Api {
       output_mode: i.output_mode ?? 'masked',
       command_pattern: i.command_pattern ?? null,
       bindings: { ...base.bindings, cwd_prefix: i.cwd_prefix ?? null, host: i.host ?? null },
+      confirm_each_use: i.confirm_each_use || undefined,
     };
     GRANTS.push(g);
     return g;
@@ -956,7 +970,10 @@ export class MockApi implements Api {
     const e = this.inbox.find((x) => x.secret.secret_id === secretId);
     if (!e) throw new Error('unknown_secret: no inbox entry with this id');
     this.inbox = this.inbox.filter((x) => x !== e);
-    return { account: placement.account ?? e.secret.account, item_id: e.secret.item_id, item_name: placement.edits?.name ?? e.proposal?.name ?? e.secret.item_name };
+    const notes: string[] = [];
+    if (placement.create_folder && placement.folder) notes.push(`created folder "${placement.folder}"`);
+    for (const c of placement.new_collections ?? []) notes.push(`created collection "${c}" in "${placement.org}"`);
+    return { account: placement.account ?? e.secret.account, item_id: e.secret.item_id, item_name: placement.edits?.name ?? e.proposal?.name ?? e.secret.item_name, notes };
   };
   inboxDiscard = async (secretId: string): Promise<void> => {
     this.inbox = this.inbox.filter((x) => x.secret.secret_id !== secretId);

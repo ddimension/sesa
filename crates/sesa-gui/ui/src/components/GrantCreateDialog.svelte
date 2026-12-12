@@ -180,6 +180,9 @@
         </select>
         {#if orig?.bindings.host && orig.bindings.host !== '*'}<span class="remote">Remote grant: bound to {clean(orig.bindings.host)}. The duplicate keeps this host unless you change it.</span>{/if}
       </div>
+      <div class="field">
+        <label class="chk"><input id="gc-conf" type="checkbox" bind:checked={form.confirmEachUse} /> Confirm every use <span class="muted">(each use of this grant asks for a fresh confirmation)</span></label>
+      </div>
     </fieldset>
 
     {#if orig && diff.length > 0}<p class="muted note">Differs from the original: {diff.join(', ')}.</p>{/if}
@@ -196,6 +199,8 @@
   .note { margin: 0 0 .5rem; font-size: .9rem; }
   fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   .lbl { font-weight: 500; }
+  .chk { display: flex; gap: .5rem; align-items: flex-start; }
+  .chk input { margin-top: .2rem; }
   .remote { color: var(--danger); font-size: .9rem; }
   .chosen { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
   .treebox { max-height: 14rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; min-width: 0; }

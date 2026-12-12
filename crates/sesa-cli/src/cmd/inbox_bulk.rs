@@ -205,8 +205,10 @@ pub fn resolve_placement(
             "no placement (give --personal or --org, or --use-hints for entries with hints)".into(),
         );
     }
-    if p.org.is_some() && p.collections.is_empty() {
-        return Err("organization without collection (give --collection)".into());
+    if p.org.is_some() && p.collections.is_empty() && p.new_collections.is_empty() {
+        return Err(
+            "organization without collection (give --collection or --new-collection)".into(),
+        );
     }
     Ok(p)
 }
@@ -217,7 +219,11 @@ fn target_text(p: &Placement) -> String {
         .as_ref()
         .map_or("(inbox account)".to_owned(), ToString::to_string);
     let vault = match &p.org {
-        Some(o) => format!("{o} [{}]", p.collections.join(", ")),
+        Some(o) => {
+            let mut cols: Vec<String> = p.collections.clone();
+            cols.extend(p.new_collections.iter().map(|c| format!("{c} (create)")));
+            format!("{o} [{}]", cols.join(", "))
+        }
         None => "personal".to_owned(),
     };
     let folder = p.folder.as_deref().map_or(String::new(), |f| {

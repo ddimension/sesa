@@ -193,6 +193,13 @@ impl SdkBackend {
         Ok(self.inner.api(Method::GET, path, None).await?.0)
     }
 
+    /// Test support: HTTP status of an authenticated `DELETE /api<path>` (cleanup of test
+    /// folders and collections, which the backend trait cannot delete).
+    #[doc(hidden)]
+    pub async fn __api_delete(&self, path: &str) -> Result<u16> {
+        Ok(self.inner.api(Method::DELETE, path, None).await?.0)
+    }
+
     /// Test support: stops the notification watcher without locking.
     #[doc(hidden)]
     pub fn __stop_watcher(&self) {
@@ -660,6 +667,8 @@ impl Inner {
                 o["name"].as_str(),
             ) {
                 ctx.orgs.insert(id, name.to_owned());
+                ctx.org_rules
+                    .insert(id, crate::model::OrgRule::from_profile(o));
             }
         }
         let client = CollectionsClient::from_client(sdk);
@@ -1428,6 +1437,8 @@ impl Inner {
             Ok(sesa_core::secret::SECRET_ID_FIELD)
         } else if name.eq_ignore_ascii_case(sesa_core::secret::INBOX_FIELD) {
             Ok(sesa_core::secret::INBOX_FIELD)
+        } else if name.eq_ignore_ascii_case(sesa_core::item_policy::POLICY_FIELD) {
+            Ok(sesa_core::item_policy::POLICY_FIELD)
         } else {
             Err(BackendError::Forbidden)
         }
@@ -1919,13 +1930,101 @@ impl VaultBackend for SdkBackend {
             .ctx
             .orgs
             .iter()
-            .map(|(id, name)| OrgInfo {
-                id: *id,
-                name: name.clone(),
+            .map(|(id, name)| {
+                let rule = c.ctx.org_rules.get(id);
+                OrgInfo {
+                    id: *id,
+                    name: name.clone(),
+                    can_create_collections: rule.is_some_and(|r| r.can_create_collections),
+                    create_collections_reason: rule.and_then(|r| r.reason.clone()),
+                }
             })
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         Ok(v)
+    }
+
+    async fn create_collection(&self, org: Uuid, name: &str) -> Result<CollectionInfo> {
+        let sdk = self.inner.sdk()?;
+        let name = sesa_core::item_policy::validate_container_name(name)
+            .map_err(|e| BackendError::Internal(format!("invalid collection name: {e}")))?;
+        let rule = {
+            let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+            if !c.ctx.orgs.contains_key(&org) {
+                return Err(BackendError::NotFound);
+            }
+            c.ctx.org_rules.get(&org).cloned().unwrap_or_default()
+        };
+        if !rule.can_create_collections {
+            return Err(BackendError::Forbidden);
+        }
+        let view: bitwarden_collections::collection::CollectionView =
+            serde_json::from_value(serde_json::json!({
+                "id": null,
+                "organizationId": org,
+                "name": name,
+                "externalId": null,
+                "hidePasswords": false,
+                "readOnly": false,
+                "manage": true,
+                "type": 0,
+            }))
+            .map_err(|e| internal(format!("collection view: {e}")))?;
+        let enc = CollectionsClient::from_client(&sdk)
+            .encrypt(view)
+            .map_err(internal)?;
+        // Owners and admins can use every collection; a manager is assigned to the new
+        // collection by the server (`post_organization_collections`), so the creator can place
+        // items into it right away.
+        let body = serde_json::json!({
+            "name": enc.name.to_string(),
+            "externalId": null,
+            "groups": [],
+            "users": [],
+        });
+        let text = self
+            .inner
+            .api_ok(
+                Method::POST,
+                &format!("/organizations/{org}/collections"),
+                Some(&body),
+            )
+            .await?;
+        let v: Value = serde_json::from_str(&text).map_err(internal)?;
+        let id = v["id"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| internal("collection response without id"))?;
+        self.inner
+            .cache
+            .write()
+            .map_err(|_| internal("poisoned"))?
+            .ctx
+            .collections
+            .insert(
+                id,
+                CollInfo {
+                    name: name.clone(),
+                    org_id: Some(org),
+                    read_only: false,
+                    reason: None,
+                },
+            );
+        Ok(CollectionInfo {
+            id,
+            org_id: org,
+            name,
+            writable: true,
+            reason: None,
+        })
+    }
+
+    async fn item_policy(&self, id: Uuid) -> Result<Option<String>> {
+        self.inner.sdk()?;
+        match self.inner.with_item(id, |it| Ok(it.policy.clone())) {
+            Err(BackendError::NotFound) => Ok(None),
+            r => r,
+        }
     }
 
     async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {

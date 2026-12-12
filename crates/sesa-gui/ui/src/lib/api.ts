@@ -123,6 +123,8 @@ export interface Api {
   inboxList(): Promise<InboxEntry[]>;
   /** Folders, organizations and writable collections of the unlocked accounts. */
   placementOptions(account?: string): Promise<AccountPlacements[]>;
+  /** Sets or clears the item policy "confirm every use" (`sesa_policy`). */
+  setItemPolicy(item: string, confirm: 'always' | 'off'): Promise<void>;
   inboxPlace(secretId: string, placement: Placement): Promise<PlacedItem>;
   /** Deletes the staged value permanently and revokes its grants. */
   inboxDiscard(secretId: string): Promise<void>;

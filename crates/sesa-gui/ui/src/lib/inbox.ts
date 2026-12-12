@@ -12,6 +12,7 @@ import type {
   UriSpec,
 } from './types';
 import { formatSize } from './format';
+import { NEW_FOLDER_PREFIX, containerPlacement, validateContainerName } from './newPlacement';
 import { attachmentName, isAttachmentSelector } from './mapping';
 
 export interface OriginInfo {
@@ -112,7 +113,7 @@ export function diffInfo(entry: InboxEntry, target: ListedItem | null): DiffInfo
 // --- placement form ----------------------------------------------------------------------------
 
 export const PERSONAL = '';
-export const NEW_FOLDER_PREFIX = 'new:';
+export { NEW_FOLDER_PREFIX };
 const RESERVED = /^(agent_|sesa_secret_id$|sesa_inbox$)/i;
 
 export interface FieldForm {
@@ -128,6 +129,10 @@ export interface PlaceForm {
   collections: string[];
   /** '' = none, a folder id, or `new:<name>` (create the folder). */
   folder: string;
+  /** Names of collections to create in the organization (shown as "(new)"). */
+  newCollections: string[];
+  /** Store the item policy "confirm every use" with the item. */
+  confirm: boolean;
   name: string;
   username: string;
   notes: string;
@@ -224,6 +229,8 @@ export function initialForm(entry: InboxEntry, all: AccountPlacements[]): PlaceF
     vault: v?.vault ?? PERSONAL,
     collections: v?.collections ?? [],
     folder: hintFolder(hints, opts) ?? '',
+    newCollections: [],
+    confirm: false,
     name: p?.name ?? entry.secret.item_name,
     username: p?.username ?? '',
     notes: p?.notes ?? '',
@@ -243,9 +250,13 @@ export function validateForm(f: PlaceForm, opts: AccountPlacements | null): Map<
   if (!f.name.trim()) e.set('name', 'The name must not be empty.');
   if (f.vault !== PERSONAL) {
     if (!opts?.orgs.some((o) => o.id === f.vault)) e.set('vault', 'Unknown organization.');
-    else if (f.collections.length === 0) e.set('collections', 'Choose at least one collection (required for an organization).');
+    else if (f.collections.length + f.newCollections.length === 0) e.set('collections', 'Choose at least one collection (required for an organization).');
+    else if (!f.newCollections.every((n) => validateContainerName(n) === null)) e.set('collections', validateContainerName(f.newCollections.find((n) => validateContainerName(n) !== null)!)!);
   }
-  if (f.folder.startsWith(NEW_FOLDER_PREFIX) && !f.folder.slice(NEW_FOLDER_PREFIX.length).trim()) e.set('folder', 'The folder name must not be empty.');
+  if (f.folder.startsWith(NEW_FOLDER_PREFIX)) {
+    const err = validateContainerName(f.folder.slice(NEW_FOLDER_PREFIX.length));
+    if (err) e.set('folder', err);
+  }
   for (const u of parseUris(f.uris)) {
     if (/\s/.test(u)) {
       e.set('uris', `URI \`${u.length > 40 ? u.slice(0, 40) + '…' : u}\` contains whitespace.`);
@@ -270,16 +281,7 @@ export function validateForm(f: PlaceForm, opts: AccountPlacements | null): Map<
 export function buildPlacement(entry: InboxEntry, f: PlaceForm): Placement {
   const p = entry.proposal;
   const pl: Placement = { account: f.account };
-  if (f.vault !== PERSONAL) {
-    pl.org = f.vault;
-    pl.collections = [...f.collections];
-  }
-  if (f.folder.startsWith(NEW_FOLDER_PREFIX)) {
-    pl.folder = f.folder.slice(NEW_FOLDER_PREFIX.length).trim();
-    pl.create_folder = true;
-  } else if (f.folder) {
-    pl.folder = f.folder;
-  }
+  Object.assign(pl, containerPlacement(f, PERSONAL));
   const edits: NonNullable<Placement['edits']> = {};
   if (f.name.trim() !== (p?.name ?? entry.secret.item_name)) edits.name = f.name.trim();
   if (f.username !== (p?.username ?? '')) edits.username = f.username;
@@ -325,7 +327,7 @@ export function filterEntries(entries: InboxEntry[], query: string): InboxEntry[
 // --- bulk review (P2.13c) ---------------------------------------------------------------------
 
 /** Part of the placement form shared by the single and the bulk dialog. */
-export type PlacementFields = Pick<PlaceForm, 'account' | 'vault' | 'collections' | 'folder'>;
+export type PlacementFields = Pick<PlaceForm, 'account' | 'vault' | 'collections' | 'folder' | 'newCollections' | 'confirm'>;
 
 export type ProjectOf = (e: InboxEntry) => string | null;
 
@@ -449,12 +451,14 @@ export interface BulkInput {
   items: ListedItem[];
   /** Edited item names of new entries (by secret id). */
   names: Record<string, string>;
+  /** Rows (secret ids) that store the item policy "confirm every use". */
+  confirms?: Set<string>;
 }
 
 /** The form of a new entry in a bulk run: the common placement, overridden by the entry's hints when asked. */
 export function bulkForm(entry: InboxEntry, b: Pick<BulkInput, 'common' | 'useProposals' | 'options'>): PlaceForm {
   const base = initialForm(entry, b.options);
-  let { account, vault, collections, folder } = { ...b.common, collections: [...b.common.collections] };
+  let { account, vault, collections, folder, newCollections } = { ...b.common, collections: [...b.common.collections], newCollections: [...(b.common.newCollections ?? [])] };
   if (b.useProposals) {
     const h = hintsOf(entry);
     const hinted = b.options.find((a) => h.account && lc(a.account) === lc(h.account))?.account;
@@ -465,13 +469,17 @@ export function bulkForm(entry: InboxEntry, b: Pick<BulkInput, 'common' | 'usePr
     if (acc !== account && !v) {
       vault = PERSONAL;
       collections = [];
+      newCollections = [];
     }
     if (acc !== account && f === null) folder = '';
     account = acc;
-    if (v) ({ vault, collections } = v);
+    if (v) {
+      ({ vault, collections } = v);
+      newCollections = [];
+    }
     if (f !== null) folder = f;
   }
-  return { ...base, account, vault, collections, folder };
+  return { ...base, account, vault, collections, folder, newCollections, confirm: base.confirm };
 }
 
 export function targetText(f: PlacementFields, options: AccountPlacements[]): string {
@@ -480,7 +488,8 @@ export function targetText(f: PlacementFields, options: AccountPlacements[]): st
   if (f.vault === PERSONAL) parts.push('Personal');
   else {
     parts.push(o?.orgs.find((x) => x.id === f.vault)?.name ?? f.vault);
-    parts.push(f.collections.map((c) => o?.collections.find((x) => x.id === c)?.name ?? c).join(', ') || '(no collection)');
+    const cn = [...f.collections.map((c) => o?.collections.find((x) => x.id === c)?.name ?? c), ...(f.newCollections ?? []).map((n) => `new collection ${n.trim()}`)];
+    parts.push(cn.join(', ') || '(no collection)');
   }
   if (f.folder.startsWith(NEW_FOLDER_PREFIX)) parts.push(`new folder ${f.folder.slice(NEW_FOLDER_PREFIX.length).trim()}`);
   else if (f.folder) parts.push(o?.folders.find((x) => x.id === f.folder)?.name ?? f.folder);
@@ -511,7 +520,7 @@ export function reviewRows(entries: InboxEntry[], b: BulkInput): ReviewRow[] {
         error: null,
       };
     }
-    const form = { ...bulkForm(e, b), name: (b.names[id] ?? e.proposal?.name ?? e.secret.item_name) };
+    const form = { ...bulkForm(e, b), confirm: b.confirms?.has(id) ?? false, name: (b.names[id] ?? e.proposal?.name ?? e.secret.item_name) };
     const errs = validateForm(form, optionsFor(b.options, form.account));
     return {
       id,

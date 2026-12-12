@@ -7,7 +7,7 @@ export const NEW_DURATION = '1h';
 
 /** Blank form of the "New grant" dialog. */
 export function blankForm(): GrantForm {
-  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '' };
+  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '', confirmEachUse: false };
 }
 
 /**
@@ -23,6 +23,7 @@ export function duplicateForm(g: Grant): GrantForm {
     commandPattern: g.command_pattern ?? '',
     cwdPrefix: g.bindings.cwd_prefix ?? '',
     host: g.bindings.host ?? '',
+    confirmEachUse: !!g.confirm_each_use,
   };
 }
 
@@ -39,6 +40,7 @@ export function createInput(agentId: string, item: string, f: GrantForm): Create
   if (f.commandPattern.trim()) out.command_pattern = f.commandPattern.trim();
   if (f.cwdPrefix.trim()) out.cwd_prefix = f.cwdPrefix.trim();
   if (f.host) out.host = f.host;
+  if (f.confirmEachUse) out.confirm_each_use = true;
   return out;
 }
 
@@ -52,5 +54,6 @@ export function differences(g: Grant, f: GrantForm): string[] {
   if ((f.cwdPrefix.trim() || null) !== g.bindings.cwd_prefix) out.push('directory');
   if (f.reason.trim() !== g.reason) out.push('reason');
   if (f.host !== (g.bindings.host ?? '')) out.push('host');
+  if (f.confirmEachUse !== !!g.confirm_each_use) out.push('confirmation');
   return out;
 }

@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
@@ -104,6 +104,14 @@ for theme in light dark; do
     # place dialog collection picker (P2.7c): one writable collection among read-only ones, none writable
     shot "dash-inbox-place-single-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pl=single&theme=$theme"
     shot "dash-inbox-place-nowritable-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pl=empty&theme=$theme"
+    # new folder / new collection while placing (I1): inline name field, pending "(new)" collection, org without permission
+    shot "dash-inbox-place-newfolder-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pk=folder&theme=$theme"
+    shot "dash-inbox-place-newcoll-field-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pk=collection&theme=$theme"
+    shot "dash-inbox-place-newcoll-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pk=newcoll&theme=$theme"
+    shot "dash-inbox-place-nocreate-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pk=nocreate&theme=$theme"
+    # confirm every use (I1): grant edit with the flag set, items page with the policy badge
+    shot "dash-grants-edit-confirm-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-2&theme=$theme"
+    shot "dash-items-policy-$size-$theme" "${size%x*}" "${size#*x}" "page=items&select=Production&theme=$theme"
     # bulk review of the inbox (P2.13c): selection state, review table (highlighted rows), final report with a failure, bulk discard
     shot "dash-inbox-selected-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,7,8&theme=$theme"
     shot "dash-inbox-bulk-review-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&theme=$theme"

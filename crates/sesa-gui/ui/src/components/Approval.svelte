@@ -10,6 +10,7 @@
   import { describe } from '../lib/mapping';
   import PickPanel from './PickPanel.svelte';
   import { filterCandidates } from '../lib/itemKind';
+  import { useConfirmQuestion, useConfirmReason, useConfirmation } from '../lib/itemPolicy';
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
@@ -40,6 +41,10 @@
   let customPattern = $state('');
   let repromptName = $state('');
   let confirmReveal = $state(false);
+  // new grants made by this approval ask for a confirmation of every use
+  let confirmEachUse = $state(false);
+  let allowBtn = $state<HTMLButtonElement | null>(null);
+  let focusedFor: string | null = null;
   let showEditor = $state(false);
   // ssh signature requests: host restriction of a remembered approval
   let sshLimit = $state<SshLimit>('any');
@@ -95,6 +100,8 @@
   // A capture run is remembered (exec grant) with any duration but `once`.
   const remembering = $derived(capture !== null && duration !== 'once');
   const renewing = $derived(access?.why === 'lease_expired');
+  // light confirmation: a live grant covers the request, only this use needs a fresh confirmation
+  const useConf = $derived(current && access ? useConfirmation(current) : null);
   // ssh signature requests (ADR 0012): fixed fields (`ssh.sign`), nothing to edit, nothing revealed
   const ssh = $derived(access?.ssh ?? null);
   // a remembered ssh approval (any duration but `once`) can be limited to a host
@@ -103,12 +110,12 @@
   const helperInfo = $derived(access?.helper ?? pick?.helper ?? null);
   const reveal = $derived(req?.mode === 'reveal' && !ssh);
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
-  const grantish = $derived((access !== null && !renewing) || pick !== null || multi !== null);
+  const grantish = $derived((access !== null && !renewing && !useConf) || pick !== null || multi !== null);
   const widenable = $derived(remote && !renewing && (grantish || capture !== null || (pairing !== null && !relayPairing)));
   const pickTargets = $derived(pick?.targets ?? multi?.pick_targets ?? []);
   const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
   const existing = $derived(access?.existing_grants ?? []);
-  const extending = $derived(access !== null && !ssh && !renewing && extendMode === 'extend' && extendId !== '');
+  const extending = $derived(access !== null && !ssh && !renewing && !useConf && extendMode === 'extend' && extendId !== '');
   const extendGrant = $derived(existing.find((g) => g.grant_id === extendId));
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
@@ -140,6 +147,7 @@
     customPattern = '';
     repromptName = '';
     confirmReveal = false;
+    confirmEachUse = false;
     showEditor = false;
     hostChoice = 'bound';
     sshLimit = p?.kind.type === 'access' && p.kind.ssh ? defaultLimit(p.kind.ssh) : 'any';
@@ -236,7 +244,7 @@
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (remembering && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
     }
-    if (access && !renewing && !ssh) {
+    if (access && !renewing && !ssh && !useConf) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
       if (ctx?.reprompt && repromptName !== ctx.item?.item.name) out.push('reprompt');
@@ -249,6 +257,13 @@
     return out;
   });
   const canApprove = $derived(current !== undefined && reasons.length === 0);
+  // confirm_use: the default focus is "Allow once" as soon as it is enabled
+  $effect(() => {
+    if (useConf && canApprove && allowBtn && focusedFor !== current?.id) {
+      focusedFor = current?.id ?? null;
+      allowBtn.focus();
+    }
+  });
 
   async function deny() {
     if (!current || busy) return;
@@ -295,6 +310,7 @@
             reprompt_name: access && ctx?.reprompt ? repromptName : undefined,
             reprompt_names: rpNames.length > 0 ? rpNames : undefined,
             extend_grant: extending ? extendId : undefined,
+            confirm_each_use: confirmEachUse && !extending ? true : undefined,
           }
         : capture
           ? {
@@ -311,7 +327,7 @@
     error = null;
     try {
       let mapping: string | undefined;
-      if (access && !renewing && !ssh && edited) mapping = await api.mappingBuild(toEntries(rows));
+      if (access && !renewing && !ssh && !useConf && edited) mapping = await api.mappingBuild(toEntries(rows));
       const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
       await api.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
@@ -355,8 +371,9 @@
     selected = queue[(index + d + n) % n].id;
   }
 
-  function denyFocus(node: HTMLElement) {
-    node.focus();
+  function denyFocus(node: HTMLElement, on: boolean) {
+    if (on) node.focus();
+    return { update: (v: boolean) => v && node.focus() };
   }
 </script>
 
@@ -371,7 +388,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : useConf ? 'Confirm use of a grant' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -489,8 +506,16 @@
             </dd>
             <dt>Reason</dt>
             <dd class="box">{clean(access.reason)}</dd>
-            <dt>Why asked</dt>
-            <dd>{whyText(access.why)}</dd>
+            {#if useConf}
+              <dt>Fields</dt>
+              <dd class="mono box">{describe(parseMapping(ctx ? ctx.requested.map((e) => `${e.target}=${e.selector}`).join(',') : access.mapping))}</dd>
+              <dd class="span notice" role="note" data-testid="confirm-use">
+                <strong>{useConfirmQuestion(useConf)}</strong> {useConfirmReason(useConf)}
+              </dd>
+            {:else}
+              <dt>Why asked</dt>
+              <dd>{whyText(access.why)}</dd>
+            {/if}
             {#if access.outside_scope}
               <dd class="span notice" role="alert"><strong>Outside the agent's search scope:</strong> the agent is not meant to use this item. Approve only if you expect this request.</dd>
             {/if}
@@ -613,7 +638,7 @@
         <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
       {/if}
 
-      {#if access && !ssh && !renewing && existing.length > 0}
+      {#if access && !ssh && !renewing && !useConf && existing.length > 0}
         <fieldset class="card extend">
           <legend>Grant to create</legend>
           <label class="radio"><input type="radio" name="gmode" value="new" bind:group={extendMode} /> Create a new grant</label>
@@ -675,7 +700,7 @@
         {/if}
       </details>
 
-      {#if access && !ssh && !renewing}
+      {#if access && !ssh && !renewing && !useConf}
         <details class="card" bind:open={showEditor}>
           <summary>
             <span class="sum">Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
@@ -692,7 +717,7 @@
     </div>
 
     <footer bind:this={footEl}>
-      {#if !sendReq}
+      {#if !sendReq && !useConf}
       <div class="opts">
         {#if grantish}
           <div class="opt">
@@ -757,6 +782,9 @@
         </div>
       </div>
       {/if}
+      {#if grantish && !extending}
+        <label class="check"><input type="checkbox" bind:checked={confirmEachUse} /> Confirm every use of this grant <span class="muted">(each use asks again)</span></label>
+      {/if}
       {#if (grantish || remembering) && !ssh && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
@@ -792,9 +820,9 @@
       {/if}
       {#if error}<p class="banner error" role="alert">{error}</p>{/if}
       <div class="btns">
-        <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus>Deny (Enter / Esc)</button>
-        <button type="button" class="primary" onclick={approve} disabled={!canApprove}>
-          {sendReq ? 'Create Send link' : renewing ? 'Approve (renew lease)' : 'Approve'}
+        <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus={!useConf}>{useConf ? 'Deny (Esc)' : 'Deny (Enter / Esc)'}</button>
+        <button type="button" class="primary" bind:this={allowBtn} onclick={approve} disabled={!canApprove}>
+          {sendReq ? 'Create Send link' : renewing ? 'Approve (renew lease)' : useConf ? 'Allow once' : 'Approve'}
           {#if !approveEnabled(shownAt, now)}&hellip;{/if}
         </button>
       </div>

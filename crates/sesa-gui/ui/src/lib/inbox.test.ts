@@ -203,7 +203,7 @@ describe('selection', () => {
 });
 
 describe('bulk placement', () => {
-  const common = { account: 'home', vault: 'o1', collections: ['c1'], folder: '' };
+  const common = { account: 'home', vault: 'o1', collections: ['c1'], folder: '', newCollections: [] as string[], confirm: false };
   const items: ListedItem[] = [target(['username', 'password', 'field:api_token'])];
   const existing = (id: string, field: string, origin: InboxEntry['secret']['origin'] = 'generated') =>
     mk(id, { kind: 'existing', target: `NetBox / ${field}`, target_item: 'vw://x/home/org/abc', target_field: field, proposal: null }, origin);
@@ -229,7 +229,7 @@ describe('bulk placement', () => {
     const off = reviewRows([withHints], input({ common: personal, useProposals: false }));
     expect(off[0].target).toBe('work / Personal');
     // a hinted account without a hinted vault drops the common vault of another account
-    const f = bulkForm({ ...mk('s3'), proposal: { ...mk('s3').proposal!, hints: { account: 'home' } }, hints: {} }, { common: { account: 'work', vault: 'ox', collections: ['cx'], folder: 'fx' }, useProposals: true, options: OPTS });
+    const f = bulkForm({ ...mk('s3'), proposal: { ...mk('s3').proposal!, hints: { account: 'home' } }, hints: {} }, { common: { account: 'work', vault: 'ox', collections: ['cx'], folder: 'fx', newCollections: [], confirm: false }, useProposals: true, options: OPTS });
     expect([f.account, f.vault, f.collections, f.folder]).toEqual(['home', PERSONAL, [], '']);
   });
   it('reports a row error instead of a placement, e.g. an organization without collection', () => {
@@ -291,5 +291,43 @@ describe('bulk placement', () => {
     expect(out[1].error).toBe('conflict: item changed');
     expect(bulkSummary(out)).toBe('2 placed, 1 failed');
     expect(bulkSummary(out, 'discarded')).toBe('2 discarded, 1 failed');
+  });
+});
+
+describe('new folder / collection and confirm every use', () => {
+  it('a new collection satisfies the required collection of an organization', () => {
+    const f = initialForm(entry({ proposal: { ...entry().proposal!, hints: { account: 'home', org: 'Infra Team', collections: ['nope'] } } }), OPTS);
+    f.collections = [];
+    expect(validateForm(f, OPTS[0]).get('collections')).toMatch(/at least one/);
+    f.newCollections = ['Infra/Lab'];
+    expect(validateForm(f, OPTS[0]).has('collections')).toBe(false);
+    f.newCollections = ['a//b'];
+    expect(validateForm(f, OPTS[0]).get('collections')).toMatch(/\/\//);
+  });
+  it('validates the name of a new folder', () => {
+    const f = initialForm(entry(), OPTS);
+    f.folder = 'new:/bad';
+    expect(validateForm(f, OPTS[0]).get('folder')).toBeTruthy();
+    f.folder = 'new:Lab/Rack';
+    expect(validateForm(f, OPTS[0]).has('folder')).toBe(false);
+  });
+  it('builds new_collections, create_folder and confirm into the placement', () => {
+    const f = initialForm(entry(), OPTS);
+    f.newCollections = ['Infra/Lab'];
+    f.folder = 'new:Lab';
+    f.confirm = true;
+    expect(buildPlacement(entry(), f)).toMatchObject({ org: 'o1', collections: ['c1'], new_collections: ['Infra/Lab'], folder: 'Lab', create_folder: true, confirm: 'always' });
+    expect(buildPlacement(entry(), initialForm(entry(), OPTS)).confirm).toBeUndefined();
+  });
+  it('bulk rows take confirm per row and the common new collection', () => {
+    const common = { ...initialForm(entry({ proposal: { ...entry().proposal!, hints: {} } }), OPTS), account: 'home', vault: 'o1', collections: [], newCollections: ['Infra/Lab'] };
+    const e = entry({ proposal: { ...entry().proposal!, hints: {} } });
+    const rows = reviewRows([e], { common, useProposals: false, options: OPTS, items: [], names: {}, confirms: new Set(['s1']) });
+    expect(rows[0].error).toBeNull();
+    expect(rows[0].placement).toMatchObject({ org: 'o1', new_collections: ['Infra/Lab'], confirm: 'always' });
+    expect(rows[0].target).toContain('new collection Infra/Lab');
+    const none = reviewRows([e], { common, useProposals: false, options: OPTS, items: [], names: {} });
+    expect(none[0].placement?.confirm).toBeUndefined();
+    expect(bulkForm(e, { common, useProposals: false, options: OPTS }).newCollections).toEqual(['Infra/Lab']);
   });
 });

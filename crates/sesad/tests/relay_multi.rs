@@ -198,6 +198,7 @@ fn decide_req(
         groups: Vec::new(),
         scope: None,
         relay_trust,
+        confirm_each_use: false,
     }
 }
 
@@ -789,6 +790,7 @@ async fn shared_relay_ignores_broader_and_long_grants_and_refuses_creating_them(
         cwd_prefix: None,
         host: host.map(str::to_owned),
         note: None,
+        confirm_each_use: false,
     };
     // `grants add --host <shared relay host>` follows the limit
     let m = error_message(&o.ap.call(add(GrantDuration::For(3600), Some(HOST))).await);

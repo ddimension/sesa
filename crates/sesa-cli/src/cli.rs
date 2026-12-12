@@ -117,12 +117,15 @@ pub enum Command {
         #[arg(long)]
         follow: bool,
     },
-    /// List vault items (names and fields only, never values)
+    /// List vault items (names and fields only, never values), or set an item policy
+    #[command(args_conflicts_with_subcommands = true)]
     Items {
         #[arg(long)]
         account: Option<String>,
         #[arg(long)]
         search: Option<String>,
+        #[command(subcommand)]
+        cmd: Option<ItemsCmd>,
     },
     /// Field picker: choose an item and fields, print mapping / command / profile
     Pick(PickArgs),
@@ -583,6 +586,19 @@ pub struct InboxPlaceArgs {
     /// Create the folder if it does not exist
     #[arg(long)]
     pub create_folder: bool,
+    /// Place into a NEW personal folder (`Parent/Child` nests by name); an existing folder of
+    /// that name is used instead of creating a second one
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["folder", "create_folder", "org"])]
+    pub new_folder: Option<String>,
+    /// Place into a NEW collection of --org (`Parent/Child` nests by name; repeatable); an
+    /// existing collection of that name is used instead. Needs a role that may create
+    /// collections (owner, admin, manager)
+    #[arg(long, value_name = "NAME", requires = "org")]
+    pub new_collection: Vec<String>,
+    /// Item policy of the placed item: `always` = every use needs a fresh confirmation
+    /// (`sesa_policy` in the item), `off` = none (default)
+    #[arg(long, value_name = "always|off")]
+    pub confirm: Option<sesa_core::item_policy::ConfirmMode>,
     /// Personal vault, no folder (explicit default placement)
     #[arg(long, conflicts_with_all = ["org", "collection"])]
     pub personal: bool,
@@ -675,6 +691,9 @@ pub struct DecideArgs {
     /// Note; use `reprompt-confirmed` for items requiring a master password re-prompt
     #[arg(long)]
     pub note: Option<String>,
+    /// New grants: every use of the grant needs a fresh confirmation
+    #[arg(long)]
+    pub confirm_each_use: bool,
     /// What the agent may see of command output: masked (default), exit-code-only, none
     #[arg(long, value_name = "MODE")]
     pub output_mode: Option<String>,
@@ -733,11 +752,30 @@ pub struct ApproveArgs {
     /// Note; `reprompt-confirmed` for re-prompt items
     #[arg(long, requires = "request_id")]
     pub note: Option<String>,
+    /// New grants: every use of the grant needs a fresh confirmation
+    #[arg(long, requires = "request_id")]
+    pub confirm_each_use: bool,
     /// Relay pairing only: trust level of the relay (default shared)
     #[arg(long, value_name = "shared|personal", value_parser = parse_trust, requires = "request_id")]
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
     #[command(flatten)]
     pub send: SendLimitArgs,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ItemsCmd {
+    /// Set the policy of an item (`sesa_policy` custom field in the vault item)
+    Policy(ItemPolicyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ItemPolicyArgs {
+    /// Item (name, UUID or vw:// reference)
+    pub item: String,
+    /// `always`: every use of the item (run, get, verify, ssh-sign, credential helper) needs a
+    /// fresh confirmation although a grant covers it; `off`: remove the policy
+    #[arg(long, value_name = "always|off")]
+    pub confirm: sesa_core::item_policy::ConfirmMode,
 }
 
 #[derive(Subcommand, Debug)]
@@ -781,6 +819,9 @@ pub struct GrantAddArgs {
     /// `reprompt-confirmed` for items that require a master password re-prompt
     #[arg(long)]
     pub note: Option<String>,
+    /// Every use of the grant needs a fresh confirmation (`--confirm-each-use=false` = off)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub confirm_each_use: Option<bool>,
 }
 
 #[derive(Args, Debug)]
@@ -851,6 +892,9 @@ pub struct GrantEditArgs {
     /// Limit the grant to local callers (remove the host binding)
     #[arg(long)]
     pub local_only: bool,
+    /// Every use of the grant needs a fresh confirmation (`--confirm-each-use=false` = off)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub confirm_each_use: Option<bool>,
 }
 
 impl GrantEditArgs {
@@ -866,6 +910,7 @@ impl GrantEditArgs {
             && !self.clear_cwd_prefix
             && self.host.is_none()
             && !self.local_only
+            && self.confirm_each_use.is_none()
     }
 }
 
@@ -1269,6 +1314,46 @@ mod tests {
     #[test]
     fn definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn always_confirm_and_new_container_flags_parse() {
+        let ok = |a: &[&str]| Cli::try_parse_from(std::iter::once("sesa").chain(a.iter().copied()));
+        assert!(
+            ok(&[
+                "inbox",
+                "place",
+                "x",
+                "--new-folder",
+                "Infra/Switches",
+                "--confirm",
+                "always"
+            ])
+            .is_ok()
+        );
+        assert!(
+            ok(&[
+                "inbox",
+                "place",
+                "x",
+                "--org",
+                "o",
+                "--new-collection",
+                "A/B",
+                "--new-collection",
+                "C"
+            ])
+            .is_ok()
+        );
+        // a new collection needs an organization; a new folder excludes organization and folder
+        assert!(ok(&["inbox", "place", "x", "--new-collection", "A"]).is_err());
+        assert!(ok(&["inbox", "place", "x", "--org", "o", "--new-folder", "A"]).is_err());
+        assert!(ok(&["inbox", "place", "x", "--folder", "F", "--new-folder", "A"]).is_err());
+        assert!(ok(&["items", "policy", "item", "--confirm", "off"]).is_ok());
+        assert!(ok(&["items", "policy", "item"]).is_err());
+        assert!(ok(&["grants", "edit", "g", "--confirm-each-use"]).is_ok());
+        assert!(ok(&["grants", "edit", "g", "--confirm-each-use=false"]).is_ok());
+        assert!(ok(&["decide", "r", "--approve", "--confirm-each-use"]).is_ok());
     }
 
     #[test]

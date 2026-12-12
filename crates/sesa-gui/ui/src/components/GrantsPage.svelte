@@ -3,8 +3,9 @@
   import type { Api } from '../lib/api';
   import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
+  import { findItemByRef, nextPolicy, policyButtonLabel } from '../lib/itemPolicy';
   import { clean, ts } from '../lib/format';
-  import type { AgentInfo, Grant, SettingsView } from '../lib/types';
+  import type { AgentInfo, Grant, ListedItem, SettingsView } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import GrantCreateDialog from './GrantCreateDialog.svelte';
   import GrantEditDialog from './GrantEditDialog.svelte';
@@ -20,6 +21,7 @@
   let toRevoke = $state<Grant | null>(null);
   let editing = $state<string | null>(null);
   let agents = $state<AgentInfo[]>([]);
+  let items = $state<ListedItem[]>([]);
   // `creating`: the "New grant" dialog; `duplicating`: "Duplicate" of that grant id
   let creating = $state(false);
   let duplicating = $state<string | null>(null);
@@ -46,6 +48,8 @@
       agents = a;
       rows = grantRows(g, a);
       error = null;
+      // for the item policy toggle of the group headers; the toggle is hidden without it
+      items = await api.listItems().catch(() => items);
     } catch (e) {
       error = String(e);
     }
@@ -74,6 +78,14 @@
     if (!g) return;
     try {
       await api.revoke(g.id);
+      await load();
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  async function togglePolicy(li: ListedItem) {
+    try {
+      await api.setItemPolicy(li.item.id, nextPolicy(li));
       await load();
     } catch (e) {
       error = String(e);
@@ -110,10 +122,13 @@
       {#each groups as gr (gr.key)}
         {@const multi = gr.rows.length > 1}
         {#if multi}
+          {@const li = findItemByRef(items, gr.rows[0].grant.item.item_ref)}
           <tr class="grouphead">
             <td colspan="12" class="cut">
               <button class="twisty" aria-expanded={!collapsed.has(gr.key)} aria-label="Toggle {gr.item}" onclick={() => toggleGroup(gr.key)}>{collapsed.has(gr.key) ? '▸' : '▾'}</button>
               <strong>{clean(gr.agent)}</strong> · {clean(gr.item)} <span class="pill">{gr.rows.length} grants</span>
+              {#if li?.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}
+              {#if li}<button type="button" class="small" onclick={() => void togglePolicy(li)} title="Item policy: every use of the item asks for a confirmation">{policyButtonLabel(li)}</button>{/if}
               {#if collapsed.has(gr.key)}<span class="muted">{gr.rows.map((r) => r.grant.command_pattern ?? 'any').join(' | ')}</span>{/if}
             </td>
           </tr>
@@ -125,8 +140,9 @@
               {#if multi}
                 <span class="mono">{r.grant.command_pattern ?? 'any command'}</span>
                 <span class="pill out">{outputLabel(r.grant.output_mode)}</span>
+                {#if r.grant.confirm_each_use}<span class="pill warn conf" title="Every use of this grant needs a fresh confirmation">confirm each use</span>{/if}
               {:else if r.exec}<span class="pill exec" title="Remembered approval of capture-only commands: no item, never grants secret access">exec</span> <span class="muted">command only, no secret access</span>
-              {:else}{clean(r.item)}{/if}
+              {:else}{clean(r.item)}{#if r.grant.confirm_each_use} <span class="pill warn conf" title="Every use of this grant needs a fresh confirmation">confirm each use</span>{/if}{/if}
               <div class="muted">{clean(r.grant.reason)}</div>
             </td>
             <td class="cut" title="{r.account} ({r.instance})">{#if !r.exec}{r.account}<div class="muted">{r.instance}</div>{/if}</td>
@@ -184,5 +200,6 @@
   .twisty { border: 0; background: transparent; padding: 0 .25rem; width: 1.5rem; }
   .pill.exec { font-size: .75rem; padding: 0 .4rem; }
   .pill.out { font-size: .75rem; padding: 0 .4rem; }
+  .pill.conf { font-size: .75rem; padding: 0 .4rem; }
   .pill.rem { font-size: .75rem; padding: 0 .4rem; color: var(--danger); }
 </style>

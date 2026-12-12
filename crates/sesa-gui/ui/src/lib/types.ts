@@ -10,7 +10,8 @@ export type ApprovalReason =
   | 'fields_not_covered'
   | 'binding_mismatch'
   | 'command_not_covered'
-  | 'many_compares';
+  | 'many_compares'
+  | 'confirm_use';
 
 export type OutputMode = 'masked' | 'exit_code_only' | 'none';
 export type AccessMode = 'exec' | 'reveal' | 'verify';
@@ -235,6 +236,8 @@ export type PendingKind =
       outside_scope?: boolean;
       /** Compare-only request (ADR 0019): the value is not revealed, only match / no match is returned. */
       verify?: VerifyInfo | null;
+      /** Light confirmation: a live grant covers the request but this use needs a fresh confirmation. */
+      confirm_use?: ConfirmUse | null;
     }
   | PickItemKind
   | MultiKind
@@ -254,6 +257,11 @@ export type PendingKind =
       /** Key fingerprint (`SHA256:...`) of the relay. */
       fingerprint?: string | null;
     };
+
+export interface ConfirmUse {
+  grant_id: Id;
+  reason: 'item_policy' | 'grant_flag';
+}
 
 /** What a compare-only approval shows (ADR 0019); never the candidate. */
 export interface VerifyInfo {
@@ -382,6 +390,8 @@ export interface ListedItem {
   item: ItemSummary;
   /** Outside the agent's search scope (only set when the agent warns about that, ADR 0011). */
   outside_scope?: boolean;
+  /** The item asks for a confirmation of every use (`sesa_policy`). */
+  confirm_always?: boolean;
 }
 
 export interface MapEntry {
@@ -468,6 +478,8 @@ export interface DecideInput {
   host?: string;
   /** Relay pairing requests: trust level of the new pairing (default shared). */
   relay_trust?: RelayTrustLevel;
+  /** New grants made by this approval ask for a confirmation of every use. */
+  confirm_each_use?: boolean;
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */
@@ -486,6 +498,7 @@ export interface CreateGrantInput {
   /** Host binding of the new grant: `*` = any host, a relay host name; absent = the daemon's default. */
   host?: string;
   note?: string;
+  confirm_each_use?: boolean;
 }
 
 export type QuickMethod = 'pin' | 'polkit' | 'fprint';
@@ -549,6 +562,8 @@ export interface Grant {
   command_pattern: string | null;
   /** `exec`: remembered approval of capture-only commands (no item, no secret access). Absent = `secret`. */
   kind?: 'secret' | 'exec';
+  /** Every use needs a fresh confirmation (absent = false). */
+  confirm_each_use?: boolean;
 }
 
 /** Attributes an approver may change on a grant (`update_grant`). Absent = unchanged; `null` clears. */
@@ -563,6 +578,7 @@ export interface GrantChanges {
   cwd_prefix?: string | null;
   /** `null` = local callers only, `*` = any host, a relay host name. */
   host?: string | null;
+  confirm_each_use?: boolean;
 }
 
 export interface AgentInfo {
@@ -772,11 +788,15 @@ export interface Placement {
   collections?: string[];
   folder?: string;
   create_folder?: boolean;
+  /** Names of collections to create in `org` (`Parent/Child` nests). */
+  new_collections?: string[];
+  /** Stores the item policy with the placed item. */
+  confirm?: 'always' | 'off' | null;
   edits?: ItemEdits;
 }
 
 export interface FolderInfo { id: Id; name: string }
-export interface OrgInfo { id: Id; name: string }
+export interface OrgInfo { id: Id; name: string; can_create_collections?: boolean; create_collections_reason?: string | null }
 export interface CollectionInfo { id: Id; org_id: Id; name: string; writable: boolean; reason?: string | null }
 
 export interface AccountPlacements {
@@ -790,6 +810,8 @@ export interface PlacedItem {
   account: string;
   item_id: Id;
   item_name: string;
+  /** Short messages (created folder, selected existing one, ...). */
+  notes?: string[];
 }
 
 /** Answer of `daemon_version_status` (P2.8): the banner is shown when `mismatch`. */

@@ -66,6 +66,8 @@ pub struct ApproverGrantOpts {
     pub remote_host: Option<String>,
     /// Relay pairing: trust level chosen by the approver (`None` = `shared`, ADR 0018).
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// New grants (and extended ones): every use needs a fresh confirmation (I1).
+    pub confirm_each_use: bool,
 }
 
 /// Bindings of a new grant or agent: the approver's choice, with the host defaulting to the
@@ -102,6 +104,9 @@ pub struct AccessCtx {
     /// Compare-only request (ADR 0019): the candidate is held here, in memory, until the
     /// decision.
     pub verify: Option<Box<crate::verify::VerifyCtx>>,
+    /// A live grant covers the request, but the item policy or the grant asks for a fresh
+    /// confirmation of this use (I1, ADR 0020).
+    pub confirm: Option<sesa_ipc::proto::ConfirmUseInfo>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -361,6 +366,7 @@ fn reason_text(why: ApprovalReason) -> &'static str {
         ApprovalReason::CommandNotCovered => "command not covered by existing grant",
         ApprovalReason::NoGrant => "no grant",
         ApprovalReason::ManyCompares => "many compares",
+        ApprovalReason::ConfirmUse => "confirm use",
     }
 }
 
@@ -467,6 +473,7 @@ impl Inner {
                 helper: ctx.helper.clone(),
                 outside_scope: ctx.outside_scope,
                 verify: ctx.verify.as_ref().map(|v| Box::new(v.info(why))),
+                confirm_use: ctx.confirm.clone(),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -914,7 +921,19 @@ impl Inner {
         let now = self.clock.now();
         if !approve {
             self.broker.resolve(id, Outcome::Denied, None, now);
-            let mut ev = self.ev(AuditKind::ApprovalDenied);
+            let use_denied = match &kind {
+                EntryKind::Access { ctx, .. } => ctx.confirm.clone(),
+                _ => None,
+            };
+            let mut ev = self.ev(if use_denied.is_some() {
+                AuditKind::UseDenied
+            } else {
+                AuditKind::ApprovalDenied
+            });
+            if let Some(ci) = &use_denied {
+                ev.grant_id = Some(ci.grant_id);
+                ev.detail = Some(format!("reason={}", ci.reason.as_str()));
+            }
             audit_subject(&mut ev, &kind);
             self.audit.record(ev);
             let _ = self.events.send(Event::ApprovalResolved {
@@ -1301,6 +1320,7 @@ impl Inner {
                 command_pattern: Some(pattern.clone()),
                 secret_id: None,
                 kind: sesa_core::model::GrantKind::Exec,
+                confirm_each_use: false,
             };
             self.store
                 .put_grant(&grant)
@@ -1355,6 +1375,38 @@ impl Inner {
             {
                 return Err(bad("the host pattern does not match this request"));
             }
+        }
+        if why == ApprovalReason::ConfirmUse {
+            // A light confirmation of one use (I1): no grant is created or changed, no lease
+            // is renewed, no duration applies. The request is re-evaluated when it is served.
+            if mapping.is_some() || opts.extend_grant.is_some() {
+                return Err(bad("a use confirmation cannot be narrowed or extended"));
+            }
+            let Some(ci) = &ctx.confirm else {
+                return Err(err(ErrorCode::Internal, "confirmation without a grant"));
+            };
+            let live = self
+                .store
+                .grant(ci.grant_id)
+                .map_err(|e| crate::internal(&e))?
+                .is_some_and(|g| crate::store::is_live(&g, now));
+            if !live {
+                return Err(err(
+                    ErrorCode::Conflict,
+                    "the grant is no longer valid (revoked, expired or used up)",
+                ));
+            }
+            let mut ev = self.ev(AuditKind::UseConfirmed);
+            ev.agent_id = Some(ctx.req.agent_id);
+            ev.grant_id = Some(ci.grant_id);
+            ev.item = Some(ctx.display.clone());
+            ev.caller = Some(ctx.req.caller.summary());
+            ev.detail = Some(format!("reason={}", ci.reason.as_str()));
+            self.audit.record(ev);
+            return Ok(Outcome::Approved {
+                grant_id: None,
+                agent_id: None,
+            });
         }
         let verify = ctx.verify.is_some();
         if verify && (mapping.is_some() || opts.extend_grant.is_some()) {
@@ -1454,6 +1506,7 @@ impl Inner {
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
                     g.command_pattern = command_pattern.clone();
+                    g.confirm_each_use = opts.confirm_each_use;
                     g.status = GrantStatus::Active;
                     (g, Cause::Changed)
                 }
@@ -1492,6 +1545,7 @@ impl Inner {
                         } else {
                             sesa_core::model::GrantKind::Secret
                         },
+                        confirm_each_use: opts.confirm_each_use,
                     },
                     Cause::Created,
                 ),
@@ -1691,6 +1745,7 @@ impl Inner {
                 helper: p.helper.clone(),
                 outside_scope,
                 verify: None,
+                confirm: None,
             });
         }
         for t in &p.targets {

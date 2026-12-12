@@ -180,12 +180,19 @@ fn edits_empty(e: &ItemEdits) -> bool {
     e == &ItemEdits::default()
 }
 
+/// Result of placing one inbox entry: `(account, item id, item name, audit detail, notes)`.
+type PlaceOutcome = (AccountId, Uuid, String, String, Vec<String>);
+
 /// Result of resolving a placement against a backend's lists.
 struct ResolvedPlacement {
     org: Option<(Uuid, String)>,
     collections: Vec<(Uuid, String)>,
     folder: Option<FolderInfo>,
     create_folder: Option<String>,
+    /// Names of collections to create in `org` (validated, not existing yet).
+    create_collections: Vec<String>,
+    /// Existing containers selected instead of creating duplicates (names only).
+    notes: Vec<String>,
 }
 
 impl Inner {
@@ -731,6 +738,7 @@ impl Inner {
             command_pattern: None,
             secret_id: Some(id),
             kind: sesa_core::model::GrantKind::Secret,
+            confirm_each_use: false,
         };
         if let Err(e) = self.store.put_grant(&grant) {
             return internal(&e);
@@ -965,6 +973,8 @@ impl Inner {
             collections: vec![],
             folder: None,
             create_folder: None,
+            create_collections: vec![],
+            notes: vec![],
         };
         if let Some(o) = p.org.as_deref().filter(|o| !o.trim().is_empty()) {
             let orgs = backend.list_orgs().await.map_err(|e| backend_err(&e))?;
@@ -976,7 +986,7 @@ impl Inner {
                 .await
                 .map_err(|e| backend_err(&e))?;
             let in_org: Vec<_> = cols.into_iter().filter(|c| c.org_id == org.id).collect();
-            if p.collections.is_empty() {
+            if p.collections.is_empty() && p.new_collections.is_empty() {
                 return Err(bad(format!(
                     "an organization needs at least one collection; collections of \"{}\" you can write to: {}",
                     org.name,
@@ -1003,15 +1013,61 @@ impl Inner {
                     out.collections.push((col.id, col.name.clone()));
                 }
             }
+            for raw in &p.new_collections {
+                let name = sesa_core::item_policy::validate_container_name(raw)
+                    .map_err(|m| bad(format!("new collection \"{raw}\": {m}")))?;
+                // Same name = the same collection: select it instead of creating a duplicate.
+                if let Some(col) = in_org
+                    .iter()
+                    .find(|c| c.name == name)
+                    .or_else(|| in_org.iter().find(|c| c.name.eq_ignore_ascii_case(&name)))
+                {
+                    if !col.writable {
+                        return Err(bad(format!(
+                            "collection \"{}\" already exists but is not writable ({})",
+                            col.name,
+                            col.reason.as_deref().unwrap_or("read-only")
+                        )));
+                    }
+                    if !out.collections.iter().any(|(i, _)| *i == col.id) {
+                        out.collections.push((col.id, col.name.clone()));
+                    }
+                    out.notes.push(format!(
+                        "collection \"{}\" already exists in \"{}\"; selected it",
+                        col.name, org.name
+                    ));
+                } else if !out.create_collections.contains(&name) {
+                    if !org.can_create_collections {
+                        return Err(bad(format!(
+                            "cannot create the collection \"{name}\" in \"{}\": {}",
+                            org.name,
+                            org.create_collections_reason
+                                .as_deref()
+                                .unwrap_or("not allowed for this account")
+                        )));
+                    }
+                    out.create_collections.push(name);
+                }
+            }
             out.org = Some((org.id, org.name.clone()));
-        } else if !p.collections.is_empty() {
+        } else if !p.collections.is_empty() || !p.new_collections.is_empty() {
             return Err(bad("collections need an organization"));
         }
         if let Some(f) = p.folder.as_deref().filter(|f| !f.trim().is_empty()) {
             let folders = backend.list_folders().await.map_err(|e| backend_err(&e))?;
             match find_named(&folders, f, |x| x.id, |x| &x.name) {
-                Some(x) => out.folder = Some(x.clone()),
-                None if p.create_folder => out.create_folder = Some(f.trim().to_owned()),
+                Some(x) => {
+                    if p.create_folder {
+                        out.notes
+                            .push(format!("folder \"{}\" already exists; selected it", x.name));
+                    }
+                    out.folder = Some(x.clone());
+                }
+                None if p.create_folder => {
+                    let name = sesa_core::item_policy::validate_container_name(f)
+                        .map_err(|m| bad(format!("new folder \"{f}\": {m}")))?;
+                    out.create_folder = Some(name);
+                }
                 None => return Err(bad(format!("unknown folder \"{f}\""))),
             }
         }
@@ -1041,7 +1097,7 @@ impl Inner {
             InboxKind::New => self.place_new(&e, &meta, &placement, &backend).await,
             InboxKind::Existing => self.place_existing(&e, &meta, &backend).await,
         };
-        let (account, item_id, item_name, detail) = match res {
+        let (account, item_id, item_name, detail, notes) = match res {
             Ok(x) => x,
             Err(r) => return r,
         };
@@ -1077,6 +1133,7 @@ impl Inner {
             account,
             item_id,
             item_name,
+            notes,
         }
     }
 
@@ -1086,7 +1143,7 @@ impl Inner {
         meta: &InboxMeta,
         p: &Placement,
         backend: &Arc<dyn VaultBackend>,
-    ) -> Result<(AccountId, Uuid, String, String), Response> {
+    ) -> Result<PlaceOutcome, Response> {
         let target_account = p.account.clone().unwrap_or_else(|| e.account.clone());
         let proposal = backend
             .read_proposal(e.item_id)
@@ -1109,16 +1166,49 @@ impl Inner {
             t.backend
         };
         let rp = self.resolve_placement(&tgt, p).await?;
+        let mut notes = rp.notes.clone();
         let folder_id = match (&rp.folder, &rp.create_folder) {
             (Some(f), _) => Some(f.id),
-            (None, Some(name)) => Some(
-                tgt.create_folder(name)
+            (None, Some(name)) => {
+                let f = tgt
+                    .create_folder(name)
                     .await
-                    .map_err(|er| backend_err(&er))?
-                    .id,
-            ),
+                    .map_err(|er| backend_err(&er))?;
+                let mut ev = self.ev(AuditKind::FolderCreated);
+                ev.detail = Some(format!("account={target_account} name={name}"));
+                self.audit.record(ev);
+                notes.push(format!("created folder \"{name}\""));
+                Some(f.id)
+            }
             (None, None) => None,
         };
+        let mut rp = rp;
+        if let Some((org_id, org_name)) = rp.org.clone() {
+            for name in std::mem::take(&mut rp.create_collections) {
+                let c = tgt
+                    .create_collection(org_id, &name)
+                    .await
+                    .map_err(|er| backend_err(&er))?;
+                let mut ev = self.ev(AuditKind::CollectionCreated);
+                ev.detail = Some(format!(
+                    "account={target_account} org={org_name} name={name}"
+                ));
+                self.audit.record(ev);
+                notes.push(format!("created collection \"{name}\" in \"{org_name}\""));
+                rp.collections.push((c.id, c.name));
+            }
+        }
+        let policy_meta =
+            (p.confirm == Some(sesa_core::item_policy::ConfirmMode::Always)).then(|| {
+                (
+                    sesa_core::item_policy::POLICY_FIELD.to_owned(),
+                    sesa_core::item_policy::ItemPolicy {
+                        confirm: sesa_core::item_policy::ConfirmMode::Always,
+                        extra: vec![],
+                    }
+                    .render(),
+                )
+            });
         let detail = format!(
             "account={target_account} org={} collections={} folder={}",
             rp.org.as_ref().map_or("-", |o| o.1.as_str()),
@@ -1166,7 +1256,13 @@ impl Inner {
                 .set_meta_field(e.item_id, INBOX_FIELD, None)
                 .await
                 .map_err(|er| backend_err(&er))?;
-            return Ok((e.account.clone(), e.item_id, merged.name, detail));
+            if let Some((n, v)) = &policy_meta {
+                backend
+                    .set_meta_field(e.item_id, n, Some(v))
+                    .await
+                    .map_err(|er| backend_err(&er))?;
+            }
+            return Ok((e.account.clone(), e.item_id, merged.name, detail, notes));
         }
         // other account: create there, then delete the inbox cipher
         let sel: FieldSelector = e
@@ -1205,7 +1301,10 @@ impl Inner {
                 fields: merged.fields.clone(),
                 secret_selector: sel,
                 secret_value: value,
-                meta: vec![(SECRET_ID_FIELD.into(), doc.render())],
+                meta: [(SECRET_ID_FIELD.into(), doc.render())]
+                    .into_iter()
+                    .chain(policy_meta.clone())
+                    .collect(),
                 folder: if mv.org.is_none() { folder_id } else { None },
             })
             .await
@@ -1242,7 +1341,7 @@ impl Inner {
             .await
             .map_err(|er| backend_err(&er))?;
         self.refresh_secrets(&e.account).await;
-        Ok((target_account, new_id, merged.name, detail))
+        Ok((target_account, new_id, merged.name, detail, notes))
     }
 
     async fn place_existing(
@@ -1250,7 +1349,7 @@ impl Inner {
         e: &SecretEntry,
         meta: &InboxMeta,
         backend: &Arc<dyn VaultBackend>,
-    ) -> Result<(AccountId, Uuid, String, String), Response> {
+    ) -> Result<PlaceOutcome, Response> {
         let (Some(t_item), Some(t_field)) = (&meta.target_item, &meta.target_field) else {
             return Err(err(ErrorCode::Internal, "inbox entry has no target"));
         };
@@ -1373,7 +1472,66 @@ impl Inner {
                 "account={} field={sel} into=\"{}\"",
                 t_ref.account, summary.name
             ),
+            Vec::new(),
         ))
+    }
+
+    /// `SetItemPolicy`: stores or removes the item policy `sesa_policy` (I1). Unknown lines of
+    /// an existing field are preserved; an unreadable (newer) format version is not touched.
+    pub(crate) async fn set_item_policy(
+        &self,
+        item: String,
+        confirm: sesa_core::item_policy::ConfirmMode,
+    ) -> Response {
+        let input: ItemRefInput = match item.parse() {
+            Ok(i) => i,
+            Err(e) => return bad(format!("invalid item reference: {e}")),
+        };
+        let (account, backend, summary, _resolved) = match self.resolve_item(input).await {
+            Ok(r) => r,
+            Err(Response::AccessDenied { reason }) => return err(ErrorCode::Locked, reason),
+            Err(r) => return r,
+        };
+        let _op = self.op_lock.lock().await;
+        let raw = match backend.item_policy(summary.id).await {
+            Ok(r) => r,
+            Err(e) => return backend_err(&e),
+        };
+        let mut policy = match raw.as_deref() {
+            None => sesa_core::item_policy::ItemPolicy::default(),
+            Some(t) => match sesa_core::item_policy::ItemPolicy::parse(t) {
+                Some(p) => p,
+                None => {
+                    return err(
+                        ErrorCode::Conflict,
+                        "the sesa_policy field has an unknown format version; not changed",
+                    );
+                }
+            },
+        };
+        policy.confirm = confirm;
+        let value = (!policy.is_default()).then(|| policy.render());
+        if value.as_deref() != raw.as_deref()
+            && let Err(e) = backend
+                .set_meta_field(
+                    summary.id,
+                    sesa_core::item_policy::POLICY_FIELD,
+                    value.as_deref(),
+                )
+                .await
+        {
+            return backend_err(&e);
+        }
+        let mut ev = self.ev(AuditKind::ItemPolicyChanged);
+        ev.item = Some(summary.name.clone());
+        ev.detail = Some(format!("account={account} confirm={confirm}"));
+        self.audit.record(ev);
+        Response::ItemPolicy {
+            account,
+            item_id: summary.id,
+            item_name: summary.name,
+            confirm,
+        }
     }
 
     // ----- discard -----

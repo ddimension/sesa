@@ -343,6 +343,7 @@ impl Client {
             groups: Default::default(),
             scope: None,
             relay_trust: None,
+            confirm_each_use: false,
         })
         .await
     }
@@ -370,6 +371,7 @@ impl Client {
                 groups: Default::default(),
                 scope: None,
                 relay_trust: None,
+                confirm_each_use: false,
             })
             .await;
         assert_eq!(r, Response::Ok);
@@ -495,6 +497,7 @@ impl Client {
             groups: Default::default(),
             scope: None,
             relay_trust: None,
+            confirm_each_use: false,
         })
         .await
     }

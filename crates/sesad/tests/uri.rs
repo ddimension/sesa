@@ -545,7 +545,14 @@ async fn card_and_identity_are_listed_with_selector_names_and_types() {
     assert!(items[0].fields.iter().any(|f| f == "card.number"));
     assert!(items[0].fields.iter().any(|f| f == "numlink"));
     // no value of the card appears in the metadata
-    let dump = format!("{items:?}");
+    // (random item ids can contain such digits by chance: scan the names and fields only)
+    let dump = format!(
+        "{:?}",
+        items
+            .iter()
+            .map(|i| (&i.name, &i.fields, &i.attachments, &i.uri_hosts))
+            .collect::<Vec<_>>()
+    );
     assert!(!dump.contains("4111") && !dump.contains("123"), "{dump}");
     let Response::SearchResults { items, .. } = w
         .agent
