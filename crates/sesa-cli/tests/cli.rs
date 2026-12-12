@@ -36,6 +36,11 @@ struct Env {
 
 impl Env {
     async fn start() -> Self {
+        Self::start_version(None).await
+    }
+
+    /// `version`: version the daemon reports (default: the build version).
+    async fn start_version(version: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut opts = DaemonOptions::new(
             Config::from_toml_str(CONFIG).unwrap(),
@@ -45,6 +50,9 @@ impl Env {
         );
         opts.pairing_min_interval = Duration::ZERO;
         opts.session_source = None;
+        if let Some(v) = version {
+            opts.version = v.to_owned();
+        }
         Self {
             daemon: Daemon::start(opts).await.unwrap(),
             dir,
@@ -105,6 +113,8 @@ fn cmd_in(home: &Path, sock: Option<&Path>, state: Option<&Path>, args: &[&str])
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("PATH", std::env::var("PATH").unwrap_or_default())
+        // Never start a real daemon from these tests (they run their own in-process daemon).
+        .env("SESA_NO_AUTOSTART", "1")
         .args(args)
         .stdin(Stdio::null());
     if let Some(s) = sock {
@@ -2305,6 +2315,7 @@ async fn nested_run_is_detected_through_the_process_chain() {
         .current_dir(&d)
         .env_clear()
         .env("HOME", env.dir.path())
+        .env("SESA_NO_AUTOSTART", "1")
         .env("SESA_SOCKET", env.daemon.socket_path())
         .env("SESA_STATE_DIR", env.daemon.state_dir())
         .stdin(Stdio::null());
@@ -2586,4 +2597,60 @@ async fn cli_secret_new_list_and_inbox_commands() {
     let o = env.out(&["inbox", "discard", &id2, "--yes"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(ap.inbox_list().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn version_mismatch_warns_on_stderr_once() {
+    let env = Env::start_version(Some("0.0.1+old")).await;
+    let o = env.out(&["status"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let err = text(&o.stderr);
+    assert!(err.contains("warning"), "{err}");
+    assert!(err.contains("sesad 0.0.1+old is running"), "{err}");
+    assert!(err.contains("sesa daemon restart"), "{err}");
+    assert_eq!(err.matches("0.0.1+old").count(), 1, "{err}");
+    assert!(!text(&o.stdout).contains("0.0.1+old"));
+
+    let ok = Env::start().await;
+    let o = ok.out(&["status"]).await;
+    assert!(o.status.success());
+    assert!(!text(&o.stderr).contains("restart"), "{}", text(&o.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn daemon_status_reports_version_and_mismatch() {
+    let env = Env::start_version(Some("0.0.1+old")).await;
+    let o = env.out(&["daemon", "status"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("sesad is running"));
+    assert!(text(&o.stdout).contains("version 0.0.1+old"));
+    assert!(text(&o.stderr).contains("sesa daemon restart"));
+    let o = env.out(&["--json", "daemon", "status"]).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["running"], true);
+    assert_eq!(v["mismatch"], true);
+    assert_eq!(v["daemon_version"], "0.0.1+old");
+    assert_eq!(v["pid"], std::process::id());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn daemon_commands_without_a_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cmd_in(dir.path(), None, None, &["daemon", "status"]);
+    let o = c.output().unwrap();
+    assert_eq!(o.status.code(), Some(4));
+    assert!(text(&o.stdout).contains("not running"));
+    let mut c = cmd_in(dir.path(), None, None, &["daemon", "stop"]);
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("not running"));
+    // Autostart is off in these tests (SESA_NO_AUTOSTART): an ordinary command fails as before.
+    let mut c = cmd_in(dir.path(), None, None, &["status"]);
+    let o = c.output().unwrap();
+    assert!(!o.status.success());
+    assert!(
+        !text(&o.stderr).contains("started it"),
+        "{}",
+        text(&o.stderr)
+    );
 }

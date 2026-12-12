@@ -312,6 +312,7 @@ async fn closed_connection_is_reported() {
         let reply = HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
             role: Role::Approver,
+            daemon_version: None,
         });
         write_frame(&mut s, &reply).await.unwrap();
         // dropped: connection closes

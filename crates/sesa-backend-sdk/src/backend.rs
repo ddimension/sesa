@@ -580,9 +580,15 @@ impl Inner {
             return Err(map_api_error(st, &text, None));
         }
         let raw: Value = serde_json::from_str(&text).map_err(internal)?;
-        let ctx = std::mem::take(&mut self.cache.write().map_err(|_| internal("poisoned"))?.ctx);
+        // Clone (not take) the lookup tables: concurrent readers (list_orgs, list_collections,
+        // folders) must never see an empty context while this decrypt awaits.
+        let ctx = self
+            .cache
+            .read()
+            .map_err(|_| internal("poisoned"))?
+            .ctx
+            .clone();
         let res = Self::decrypt_cipher(&sdk, &raw, &ctx).await;
-        self.cache.write().map_err(|_| internal("poisoned"))?.ctx = ctx;
         match res? {
             Some(item) => {
                 self.cache

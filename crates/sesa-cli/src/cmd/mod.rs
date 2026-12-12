@@ -3,6 +3,7 @@
 mod agent;
 mod approve;
 mod approver;
+mod daemon_cmd;
 mod inbox;
 mod pick;
 mod profile_cmd;
@@ -42,6 +43,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Profile(c) => profile_cmd::run(&ctx, c),
         Command::Server(c) => server::server(&ctx, c).await,
         Command::Account(c) => server::account(&ctx, c).await,
+        Command::Daemon(c) => daemon_cmd::run(&ctx, c).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
         Command::Get(a) => agent::get(&ctx, a).await,

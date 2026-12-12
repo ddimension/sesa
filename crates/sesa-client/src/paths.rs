@@ -20,6 +20,8 @@ pub struct Resolved {
     pub state_dir: PathBuf,
     /// Parsed configuration if the file exists and is valid.
     pub config: Option<Config>,
+    /// `autostart_daemon` of the config (default true) and not disabled by `SESA_NO_AUTOSTART`.
+    pub autostart: bool,
 }
 
 /// Precedence for the socket: explicit argument, `SESA_SOCKET`, `[paths].socket`, XDG default.
@@ -47,11 +49,14 @@ pub fn resolve(
         .map(PathBuf::from)
         .or_else(|| cfg.as_ref().and_then(|c| c.paths.state_dir.clone()))
         .unwrap_or_else(|| dirs.state_dir.clone());
+    let autostart = cfg.as_ref().is_none_or(|c| c.autostart_daemon)
+        && !get_env(crate::daemon::ENV_NO_AUTOSTART).is_some_and(|v| !v.is_empty() && v != "0");
     Ok(Resolved {
         config_file,
         socket,
         state_dir,
         config: cfg,
+        autostart,
     })
 }
 

@@ -1,0 +1,291 @@
+//! Starting, finding and stopping the daemon: autostart for clients (`sesa`, `sesa mcp`,
+//! `sesa run`, `sesa-gui`) and the helpers behind `sesa daemon start|stop|restart`.
+//!
+//! Autostart spawns `sesad --foreground` as a detached user daemon (new session via `setsid`
+//! in a `pre_exec` hook, `umask 077`, stdin `/dev/null`, stdout/stderr appended to
+//! `<state dir>/sesad.log`, inherited descriptors closed on exec). There is deliberately no
+//! `sesad --daemonize`: the spawner owns the log file and can report early exits.
+//! Concurrent clients are serialized by an `flock` on `spawn.lock` next to the socket, and
+//! the daemon itself refuses a second instance on the same socket.
+
+use std::fs::OpenOptions;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use tokio::net::UnixStream;
+
+use crate::error::{Error, Result};
+use crate::paths::Resolved;
+use crate::sys;
+
+/// `SESA_NO_AUTOSTART=1` disables autostart.
+pub const ENV_NO_AUTOSTART: &str = "SESA_NO_AUTOSTART";
+/// Explicit path of the `sesad` binary (default: next to the current executable, then `PATH`).
+pub const ENV_SESAD_BIN: &str = "SESA_SESAD_BIN";
+/// How long to wait for the socket after spawning.
+pub const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// Log size at which `sesad.log` is rotated to `sesad.log.1` (checked at spawn time).
+pub const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// What [`ensure_running`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Autostart {
+    /// Autostart is switched off (config or `SESA_NO_AUTOSTART`); nothing was checked.
+    Disabled,
+    /// A daemon already answers on the socket.
+    AlreadyRunning,
+    /// This call started the daemon (pid of the spawned process).
+    Spawned(u32),
+}
+
+/// True if something accepts connections on `socket`.
+pub async fn reachable(socket: &Path) -> bool {
+    UnixStream::connect(socket).await.is_ok()
+}
+
+/// `sesad` binary: `override_path`, else next to `current_exe`, else in `path`.
+pub fn find_sesad(
+    override_path: Option<&str>,
+    current_exe: Option<PathBuf>,
+    path: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(p) = override_path.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let next_to = current_exe
+        .and_then(|e| e.parent().map(|d| d.join("sesad")))
+        .filter(|p| p.is_file());
+    next_to.or_else(|| {
+        path?
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(|d| PathBuf::from(d).join("sesad"))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Moves `log` to `log.1` (replacing an older one) if it is larger than `max` bytes.
+pub fn rotate_log(log: &Path, max: u64) -> std::io::Result<bool> {
+    match std::fs::metadata(log) {
+        Ok(m) if m.len() > max => {
+            let mut old = log.as_os_str().to_owned();
+            old.push(".1");
+            std::fs::rename(log, PathBuf::from(old))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Path of the daemon log.
+pub fn log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("sesad.log")
+}
+
+/// Starts the daemon if autostart is enabled and none is running.
+pub async fn ensure_running(r: &Resolved) -> Result<Autostart> {
+    ensure_running_with(r, std::env::var(ENV_SESAD_BIN).ok().as_deref()).await
+}
+
+/// [`ensure_running`] with an explicit `sesad` binary (`None`: next to the executable / `PATH`).
+pub async fn ensure_running_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
+    if !r.autostart {
+        return Ok(Autostart::Disabled);
+    }
+    if reachable(&r.socket).await {
+        return Ok(Autostart::AlreadyRunning);
+    }
+    start_locked(r, sesad_bin).await
+}
+
+/// Starts the daemon unless one answers (ignores the autostart switches; for `sesa daemon
+/// start|restart`).
+pub async fn start(r: &Resolved) -> Result<Autostart> {
+    start_with(r, std::env::var(ENV_SESAD_BIN).ok().as_deref()).await
+}
+
+/// [`start`] with an explicit `sesad` binary.
+pub async fn start_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
+    if reachable(&r.socket).await {
+        return Ok(Autostart::AlreadyRunning);
+    }
+    start_locked(r, sesad_bin).await
+}
+
+async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
+    let dir = r
+        .socket
+        .parent()
+        .ok_or_else(|| Error::Other("socket path has no parent directory".into()))?;
+    let lock_path = dir.join("spawn.lock");
+    let _lock = acquire_lock(&lock_path).await?;
+    // Another client may have started the daemon while we waited for the lock.
+    if reachable(&r.socket).await {
+        return Ok(Autostart::AlreadyRunning);
+    }
+    let pid = spawn(r, sesad_bin).await?;
+    Ok(Autostart::Spawned(pid))
+}
+
+async fn acquire_lock(path: &Path) -> Result<sys::FileLock> {
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let deadline = Instant::now() + START_TIMEOUT * 2;
+    loop {
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        if let Some(l) = sys::try_lock_exclusive(f)? {
+            return Ok(l);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Other(format!(
+                "timed out waiting for {} (another client is starting sesad)",
+                path.display()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Spawns `sesad --foreground` detached and waits until the socket answers.
+async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
+    let exe = find_sesad(
+        sesad_bin,
+        std::env::current_exe().ok(),
+        std::env::var("PATH").ok().as_deref(),
+    )
+    .ok_or_else(|| Error::Other("sesad binary not found (next to sesa or in PATH)".into()))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&r.state_dir)?;
+    let log = log_path(&r.state_dir);
+    rotate_log(&log, LOG_MAX_BYTES)?;
+    let out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log)?;
+    let err = out.try_clone()?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--foreground")
+        .arg("--socket")
+        .arg(&r.socket)
+        .arg("--state-dir")
+        .arg(&r.state_dir)
+        .arg("--config")
+        .arg(&r.config_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    sys::detach_child(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::Other(format!("cannot start {}: {e}", exe.display())))?;
+    let pid = child.id();
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if reachable(&r.socket).await {
+            // Reap it when it exits while we are still running (long-lived `sesa mcp`).
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(pid);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            // Lost a race against another starter? Then somebody else answers by now.
+            if reachable(&r.socket).await {
+                return Ok(pid);
+            }
+            return Err(Error::Other(format!(
+                "sesad exited right after the start ({status}); see {}",
+                log.display()
+            )));
+        }
+        if Instant::now() >= deadline {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Err(Error::Other(format!(
+                "sesad did not open {} within {} s; see {}",
+                r.socket.display(),
+                START_TIMEOUT.as_secs(),
+                log.display()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits until daemon process `pid` is gone and the socket no longer answers.
+pub async fn wait_gone(socket: &Path, pid: Option<u32>, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive = pid.is_some_and(sys::process_alive);
+        if !alive && !reachable(socket).await {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_prefers_override_then_exe_dir_then_path() {
+        let d = std::env::temp_dir().join(format!("sesa-find-sesad-{}", std::process::id()));
+        let (a, b) = (d.join("a"), d.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("sesad"), b"").unwrap();
+        std::fs::write(b.join("sesad"), b"").unwrap();
+        let p = b.display().to_string();
+        assert_eq!(
+            find_sesad(Some("/x/sesad"), Some(a.join("sesa")), Some(&p)),
+            Some(PathBuf::from("/x/sesad"))
+        );
+        assert_eq!(
+            find_sesad(None, Some(a.join("sesa")), Some(&p)),
+            Some(a.join("sesad"))
+        );
+        assert_eq!(
+            find_sesad(None, Some(d.join("none/sesa")), Some(&p)),
+            Some(b.join("sesad"))
+        );
+        assert_eq!(find_sesad(None, None, None), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rotates_big_logs_and_keeps_one() {
+        let d = std::env::temp_dir().join(format!("sesa-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let log = d.join("sesad.log");
+        std::fs::write(&log, b"small").unwrap();
+        assert!(!rotate_log(&log, 10).unwrap());
+        std::fs::write(&log, b"0123456789ABC").unwrap();
+        std::fs::write(d.join("sesad.log.1"), b"older").unwrap();
+        assert!(rotate_log(&log, 10).unwrap());
+        assert!(!log.exists());
+        assert_eq!(
+            std::fs::read(d.join("sesad.log.1")).unwrap(),
+            b"0123456789ABC"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

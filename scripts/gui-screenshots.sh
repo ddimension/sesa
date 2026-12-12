@@ -42,7 +42,7 @@ trap 'kill $SERVER 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2>&1 && break; sleep 0.1; done
 BASE="http://127.0.0.1:$PORT/index.html"
 
-PAGES=(approvals grants agents activity items servers settings)
+PAGES=(approvals inbox grants agents activity items servers settings)
 KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
@@ -78,6 +78,13 @@ for theme in light dark; do
     # grant edit dialog: plain, and with the server error of the mock API (empty username field)
     shot "dash-grants-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-1&theme=$theme"
     shot "dash-grants-edit-error-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-3&autosave&theme=$theme"
+    # inbox (P2.7b): empty state, place dialogs (new org item, captured, agent-supplied, existing replace/add) and the daemon version banner
+    shot "dash-inbox-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&emptyinbox&theme=$theme"
+    shot "dash-inbox-place-new-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&theme=$theme"
+    shot "dash-inbox-place-supplied-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=3&theme=$theme"
+    shot "dash-inbox-place-existing-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=4&theme=$theme"
+    shot "dash-inbox-place-add-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=5&theme=$theme"
+    shot "dash-version-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&mismatch&theme=$theme"
     # new grant dialog (empty, and with an item chosen) and duplicate dialog
     shot "dash-grants-new-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&theme=$theme"
     shot "dash-grants-new-item-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&pickitem&theme=$theme"

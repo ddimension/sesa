@@ -251,6 +251,7 @@ mod tests {
             socket: dir.path().join("run/sesad.sock"),
             state_dir: dir.path().join("state"),
             config: None,
+            autostart: false,
         };
         let rec = Arc::new(Rec::default());
         let core = Core::new(paths, rec.clone());

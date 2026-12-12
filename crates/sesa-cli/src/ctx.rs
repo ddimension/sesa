@@ -98,17 +98,62 @@ impl Ctx {
         Ok(Self { paths, json })
     }
 
+    /// Starts `sesad` if it is not running and autostart is enabled (config
+    /// `autostart_daemon`, `SESA_NO_AUTOSTART`). A failure is reported on stderr; the
+    /// following connect then fails with the usual "unreachable" error.
+    pub async fn ensure_daemon(&self) {
+        match sesa_client::daemon::ensure_running(&self.paths).await {
+            Ok(sesa_client::daemon::Autostart::Spawned(pid)) => {
+                if !self.json {
+                    eprintln!(
+                        "sesa: sesad was not running; started it (pid {pid}, log {})",
+                        sesa_client::daemon::log_path(&self.paths.state_dir).display()
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("sesa: cannot start sesad automatically: {e}"),
+        }
+    }
+
+    /// Prints the version-mismatch warning (once per process) to stderr.
+    pub fn warn_version(&self, c: &Client) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        if let Some(w) = c.version_warning() {
+            ONCE.call_once(|| eprintln!("sesa: warning: {w}"));
+        }
+    }
+
     pub async fn approver(&self) -> Res<Client> {
-        Ok(
+        self.ensure_daemon().await;
+        let c =
             Client::connect_approver(&self.paths.socket, &self.paths.state_dir, ClientKind::Cli)
-                .await?,
-        )
+                .await?;
+        self.warn_version(&c);
+        Ok(c)
+    }
+
+    /// Connects without credentials (pairing role), e.g. to read the daemon version. No
+    /// autostart, no warning.
+    pub async fn pairing(&self, name: &str) -> Res<Client> {
+        Ok(Client::connect_pairing(&self.paths.socket, name, ClientKind::Cli).await?)
+    }
+
+    /// Pairing connection for `sesa pair` (autostart, version warning).
+    pub async fn pairing_started(&self, name: &str) -> Res<Client> {
+        self.ensure_daemon().await;
+        let c = self.pairing(name).await?;
+        self.warn_version(&c);
+        Ok(c)
     }
 
     /// Connects as a paired agent (Ed25519 key or bearer token, see `sesa_client::load_creds`).
     pub async fn agent(&self, t: &crate::cli::TokenArg) -> Res<Client> {
         let creds = self.creds(t)?;
-        Ok(Client::connect_creds(&self.paths.socket, &creds, ClientKind::Cli).await?)
+        self.ensure_daemon().await;
+        let c = Client::connect_creds(&self.paths.socket, &creds, ClientKind::Cli).await?;
+        self.warn_version(&c);
+        Ok(c)
     }
 
     pub fn creds(&self, t: &crate::cli::TokenArg) -> Res<sesa_client::AgentCreds> {

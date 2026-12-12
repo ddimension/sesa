@@ -12,7 +12,12 @@ import type {
   ProfileView,
   ServersView,
   SettingsView,
+  AccountPlacements,
   ApprovalContext,
+  DaemonVersionStatus,
+  InboxEntry,
+  PlacedItem,
+  Placement,
   AuditEvent,
   ConnState,
   CreateGrantInput,
@@ -75,6 +80,17 @@ export interface Api {
   settingsInfo(): Promise<SettingsView>;
   autostartSet(enabled: boolean): Promise<void>;
   startDaemon(): Promise<void>;
+  /** Version of the running daemon against this GUI (P2.8); `mismatch` shows the banner. */
+  daemonVersionStatus(): Promise<DaemonVersionStatus>;
+  /** Restarts the daemon (P2.8); accounts must be unlocked again afterwards. */
+  restartDaemon(): Promise<void>;
+  /** Open inbox entries of agent-created secrets (metadata only, never values). */
+  inboxList(): Promise<InboxEntry[]>;
+  /** Folders, organizations and writable collections of the unlocked accounts. */
+  placementOptions(account?: string): Promise<AccountPlacements[]>;
+  inboxPlace(secretId: string, placement: Placement): Promise<PlacedItem>;
+  /** Deletes the staged value permanently and revokes its grants. */
+  inboxDiscard(secretId: string): Promise<void>;
   openDashboard(): Promise<void>;
   openApproval(): Promise<void>;
   onEvent(cb: (ev: DaemonEvent) => void): Promise<Unsubscribe>;

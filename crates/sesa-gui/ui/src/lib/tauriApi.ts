@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { AccountInput, Api, Unsubscribe } from './api';
-import type { ConnState, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval } from './types';
+import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -51,6 +51,12 @@ export class TauriApi implements Api {
   settingsInfo = () => invoke<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
   autostartSet = (enabled: boolean) => invoke<void>('autostart_set', { enabled });
   startDaemon = () => invoke<void>('start_sesad');
+  daemonVersionStatus = () => invoke<DaemonVersionStatus>('daemon_version_status');
+  restartDaemon = () => invoke<void>('restart_daemon');
+  inboxList = () => invoke<InboxEntry[]>('inbox_list');
+  placementOptions = (account?: string) => invoke<AccountPlacements[]>('placement_options', { account: account ?? null });
+  inboxPlace = (secretId: string, placement: Placement) => invoke<PlacedItem>('inbox_place', { secretId, placement });
+  inboxDiscard = (secretId: string) => invoke<void>('inbox_discard', { secretId });
   openDashboard = () => invoke<void>('open_dashboard');
   openApproval = () => invoke<void>('open_approval');
   onEvent = (cb: (ev: DaemonEvent) => void) => on<DaemonEvent>('sesa://event', cb);

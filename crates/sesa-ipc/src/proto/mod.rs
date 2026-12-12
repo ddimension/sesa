@@ -158,6 +158,9 @@ pub enum Role {
 pub struct ServerHello {
     pub version: u32,
     pub role: Role,
+    /// Build version of the daemon (`0.0.1` or `0.0.1+<git id>`); absent from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_version: Option<String>,
 }
 
 /// Server answer to [`ClientHello`].

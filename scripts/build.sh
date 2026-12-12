@@ -41,6 +41,9 @@ else
   FULL_VERSION="$VERSION"
 fi
 
+# Compiled into the version string reported by sesad and compared by the clients.
+export SESA_BUILD_ID="${HASH:-}"
+
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
 PLATFORM="$OS-$ARCH"

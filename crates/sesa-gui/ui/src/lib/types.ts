@@ -194,7 +194,8 @@ export type DaemonEvent =
   | { type: 'approval_resolved'; request_id: Id; outcome: ApprovalOutcome }
   | { type: 'grant_changed'; grant_id: Id; status: string }
   | { type: 'lock_state_changed'; account: string; status: string }
-  | { type: 'audit'; event: AuditEvent };
+  | { type: 'audit'; event: AuditEvent }
+  | { type: 'inbox_changed' };
 
 export type ConnState =
   | { state: 'connecting' }
@@ -384,4 +385,111 @@ export interface SettingsView {
   gui_version: string;
   sesad_version: string | null;
   protocol_version: number;
+}
+
+// --- P2.7b: inbox for agent-created secrets (ADR 0009) -----------------------------------------
+
+export type SecretOrigin = 'generated' | 'captured' | 'agent_supplied';
+export type InboxKind = 'new' | 'existing';
+export type NewItemKind = 'login' | 'secure_note';
+export type UriMatch = 'domain' | 'host' | 'starts_with' | 'exact' | 'regex' | 'never';
+
+export interface UriSpec {
+  uri: string;
+  match_type?: UriMatch | null;
+}
+
+export interface CustomFieldSpec {
+  name: string;
+  value: string;
+  kind: 'text' | 'boolean';
+}
+
+export interface PlacementHints {
+  account?: string | null;
+  org?: string | null;
+  collections?: string[];
+  folder?: string | null;
+}
+
+/** Proposal for a new item (non-secret data only). */
+export interface NewItemSpec {
+  name: string;
+  kind: NewItemKind;
+  username?: string | null;
+  uris?: UriSpec[];
+  notes?: string | null;
+  fields?: CustomFieldSpec[];
+  hints?: PlacementHints;
+}
+
+/** Metadata of an agent-created secret (never a value). */
+export interface SecretInfo {
+  secret_id: Id;
+  /** Field selector inside its item (`password`, `field:token`, `totp`, ...). */
+  selector: string;
+  account: string;
+  item_id: Id;
+  item_name: string;
+  status: 'inbox' | 'placed';
+  origin?: SecretOrigin | null;
+  purpose?: string | null;
+  /** `<time> by <agent>`. */
+  created?: string | null;
+  grant_id?: Id | null;
+}
+
+export interface InboxEntry {
+  secret: SecretInfo;
+  kind: InboxKind;
+  agent_id?: Id | null;
+  agent_name: string;
+  hints?: PlacementHints;
+  /** Existing target: `<item name> / <field>`. */
+  target?: string | null;
+  target_item?: string | null;
+  target_field?: string | null;
+  proposal?: NewItemSpec | null;
+}
+
+export interface ItemEdits {
+  name?: string;
+  username?: string;
+  notes?: string;
+  uris?: UriSpec[];
+  set_fields?: CustomFieldSpec[];
+}
+
+export interface Placement {
+  account?: string;
+  /** Organization id; absent = personal vault. */
+  org?: string;
+  collections?: string[];
+  folder?: string;
+  create_folder?: boolean;
+  edits?: ItemEdits;
+}
+
+export interface FolderInfo { id: Id; name: string }
+export interface OrgInfo { id: Id; name: string }
+export interface CollectionInfo { id: Id; org_id: Id; name: string; writable: boolean }
+
+export interface AccountPlacements {
+  account: string;
+  folders: FolderInfo[];
+  orgs: OrgInfo[];
+  collections: CollectionInfo[];
+}
+
+export interface PlacedItem {
+  account: string;
+  item_id: Id;
+  item_name: string;
+}
+
+/** Answer of `daemon_version_status` (P2.8): the banner is shown when `mismatch`. */
+export interface DaemonVersionStatus {
+  daemon_version: string | null;
+  gui_version: string;
+  mismatch: boolean;
 }

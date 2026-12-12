@@ -1,0 +1,263 @@
+//! Daemon autostart, version check and stop/start with the real `sesad` binary. Everything
+//! lives in temp dirs; spawned daemons are killed by pid (guard) at the end of each test.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use sesa_client::daemon::{self, Autostart};
+use sesa_client::proto::ClientKind;
+use sesa_client::{Client, Resolved};
+
+const SESAD: &str = env!("CARGO_BIN_EXE_sesad");
+
+struct Env {
+    dir: tempfile::TempDir,
+    pids: Vec<u32>,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["config", "state", "run"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        Self { dir, pids: vec![] }
+    }
+
+    fn resolved(&self, extra: &[(&str, &str)]) -> Resolved {
+        let root = self.dir.path().display().to_string();
+        let extra: Vec<(String, String)> = extra
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        sesa_client::resolve(None, None, move |k| {
+            if let Some((_, v)) = extra.iter().find(|(n, _)| n == k) {
+                return Some(v.clone());
+            }
+            match k {
+                "HOME" => Some(root.clone()),
+                "XDG_CONFIG_HOME" => Some(format!("{root}/config")),
+                "XDG_STATE_HOME" => Some(format!("{root}/state")),
+                "XDG_RUNTIME_DIR" => Some(format!("{root}/run")),
+                _ => None,
+            }
+        })
+        .unwrap()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        for pid in &self.pids {
+            let _ = sesa_client::sys::signal_process(*pid, libc::SIGTERM);
+        }
+        for pid in &self.pids {
+            for _ in 0..100 {
+                if !sesa_client::sys::process_alive(*pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if sesa_client::sys::process_alive(*pid) {
+                let _ = sesa_client::sys::signal_process(*pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn autostart_spawns_once_and_logs() {
+    let mut env = Env::new();
+    let r = env.resolved(&[]);
+    assert!(r.autostart);
+    assert!(!daemon::reachable(&r.socket).await);
+    let Autostart::Spawned(pid) = daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap()
+    else {
+        panic!("expected a spawn");
+    };
+    env.pids.push(pid);
+    assert!(daemon::reachable(&r.socket).await);
+    assert_eq!(
+        daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(),
+        Autostart::AlreadyRunning
+    );
+    // The daemon runs in its own session, detached from this process group, umask 077.
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
+        .await
+        .unwrap();
+    assert_eq!(c.daemon_pid(), Some(pid));
+    assert_eq!(
+        c.daemon_version(),
+        Some(sesa_core::version::build_version().as_str())
+    );
+    assert!(c.version_warning().is_none());
+    let log = daemon::log_path(&r.state_dir);
+    assert!(log.exists(), "sesad.log is written");
+    let sid = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .unwrap()
+        .rsplit_once(") ")
+        .map(|(_, rest)| rest.split(' ').nth(3).unwrap().to_owned())
+        .unwrap();
+    assert_eq!(sid, pid.to_string(), "daemon is a session leader");
+}
+
+#[tokio::test]
+async fn concurrent_starters_create_one_daemon() {
+    let mut env = Env::new();
+    let r = env.resolved(&[]);
+    let mut tasks = vec![];
+    for _ in 0..8 {
+        let r = r.clone();
+        tasks.push(tokio::spawn(async move {
+            daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap()
+        }));
+    }
+    let mut spawned = vec![];
+    for t in tasks {
+        if let Autostart::Spawned(p) = t.await.unwrap() {
+            spawned.push(p);
+        }
+    }
+    env.pids.extend(&spawned);
+    assert_eq!(spawned.len(), 1, "exactly one starter wins: {spawned:?}");
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
+        .await
+        .unwrap();
+    assert_eq!(c.daemon_pid(), Some(spawned[0]));
+}
+
+#[tokio::test]
+async fn second_daemon_on_the_same_socket_is_refused() {
+    let mut env = Env::new();
+    let r = env.resolved(&[]);
+    let Autostart::Spawned(pid) = daemon::start_with(&r, Some(SESAD)).await.unwrap() else {
+        panic!("expected a spawn");
+    };
+    env.pids.push(pid);
+    let out = Command::new(SESAD)
+        .args(["--foreground", "--socket"])
+        .arg(&r.socket)
+        .arg("--state-dir")
+        .arg(&r.state_dir)
+        .arg("--config")
+        .arg(&r.config_file)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "second instance must refuse to start"
+    );
+}
+
+#[tokio::test]
+async fn autostart_can_be_disabled() {
+    let env = Env::new();
+    // By environment.
+    let r = env.resolved(&[("SESA_NO_AUTOSTART", "1")]);
+    assert!(!r.autostart);
+    assert_eq!(
+        daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(),
+        Autostart::Disabled
+    );
+    assert!(!daemon::reachable(&r.socket).await);
+    // By config.
+    std::fs::create_dir_all(r.config_file.parent().unwrap()).unwrap();
+    std::fs::write(&r.config_file, "autostart_daemon = false\n").unwrap();
+    let r = env.resolved(&[]);
+    assert!(!r.autostart);
+    assert_eq!(
+        daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(),
+        Autostart::Disabled
+    );
+    assert!(!daemon::reachable(&r.socket).await);
+    // `0` does not disable.
+    std::fs::remove_file(&r.config_file).unwrap();
+    assert!(env.resolved(&[("SESA_NO_AUTOSTART", "0")]).autostart);
+}
+
+#[tokio::test]
+async fn missing_binary_is_an_error_not_a_hang() {
+    let env = Env::new();
+    let r = env.resolved(&[]);
+    let e = daemon::ensure_running_with(&r, Some("/nonexistent/sesad"))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("cannot start"), "{e}");
+}
+
+fn spawn_with_version(env: &mut Env, r: &Resolved, version: &str) -> u32 {
+    let child = Command::new(SESAD)
+        .args(["--foreground", "--socket"])
+        .arg(&r.socket)
+        .arg("--state-dir")
+        .arg(&r.state_dir)
+        .arg("--config")
+        .arg(&r.config_file)
+        .env("SESA_TEST_VERSION", version)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    env.pids.push(pid);
+    // Reaped by the Drop guard through kill; avoid zombies lingering as "alive".
+    std::thread::spawn(move || {
+        let mut c = child;
+        let _ = c.wait();
+    });
+    pid
+}
+
+async fn wait_reachable(socket: &Path) {
+    for _ in 0..100 {
+        if daemon::reachable(socket).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("daemon did not come up");
+}
+
+#[tokio::test]
+async fn version_mismatch_is_reported() {
+    let mut env = Env::new();
+    let r = env.resolved(&[]);
+    spawn_with_version(&mut env, &r, "0.0.1+old");
+    wait_reachable(&r.socket).await;
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
+        .await
+        .unwrap();
+    assert_eq!(c.daemon_version(), Some("0.0.1+old"));
+    let w = c.version_warning().expect("mismatch warning");
+    assert!(w.contains("0.0.1+old"), "{w}");
+    assert!(w.contains(&sesa_core::version::build_version()), "{w}");
+    assert!(w.contains("sesa daemon restart"), "{w}");
+}
+
+#[tokio::test]
+async fn stop_and_restart_with_the_installed_version() {
+    let mut env = Env::new();
+    let r = env.resolved(&[]);
+    let old = spawn_with_version(&mut env, &r, "0.0.1+old");
+    wait_reachable(&r.socket).await;
+    let approver = Client::connect_approver(&r.socket, &r.state_dir, ClientKind::Cli)
+        .await
+        .unwrap();
+    assert_eq!(approver.daemon_pid(), Some(old));
+    approver.stop_daemon().unwrap();
+    assert!(daemon::wait_gone(&r.socket, Some(old), Duration::from_secs(10)).await);
+    assert!(!r.socket.exists(), "socket removed on graceful stop");
+    // Start again: now the installed version.
+    let Autostart::Spawned(new) = daemon::start_with(&r, Some(SESAD)).await.unwrap() else {
+        panic!("expected a spawn");
+    };
+    env.pids.push(new);
+    assert_ne!(new, old);
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
+        .await
+        .unwrap();
+    assert!(c.version_warning().is_none());
+}

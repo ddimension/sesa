@@ -74,6 +74,7 @@ pub struct Client {
     shared: Arc<Shared>,
     role: Role,
     daemon_pid: Option<u32>,
+    daemon_version: Option<String>,
 }
 
 /// Responses of one request. Most requests have exactly one; `login_start` streams several.
@@ -272,8 +273,8 @@ impl Client {
             write_frame(&mut wr, &ClientProof { signature }).await?;
             reply = read_frame(&mut rd).await?;
         }
-        let role = match reply {
-            HelloReply::Accepted(h) => h.role,
+        let (role, daemon_version) = match reply {
+            HelloReply::Accepted(h) => (h.role, h.daemon_version),
             HelloReply::Rejected { code, message } => {
                 return Err(Error::Rejected { code, message });
             }
@@ -312,6 +313,7 @@ impl Client {
             shared,
             role,
             daemon_pid,
+            daemon_version,
         })
     }
 
@@ -415,6 +417,26 @@ impl Client {
     /// Pid of the daemon, from the peer credentials of this connection.
     pub fn daemon_pid(&self) -> Option<u32> {
         self.daemon_pid
+    }
+
+    /// Build version the daemon reported in the handshake (`None` for older daemons).
+    pub fn daemon_version(&self) -> Option<&str> {
+        self.daemon_version.as_deref()
+    }
+
+    /// Warning text if the daemon's version differs from this client's build, else `None`.
+    pub fn version_warning(&self) -> Option<String> {
+        sesa_core::version::mismatch_warning(self.daemon_version(), &sesa_core::version::current())
+    }
+
+    /// Asks the daemon to shut down gracefully (`SIGTERM`: locks all accounts, removes the
+    /// socket). The process may take a moment to exit; see [`crate::daemon::wait_gone`].
+    pub fn stop_daemon(&self) -> Result<()> {
+        let pid = self
+            .daemon_pid
+            .ok_or_else(|| Error::Other("daemon pid unknown".into()))?;
+        crate::sys::signal_process(pid, libc::SIGTERM)?;
+        Ok(())
     }
 
     /// Sends `SIGHUP` to the daemon (configuration reload).

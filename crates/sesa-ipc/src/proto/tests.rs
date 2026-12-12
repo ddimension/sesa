@@ -546,6 +546,7 @@ fn handshake_roundtrips() {
         roundtrip(&HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
             role,
+            daemon_version: Some("0.0.1+abc".into()),
         }));
     }
     roundtrip(&HelloReply::Rejected {

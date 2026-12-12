@@ -364,7 +364,11 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::Subscribe => {
             let mut rx = inner.events.subscribe();
             let out = conn.out.clone();
+            // An approver that listens for events counts as "an approver client is connected"
+            // (GUI autostart on approval).
+            let watcher = (conn.role == Role::Approver).then(|| inner.gui.watcher());
             tokio::spawn(async move {
+                let _watcher = watcher;
                 loop {
                     tokio::select! {
                         ev = rx.recv() => match ev {

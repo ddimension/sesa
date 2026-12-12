@@ -1,11 +1,14 @@
 // Reactive state shared by the windows (Svelte 5 runes), fed by the API layer.
 import type { Api, Unsubscribe } from './api';
-import type { AuditEvent, ConnState, PendingApproval } from './types';
+import type { AuditEvent, ConnState, DaemonVersionStatus, InboxEntry, PendingApproval } from './types';
 
 export class Store {
   conn = $state<ConnState>({ state: 'connecting' });
   pending = $state<PendingApproval[]>([]);
   audit = $state<AuditEvent[]>([]);
+  /** Open inbox entries (agent-created secrets), kept live via `inbox_changed`. */
+  inbox = $state<InboxEntry[]>([]);
+  version = $state<DaemonVersionStatus | null>(null);
   error = $state<string | null>(null);
   private unsubs: Unsubscribe[] = [];
 
@@ -15,16 +18,42 @@ export class Store {
     this.unsubs.push(
       await this.api.onConnection((c) => {
         this.conn = c;
-        if (c.state === 'connected') void this.loadAudit();
+        if (c.state === 'connected') {
+          void this.loadAudit();
+          void this.loadInbox();
+          void this.loadVersion();
+        }
       }),
       await this.api.onPending((l) => (this.pending = l)),
       await this.api.onEvent((ev) => {
         if (ev.type === 'audit') this.audit = [ev.event, ...this.audit].slice(0, 500);
+        if (ev.type === 'inbox_changed') void this.loadInbox();
       }),
     );
     this.conn = await this.api.connection();
     this.pending = await this.api.listPending();
-    if (this.conn.state === 'connected') await this.loadAudit();
+    if (this.conn.state === 'connected') {
+      await this.loadAudit();
+      await this.loadInbox();
+      await this.loadVersion();
+    }
+  }
+
+  /** Reloads the open inbox entries; errors (e.g. an older daemon) leave the list unchanged. */
+  async loadInbox(): Promise<void> {
+    try {
+      this.inbox = await this.api.inboxList();
+    } catch {
+      /* the inbox page shows its own error */
+    }
+  }
+
+  async loadVersion(): Promise<void> {
+    try {
+      this.version = await this.api.daemonVersionStatus();
+    } catch {
+      this.version = null;
+    }
   }
 
   async loadAudit(): Promise<void> {

@@ -7,7 +7,7 @@ Tauri v2 application (Rust backend, Svelte 5 + TypeScript frontend) that acts as
 | Window | Opens | Content |
 |---|---|---|
 | Approval window | automatically on every new request, or from the tray / dashboard | always on top, centered; one request at a time with a queue indicator ("Request 1 of 3") |
-| Dashboard | at start (not with `--background`), from the tray, or when a second `sesa-gui` is started | sidebar: Approvals, Grants, Agents, Activity, Items, Servers & Accounts, Settings (all described under [Dashboard pages](#dashboard-pages)). A banner "sesad is not running" with a **Start sesad** button appears while the daemon is unreachable. |
+| Dashboard | at start (not with `--background`), from the tray, or when a second `sesa-gui` is started | sidebar: Approvals, Inbox, Grants, Agents, Activity, Items, Servers & Accounts, Settings (all described under [Dashboard pages](#dashboard-pages)). A banner "sesad is not running" with a **Start sesad** button appears while the daemon is unreachable. |
 
 The approval window is never destroyed: after a decision, or when closed with the window button, it is hidden and reused (the page is reloaded when it is shown again, so no state of the previous request is left). Tray tooltip, menu text and icon are only updated when the pending count or the connection state changes. Both measures target `Gtk-CRITICAL: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed` messages seen on the desktop when the webview window was opened/destroyed. The cause could not be reproduced headless (Xvfb has no tray host or compositor), so the fix is unverified; if the message still appears it originates in WebKitGTK or the tray dependencies and is harmless.
 
@@ -98,7 +98,7 @@ Every new request raises a desktop notification "`<agent>` requests `<item>`" an
 
 ## Connection
 
-The GUI connects as approver (`ClientKind::Gui`) and subscribes to events. If `sesad` is not running it shows the disconnected state and retries with backoff (1 s after a lost connection, then 2, 4 and every 8 s). **Start sesad** spawns `sesad --foreground` (found in `~/bin`, then `PATH`) detached in its own process group; it keeps running when the GUI quits. Secret values never reach the frontend: there is no command that returns them.
+The GUI connects as approver (`ClientKind::Gui`) and subscribes to events. If `sesad` is not running it shows the disconnected state and retries with backoff (1 s after a lost connection, then 2, 4 and every 8 s). At startup the GUI starts `sesad` itself if nothing answers (autostart, once; see [operations](operations.md#autostart-p28); disabled by `autostart_daemon = false` / `SESA_NO_AUTOSTART=1`). **Start sesad** spawns `sesad --foreground` (found in `~/bin`, then `PATH`) detached in its own process group; it keeps running when the GUI quits. The reverse direction: when an approval is pending and no approver client is connected, `sesad` starts `sesa-gui` (needs `WAYLAND_DISPLAY`/`DISPLAY` in the daemon environment, a daemon autostarted from a terminal inherits it; `[gui] autostart_on_approval = false` disables it). Secret values never reach the frontend: there is no command that returns them.
 
 ## Architecture
 
@@ -114,7 +114,7 @@ Rust (crates/sesa-gui)
   windows.rs   dashboard/approval windows (one bundle, view chosen by an init script)
 ```
 
-Commands: `connection`, `status`, `list_pending`, `approval_context`, `decide`, `list_grants`, `revoke`, `update_grant`, `list_agents`, `audit_tail`, `list_items`, `lock`, `mapping_parse|build|suggest`, `start_sesad`, `open_dashboard|approval`, `close_approval`, `app_info`; P2.2 (module `pages.rs`): `pick_output`, `profile_list|load|save|delete`, `agent_set_renew`, `agent_remove`, `servers_list`, `server_probe|add|edit|remove`, `account_add|edit|remove`, `login_start|input|cancel`, `open_url` (http/https only), `autostart_get|set`, `settings_info`. Events to the frontend: `sesa://connection`, `sesa://pending`, `sesa://login` (prompt kinds only, no secrets), `sesa://event` (daemon events: `NewApprovalRequest`, `ApprovalResolved`, `GrantChanged`, `LockStateChanged`, `Audit`).
+Commands: `inbox_list`, `placement_options`, `inbox_place`, `inbox_discard` (P2.7b), `connection`, `status`, `list_pending`, `approval_context`, `decide`, `list_grants`, `revoke`, `update_grant`, `list_agents`, `audit_tail`, `list_items`, `lock`, `mapping_parse|build|suggest`, `start_sesad`, `open_dashboard|approval`, `close_approval`, `app_info`; P2.2 (module `pages.rs`): `pick_output`, `profile_list|load|save|delete`, `agent_set_renew`, `agent_remove`, `servers_list`, `server_probe|add|edit|remove`, `account_add|edit|remove`, `login_start|input|cancel`, `open_url` (http/https only), `autostart_get|set`, `settings_info`. Events to the frontend: `sesa://connection`, `sesa://pending`, `sesa://login` (prompt kinds only, no secrets), `sesa://event` (daemon events: `NewApprovalRequest`, `ApprovalResolved`, `GrantChanged`, `LockStateChanged`, `Audit`).
 
 Options: `sesa-gui [--background] [--version] [--help]`; environment as for `sesa` (`SESA_SOCKET`, `SESA_STATE_DIR`, `SESA_CONFIG`).
 
@@ -130,9 +130,19 @@ scripts/build.sh --with-gui      # everything in one release folder
 
 Frontend development: `cd crates/sesa-gui/ui && npm ci && npm test` (inside the container, or with a local Node.js; `node_modules` is bind-mounted from the cache by the script).
 
-## Inbox (planned)
+## Inbox page
 
-The inbox for agent-created secrets (`inbox_list`, `inbox_place`, `inbox_discard`, `placement_options`, event `inbox_changed`; [ADR 0009](adr/0009-agent-created-secrets-and-inbox.md)) is available on the CLI (`sesa inbox`); the GUI inbox page and place dialog come in a later package.
+Dashboard page **Inbox** (P2.7b; reference behaviour `sesa inbox`, [cli.md](cli.md), [ADR 0009](adr/0009-agent-created-secrets-and-inbox.md)). The sidebar badge shows the number of open entries; the list reloads live on the daemon event `inbox_changed`. Values never reach the GUI: the page shows names, proposals and `secret_id`s only.
+
+- **List:** agent (and project of its pairing), purpose, target (pill `new item` or `existing item`, item name, field and the number of proposed custom fields), origin pill (`generated`, `captured` green; `agent-supplied` in warning style with "was in model context"), creation time; **Review...** (opens the place dialog; also a row click) and **Discard**. Search over agent, purpose, item and origin. The empty state explains what the inbox is and how entries appear.
+- **New item (place dialog):** account (only accounts that are unlocked, from `placement_options`), vault (Personal or an organization), collections (checkbox list with search above 6 entries; only collections the user can write to; at least one is required for an organization), folder (select with search above 5 folders, "(no folder)"; an unknown folder from the agent's hint is offered as "Create folder ..." and sent with `create_folder`), name, username, URIs (one per line, match types of the proposal are kept), notes and custom fields (text/boolean; values editable, extra fields can be added). The agent's placement hints preselect account, organization, collections and folder (matched by name or id, case-insensitive). The secret field is listed by name with its `secret_id` and origin. Validation is inline (name, collections, whitespace in URIs, duplicate/reserved field names); only edits that differ from the proposal are sent (`Placement.edits`). Server errors are shown inline and keep the dialog open.
+- **Existing item:** shows the target item with its path (account / vault / collection) and the change: "replaces `password` (old value kept in password history)" (needs the confirmation checkbox) or "adds field `api_token`". The target item is not touched until **Write value**.
+- **Discard** (list and dialog) asks for confirmation: the staged value is deleted permanently and the agent's grants for it are revoked.
+- Rust commands (module `commands.rs`): `inbox_list`, `placement_options`, `inbox_place`, `inbox_discard` (thin wrappers over `sesa-client`). Logic (labels, diff text, form prefill/validation/request building) is in `ui/src/lib/inbox.ts` with vitest tests. A new inbox entry (`inbox_changed` with an unseen secret id) triggers a desktop notification "sesa: new secret in inbox (<agent>)" (agent name only, never a value); the tray tooltip appends the number of open inbox entries.
+
+## Daemon version banner
+
+When `daemon_version_status` reports a mismatch between the running `sesad` and this GUI (for example after an upgrade while the old daemon keeps running), the dashboard shows the banner "sesad is outdated" with the two versions and a **Restart daemon** button (`restart_daemon`). Restarting locks all accounts: unlock them again afterwards. The Rust side: `daemon_version_status` returns `{daemon_version, gui_version, mismatch}` (versions as reported in the handshake / `sesa_core::version::current()`), `restart_daemon` stops the daemon gracefully (`SIGTERM`), waits for it to exit and starts the installed `sesad`; the connection loop reconnects on its own.
 
 ## Not yet verified / open
 

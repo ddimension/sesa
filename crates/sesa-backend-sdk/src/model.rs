@@ -36,7 +36,7 @@ pub struct CollInfo {
 }
 
 /// Lookup tables used while building items.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Ctx {
     pub orgs: HashMap<Uuid, String>,
     pub collections: HashMap<Uuid, CollInfo>,

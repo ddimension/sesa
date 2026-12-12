@@ -8,7 +8,12 @@ import type { AccountInput, Api, Unsubscribe } from './api';
 import type {
   AccountStatus,
   AgentInfo,
+  AccountPlacements,
   ApprovalContext,
+  DaemonVersionStatus,
+  InboxEntry,
+  PlacedItem,
+  Placement,
   AuditEvent,
   AuditKind,
   CallerContext,
@@ -235,6 +240,91 @@ const SETTINGS: SettingsView = {
   protocol_version: 1,
 };
 
+// --- inbox (P2.7b): all variants, placement options with a read-only collection ---------------
+const SW_ACCOUNT = 'personal-account-with-long-id';
+const sec = (n: number, selector: string, origin: InboxEntry['secret']['origin'], item_name: string, purpose: string) => ({
+  secret_id: `0190aa00-0000-7000-8000-00000000000${n}`,
+  selector,
+  account: SW_ACCOUNT,
+  item_id: `inbox-item-${n}`,
+  item_name,
+  status: 'inbox' as const,
+  origin,
+  purpose,
+  created: `2026-12-10T0${n}:15:00Z by ${n === 1 ? 'claude-code@customer-analytics-platform' : 'agent-' + n}`,
+  grant_id: `grant-${n}`,
+});
+const INBOX_ENTRIES = (): InboxEntry[] => [
+  {
+    secret: sec(1, 'password', 'generated', 'Core switch sw-core-01 admin', 'New admin password for the core switch sw-core-01 after the firmware upgrade; the old password is shared with the whole network team.'),
+    kind: 'new',
+    agent_id: AGENTS[0].id,
+    agent_name: AGENTS[0].display_name,
+    hints: { org: 'Infra Team', collections: ['Switches', 'Core network'], folder: 'Network' },
+    proposal: {
+      name: 'Core switch sw-core-01 admin',
+      kind: 'login',
+      username: 'admin',
+      uris: [{ uri: 'ssh://sw-core-01.dc1.example.invalid', match_type: 'host' }, { uri: 'https://sw-core-01.dc1.example.invalid/ui' }],
+      notes: 'Rotated by an agent.\nRack B4, port channel 12.',
+      fields: [
+        { name: 'site', value: 'dc1-frankfurt-with-a-long-site-name-for-layout-tests', kind: 'text' },
+        { name: 'managed', value: 'true', kind: 'boolean' },
+      ],
+      hints: { org: 'Infra Team', collections: ['Switches', 'Core network'], folder: 'Network' },
+    },
+  },
+  {
+    secret: sec(2, 'field:api_token', 'captured', 'NetBox API token (ingestion pipeline)', 'Token created by the netbox CLI for the ingestion pipeline.'),
+    kind: 'new',
+    agent_id: AGENTS[1].id,
+    agent_name: AGENTS[1].display_name,
+    proposal: { name: 'NetBox API token (ingestion pipeline)', kind: 'login', username: 'ingestion', uris: [{ uri: 'https://netbox.example.invalid' }], fields: [{ name: 'scope', value: 'read-only', kind: 'text' }] },
+  },
+  {
+    secret: sec(3, 'totp', 'agent_supplied', 'Hosting portal TOTP seed', 'Seed of the hosting portal account, pasted from the setup page by the agent.'),
+    kind: 'new',
+    agent_id: AGENTS[2].id,
+    agent_name: AGENTS[2].display_name,
+    hints: { account: 'work' },
+    proposal: { name: 'Hosting portal TOTP seed', kind: 'login', username: 'ops@example.invalid', uris: [{ uri: 'https://portal.hosting.example.invalid' }], hints: { account: 'work' } },
+  },
+  {
+    secret: { ...sec(4, 'field:token', 'generated', 'NetBox (production) / token', 'Rotate the NetBox API token every 90 days.'), item_id: 'nb-1' },
+    kind: 'existing',
+    agent_id: AGENTS[3].id,
+    agent_name: AGENTS[3].display_name,
+    target: 'NetBox (production) / token',
+    target_item: `vw://vault.example.invalid/${SW_ACCOUNT}/org/nb-1`,
+    target_field: 'field:token',
+  },
+  {
+    secret: { ...sec(5, 'field:api_token', 'captured', 'Core switch / api_token', 'REST API token of the core switch, created with the vendor CLI.'), item_id: 'sw-1' },
+    kind: 'existing',
+    agent_id: AGENTS[4].id,
+    agent_name: AGENTS[4].display_name,
+    target: 'Core switch / api_token',
+    target_item: 'vw://vault.example.invalid/work/personal/sw-1',
+    target_field: 'field:api_token',
+  },
+];
+const PLACEMENTS: AccountPlacements[] = [
+  {
+    account: SW_ACCOUNT,
+    folders: [{ id: 'f-net', name: 'Network' }, { id: 'f-hosting', name: 'Hosting and domains with a rather long folder name' }, ...Array.from({ length: 6 }, (_, i) => ({ id: `f-${i}`, name: `Folder ${i + 1}` }))],
+    orgs: [{ id: 'o-infra', name: 'Infra Team' }, { id: 'o-fin', name: 'Finance' }],
+    collections: [
+      { id: 'c-sw', org_id: 'o-infra', name: 'Switches', writable: true },
+      { id: 'c-core', org_id: 'o-infra', name: 'Core network', writable: true },
+      { id: 'c-fw', org_id: 'o-infra', name: 'Firewalls', writable: true },
+      { id: 'c-ro', org_id: 'o-infra', name: 'Vendor access (read only)', writable: false },
+      { id: 'c-pay', org_id: 'o-fin', name: 'Payment providers', writable: true },
+      { id: 'c-fro', org_id: 'o-fin', name: 'Audit (read only)', writable: false },
+    ],
+  },
+  { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org' }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }] },
+];
+
 export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; page: string | null; theme: string | null } {
   const q = new URLSearchParams(location.search);
   const k = q.get('kind') as MockKind | null;
@@ -248,6 +338,8 @@ export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; 
 
 export class MockApi implements Api {
   private p = mockParams();
+  private inbox = INBOX_ENTRIES();
+  private q = new URLSearchParams(location.search);
   private noop = async (): Promise<Unsubscribe> => () => {};
   connection = async (): Promise<ConnState> => ({ state: 'connected' });
   status = async (): Promise<AccountStatus[]> =>
@@ -266,7 +358,7 @@ export class MockApi implements Api {
     }));
     const f = (selector: string, secret = false) => ({ selector, label: selector, secret });
     out.push(
-      { account: ITEM.account, item: { ...ITEM.item, id: 'nb-1', name: 'NetBox (production)', fields: [f('username'), f('password', true), f('field:token', true), f('field:base_url')] } },
+      { account: ITEM.account, item: { ...ITEM.item, id: 'nb-1', name: 'NetBox (production)', scope: { org: { org: 'Infra Team', collection: 'Switches' } }, fields: [f('username'), f('password', true), f('field:token', true), f('field:base_url')] } },
       { account: 'work', item: { ...ITEM.item, id: 'sw-1', name: 'Core switch', fields: [f('username'), f('password', true)] } },
     );
     return out;
@@ -347,6 +439,25 @@ export class MockApi implements Api {
   settingsInfo = async (): Promise<SettingsView> => SETTINGS;
   autostartSet = async (): Promise<void> => {};
   startDaemon = async (): Promise<void> => {};
+  // `?mismatch` shows the version banner; restarting clears it.
+  private mismatch = new URLSearchParams(location.search).has('mismatch');
+  daemonVersionStatus = async (): Promise<DaemonVersionStatus> => ({ daemon_version: this.mismatch ? '0.9.1' : '0.0.0-mock', gui_version: '0.0.0-mock', mismatch: this.mismatch });
+  restartDaemon = async (): Promise<void> => {
+    this.mismatch = false;
+  };
+  inboxList = async (): Promise<InboxEntry[]> => (this.q.has('emptyinbox') ? [] : this.inbox.slice());
+  placementOptions = async (account?: string): Promise<AccountPlacements[]> => PLACEMENTS.filter((p) => !account || p.account === account);
+  // `?placeerror` makes every placement fail (server error shown inline).
+  inboxPlace = async (secretId: string, placement: Placement): Promise<PlacedItem> => {
+    if (this.q.has('placeerror')) throw new Error('conflict: collection "Switches" is no longer writable for this account');
+    const e = this.inbox.find((x) => x.secret.secret_id === secretId);
+    if (!e) throw new Error('unknown_secret: no inbox entry with this id');
+    this.inbox = this.inbox.filter((x) => x !== e);
+    return { account: placement.account ?? e.secret.account, item_id: e.secret.item_id, item_name: placement.edits?.name ?? e.proposal?.name ?? e.secret.item_name };
+  };
+  inboxDiscard = async (secretId: string): Promise<void> => {
+    this.inbox = this.inbox.filter((x) => x.secret.secret_id !== secretId);
+  };
   openDashboard = async (): Promise<void> => {};
   openApproval = async (): Promise<void> => {};
   onEvent = async (_cb: unknown) => this.noop();

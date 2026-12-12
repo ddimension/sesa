@@ -1,9 +1,11 @@
 //! Tauri application: tray, notifications, windows, event forwarding.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sesa_client::proto::{Event, PendingApproval};
+use sesa_core::ids::SecretId;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -31,8 +33,12 @@ struct TauriSink {
     tray: Mutex<Option<TrayParts>>,
     connected: AtomicBool,
     pending: AtomicUsize,
-    /// (pending, connected) last applied to the tray; updates only on real changes.
-    shown: Mutex<Option<(usize, bool)>>,
+    /// (pending, connected, inbox entries) last applied to the tray; updates only on changes.
+    shown: Mutex<Option<(usize, bool, usize)>>,
+    /// Open inbox entries (mentioned in the tray tooltip).
+    inbox_total: AtomicUsize,
+    /// Secret ids of the inbox entries already seen (`None` until the first fetch).
+    inbox_known: Mutex<Option<HashSet<SecretId>>>,
 }
 
 fn log(msg: &str) {
@@ -45,13 +51,18 @@ impl TauriSink {
         let Some(t) = guard.as_ref() else { return };
         let n = self.pending.load(Ordering::SeqCst);
         let connected = self.connected.load(Ordering::SeqCst);
+        let inbox = self.inbox_total.load(Ordering::SeqCst);
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
-        if *shown == Some((n, connected)) {
+        if *shown == Some((n, connected, inbox)) {
             return;
         }
-        *shown = Some((n, connected));
+        *shown = Some((n, connected, inbox));
         drop(shown);
-        let _ = t.tray.set_tooltip(Some(tooltip(n, connected)));
+        let mut tip = tooltip(n, connected);
+        if inbox > 0 {
+            tip = format!("{tip} - {inbox} in inbox");
+        }
+        let _ = t.tray.set_tooltip(Some(tip));
         let _ = t.pending_item.set_text(pending_label(n));
         let _ = t.reopen_item.set_enabled(n > 0);
         // Linux AppIndicator shows no tooltip; the title is the visible count.
@@ -64,6 +75,46 @@ impl TauriSink {
         }
     }
 
+    /// Fetches the inbox; with `notify`, shows a notification for every entry not seen before
+    /// (agent name only, never a value). Without `notify` it only records the baseline.
+    fn check_inbox(&self, notify: bool) {
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(core) = app.try_state::<Arc<Core>>() else {
+                return;
+            };
+            let Ok(client) = core.client() else { return };
+            let Ok(entries) = client.inbox_list().await else {
+                return;
+            };
+            let Some(sink) = app.try_state::<Arc<TauriSink>>() else {
+                return;
+            };
+            let now: HashSet<SecretId> = entries.iter().map(|e| e.secret.secret_id).collect();
+            let known = sink
+                .inbox_known
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .replace(now);
+            sink.inbox_total.store(entries.len(), Ordering::SeqCst);
+            if notify && let Some(known) = known {
+                for e in entries
+                    .iter()
+                    .filter(|e| !known.contains(&e.secret.secret_id))
+                {
+                    let agent: String = e.agent_name.chars().filter(|c| !c.is_control()).collect();
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title("sesa: new secret in inbox")
+                        .body(format!("sesa: new secret in inbox ({agent})"))
+                        .show();
+                }
+            }
+            sink.refresh_tray();
+        });
+    }
+
     fn on_main<F: FnOnce(&AppHandle) + Send + 'static>(&self, f: F) {
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || f(&app));
@@ -73,7 +124,10 @@ impl TauriSink {
 impl UiSink for TauriSink {
     fn connection(&self, state: &ConnState) {
         match state {
-            ConnState::Connected => log("connected to sesad"),
+            ConnState::Connected => {
+                log("connected to sesad");
+                self.check_inbox(false);
+            }
             ConnState::Disconnected { error, .. } => log(&format!("sesad unavailable: {error}")),
             ConnState::Connecting => {}
         }
@@ -112,6 +166,9 @@ impl UiSink for TauriSink {
 
     fn event(&self, ev: &Event) {
         let _ = self.app.emit("sesa://event", ev);
+        if matches!(ev, Event::InboxChanged) {
+            self.check_inbox(true);
+        }
     }
 }
 
@@ -176,10 +233,16 @@ pub fn run(background: bool) {
             commands::audit_tail,
             commands::list_items,
             commands::lock,
+            commands::inbox_list,
+            commands::placement_options,
+            commands::inbox_place,
+            commands::inbox_discard,
             commands::mapping_parse,
             commands::mapping_build,
             commands::mapping_suggest,
             commands::start_sesad,
+            commands::daemon_version_status,
+            commands::restart_daemon,
             commands::open_dashboard,
             commands::open_approval,
             commands::close_approval,
@@ -215,7 +278,10 @@ pub fn run(background: bool) {
                 connected: AtomicBool::new(false),
                 pending: AtomicUsize::new(0),
                 shown: Mutex::new(None),
+                inbox_total: AtomicUsize::new(0),
+                inbox_known: Mutex::new(None),
             });
+            app.manage(sink.clone());
             // The tray is optional (GNOME without the AppIndicator extension, no D-Bus):
             // notification and windows work without it.
             if let Err(e) = build_tray(&handle, &sink) {
@@ -226,7 +292,14 @@ pub fn run(background: bool) {
             let core = Core::new(paths, sink);
             app.manage(core.clone());
             app.manage(Arc::new(Logins::default()));
-            tauri::async_runtime::spawn(core.run());
+            let starter = core.clone();
+            tauri::async_runtime::spawn(async move {
+                // Start sesad if it is not running (config `autostart_daemon`, once at startup).
+                if let Err(e) = sesa_client::daemon::ensure_running(&starter.paths).await {
+                    log(&format!("cannot start sesad automatically: {e}"));
+                }
+                core.run().await;
+            });
             if !background {
                 windows::open_dashboard(&handle)?;
             }

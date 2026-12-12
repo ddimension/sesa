@@ -25,7 +25,7 @@ Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `S
 
 ## Installation (`scripts/install.sh [--ci]`)
 
-Usage: `scripts/install.sh [--ci] [--desktop]`. Copies `sesa`, `sesad` and, if present, `sesa-gui` from `$SESA_RELEASE_ROOT/latest/<platform>/` atomically to `~/bin` (temporary file `.name.tmp.$$`, `chmod 755`, `mv -f`). If `sesad` is running (`pgrep -u "$USER" -x sesad`), only a notice is printed; restart via systemd --user follows later. `sesa-gui` is installed as well if it was built (see below).
+Usage: `scripts/install.sh [--ci] [--desktop]`. Copies `sesa`, `sesad` and, if present, `sesa-gui` from `$SESA_RELEASE_ROOT/latest/<platform>/` atomically to `~/bin` (temporary file `.name.tmp.$$`, `chmod 755`, `mv -f`). After copying, `~/bin/sesa --json daemon status` tells whether a `sesad` runs with a different version than the installed one. Interactively (terminal, no `--ci`) the script then asks "Restart it now? [y/N]" and runs `~/bin/sesa daemon restart` on `y` (this locks all accounts). With `--ci` or without a terminal it only prints the hint; it never restarts automatically in `--ci` mode. `sesa-gui` is installed as well if it was built (see below).
 
 ## GUI build (`scripts/build-gui.sh`)
 
@@ -64,7 +64,7 @@ sesad --version | -h | --help
 - `--config`: default `$XDG_CONFIG_HOME/sesa/config.toml`; a missing file means no accounts (with `--mock`: one built-in mock account `mock`).
 - `--state-dir`, `--socket`: override `[paths]` and the XDG defaults (`$XDG_STATE_HOME/sesa/`, `$XDG_RUNTIME_DIR/sesa/sesad.sock`).
 - `--mock`: in-memory mock backend with demo items (`demo-login`, `org-item`, `readonly-item`; master password `mock-master-password`). Without `--mock`, `sesad` uses the real Vaultwarden backend (`SdkFactory` -> `sesa-backend-sdk`, cargo feature `sdk`, on by default); accounts start locked and are unlocked with `sesa login`.
-- `--foreground`: the only mode in Phase 1 (accepted for forward compatibility). Log level via `RUST_LOG=error|warn|info|debug` (default `info`).
+- `--foreground`: the only mode (accepted for forward compatibility; there is no `--daemonize`, the spawner detaches the process, see below). Log level via `RUST_LOG=error|warn|info|debug` (default `info`).
 - Auto-lock (Linux, `[lock]` in `config.toml`): `on_screen_lock = true` (logind `Lock`/`LockedHint`, GNOME/freedesktop/KDE screen saver `ActiveChanged(true)`), `on_sleep = true` (`PrepareForSleep(true)`), `idle_lock_secs = 0` (`0` = off; lock after that many seconds without an access). The daemon locks all accounts (backends zeroize their keys), audits `locked` with the cause and pushes `lock_state_changed`. Grants stay valid; unlock again with `sesa login`. Without D-Bus (headless, no session bus) the daemon logs one warning and continues without screen-lock/sleep locking; the idle lock still works. Changes apply on `SIGHUP`.
 - Agent keys: `sesa pair` stores Ed25519 agent keys in `$XDG_CONFIG_HOME/sesa/agents/<name>.key` (directory 0700, files 0600; back up or delete like any private key; deleting the file makes the agent unusable until re-paired, `sesa agents remove` revokes it server side).
 - Signals: `SIGTERM`/`SIGINT` lock all accounts, remove the socket and exit; `SIGHUP` reloads `config.toml`.
@@ -119,6 +119,22 @@ Profiles (item + mapping) live in `$XDG_CONFIG_HOME/sesa/profiles/<name>.toml` (
 
 Edit `config.toml` (add/remove `[[instance]]`/`[[account]]`) and send `SIGHUP` (`pkill -HUP sesad` or `systemctl --user reload sesad`). The result is logged. An invalid file is rejected and the running configuration stays. New accounts start locked (log in via an approver client). Removed accounts are locked and dropped; their grants remain stored but access is denied with "account is not configured" until the account is configured again. Changing an instance URL or an account definition counts as remove + add (the account is locked afterwards). The daemon remembers the config path even if the file did not exist at start, so a file created later (e.g. by `sesa server add` or the GUI) is picked up on the next reload; a missing file reloads as an empty configuration.
 
+### Autostart (P2.8)
+
+Clients start the daemon themselves, so nothing has to be launched by hand: `sesa` commands that talk to the daemon, `sesa mcp`, `sesa run`, `sesa pair` and `sesa-gui` (once at startup) check the socket and, if nothing answers, spawn `sesad --foreground --socket S --state-dir D --config C` with the resolved paths. The `sesad` binary is looked up in `SESA_SESAD_BIN`, then next to the current executable, then in `PATH`.
+
+- Detaching: the child gets its own session (`setsid` in a `pre_exec` hook, no controlling terminal, survives the terminal and the starting process), `umask 077`, stdin `/dev/null`, inherited descriptors above 2 are closed on exec, stdout and stderr are appended to `$XDG_STATE_HOME/sesa/sesad.log` (mode 0600, `<state dir>/sesad.log`). The log is rotated when a start finds it larger than 10 MiB (`sesad.log` becomes `sesad.log.1`, one old file is kept). Log lines carry no escape codes when stdout is not a terminal.
+- Race safety: check and spawn happen under an exclusive `flock` on `$XDG_RUNTIME_DIR/sesa/spawn.lock` (waiting clients re-check the socket after getting the lock), and `sesad` itself refuses a second instance on the same socket.
+- The client waits up to 5 s for the socket. On failure it reports the reason (binary not found, early exit with the log path) and the command then fails with the usual "unreachable" error (exit 4).
+- Disable with `autostart_daemon = false` (top level of `config.toml`, default true) or `SESA_NO_AUTOSTART=1` (any value except empty/`0`). `sesa daemon start` ignores both switches.
+- The daemon inherits the environment of the client that started it (also `WAYLAND_DISPLAY`/`DISPLAY`, relevant for the GUI on demand below). A daemon started by systemd or at boot usually has no display and never launches the GUI.
+
+GUI on demand: when an approval request becomes pending (access, pairing, multi, pick) and no approver client with an event subscription is connected (GUI or `sesa approve`), `sesad` starts `sesa-gui` (next to its own binary, else `PATH`) in its own process group if `WAYLAND_DISPLAY` or `DISPLAY` is set in its environment. A running or recently launched GUI is not started again (backoff 30 s). Switch off with `[gui] autostart_on_approval = false`.
+
+Version check: the daemon reports its build version (`0.0.1`, or `0.0.1+<git id>` when built with `scripts/build.sh`, which sets `SESA_BUILD_ID`) in the handshake. Clients compare it with their own; `sesa` prints `sesa: warning: sesad X is running, installed is Y - restart it with `sesa daemon restart``, `sesa mcp` logs the same to stderr only (never to the agent), the GUI shows the banner. `SESA_TEST_VERSION` overrides the reported/own version for tests only.
+
+Restarting (`sesa daemon restart`) sends `SIGTERM` (graceful: all accounts are locked, the socket is removed), waits up to 10 s, then spawns the installed `sesad`. Accounts must be unlocked again afterwards.
+
 ### systemd user unit
 
 `contrib/systemd/sesad.service` (not installed by any script). Install manually:
@@ -128,4 +144,4 @@ install -Dm644 contrib/systemd/sesad.service ~/.config/systemd/user/sesad.servic
 systemctl --user daemon-reload && systemctl --user enable --now sesad
 ```
 
-The unit needs `sesad` in `~/bin` (see `scripts/install.sh`).
+The unit needs `sesad` in `~/bin` (see `scripts/install.sh`). systemd is optional since P2.8: with the unit running, the socket answers and clients never autostart a second daemon (set `autostart_daemon = false` if you want a failing unit to be visible instead of being replaced by an autostarted one). A daemon started by the unit has no display, so the GUI on demand does not apply to it.

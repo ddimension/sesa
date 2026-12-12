@@ -125,6 +125,10 @@ pub enum Command {
     #[command(subcommand)]
     Account(AccountCmd),
 
+    /// Control the daemon: status, start, stop, restart
+    #[command(subcommand)]
+    Daemon(DaemonCmd),
+
     // ---- agent ----
     /// Pair this agent with the daemon (waits for approval)
     Pair(PairArgs),
@@ -575,6 +579,18 @@ pub enum SsoMode {
     Auto,
     True,
     False,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DaemonCmd {
+    /// Show whether sesad runs, its pid and version (and whether it differs from this `sesa`)
+    Status,
+    /// Start sesad detached (log: <state dir>/sesad.log)
+    Start,
+    /// Stop sesad gracefully (locks all accounts; approver)
+    Stop,
+    /// Stop sesad (if running) and start the installed version (approver)
+    Restart,
 }
 
 #[derive(Subcommand, Debug)]

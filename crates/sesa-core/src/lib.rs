@@ -12,6 +12,7 @@ pub mod policy;
 pub mod secret;
 pub mod selector;
 pub mod token;
+pub mod version;
 
 /// Default renewal interval of the token lease in seconds (1 h).
 pub const DEFAULT_RENEW_SECS: u64 = 3600;

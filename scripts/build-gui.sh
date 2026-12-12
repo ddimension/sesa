@@ -80,6 +80,7 @@ TTY=(); [ -t 1 ] && [ "$CI" -eq 0 ] && TTY=(-t)
 docker run --rm "${TTY[@]}" -u "$(id -u):$(id -g)" \
   -e HOME=/tmp -e CARGO_HOME="$R/cache/cargo-home" -e CARGO_TARGET_DIR="$GUI_TARGET" \
   -e npm_config_cache="$R/cache/npm" -e CI=true \
+  -e SESA_BUILD_ID="${HASH:-}" \
   -e SESA_GUI_PROFILE="$PROFILE" -e SESA_GUI_CARGO_FLAGS="$CARGO_FLAGS" -e SESA_GUI_LOCKED="$LOCKED" \
   -v "$PROJECT_DIR:$PROJECT_DIR" -v "$R:$R" \
   -v "$UI_MODULES:$PROJECT_DIR/crates/sesa-gui/ui/node_modules" \

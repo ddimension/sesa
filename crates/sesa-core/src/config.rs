@@ -201,9 +201,29 @@ impl Dirs {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// GUI integration of the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuiConfig {
+    /// `sesad` starts `sesa-gui` when an approval becomes pending and no approver client is
+    /// connected (needs a graphical session in the daemon's environment).
+    pub autostart_on_approval: bool,
+}
+
+impl Default for GuiConfig {
+    fn default() -> Self {
+        Self {
+            autostart_on_approval: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// `sesa`, `sesa mcp`, `sesa run` and `sesa-gui` start `sesad` themselves when it is not
+    /// running (default true; `SESA_NO_AUTOSTART=1` also disables it).
+    pub autostart_daemon: bool,
     #[serde(rename = "instance")]
     pub instances: Vec<InstanceConfig>,
     #[serde(rename = "account")]
@@ -212,7 +232,24 @@ pub struct Config {
     pub mirror: MirrorConfig,
     pub lock: LockConfig,
     pub inbox: InboxConfig,
+    pub gui: GuiConfig,
     pub paths: Paths,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            autostart_daemon: true,
+            instances: Vec::new(),
+            accounts: Vec::new(),
+            policy: Policy::default(),
+            mirror: MirrorConfig::default(),
+            lock: LockConfig::default(),
+            inbox: InboxConfig::default(),
+            gui: GuiConfig::default(),
+            paths: Paths::default(),
+        }
+    }
 }
 
 impl Config {
@@ -329,6 +366,17 @@ url = "http://b.example"
 
     fn with(extra: &str) -> Result<Config, ConfigError> {
         Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn autostart_defaults_and_overrides() {
+        let c = Config::from_toml_str("").unwrap();
+        assert!(c.autostart_daemon && c.gui.autostart_on_approval);
+        let c = Config::from_toml_str(
+            "autostart_daemon = false\n[gui]\nautostart_on_approval = false\n",
+        )
+        .unwrap();
+        assert!(!c.autostart_daemon && !c.gui.autostart_on_approval);
     }
 
     #[test]

@@ -1,0 +1,111 @@
+//! `sesa daemon status|start|stop|restart`.
+
+use std::time::Duration;
+
+use sesa_client::daemon::{self, Autostart};
+use sesa_core::version;
+
+use super::print_json;
+use crate::cli::DaemonCmd;
+use crate::ctx::{CliError, Ctx, EXIT_OK, EXIT_UNREACHABLE, Res};
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub async fn run(ctx: &Ctx, cmd: DaemonCmd) -> Res<u8> {
+    match cmd {
+        DaemonCmd::Status => status(ctx).await,
+        DaemonCmd::Start => start(ctx).await,
+        DaemonCmd::Stop => stop(ctx).await.map(|_| EXIT_OK),
+        DaemonCmd::Restart => {
+            stop(ctx).await?;
+            start(ctx).await
+        }
+    }
+}
+
+async fn status(ctx: &Ctx) -> Res<u8> {
+    let own = version::current();
+    let socket = ctx.paths.socket.display().to_string();
+    let Ok(c) = ctx.pairing("sesa-daemon-status").await else {
+        if ctx.json {
+            print_json(&serde_json::json!({
+                "running": false, "socket": socket, "installed_version": own
+            }))?;
+        } else {
+            println!("sesad is not running (socket {socket})");
+        }
+        return Ok(EXIT_UNREACHABLE);
+    };
+    let warning = c.version_warning();
+    if ctx.json {
+        return print_json(&serde_json::json!({
+            "running": true,
+            "socket": socket,
+            "pid": c.daemon_pid(),
+            "daemon_version": c.daemon_version(),
+            "installed_version": own,
+            "mismatch": warning.is_some(),
+        }));
+    }
+    println!(
+        "sesad is running (pid {}, version {}, socket {socket})",
+        c.daemon_pid().map_or_else(|| "?".into(), |p| p.to_string()),
+        c.daemon_version().unwrap_or("unknown")
+    );
+    if let Some(w) = warning {
+        eprintln!("sesa: warning: {w}");
+    }
+    Ok(EXIT_OK)
+}
+
+async fn start(ctx: &Ctx) -> Res<u8> {
+    match daemon::start(&ctx.paths).await? {
+        Autostart::Spawned(pid) => say(ctx, "started", Some(pid)),
+        _ => say(ctx, "already_running", None),
+    }
+}
+
+fn say(ctx: &Ctx, what: &str, pid: Option<u32>) -> Res<u8> {
+    if ctx.json {
+        return print_json(&serde_json::json!({"result": what, "pid": pid}));
+    }
+    match (what, pid) {
+        ("started", Some(p)) => println!(
+            "sesad started (pid {p}, log {})",
+            daemon::log_path(&ctx.paths.state_dir).display()
+        ),
+        ("already_running", _) => println!("sesad is already running"),
+        _ => println!("sesad {what}"),
+    }
+    Ok(EXIT_OK)
+}
+
+/// Gracefully stops a running daemon (SIGTERM: accounts are locked, socket removed).
+async fn stop(ctx: &Ctx) -> Res<()> {
+    if !daemon::reachable(&ctx.paths.socket).await {
+        if !ctx.json {
+            eprintln!("sesad is not running");
+        }
+        return Ok(());
+    }
+    // Approver role required: only the user may stop the daemon.
+    let c = sesa_client::Client::connect_approver(
+        &ctx.paths.socket,
+        &ctx.paths.state_dir,
+        sesa_client::proto::ClientKind::Cli,
+    )
+    .await?;
+    let pid = c.daemon_pid();
+    c.stop_daemon()?;
+    drop(c);
+    if !daemon::wait_gone(&ctx.paths.socket, pid, STOP_TIMEOUT).await {
+        return Err(CliError::err(format!(
+            "sesad did not stop within {} s",
+            STOP_TIMEOUT.as_secs()
+        )));
+    }
+    if !ctx.json {
+        eprintln!("sesad stopped (accounts locked)");
+    }
+    Ok(())
+}

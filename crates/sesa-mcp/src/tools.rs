@@ -633,10 +633,12 @@ impl State {
             Err(e) => return ToolOut::err(e.to_string()),
         };
         let key = AgentKey::generate();
+        ensure_daemon(&paths).await;
         let c = match Client::connect_pairing(&paths.socket, &name, ClientKind::Mcp).await {
             Ok(c) => c,
             Err(e) => return client_err(e),
         };
+        warn_version(&c);
         let (rid, _code) = match c
             .pair_start_project(
                 &name,
@@ -866,9 +868,11 @@ impl State {
                 tracing::warn!("no usable agent credentials: {e}");
                 ToolOut::err(NO_TOKEN)
             })?;
+        ensure_daemon(&paths).await;
         let c = Client::connect_creds(&paths.socket, &creds, ClientKind::Mcp)
             .await
             .map_err(|e| self.cerr(e))?;
+        warn_version(&c);
         *g = Some(c.clone());
         Ok(c)
     }
@@ -1467,5 +1471,24 @@ fn client_err(e: ClientError) -> ToolOut {
             "The vault is locked. Tell the user to unlock it (`sesa login <account>`) and wait.",
         ),
         _ => ToolOut::err(e.to_string()),
+    }
+}
+
+/// Starts `sesad` when it is not running (autostart enabled); failures go to stderr only.
+async fn ensure_daemon(paths: &sesa_client::Resolved) {
+    match sesa_client::daemon::ensure_running(paths).await {
+        Ok(sesa_client::daemon::Autostart::Spawned(pid)) => {
+            tracing::warn!("sesad was not running; started it (pid {pid})");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("cannot start sesad automatically: {e}"),
+    }
+}
+
+/// Logs a daemon version mismatch to stderr (once). Never forwarded to the agent.
+fn warn_version(c: &Client) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if let Some(w) = c.version_warning() {
+        ONCE.call_once(|| tracing::warn!("{w}"));
     }
 }

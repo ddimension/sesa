@@ -45,6 +45,21 @@ impl Env {
     }
 }
 
+/// Probe login that waits out the test env's login rate limit (burst 10, ~1/min refill):
+/// the e2e script runs many probes, each a separate process with its own login.
+async fn probe_login(a: &SdkBackend, ui: &Ui) {
+    for attempt in 0..8 {
+        match a.login_and_unlock(ui).await {
+            Ok(()) => return,
+            Err(sesa_backend::BackendError::RateLimited { .. }) if attempt < 7 => {
+                eprintln!("probe: rate limited, waiting 20 s");
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            }
+            Err(e) => panic!("probe login failed: {e:?}"),
+        }
+    }
+}
+
 fn alice_url() -> String {
     std::env::var("SESA_VW_URL").unwrap_or_else(|_| "http://localhost:18080".into())
 }
@@ -598,7 +613,7 @@ async fn probe_grant_mirror() {
         password: env.get("VW_ALICE_MASTER_PASSWORD"),
         ..Default::default()
     };
-    a.login_and_unlock(&ui).await.unwrap();
+    probe_login(&a, &ui).await;
     // With SESA_PROBE_AGENT_ID only this agent's field matches (ignores leftovers of earlier runs).
     let prefix = match std::env::var("SESA_PROBE_AGENT_ID") {
         Ok(id) if !id.is_empty() => format!("agent_{agent}_{id}"),
@@ -656,7 +671,7 @@ async fn probe_secret_item() {
         password: env.get("VW_ALICE_MASTER_PASSWORD"),
         ..Default::default()
     };
-    a.login_and_unlock(&ui).await.unwrap();
+    probe_login(&a, &ui).await;
     let items = a.list_items().await.unwrap();
     let metas = a.meta_items().await.unwrap();
     let secret = get("SESA_PROBE_SECRET");

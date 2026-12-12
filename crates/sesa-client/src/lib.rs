@@ -8,6 +8,7 @@ pub mod agent_key;
 pub mod client;
 pub mod config_edit;
 pub mod conntest;
+pub mod daemon;
 pub mod error;
 pub mod exec;
 pub mod fsutil;

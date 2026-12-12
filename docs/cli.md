@@ -8,6 +8,8 @@
 |---|---|
 | `--socket PATH`, `SESA_SOCKET` | daemon socket (default: `[paths].socket`, else `$XDG_RUNTIME_DIR/sesa/sesad.sock`) |
 | `--config PATH`, `SESA_CONFIG` | `config.toml` (default `$XDG_CONFIG_HOME/sesa/config.toml`) |
+| `SESA_NO_AUTOSTART=1`, config `autostart_daemon = false` | do not start `sesad` automatically when it is not running (default: autostart, see [operations](operations.md#autostart-p28)) |
+| `SESA_SESAD_BIN` | `sesad` binary for the autostart (default: next to `sesa`, then `PATH`) |
 | `SESA_STATE_DIR` | state directory holding `approver.key` (default: `[paths].state_dir`, else `$XDG_STATE_HOME/sesa`) |
 | `--json` | machine-readable JSON on stdout, errors as JSON on stderr, no interactive prompts |
 | `--key-file F`, `--agent NAME`, `SESA_AGENT` | Ed25519 agent key: file, or `<config dir>/sesa/agents/NAME.key` (mode 0600). Default method since P2.3a. |
@@ -29,6 +31,10 @@ A mapped field that is empty or does not exist is rejected immediately, before a
 
 `sesa run` returns the exit code of the child once it started (128+n if killed by signal n; 126/127 if it cannot be executed). Codes 3-6 can then also come from the child; sesa's own messages go to stderr.
 
+## Daemon autostart and version warning
+
+Every command that talks to the daemon (approver and agent commands, `sesa run`, `sesa pair`, `sesa mcp`) starts `sesad` first when nothing answers on the socket (details and switches in [operations](operations.md#autostart-p28)); `sesa: sesad was not running; started it (pid N, log ...)` goes to stderr. If the running daemon reports a different version than this `sesa`, one line `sesa: warning: sesad X is running, installed is Y - restart it with `sesa daemon restart`` is printed to stderr per invocation; `sesa mcp` writes it to its stderr log only.
+
 ## Approver commands
 
 | Command | Description |
@@ -36,6 +42,10 @@ A mapped field that is empty or does not exist is rejected immediately, before a
 | `status` | accounts with state, number of pending requests |
 | `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it |
 | `lock [account]` | lock one or all accounts |
+| `daemon status` | whether `sesad` runs, its pid and version; warns if the version differs from this `sesa` (exit 4 if not running; `--json`: `running`, `pid`, `daemon_version`, `installed_version`, `mismatch`) |
+| `daemon start` | start `sesad` detached (log `<state dir>/sesad.log`), also if autostart is disabled |
+| `daemon stop` | graceful stop (approver): locks all accounts, removes the socket, waits up to 10 s |
+| `daemon restart` | `stop` (if running) and `start` with the installed binary (approver); accounts must be unlocked again |
 | `approve` | interactive approver (needs a terminal), see below |
 | `pending` | pending requests |
 | `decide <id> --approve\|--deny [--duration D] [--renew R] [--mapping M] [--note N] [--output-mode masked\|exit-code-only\|none] [--command-pattern GLOB]` | headless decision (`--output-mode`: what the agent may see of command output; `--command-pattern`: bind the grant to commands matching the glob, see below); durations `once`, `15m`, `1h`, `8h`, `1d`, `7d`, `30d`, `unlimited`; default `1h`; reprompt items need `--note reprompt-confirmed` |

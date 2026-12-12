@@ -47,7 +47,22 @@ if [ "$DESKTOP" -eq 1 ]; then
   [ "$CI" -eq 1 ] || echo "installed: $APPS/sesa-gui.desktop, $ICONS/sesa.svg" >&2
 fi
 
-if pgrep -u "$USER" -x sesad >/dev/null 2>&1; then
-  echo "Note: sesad is still running the old version; please restart it manually (later: systemd --user)." >&2
+# A running daemon keeps the old binary in memory. Compare versions through the installed `sesa`
+# (`daemon status --json`); restart only on an interactive "y" and never with --ci.
+if [ -x "$DEST/sesa" ]; then
+  STATUS="$("$DEST/sesa" --json daemon status 2>/dev/null || true)"
+  if printf '%s' "$STATUS" | grep -q '"running": *true' && printf '%s' "$STATUS" | grep -q '"mismatch": *true'; then
+    HINT="sesad is still running the old version; restart it with: $DEST/sesa daemon restart (accounts are locked and must be unlocked again)"
+    if [ "$CI" -eq 0 ] && [ -t 0 ] && [ -t 2 ]; then
+      printf 'sesad is running a different version than the installed one. Restart it now? [y/N] ' >&2
+      read -r ANSWER || ANSWER=""
+      case "$ANSWER" in
+        y | Y | yes | YES) "$DEST/sesa" daemon restart >&2 || echo "Restart failed; run: $DEST/sesa daemon restart" >&2 ;;
+        *) echo "Not restarted. $HINT" >&2 ;;
+      esac
+    else
+      echo "Note: $HINT" >&2
+    fi
+  fi
 fi
 [ "$CI" -eq 0 ] || printf '{"status":"ok","path":"%s"}\n' "$DEST"

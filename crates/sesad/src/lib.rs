@@ -10,6 +10,7 @@ pub mod audit;
 pub mod broker;
 pub mod clock;
 pub mod error;
+pub mod gui_launch;
 pub mod handler;
 pub mod hardening;
 pub mod login;
@@ -75,6 +76,13 @@ pub struct DaemonOptions {
     /// Source of screen-lock / suspend events; `None` disables the session watcher
     /// (default: D-Bus on Linux).
     pub session_source: Option<Arc<dyn session_watch::EventSource>>,
+    /// Version reported in the handshake (default [`sesa_core::version::current`]).
+    pub version: String,
+    /// Starts `sesa-gui` when an approval is pending and no approver is connected. `None`
+    /// (the default) disables it; `sesad` itself installs [`gui_launch::ProcessLauncher`].
+    pub gui_launcher: Option<Arc<dyn gui_launch::GuiLauncher>>,
+    /// Whether a graphical session exists (default: `WAYLAND_DISPLAY` / `DISPLAY` is set).
+    pub gui_graphical: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl DaemonOptions {
@@ -94,6 +102,9 @@ impl DaemonOptions {
             pairing_min_interval: Duration::from_secs(2),
             login_timeout: Duration::from_secs(120),
             session_source: Some(Arc::new(session_watch::DbusSource)),
+            version: sesa_core::version::current(),
+            gui_launcher: None,
+            gui_graphical: Arc::new(gui_launch::graphical_session),
         }
     }
 }
@@ -130,6 +141,8 @@ pub struct Inner {
     pub(crate) socket_inode: u64,
     /// Last request activity (idle lock).
     pub(crate) last_activity: Mutex<Instant>,
+    pub(crate) version: String,
+    pub(crate) gui: gui_launch::GuiOnDemand,
 }
 
 impl Inner {
@@ -210,6 +223,8 @@ impl Daemon {
                 std::fs::metadata(&opts.socket)?.ino()
             },
             last_activity: Mutex::new(Instant::now()),
+            version: opts.version,
+            gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![
@@ -220,6 +235,7 @@ impl Daemon {
             inner.clone(),
             opts.session_source,
         )));
+        tasks.push(tokio::spawn(gui_launch::run(inner.clone())));
         let me = inner.clone();
         tasks.push(tokio::spawn(async move {
             let mut sweep = tokio::time::interval(Duration::from_secs(30));

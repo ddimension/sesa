@@ -3,6 +3,7 @@
   import type { Store } from '../lib/store.svelte';
   import ApprovalsPage from './ApprovalsPage.svelte';
   import ActivityPage from './ActivityPage.svelte';
+  import InboxPage from './InboxPage.svelte';
   import GrantsPage from './GrantsPage.svelte';
   import AgentsPage from './AgentsPage.svelte';
   import ItemsPage from './ItemsPage.svelte';
@@ -13,6 +14,7 @@
 
   const pages = [
     { id: 'approvals', label: 'Approvals' },
+    { id: 'inbox', label: 'Inbox' },
     { id: 'grants', label: 'Grants' },
     { id: 'agents', label: 'Agents' },
     { id: 'activity', label: 'Activity' },
@@ -25,6 +27,21 @@
   // svelte-ignore state_referenced_locally
   let page = $state(pages.some((p) => p.id === initial) ? (initial as string) : 'approvals');
   let startError = $state<string | null>(null);
+
+  let restarting = $state(false);
+  let restartError = $state<string | null>(null);
+  async function restartDaemon() {
+    restarting = true;
+    restartError = null;
+    try {
+      await api.restartDaemon();
+      await store.loadVersion();
+    } catch (e) {
+      restartError = String(e);
+    } finally {
+      restarting = false;
+    }
+  }
 
   async function startDaemon() {
     startError = null;
@@ -46,6 +63,8 @@
             {p.label}
             {#if p.id === 'approvals' && store.pending.length > 0}
               <span class="badge" aria-label="{store.pending.length} pending">{store.pending.length}</span>
+            {:else if p.id === 'inbox' && store.inbox.length > 0}
+              <span class="badge" aria-label="{store.inbox.length} open inbox entries">{store.inbox.length}</span>
             {/if}
           </button>
         </li>
@@ -62,9 +81,20 @@
         <div class="muted">Retrying automatically.</div>
       </div>
     {/if}
+    {#if store.conn.state === 'connected' && store.version?.mismatch}
+      <div class="banner warn" role="status">
+        <strong>sesad is outdated.</strong>
+        The running daemon is version {store.version.daemon_version ?? 'unknown'}, this GUI is {store.version.gui_version}.
+        <button onclick={restartDaemon} disabled={restarting}>{restarting ? 'Restarting…' : 'Restart daemon'}</button>
+        {#if restartError}<span role="alert">{restartError}</span>{/if}
+        <div class="muted">Restarting locks all accounts: unlock them again afterwards (Servers &amp; Accounts).</div>
+      </div>
+    {/if}
     <div class="page">
     {#if page === 'approvals'}
       <ApprovalsPage {api} {store} />
+    {:else if page === 'inbox'}
+      <InboxPage {api} {store} />
     {:else if page === 'activity'}
       <ActivityPage {store} />
     {:else if page === 'grants'}

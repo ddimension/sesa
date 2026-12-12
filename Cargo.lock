@@ -3952,6 +3952,7 @@ dependencies = [
  "serde_json",
  "sesa-backend",
  "sesa-backend-sdk",
+ "sesa-client",
  "sesa-core",
  "sesa-ipc",
  "tempfile",

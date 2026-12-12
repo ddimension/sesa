@@ -44,6 +44,8 @@ W="$(mktemp -d)"; chmod 700 "$W"
 export XDG_CONFIG_HOME="$W/config" XDG_STATE_HOME="$W/state" XDG_RUNTIME_DIR="$W/run" HOME="$W/home"
 mkdir -p "$XDG_CONFIG_HOME/sesa" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR" "$HOME"; chmod 700 "$XDG_RUNTIME_DIR"
 export SESA_SOCKET="$XDG_RUNTIME_DIR/sesad.sock" SESA_STATE_DIR="$XDG_STATE_HOME/sesa"
+# This script starts its own daemon (and polls for it): no autostart racing with it.
+export SESA_NO_AUTOSTART=1
 SESA="$SESA_BINDIR/sesa"; SESAD="$SESA_BINDIR/sesad"
 SESAD_PID=""; MCP_PID=""
 cleanup() {
@@ -117,6 +119,8 @@ up() { for _ in $(seq 100); do "$SESA" status >/dev/null 2>&1 && return 0; sleep
 check "sesad starts (real SDK backend)" up || { cat "$W/sesad.log"; exit 1; }
 check "status lists both accounts locked" bash -c "'$SESA' status | grep -q 'alice.*vw-sso.*loggedout\|alice.*vw-sso.*locked' && '$SESA' status | grep -q 'bob.*vw-plain'"
 
+check "daemon status reports the running daemon" bash -c "'$SESA' daemon status | grep -q 'sesad is running'"
+
 # 2. logins
 login_alice() { printf '%s\n' "$ALICE_PW" | "$SESA" login alice --password-stdin; }
 check "login alice (password, no 2FA)" login_alice
@@ -163,7 +167,7 @@ check "run bob output is masked" bash -c "grep -q 'concealed by sesa' '$W/run2.o
 probe() {
   SESA_PROBE_ITEM='DB prod (test)' SESA_PROBE_AGENT=e2e-agent SESA_PROBE_AGENT_ID="$AGENT_ID" SESA_PROBE_STATUS="$1" SESA_PROBE_TIMEOUT=60 \
     "$SESA_PROBE_EXE" --ignored --exact probe_grant_mirror --nocapture >"$W/probe.out" 2>&1
-  grep -q 'PROBE-OK' "$W/probe.out" || { tail -8 "$W/probe.out" | cut -c1-300; return 1; }
+  grep -q 'PROBE-OK' "$W/probe.out" || { grep -E -A4 "panicked|PROBE-" "$W/probe.out" | cut -c1-300; return 1; }
 }
 check "mirror field agent_e2e-agent_<uuid> status: active" probe active
 
@@ -309,7 +313,7 @@ SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-dis
 sprobe() { # sprobe MODE ITEM SECRET_ID [ORG COLLECTION]
   SESA_PROBE_MODE="$1" SESA_PROBE_ITEM="$2" SESA_PROBE_SECRET="$3" SESA_PROBE_ORG="${4:-}" SESA_PROBE_COLLECTION="${5:-}" \
     "$SESA_PROBE_EXE" --ignored --exact probe_secret_item --nocapture >"$W/sprobe.out" 2>&1
-  grep -q 'PROBE-OK' "$W/sprobe.out" || { tail -8 "$W/sprobe.out" | cut -c1-300; return 1; }
+  grep -q 'PROBE-OK' "$W/sprobe.out" || { grep -E -A4 "panicked|PROBE-" "$W/sprobe.out" | cut -c1-300; return 1; }
 }
 uuid_after() { grep -o "$1 [0-9a-f-]\{36\}" | head -1 | awk '{print $2}'; }
 mcp_send '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_secret","arguments":{"name":"'"$N1"'","username":"e2e","purpose":"e2e org placement","placement":{"org":"sesa-test-org","collections":["agents"]}}}}'

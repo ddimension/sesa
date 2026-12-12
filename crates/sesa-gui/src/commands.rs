@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use sesa_client::proto::{
-    AccountStatus, AgentInfo, GrantChanges, ListedItem, PendingApproval, PendingKind,
+    AccountPlacements, AccountStatus, AgentInfo, GrantChanges, InboxEntry, ListedItem,
+    PendingApproval, PendingKind, Placement,
 };
-use sesa_core::ids::{AccountId, GrantId, RequestId};
+use sesa_core::ids::{AccountId, GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, AuditEvent, Grant};
 use tauri::{AppHandle, State};
 
@@ -250,6 +251,54 @@ pub fn mapping_suggest(prefix: String, selectors: Vec<String>) -> Res<Vec<MapEnt
     logic::mapping_suggest(&prefix, &selectors)
 }
 
+/// Open inbox entries (metadata and proposals, never values).
+#[tauri::command]
+pub async fn inbox_list(core: Ctx<'_>) -> Res<Vec<InboxEntry>> {
+    core.client()?.inbox_list().await.map_err(err)
+}
+
+/// Folders, organizations and writable collections per unlocked account (picker data).
+#[tauri::command]
+pub async fn placement_options(
+    core: Ctx<'_>,
+    account: Option<AccountId>,
+) -> Res<Vec<AccountPlacements>> {
+    core.client()?.placement_options(account).await.map_err(err)
+}
+
+/// Result of `inbox_place`.
+#[derive(Debug, Serialize)]
+pub struct PlacedItem {
+    pub account: AccountId,
+    pub item_id: uuid::Uuid,
+    pub item_name: String,
+}
+
+/// Places an inbox entry (`sesa inbox place`); the daemon validates the placement.
+#[tauri::command]
+pub async fn inbox_place(
+    core: Ctx<'_>,
+    secret_id: SecretId,
+    placement: Placement,
+) -> Res<PlacedItem> {
+    let (account, item_id, item_name) = core
+        .client()?
+        .inbox_place(secret_id, placement)
+        .await
+        .map_err(err)?;
+    Ok(PlacedItem {
+        account,
+        item_id,
+        item_name,
+    })
+}
+
+/// Discards an inbox entry: deletes the staged value permanently and revokes its grants.
+#[tauri::command]
+pub async fn inbox_discard(core: Ctx<'_>, secret_id: SecretId) -> Res<()> {
+    core.client()?.inbox_discard(secret_id).await.map_err(err)
+}
+
 /// Starts `sesad --foreground` detached (from `~/bin` or `PATH`).
 #[tauri::command]
 pub fn start_sesad() -> Res<()> {
@@ -296,4 +345,51 @@ pub fn close_approval(app: AppHandle) {
 #[tauri::command]
 pub fn app_info() -> serde_json::Value {
     serde_json::json!({ "name": "sesa-gui", "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// Versions of the running daemon and of this GUI (for the "restart the daemon" banner).
+#[derive(Debug, Serialize)]
+pub struct DaemonVersionStatus {
+    /// Version the daemon reported in the handshake (`None`: not connected or an old daemon).
+    pub daemon_version: Option<String>,
+    pub gui_version: String,
+    /// True if a daemon is connected and its version differs from this GUI's.
+    pub mismatch: bool,
+}
+
+#[tauri::command]
+pub fn daemon_version_status(core: Ctx) -> DaemonVersionStatus {
+    let gui_version = sesa_core::version::current();
+    let (daemon_version, mismatch) = match core.client() {
+        Ok(c) => (
+            c.daemon_version().map(str::to_owned),
+            c.version_warning().is_some(),
+        ),
+        Err(_) => (None, false),
+    };
+    DaemonVersionStatus {
+        daemon_version,
+        gui_version,
+        mismatch,
+    }
+}
+
+/// Stops the daemon gracefully (accounts are locked) and starts the installed version. The
+/// connection loop reconnects on its own; accounts have to be unlocked again.
+#[tauri::command]
+pub async fn restart_daemon(core: Ctx<'_>) -> Res<()> {
+    let socket = core.paths.socket.clone();
+    if sesa_client::daemon::reachable(&socket).await {
+        let client = core.client()?;
+        let pid = client.daemon_pid();
+        client.stop_daemon().map_err(err)?;
+        drop(client);
+        if !sesa_client::daemon::wait_gone(&socket, pid, std::time::Duration::from_secs(10)).await {
+            return Err("sesad did not stop in time".into());
+        }
+    }
+    sesa_client::daemon::start(&core.paths)
+        .await
+        .map(|_| ())
+        .map_err(err)
 }

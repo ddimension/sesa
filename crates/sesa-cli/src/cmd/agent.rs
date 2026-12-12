@@ -1,8 +1,7 @@
 //! Agent commands: `pair`, `run`, `get`, `renew`, `my-grants`.
 
 use sesa_client::exec::{self, ExecCommand, ExecError, ExecResult, ExecSpec};
-use sesa_client::proto::ClientKind;
-use sesa_client::{AccessOutcome, AccessParams, AgentKey, Client, PairOutcome, SecretValue};
+use sesa_client::{AccessOutcome, AccessParams, AgentKey, PairOutcome, SecretValue};
 use sesa_core::ids::GrantId;
 use sesa_core::model::AccessMode;
 use tokio::io::AsyncWriteExt;
@@ -29,7 +28,7 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
         }
         Some((AgentKey::generate(), path))
     };
-    let c = Client::connect_pairing(&ctx.paths.socket, &a.name, ClientKind::Cli).await?;
+    let c = ctx.pairing_started(&a.name).await?;
     let (rid, code) = c
         .pair_start_with_key(&a.name, key.as_ref().map(|(k, _)| k.public_key_b64()))
         .await?;

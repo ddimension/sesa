@@ -234,6 +234,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
     let reply = HelloReply::Accepted(ServerHello {
         version: hello.version.min(PROTOCOL_VERSION),
         role: role.clone(),
+        daemon_version: Some(inner.version.clone()),
     });
     if write_frame(&mut wr, &reply).await.is_err() {
         return;

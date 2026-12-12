@@ -30,7 +30,7 @@ fn parse_args() -> Result<Cli, String> {
             "--mock" => cli.mock = true,
             "--foreground" => {} // the only mode in Phase 1
             "-V" | "--version" => {
-                println!("sesad {}", env!("CARGO_PKG_VERSION"));
+                println!("sesad {}", sesa_core::version::build_version());
                 std::process::exit(0);
             }
             "-h" | "--help" => {
@@ -64,6 +64,8 @@ fn init_logging() {
     tracing_subscriber::fmt()
         .with_max_level(level)
         .with_target(false)
+        // The log usually goes to `sesad.log` (autostart): no escape codes there.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
 }
 
@@ -107,6 +109,7 @@ async fn run() -> Result<(), String> {
     let mut opts = DaemonOptions::new(config, state_dir, socket, factory(cli.mock)?);
     // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may
     // create it later and trigger a reload (SIGHUP). Only the built-in mock setup has no path.
+    opts.gui_launcher = Some(Arc::new(sesad::gui_launch::ProcessLauncher::new()));
     opts.config_path = (config_file.exists() || !cli.mock).then_some(config_file);
     let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;
     tracing::info!(socket = %daemon.socket_path().display(), "sesad started");
