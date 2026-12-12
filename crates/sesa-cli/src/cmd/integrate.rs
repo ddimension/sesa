@@ -21,6 +21,10 @@ pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
         }
         (false, Some(IntegrateCmd::Git(a))) => super::git_cmd::run(ctx, GitCmd::Setup(a)),
         (false, Some(IntegrateCmd::GitlabRunner(a))) => super::gitlab_runner::run(ctx, &a).await,
+        (false, Some(IntegrateCmd::Devcontainer(a))) => {
+            super::container_integrate::devcontainer(ctx, &a)
+        }
+        (false, Some(IntegrateCmd::Compose(a))) => super::container_integrate::compose(ctx, &a),
     }
 }
 
@@ -30,6 +34,12 @@ fn list_integrations() {
     );
     println!("docker      registry logins through docker-credential-sesa (= `sesa docker setup`)");
     println!("git         git credential helper (= `sesa git setup`)");
+    println!(
+        "devcontainer   snippet for .devcontainer/devcontainer.json: socket, static sesa binary, SESA_SOCKET (printed, never written)"
+    );
+    println!(
+        "compose        docker compose override snippet for a service (printed, never written)"
+    );
     println!(
         "gitlab-runner  runner host (docker executor): jobs socket and sesa binary in the job containers, .gitlab-ci.yml snippets"
     );

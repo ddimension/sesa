@@ -4,6 +4,7 @@ mod agent;
 mod approve;
 mod approver;
 mod config_cmd;
+mod container_integrate;
 pub(crate) mod credhelper;
 mod daemon_cmd;
 mod docker_cmd;
@@ -64,7 +65,11 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
             AgentsCmd::Scope { cmd } => approver::agent_scope(&ctx, cmd).await,
             AgentsCmd::Set(a) => approver::agent_set(&ctx, a).await,
         },
-        Command::Log { n, follow } => approver::log(&ctx, n, follow).await,
+        Command::Log {
+            n,
+            follow,
+            container,
+        } => approver::log(&ctx, n, follow, container.as_deref()).await,
         Command::Items {
             account,
             search,

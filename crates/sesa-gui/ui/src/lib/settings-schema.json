@@ -76,6 +76,11 @@
       "help": "docker-credential-sesa and git-credential-sesa."
     },
     {
+      "id": "containers",
+      "title": "Containers",
+      "help": "Agents and tools in local containers (devcontainers, docker compose, podman) can use the daemon socket. The daemon shows which container asks."
+    },
+    {
       "id": "paths",
       "title": "Paths",
       "help": "Overrides of the default locations. A change needs a daemon restart."
@@ -1093,6 +1098,48 @@
       "help": "Explicit items for git hosts.",
       "guarded": true,
       "guard_key": "credential_helpers.git",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "containers.inspect",
+      "section": "containers",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "auto",
+            "help": "ask the container CLI (docker/podman inspect) for name, image and labels"
+          },
+          {
+            "value": "off",
+            "help": "never run a container CLI: show id and runtime only"
+          }
+        ]
+      },
+      "default": "auto",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "How the daemon learns details of the container a caller runs in. It runs the user's own container CLI with a short timeout and never talks to the runtime socket.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "containers.runtime_cli",
+      "section": "containers",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "docker or podman from PATH",
+      "unit": null,
+      "help": "Absolute path of the container CLI (docker or podman). The names and labels it reports are convenience for scoping, not a boundary against the same user.",
+      "guarded": false,
+      "guard_key": null,
       "restart": false,
       "relay_only": false
     },

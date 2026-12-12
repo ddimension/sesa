@@ -196,6 +196,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "docker-credential-sesa and git-credential-sesa.",
     },
     SectionInfo {
+        id: "containers",
+        title: "Containers",
+        help: "Agents and tools in local containers (devcontainers, docker compose, podman) can use the daemon socket. The daemon shows which container asks.",
+    },
+    SectionInfo {
         id: "paths",
         title: "Paths",
         help: "Overrides of the default locations. A change needs a daemon restart.",
@@ -409,6 +414,17 @@ fn k_helper_list() -> SettingKind {
         options: opts(&[
             ("empty", "list nothing"),
             ("granted", "registries with a live grant"),
+        ]),
+    }
+}
+fn k_inspect() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            (
+                "auto",
+                "ask the container CLI (docker/podman inspect) for name, image and labels",
+            ),
+            ("off", "never run a container CLI: show id and runtime only"),
         ]),
     }
 }
@@ -790,6 +806,18 @@ const DEFS: &[Def] = &[
         k_git,
         "Explicit items for git hosts.",
     ),
+    // containers
+    def(
+        "containers.inspect",
+        k_inspect,
+        "How the daemon learns details of the container a caller runs in. It runs the user's own container CLI with a short timeout and never talks to the runtime socket.",
+    ),
+    def(
+        "containers.runtime_cli",
+        k_path,
+        "Absolute path of the container CLI (docker or podman). The names and labels it reports are convenience for scoping, not a boundary against the same user.",
+    )
+    .null("docker or podman from PATH"),
     // paths
     def(
         "paths.state_dir",

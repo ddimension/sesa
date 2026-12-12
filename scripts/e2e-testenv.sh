@@ -3,6 +3,8 @@
 # (testenv/up.sh, seeded). Dummy data only. Prints PASS/FAIL per step, exits non-zero on failure.
 #
 # Usage: scripts/e2e-testenv.sh            (build + run inside one hostnet container)
+#   SESA_E2E_CONTAINERS=0       skip the local-container phase (C1; runs a test sesad on the host and real docker containers)
+#   SESA_E2E_ONLY_CONTAINERS=1  run only that phase
 #   SESA_PROFILE=debug|release  binaries to use (default debug; release needs scripts/build.sh --release
 #                               output in the cache target dir, built here if missing)
 # The binaries are mounted read-only into a debian:trixie-slim container on the host network;
@@ -12,6 +14,183 @@
 # The test Vaultwarden has a raised login rate limit (testenv/compose.yaml LOGIN_RATELIMIT_*): no
 # waiting between runs is needed.
 set -uo pipefail
+
+# ---------------- local containers (C1, ADR 0031), runs on the host ----------------
+# A TEST sesad (--mock, throwaway state, never the user's daemon) runs on the host, real docker
+# containers (debian:trixie-slim, our glibc binaries mounted read-only) connect to its socket as the
+# same uid (--user $(id -u):$(id -g)). The daemon inspects them with the real `docker` CLI. Dummy data only.
+# Checks: container block (id, image, compose labels) in the pending request, cwd translation through a
+# bind mount, a container-bound grant (compose service) covers the same service and not another one or
+# the host, a container-internal directory matches no host project, the uid rule (a root container is
+# refused and audited) and the approver role is refused from a container.
+e2e_containers_host() {
+  local PASS=0 FAIL=0 SKIP=0
+  cpass() { echo "PASS  containers: $*"; PASS=$((PASS + 1)); }
+  cfail() { echo "FAIL  containers: $*"; FAIL=$((FAIL + 1)); }
+  cskip() { echo "SKIP  containers: $*"; SKIP=$((SKIP + 1)); }
+  cdone() { echo "containers: PASS $PASS FAIL $FAIL SKIP $SKIP"; [ "$FAIL" -eq 0 ]; }
+  cchk() { local n="$1"; shift; if "$@"; then cpass "$n"; else cfail "$n"; fi; }
+  if [ "${SESA_E2E_CONTAINERS:-1}" = 0 ]; then cskip "disabled (SESA_E2E_CONTAINERS=0)"; cdone; return; fi
+  if ! docker info >/dev/null 2>&1 || ! docker image inspect debian:trixie-slim >/dev/null 2>&1; then
+    cskip "docker or the debian:trixie-slim image is not available"; cdone; return
+  fi
+  local BIN="$CARGO_TARGET_DIR/$PROFILE" W P
+  [ -x "$BIN/sesa" ] && [ -x "$BIN/sesad" ] || { cskip "binaries missing in $BIN"; cdone; return; }
+  W="$(mktemp -d "${TMPDIR:-/tmp}/sesa-e2e-ct.XXXXXX")"; chmod 700 "$W"
+  mkdir -p "$W/config/sesa" "$W/state" "$W/run" "$W/home" "$W/proj"; chmod 700 "$W/run"
+  P="$(cd "$W/proj" && pwd -P)"
+  local PIDS="" SESA="$BIN/sesa" SESAD="$BIN/sesad"
+  # the test daemon's environment (this phase runs at the very end of the script, nothing else follows)
+  export XDG_CONFIG_HOME="$W/config" XDG_STATE_HOME="$W/state" XDG_RUNTIME_DIR="$W/run" HOME="$W/home" \
+    SESA_SOCKET="$W/run/sesad.sock" SESA_STATE_DIR="$W/state/sesa" SESA_NO_AUTOSTART=1 SESA_KEYRING=off
+  unset SESA_AGENT SESA_TOKEN SESA_TOKEN_FILE
+  ct_env() { "$@"; }
+  ct_cleanup() {
+    docker rm -f $(docker ps -aq --filter 'name=^sesa-e2e-ct-') >/dev/null 2>&1 || true
+    [ -n "$PIDS" ] && kill $PIDS 2>/dev/null && wait $PIDS 2>/dev/null
+    if [ -n "${SESA_E2E_KEEP:-}" ]; then echo "kept $W"; else rm -rf "$W"; fi
+  }
+  cat >"$W/config/sesa/config.toml" <<TOML
+[[instance]]
+id = "mock"
+url = "https://mock.invalid"
+
+[[account]]
+id = "mock"
+instance = "mock"
+email = "mock@example.invalid"
+auth = "password"
+default = true
+
+[approver]
+cli_presence = "off"
+
+[containers]
+inspect = "auto"
+TOML
+  chmod 600 "$W/config/sesa/config.toml"
+  ct_env "$SESAD" --mock --foreground --socket "$W/run/sesad.sock" >"$W/sesad.log" 2>&1 &
+  PIDS="$!"
+  local i up=0
+  for i in $(seq 100); do ct_env "$SESA" status >/dev/null 2>&1 && { up=1; break; }; sleep 0.1; done
+  if [ "$up" = 0 ]; then cfail "test sesad did not start"; tail -5 "$W/sesad.log"; ct_cleanup; cdone; return; fi
+  cpass "test sesad (mock backend) started"
+  printf 'mock-master-password\n' | ct_env "$SESA" login mock --password-stdin >/dev/null 2>&1 \
+    && cpass "mock account unlocked" || cfail "mock account login"
+  # first pending request id (waits up to 30 s); prints the compact JSON of `pending --json` to $W/pending.json
+  ct_pending() {
+    local n
+    for n in $(seq 300); do
+      ct_env "$SESA" pending --json 2>/dev/null | tr -d ' \n' >"$W/pending.json"
+      id="$(grep -o '"id":"[^"]*"' "$W/pending.json" | head -1 | cut -d'"' -f4)"
+      [ -n "$id" ] && { echo "$id"; return 0; }
+      sleep 0.1
+    done
+    return 1
+  }
+  # pair the agent from the host directory (project = $P)
+  ( cd "$P" && ct_env "$SESA" pair --name ct-agent >"$W/pair.out" 2>&1 ) &
+  local pp=$!
+  local pid; pid="$(ct_pending)" && ct_env "$SESA" decide "$pid" --approve >/dev/null 2>&1
+  wait "$pp" && cpass "agent paired from the host directory" || { cfail "pairing"; cat "$W/pair.out"; }
+  ct_run() { # NAME [docker options...] -- sesa args...   (runs a container as the same uid unless --user is given)
+    local name="$1"; shift
+    local opts=()
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+    shift
+    docker run --rm --name "sesa-e2e-ct-$name" "${opts[@]}" \
+      -v "$W/run:/run/sesa" -v "$BIN:/t:ro" -v "$W/config:/cfg:ro" \
+      -e SESA_SOCKET=/run/sesa/sesad.sock -e XDG_CONFIG_HOME=/cfg -e HOME=/tmp -e SESA_NO_AUTOSTART=1 -e SESA_KEYRING=off \
+      debian:trixie-slim /t/sesa "$@"
+  }
+  local ME="--user $(id -u):$(id -g)" ARGS
+  ARGS=(run --item demo-login --map CT_USER=username --reason e2e-container -- sh -c 'echo user=$CT_USER')
+  # 1. a request from a compose-labelled container: block, translation, binding
+  timeout 90 docker run --rm --name sesa-e2e-ct-a $ME -w /work -e SESA_AGENT=ct-agent \
+    --label com.docker.compose.project=shop --label com.docker.compose.service=web \
+    -v "$W/run:/run/sesa" -v "$BIN:/t:ro" -v "$W/config:/cfg:ro" -v "$P:/work" \
+    -e SESA_SOCKET=/run/sesa/sesad.sock -e XDG_CONFIG_HOME=/cfg -e HOME=/tmp -e SESA_NO_AUTOSTART=1 -e SESA_KEYRING=off \
+    debian:trixie-slim /t/sesa "${ARGS[@]}" >"$W/a.out" 2>"$W/a.err" &
+  local ap=$! id
+  if id="$(ct_pending)"; then
+    local cid; cid="$(docker inspect -f '{{.Id}}' sesa-e2e-ct-a 2>/dev/null | cut -c1-12)"
+    cchk "pending request names the container id" grep -q "\"id\":\"$cid\"" "$W/pending.json"
+    cchk "pending request names the image" grep -q '"image":"debian:trixie-slim"' "$W/pending.json"
+    cchk "pending request names the compose project and service" bash -c "grep -q '\"compose_project\":\"shop\"' '$W/pending.json' && grep -q '\"compose_service\":\"web\"' '$W/pending.json'"
+    cat "$W/pending.json" >"$W/pending-a.json"
+    cchk "container cwd /work is translated to the host directory" bash -c "grep -q '\"cwd\":\"$P\"' '$W/pending.json' && grep -q '\"cwd_inside\":\"/work\"' '$W/pending.json'"
+    cchk "approve with a compose binding" ct_env "$SESA" decide "$id" --approve --duration 1h --compose-project shop --compose-service web
+  else
+    cfail "no pending request from the container"; cat "$W/a.err"
+  fi
+  wait "$ap" && cpass "container run: exit 0 after the approval" || { cfail "container run failed"; cat "$W/a.err"; }
+  cchk "the output is masked (no dummy value)" bash -c "! grep -q 'demo-user' '$W/a.out' '$W/a.err'"
+  cchk "grants list shows the container binding" bash -c "'$SESA' grants 2>/dev/null | grep -q 'shop'"
+  # 2. another container of the same compose service: covered, no new approval
+  timeout 60 docker run --rm --name sesa-e2e-ct-b $ME -w /work -e SESA_AGENT=ct-agent \
+    --label com.docker.compose.project=shop --label com.docker.compose.service=web \
+    -v "$W/run:/run/sesa" -v "$BIN:/t:ro" -v "$W/config:/cfg:ro" -v "$P:/work" \
+    -e SESA_SOCKET=/run/sesa/sesad.sock -e XDG_CONFIG_HOME=/cfg -e HOME=/tmp -e SESA_NO_AUTOSTART=1 -e SESA_KEYRING=off \
+    debian:trixie-slim /t/sesa "${ARGS[@]}" >"$W/b.out" 2>"$W/b.err"
+  local brc=$?
+  cchk "same compose service: covered by the grant (exit 0, nothing pending)" bash -c "[ $brc -eq 0 ] && ! '$SESA' pending --json 2>/dev/null | grep -q '\"id\"'"
+  # 3. another service: not covered -> approval -> deny
+  timeout 60 docker run --rm --name sesa-e2e-ct-c $ME -w /work -e SESA_AGENT=ct-agent \
+    --label com.docker.compose.project=shop --label com.docker.compose.service=db \
+    -v "$W/run:/run/sesa" -v "$BIN:/t:ro" -v "$W/config:/cfg:ro" -v "$P:/work" \
+    -e SESA_SOCKET=/run/sesa/sesad.sock -e XDG_CONFIG_HOME=/cfg -e HOME=/tmp -e SESA_NO_AUTOSTART=1 -e SESA_KEYRING=off \
+    debian:trixie-slim /t/sesa "${ARGS[@]}" >"$W/c.out" 2>"$W/c.err" &
+  local cp=$!
+  if id="$(ct_pending)"; then
+    cpass "another compose service is not covered: a new approval is requested"
+    ct_env "$SESA" decide "$id" --deny >/dev/null 2>&1
+  else
+    cfail "another compose service: no approval requested"
+  fi
+  wait "$cp" && cfail "denied run exited 0" || cpass "denied run fails"
+  # 4. the host caller: the container-bound grant does not cover it
+  ( cd "$P" && SESA_AGENT=ct-agent timeout 60 "$SESA" "${ARGS[@]}" >"$W/h.out" 2>"$W/h.err" ) &
+  local hp=$!
+  if id="$(ct_pending)"; then
+    cpass "host caller: the container-bound grant does not cover it"
+    ct_env "$SESA" decide "$id" --deny >/dev/null 2>&1
+  else
+    cfail "host caller: no approval requested"
+  fi
+  wait "$hp" 2>/dev/null
+  # 5. container-internal directory: no host path, shown as container-internal data
+  timeout 60 docker run --rm --name sesa-e2e-ct-d $ME -w /tmp -e SESA_AGENT=ct-agent \
+    --label com.docker.compose.project=shop --label com.docker.compose.service=api \
+    -v "$W/run:/run/sesa" -v "$BIN:/t:ro" -v "$W/config:/cfg:ro" \
+    -e SESA_SOCKET=/run/sesa/sesad.sock -e XDG_CONFIG_HOME=/cfg -e HOME=/tmp -e SESA_NO_AUTOSTART=1 -e SESA_KEYRING=off \
+    debian:trixie-slim /t/sesa "${ARGS[@]}" >"$W/d.out" 2>"$W/d.err" &
+  local dp=$!
+  if id="$(ct_pending)"; then
+    cchk "unmapped container directory: no host path, cwd_inside is reported" bash -c "grep -q '\"cwd_inside\":\"/tmp\"' '$W/pending.json' && ! grep -q '\"cwd\":\"/tmp\"' '$W/pending.json'"
+    ct_env "$SESA" decide "$id" --deny >/dev/null 2>&1
+  else
+    cfail "unmapped directory: no approval requested"
+  fi
+  wait "$dp" 2>/dev/null
+  # 6. uid rule: a root container (rootful docker) is refused and audited
+  ct_run root -- pair --name e2e-root-pair >"$W/r.out" 2>"$W/r.err"
+  local rrc=$?
+  cchk "container with another uid is refused (client fails)" bash -c "[ $rrc -ne 0 ]"
+  sleep 0.5
+  cchk "audit has container_uid_rejected" bash -c "'$SESA' log -n 100 2>/dev/null | grep -q container_uid_rejected"
+  cchk "the daemon log warns about the uid" grep -qi 'container.*uid\|uid.*container' "$W/sesad.log"
+  # 7. approver role from a container is refused
+  timeout 30 docker run --rm --name sesa-e2e-ct-e $ME -v "$W/run:/run/sesa" -v "$BIN:/t:ro" -v "$W/config:/cfg:ro" -v "$W/state:/st:ro" \
+    -e SESA_SOCKET=/run/sesa/sesad.sock -e SESA_STATE_DIR=/st/sesa -e XDG_CONFIG_HOME=/cfg -e HOME=/tmp -e SESA_NO_AUTOSTART=1 -e SESA_KEYRING=off \
+    debian:trixie-slim /t/sesa pending >"$W/e.out" 2>"$W/e.err"
+  local erc=$?
+  cchk "approver role from a container is refused" bash -c "[ $erc -ne 0 ]"
+  cchk "audit has approver_session_denied (container)" bash -c "'$SESA' log -n 200 2>/dev/null | grep approver_session_denied | grep -qi container"
+  cchk "audit lines carry the container" bash -c "'$SESA' log -n 200 --container shop 2>/dev/null | grep -q ."
+  cchk "no secret value in the daemon log" bash -c "! grep -q 'demo-user\|s3cr3t-demo-pw' '$W/sesad.log'"
+  ct_cleanup
+  cdone
+}
 
 if [ -z "${SESA_E2E_INSIDE:-}" ]; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -90,13 +269,17 @@ for l in sys.stdin:
   if "$ROOT/scripts/check-gitlab-templates.sh" --extract contrib/gitlab/templates/sesa.yml .sesa-run >"$H3_JOB" 2>/dev/null && [ -s "$H3_JOB" ]; then
     H3_ENV=(-v "$H3_JOB:/h3-job.sh:ro")
   fi
+  if [ "${SESA_E2E_ONLY_CONTAINERS:-0}" = 1 ]; then e2e_containers_host; exit $?; fi
   docker run --rm --network host "${RELAY_ENV[@]}" "${JOBS_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" "${H3_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
     -e "SESA_BINDIR=/t/$PROFILE" -e "SESA_PROBE_EXE=/t/${exe#"$CARGO_TARGET_DIR"/}" \
     debian:trixie-slim bash /e2e.sh
-  exit $?
+  rc=$?
+  # Local containers (C1, ADR 0031): a separate phase on the host (see e2e_containers_host).
+  e2e_containers_host || rc=1
+  exit $rc
 fi
 
 # ---------------- inside the container ----------------

@@ -7,6 +7,7 @@
   import { handleText } from '../lib/grants';
   import { WORKLOAD_MAX_SECS, claimProblems, claimStrings, displayRows, initClaimRows, type ClaimRow } from '../lib/claims';
   import { parseMapping } from '../lib/grantEdit';
+  import { combineBindings, containerLabel, containerOptions, defaultOption, dirLines } from '../lib/container';
   import { pickComplete, pickDecision, repromptNames, splitParts, type ChosenGroup } from '../lib/pickGroups';
   import { describe } from '../lib/mapping';
   import PickPanel from './PickPanel.svelte';
@@ -64,7 +65,8 @@
   // pairing: optional search scope of the new agent (prefilled with the agent's proposal)
   let scopeEntries = $state<ScopeEntry[]>([]);
   let restrictedPick = $state(false);
-  // CI workloads (OIDC, ADR 0029): constraints of the new grant on the token's claims
+  // callers in a local container (ADR 0031): the checked options bind the new grant (and agent)
+  let ctChecked = $state<Record<string, boolean>>({});
   let claimRows = $state<ClaimRow[]>([]);
   let newClaim = $state('');
   let newPattern = $state('');
@@ -98,6 +100,10 @@
   // A CI workload proves its identity with a token on every connection, so the shared-relay limit does not apply to it.
   const oidc = $derived(current?.caller.oidc ?? null);
   const workloadPairing = $derived(pairing?.workload ?? null);
+  // a request from a local container (ADR 0031); relay callers only report an id
+  const container = $derived(!remote ? (current?.caller.container ?? null) : null);
+  const ctOpts = $derived(containerOptions(container));
+  const dirs = $derived(current ? dirLines(current.caller) : { host: null, inside: null, internal: false });
   const shared = $derived(remote && relay?.trust === 'shared' && !oidc);
   const sharedMax = $derived(relay?.shared_max_secs ?? 900);
   // Workload grants are limited by `[oidc] max_grant` (default 30 days) and are never unlimited; the daemon enforces the configured limit.
@@ -131,6 +137,8 @@
   const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
   const existing = $derived(access?.existing_grants ?? []);
   const extending = $derived(access !== null && !ssh && !renewing && !useConf && extendMode === 'extend' && extendId !== '');
+  const ctOffer = $derived(ctOpts.length > 0 && ((grantish && !extending) || (pairing !== null && !relayPairing)));
+  const ctBinding = $derived(ctOffer ? combineBindings(ctOpts, new Set(Object.keys(ctChecked).filter((k) => ctChecked[k]))) : undefined);
   const extendGrant = $derived(existing.find((g) => g.grant_id === extendId));
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
@@ -173,6 +181,10 @@
     extendId = '';
     restrictedPick = false;
     claimRows = p?.caller.oidc ? initClaimRows(p.caller.oidc) : [];
+    {
+      const def = p && !p.caller.remote ? defaultOption(containerOptions(p.caller.container)) : null;
+      ctChecked = def ? { [def.key]: true } : {};
+    }
     newClaim = '';
     newPattern = '';
     rows = [];
@@ -331,6 +343,7 @@
             extend_grant: extending ? extendId : undefined,
             confirm_each_use: confirmEachUse && !extending ? true : undefined,
             claims: oidc && !extending ? claimStrings(claimRows) : undefined,
+            container: ctBinding,
           }
         : capture
           ? {
@@ -340,7 +353,7 @@
               command_pattern: remembering && patternChoice !== 'exact' ? resolvePattern(patternChoice, capture.command, customPattern) : undefined,
             }
           : pairing
-            ? { scope: relayPairing ? undefined : ($state.snapshot(scopeEntries) as ScopeEntry[]) }
+            ? { scope: relayPairing ? undefined : ($state.snapshot(scopeEntries) as ScopeEntry[]), container: ctBinding }
             : {}),
     };
     busy = true;
@@ -724,6 +737,30 @@
         </fieldset>
       {/if}
 
+      {#if container}
+        <section class="card container" aria-label="Container">
+          <p class="line"><strong>Container</strong> <span class="mono">{clean(containerLabel(container))}</span>
+            {#if !container.inspected}<span class="pill warn" title="The container CLI could not be used (or [containers] inspect = off): grants cannot be bound to the image or compose service">details unavailable</span>{/if}</p>
+          {#if container.inspected}
+            <dl>
+              {#if container.image}<dt>Image</dt><dd class="mono box">{clean(container.image)}{#if container.image_id} <span class="muted">({clean(container.image_id.slice(0, 19))})</span>{/if}</dd>{/if}
+              {#if container.compose_service}<dt>Compose</dt><dd class="mono">{clean(container.compose_project ?? '?')} / {clean(container.compose_service)}</dd>{/if}
+              {#if container.devcontainer_folder}<dt>Devcontainer</dt><dd class="mono box">{clean(container.devcontainer_folder)}</dd>{/if}
+            </dl>
+          {/if}
+          {#if dirs.inside}
+            <p class="line">Directory <span class="mono">{clean(dirs.inside)}</span>
+              {#if dirs.host}<span class="muted">&rarr;</span> <span class="mono">{clean(dirs.host)}</span> <span class="muted">(container path &rarr; host path)</span>
+              {:else}<span class="pill warn" title="No bind mount maps this directory to the host: no directory binding matches it">container-internal</span>{/if}</p>
+          {/if}
+          <p class="muted note">Name, image and labels come from the container runtime of your own user: whoever starts a container chooses them. They scope a grant, they do not protect it from other processes of yours.</p>
+        </section>
+      {:else if current?.caller.container?.reported}
+        <section class="card container" aria-label="Container">
+          <p class="line"><strong>Container</strong> <span class="mono">{clean(current.caller.container.id)}</span> <span class="muted">(reported by the relay, unverified)</span></p>
+        </section>
+      {/if}
+
       <details class="card">
         <summary>
           {#if remote}
@@ -752,7 +789,7 @@
           <dt>Direct caller</dt>
           <dd class="mono box">{clean(current.caller.exe ?? 'unknown')} <span class="muted">(pid {current.caller.pid}, uid {current.caller.uid})</span></dd>
           <dt>Directory</dt>
-          <dd class="mono box">{clean(current.caller.cwd ?? 'unknown')}</dd>
+          <dd class="mono box">{clean(current.caller.cwd ?? dirs.inside ?? 'unknown')}{#if dirs.internal} <span class="muted">(container-internal)</span>{/if}</dd>
           <dt>Host</dt>
           <dd>{clean(current.caller.host ?? 'unknown')}</dd>
           {#if access}
@@ -850,6 +887,15 @@
       {#if grantish && !extending}
         <label class="check"><input type="checkbox" bind:checked={confirmEachUse} /> Confirm every use of this grant <span class="muted">(each use asks again)</span></label>
       {/if}
+      {#if ctOffer}
+        <fieldset class="ctbind">
+          <legend>{pairing ? 'Bind the agent to the container' : 'Bind the grant to the container'}</legend>
+          {#each ctOpts as o (o.key)}
+            <label class="check"><input type="checkbox" checked={!!ctChecked[o.key]} onchange={(e) => (ctChecked = { ...ctChecked, [o.key]: e.currentTarget.checked })} /> {clean(o.label)}</label>
+          {/each}
+          <span class="muted">{ctBinding ? 'Works only from a matching container.' : 'No binding: the grant also works from the host and from other containers (subject to the other bindings).'}</span>
+        </fieldset>
+      {/if}
       {#if (grantish || remembering) && !ssh && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
@@ -909,6 +955,9 @@
   .content { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
   .content > * { flex: none; }
   .card { padding: .5rem .75rem; min-width: 0; }
+  .container .line { margin: .1rem 0; overflow-wrap: anywhere; }
+  .ctbind { border: 0; padding: 0; margin: 0 0 .4rem; min-width: 0; }
+  .ctbind legend { font-weight: 500; padding: 0; }
   dl { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .2rem .6rem; margin: 0; }
   dt { color: var(--muted); }
   dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

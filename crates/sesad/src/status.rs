@@ -91,6 +91,7 @@ impl Inner {
                 active_grants: u32::try_from(grants.iter().filter(|g| g.agent_id == a.id).count())
                     .unwrap_or(u32::MAX),
                 relay_host: a.bindings.host.clone().filter(|h| h != HOST_ANY),
+                container: act.container,
             });
         }
         relays.sort_by(|a, b| a.host.cmp(&b.host).then(a.user.cmp(&b.user)));

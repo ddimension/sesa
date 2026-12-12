@@ -351,6 +351,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 }
             }
             let infos = inner.entry_infos(&resolved).await;
+            // A project root found inside a container is a container path: use the host path of
+            // the bind mount if there is one (ADR 0031).
+            let project = match (&project, &conn.caller.container) {
+                (Some(p), Some(c)) => c.translate(p).or(project),
+                _ => project,
+            };
             let (request_id, code) = inner.submit_pairing(
                 name,
                 public_key,
@@ -635,6 +641,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             output_mode,
             command_pattern,
             cwd_prefix,
+            container,
             host,
             note,
             confirm_each_use,
@@ -653,6 +660,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     output_mode,
                     command_pattern,
                     cwd_prefix,
+                    container,
                     note,
                 })
                 .await

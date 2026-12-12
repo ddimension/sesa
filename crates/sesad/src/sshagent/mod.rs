@@ -808,10 +808,10 @@ async fn serve(inner: Arc<Inner>, listener: UnixListener) {
 
 async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred) {
     if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
-        tracing::warn!(uid = peer.uid, "ssh-agent: rejecting a different uid");
+        inner.reject_other_uid(&peer, "ssh-agent");
         return;
     }
-    let (caller, chain) = crate::transport::caller_with_chain(&peer, inner.hostname.clone()).await;
+    let (caller, chain) = crate::transport::caller_with_chain(&inner, &peer).await;
     run_connection(&inner, &mut stream, caller, chain).await;
 }
 

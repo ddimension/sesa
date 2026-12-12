@@ -348,8 +348,7 @@ async fn serve_unix(inner: Arc<Inner>, listener: UnixListener) {
                 Ok(peer) if crate::hardening::uid_allowed(peer.uid, inner.own_uid) => {
                     let me = inner.clone();
                     tokio::spawn(async move {
-                        let (caller, chain) =
-                            crate::transport::caller_with_chain(&peer, me.hostname.clone()).await;
+                        let (caller, chain) = crate::transport::caller_with_chain(&me, &peer).await;
                         let conn = VConn {
                             chain: chain_names(&chain),
                             caller,
@@ -358,7 +357,7 @@ async fn serve_unix(inner: Arc<Inner>, listener: UnixListener) {
                         serve_stream(me, stream, conn).await;
                     });
                 }
-                Ok(peer) => tracing::warn!(uid = peer.uid, "Vault API: rejecting a different uid"),
+                Ok(peer) => inner.reject_other_uid(&peer, "Vault API"),
                 Err(e) => tracing::warn!("Vault API: peer identification failed: {e}"),
             },
             Err(e) => {
@@ -383,6 +382,7 @@ pub(crate) fn tcp_conn(inner: &Inner, peer: SocketAddr) -> (CallerContext, Vec<S
         remote: false,
         relay: None,
         oidc: None,
+        container: None,
     };
     (caller, vec![format!("tcp {peer} (process unknown)")])
 }

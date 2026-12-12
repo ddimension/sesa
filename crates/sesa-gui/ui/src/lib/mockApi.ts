@@ -65,7 +65,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess', 'container', 'containerplain'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -169,7 +169,52 @@ const OIDC: OidcCaller = {
   exp: '2026-12-10T09:30:00Z',
 };
 
+/** A caller in a compose container (ADR 0031); `containerplain` = details unavailable and no path mapping. */
+function containerCaller(kind: MockKind): CallerContext {
+  const base = caller(false);
+  const inspected = kind === 'container';
+  return {
+    ...base,
+    exe: '/usr/local/bin/sesa',
+    anchor_exe: null,
+    anchor_label: 'sesa run (in container)',
+    cwd: inspected ? '/home/someone-with-a-long-user-name/projects/shop' : null,
+    container: {
+      id: '0123456789ab',
+      runtime: 'docker',
+      inspected,
+      ...(inspected
+        ? {
+            name: 'shop-web-1',
+            image: 'ghcr.io/acme/shop-web:1.4.2',
+            image_id: 'sha256:9f2b7c1d0e4a8b3c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4',
+            compose_project: 'shop',
+            compose_service: 'web',
+            devcontainer_folder: null,
+            mounts: [{ source: '/home/someone-with-a-long-user-name/projects/shop', destination: '/workspaces/shop' }],
+          }
+        : {}),
+      cwd_inside: inspected ? '/workspaces/shop' : '/app/internal',
+      anchor_exe_inside: '/usr/local/bin/sesa',
+    },
+  };
+}
+
 function pending(kind: MockKind): PendingApproval {
+  if (kind === 'container' || kind === 'containerplain') {
+    const k: PendingKind = {
+      type: 'access',
+      agent_id: AGENT_ID,
+      item: 'vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
+      item_display: 'Shop database credentials',
+      mapping: 'PGUSER=username,PGPASSWORD=password',
+      reason: 'Run the migrations inside the dev container',
+      mode: 'exec',
+      why: 'no_grant',
+      command: 'psql -c "SELECT 1"',
+    };
+    return { id: `req-${kind}`, agent_name: 'claude-code', caller: containerCaller(kind), created_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-10T09:05:00Z', kind: k };
+  }
   if (kind === 'workload' || kind === 'workloadaccess') {
     const c: CallerContext = { ...caller(true), oidc: OIDC, relay: { ...caller(true).relay!, trust: 'shared', shared_max_secs: 900 } };
     const b = { id: `req-${kind}`, agent_name: 'ci:gitlab:infra/switches', caller: c, created_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-10T09:05:00Z' };
@@ -622,6 +667,9 @@ const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
 }));
 
 // A grant with attachments (P2.11), for the edit dialog.
+// A grant bound to a compose service (ADR 0031).
+Object.assign(GRANTS[3], { bindings: { ...GRANTS[3].bindings, container: { compose_project: 'shop', compose_service: 'web', image: 'ghcr.io/acme/shop-web' } } });
+
 GRANTS.push({
   ...GRANTS[0],
   id: 'grant-12',
@@ -939,7 +987,7 @@ function statusReport(win: StatusWindow, empty: boolean, held = false): StatusRe
       { id: 'relay-3', host: 'old-server', user: 'root', machine_id: 'machine-3', trust: 'legacy', connected: false, open_connections: 0, last_seen: null, reported_desktop_id: null },
     ],
     agents: empty ? [] : [
-      { id: AGENT_ID, name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name', open_connections: 2, last_access: ago(40), lease_expires_at: new Date(now + 3600_000).toISOString(), lease_active: true, active_grants: 7, relay_host: null },
+      { id: AGENT_ID, name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name', open_connections: 2, last_access: ago(40), lease_expires_at: new Date(now + 3600_000).toISOString(), lease_active: true, active_grants: 7, relay_host: null, container: 'docker 0123456789ab shop-web-1' },
       { id: 'agent-2', name: 'ci-bot', open_connections: 0, last_access: ago(420), lease_expires_at: ago(60), lease_active: false, active_grants: 1, relay_host: REMOTE_HOST },
       { id: 'agent-3', name: 'codex', open_connections: 1, last_access: null, lease_expires_at: new Date(now + 600_000).toISOString(), lease_active: true, active_grants: 0, relay_host: null },
     ],
@@ -1152,6 +1200,7 @@ export class MockApi implements Api {
     if (c.host !== undefined) g.bindings = { ...g.bindings, host: c.host };
     if (c.confirm_each_use !== undefined) g.confirm_each_use = c.confirm_each_use || undefined;
     if (c.claims !== undefined) g.bindings = { ...g.bindings, claims: c.claims.length > 0 ? c.claims : undefined };
+    if (c.container !== undefined) g.bindings = { ...g.bindings, container: c.container };
     return g;
   };
   // Mock of `create_grant`: appends a grant with the given settings (P2.6b).
@@ -1169,7 +1218,7 @@ export class MockApi implements Api {
       status: 'active',
       output_mode: i.output_mode ?? 'masked',
       command_pattern: i.command_pattern ?? null,
-      bindings: { ...base.bindings, cwd_prefix: i.cwd_prefix ?? null, host: i.host ?? null },
+      bindings: { ...base.bindings, cwd_prefix: i.cwd_prefix ?? null, host: i.host ?? null, container: i.container ?? null },
       confirm_each_use: i.confirm_each_use || undefined,
     };
     GRANTS.push(g);

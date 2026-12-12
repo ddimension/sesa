@@ -15,6 +15,8 @@ pub struct Entry {
     pub last_seen: Option<DateTime<Utc>>,
     /// Desktop id reported by the relay on its last connection (unverified).
     pub reported_desktop: Option<String>,
+    /// Container of the last connection of a local caller (summary, ADR 0031).
+    pub container: Option<String>,
 }
 
 #[derive(Default)]
@@ -60,6 +62,7 @@ impl ConnGuard {
         agent: Option<AgentId>,
         relay: Option<AgentId>,
         reported_desktop: Option<String>,
+        container: Option<String>,
     ) -> Self {
         let now = inner.clock.now();
         if let Some(a) = agent {
@@ -67,6 +70,7 @@ impl ConnGuard {
             let e = m.entry(a).or_default();
             e.open += 1;
             e.last_seen = Some(now);
+            e.container = container;
         }
         if let Some(r) = relay {
             let mut m = lock(&inner.activity.relays);

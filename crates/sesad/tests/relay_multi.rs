@@ -788,6 +788,7 @@ async fn shared_relay_ignores_broader_and_long_grants_and_refuses_creating_them(
         output_mode: None,
         command_pattern: None,
         cwd_prefix: None,
+        container: None,
         host: host.map(str::to_owned),
         note: None,
         confirm_each_use: false,

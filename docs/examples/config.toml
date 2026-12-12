@@ -199,6 +199,11 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [oidc]
 # max_grant = "30d"                     # longest grant of a CI workload (60s..365d)
 
+# Callers in local containers (C1, ADR 0031). Not guarded.
+# [containers]
+# inspect = "auto"                      # "off" = never run docker/podman (only the container id is known)
+# runtime_cli = "/usr/bin/docker"       # absolute path; default: docker/podman from PATH by runtime
+
 # Vault-compatible read-only API for Terraform and other Vault clients (H4a, ADR 0026).
 # Guarded: enabling it, a new socket, a TCP address and a longer token_ttl need an approver's confirmation.
 # [vault_api]

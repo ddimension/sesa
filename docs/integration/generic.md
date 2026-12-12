@@ -20,6 +20,9 @@ sesa pair --name my-agent --token-file ~/.config/sesa/token   # approve in `sesa
 
 The token file has mode 0600. Give the agent process `SESA_TOKEN_FILE=<path>` (preferred), or `--token-file`. `SESA_TOKEN` also works but is the least preferred source (environment variables leak into children and `/proc`).
 
+## Agents in containers (C1)
+An agent in a local container (devcontainer, compose) mounts the socket and the static `sesa` binary and runs as your uid; the approval then shows the container and grants can be bound to its compose service or image. `sesa integrate devcontainer|compose` print the snippet. Details: [containers.md](containers.md).
+
 ## `sesa run` (recommended)
 
 ```bash

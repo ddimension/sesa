@@ -1296,65 +1296,19 @@ async fn serve_jobs(
     }
 }
 
-/// Container id (first 12 hex characters) from the text of `/proc/<pid>/cgroup`: the segment
-/// `docker-<id>.scope`, `/docker/<id>`, `cri-containerd-<id>.scope`, `crio-<id>.scope` or
-/// `libpod-<id>.scope`. Only what the kernel tells; no docker socket is involved.
-pub fn container_from_cgroup(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let path = line.splitn(3, ':').nth(2)?;
-        for seg in path.split('/') {
-            let seg = seg.strip_suffix(".scope").unwrap_or(seg);
-            let id = ["docker-", "cri-containerd-", "crio-", "libpod-"]
-                .iter()
-                .find_map(|p| seg.strip_prefix(p))
-                .unwrap_or(seg);
-            if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some(id[..12].to_ascii_lowercase());
-            }
-        }
-    }
-    None
-}
-
 /// Container the process runs in, if its cgroup path says so.
 fn container_of(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    container_from_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+    sesa_core::container::container_from_cgroup(
+        &std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?,
+    )
 }
 
 #[cfg(test)]
 mod jobs_tests {
     use super::*;
-
-    const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn container_ids_from_cgroup_paths() {
-        for line in [
-            format!("0::/system.slice/docker-{ID}.scope"),
-            format!("12:cpu,cpuacct:/docker/{ID}"),
-            format!("0::/kubepods/burstable/pod1/cri-containerd-{ID}.scope"),
-            format!("0::/machine.slice/libpod-{ID}.scope/container"),
-            format!("0::/system.slice/crio-{ID}.scope"),
-        ] {
-            assert_eq!(
-                container_from_cgroup(&line).as_deref(),
-                Some("0123456789ab"),
-                "{line}"
-            );
-        }
-        for line in [
-            "0::/user.slice/user-1000.slice/session-3.scope",
-            "0::/system.slice/gitlab-runner.service",
-            "0::/",
-            "garbage",
-            "",
-        ] {
-            assert_eq!(container_from_cgroup(line), None, "{line}");
-        }
-    }
 
     #[test]
     fn jobs_hello_must_be_oidc() {

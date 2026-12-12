@@ -216,15 +216,16 @@ pub fn render(r: &StatusReport) -> String {
             "  none (no open connection, no access in the last 15 min)"
         );
     } else {
-        let mut rows = vec![vec![
-            "AGENT".into(),
-            "OPEN".into(),
-            "LAST ACCESS".into(),
-            "LEASE".into(),
-            "GRANTS".into(),
-        ]];
+        let with_container = r.agents.iter().any(|a| a.container.is_some());
+        let mut head: Vec<String> = ["AGENT", "OPEN", "LAST ACCESS", "LEASE", "GRANTS"]
+            .map(String::from)
+            .into();
+        if with_container {
+            head.push("CONTAINER".into());
+        }
+        let mut rows = vec![head];
         for a in &r.agents {
-            rows.push(vec![
+            let mut row = vec![
                 a.name.clone(),
                 a.open_connections.to_string(),
                 ago(a.last_access, now),
@@ -234,7 +235,11 @@ pub fn render(r: &StatusReport) -> String {
                     "expired".into()
                 },
                 a.active_grants.to_string(),
-            ]);
+            ];
+            if with_container {
+                row.push(a.container.clone().unwrap_or_else(|| "-".into()));
+            }
+            rows.push(row);
         }
         o.push_str(&indent(&table(&rows)));
     }
@@ -456,6 +461,7 @@ mod tests {
                 lease_active: true,
                 active_grants: 3,
                 relay_host: None,
+                container: None,
             }],
             counters: CountersReport {
                 window: StatusWindow::Day,

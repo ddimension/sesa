@@ -49,6 +49,10 @@ pub struct State {
     pub relay_trust: sesa_core::model::RelayTrust,
     /// Claim constraints of a workload's grant (ADR 0029): proposed from the token, editable.
     pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
+    /// Container binding of new grants (and of a new agent) for a caller in a local container
+    /// (ADR 0031): proposed from the container (compose service, else devcontainer folder, else
+    /// image), `[i]` changes it.
+    pub container: Option<sesa_core::container::ContainerBinding>,
 }
 
 /// Grant limit of a request through a shared relay (`None` = no limit). A workload (CI job
@@ -62,6 +66,103 @@ fn shared_limit(c: &sesa_core::model::CallerContext) -> Option<u64> {
         .as_ref()
         .filter(|r| r.is_shared())
         .map(|r| r.shared_max_secs.unwrap_or(0))
+}
+
+/// The binding options of a caller's container, in the order `[i]` cycles through them (compose
+/// service, devcontainer folder, image); none when the container is unknown or only reported.
+pub fn container_options(
+    c: &sesa_core::model::CallerContext,
+) -> Vec<sesa_core::container::ContainerBinding> {
+    match c.container.as_ref().filter(|k| !k.reported) {
+        Some(k) => [
+            k.compose_binding(),
+            k.devcontainer_binding(),
+            k.image_binding(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The next choice of `[i]`: after the last option comes "no binding", then the first again.
+pub fn next_container_choice(
+    opts: &[sesa_core::container::ContainerBinding],
+    cur: Option<&sesa_core::container::ContainerBinding>,
+) -> Option<sesa_core::container::ContainerBinding> {
+    match cur.and_then(|c| opts.iter().position(|o| o == c)) {
+        Some(i) => opts.get(i + 1).cloned(),
+        None => opts.first().cloned(),
+    }
+}
+
+/// Container block of a request: runtime, name, image, compose, devcontainer, path translation
+/// and the binding that new grants get.
+fn render_container(o: &mut String, c: &sesa_core::model::CallerContext, st: &State, offer: bool) {
+    let Some(k) = &c.container else { return };
+    if k.reported {
+        o.push_str(&format!(
+            "Container: {} (cgroup of the caller, reported by relay, unverified)\n",
+            clean(&k.id)
+        ));
+        return;
+    }
+    o.push_str(&format!(
+        "Container: {} ({}){}\n",
+        clean(&k.id),
+        k.runtime,
+        k.name
+            .as_deref()
+            .map(|n| format!(" name {}", clean(n)))
+            .unwrap_or_default()
+    ));
+    if k.inspected {
+        if let Some(i) = &k.image {
+            o.push_str(&format!(
+                "  image:   {}{}\n",
+                clean(i),
+                k.image_id
+                    .as_deref()
+                    .map(|d| format!("  ({})", clean(&d.chars().take(19).collect::<String>())))
+                    .unwrap_or_default()
+            ));
+        }
+        if let Some(s) = &k.compose_service {
+            o.push_str(&format!(
+                "  compose: project {} service {}\n",
+                clean(k.compose_project.as_deref().unwrap_or("?")),
+                clean(s)
+            ));
+        }
+        if let Some(d) = &k.devcontainer_folder {
+            o.push_str(&format!("  devcontainer: {}\n", clean(d)));
+        }
+    } else {
+        o.push_str(
+            "  details unavailable (container CLI not usable or `[containers] inspect = off`): grants cannot be bound to the image or compose service\n",
+        );
+    }
+    match (&k.cwd_inside, &c.cwd) {
+        (Some(i), Some(h)) if i != h => o.push_str(&format!(
+            "  dir:     {} -> {} (container path -> host path)\n",
+            clean(&i.display().to_string()),
+            clean(&h.display().to_string())
+        )),
+        (Some(i), None) => o.push_str(&format!(
+            "  dir:     {} (container-internal: no bind mount maps it to the host, so no directory binding matches)\n",
+            clean(&i.display().to_string())
+        )),
+        _ => {}
+    }
+    if offer && !container_options(c).is_empty() {
+        o.push_str(&format!(
+            "Bind to:  {}   ([i] change)\n          new grants work only from a matching container\n",
+            st.container
+                .as_ref()
+                .map_or_else(|| "(no container binding)".to_owned(), |b| clean(&b.to_line()))
+        ));
+    }
 }
 
 /// Claims of a workload's OIDC token as a table, and the constraints of its grant.
@@ -350,6 +451,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             "Host:     {}\n",
             clean(c.host.as_deref().unwrap_or("unknown"))
         ));
+        render_container(&mut o, c, st, true);
     }
     render_oidc(
         &mut o,
@@ -1204,6 +1306,15 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             .as_ref()
             .map(|o| sesa_core::oidc::proposed_constraints(&o.claims))
             .unwrap_or_default(),
+        container: if p.caller.remote {
+            None
+        } else {
+            p.caller
+                .container
+                .as_ref()
+                .filter(|k| !k.reported)
+                .and_then(|k| k.suggested_binding())
+        },
     };
     eprint!("\x07");
     loop {
@@ -1316,6 +1427,12 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     Err(e) => eprintln!("{e}"),
                 }
             }
+            Key::Char('i' | 'I')
+                if !renewing && !p.caller.remote && !container_options(&p.caller).is_empty() =>
+            {
+                st.container =
+                    next_container_choice(&container_options(&p.caller), st.container.as_ref());
+            }
             Key::Char('o' | 'O') if is_access && !renewing => match pick_output() {
                 Ok(m) => st.output = m,
                 Err(e) => eprintln!("{}", e.msg),
@@ -1375,6 +1492,12 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                         claims: st.claims.clone(),
                         ..Default::default()
                     });
+                }
+                if st.container.is_some() && !renewing && !p.caller.remote {
+                    d.bindings
+                        .get_or_insert_with(Default::default)
+                        .container
+                        .clone_from(&st.container);
                 }
                 if let Some((targets, _)) = pick_info(&p.kind) {
                     if st.picked.is_none() || !open_targets(&st, targets).is_empty() {
@@ -1696,6 +1819,7 @@ mod tests {
                 remote: true,
                 relay: None,
                 oidc: None,
+                container: None,
             },
             created_at: Utc::now(),
             expires_at: Utc::now(),
@@ -1733,6 +1857,7 @@ mod tests {
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
+            container: None,
         }
     }
 
@@ -1752,6 +1877,79 @@ mod tests {
             kind: Default::default(),
             secret_id: None,
         }
+    }
+
+    fn in_container() -> PendingApproval {
+        use sesa_core::container::{ContainerInfo, ContainerRuntime};
+        let mut p = pending("r");
+        p.caller.remote = false;
+        p.caller.cwd = Some("/home/u/projects/proj".into());
+        p.caller.container = Some(ContainerInfo {
+            id: "0123456789ab".into(),
+            runtime: ContainerRuntime::Docker,
+            inspected: true,
+            name: Some("shop-web-1".into()),
+            image: Some("ghcr.io/acme/app:1.2".into()),
+            compose_project: Some("shop".into()),
+            compose_service: Some("web\x1b[2J".into()),
+            devcontainer_folder: Some("/home/u/projects/proj".into()),
+            cwd_inside: Some("/workspaces/proj".into()),
+            ..Default::default()
+        });
+        p
+    }
+
+    #[test]
+    fn container_block_shows_details_translation_and_binding() {
+        let p = in_container();
+        let mut st = state();
+        st.container = p.caller.container.as_ref().unwrap().suggested_binding();
+        let s = render_request(&p, &st, None);
+        assert!(
+            s.contains("Container: 0123456789ab (docker) name shop-web-1"),
+            "{s}"
+        );
+        assert!(s.contains("image:   ghcr.io/acme/app:1.2"), "{s}");
+        assert!(s.contains("project shop service web?[2J"), "{s}");
+        assert!(
+            s.contains("/workspaces/proj -> /home/u/projects/proj"),
+            "{s}"
+        );
+        assert!(
+            s.contains("Bind to:  compose_project=shop compose_service=web%1B[2J"),
+            "{s}"
+        );
+        assert!(!s.contains('\x1b'));
+        // [i] cycles compose -> devcontainer -> image -> none -> compose
+        let opts = container_options(&p.caller);
+        assert_eq!(opts.len(), 3);
+        let mut cur = st.container.clone();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            cur = next_container_choice(&opts, cur.as_ref());
+            seen.push(cur.clone());
+        }
+        assert_eq!(seen[0], Some(opts[1].clone()));
+        assert_eq!(seen[1], Some(opts[2].clone()));
+        assert_eq!(seen[2], None);
+        assert_eq!(seen[3], Some(opts[0].clone()));
+    }
+
+    #[test]
+    fn container_without_details_or_mapping_says_so() {
+        let mut p = in_container();
+        let k = p.caller.container.as_mut().unwrap();
+        *k = sesa_core::container::ContainerInfo::bare(
+            "0123456789ab",
+            sesa_core::container::ContainerRuntime::Podman,
+        );
+        k.cwd_inside = Some("/home/u/x".into());
+        p.caller.cwd = None;
+        let s = render_request(&p, &state(), None);
+        assert!(s.contains("details unavailable"), "{s}");
+        assert!(s.contains("container-internal"), "{s}");
+        assert!(!s.contains("Bind to:"), "{s}");
+        assert!(container_options(&p.caller).is_empty());
     }
 
     #[test]
@@ -1957,6 +2155,7 @@ mod tests {
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
+            container: None,
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -2063,6 +2262,7 @@ mod tests {
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
+            container: None,
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -2102,6 +2302,7 @@ mod tests {
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
+            container: None,
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));

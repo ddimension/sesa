@@ -1028,6 +1028,26 @@ mod tests {
         assert!(s.open(session(term(0, 1), 600, 120)));
     }
 
+    /// A process in a container runs a binary from another file system: its `/proc/<pid>/exe`
+    /// is a different (device, inode) than the installed GUI, or unreadable from the host. Both
+    /// must classify as "not the GUI" (ADR 0031); the daemon also refuses the approver role
+    /// from a container outright (tests/containers.rs).
+    #[test]
+    fn a_foreign_or_unreadable_executable_is_never_the_gui() {
+        let own = unsafe_uid();
+        let exe = std::env::current_exe().unwrap();
+        // pid that does not exist (a container pid the host cannot resolve): fails safely
+        assert_eq!(
+            classify_gui(u32::MAX - 1, own, std::slice::from_ref(&exe), true),
+            Err(NotGui::OtherExecutable)
+        );
+        // an unrelated binary (another device/inode) is not the candidate
+        assert_eq!(
+            classify_gui(std::process::id(), own, &[PathBuf::from("/bin/sh")], true),
+            Err(NotGui::OtherExecutable)
+        );
+    }
+
     #[test]
     fn gui_classification_by_inode_and_mode() {
         use std::os::unix::fs::PermissionsExt;

@@ -537,6 +537,9 @@ pub struct AgentReport {
     /// Host of the relay the agent was paired through, if any.
     #[serde(default)]
     pub relay_host: Option<String>,
+    /// Container of the agent's last local connection (summary; ADR 0031).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
 }
 
 /// Deliveries per kind within a window. `files` is a subset of `access` and `run`.
@@ -2049,6 +2052,9 @@ pub enum Request {
         command_pattern: Option<String>,
         #[serde(default)]
         cwd_prefix: Option<PathBuf>,
+        /// Container binding (ADR 0031): the caller must run in a matching container.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        container: Option<sesa_core::container::ContainerBinding>,
         /// Host binding (relay host or `*`); default: the agent's own host binding.
         #[serde(default)]
         host: Option<String>,
@@ -2303,6 +2309,13 @@ pub struct GrantChanges {
         skip_serializing_if = "Option::is_none"
     )]
     pub cwd_prefix: Option<Option<PathBuf>>,
+    /// Container binding (ADR 0031); `Some(None)` removes it.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub container: Option<Option<sesa_core::container::ContainerBinding>>,
     /// Host binding: the relay host a remote grant is bound to; `Some(Some("*"))` widens it to
     /// every caller, `Some(None)` limits the grant to local callers.
     #[serde(

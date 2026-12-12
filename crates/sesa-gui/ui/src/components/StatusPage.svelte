@@ -226,7 +226,7 @@
           <tbody>
             {#each report.agents as a (a.id)}
               <tr>
-                <td class="cut" title={clean(a.name)}>{clean(a.name)}{#if a.relay_host} <span class="pill">remote: {clean(a.relay_host)}</span>{/if}</td>
+                <td class="cut" title={clean(a.name)}>{clean(a.name)}{#if a.relay_host} <span class="pill">remote: {clean(a.relay_host)}</span>{/if}{#if a.container} <span class="pill" title="Container of the last local connection: {clean(a.container)}">container</span> <span class="muted mono">{clean(a.container)}</span>{/if}</td>
                 <td>{a.open_connections}</td>
                 <td class="cut" title={a.last_access ? ts(a.last_access) : ''}>{agoLabel(a.last_access, now)}</td>
                 <td class="cut"><span class="pill {a.lease_active ? 'ok' : 'bad'}" title={ts(a.lease_expires_at)}>{a.lease_active ? 'active' : 'expired'}</span></td>

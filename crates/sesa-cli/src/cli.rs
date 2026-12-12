@@ -135,6 +135,10 @@ pub enum Command {
         /// Keep printing new entries
         #[arg(long)]
         follow: bool,
+        /// Only entries whose caller or detail contains this text (case-insensitive), e.g. a
+        /// container id, image or compose service
+        #[arg(long, value_name = "TEXT")]
+        container: Option<String>,
     },
     /// List the items inside the search scope of an agent identity (names and fields only,
     /// never values; humans browse items in the sesa GUI), or set an item policy
@@ -710,6 +714,46 @@ pub enum QuickUnlockCmd {
     Status,
 }
 
+/// Container binding of a grant (ADR 0031): the caller must run in a matching container.
+#[derive(Args, Debug, Default, Clone)]
+pub struct ContainerBindArgs {
+    /// Caller must run in a container whose image matches this glob (`ghcr.io/x/y` matches
+    /// every tag, `ghcr.io/x/y:1.2` pins it)
+    #[arg(long, value_name = "GLOB")]
+    pub container_image: Option<String>,
+    /// Caller's container image must have this digest (`sha256:...`)
+    #[arg(long, value_name = "DIGEST")]
+    pub container_image_id: Option<String>,
+    /// Caller's container must belong to this docker compose project
+    #[arg(long, value_name = "NAME")]
+    pub compose_project: Option<String>,
+    /// Caller's container must be this docker compose service
+    #[arg(long, value_name = "NAME")]
+    pub compose_service: Option<String>,
+    /// Caller's container must be the devcontainer of this host folder
+    #[arg(long, value_name = "DIR")]
+    pub devcontainer_folder: Option<String>,
+}
+
+impl ContainerBindArgs {
+    /// True if any container flag was given.
+    pub fn any(&self) -> bool {
+        self.binding().is_some()
+    }
+
+    /// The binding the flags describe (empty = none).
+    pub fn binding(&self) -> Option<sesa_core::container::ContainerBinding> {
+        sesa_core::container::ContainerBinding {
+            image: self.container_image.clone(),
+            image_id: self.container_image_id.clone(),
+            compose_project: self.compose_project.clone(),
+            compose_service: self.compose_service.clone(),
+            devcontainer_folder: self.devcontainer_folder.clone(),
+        }
+        .normalized()
+    }
+}
+
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("decision").required(true).args(["approve", "deny"])))]
 pub struct DecideArgs {
@@ -764,6 +808,9 @@ pub struct DecideArgs {
     /// match). Default: project_path, ref_protected and environment of the presented token
     #[arg(long = "claim", value_name = "CLAIM=PATTERN")]
     pub claims: Vec<String>,
+    /// New grants (and the new agent): bind to the caller's container
+    #[command(flatten)]
+    pub container: ContainerBindArgs,
     #[command(flatten)]
     pub send: SendLimitArgs,
 }
@@ -816,6 +863,9 @@ pub struct ApproveArgs {
     /// project_path, ref_protected and environment of the presented token
     #[arg(long = "claim", value_name = "CLAIM=PATTERN", requires = "request_id")]
     pub claims: Vec<String>,
+    /// New grants (and the new agent): bind to the caller's container
+    #[command(flatten)]
+    pub container: ContainerBindArgs,
     #[command(flatten)]
     pub send: SendLimitArgs,
 }
@@ -900,6 +950,9 @@ pub struct GrantAddArgs {
     /// CI workloads: claim constraint, `claim=pattern` (repeatable)
     #[arg(long = "claim", value_name = "CLAIM=PATTERN")]
     pub claims: Vec<String>,
+    /// Bind the grant to callers in a matching container (ADR 0031)
+    #[command(flatten)]
+    pub container: ContainerBindArgs,
 }
 
 #[derive(Args, Debug)]
@@ -936,6 +989,12 @@ pub struct GrantDuplicateArgs {
     /// `reprompt-confirmed` for items that require a master password re-prompt
     #[arg(long)]
     pub note: Option<String>,
+    /// Container binding of the copy (replaces the original's)
+    #[command(flatten)]
+    pub container: ContainerBindArgs,
+    /// The copy has no container restriction
+    #[arg(long)]
+    pub clear_container: bool,
 }
 
 #[derive(Args, Debug, Default)]
@@ -983,6 +1042,12 @@ pub struct GrantEditArgs {
     /// CI workloads: remove all claim constraints (any token of the identity matches)
     #[arg(long)]
     pub clear_claims: bool,
+    /// Replace the container binding (ADR 0031); the flags given make up the whole binding
+    #[command(flatten)]
+    pub container: ContainerBindArgs,
+    /// Remove the container binding
+    #[arg(long, conflicts_with_all = ["container_image", "container_image_id", "compose_project", "compose_service", "devcontainer_folder"])]
+    pub clear_container: bool,
 }
 
 impl GrantEditArgs {
@@ -1001,6 +1066,8 @@ impl GrantEditArgs {
             && self.confirm_each_use.is_none()
             && self.claims.is_empty()
             && !self.clear_claims
+            && !self.container.any()
+            && !self.clear_container
     }
 }
 
@@ -1987,6 +2054,46 @@ pub enum IntegrateCmd {
     /// sesa binary into the job containers, print the `.gitlab-ci.yml` snippets
     #[command(name = "gitlab-runner")]
     GitlabRunner(GitlabRunnerArgs),
+    /// Print the `devcontainer.json` snippet that gives a devcontainer access to this desktop's
+    /// sesad (socket, static sesa binary, `SESA_SOCKET`, `updateRemoteUserUID`); never writes
+    /// (the file is JSONC with comments)
+    Devcontainer(DevcontainerArgs),
+    /// Print a docker compose override for a service: socket, static sesa binary, `SESA_SOCKET`,
+    /// `user: "${UID}:${GID}"`; never writes
+    Compose(ComposeArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct DevcontainerArgs {
+    /// Project directory (used to point at an existing devcontainer.json)
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub dir: PathBuf,
+    /// Only print (the default and the only mode: the command never writes files)
+    #[arg(long)]
+    pub print: bool,
+    /// Static sesa binary on this host (default: the installed linux-x86_64-musl build)
+    #[arg(long, value_name = "FILE")]
+    pub sesa_bin: Option<PathBuf>,
+    /// Mount the whole sesa runtime directory instead of the single socket (survives a restart
+    /// of sesad, but also exposes the ssh-agent and Vault API sockets when enabled)
+    #[arg(long)]
+    pub mount_dir: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeArgs {
+    /// Service name in the snippet (default `app`)
+    #[arg(long, value_name = "NAME")]
+    pub service: Option<String>,
+    /// Only print (the default and the only mode: the command never writes files)
+    #[arg(long)]
+    pub print: bool,
+    /// Static sesa binary on this host (default: the installed linux-x86_64-musl build)
+    #[arg(long, value_name = "FILE")]
+    pub sesa_bin: Option<PathBuf>,
+    /// Mount the whole sesa runtime directory instead of the single socket
+    #[arg(long)]
+    pub mount_dir: bool,
 }
 
 #[derive(Args, Debug)]

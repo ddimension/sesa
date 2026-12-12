@@ -72,7 +72,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `agents scope list\|add\|remove\|clear <agent> [ENTRY] [--this-level-only]`, `agents set <agent> [--show-uri-hosts on\|off] [--restrict-requests on\|off]` | search scope of an agent, see [below](#search-scope-of-agents) |
 | `pair --scope ENTRY` (repeatable), `decide`/`approve <id> --scope ENTRY` (repeatable) / `--no-scope` | propose a scope when pairing; the approver replaces or drops it (pairing requests only; without either flag the proposal is applied) |
 | `sends [list]`, `sends revoke <id>` | Sends created through sesa (see [Sharing via Send](#sharing-via-send)): id, item, kind, fields, recipient, expiry, accesses `n/max`, password yes/no, state, agent; `revoke` deletes the Send on the server (the link stops working at once) |
-| `log [-n N] [--follow]` | audit log |
+| `log [-n N] [--follow] [--container TEXT]` | audit log; `--container` keeps entries whose caller or detail mentions the text (container id, name, image, compose service; looks at the last 1000 entries) |
 | `items [--account A] [--search S]` | items with their fields (never values) |
 | `pick ...`, `profile ...` | field picker and profiles |
 | `server ...`, `account ...` | configuration |
@@ -468,6 +468,8 @@ Read-only Vault-compatible API for tools such as Terraform ([integration/vault-a
 | `integrate terraform [--dir DIR] [--print] [--yes]` | writes the managed `sesa_vault.tf` (provider `vault` pinned to `~> 5.14`, no `address` (taken from `VAULT_ADDR`), `skip_child_token = true`; recommends ephemeral resources, warns that data sources put values into the state), shows a diff, asks (`--yes` for scripts, `--print` only prints), ensures `.sesa/` and `*.vault-token` are git-ignored, idempotent; on a relay host uses the relay socket ([integration/terraform.md](integration/terraform.md)) |
 | `integrate docker\|git [options]` | aliases of `docker setup` and `git setup` |
 | `integrate gitlab-runner [--config FILE] [--runner NAME] [--print] [--yes] [--jobs-dir DIR] [--jobs-socket-name N] [--jobs-vault-socket-name N] [--jobs-group GROUP\|GID] [--sesa-bin FILE] [--audience AUD] [--issuer NAME]` | on a GitLab runner host (docker executor, H4b): checks the relay, shows a diff of the runner `config.toml` (read-only volumes for the jobs socket directory and the static sesa binary, `group_add`, `environment` `SESA_SOCKET`/`SESA_VAULT_SOCKET`; comment-preserving, backup `config.toml.sesa-backup-<time>`, atomic, idempotent), applies it with `--yes` (a permission error prints the `sudo` command), never restarts the runner, prints the `.gitlab-ci.yml` snippets (`--print`: only those); paths and group come from `[relay] jobs_socket / jobs_vault_socket / jobs_socket_group` unless given ([integration/gitlab-runner.md](integration/gitlab-runner.md), [ADR 0030](adr/0030-gitlab-runner-gateways.md)) |
+| `integrate devcontainer [--dir DIR] [--sesa-bin FILE] [--mount-dir]` | C1: prints a `devcontainer.json` fragment (read-only socket and static binary mounts, `SESA_SOCKET`, `updateRemoteUserUID`); never writes a file. `--mount-dir` mounts the runtime directory (survives a daemon restart, wider exposure) ([integration/containers.md](integration/containers.md)) |
+| `integrate compose [--service NAME] [--sesa-bin FILE] [--mount-dir]` | C1: prints a compose service fragment (`user: "${UID}:${GID}"`, read-only mounts, `SESA_SOCKET`); never writes |
 | `integrate --list` | lists the integrations |
 
 Environment: `SESA_VAULT_SOCKET=<path>` makes `vault token` / `run --vault` use that Vault API socket and treat the API as enabled (job containers of a CI runner host have no `config.toml`).
@@ -485,5 +487,13 @@ CI jobs authenticate with an OIDC token instead of a stored credential ([ADR 002
 | `grants add --claim K=PATTERN` (repeatable) | claim constraints of a grant of a workload agent (`*`, `?` globs); `grants duplicate` copies them |
 | `grants edit ID --claim K=PATTERN ...` / `--clear-claims` | replace or remove the constraints (the `grants` list has a `CLAIMS` column) |
 | `approve ID --claim K=PATTERN` / `decide ID --claim ...` | constraints chosen by the approver; without `--claim` the daemon applies the proposal (`project_path`, `ref_protected`, `environment` of the token). The interactive approver shows the claims table and edits the constraints with `[k]` |
+
+### Container bindings (C1, [ADR 0031](adr/0031-local-container-callers.md))
+| Command | Meaning |
+|---|---|
+| `approve ID` / `decide ID` / `grants add` / `grants duplicate` / `grants edit` `--container-image GLOB --container-image-id ID --compose-project P --compose-service S --devcontainer-folder DIR` | restrict the grant to callers in a matching container (all given fields must match; an image glob without a tag matches every tag). The interactive `sesa approve` shows a Container block for local container callers, pre-selects the compose service, devcontainer or image binding and toggles it with `[i]` |
+| `grants edit ID --clear-container` | remove the container binding (conflicts with the container flags); `grants duplicate` has it too |
+
+The `grants` list has a `CONTAINER` column, `sesa status` shows the container of active agents. A connection from a container never gets the approver role (`approver_session_denied`). Config `[containers] inspect = "auto"|"off"`, `runtime_cli = "/abs/path"`; a container whose uid differs from the daemon's is refused and audited as `container_uid_rejected`.
 
 Workload grants are limited by `[oidc] max_grant` (default 30d), never unlimited, also on shared relays.

@@ -1,6 +1,7 @@
 // Change-set builder for the grant edit dialog: only changed attributes are sent.
 import { parseConstraints } from './claims';
-import type { Grant, GrantChanges, MapEntry, OutputMode } from './types';
+import { emptyBinding } from './container';
+import type { ContainerBinding, Grant, GrantChanges, MapEntry, OutputMode } from './types';
 
 /** Duration value meaning "leave the expiry as it is". */
 export const KEEP = '';
@@ -20,6 +21,44 @@ export interface GrantForm {
   confirmEachUse: boolean;
   /** Workload grants: whitespace-separated `claim=pattern` constraints (empty = none). */
   claims: string;
+  /** Container binding (ADR 0031): empty texts = no restriction on that attribute. */
+  ctImage: string;
+  ctImageId: string;
+  ctProject: string;
+  ctService: string;
+  ctDevcontainer: string;
+}
+
+/** The container fields of a form with no restriction. */
+export const NO_CONTAINER = { ctImage: '', ctImageId: '', ctProject: '', ctService: '', ctDevcontainer: '' };
+
+/** Container form fields of a binding. */
+export function containerFields(b: ContainerBinding | null | undefined) {
+  return {
+    ctImage: b?.image ?? '',
+    ctImageId: b?.image_id ?? '',
+    ctProject: b?.compose_project ?? '',
+    ctService: b?.compose_service ?? '',
+    ctDevcontainer: b?.devcontainer_folder ?? '',
+  };
+}
+
+/** The binding a form describes; `null` when nothing is restricted. */
+export function containerBinding(f: GrantForm): ContainerBinding | null {
+  const t = (v: string) => (v.trim() === '' ? null : v.trim());
+  const b: ContainerBinding = {
+    image: t(f.ctImage),
+    image_id: t(f.ctImageId),
+    compose_project: t(f.ctProject),
+    compose_service: t(f.ctService),
+    devcontainer_folder: t(f.ctDevcontainer),
+  };
+  return emptyBinding(b) ? null : b;
+}
+
+function sameBinding(a: ContainerBinding | null, b: ContainerBinding | null): boolean {
+  const k = (x: ContainerBinding | null) => [x?.image, x?.image_id, x?.compose_project, x?.compose_service, x?.devcontainer_folder].map((v) => v ?? '').join('\u0000');
+  return k(a) === k(b);
 }
 
 function claimsText(g: Grant): string {
@@ -42,6 +81,7 @@ export function formFromGrant(g: Grant): GrantForm {
     host: g.bindings.host ?? '',
     confirmEachUse: !!g.confirm_each_use,
     claims: claimsText(g),
+    ...containerFields(g.bindings.container),
   };
 }
 
@@ -78,6 +118,8 @@ export function buildChanges(g: Grant, f: GrantForm): GrantChanges {
   if (f.confirmEachUse !== !!g.confirm_each_use) c.confirm_each_use = f.confirmEachUse;
   const claims = parseConstraints(f.claims);
   if (claims && claims.map((x) => `${x.claim}=${x.pattern}`).join(' ') !== claimsText(g)) c.claims = claims;
+  const ct = containerBinding(f);
+  if (!sameBinding(ct, emptyBinding(g.bindings.container) ? null : (g.bindings.container ?? null))) c.container = ct;
   return c;
 }
 

@@ -48,7 +48,8 @@ pub struct CallerContext {
     pub uid: u32,
     pub exe: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
-    /// Executable of the anchor process (e.g. the agent CLI the call originates from).
+    /// Executable of the anchor process (e.g. the agent CLI the call originates from). `None`
+    /// for a caller in a container (see [`ContainerInfo`]).
     pub anchor_exe: Option<PathBuf>,
     pub anchor_label: Option<String>,
     pub host: Option<String>,
@@ -62,6 +63,13 @@ pub struct CallerContext {
     /// the token, never taken from a client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc: Option<crate::oidc::OidcCaller>,
+    /// The container the caller runs in (ADR 0031). Local callers: id and runtime from the
+    /// kernel, details from the container CLI; relay callers: the id the relay reported
+    /// (`reported`). For a container caller `cwd` is the HOST path (translated through the bind
+    /// mounts) or `None` when no mount covers it, and `anchor_exe` is cleared: in-container
+    /// paths never match host bindings. The originals are in [`ContainerInfo`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<crate::container::ContainerInfo>,
 }
 
 /// A process of the remote caller chain, as reported by the relay (unverified).
@@ -243,11 +251,23 @@ impl CallerContext {
             .as_deref()
             .map(|h| format!("@{h}"))
             .unwrap_or_default();
-        let cwd = self
-            .cwd
+        let cwd = match (
+            &self.cwd,
+            self.container.as_ref().and_then(|c| c.cwd_inside.as_ref()),
+        ) {
+            (Some(h), Some(i)) if h != i => {
+                format!(" in {} (container: {})", h.display(), i.display())
+            }
+            (Some(h), _) => format!(" in {}", h.display()),
+            (None, Some(i)) => format!(" in {} (container-internal)", i.display()),
+            (None, None) => String::new(),
+        };
+        let cont = self
+            .container
             .as_ref()
-            .map(|c| format!(" in {}", c.display()))
+            .map(|c| format!(" [{}]", c.summary()))
             .unwrap_or_default();
+        let cwd = format!("{cwd}{cont}");
         if self.remote {
             // Reported by the relay, not verified by the daemon.
             let h = self.host.as_deref().unwrap_or("?");
@@ -275,6 +295,10 @@ pub struct Bindings {
     /// meaningful for workload agents; a caller without a token never matches a non-empty list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<crate::oidc::ClaimConstraint>,
+    /// The caller must run in a container that matches (ADR 0031). A non-container caller
+    /// never matches; an unknown container attribute does not match either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<crate::container::ContainerBinding>,
 }
 
 impl Bindings {
@@ -283,6 +307,7 @@ impl Bindings {
             && self.anchor_exe.is_none()
             && self.host.is_none()
             && self.claims.is_empty()
+            && self.container.is_none()
     }
 
     /// True if every configured restriction is satisfied. A restriction whose caller
@@ -301,7 +326,15 @@ impl Bindings {
             Some(h) => c.host.as_deref() == Some(h),
             None => !c.remote,
         };
-        cwd_ok && exe_ok && host_ok && crate::oidc::constraints_hold(&self.claims, c.oidc.as_ref())
+        let container_ok = self
+            .container
+            .as_ref()
+            .is_none_or(|b| c.container.as_ref().is_some_and(|ci| b.matches(ci)));
+        cwd_ok
+            && exe_ok
+            && host_ok
+            && container_ok
+            && crate::oidc::constraints_hold(&self.claims, c.oidc.as_ref())
     }
 }
 
@@ -700,6 +733,9 @@ pub enum AuditKind {
     HubNotifySent,
     /// Hub: a notification could not be sent (detail: channel, error).
     HubNotifyFailed,
+    /// A connection from a container with another uid than the daemon's was dropped (detail:
+    /// container id, uid, how to fix it; ADR 0031).
+    ContainerUidRejected,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -758,6 +794,7 @@ pub(crate) mod testutil {
             remote: false,
             relay: None,
             oidc: None,
+            container: None,
         }
     }
 
@@ -874,6 +911,7 @@ mod tests {
                 shared_max_secs: max,
             }),
             oidc: None,
+            container: None,
         }
     }
 
@@ -1025,6 +1063,7 @@ mod tests {
                     anchor_exe: Some("/usr/bin/claude".into()),
                     host: Some("server".into()),
                     claims: Vec::new(),
+                    container: None,
                 },
                 false,
             ),
@@ -1042,6 +1081,128 @@ mod tests {
             .matches(&unknown)
         );
         assert!(Bindings::default().is_empty());
+    }
+
+    fn in_container() -> CallerContext {
+        use crate::container::{ContainerInfo, ContainerMount, ContainerRuntime};
+        let mut c = caller();
+        c.cwd = Some("/home/u/projects/proj/src".into());
+        c.anchor_exe = None;
+        c.container = Some(ContainerInfo {
+            id: "0123456789ab".into(),
+            runtime: ContainerRuntime::Docker,
+            inspected: true,
+            image: Some("ghcr.io/acme/app:1.2".into()),
+            compose_service: Some("web".into()),
+            mounts: vec![ContainerMount {
+                source: "/home/u/projects/proj".into(),
+                destination: "/workspaces/proj".into(),
+            }],
+            cwd_inside: Some("/workspaces/proj/src".into()),
+            ..Default::default()
+        });
+        c
+    }
+
+    #[test]
+    fn container_binding_semantics() {
+        use crate::container::ContainerBinding;
+        let cb = |image: Option<&str>, svc: Option<&str>| Bindings {
+            container: ContainerBinding {
+                image: image.map(Into::into),
+                compose_service: svc.map(Into::into),
+                ..Default::default()
+            }
+            .normalized(),
+            ..Default::default()
+        };
+        let inside = in_container();
+        let host = caller();
+        // a container binding never matches a non-container caller
+        assert!(!cb(Some("*"), None).matches(&host));
+        // no container binding matches both (subject to the other bindings)
+        assert!(Bindings::default().matches(&inside));
+        assert!(cb(Some("ghcr.io/acme/*"), None).matches(&inside));
+        assert!(cb(Some("ghcr.io/acme/*"), Some("web")).matches(&inside));
+        assert!(!cb(Some("ghcr.io/acme/*"), Some("db")).matches(&inside));
+        assert!(!cb(Some("docker.io/*"), None).matches(&inside));
+        // unknown attribute (inspect unavailable) = no match
+        let mut bare = inside.clone();
+        bare.container = Some(crate::container::ContainerInfo::bare(
+            "0123456789ab",
+            crate::container::ContainerRuntime::Docker,
+        ));
+        assert!(!cb(Some("*"), None).matches(&bare));
+        assert!(!cb(None, Some("web")).matches(&bare));
+        // an empty container binding is no binding
+        assert!(cb(None, None).container.is_none());
+        assert!(cb(None, None).is_empty());
+        assert!(!cb(Some("x"), None).is_empty());
+        // other bindings still apply to a container caller
+        let b = Bindings {
+            cwd_prefix: Some("/home/u/projects/proj".into()),
+            ..cb(Some("ghcr.io/*"), None)
+        };
+        assert!(b.matches(&inside));
+        let b = Bindings {
+            cwd_prefix: Some("/home/u/other".into()),
+            ..cb(Some("ghcr.io/*"), None)
+        };
+        assert!(!b.matches(&inside));
+    }
+
+    #[test]
+    fn container_cwd_without_mapping_matches_no_host_prefix() {
+        let mut c = in_container();
+        c.cwd = None; // the daemon found no mount for /home/u/projects/proj/src inside
+        c.anchor_exe = None;
+        for p in ["/", "/home", "/home/u/projects/proj"] {
+            let b = Bindings {
+                cwd_prefix: Some(p.into()),
+                ..Default::default()
+            };
+            assert!(!b.matches(&c), "{p}");
+        }
+        let b = Bindings {
+            anchor_exe: Some("/usr/bin/claude".into()),
+            ..Default::default()
+        };
+        assert!(!b.matches(&c));
+    }
+
+    #[test]
+    fn container_summary_shows_both_paths() {
+        let s = in_container().summary();
+        assert!(
+            s.contains("in /home/u/projects/proj/src (container: /workspaces/proj/src)"),
+            "{s}"
+        );
+        assert!(
+            s.contains("container 0123456789ab (docker) image=ghcr.io/acme/app:1.2"),
+            "{s}"
+        );
+        let mut c = in_container();
+        c.cwd = None;
+        assert!(c.summary().contains("(container-internal)"));
+    }
+
+    #[test]
+    fn caller_and_bindings_without_container_deserialize() {
+        let mut v = serde_json::to_value(caller()).unwrap();
+        assert!(v.get("container").is_none());
+        v.as_object_mut().unwrap().remove("oidc");
+        let c: CallerContext = serde_json::from_value(v).unwrap();
+        assert!(c.container.is_none());
+        let b: Bindings = serde_json::from_value(
+            serde_json::json!({"cwd_prefix": null, "anchor_exe": null, "host": null}),
+        )
+        .unwrap();
+        assert!(b.is_empty());
+        assert!(
+            !serde_json::to_string(&Bindings::default())
+                .unwrap()
+                .contains("container")
+        );
     }
 
     #[test]

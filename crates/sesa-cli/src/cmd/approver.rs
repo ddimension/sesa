@@ -708,11 +708,12 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         duration,
         renew_secs,
         mapping: a.mapping,
-        bindings: if a.claims.is_empty() {
+        bindings: if a.claims.is_empty() && !a.container.any() {
             None
         } else {
             Some(sesa_core::model::Bindings {
                 claims: sesa_core::oidc::parse_constraints(&a.claims).map_err(CliError::err)?,
+                container: a.container.binding(),
                 ..Default::default()
             })
         },
@@ -775,6 +776,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             send: a.send,
             confirm_each_use: false,
             claims: a.claims,
+            container: a.container,
         },
     )
     .await
@@ -816,6 +818,7 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
         "OUTPUT".into(),
         "COMMAND".into(),
         "CLAIMS".into(),
+        "CONTAINER".into(),
     ]];
     for g in &all {
         rows.push(vec![
@@ -837,6 +840,10 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
             } else {
                 clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
             },
+            g.bindings
+                .container
+                .as_ref()
+                .map_or_else(|| "-".into(), |c| clean(&c.to_line())),
         ]);
     }
     print!("{}", table(&rows));
@@ -871,6 +878,11 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
             a.host.clone().map(Some)
         },
         confirm_each_use: a.confirm_each_use,
+        container: if a.clear_container {
+            Some(None)
+        } else {
+            a.container.binding().map(Some)
+        },
         claims: if a.clear_claims {
             Some(Vec::new())
         } else if a.claims.is_empty() {
@@ -1029,6 +1041,9 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
             clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
         );
     }
+    if let Some(c) = &g.bindings.container {
+        println!("  container: {}", clean(&c.to_line()));
+    }
     Ok(EXIT_OK)
 }
 
@@ -1054,6 +1069,9 @@ fn print_grant(g: &Grant) {
     );
     if g.confirm_each_use {
         println!("  confirm:  every use");
+    }
+    if let Some(c) = &g.bindings.container {
+        println!("  container: {}", clean(&c.to_line()));
     }
     if !g.bindings.claims.is_empty() {
         println!(
@@ -1087,6 +1105,7 @@ pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
             note: a.note,
             confirm_each_use: a.confirm_each_use.unwrap_or(false),
             claims: sesa_core::oidc::parse_constraints(&a.claims).map_err(CliError::err)?,
+            container: a.container.binding(),
         })
         .await?;
     if ctx.json {
@@ -1151,6 +1170,13 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
             note: a.note,
             confirm_each_use: g.confirm_each_use,
             claims: g.bindings.claims.clone(),
+            container: if a.clear_container {
+                None
+            } else {
+                a.container
+                    .binding()
+                    .or_else(|| g.bindings.container.clone())
+            },
         })
         .await?;
     if ctx.json {
@@ -1385,15 +1411,38 @@ fn audit_line(e: &AuditEvent) -> String {
     s
 }
 
-pub async fn log(ctx: &Ctx, n: usize, follow: bool) -> Res<u8> {
+/// True if the event mentions `needle` (case-insensitive) in its caller or detail.
+pub fn audit_mentions(e: &AuditEvent, needle: &str) -> bool {
+    let n = needle.to_lowercase();
+    [&e.caller, &e.detail]
+        .into_iter()
+        .flatten()
+        .any(|t| t.to_lowercase().contains(&n))
+}
+
+pub async fn log(ctx: &Ctx, n: usize, follow: bool, container: Option<&str>) -> Res<u8> {
     let c = ctx.approver().await?;
     let mut rx = if follow {
         Some(c.subscribe().await?)
     } else {
         None
     };
-    let tail = c.audit_tail(n).await?;
+    // A filter looks through more entries than it shows: the log is mostly other callers.
+    let tail = c
+        .audit_tail(if container.is_some() { n.max(1000) } else { n })
+        .await?;
+    let keep = |e: &AuditEvent| container.is_none_or(|t| audit_mentions(e, t));
+    let tail: Vec<AuditEvent> = {
+        let mut v: Vec<_> = tail.into_iter().filter(|e| keep(e)).collect();
+        if container.is_some() && v.len() > n {
+            v.drain(..v.len() - n);
+        }
+        v
+    };
     let print = |e: &AuditEvent| {
+        if !keep(e) {
+            return;
+        }
         if ctx.json {
             println!("{}", serde_json::to_string(e).unwrap_or_default());
         } else {

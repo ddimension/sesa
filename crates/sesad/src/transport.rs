@@ -102,14 +102,14 @@ pub async fn serve_kind(
     }
 }
 
-async fn caller_context(peer: &PeerCred, hostname: Option<String>) -> CallerContext {
-    caller_with_chain(peer, hostname).await.0
+async fn caller_context(inner: &Inner, peer: &PeerCred) -> CallerContext {
+    caller_with_chain(inner, peer).await.0
 }
 
 /// Caller context and the process chain it was derived from (innermost first).
 pub(crate) async fn caller_with_chain(
+    inner: &Inner,
     peer: &PeerCred,
-    hostname: Option<String>,
 ) -> (CallerContext, Vec<sesa_ipc::peer::ProcessInfo>) {
     let pid = peer.pid;
     let chain = tokio::task::spawn_blocking(move || process_chain(pid))
@@ -117,18 +117,21 @@ pub(crate) async fn caller_with_chain(
         .unwrap_or_default();
     let rules = AnchorRule::defaults();
     let anchor = find_anchor(&chain, &rules).and_then(|i| chain.get(i));
-    let ctx = CallerContext {
+    let mut ctx = CallerContext {
         pid,
         uid: peer.uid,
         exe: chain.first().and_then(|p| p.exe.clone()),
         cwd: chain.first().and_then(|p| p.cwd.clone()),
         anchor_exe: anchor.and_then(|p| p.exe.clone()),
         anchor_label: anchor.and_then(|p| anchor_label(p, &rules)),
-        host: hostname,
+        host: inner.hostname.clone(),
         remote: false,
         relay: None,
         oidc: None,
+        container: None,
     };
+    // A caller in a container reports in-container paths: translate or clear them (ADR 0031).
+    crate::container::apply(inner, &mut ctx).await;
     (ctx, chain)
 }
 
@@ -343,6 +346,12 @@ fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
         remote: true,
         relay: Some(h.remote_caller(relay_id)),
         oidc: None,
+        // What the relay reported, unverified; nothing is inspected for a remote caller.
+        container: h
+            .route
+            .as_ref()
+            .and_then(|r| r.container.as_deref())
+            .map(crate::container::reported),
     }
 }
 
@@ -376,10 +385,10 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
     // The approver socket is protected by its file mode (group); the peers are the sshd
     // processes of the admins, so the uid rule of the daemon socket does not apply there.
     if kind == SockKind::Main && !hardening::uid_allowed(peer.uid, inner.own_uid) {
-        tracing::warn!(uid = peer.uid, "rejecting connection from a different uid");
+        inner.reject_other_uid(&peer, "daemon socket");
         return;
     }
-    let mut caller = caller_context(&peer, inner.hostname.clone()).await;
+    let mut caller = caller_context(&inner, &peer).await;
     let (mut rd, mut wr) = stream.into_split();
     let mut hello: ClientHello =
         match tokio::time::timeout(Duration::from_secs(10), read_frame(&mut rd)).await {
@@ -599,6 +608,24 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         .await;
         return;
     }
+    // The approver role is for the user at the desktop: never from inside a container, even if
+    // the approver secret were readable there (the GUI inode check and the terminal presence
+    // check are not meaningful for a containerised process either, ADR 0031).
+    if matches!(hello.auth, ClientAuth::Approver { .. }) && caller.container.is_some() {
+        let mut ev = inner.ev(AuditKind::ApproverSessionDenied);
+        ev.caller = Some(caller.summary());
+        ev.detail = Some("approver role refused: the connection comes from a container".to_owned());
+        inner.audit.record(ev);
+        let _ = write_frame(
+            &mut wr,
+            &HelloReply::Rejected {
+                code: ErrorCode::Forbidden,
+                message: "the approver role is not available from inside a container".to_owned(),
+            },
+        )
+        .await;
+        return;
+    }
     let mut remote: Option<Arc<crate::remote_approver::RemoteApprover>> = None;
     let auth_result = match &hello.auth {
         ClientAuth::RemoteApprover { name, desktop_id }
@@ -692,6 +719,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             .as_ref()
             .and_then(|r| r.route.as_ref())
             .and_then(|r| r.desktop_id.clone()),
+        caller.container.as_ref().map(|c| c.summary()),
     );
     let approver = if remote.is_some() {
         Some(crate::presence::ApproverConn {

@@ -76,6 +76,10 @@ pub struct DecideInput {
     /// `None` = the daemon proposes project_path, ref_protected and environment.
     #[serde(default)]
     pub claims: Option<Vec<String>>,
+    /// Container binding of the new grant/agent (ADR 0031): only for a request from a local
+    /// container; an empty binding counts as none.
+    #[serde(default)]
+    pub container: Option<sesa_core::container::ContainerBinding>,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -145,12 +149,16 @@ impl DecideInput {
             .host
             .map(|h| h.trim().to_owned())
             .filter(|h| !h.is_empty());
-        d.bindings = if host.is_some() || !claims.is_empty() {
+        let container = self
+            .container
+            .and_then(sesa_core::container::ContainerBinding::normalized);
+        d.bindings = if host.is_some() || !claims.is_empty() || container.is_some() {
             Some(sesa_core::model::Bindings {
                 cwd_prefix: None,
                 anchor_exe: None,
                 host,
                 claims,
+                container,
             })
         } else {
             None
@@ -685,6 +693,7 @@ mod tests {
                 remote: false,
                 relay: None,
                 oidc: None,
+                container: None,
             },
             created_at: Utc::now(),
             expires_at: Utc::now(),
@@ -752,7 +761,37 @@ mod tests {
             relay_trust: None,
             confirm_each_use: false,
             claims: None,
+            container: None,
         }
+    }
+
+    #[test]
+    fn decide_input_carries_the_container_binding() {
+        use sesa_core::container::ContainerBinding;
+        let mut i = input(true);
+        i.container = Some(ContainerBinding {
+            compose_service: Some("web".into()),
+            ..Default::default()
+        });
+        let d = i.clone().into_params().unwrap();
+        assert_eq!(
+            d.bindings
+                .unwrap()
+                .container
+                .unwrap()
+                .compose_service
+                .as_deref(),
+            Some("web")
+        );
+        // an empty binding is no binding; a denial ignores it
+        i.container = Some(ContainerBinding::default());
+        assert!(i.clone().into_params().unwrap().bindings.is_none());
+        i.container = Some(ContainerBinding {
+            image: Some("x".into()),
+            ..Default::default()
+        });
+        i.approve = false;
+        assert!(i.into_params().unwrap().bindings.is_none());
     }
 
     #[test]

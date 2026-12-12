@@ -24,6 +24,7 @@ fn caller() -> CallerContext {
         remote: true,
         relay: None,
         oidc: None,
+        container: None,
     }
 }
 
@@ -310,6 +311,11 @@ fn requests() -> Vec<Request> {
                     claim: "ref_protected".into(),
                     pattern: "true".into(),
                 }],
+                container: Some(sesa_core::container::ContainerBinding {
+                    image: Some("ghcr.io/acme/*".into()),
+                    compose_service: Some("web".into()),
+                    ..Default::default()
+                }),
             }),
             note: Some("ok".into()),
             output_mode: Some(OutputMode::None),
@@ -366,6 +372,10 @@ fn requests() -> Vec<Request> {
                 output_mode: Some(OutputMode::None),
                 command_pattern: Some(None),
                 cwd_prefix: Some(Some("/tmp".into())),
+                container: Some(Some(sesa_core::container::ContainerBinding {
+                    devcontainer_folder: Some("/home/u/p".into()),
+                    ..Default::default()
+                })),
                 host: Some(Some("build-1".into())),
                 confirm_each_use: Some(true),
                 claims: Some(vec![sesa_core::oidc::ClaimConstraint {
@@ -383,6 +393,7 @@ fn requests() -> Vec<Request> {
             output_mode: Some(OutputMode::ExitCodeOnly),
             command_pattern: Some("npm *".into()),
             cwd_prefix: Some("/x".into()),
+            container: None,
             host: Some("*".into()),
             note: None,
             confirm_each_use: true,

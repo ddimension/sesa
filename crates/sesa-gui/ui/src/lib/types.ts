@@ -88,6 +88,49 @@ export interface WorkloadInfo {
   identity: string;
 }
 
+/** Runtime of a local container (from the cgroup of the caller). */
+export type ContainerRuntime = 'docker' | 'podman' | 'containerd' | 'crio' | 'unknown';
+
+/** Where a container path is also visible on the host (a bind mount); used for path translation only. */
+export interface ContainerMount {
+  source: string;
+  destination: string;
+}
+
+/**
+ * The container a caller runs in (ADR 0031). Id and runtime come from the kernel; the rest from the
+ * container CLI of the same user (`inspected`), or from a relay (`reported`, only the id). It is
+ * metadata chosen by whoever started the container: convenience for scoping, not a security boundary.
+ */
+export interface ContainerInfo {
+  id: string;
+  runtime: ContainerRuntime;
+  /** The details below come from `docker/podman inspect`; false = "details unavailable". */
+  inspected: boolean;
+  /** Reported by a relay (unverified); only the id is known. */
+  reported?: boolean;
+  name?: string | null;
+  image?: string | null;
+  image_id?: string | null;
+  compose_project?: string | null;
+  compose_service?: string | null;
+  devcontainer_folder?: string | null;
+  mounts?: ContainerMount[];
+  /** The caller's working directory as seen inside the container; `CallerContext.cwd` is the host path (or null). */
+  cwd_inside?: string | null;
+  anchor_exe_inside?: string | null;
+}
+
+/** Restriction of a grant to callers in a matching container (ADR 0031). */
+export interface ContainerBinding {
+  /** Glob over the image reference, with or without its tag. */
+  image?: string | null;
+  image_id?: string | null;
+  compose_project?: string | null;
+  compose_service?: string | null;
+  devcontainer_folder?: string | null;
+}
+
 export interface CallerContext {
   pid: number;
   uid: number;
@@ -102,6 +145,8 @@ export interface CallerContext {
   relay?: RemoteCaller | null;
   /** Validated OIDC token claims of a CI workload (ADR 0029). */
   oidc?: OidcCaller | null;
+  /** The local container the caller runs in (ADR 0031). */
+  container?: ContainerInfo | null;
 }
 
 /**
@@ -578,6 +623,8 @@ export interface DecideInput {
   confirm_each_use?: boolean;
   /** CI workloads: `claim=pattern` constraints of the new grant; absent = the daemon proposes some. */
   claims?: string[];
+  /** Requests from a local container: bind the new grant (and agent) to the container (ADR 0031). */
+  container?: ContainerBinding;
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */
@@ -599,6 +646,8 @@ export interface CreateGrantInput {
   confirm_each_use?: boolean;
   /** CI workloads: `claim=pattern` constraints. */
   claims?: string[];
+  /** Container binding (ADR 0031). */
+  container?: ContainerBinding;
 }
 
 export type QuickMethod = 'pin' | 'polkit' | 'fprint';
@@ -642,6 +691,8 @@ export interface Bindings {
   host: string | null;
   /** Claim constraints of a workload grant (ADR 0029); absent = none. */
   claims?: ClaimConstraint[];
+  /** The caller must run in a matching container (ADR 0031); absent = no restriction. */
+  container?: ContainerBinding | null;
 }
 
 export interface Grant {
@@ -683,6 +734,8 @@ export interface GrantChanges {
   confirm_each_use?: boolean;
   /** Workload grants: the new constraints (an empty list removes them). */
   claims?: ClaimConstraint[];
+  /** Replaces the container binding; `null` removes it (ADR 0031). */
+  container?: ContainerBinding | null;
 }
 
 export interface AgentInfo {
@@ -1033,6 +1086,8 @@ export interface StatusAgent {
   lease_active: boolean;
   active_grants: number;
   relay_host: string | null;
+  /** Container of the agent's last local connection (ADR 0031). */
+  container?: string | null;
 }
 
 export interface DeliveryCounts {

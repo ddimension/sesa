@@ -222,6 +222,7 @@ async fn once_grant_is_consumed_only_when_confirmed() {
             output_mode: None,
             command_pattern: None,
             cwd_prefix: None,
+            container: None,
             host: None,
             note: None,
             confirm_each_use: true,

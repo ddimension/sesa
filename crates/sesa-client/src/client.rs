@@ -358,6 +358,8 @@ pub struct CreateGrantParams {
     pub output_mode: Option<OutputMode>,
     pub command_pattern: Option<String>,
     pub cwd_prefix: Option<std::path::PathBuf>,
+    /// Container binding (ADR 0031).
+    pub container: Option<sesa_core::container::ContainerBinding>,
     /// Host binding (relay host, `*` = any); `None` inherits the agent's.
     pub host: Option<String>,
     pub note: Option<String>,
@@ -1379,6 +1381,7 @@ impl Client {
                 output_mode: p.output_mode,
                 command_pattern: p.command_pattern,
                 cwd_prefix: p.cwd_prefix,
+                container: p.container,
                 host: p.host,
                 note: p.note,
                 confirm_each_use: p.confirm_each_use,

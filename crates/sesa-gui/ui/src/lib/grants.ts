@@ -1,4 +1,5 @@
 // Grants and agents table helpers.
+import { bindingText } from './container';
 import type { AgentInfo, Grant, GrantHandle } from './types';
 
 /** Targets of a mapping string: `A=username,B=field:x` -> `A, B`. */
@@ -67,7 +68,7 @@ export function filterGrants(rows: GrantRow[], query: string, onlyActive: boolea
   return rows.filter((r) => {
     if (onlyActive && r.grant.status !== 'active') return false;
     if (!q) return true;
-    return [r.agent, r.item, r.account, r.instance, r.targets, r.grant.reason, r.grant.status, r.grant.command_pattern ?? '']
+    return [r.agent, r.item, r.account, r.instance, r.targets, r.grant.reason, r.grant.status, r.grant.command_pattern ?? '', bindingText(r.grant.bindings.container)]
       .some((s) => s.toLowerCase().includes(q));
   });
 }

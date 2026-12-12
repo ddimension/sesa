@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals status inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd sshremote pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem vault vaultremote workload workloadaccess)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd sshremote pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem vault vaultremote workload workloadaccess container containerplain)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
@@ -110,6 +110,7 @@ for theme in light dark; do
     shot "dash-inbox-place-newcoll-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pk=newcoll&theme=$theme"
     shot "dash-inbox-place-nocreate-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pk=nocreate&theme=$theme"
     # confirm every use (I1): grant edit with the flag set, items page with the policy badge
+    shot "dash-grants-edit-container-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-3&theme=$theme"
     shot "dash-grants-edit-confirm-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-2&theme=$theme"
     shot "dash-items-policy-$size-$theme" "${size%x*}" "${size#*x}" "page=items&select=Production&theme=$theme"
     # bulk review of the inbox (P2.13c): selection state, review table (highlighted rows), final report with a failure, bulk discard

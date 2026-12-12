@@ -3,6 +3,7 @@
   import { constraintsText } from '../lib/claims';
   import type { Api } from '../lib/api';
   import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel } from '../lib/grants';
+  import { bindingText } from '../lib/container';
   import { onDaemonEvents } from '../lib/live';
   import { findItemByRef, nextPolicy, policyButtonLabel } from '../lib/itemPolicy';
   import { clean, ts } from '../lib/format';
@@ -136,7 +137,7 @@
         {/if}
         {#each multi && collapsed.has(gr.key) ? [] : gr.rows as r (r.grant.id)}
           <tr class="clickable" class:child={multi} onclick={() => (editing = r.grant.id)}>
-            <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}</td>
+            <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}{#if r.grant.bindings.container} <span class="pill" title="Bound to a container: {clean(bindingText(r.grant.bindings.container))}">container</span>{/if}</td>
             <td class="cut" title="{clean(r.item)}: {clean(r.grant.reason)}">
               {#if multi}
                 <span class="mono">{r.grant.command_pattern ?? 'any command'}</span>

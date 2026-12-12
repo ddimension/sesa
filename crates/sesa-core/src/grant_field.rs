@@ -63,7 +63,7 @@ pub fn text_format(text: &str) -> TextFormat {
 }
 
 /// Keys written by sesa in this order; every other key is preserved after them.
-const KNOWN_KEYS: [&str; 20] = [
+const KNOWN_KEYS: [&str; 21] = [
     "format",
     "grant",
     "agent",
@@ -78,6 +78,7 @@ const KNOWN_KEYS: [&str; 20] = [
     "command",
     "confirm",
     "claims",
+    "container",
     "last_renew",
     "last_access",
     "project",
@@ -338,6 +339,10 @@ impl GrantFieldValue {
             self.remove("claims");
         } else {
             self.set("claims", &crate::oidc::constraints_text(&g.bindings.claims));
+        }
+        match g.bindings.container.as_ref().filter(|c| !c.is_empty()) {
+            Some(c) => self.set("container", &c.to_line()),
+            None => self.remove("container"),
         }
         if let Some(t) = input.last_renew {
             self.set("last_renew", &format_time(t, off));
@@ -1226,6 +1231,41 @@ mod format_tests {
         assert_eq!(tail, ["alpha: 2", "zeta: 1", "note: hello"]);
         // known keys come first
         assert!(out.find("status:").unwrap() < out.find("note:").unwrap());
+    }
+
+    #[test]
+    fn container_binding_line_round_trip() {
+        let a = agent(5);
+        let mut g = grant(&a, "A=password");
+        assert!(value(&a, &g).get("container").is_none());
+        g.bindings.container = Some(crate::container::ContainerBinding {
+            image: Some("ghcr.io/acme/*".into()),
+            compose_service: Some("web".into()),
+            devcontainer_folder: Some("/home/u/my proj".into()),
+            ..Default::default()
+        });
+        let v = value(&a, &g);
+        let line = v.get("container").unwrap().to_owned();
+        assert_eq!(
+            crate::container::ContainerBinding::parse_line(&line),
+            g.bindings.container
+        );
+        // the text still parses and the revocation view is unaffected by the new line
+        let parsed = GrantFieldValue::parse(&v.to_string()).unwrap();
+        assert_eq!(parsed.get("container"), Some(line.as_str()));
+        assert!(parsed.view().is_ok());
+        // an older reader keeps unknown lines; removing the binding removes the line
+        g.bindings.container = None;
+        let mut again = parsed;
+        again.apply(&MirrorInput {
+            grant: &g,
+            agent: &a,
+            host: None,
+            offset: off(),
+            last_renew: None,
+            last_access_ctx: None,
+        });
+        assert!(again.get("container").is_none());
     }
 
     #[test]

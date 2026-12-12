@@ -52,6 +52,8 @@ pub enum ConfigError {
     BadRelay(String),
     #[error("[hub] {0}")]
     BadHub(String),
+    #[error("[containers] {0}")]
+    BadContainers(String),
     #[error("[oidc] {0}")]
     BadOidc(String),
     #[error("invalid [credential_helpers]: {0}")]
@@ -1080,6 +1082,42 @@ impl Default for SshForwardConfig {
     }
 }
 
+/// Whether the daemon asks the container CLI for details of the container a caller runs in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerInspect {
+    /// `docker inspect` / `podman inspect` of the user's own CLI (default).
+    #[default]
+    Auto,
+    /// Never run a container CLI: callers in containers show id and runtime only.
+    Off,
+}
+
+/// Local container callers (ADR 0031).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContainersConfig {
+    /// Details (name, image, labels, mounts) through the container CLI; never through the
+    /// runtime socket.
+    pub inspect: ContainerInspect,
+    /// Absolute path of the container CLI (default: `docker` or `podman` from `PATH`, by the
+    /// runtime of the container).
+    pub runtime_cli: Option<PathBuf>,
+}
+
+impl ContainersConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(p) = &self.runtime_cli
+            && !p.is_absolute()
+        {
+            return Err(ConfigError::BadContainers(
+                "runtime_cli must be an absolute path".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1186,6 +1224,8 @@ pub struct Config {
     pub hub: Option<HubConfig>,
     /// Hardening of forwarded connections (laptop daemon, ADR 0016).
     pub ssh_forward: SshForwardConfig,
+    /// Callers in local containers (ADR 0031).
+    pub containers: ContainersConfig,
     /// Seconds the other device has to approve a "login with device" request.
     pub device_login_timeout_secs: u64,
     pub paths: Paths,
@@ -1213,6 +1253,7 @@ impl Default for Config {
             relay: None,
             hub: None,
             ssh_forward: SshForwardConfig::default(),
+            containers: ContainersConfig::default(),
             device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
@@ -1265,6 +1306,7 @@ impl Config {
         self.credential_helpers.validate()?;
         self.shared_max_grant_secs()?;
         self.vault_api.validate()?;
+        self.containers.validate()?;
         self.oidc.validate()?;
         if let Some(r) = &self.relay {
             r.validate()?;
@@ -1449,6 +1491,25 @@ url = "http://b.example"
 
     fn with(extra: &str) -> Result<Config, ConfigError> {
         Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn containers_section() {
+        let c = Config::from_toml_str("").unwrap();
+        assert_eq!(c.containers.inspect, ContainerInspect::Auto);
+        assert!(c.containers.runtime_cli.is_none());
+        let c = Config::from_toml_str(
+            "[containers]\ninspect = \"off\"\nruntime_cli = \"/usr/bin/podman\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.containers.inspect, ContainerInspect::Off);
+        assert_eq!(
+            c.containers.runtime_cli.as_deref(),
+            Some(Path::new("/usr/bin/podman"))
+        );
+        assert!(Config::from_toml_str("[containers]\nruntime_cli = \"docker\"\n").is_err());
+        assert!(Config::from_toml_str("[containers]\ninspect = \"sometimes\"\n").is_err());
+        assert!(Config::from_toml_str("[containers]\nbogus = 1\n").is_err());
     }
 
     #[test]

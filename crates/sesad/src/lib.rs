@@ -16,6 +16,7 @@ pub mod broker;
 pub mod clock;
 pub mod config_guard;
 mod confirm;
+pub mod container;
 pub mod desktop;
 pub mod error;
 pub mod gui_launch;
@@ -121,6 +122,9 @@ pub struct DaemonOptions {
     pub hub_mode: bool,
     /// Program and timing of the hub tunnels.
     pub hub: hub::HubTunables,
+    /// Where the daemon reads `<pid>/cgroup` to find the container of a caller (default
+    /// `/proc`; tests point it at a directory with fake entries).
+    pub container_proc_root: PathBuf,
 }
 
 impl DaemonOptions {
@@ -148,6 +152,7 @@ impl DaemonOptions {
             accept_config: false,
             hub_mode: false,
             hub: hub::HubTunables::default(),
+            container_proc_root: PathBuf::from("/proc"),
         }
     }
 }
@@ -212,6 +217,8 @@ pub struct Inner {
     pub(crate) started_at: chrono::DateTime<chrono::Utc>,
     /// Open connections and last requests per agent / relay.
     pub(crate) activity: activity::Activity,
+    /// Callers in local containers: detection and the inspect cache (ADR 0031).
+    pub(crate) containers: container::Containers,
 }
 
 impl Inner {
@@ -370,6 +377,7 @@ impl Daemon {
             daemon_socket: opts.socket.clone(),
             started_at,
             activity: activity::Activity::default(),
+            containers: container::Containers::new(opts.container_proc_root),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![

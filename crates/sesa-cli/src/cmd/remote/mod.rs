@@ -8,7 +8,7 @@
 
 mod diff;
 mod flow;
-mod probe;
+pub(super) mod probe;
 mod rconfig;
 use sesa_client::sshconf;
 mod store;

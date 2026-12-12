@@ -5,6 +5,7 @@
   import { KEEP, buildChanges, claimsValid, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
   import { expiryText, hostLabel, hostOptions, isSshGrant, type GrantRow } from '../lib/grants';
   import { OUTPUT_MODES, clean, ts } from '../lib/format';
+  import { bindingText } from '../lib/container';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import type { Grant } from '../lib/types';
   import MappingEditor from './MappingEditor.svelte';
@@ -101,6 +102,7 @@
     <dl class="info">
       <dt>Agent</dt><dd>{clean(row.agent)}</dd>
       <dt>Project</dt><dd class="mono">{g.bindings.cwd_prefix ? clean(g.bindings.cwd_prefix) : '-'}</dd>
+      {#if g.bindings.container}<dt>Container</dt><dd class="mono">{clean(bindingText(g.bindings.container))}</dd>{/if}
       <dt>Host</dt><dd><span class:remote={!!g.bindings.host}>{clean(hostLabel(g.bindings.host))}</span></dd>
       {#if row.exec}
         <dt>Kind</dt><dd><span class="pill">exec</span> <span class="muted">remembered approval of capture-only commands; no item, never grants secret access</span></dd>
@@ -178,6 +180,25 @@
         </select>
         {#if form.host === '*'}<span class="muted">Any host: callers from every relay host and local callers match. Only widen when you trust all of them.</span>{/if}
       </div>
+      <div class="field">
+        <span class="lbl">Container binding <span class="muted">(the caller must run in a matching container; empty = any caller, also outside containers)</span></span>
+        <div class="ctgrid">
+          <label for="ge-ct-img">Image <span class="muted">(glob; without a tag = any tag)</span></label>
+          <input id="ge-ct-img" type="text" class="mono" bind:value={form.ctImage} placeholder="ghcr.io/acme/app" />
+          <label for="ge-ct-proj">Compose project</label>
+          <input id="ge-ct-proj" type="text" class="mono" bind:value={form.ctProject} />
+          <label for="ge-ct-svc">Compose service</label>
+          <input id="ge-ct-svc" type="text" class="mono" bind:value={form.ctService} />
+          <label for="ge-ct-dev">Devcontainer folder</label>
+          <input id="ge-ct-dev" type="text" class="mono" bind:value={form.ctDevcontainer} />
+          {#if form.ctImageId}
+            <label for="ge-ct-id">Image digest</label>
+            <input id="ge-ct-id" type="text" class="mono" bind:value={form.ctImageId} />
+          {/if}
+        </div>
+        <button type="button" class="small" onclick={() => { form.ctImage = ''; form.ctImageId = ''; form.ctProject = ''; form.ctService = ''; form.ctDevcontainer = ''; }} disabled={!(form.ctImage || form.ctImageId || form.ctProject || form.ctService || form.ctDevcontainer)}>Clear container binding</button>
+        <span class="muted">Image, compose and devcontainer names come from the container runtime of your own user: they scope a grant, they are not a security boundary against other processes of yours.</span>
+      </div>
       {#if (g.bindings.claims?.length ?? 0) > 0 || form.claims !== ''}
       <div class="field">
         <label for="ge-claims">Claim constraints <span class="muted">(CI workload: the token's claims must match all of these; <span class="mono">claim=pattern</span>, space separated, <span class="mono">*</span> and <span class="mono">?</span> match)</span></label>
@@ -215,6 +236,7 @@
   .chk { display: flex; gap: .5rem; align-items: flex-start; }
   .chk input { margin-top: .2rem; }
   .remote { color: var(--danger); }
+  .ctgrid { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .25rem .6rem; align-items: center; margin-bottom: .35rem; }
   .check { display: flex; gap: .5rem; align-items: center; }
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
   .field input[type='text'], .field select { width: 100%; }

@@ -39,6 +39,16 @@ Order:
 4. **W3 WSL bridge:** `sesad --relay` inside WSL connects to the Windows daemon through WSL interop (`sesa.exe bridge`, stdio to the named pipe); host shown as `wsl:<distro>`. Reuses the signed relay handshake ([ADR 0016](adr/0016-ssh-relay.md)).
 5. **M2/W4:** Touch ID / Windows Hello, signing and notarization, packages for central distribution.
 
+Windows findings (research 2026-12-12, to be verified on a Windows host):
+
+- There is no POSIX API on Windows any more: SUA was deprecated in Windows 8 / Server 2012 and removed in 8.1 / 2012 R2. Cygwin/MSYS2 emulate POSIX, but their process and socket data is emulated and native Windows agents do not run inside them; not a platform for sesa.
+- AF_UNIX exists since Windows 10 1803 (build 17063, `afunix.sys`): stream sockets only, no handle passing (`SCM_RIGHTS`). The peer PID is available through `SIO_AF_UNIX_GETPEERPID`, but GLib's Windows code notes it as returning 0; it must be tested before sesa relies on it.
+- Rust: `std::os::windows::net::UnixStream` is nightly-only (unstable feature); tokio supports only named pipes on Windows; `uds_windows`/`uds-fork` exist without async integration.
+- WSL2 has no direct AF_UNIX interop with Windows (adapters exist to bridge it to named pipes); the W-lite bridge through `wsl.exe -e sesa bridge` stays the plan.
+- Decision draft for W2: named pipe as the primary local transport (tokio support, reliable `GetNamedPipeClientProcessId`, Windows OpenSSH agent also uses a pipe); an additional AF_UNIX endpoint only after a test proves reliable peer PIDs. TCP stays opt-in.
+- Lowest-effort order: P-0 → W1 (WSL, document only) → W-lite (native Windows GUI talking to the daemon inside WSL) → W2 (fully native) only if agents run natively on Windows (Claude Code runs natively with PowerShell since 2.1.120).
+- macOS: cheapest port (Unix sockets, `getpeereid`/`LOCAL_PEERPID`, libproc instead of `/proc`, `fifo` instead of memfd, Keychain through `keyring`); needs a Mac build host; ad-hoc signing is enough to start internally.
+
 Open before M1/W2: build and test machines (macOS and Windows hosts or CI runners; this Linux host can only cross-compile), Windows versions in use, software distribution (e.g. Intune/MSI), Apple Developer ID and a Windows code-signing certificate (an internal PKI certificate is enough when trusted by policy).
 
 ## Relay follow-ups
@@ -58,7 +68,9 @@ Unix sockets are preferred everywhere; TCP only on loopback and as an explicit o
 - **H4b (done):** GitLab runner hosts (docker executor) as gateways: `[relay] jobs_socket`/`jobs_vault_socket`/`jobs_socket_group`/`jobs_socket_mode` (own directory, OIDC identities only, enforced by relay and hub), pattern A (`sesa run --oidc-token-env` in the job, static binary and socket mounted read-only) and pattern B (GitLab `secrets: vault:` read by the runner process over `unix://`, Premium/Ultimate), `sesa integrate gitlab-runner` (diff, comment-preserving edit of the runner `config.toml`, backup, `--yes`, no restart), container id of the job in the approval, `SESA_VAULT_SOCKET` ([ADR 0030](adr/0030-gitlab-runner-gateways.md), [guide](integration/gitlab-runner.md)). Not verified against a real gitlab-runner.
 - **H3 (done):** GitLab CI template and CI/CD component in `contrib/gitlab/` (`.sesa`, `.sesa-run`, `.sesa-tofu`, component with `spec: inputs`, examples incl. pattern B, `scripts/check-gitlab-templates.sh`, e2e of the extracted job script; [guide](integration/gitlab-ci.md#ci-template-and-component-h3)). Not verified against a real GitLab (lint, catalog publishing, `aud` variable expansion).
 
-Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, C1, M1, W2 and the backlog items below; H-series packages are complete.
+- **C1 (done):** local container callers: container id from `/proc/<pid>/cgroup`, enrichment through the user's `docker`/`podman inspect` (`[containers] inspect|runtime_cli`), cwd translation through bind mounts (fail closed), `Bindings.container` (image glob, image id, compose project/service, devcontainer folder) with approval check boxes, `sesa ... --container-image ...`, mirror line `container:`, audit `container_uid_rejected`, no approver role from a container, `sesa log --container`, `sesa integrate devcontainer|compose` ([ADR 0031](adr/0031-local-container-callers.md), [guide](integration/containers.md)). Open option: a second socket for other uids.
+
+Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, M1, W2 and the backlog items below; H-series packages are complete.
 
 ## Backlog (not approved)
 

@@ -110,6 +110,8 @@ pub struct NewGrant {
     pub output_mode: Option<OutputMode>,
     pub command_pattern: Option<String>,
     pub cwd_prefix: Option<std::path::PathBuf>,
+    /// Container binding (ADR 0031); an empty one counts as none.
+    pub container: Option<sesa_core::container::ContainerBinding>,
     /// Host binding; `None` = inherit the agent's (a remote agent's grants stay bound to its relay host).
     pub host: Option<String>,
     pub note: Option<String>,
@@ -117,6 +119,27 @@ pub struct NewGrant {
     pub confirm_each_use: bool,
     /// Claim constraints of a workload agent's grant (ADR 0029).
     pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
+}
+
+/// Limits of a container binding typed by an approver.
+pub(crate) fn check_container_binding(
+    c: &sesa_core::container::ContainerBinding,
+) -> Result<(), String> {
+    for v in [
+        &c.image,
+        &c.image_id,
+        &c.compose_project,
+        &c.compose_service,
+        &c.devcontainer_folder,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if v.len() > 256 || v.chars().any(char::is_control) {
+            return Err("invalid container binding".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// True if `agent` is a CI workload identified by an OIDC token (ADR 0029).
@@ -1214,6 +1237,11 @@ impl Inner {
         {
             return bad("cwd prefix must be an absolute path");
         }
+        if let Some(c) = &n.container
+            && let Err(m) = check_container_binding(c)
+        {
+            return bad(m);
+        }
         let cfg = self.cfg();
         if let Err(e) = cfg.policy.check_duration(n.duration) {
             return bad(e.to_string());
@@ -1279,6 +1307,7 @@ impl Inner {
             last_access_at: None,
             bindings: sesa_core::model::Bindings {
                 cwd_prefix: n.cwd_prefix,
+                container: n.container.and_then(|c| c.normalized()),
                 host: n.host.or_else(|| agent.bindings.host.clone()),
                 claims: n.claims,
                 ..Default::default()
@@ -1781,6 +1810,18 @@ impl Inner {
             if c != g.bindings.cwd_prefix {
                 g.bindings.cwd_prefix = c;
                 changed.push("cwd_prefix");
+            }
+        }
+        if let Some(c) = ch.container {
+            let c = c.and_then(sesa_core::container::ContainerBinding::normalized);
+            if let Some(c) = &c
+                && let Err(m) = check_container_binding(c)
+            {
+                return bad(m);
+            }
+            if c != g.bindings.container {
+                g.bindings.container = c;
+                changed.push("container");
             }
         }
         if let Some(h) = ch.host {

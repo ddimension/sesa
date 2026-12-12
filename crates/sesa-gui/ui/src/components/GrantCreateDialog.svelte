@@ -174,6 +174,25 @@
         <input id="gc-cwd" type="text" class="mono" bind:value={form.cwdPrefix} />
       </div>
       <div class="field">
+        <span class="lbl">Container binding <span class="muted">(the caller must run in a matching container; empty = any caller, also outside containers)</span></span>
+        <div class="ctgrid">
+          <label for="gc-ct-img">Image <span class="muted">(glob; without a tag = any tag)</span></label>
+          <input id="gc-ct-img" type="text" class="mono" bind:value={form.ctImage} placeholder="ghcr.io/acme/app" />
+          <label for="gc-ct-proj">Compose project</label>
+          <input id="gc-ct-proj" type="text" class="mono" bind:value={form.ctProject} />
+          <label for="gc-ct-svc">Compose service</label>
+          <input id="gc-ct-svc" type="text" class="mono" bind:value={form.ctService} />
+          <label for="gc-ct-dev">Devcontainer folder</label>
+          <input id="gc-ct-dev" type="text" class="mono" bind:value={form.ctDevcontainer} />
+          {#if form.ctImageId}
+            <label for="gc-ct-id">Image digest</label>
+            <input id="gc-ct-id" type="text" class="mono" bind:value={form.ctImageId} />
+          {/if}
+        </div>
+        <button type="button" class="small" onclick={() => { form.ctImage = ''; form.ctImageId = ''; form.ctProject = ''; form.ctService = ''; form.ctDevcontainer = ''; }} disabled={!(form.ctImage || form.ctImageId || form.ctProject || form.ctService || form.ctDevcontainer)}>Clear container binding</button>
+        <span class="muted">Image, compose and devcontainer names come from the container runtime of your own user: they scope a grant, they are not a security boundary against other processes of yours.</span>
+      </div>
+      <div class="field">
         <label for="gc-host">Host binding <span class="muted">(which callers match)</span></label>
         <select id="gc-host" bind:value={form.host}>
           {#each hostOptions(orig?.bindings.host, true) as o (o.value)}<option value={o.value}>{clean(o.label)}</option>{/each}
@@ -195,6 +214,7 @@
 </div>
 
 <style>
+  .ctgrid { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .25rem .6rem; align-items: center; margin-bottom: .35rem; }
   .create { width: min(44rem, 94vw); min-width: 0; }
   .note { margin: 0 0 .5rem; font-size: .9rem; }
   fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

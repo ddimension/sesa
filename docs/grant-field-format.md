@@ -105,6 +105,9 @@ Per grant field: if someone sets `status: revoked` or deletes the field, the dae
 
 Before writing, `revisionDate` is checked; if the item has changed, re-read and retry.
 
+## Container line `container:` (C1, [ADR 0031](adr/0031-local-container-callers.md))
+`container: image=ghcr.io/acme/app image_id=sha256:... compose_project=shop compose_service=web devcontainer=/home/me/proj` (only the set keys; values percent-escaped: `%`, whitespace and control characters, e.g. a space is `%20`). The caller must run in a container whose attributes match every listed key. Absent = no container restriction. The format version stays `sesa/1`; readers that do not know the key keep it unchanged.
+
 ## Confirmation line `confirm:` (I1)
 
 `confirm: each_use` (after `command:`) marks a grant whose every use needs a fresh confirmation by the user, even while the grant is live ([ADR 0020](adr/0020-always-confirm-and-placement-targets.md)). Absent = the normal behaviour. Written only when the flag is set; removed when it is cleared. Editing it in Vaultwarden is picked up on sync like the other lines.

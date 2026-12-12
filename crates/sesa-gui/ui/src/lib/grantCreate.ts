@@ -1,5 +1,6 @@
 // "New grant" and "Duplicate grant": a grant without a request (`create_grant`).
-import { parseMapping, type GrantForm } from './grantEdit';
+import { NO_CONTAINER, containerBinding, containerFields, parseMapping, type GrantForm } from './grantEdit';
+import { emptyBinding } from './container';
 import type { CreateGrantInput, Grant } from './types';
 
 /** Default duration of a new grant. */
@@ -7,7 +8,7 @@ export const NEW_DURATION = '1h';
 
 /** Blank form of the "New grant" dialog. */
 export function blankForm(): GrantForm {
-  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '', confirmEachUse: false, claims: '' };
+  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '', confirmEachUse: false, claims: '', ...NO_CONTAINER };
 }
 
 /**
@@ -26,6 +27,7 @@ export function duplicateForm(g: Grant): GrantForm {
     confirmEachUse: !!g.confirm_each_use,
     // a duplicate of a workload grant keeps its claim constraints
     claims: (g.bindings.claims ?? []).map((c) => `${c.claim}=${c.pattern}`).join(' '),
+    ...containerFields(g.bindings.container),
   };
 }
 
@@ -44,6 +46,8 @@ export function createInput(agentId: string, item: string, f: GrantForm): Create
   if (f.host) out.host = f.host;
   if (f.confirmEachUse) out.confirm_each_use = true;
   if (f.claims.trim()) out.claims = f.claims.trim().split(/\s+/);
+  const ct = containerBinding(f);
+  if (ct) out.container = ct;
   return out;
 }
 
@@ -58,5 +62,7 @@ export function differences(g: Grant, f: GrantForm): string[] {
   if (f.reason.trim() !== g.reason) out.push('reason');
   if (f.host !== (g.bindings.host ?? '')) out.push('host');
   if (f.confirmEachUse !== !!g.confirm_each_use) out.push('confirmation');
+  const orig = emptyBinding(g.bindings.container) ? null : g.bindings.container;
+  if (JSON.stringify(containerBinding(f) ?? null) !== JSON.stringify(orig ? { image: orig.image ?? null, image_id: orig.image_id ?? null, compose_project: orig.compose_project ?? null, compose_service: orig.compose_service ?? null, devcontainer_folder: orig.devcontainer_folder ?? null } : null)) out.push('container');
   return out;
 }

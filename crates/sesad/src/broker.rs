@@ -74,6 +74,7 @@ pub struct ApproverGrantOpts {
 /// relay host of a remote request (ADR 0016).
 fn new_bindings(b: Option<Bindings>, opts: &ApproverGrantOpts) -> Bindings {
     let mut b = b.unwrap_or_default();
+    b.container = b.container.and_then(|c| c.normalized());
     if b.host.is_none() {
         b.host = opts.remote_host.clone();
     }
@@ -1555,6 +1556,9 @@ impl Inner {
                         }
                         if b.host.is_some() {
                             g.bindings.host = b.host;
+                        }
+                        if let Some(c) = b.container.and_then(|c| c.normalized()) {
+                            g.bindings.container = Some(c);
                         }
                         if !b.claims.is_empty() {
                             g.bindings.claims = b.claims;
