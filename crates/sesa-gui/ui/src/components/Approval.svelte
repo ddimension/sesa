@@ -173,7 +173,7 @@
         .catch(() => {});
     }
     if (p.kind.type === 'pick_item' || p.kind.type === 'multi') {
-      // An agent with "restrict requests to scope" may only be given in-scope items.
+      // An agent that warns about requests outside its scope gets the in-scope items first.
       const aid = p.kind.agent_id;
       void Promise.all([api.listAgents(), api.status()])
         .then(async ([ag, a]) => {
@@ -491,6 +491,20 @@
             <dd class="box">{clean(access.reason)}</dd>
             <dt>Why asked</dt>
             <dd>{whyText(access.why)}</dd>
+            {#if access.outside_scope}
+              <dd class="span notice" role="alert"><strong>Outside the agent's search scope:</strong> the agent is not meant to use this item. Approve only if you expect this request.</dd>
+            {/if}
+            {#if access.verify}
+              <dt>Compare only</dt>
+              <dd>
+                <strong>compare only – the value is not revealed</strong>; the agent learns only match or no match for
+                <span class="mono">{clean(access.verify.field)}</span>.
+                Candidate from: <span class="mono">{access.verify.source.type === 'file' ? `file ${clean(access.verify.source.path)}` : access.verify.source.type === 'command' ? `command ${clean(access.verify.source.command)}` : access.verify.source.type === 'stdin' ? 'standard input' : 'a literal value supplied by the agent (agent-supplied)'}</span>
+              </dd>
+              {#if access.verify.many_compares}
+                <dd class="span notice" role="alert"><strong>Many compares:</strong> this field was compared many times within the hour. Repeated compares can be used to probe the value; approve only if this is expected.</dd>
+              {/if}
+            {/if}
             <dt>Command</dt>
             <dd class="mono box">{access.command ? clean(access.command) : '(not given)'}</dd>
             {#if access.grant}
@@ -589,7 +603,12 @@
 
       {#if (pick || multi) && pickTargets.length > 0}
         {#if restrictedPick}
-          <p class="note muted" role="note">This agent is restricted to its search scope: only items inside it are offered.</p>
+          <p class="note muted" role="note">This agent warns about requests outside its search scope: items inside it are listed first, the others are behind a toggle.</p>
+        {/if}
+        {#if pick?.not_found}
+          <p class="note notice" role="alert">
+            {#if pick.stale_id}<strong>The remembered id is no longer valid.</strong> The item no longer exists or moved out of reach; pick a replacement (the agent is told to update its notes).{:else}<strong>Item not found:</strong> the agent asked for <span class="mono">{clean(pick.not_found)}</span>, which matches nothing. Pick the item it means.{/if}
+          </p>
         {/if}
         <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
       {/if}

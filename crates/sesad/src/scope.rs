@@ -661,6 +661,7 @@ impl Inner {
             .take(limit)
             .map(|(_, s, m, hosts)| SearchHit {
                 item_ref: s.item_ref(m).to_string(),
+                secret_id: stable_ref(&s.instance, &s.account, m.id),
                 name: m.name.clone(),
                 kind: m.kind,
                 path: s.item_path(m),
@@ -695,10 +696,11 @@ impl Inner {
         }
     }
 
-    // ---- restrict_requests_to_scope ----
+    // ---- restrict_requests_to_scope: "warn when outside scope" (ADR 0011 amendment) ----
 
-    /// `Some(reason)` if `agent` has `restrict_requests_to_scope` on and the item is outside
-    /// its scope (or the item cannot be verified).
+    /// `Some(reason)` if `agent` has the "warn when outside scope" switch on
+    /// (`restrict_requests_to_scope`) and the item is outside its scope (or the item cannot be
+    /// verified). It is a warning for the approver, never a denial.
     pub(crate) async fn scope_denial(
         &self,
         agent: &Agent,
@@ -708,12 +710,7 @@ impl Inner {
         if !agent.scope.restrict_requests_to_scope {
             return None;
         }
-        let outside = || {
-            Some(
-                "the item is outside this agent's search scope (restrict requests to scope is on)"
-                    .to_owned(),
-            )
-        };
+        let outside = || Some("the item is outside this agent's search scope".to_owned());
         if agent.scope.is_empty() {
             return outside();
         }
@@ -746,6 +743,18 @@ impl Inner {
             .collect()
     }
 
+    /// True if the agent warns about items outside its scope and `item` is outside it.
+    pub(crate) async fn outside_scope(
+        &self,
+        agent_id: AgentId,
+        account: &AccountId,
+        item: Uuid,
+    ) -> bool {
+        self.scope_denial_for(agent_id, account, item)
+            .await
+            .is_some()
+    }
+
     /// Agent-id variant of [`Self::scope_denial`].
     pub(crate) async fn scope_denial_for(
         &self,
@@ -756,6 +765,18 @@ impl Inner {
         let agent = self.store.agent(agent_id).ok().flatten()?;
         self.scope_denial(&agent, account, item).await
     }
+}
+
+/// Stable reference of an item (`vw://<instance>/<account>/<uuid>`, ADR 0019).
+pub(crate) fn stable_ref(instance: &InstanceId, account: &AccountId, id: Uuid) -> String {
+    ItemRef {
+        instance: instance.clone(),
+        account: account.clone(),
+        scope: VaultScope::Personal,
+        item: ItemKey::Id(id),
+    }
+    .stable()
+    .unwrap_or_default()
 }
 
 fn find_org(s: &Snapshot, org: &str) -> Result<Uuid, String> {

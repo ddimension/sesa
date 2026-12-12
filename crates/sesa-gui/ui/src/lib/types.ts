@@ -9,10 +9,11 @@ export type ApprovalReason =
   | 'grant_expired'
   | 'fields_not_covered'
   | 'binding_mismatch'
-  | 'command_not_covered';
+  | 'command_not_covered'
+  | 'many_compares';
 
 export type OutputMode = 'masked' | 'exit_code_only' | 'none';
-export type AccessMode = 'exec' | 'reveal';
+export type AccessMode = 'exec' | 'reveal' | 'verify';
 
 /** One process of the chain a relay reports (unverified). */
 export interface ReportedProcess {
@@ -230,6 +231,10 @@ export type PendingKind =
       ssh?: SshSignInfo | null;
       /** Set for docker / git credential-helper requests (ADR 0017). */
       helper?: HelperInfo | null;
+      /** The item is outside the agent's search scope while the agent warns about that (ADR 0011). */
+      outside_scope?: boolean;
+      /** Compare-only request (ADR 0019): the value is not revealed, only match / no match is returned. */
+      verify?: VerifyInfo | null;
     }
   | PickItemKind
   | MultiKind
@@ -250,9 +255,20 @@ export type PendingKind =
       fingerprint?: string | null;
     };
 
+/** What a compare-only approval shows (ADR 0019); never the candidate. */
+export interface VerifyInfo {
+  field: string;
+  /** Where the candidate comes from. */
+  source: { type: 'file'; path: string } | { type: 'command'; command: string } | { type: 'stdin' } | { type: 'literal' };
+  /** More compares than allowed within the hour. */
+  many_compares?: boolean;
+}
+
 /** Handle of a grant as shown to an agent / in an approval (no values). */
 export interface GrantHandle {
   grant_id: Id;
+  /** Stable reference the agent remembers (ADR 0019). */
+  secret_id?: string | null;
   item: string;
   item_name?: string;
   targets: string[];
@@ -286,6 +302,12 @@ export interface PickItemKind {
   uri?: string;
   /** `uri:` request: the matching items (`vw://<instance>/<account>/<uuid>`); only these are offered. */
   candidates?: string[];
+  /** The named item was not found (the term as given): the user picks it (ADR 0019). */
+  not_found?: string | null;
+  /** The term was a remembered id that is no longer valid. */
+  stale_id?: boolean;
+  /** The item is outside the agent's search scope while the agent warns about that. */
+  outside_scope?: boolean;
 }
 
 /** One part of a combined request (`MultiKind.parts`). */
@@ -358,6 +380,8 @@ export interface ItemSummary {
 export interface ListedItem {
   account: string;
   item: ItemSummary;
+  /** Outside the agent's search scope (only set when the agent warns about that, ADR 0011). */
+  outside_scope?: boolean;
 }
 
 export interface MapEntry {

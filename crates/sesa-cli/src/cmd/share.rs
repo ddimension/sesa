@@ -350,12 +350,18 @@ pub fn render_send(k: &PendingKind, e: &SendEdit) -> String {
         max_expiry_secs,
         max_access_cap,
         url_to_agent,
+        outside_scope,
         ..
     } = k
     else {
         return String::new();
     };
     let mut o = String::new();
+    if *outside_scope {
+        o.push_str(
+            "WARNING:  outside the agent's search scope - approve only if you expect this\n",
+        );
+    }
     o.push_str("Request:  SHARE a secret with a third party through a Bitwarden Send link\n");
     o.push_str(&format!("Item:     {}\n", clean(item_display)));
     match attachment {
@@ -521,6 +527,7 @@ mod tests {
             max_expiry_secs: 7 * 86_400,
             max_access_cap: 10,
             url_to_agent: deliver == SendDeliver::Agent,
+            outside_scope: false,
         }
     }
 

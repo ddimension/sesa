@@ -65,6 +65,8 @@ pub struct SendCtx {
     pub password_protect: bool,
     pub hide_email: bool,
     pub deliver: SendDeliver,
+    /// Outside the agent's search scope while the agent warns about that (ADR 0011).
+    pub outside_scope: bool,
 }
 
 /// The result an agent may collect once the Send exists (the URL only for `deliver = agent`).
@@ -308,6 +310,7 @@ impl Inner {
             password_protect: a.password_protect,
             hide_email: a.hide_email.unwrap_or(true),
             deliver,
+            outside_scope: p.outside_scope,
         };
         let id = self.submit_send(ctx, caller);
         if a.wait {
@@ -345,6 +348,7 @@ impl Inner {
                 max_expiry_secs: cfg.send.max_expiry_secs,
                 max_access_cap: cfg.send.max_access_count,
                 url_to_agent: cfg.send.url_to_agent,
+                outside_scope: ctx.outside_scope,
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);

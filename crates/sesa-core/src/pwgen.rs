@@ -192,34 +192,49 @@ mod tests {
         }
     }
 
+    /// Statistical check against the exact expectation of the generator.
+    ///
+    /// Per password a character of class `k` is expected `min_k / |alphabet_k|` times from the
+    /// placed class minimums plus `(L - sum(min)) * m / |union|` times from the filler (`m` =
+    /// number of classes that contain it; the shuffle does not change counts). The only effect
+    /// not modelled is the rejection of results that start with `-` (shifts the count of `-` by
+    /// about 3 %, a chi-square contribution below 2). With `N` passwords the statistic
+    /// `sum (observed - expected)^2 / expected` is chi-square distributed with
+    /// `(distinct chars - 1)` (about 63) degrees of freedom. The threshold 200 is about 8
+    /// standard deviations above the mean (Wilson-Hilferty approximation): the false-failure
+    /// probability is below 1e-12 (required: below 1e-9). A missing character has probability
+    /// below `e^-1000`.
     #[test]
     fn every_alphabet_char_appears_and_distribution_is_sane() {
+        const N: usize = 2000;
         let spec = PasswordPreset::StrongShellSafe.spec();
-        let (_, classes) = spec.password_plan().unwrap().unwrap();
-        let alphabet: Vec<u8> = classes.iter().flat_map(|c| c.alphabet.clone()).collect();
-        let mut counts = std::collections::HashMap::<u8, usize>::new();
-        let mut total = 0usize;
-        for _ in 0..2000 {
-            for b in gen_s(&spec).bytes() {
-                *counts.entry(b).or_default() += 1;
-                total += 1;
+        let (length, classes) = spec.password_plan().unwrap().unwrap();
+        let union_len: usize = classes.iter().map(|c| c.alphabet.len()).sum();
+        let placed: usize = classes.iter().map(|c| c.min).sum();
+        let mut expected = std::collections::BTreeMap::<u8, f64>::new();
+        for c in &classes {
+            for b in &c.alphabet {
+                let e = expected.entry(*b).or_default();
+                *e += c.min as f64 / c.alphabet.len() as f64
+                    + (length - placed) as f64 / union_len as f64;
             }
         }
-        for b in &alphabet {
-            assert!(counts.contains_key(b), "missing {}", *b as char);
+        let mut counts = std::collections::HashMap::<u8, usize>::new();
+        for _ in 0..N {
+            for b in gen_s(&spec).bytes() {
+                *counts.entry(b).or_default() += 1;
+            }
         }
-        // Chi-square against uniform; the placed class minimums and the leading-dash
-        // filter skew slightly, so only gross bias is flagged (generous threshold).
-        let expected = total as f64 / alphabet.len() as f64;
-        let chi: f64 = alphabet
-            .iter()
-            .map(|b| {
-                let o = *counts.get(b).unwrap_or(&0) as f64;
-                (o - expected).powi(2) / expected
-            })
-            .sum();
-        // 55 degrees of freedom or so; the mean is ~55, the placed class minimums add some.
-        assert!(chi < 400.0, "chi-square {chi}");
+        let mut chi = 0.0;
+        for (b, e) in &expected {
+            let e = e * N as f64;
+            let o = *counts.get(b).unwrap_or(&0) as f64;
+            assert!(o > 0.0, "missing {}", *b as char);
+            chi += (o - e).powi(2) / e;
+        }
+        assert!(chi < 200.0, "chi-square {chi}");
+        // Nothing outside the alphabet is ever produced.
+        assert!(counts.keys().all(|b| expected.contains_key(b)));
     }
 
     #[test]

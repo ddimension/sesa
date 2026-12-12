@@ -19,6 +19,8 @@ export function whyText(why: ApprovalReason): string {
       return 'Caller does not match the grant bindings';
     case 'command_not_covered':
       return 'The command is not covered by the existing (command-bound) grant';
+    case 'many_compares':
+      return 'Many compares of this field within the hour (an agent could be probing the value)';
   }
 }
 

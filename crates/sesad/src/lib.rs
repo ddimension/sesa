@@ -33,6 +33,7 @@ pub mod sshagent;
 pub mod store;
 pub mod sweeper;
 pub mod transport;
+pub mod verify;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -153,6 +154,8 @@ pub struct Inner {
     pub(crate) login_sessions: Mutex<HashMap<Uuid, login::Session>>,
     pub(crate) quick: quick::QuickState,
     pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
+    /// Compares per agent, item and field (rate limit, ADR 0019).
+    pub(crate) verify_log: verify::VerifyLog,
     pub(crate) lease_logged: Mutex<HashSet<AgentId>>,
     pub(crate) hostname: Option<String>,
     /// Stable id of this daemon for relays (ADR 0018).
@@ -241,6 +244,7 @@ impl Daemon {
             login_sessions: Mutex::new(HashMap::new()),
             quick,
             pair_limiter: Mutex::new(HashMap::new()),
+            verify_log: verify::VerifyLog::default(),
             lease_logged: Mutex::new(HashSet::new()),
             hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()

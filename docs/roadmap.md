@@ -4,7 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Done
 
-Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`). Details: [CHANGELOG](../CHANGELOG.md).
+Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). Details: [CHANGELOG](../CHANGELOG.md).
 
 ## Platforms (agreed 2026-12-11, not started)
 

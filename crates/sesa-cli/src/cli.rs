@@ -163,6 +163,9 @@ pub enum Command {
     /// Share a secret with a third party through a Bitwarden Send link (agent; a human approves
     /// every time and the value never passes through the agent)
     Share(Box<ShareArgs>),
+    /// Compare a candidate with a stored field WITHOUT revealing it: prints `match` or
+    /// `no_match` (exit 0 or 7). The candidate comes from a file, a command or stdin
+    Verify(VerifyArgs),
 
     // ---- approver ----
     /// Sends created through sesa: list (default) or revoke
@@ -232,6 +235,45 @@ impl DeliverArg {
             Self::Approver => sesa_client::proto::SendDeliver::Approver,
         }
     }
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("source").required(true).args(["candidate_file", "candidate_command", "candidate_stdin"])))]
+pub struct VerifyArgs {
+    /// Item to compare with (name, UUID, vw:// reference, uri:URL or a remembered secret_id)
+    #[arg(long, value_name = "REF", required_unless_present = "grant")]
+    pub item: Option<String>,
+    /// Use the item of this grant instead of --item
+    #[arg(long, value_name = "GRANT_ID")]
+    pub grant: Option<String>,
+    /// Field to compare: password, username, totp, notes, field:NAME, attachment:NAME, ...
+    #[arg(long, value_name = "SELECTOR")]
+    pub field: String,
+    /// Take the candidate from this file (attachments: the file bytes are compared)
+    #[arg(long, value_name = "PATH")]
+    pub candidate_file: Option<PathBuf>,
+    /// Take the candidate from the standard output of the command after `--` (the approver
+    /// approves the command itself)
+    #[arg(long)]
+    pub candidate_command: bool,
+    /// Take the candidate from standard input
+    #[arg(long)]
+    pub candidate_stdin: bool,
+    /// What of the file / output is the candidate: whole (default; one trailing newline is
+    /// trimmed), env:KEY, json:/pointer, yaml:a.b.c, regex:PATTERN (one capture group)
+    #[arg(long, value_name = "SPEC", default_value = "whole")]
+    pub extract: String,
+    /// Why the compare is needed (shown to the approver, audited)
+    #[arg(long, default_value = "")]
+    pub reason: String,
+    /// Do not wait for the approval; exit 6 with the request id if approval is needed
+    #[arg(long)]
+    pub no_wait: bool,
+    #[command(flatten)]
+    pub token: TokenArg,
+    /// Command and arguments of --candidate-command (after `--`)
+    #[arg(last = true, value_name = "CMD")]
+    pub command: Vec<String>,
 }
 
 #[derive(Args, Debug)]

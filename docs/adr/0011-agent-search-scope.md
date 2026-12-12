@@ -23,3 +23,6 @@ Agents could only name an item they already knew, or ask without an item and let
 - Storing the scope in Vaultwarden fields: leaks the scope to the server and other clients and would reuse the `agent_*` mirror for something it is not meant for.
 - Names instead of ids in entries: a rename would silently change what an agent sees.
 - Scope enforcement by default (`restrict_requests_to_scope` on): breaks the existing item-less flow; it is an opt-in tightening.
+
+## Amendment (A1, [ADR 0019](0019-verify-and-secret-ids.md)): the restrict switch is a warning
+`restrict_requests_to_scope` keeps its name in the configuration and the protocol, but its meaning changed from "deny" to "warn when outside scope" (still default off). Requests for items outside the scope are no longer rejected (not by name, id, grant handle, `uri:` or the approver's pick). The approval carries `outside_scope = true` and shows a prominent warning; the approver may approve anyway. Grants are unaffected. The picker lists in-scope items first and hides the others behind "show items outside the search scope" (warning badge). `list_items` stays strictly scope-only. The first bullet of "Alternatives rejected" still holds for the default. Reason: a hard denial blocked legitimate requests the user was happy to approve and gave no way to continue.

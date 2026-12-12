@@ -217,6 +217,8 @@ pub enum AccessOutcome {
         parts: Vec<GrantedPart>,
         /// Targets whose value is base64 of binary attachment content.
         binary: Vec<String>,
+        /// Stable reference of the item to remember and pass back as `item` (ADR 0019).
+        secret_id: Option<String>,
     },
     Pending {
         request_id: RequestId,
@@ -228,6 +230,37 @@ pub enum AccessOutcome {
     /// the agent has to request access again.
     GrantRejected {
         code: GrantRejection,
+        reason: String,
+    },
+}
+
+/// Parameters of a `verify_secret` request (ADR 0019).
+#[derive(Debug, Clone)]
+pub struct VerifyParams {
+    pub item: Option<String>,
+    pub grant: Option<GrantId>,
+    pub field: String,
+    pub candidate: SecretValue,
+    /// `candidate` is the standard base64 of bytes (attachments).
+    pub binary: bool,
+    pub source: sesa_ipc::proto::VerifySource,
+    pub reason: String,
+    pub wait: bool,
+}
+
+/// Result of a `verify_secret` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyOutcome {
+    Verified {
+        result: sesa_ipc::proto::VerifyResult,
+        grant_id: Option<GrantId>,
+        item_name: Option<String>,
+        secret_id: Option<String>,
+    },
+    Pending {
+        request_id: RequestId,
+    },
+    Denied {
         reason: String,
     },
 }
@@ -615,6 +648,7 @@ impl Client {
                 item_name,
                 parts,
                 binary,
+                secret_id,
             } => Ok(AccessOutcome::Granted {
                 grant_id,
                 values,
@@ -623,6 +657,7 @@ impl Client {
                 item_name,
                 parts,
                 binary,
+                secret_id,
             }),
             Response::GrantRejected { code, reason } => {
                 Ok(AccessOutcome::GrantRejected { code, reason })
@@ -652,6 +687,53 @@ impl Client {
             })
             .await?;
         Self::access_outcome(r)
+    }
+
+    fn verify_outcome(r: Response) -> Result<VerifyOutcome> {
+        match check(r)? {
+            Response::Verified {
+                result,
+                grant_id,
+                item_name,
+                secret_id,
+            } => Ok(VerifyOutcome::Verified {
+                result,
+                grant_id,
+                item_name,
+                secret_id,
+            }),
+            Response::AccessPending { request_id } => Ok(VerifyOutcome::Pending { request_id }),
+            Response::AccessDenied { reason } => Ok(VerifyOutcome::Denied { reason }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Compares a candidate with a stored field (covered by a grant, or after a compare-only
+    /// approval); with `wait` the daemon holds the answer until decided.
+    pub async fn verify(&self, p: VerifyParams) -> Result<VerifyOutcome> {
+        Self::verify_outcome(
+            self.call(Request::VerifySecret {
+                item: p.item,
+                grant: p.grant,
+                field: p.field,
+                candidate: p.candidate,
+                binary: p.binary,
+                source: p.source,
+                reason: p.reason,
+                wait: p.wait,
+            })
+            .await?,
+        )
+    }
+
+    /// Like [`Client::verify`], waiting for the decision (loops over `wait_decision`).
+    pub async fn verify_blocking(&self, mut p: VerifyParams) -> Result<VerifyOutcome> {
+        p.wait = true;
+        let mut out = self.verify(p).await?;
+        while let VerifyOutcome::Pending { request_id } = out {
+            out = Self::verify_outcome(self.call(Request::WaitDecision { request_id }).await?)?;
+        }
+        Ok(out)
     }
 
     pub async fn wait_decision(&self, request_id: RequestId) -> Result<AccessOutcome> {

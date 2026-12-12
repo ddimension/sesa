@@ -13,6 +13,8 @@ pub const EXIT_DENIED: u8 = 3;
 pub const EXIT_UNREACHABLE: u8 = 4;
 pub const EXIT_LOCKED: u8 = 5;
 pub const EXIT_PENDING: u8 = 6;
+/// `sesa verify`: the candidate does not match.
+pub const EXIT_NO_MATCH: u8 = 7;
 
 #[derive(Debug)]
 pub struct CliError {

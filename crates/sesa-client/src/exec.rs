@@ -466,6 +466,7 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             item_name,
             parts,
             binary,
+            secret_id,
             ..
         } => {
             if spec.pty && output_mode != OutputMode::Masked {
@@ -479,6 +480,7 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                     grant_id,
                     item_name: item_name.clone(),
                     targets: values.iter().map(|(t, _)| t.clone()).collect(),
+                    secret_id: secret_id.clone(),
                 }]
             } else {
                 parts

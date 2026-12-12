@@ -16,6 +16,7 @@ mod secret;
 mod server;
 mod share;
 mod ssh_agent;
+mod verify;
 
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
@@ -64,6 +65,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Mcp(t) => mcp(&ctx, t).await,
         Command::Secret(c) => secret::run(&ctx, c).await,
         Command::Share(a) => share::share(&ctx, *a).await,
+        Command::Verify(a) => verify::run(&ctx, a).await,
         Command::Sends { cmd } => share::sends(&ctx, cmd).await,
         Command::Inbox(c) => inbox::run(&ctx, c).await,
         Command::SshAgent(c) => ssh_agent::run(&ctx, c).await,

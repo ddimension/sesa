@@ -23,7 +23,15 @@ pub struct Policy {
     pub approval_timeout_secs: u64,
     /// Whether `AccessMode::Reveal` may be used at all.
     pub allow_reveal: bool,
+    /// Compares (`verify_secret`) per agent, item and field and hour before a fresh approval
+    /// with a "many compares" warning is needed (1..=100, ADR 0019).
+    pub verify_max_per_hour: u32,
 }
+
+/// Default of [`Policy::verify_max_per_hour`].
+pub const DEFAULT_VERIFY_MAX_PER_HOUR: u32 = 10;
+/// Upper bound of [`Policy::verify_max_per_hour`].
+pub const MAX_VERIFY_MAX_PER_HOUR: u32 = 100;
 
 impl Default for Policy {
     fn default() -> Self {
@@ -35,6 +43,7 @@ impl Default for Policy {
             max_renew_secs: MAX_RENEW_SECS,
             approval_timeout_secs: 120,
             allow_reveal: false,
+            verify_max_per_hour: DEFAULT_VERIFY_MAX_PER_HOUR,
         }
     }
 }
@@ -48,6 +57,8 @@ pub enum PolicyError {
     TooLong(u64),
     #[error("renewal interval exceeds the policy maximum of {0}s")]
     RenewTooLong(u64),
+    #[error("verify_max_per_hour must be between 1 and {MAX_VERIFY_MAX_PER_HOUR}")]
+    VerifyRate,
     #[error(transparent)]
     Duration(#[from] DurationError),
 }
@@ -79,6 +90,9 @@ impl Policy {
 
     /// Validates internal consistency of the policy itself.
     pub fn validate(&self) -> Result<(), PolicyError> {
+        if !(1..=MAX_VERIFY_MAX_PER_HOUR).contains(&self.verify_max_per_hour) {
+            return Err(PolicyError::VerifyRate);
+        }
         check_renew(self.default_renew_secs)?;
         check_renew(self.max_renew_secs)?;
         if self.default_renew_secs > self.max_renew_secs {
@@ -126,6 +140,8 @@ pub enum ApprovalReason {
     /// Grant is command-bound (or output-restricted) and the request does not fit.
     CommandNotCovered,
     NoGrant,
+    /// More compares than `verify_max_per_hour` within the hour (ADR 0019).
+    ManyCompares,
 }
 
 /// Result of [`evaluate`].
@@ -134,6 +150,16 @@ pub enum Decision {
     Allow { grant_id: crate::ids::GrantId },
     NeedApproval { why: ApprovalReason },
     Deny { why: DenyReason },
+}
+
+/// Whether a grant of `kind` can serve a request in `mode`: verify-only grants serve only
+/// compares; every secret grant also serves them (it covers more); exec grants never.
+fn kind_serves(kind: crate::model::GrantKind, mode: AccessMode) -> bool {
+    use crate::model::GrantKind;
+    match (kind, mode) {
+        (GrantKind::Secret, _) | (GrantKind::Verify, AccessMode::Verify) => true,
+        (GrantKind::Verify | GrantKind::Exec, _) => false,
+    }
 }
 
 fn same_item(a: &ItemRef, b: &ItemRef) -> bool {
@@ -203,10 +229,11 @@ pub fn evaluate(
     let mut any_expired = false;
     let mut cmd_blocked = false;
     let mut matching: Vec<&Grant> = Vec::new();
-    for g in grants
-        .iter()
-        .filter(|g| g.agent_id == agent.id && same_item(&g.item.item_ref, resolved_item))
-    {
+    for g in grants.iter().filter(|g| {
+        g.agent_id == agent.id
+            && same_item(&g.item.item_ref, resolved_item)
+            && kind_serves(g.kind, req.mode)
+    }) {
         match g.status {
             GrantStatus::Revoked | GrantStatus::Consumed => continue,
             GrantStatus::Expired => any_expired = true,
@@ -419,6 +446,10 @@ fn command_ok(g: &Grant, mode: AccessMode, command: Option<&str>) -> bool {
     if mode == AccessMode::Reveal
         && (g.command_pattern.is_some() || g.output_mode != crate::model::OutputMode::Masked)
     {
+        return false;
+    }
+    // A compare runs no command: command-bound grants do not serve it.
+    if mode == AccessMode::Verify && g.command_pattern.is_some() {
         return false;
     }
     match &g.command_pattern {

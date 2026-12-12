@@ -638,6 +638,8 @@ mod tests {
                 renders: vec![],
                 ssh: None,
                 helper: None,
+                outside_scope: false,
+                verify: None,
             },
         }
     }
@@ -885,6 +887,7 @@ mod tests {
                 writable: true,
                 revision: Utc::now(),
             },
+            outside_scope: false,
         };
         assert!(check_reprompt(Some(&li), None).is_err());
         assert!(check_reprompt(Some(&li), Some("prod db")).is_err());
@@ -962,6 +965,7 @@ mod tests {
             max_expiry_secs: 7 * 86400,
             max_access_cap: 10,
             url_to_agent,
+            outside_scope: false,
         }
     }
 

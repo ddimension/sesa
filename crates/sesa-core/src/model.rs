@@ -392,6 +392,9 @@ pub enum GrantKind {
     /// Item-less approval to run commands matching `command_pattern` (capture-only runs).
     /// `item` and `mapping` are placeholders.
     Exec,
+    /// Compare-only access to fields of one item (`verify_secret`, ADR 0019): serves
+    /// verification requests, never reads. Not mirrored into the vault item.
+    Verify,
 }
 
 impl GrantKind {
@@ -402,6 +405,7 @@ impl GrantKind {
         match self {
             Self::Secret => "secret",
             Self::Exec => "exec",
+            Self::Verify => "verify",
         }
     }
 }
@@ -508,6 +512,9 @@ pub enum AccessMode {
     Exec,
     /// Returned to the caller in plain form (needs `allow_reveal`).
     Reveal,
+    /// Compare a candidate value with a stored field; only `match` / `no_match` is returned
+    /// (ADR 0019). Never reveals the value.
+    Verify,
 }
 
 /// An agent's request for access.
@@ -575,6 +582,9 @@ pub enum AuditKind {
     /// A docker / git credential helper request (detail: helper, op, target host, outcome;
     /// never values or paths with tokens).
     CredentialHelper,
+    /// A candidate value was compared with a stored field (detail: outcome `match`,
+    /// `no_match` or `error`, source kind, field; never values, lengths or partial results).
+    SecretVerified,
 }
 
 /// Audit log entry. Never contains secret values.

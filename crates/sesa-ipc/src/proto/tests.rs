@@ -52,6 +52,8 @@ fn access_pending() -> PendingApproval {
         renders: vec!["app.conf".into()],
         ssh: None,
         helper: None,
+        outside_scope: true,
+        verify: None,
     })
 }
 
@@ -82,6 +84,8 @@ fn ssh_pending() -> PendingApproval {
             command: "ssh-sign host.example SHA256:abc".into(),
         })),
         helper: None,
+        outside_scope: false,
+        verify: None,
     })
 }
 
@@ -121,6 +125,8 @@ fn pick_pending() -> PendingApproval {
         needs_item_pick: true,
         renders: vec![],
         helper: None,
+        not_found: Some("netbox".into()),
+        stale_id: false,
     })
 }
 
@@ -359,6 +365,18 @@ fn requests() -> Vec<Request> {
             host: Some("*".into()),
             note: None,
         },
+        Request::VerifySecret {
+            item: Some("vw://home/alice/7c1e0000-0000-4000-8000-000000000001".into()),
+            grant: None,
+            field: "attachment:ca.pem".into(),
+            candidate: SecretValue::new("c2VjcmV0"),
+            binary: true,
+            source: VerifySource::File {
+                path: "deploy/ca.pem".into(),
+            },
+            reason: "check drift".into(),
+            wait: true,
+        },
         Request::ListItems {
             account: None,
             scope_of: Some(AgentId::new()),
@@ -501,8 +519,16 @@ fn responses() -> Vec<Response> {
                 grant_id: GrantId::new(),
                 item_name: Some("GitHub".into()),
                 targets: vec!["GH".into()],
+                secret_id: Some("vw://home/alice/7c1e0000-0000-4000-8000-000000000001".into()),
             }],
             binary: vec!["CERT".into()],
+            secret_id: Some("vw://home/alice/7c1e0000-0000-4000-8000-000000000001".into()),
+        },
+        Response::Verified {
+            result: VerifyResult::NoMatch,
+            grant_id: Some(GrantId::new()),
+            item_name: Some("GitHub".into()),
+            secret_id: None,
         },
         Response::GrantRejected {
             code: sesa_core::policy::GrantRejection::Revoked,
@@ -534,6 +560,7 @@ fn responses() -> Vec<Response> {
                 command_pattern: Some("npm *".into()),
                 lease_expires_at: Some(ts()),
                 kind: GrantKind::Secret,
+                secret_id: Some("vw://home/alice/x".into()),
             }],
         },
         Response::PairPending {
@@ -632,6 +659,7 @@ fn responses() -> Vec<Response> {
                     max_expiry_secs: 604_800,
                     max_access_cap: 10,
                     url_to_agent: false,
+                    outside_scope: false,
                 }),
                 pending(PendingKind::Pairing {
                     code: "ABC234".into(),
@@ -676,6 +704,7 @@ fn responses() -> Vec<Response> {
             items: vec![ListedItem {
                 account: "alice".into(),
                 item: summary(),
+                outside_scope: true,
             }],
         },
         Response::Audit {
@@ -922,6 +951,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
         item_name: None,
         parts: vec![],
         binary: vec![],
+        secret_id: None,
     };
     assert!(!format!("{resp:?}").contains("v4lue"));
     assert!(serde_json::to_string(&resp).unwrap().contains("v4lue"));
@@ -950,6 +980,7 @@ fn approver_only_classification() {
                 | "create_secret"
                 | "capture_command"
                 | "share_via_send"
+                | "verify_secret"
                 | "list_secrets"
                 | "search_items"
         );
@@ -1302,4 +1333,51 @@ fn relay_trust_and_route_additions_roundtrip_and_stay_compatible() {
     // an old hello without `route` still parses
     let old: RelayHello = serde_json::from_slice(&plain.canonical()).unwrap();
     assert!(old.route.is_none());
+}
+
+#[test]
+fn verify_wire_forms_and_redaction() {
+    let r = Request::VerifySecret {
+        item: Some("x".into()),
+        grant: None,
+        field: "password".into(),
+        candidate: SecretValue::new("c4ndidate-v4lue"),
+        binary: false,
+        source: VerifySource::Literal,
+        reason: "r".into(),
+        wait: false,
+    };
+    assert!(!format!("{r:?}").contains("c4ndidate-v4lue"));
+    let j = serde_json::to_value(&r).unwrap();
+    assert_eq!(j["type"], "verify_secret");
+    assert_eq!(j["source"]["kind"], "literal");
+    // `binary` is omitted when false.
+    assert!(j.get("binary").is_none());
+    assert!(!r.is_approver_only());
+    // The answer carries nothing but the result and references.
+    let v = serde_json::to_value(Response::Verified {
+        result: VerifyResult::Match,
+        grant_id: None,
+        item_name: None,
+        secret_id: None,
+    })
+    .unwrap();
+    assert_eq!(v["type"], "verified");
+    assert_eq!(v["result"], "match");
+    assert_eq!(VerifyResult::NoMatch.as_str(), "no_match");
+    // Old peers: new optional fields are absent and default.
+    let old: PendingApproval = serde_json::from_str(
+        &serde_json::to_string(&pick_pending())
+            .unwrap()
+            .replace(",\"not_found\":\"netbox\"", ""),
+    )
+    .unwrap();
+    assert!(matches!(
+        old.kind,
+        PendingKind::PickItem {
+            not_found: None,
+            stale_id: false,
+            ..
+        }
+    ));
 }

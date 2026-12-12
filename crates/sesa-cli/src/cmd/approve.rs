@@ -374,9 +374,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             renders,
             ssh,
             helper,
+            outside_scope,
+            verify,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
+            if *outside_scope {
+                o.push_str(
+                    "WARNING:  outside the agent's search scope - approve only if you expect this\n",
+                );
+            }
             let acct = item
                 .map(|i| format!("  [account {}]", i.account))
                 .unwrap_or_default();
@@ -402,7 +409,25 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     ""
                 }
             ));
-            if ssh.is_some() {
+            if let Some(v) = verify {
+                o.push_str("Mode:     compare only - the value is not revealed\n");
+                o.push_str(&format!(
+                    "Compare:  field {} with a candidate from {}\n",
+                    clean(&v.field),
+                    match &v.source {
+                        sesa_client::proto::VerifySource::File { path } =>
+                            format!("file {}", clean(path)),
+                        sesa_client::proto::VerifySource::Command { command } =>
+                            format!("the output of `{}`", clean(command)),
+                        sesa_client::proto::VerifySource::Stdin => "standard input".to_owned(),
+                        sesa_client::proto::VerifySource::Literal =>
+                            "a value supplied by the agent (it went through the model)".to_owned(),
+                    }
+                ));
+                if v.many_compares {
+                    o.push_str("WARNING:  many compares within the hour - repeated compares can be used to guess a value\n");
+                }
+            } else if ssh.is_some() {
                 o.push_str("Mode:     ssh signature (the private key never leaves the daemon)\n");
             } else if *mode == AccessMode::Reveal {
                 o.push_str("Mode:     REVEAL - the agent receives the plain values!\n");
@@ -472,18 +497,36 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             command,
             renders,
             helper,
+            not_found,
+            stale_id,
             ..
         } => {
             if let Some(i) = helper {
                 o.push_str(&helper_lines(i));
             }
             o.push_str(&renders_line(renders));
+            if let Some(n) = not_found {
+                if *stale_id {
+                    o.push_str(&format!(
+                        "NOT FOUND: the remembered id {} is no longer valid; pick the replacement\n",
+                        clean(n)
+                    ));
+                } else {
+                    o.push_str(&format!(
+                        "NOT FOUND: the agent asked for \"{}\"; pick the item it means\n",
+                        clean(n)
+                    ));
+                }
+            }
             match uri {
                 Some(u) => o.push_str(&format!(
                     "Request:  URI {}: {} matching items; you pick one of them\n",
                     clean(u),
                     candidates.len()
                 )),
+                None if not_found.is_some() => {
+                    o.push_str("Request:  the item was not found; you pick it\n");
+                }
                 None => o.push_str(
                     "Request:  item-less: the agent does not know the item; you pick it\n",
                 ),
@@ -723,7 +766,8 @@ pub fn order_by_hint(items: &[ListedItem], hint: Option<&str>) -> Vec<ListedItem
         words.iter().filter(|w| n.contains(w.as_str())).count()
     };
     let mut v = items.to_vec();
-    v.sort_by_key(|li| std::cmp::Reverse(score(li)));
+    // Items inside the search scope first, the hint's matches first within each group.
+    v.sort_by_key(|li| (li.outside_scope, std::cmp::Reverse(score(li))));
     v
 }
 
@@ -806,6 +850,17 @@ async fn pick_item(
     };
     let ordered = order_by_hint(items, hint);
     let li = &ordered[choose_item(&ordered)?];
+    if li.outside_scope
+        && !dialoguer::Confirm::new()
+            .with_prompt(format!(
+                "\"{}\" is outside the agent's search scope. Use it anyway?",
+                clean(&li.item.name)
+            ))
+            .default(false)
+            .interact()?
+    {
+        return Ok(());
+    }
     let mapping = map_targets(&li.item, &remaining)?;
     let instance = c
         .status()
@@ -960,7 +1015,7 @@ fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Re
 }
 
 async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
-    // Item-less picks of an agent with `restrict_requests` only offer in-scope items.
+    // Items outside the search scope of an agent that warns about it are flagged (listed last).
     let scope_of = match &p.kind {
         PendingKind::PickItem { agent_id, .. } | PendingKind::Multi { agent_id, .. } => c
             .list_agents()
@@ -1506,6 +1561,8 @@ mod tests {
                 renders: vec![],
                 ssh: None,
                 helper: None,
+                outside_scope: false,
+                verify: None,
             },
         }
     }
@@ -1539,6 +1596,7 @@ mod tests {
             command_pattern: cmd.map(str::to_owned),
             lease_expires_at: None,
             kind: Default::default(),
+            secret_id: None,
         }
     }
 
@@ -1590,6 +1648,8 @@ mod tests {
             needs_item_pick: true,
             renders: vec![],
             helper: None,
+            not_found: None,
+            stale_id: false,
         };
         let mut st = state();
         let s = render_request(&p, &st, None);
@@ -1646,6 +1706,7 @@ mod tests {
                 writable: true,
                 revision: Utc::now(),
             },
+            outside_scope: false,
         };
         let items = vec![
             mk("gitlab"),
@@ -1658,6 +1719,73 @@ mod tests {
         assert_eq!(o[1].item.name, "netbox api");
         assert_eq!(o[2].item.name, "gitlab");
         assert_eq!(order_by_hint(&items, None)[0].item.name, "gitlab");
+        // Items outside the search scope come last, whatever the hint says.
+        let mut flagged = items.clone();
+        flagged[1].outside_scope = true;
+        let o = order_by_hint(&flagged, Some("netbox admin"));
+        assert_eq!(o[0].item.name, "netbox api");
+        assert_eq!(o.last().unwrap().item.name, "NetBox admin");
+    }
+
+    #[test]
+    fn compare_only_and_scope_warning_are_rendered() {
+        let mut p = pending("check drift");
+        if let PendingKind::Access {
+            mode,
+            outside_scope,
+            verify,
+            ..
+        } = &mut p.kind
+        {
+            *mode = AccessMode::Verify;
+            *outside_scope = true;
+            *verify = Some(Box::new(sesa_client::proto::VerifyInfo {
+                field: "password".into(),
+                source: sesa_client::proto::VerifySource::File {
+                    path: "deploy/.env\x1b[2J".into(),
+                },
+                many_compares: true,
+            }));
+        }
+        let s = render_request(&p, &state(), None);
+        for want in [
+            "outside the agent's search scope",
+            "compare only - the value is not revealed",
+            "field password with a candidate from file deploy/.env",
+            "many compares",
+        ] {
+            assert!(s.contains(want), "missing `{want}` in\n{s}");
+        }
+        assert!(!s.contains('\x1b'));
+    }
+
+    #[test]
+    fn not_found_pick_names_the_term() {
+        let mut p = pending("r");
+        p.kind = PendingKind::PickItem {
+            agent_id: sesa_core::ids::AgentId::new(),
+            targets: vec![TargetHint {
+                target: "TOKEN".into(),
+                selector: Some("password".into()),
+            }],
+            hint: Some("netbox".into()),
+            uri: None,
+            candidates: vec![],
+            reason: "r".into(),
+            mode: AccessMode::Exec,
+            command: None,
+            needs_item_pick: true,
+            renders: vec![],
+            helper: None,
+            not_found: Some("vw://h/a/0000".into()),
+            stale_id: true,
+        };
+        let s = render_request(&p, &state(), None);
+        assert!(
+            s.contains("remembered id vw://h/a/0000 is no longer valid"),
+            "{s}"
+        );
+        assert!(s.contains("the item was not found; you pick it"), "{s}");
     }
 
     #[test]

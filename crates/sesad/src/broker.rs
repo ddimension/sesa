@@ -97,6 +97,11 @@ pub struct AccessCtx {
     pub ssh: Option<Box<sesa_ipc::proto::SshSignInfo>>,
     /// Set for docker / git credential-helper requests (ADR 0017).
     pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
+    /// Outside the agent's search scope while the agent warns about that (ADR 0011).
+    pub outside_scope: bool,
+    /// Compare-only request (ADR 0019): the candidate is held here, in memory, until the
+    /// decision.
+    pub verify: Option<Box<crate::verify::VerifyCtx>>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -118,6 +123,10 @@ pub struct PickCtx {
     pub renders: Vec<String>,
     /// Set for docker / git credential-helper requests (ADR 0017).
     pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
+    /// The item the agent named was not found; the term as given (ADR 0019).
+    pub not_found: Option<String>,
+    /// The term was a remembered id that is no longer valid.
+    pub stale_id: bool,
 }
 
 /// One part of a multi-part request.
@@ -243,6 +252,14 @@ impl Broker {
             .map(|e| (e.kind.clone(), e.pending.clone()))
     }
 
+    /// The term of a pick that was opened because an item was not found (open or decided).
+    pub(crate) fn not_found_term(&self, id: RequestId) -> Option<String> {
+        match self.m().get(&id).map(|e| &e.kind) {
+            Some(EntryKind::PickItem { ctx }) => ctx.not_found.clone(),
+            _ => None,
+        }
+    }
+
     /// Resolves an open request; false if unknown or already resolved.
     pub(crate) fn resolve(
         &self,
@@ -343,6 +360,7 @@ fn reason_text(why: ApprovalReason) -> &'static str {
         ApprovalReason::BindingMismatch => "binding mismatch",
         ApprovalReason::CommandNotCovered => "command not covered by existing grant",
         ApprovalReason::NoGrant => "no grant",
+        ApprovalReason::ManyCompares => "many compares",
     }
 }
 
@@ -447,13 +465,28 @@ impl Inner {
                 renders: ctx.renders.clone(),
                 ssh: ctx.ssh.clone(),
                 helper: ctx.helper.clone(),
+                outside_scope: ctx.outside_scope,
+                verify: ctx.verify.as_ref().map(|v| Box::new(v.info(why))),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.req.agent_id);
         ev.item = Some(ctx.display.clone());
         ev.caller = Some(ctx.req.caller.summary());
-        ev.detail = Some(format!("{}{}", reason_text(why), render_note(&ctx.renders)));
+        ev.detail = Some(format!(
+            "{}{}{}{}",
+            reason_text(why),
+            render_note(&ctx.renders),
+            ctx.verify.as_ref().map_or_else(String::new, |v| format!(
+                "; compare only ({})",
+                v.audit_label()
+            )),
+            if ctx.outside_scope {
+                "; outside the agent's search scope"
+            } else {
+                ""
+            }
+        ));
         self.audit.record(ev);
         self.broker.insert(
             pending.clone(),
@@ -584,6 +617,8 @@ impl Inner {
                 needs_item_pick: true,
                 renders: ctx.renders.clone(),
                 helper: ctx.helper.clone(),
+                not_found: ctx.not_found.clone(),
+                stale_id: ctx.stale_id,
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -629,6 +664,7 @@ impl Inner {
                 mapping: p.ctx.req.mapping.clone(),
                 grant: p.ctx.grant,
                 why: p.covered.is_none().then_some(p.why),
+                outside_scope: p.ctx.outside_scope,
             })
             .collect();
         let pick_targets: Vec<TargetHint> = ctx
@@ -756,7 +792,35 @@ impl Inner {
         let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
             return err(ErrorCode::NotFound, "unknown request");
         };
+        // A picker opened because the named item was not found: without a pick the answer is
+        // `not_found` again (ADR 0019).
+        let missing = self.broker.not_found_term(id);
+        // A `uri:` term is echoed as its host only (URLs may carry tokens).
+        let shown = missing.as_deref().map(|t| match t.strip_prefix("uri:") {
+            Some(u) => {
+                let rest = u.split_once("://").map_or(u, |(_, r)| r);
+                let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                let host = host.rsplit('@').next().unwrap_or_default();
+                format!("uri:{host}")
+            }
+            None => t.to_owned(),
+        });
+        let not_found = |why: &str| {
+            err(
+                ErrorCode::NotFound,
+                format!(
+                    "item \"{}\" was not found and {why}",
+                    shown.as_deref().unwrap_or_default()
+                ),
+            )
+        };
         match wait_outcome(rx).await {
+            Outcome::Denied if missing.is_some() => {
+                not_found("the user did not pick a replacement (denied)")
+            }
+            Outcome::TimedOut if missing.is_some() => {
+                not_found("nobody picked a replacement before the approval timed out")
+            }
             Outcome::Denied => Response::AccessDenied {
                 reason: "denied by approver".into(),
             },
@@ -1292,6 +1356,12 @@ impl Inner {
                 return Err(bad("the host pattern does not match this request"));
             }
         }
+        let verify = ctx.verify.is_some();
+        if verify && (mapping.is_some() || opts.extend_grant.is_some()) {
+            return Err(bad(
+                "a compare-only request cannot be narrowed or merged into another grant",
+            ));
+        }
         let Some(mut agent) = self.store.agent(ctx.req.agent_id).ok().flatten() else {
             return Err(err(
                 ErrorCode::NotFound,
@@ -1405,10 +1475,23 @@ impl Inner {
                         last_access_at: None,
                         bindings: new_bindings(bindings, &opts),
                         status: GrantStatus::Active,
-                        output_mode: opts.output_mode,
-                        command_pattern: command_pattern.clone(),
+                        output_mode: if verify {
+                            sesa_core::model::OutputMode::default()
+                        } else {
+                            opts.output_mode
+                        },
+                        command_pattern: if verify {
+                            None
+                        } else {
+                            command_pattern.clone()
+                        },
                         secret_id: None,
-                        kind: sesa_core::model::GrantKind::Secret,
+                        // Approved as "compare only": never usable for reads (ADR 0019).
+                        kind: if verify {
+                            sesa_core::model::GrantKind::Verify
+                        } else {
+                            sesa_core::model::GrantKind::Secret
+                        },
                     },
                     Cause::Created,
                 ),
@@ -1421,10 +1504,16 @@ impl Inner {
             ev.grant_id = Some(grant.id);
             ev.item = Some(ctx.display.clone());
             ev.detail = Some(format!(
-                "fields={}{}",
+                "fields={}{}{}{}",
                 grant.mapping,
                 if cause == Cause::Changed {
                     " (extended)"
+                } else {
+                    ""
+                },
+                if verify { " (compare only)" } else { "" },
+                if ctx.outside_scope {
+                    " (outside the agent's search scope, approved anyway)"
                 } else {
                     ""
                 }
@@ -1434,7 +1523,9 @@ impl Inner {
                 grant_id: grant.id,
                 status: grant.status,
             });
-            self.mirror(MirrorJob::grant(grant.id, cause));
+            if !verify {
+                self.mirror(MirrorJob::grant(grant.id, cause));
+            }
             grant_id = Some(grant.id);
         } else {
             let mut ev = self.ev(AuditKind::ApprovalGranted);
@@ -1539,12 +1630,7 @@ impl Inner {
                 }
                 Err(r) => return Err(r),
             };
-            if let Some(why) = self
-                .scope_denial_for(p.agent_id, &account, summary.id)
-                .await
-            {
-                return Err(bad(why));
-            }
+            let outside_scope = self.outside_scope(p.agent_id, &account, summary.id).await;
             if !p.candidates.is_empty()
                 && !p
                     .candidates
@@ -1603,6 +1689,8 @@ impl Inner {
                 renders: p.renders.clone(),
                 ssh: None,
                 helper: p.helper.clone(),
+                outside_scope,
+                verify: None,
             });
         }
         for t in &p.targets {

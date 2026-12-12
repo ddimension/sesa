@@ -173,6 +173,23 @@ impl fmt::Display for ItemRef {
     }
 }
 
+impl ItemRef {
+    /// Stable reference an agent can remember (`secret_id`, ADR 0019): the item UUID without
+    /// the vault scope, so it survives renames and moves between folders, collections and
+    /// vaults. `None` while the item is still addressed by name.
+    pub fn stable(&self) -> Option<String> {
+        let ItemKey::Id(id) = &self.item else {
+            return None;
+        };
+        Some(format!(
+            "{SCHEME}{}/{}/{}",
+            encode_segment(self.instance.as_str()),
+            encode_segment(self.account.as_str()),
+            id.hyphenated()
+        ))
+    }
+}
+
 impl FromStr for ItemRef {
     type Err = ItemRefError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

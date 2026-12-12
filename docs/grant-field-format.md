@@ -154,3 +154,5 @@ Limits (`sesa_core::secret`): value 16 KiB, name/username/URI/field name 256 byt
 ## Missing write permissions
 
 For read-only org items the grant keeps working locally; the GUI warns "not mirrored to Vaultwarden". Optionally an org event (variant 4, see [Backends](vaultwarden-backends.md)).
+
+Compare-only grants (kind `verify`, A1, [ADR 0019](adr/0019-verify-and-secret-ids.md)) are never mirrored: no grant field is written for them.

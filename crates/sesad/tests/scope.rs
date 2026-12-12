@@ -276,33 +276,47 @@ async fn uri_hosts_only_with_option() {
 }
 
 #[tokio::test]
-async fn restrict_denies_out_of_scope_and_limits_picks() {
+async fn restrict_warns_about_out_of_scope_and_flags_picks() {
     let mut w = world().await;
     let e = w.resolve("collection:alice/Org/Infra", false).await;
     w.set(vec![e]).await;
     w.opts(None, Some(true)).await;
-    // by item name, out of scope: denied immediately
+    // by item reference, out of scope: pending with the warning flag (ADR 0011 amendment)
     let r = w
         .agent
         .access("vw://home/alice/outside-secret", "X=password", false)
         .await;
-    match r {
-        Response::AccessDenied { reason } => assert!(reason.contains("outside"), "{reason}"),
-        other => panic!("{other:?}"),
-    }
+    let Response::AccessPending { request_id } = r else {
+        panic!("{r:?}")
+    };
+    let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
+        panic!()
+    };
+    let p = requests.iter().find(|p| p.id == request_id).unwrap();
+    assert!(
+        matches!(
+            p.kind,
+            PendingKind::Access {
+                outside_scope: true,
+                ..
+            }
+        ),
+        "{:?}",
+        p.kind
+    );
     // by item id too
     let r = w
         .agent
         .access(&format!("{}", w.out_scope), "X=password", false)
         .await;
-    assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
-    // in scope goes to approval
+    assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
+    // in scope: pending without the flag
     let r = w
         .agent
         .access(&format!("{}", w.in_scope), "X=password", false)
         .await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
-    // item-less: the approver may not pick an outside item
+    // item-less: the approver may pick an outside item (override)
     let Response::AccessPending { request_id } = w.agent.access_itemless("X", None, false).await
     else {
         panic!()
@@ -316,18 +330,8 @@ async fn restrict_denies_out_of_scope_and_limits_picks() {
             None,
         )
         .await;
-    assert!(matches!(r, Response::Error { .. }), "{r:?}");
-    let r = w
-        .approver
-        .decide_full(
-            request_id,
-            Some(&format!("{}", w.in_scope)),
-            Some("X=password"),
-            None,
-        )
-        .await;
     assert_eq!(r, Response::Ok);
-    // the picker list is limited too
+    // the picker list carries every item, outside ones flagged
     let Response::Items { items } = w
         .approver
         .call(Request::ListItems {
@@ -338,19 +342,17 @@ async fn restrict_denies_out_of_scope_and_limits_picks() {
     else {
         panic!()
     };
-    let mut n: Vec<_> = items.iter().map(|i| i.item.name.clone()).collect();
+    let mut n: Vec<_> = items
+        .iter()
+        .filter(|i| !i.outside_scope)
+        .map(|i| i.item.name.clone())
+        .collect();
     n.sort();
     assert_eq!(n, ["infra-root", "switch-core"]);
-    // restrict + empty scope: item-less requests are denied at once
+    assert!(items.iter().any(|i| i.outside_scope));
+    // restrict + empty scope: item-less requests are no longer denied
     w.set(Vec::new()).await;
     let r = w.agent.access_itemless("X", None, false).await;
-    assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
-    // restrict off: no check
-    w.opts(None, Some(false)).await;
-    let r = w
-        .agent
-        .access("vw://home/alice/outside-secret", "X=password", false)
-        .await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
 }
 

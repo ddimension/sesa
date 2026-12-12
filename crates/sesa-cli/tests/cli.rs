@@ -721,6 +721,7 @@ async fn mcp_server_never_leaks_values() {
             "list_items",
             "request_access",
             "create_secret",
+            "verify_secret",
             "share_via_send",
             "run_with_secrets"
         ]
@@ -3407,12 +3408,12 @@ async fn uri_reference_cli_and_mcp() {
     let so = text(&o.stdout);
     assert!(!so.contains("4111") && !so.contains("1111"), "{so}");
 
-    // MCP: no match is an error; list_items { uri } needs a scope
+    // MCP: no match asks the user to pick (pending, never granted); list_items { uri } needs a scope
     let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
     m.call(
         1,
         "request_access",
-        serde_json::json!({"item": "uri:https://nothing.invalid", "mapping": "X=password", "reason": "t"}),
+        serde_json::json!({"item": "uri:https://nothing.invalid", "mapping": "X=password", "reason": "t", "wait": false}),
     )
     .await;
     let r = m.recv().await;

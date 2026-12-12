@@ -36,6 +36,8 @@ default_renew_secs = 3600     # 1 h
 max_renew_secs = 2592000      # 30 d
 approval_timeout_secs = 120
 allow_reveal = false
+# Compares (verify_secret) of one field per agent and item per hour before a fresh approval is needed (1..100)
+verify_max_per_hour = 10
 
 [mirror]
 enabled = true

@@ -34,6 +34,11 @@
     matches?: number;
   } = $props();
 
+  // Items inside the agent's search scope come first; the others are behind a toggle (ADR 0011).
+  let showOutside = $state(false);
+  const outsideCount = $derived(items.filter((x) => x.outside_scope).length);
+  const offered = $derived(showOutside ? [...items.filter((x) => !x.outside_scope), ...items.filter((x) => x.outside_scope)] : items.filter((x) => !x.outside_scope));
+
   let query = $state(untrack(() => clean(hint ?? '')));
   let cur = $state<ListedItem | null>(null);
   let rows = $state<Row[]>([]);
@@ -112,7 +117,13 @@
     {#if !cur}
       <p class="lbl">Open: <span class="mono">{open.map((t) => clean(t.target)).join(', ')}</span></p>
       <div class="treebox">
-        <ItemPicker {items} {accounts} bind:query showFields={false} expandAll={!!uri} selected={null} onselect={(li) => void choose(li)} />
+        {#if outsideCount > 0}
+          <label class="check outside">
+            <input type="checkbox" bind:checked={showOutside} /> show items outside the search scope ({outsideCount})
+            <span class="pill warn">outside scope</span>
+          </label>
+        {/if}
+        <ItemPicker items={offered} {accounts} bind:query showFields={false} expandAll={!!uri} selected={null} onselect={(li) => void choose(li)} />
       </div>
     {:else}
       <p class="lbl">Fields of <strong>{clean(cur.item.name)}</strong> <KindPill kind={cur.item.kind} /> <span class="muted">[{cur.account}]</span></p>

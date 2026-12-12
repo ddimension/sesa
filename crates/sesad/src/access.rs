@@ -21,6 +21,7 @@ use crate::broker::{AccessCtx, MAX_COMMAND_PATTERN, PickCtx, REPROMPT_NOTE};
 use crate::mirror::{Cause, MirrorJob};
 use crate::{Inner, bad, err, internal};
 
+#[derive(Clone)]
 pub struct AccessArgs {
     pub item: Option<String>,
     pub mapping: String,
@@ -143,6 +144,49 @@ pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(
     Ok(())
 }
 
+/// The response of an unresolvable item reference (name, `uri:` without a match, unknown
+/// `secret_id`): the trigger of the picker flow (ADR 0019).
+pub(crate) fn is_item_not_found(r: &Response) -> bool {
+    matches!(
+        r,
+        Response::Error {
+            code: ErrorCode::NotFound,
+            ..
+        }
+    )
+}
+
+/// Targets (`NAME` or `NAME=selector`) of a picker for a request whose item was not found:
+/// the explicit targets of `mapping`, or the derived targets of bare selectors (prefix from the
+/// agent's term). `None` for a wildcard (nothing to map) or an unparsable mapping.
+fn pick_targets_text(mapping: &str, term: &str) -> Option<String> {
+    let prefix = env_slug(term.trim_start_matches("uri:"));
+    let prefix = if prefix.is_empty() { "SECRET" } else { &prefix };
+    // Bare selectors (`password`) first: `parse_targets` would take them for target names.
+    if let Ok(m) = Mapping::parse_with_prefix(mapping, Some(prefix)) {
+        if m.selectors().any(|s| *s == FieldSelector::All) {
+            return None;
+        }
+        return Some(
+            m.entries()
+                .iter()
+                .map(|e| format!("{}={}", e.target, e.selector))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    let t = sesa_core::mapping::parse_targets(mapping).ok()?;
+    Some(
+        t.iter()
+            .map(|t| match &t.selector {
+                Some(s) => format!("{}={s}", t.target),
+                None => t.target.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
 pub(crate) fn rejected(code: GrantRejection) -> Response {
     Response::GrantRejected {
         code,
@@ -188,6 +232,16 @@ pub(crate) fn deny_text(why: DenyReason) -> &'static str {
     }
 }
 
+/// Stable reference the agent remembers for the item behind `grant`: the `sesa_secret_id` of an
+/// agent-created secret, else `vw://<instance>/<account>/<item-uuid>` (ADR 0019). Empty while
+/// the grant item is only named (never for stored grants).
+pub(crate) fn secret_id_of(g: &Grant) -> String {
+    match g.secret_id {
+        Some(s) => s.to_string(),
+        None => g.item.item_ref.stable().unwrap_or_default(),
+    }
+}
+
 pub(crate) struct Prepared {
     pub(crate) account: AccountId,
     pub(crate) backend: Arc<dyn VaultBackend>,
@@ -195,6 +249,8 @@ pub(crate) struct Prepared {
     pub(crate) resolved: ItemRef,
     pub(crate) req: AccessRequest,
     pub(crate) unlocked: bool,
+    /// Outside the agent's search scope while the agent warns about that.
+    pub(crate) outside_scope: bool,
 }
 
 /// Result of resolving a `uri:` reference (ADR 0013).
@@ -206,41 +262,28 @@ pub(crate) enum UriResolution {
 }
 
 impl Inner {
-    /// Items of the unlocked accounts with a login URI that matches `q`. With
-    /// `restrict_requests_to_scope` only items inside the agent's search scope count. A
-    /// missing match is an error response.
+    /// Items of the unlocked accounts with a login URI that matches `q` (the agent's search
+    /// scope is not applied, see ADR 0011). A missing match is an error response.
     pub(crate) async fn resolve_uri(
         &self,
         agent_id: AgentId,
         caller: &CallerContext,
         q: &UriQuery,
     ) -> Result<UriResolution, Response> {
-        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+        if self.store.agent(agent_id).ok().flatten().is_none() {
             return Err(err(ErrorCode::Unauthorized, "agent no longer registered"));
-        };
-        if agent.scope.restrict_requests_to_scope && agent.scope.is_empty() {
-            let reason =
-                "restrict requests to scope is on and the agent has no search scope".to_owned();
-            self.audit_denied(agent_id, caller, None, &reason);
-            return Err(Response::AccessDenied { reason });
         }
+        // The search scope is only a warning for the approver (ADR 0011 amendment): every
+        // matching item of every unlocked account is a candidate.
         let snaps = self.snapshots(None).await;
         if snaps.is_empty() {
             return Err(err(ErrorCode::Locked, "no account is unlocked"));
         }
         let mut hits: Vec<(AccountId, InstanceId, uuid::Uuid)> = Vec::new();
-        if agent.scope.restrict_requests_to_scope {
-            for (s, m) in Self::covered(&agent.scope, &snaps) {
+        for s in &snaps {
+            for m in &s.items {
                 if m.uris.iter().any(|u| q.matches(&u.uri, u.match_type)) {
                     hits.push((s.account.clone(), s.instance.clone(), m.id));
-                }
-            }
-        } else {
-            for s in &snaps {
-                for m in &s.items {
-                    if m.uris.iter().any(|u| q.matches(&u.uri, u.match_type)) {
-                        hits.push((s.account.clone(), s.instance.clone(), m.id));
-                    }
                 }
             }
         }
@@ -249,14 +292,7 @@ impl Inner {
         let host = sesa_core::uri_match::host_only(q.as_str()).unwrap_or_default();
         match hits.len() {
             0 => {
-                let reason = format!(
-                    "no item matches the URI (host {host}){}",
-                    if agent.scope.restrict_requests_to_scope {
-                        " inside this agent's search scope"
-                    } else {
-                        ""
-                    }
-                );
+                let reason = format!("no item matches the URI (host {host})");
                 self.audit_denied(agent_id, caller, None, &reason);
                 Err(err(ErrorCode::NotFound, reason))
             }
@@ -347,10 +383,32 @@ impl Inner {
         &self,
         agent_id: AgentId,
         caller: &CallerContext,
-        mut a: AccessArgs,
+        a: AccessArgs,
         item: &str,
     ) -> Result<Prepared, Response> {
-        let input: ItemRefInput = match sesa_core::secret::parse_secret_ref(item) {
+        self.prepare_with(agent_id, caller, a, item, None).await
+    }
+
+    /// Like [`Self::prepare`]; `fixed` replaces the parsed mapping (compare requests).
+    pub(crate) async fn prepare_with(
+        &self,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        mut a: AccessArgs,
+        item: &str,
+        fixed: Option<Mapping>,
+    ) -> Result<Prepared, Response> {
+        // A bare agent-created secret id (as returned in `secret_id`) is accepted like
+        // `secret:<id>` (ADR 0019).
+        let bare_secret = uuid::Uuid::parse_str(item.trim())
+            .ok()
+            .map(sesa_core::ids::SecretId::from_uuid)
+            .filter(|id| self.secrets.get(*id).is_some());
+        let secret_ref = match bare_secret {
+            Some(id) => Some(Ok(id)),
+            None => sesa_core::secret::parse_secret_ref(item),
+        };
+        let input: ItemRefInput = match secret_ref {
             // `secret:<id>`: resolved through the secret index (ADR 0009).
             Some(Ok(sid)) => {
                 let (input, mapping) = self.resolve_secret_ref(sid, &a.mapping).await?;
@@ -378,11 +436,12 @@ impl Inner {
             },
         };
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
-        if let Some(reason) = self.scope_denial_for(agent_id, &account, summary.id).await {
-            return Err(Response::AccessDenied { reason });
-        }
-        let mapping = Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
-            .map_err(|e| bad(format!("invalid mapping: {e}")))?;
+        let outside_scope = self.outside_scope(agent_id, &account, summary.id).await;
+        let mapping = match fixed {
+            Some(m) => m,
+            None => Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
+                .map_err(|e| bad(format!("invalid mapping: {e}")))?,
+        };
         if mapping.selectors().any(|s| *s == FieldSelector::SshSign) {
             return Err(Response::AccessDenied {
                 reason:
@@ -410,6 +469,7 @@ impl Inner {
             resolved,
             req,
             unlocked: true,
+            outside_scope,
         })
     }
 
@@ -431,10 +491,17 @@ impl Inner {
         let Some(mut item) = a.item.clone() else {
             return self.access_itemless(agent_id, caller, a).await;
         };
-        // `uri:<url>`: several matches go to the approver (pick among the matches).
+        // `uri:<url>`: several matches go to the approver (pick among the matches); no match
+        // lets the approver pick any item (ADR 0019).
+        let term = item.clone();
         match parse_uri_ref(&item) {
             Some(Err(e)) => return bad(format!("invalid URI reference: {}", e.0)),
             Some(Ok(q)) => match self.resolve_uri(agent_id, caller, &q).await {
+                Err(r) if is_item_not_found(&r) => {
+                    return self
+                        .access_not_found_pick(agent_id, caller, a, &term, Some(q), r)
+                        .await;
+                }
                 Err(r) => return r,
                 Ok(UriResolution::One(i)) => item = i.to_string(),
                 Ok(UriResolution::Many(c)) => {
@@ -446,9 +513,15 @@ impl Inner {
         let wait = a.wait;
         let dry_run = a.dry_run;
         let helper = a.helper.clone();
+        let backup = a.clone();
         let p = match self.prepare(agent_id, caller, a, &item).await {
             Ok(p) => p,
             Err(r) => {
+                if is_item_not_found(&r) {
+                    return self
+                        .access_not_found_pick(agent_id, caller, backup, &term, None, r)
+                        .await;
+                }
                 if let Response::AccessDenied { reason } = &r {
                     self.audit_denied(agent_id, caller, None, reason);
                 }
@@ -523,6 +596,8 @@ impl Inner {
                     renders,
                     ssh: None,
                     helper,
+                    outside_scope: p.outside_scope,
+                    verify: None,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -630,14 +705,7 @@ impl Inner {
                 return rejected(code);
             }
         };
-        if let ItemKey::Id(item_id) = &grant.item.item_ref.item
-            && let Some(reason) = self
-                .scope_denial_for(agent_id, &grant.item.item_ref.account, *item_id)
-                .await
-        {
-            self.audit_denied(agent_id, caller, Some(&grant.item.display_name), &reason);
-            return Response::AccessDenied { reason };
-        }
+        // A grant the user created is honoured, whatever the search scope says (ADR 0011).
         let entry = self.accounts.get(&grant.item.item_ref.account);
         let unlocked = match &entry {
             Some(e) => e.backend.status().await == BackendStatus::Unlocked,
@@ -759,6 +827,8 @@ impl Inner {
                             renders: a_renders,
                             ssh: None,
                             helper: None,
+                            outside_scope: false,
+                            verify: None,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {
@@ -831,15 +901,6 @@ impl Inner {
         if cfg.policy.require_reason && reason.trim().is_empty() {
             return Err(deny(DenyReason::ReasonRequired));
         }
-        if let Some(agent) = self.store.agent(agent_id).ok().flatten()
-            && agent.scope.restrict_requests_to_scope
-            && agent.scope.is_empty()
-        {
-            let reason =
-                "restrict requests to scope is on and the agent has no search scope".to_owned();
-            self.audit_denied(agent_id, caller, None, &reason);
-            return Err(Response::AccessDenied { reason });
-        }
         // The approver can only pick from unlocked accounts.
         let mut any_unlocked = false;
         for (_, e) in self.accounts.all() {
@@ -854,6 +915,86 @@ impl Inner {
             return Err(Response::AccessDenied { reason });
         }
         Ok((targets, hint))
+    }
+
+    /// The item the agent named does not exist (name, `uri:` without a match, stale
+    /// `secret_id`): instead of `not_found` the approver gets the picker, prefilled with the
+    /// agent's term (ADR 0019). Answers `original` when no picker can be built (the mapping is
+    /// a wildcard or unparsable) or the request is not allowed at all.
+    async fn access_not_found_pick(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        a: AccessArgs,
+        term: &str,
+        uri: Option<UriQuery>,
+        original: Response,
+    ) -> Response {
+        // Credential helpers and other machine callers cannot wait for a human to pick.
+        if a.helper.is_some() {
+            return original;
+        }
+        let stale_id = sesa_core::secret::parse_secret_ref(term).is_some()
+            || term.trim().starts_with("vw://")
+            || uuid::Uuid::parse_str(term.trim()).is_ok();
+        let mapping = if a.mapping.trim().is_empty() && stale_id {
+            "SECRET".to_owned()
+        } else {
+            a.mapping.clone()
+        };
+        let Some(targets_text) = pick_targets_text(&mapping, term) else {
+            return original;
+        };
+        let (targets, _) = match self
+            .itemless_checks(agent_id, caller, &targets_text, None, a.mode, &a.reason)
+            .await
+        {
+            Ok(t) => t,
+            Err(Response::AccessDenied { .. } | Response::Error { .. }) => return original,
+            Err(r) => return r,
+        };
+        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+            return err(ErrorCode::Unauthorized, "agent no longer registered");
+        };
+        let clean = |t: &str, n: usize| -> String {
+            t.chars()
+                .filter(|c| !c.is_control())
+                .take(n)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        };
+        // A name or host is a useful search; an id is not.
+        let hint = match &uri {
+            Some(q) => sesa_core::uri_match::host_only(q.as_str()),
+            None if stale_id => None,
+            None => Some(clean(term, 200)),
+        }
+        .filter(|h| !h.is_empty());
+        let ctx = PickCtx {
+            id: RequestId::new(),
+            agent_id,
+            targets,
+            hint,
+            uri: uri.as_ref().map(|q| clean(q.as_str(), 300)),
+            candidates: Vec::new(),
+            reason: a.reason,
+            mode: a.mode,
+            caller: caller.clone(),
+            command: a.command,
+            dry_run: a.dry_run,
+            created_at: self.clock.now(),
+            renders: a.renders,
+            helper: a.helper,
+            not_found: Some(clean(term, 300)),
+            stale_id,
+        };
+        let id = self.submit_pick(ctx, &agent.display_name);
+        if a.wait {
+            self.finish_access(agent_id, id).await
+        } else {
+            Response::AccessPending { request_id: id }
+        }
     }
 
     /// A `uri:` request with several matches: the approver picks one of them
@@ -904,6 +1045,8 @@ impl Inner {
             created_at: self.clock.now(),
             renders: a.renders,
             helper: a.helper,
+            not_found: None,
+            stale_id: false,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -952,6 +1095,8 @@ impl Inner {
             created_at: self.clock.now(),
             renders: a.renders,
             helper: a.helper,
+            not_found: None,
+            stale_id: false,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1160,6 +1305,19 @@ impl Inner {
                 }
             }
         };
+        if let Some(v) = &ctx.verify {
+            return self
+                .serve_verify(
+                    &entry.backend,
+                    &summary,
+                    agent,
+                    gid,
+                    v,
+                    &ctx.req.caller,
+                    &ctx.account,
+                )
+                .await;
+        }
         if ctx.dry_run {
             return self.dry_granted(&agent, gid);
         }
@@ -1191,6 +1349,7 @@ impl Inner {
             item_name: Some(grant.item.display_name.clone()),
             parts: Vec::new(),
             binary: Vec::new(),
+            secret_id: Some(secret_id_of(&grant)).filter(|s| !s.is_empty()),
         }
     }
 
@@ -1328,6 +1487,7 @@ impl Inner {
             item_name: Some(summary.name.clone()),
             parts: Vec::new(),
             binary,
+            secret_id: Some(secret_id_of(&grant)).filter(|s| !s.is_empty()),
         }
     }
 

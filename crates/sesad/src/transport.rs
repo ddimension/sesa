@@ -529,6 +529,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::CreateSecret { .. }
                 | Request::CaptureCommand { .. }
                 | Request::ShareViaSend { .. }
+                | Request::VerifySecret { .. }
                 | Request::ListSecrets
                 | Request::SearchItems { .. }
         ),

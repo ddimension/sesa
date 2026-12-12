@@ -98,13 +98,6 @@ impl Inner {
                         Ok(s) => s,
                         Err(e) => return backend_err(&e),
                     };
-                    if let Some(reason) = self
-                        .scope_denial_for(agent_id, &grant.item.item_ref.account, summary.id)
-                        .await
-                    {
-                        self.audit_denied(agent_id, caller, Some(&summary.name), &reason);
-                        return Response::AccessDenied { reason };
-                    }
                     resolved.push(Resolved::Handle {
                         grant: Box::new(grant),
                         backend: entry.backend,
@@ -227,6 +220,8 @@ impl Inner {
                             renders: renders.clone(),
                             ssh: None,
                             helper: None,
+                            outside_scope: p.outside_scope,
+                            verify: None,
                         },
                         backend: p.backend,
                         summary: p.summary,
@@ -328,6 +323,8 @@ impl Inner {
                             renders: renders.clone(),
                             ssh: None,
                             helper: None,
+                            outside_scope: false,
+                            verify: None,
                         },
                         backend,
                         summary,
@@ -405,6 +402,8 @@ impl Inner {
             created_at: now,
             renders: renders.clone(),
             helper: None,
+            not_found: None,
+            stale_id: false,
         });
         let ctx = MultiCtx {
             id: combined_id,
@@ -483,6 +482,7 @@ fn combine(resps: Vec<Response>) -> Response {
             output_mode,
             item_name,
             binary: b,
+            secret_id,
             ..
         } = r
         else {
@@ -503,6 +503,7 @@ fn combine(resps: Vec<Response>) -> Response {
             grant_id,
             item_name,
             targets: v.iter().map(|(t, _)| t.clone()).collect(),
+            secret_id,
         });
         values.extend(v);
         binary.extend(b);
@@ -522,6 +523,7 @@ fn combine(resps: Vec<Response>) -> Response {
         lease_expires_at: lease.unwrap_or_else(chrono::Utc::now),
         output_mode: mode,
         item_name: Some(names.join(", ")),
+        secret_id: parts.first().and_then(|p| p.secret_id.clone()),
         parts,
         binary,
     }

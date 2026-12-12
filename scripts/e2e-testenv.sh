@@ -330,13 +330,20 @@ e2e_uri_items() {
   rc=$?; wait $ap
   check "uri: linked field 'login password' delivers the password (length and hash)" bash -c "[ $rc -eq 0 ] && grep -q '^len=21' '$W/uri2.out' && grep -q '^h=$want_h' '$W/uri2.out'"
   check "uri: linked field output masked" bash -c "grep -q 'concealed by sesa' '$W/uri2.out' && ! grep -qF '$want_pw' '$W/uri2.out' '$W/uri2.err'"
-  # (c) match type Never and non-matching Exact: error, no approval request
-  timeout 30 "$SESA" run --item 'uri:https://never-uri.test' --map X=password --reason e2e-uri -- true >"$W/uri3.out" 2>"$W/uri3.err"
+  # (c) match type Never and non-matching Exact: nothing matches -> the user is asked to pick the
+  # item (A1, ADR 0019); with --no-wait the run exits 6 (pending), denying gives not_found
+  "$SESA" run --no-wait --item 'uri:https://never-uri.test' --map X=password --reason e2e-uri -- true >"$W/uri3.out" 2>"$W/uri3.err"
   rc=$?
-  check "uri: match type Never -> error 'no item matches the URI'" bash -c "[ $rc -ne 0 ] && grep -q 'no item matches the URI' '$W/uri3.err'"
-  timeout 30 "$SESA" run --item 'uri:https://exact-uri.test/other' --map X=password --reason e2e-uri -- true >"$W/uri3b.out" 2>"$W/uri3b.err"
+  check "uri: match type Never -> pick request (exit 6, pending)" bash -c "[ $rc -eq 6 ] && grep -q 'pending approval' '$W/uri3.out'"
+  local nid
+  nid="$(pending_json | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  check "uri: the pick request is flagged as not found" bash -c "'$SESA' pending --json 2>/dev/null | grep -q '\"not_found\"'"
+  "$SESA" decide "$nid" --deny >/dev/null 2>&1
+  "$SESA" run --no-wait --item 'uri:https://exact-uri.test/other' --map X=password --reason e2e-uri -- true >"$W/uri3b.out" 2>"$W/uri3b.err"
   rc=$?
-  check "uri: Exact does not match a different path -> no match" bash -c "[ $rc -ne 0 ] && grep -q 'no item matches the URI' '$W/uri3b.err'"
+  check "uri: Exact does not match a different path -> pick request (exit 6)" bash -c "[ $rc -eq 6 ]"
+  nid="$(pending_json | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  "$SESA" decide "$nid" --deny >/dev/null 2>&1
   # (d) two matches: PickItem approval offering only the candidates
   "$SESA" run --item 'uri:https://x.multi-uri.test' --map X=password --reason e2e-uri \
     -- sh -c 'echo len=${#X}; echo pw=$X' >"$W/uri4.out" 2>"$W/uri4.err" &
@@ -373,6 +380,51 @@ e2e_uri_items() {
   rc=$?; wait $ap
   check "identity: identity.first_name (5 chars) and identity.ssn (11 chars) delivered" bash -c "[ $rc -eq 0 ] && grep -q '^f=5' '$W/ident.out' && grep -q '^s=11' '$W/ident.out'"
   check "identity: ssn masked" bash -c "! grep -qF '000-00-0000' '$W/ident.out' '$W/ident.err'"
+}
+
+# A1 (ADR 0019): compare without reveal. The seeded login `uri-domain (test)` has the dummy
+# password "uri-domain-pw-Dummy-1". Candidates come from stdin / a file; the value is never printed.
+e2e_verify() {
+  local pw="uri-domain-pw-Dummy-1" rc ap
+  approve_maybe &
+  ap=$!
+  printf '%s\n' "$pw" | "$SESA" verify --item 'uri-domain (test)' --field password --candidate-stdin --reason e2e-verify >"$W/ver1.out" 2>"$W/ver1.err"
+  rc=$?; wait $ap
+  check "verify: matching candidate -> match (exit 0), value not printed" bash -c "[ $rc -eq 0 ] && grep -qx match '$W/ver1.out' && ! grep -qF '$pw' '$W/ver1.out' '$W/ver1.err'"
+  printf '%s\n' "not-the-password" | "$SESA" verify --item 'uri-domain (test)' --field password --candidate-stdin --reason e2e-verify >"$W/ver2.out" 2>"$W/ver2.err"
+  rc=$?
+  check "verify: different candidate -> no_match (exit 7), no new approval (compare grant covers it)" bash -c "[ $rc -eq 7 ] && grep -qx no_match '$W/ver2.out'"
+  mkdir -p "$W/proj" && printf 'APP_PW=%s\nOTHER=x\n' "$pw" >"$W/proj/ver.env" && printf 'APP_PW=%s\n' "$pw" >"$W/ver-outside.env"
+  SESA_PROJECT="$W/proj" "$SESA" verify --item 'uri-domain (test)' --field password --candidate-file "$W/proj/ver.env" --extract env:APP_PW --reason e2e-verify >"$W/ver3.out" 2>"$W/ver3.err"
+  rc=$?
+  check "verify: env:KEY extract from a file inside the project -> match" bash -c "[ $rc -eq 0 ] && grep -qx match '$W/ver3.out'"
+  SESA_PROJECT="$W/proj" "$SESA" verify --item 'uri-domain (test)' --field password --candidate-file "$W/ver-outside.env" --extract env:APP_PW --reason e2e-verify >"$W/ver3b.out" 2>"$W/ver3b.err"
+  rc=$?
+  check "verify: a candidate file outside the project is refused" bash -c "[ $rc -ne 0 ] && grep -q 'outside the project' '$W/ver3b.err'"
+  check "verify: audit has secret_verified without the value" bash -c "'$SESA' log -n 50 2>/dev/null | grep -q secret_verified && ! '$SESA' log -n 50 2>/dev/null | grep -qF '$pw'"
+  # a compare-only grant does not read (field `username`: no read grant exists for it)
+  approve_maybe &
+  ap=$!
+  printf '%s\n' "not-the-user" | "$SESA" verify --item 'uri-domain (test)' --field username --candidate-stdin --reason e2e-verify >"$W/ver4a.out" 2>"$W/ver4a.err"
+  rc=$?; wait $ap
+  check "verify: compare of username -> no_match (exit 7)" bash -c "[ $rc -eq 7 ]"
+  "$SESA" run --no-wait --item 'uri-domain (test)' --map X=username --reason e2e-verify -- true >"$W/ver4.out" 2>"$W/ver4.err"
+  rc=$?
+  check "verify: a compare-only grant does not serve reads (run exits 6, pending)" bash -c "[ $rc -eq 6 ]"
+  local vid
+  vid="$(pending_json | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  [ -n "$vid" ] && "$SESA" decide "$vid" --deny >/dev/null 2>&1
+  # the secret_id of a resolved item is accepted as item
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'uri-domain (test)' --map X=password --reason e2e-secret-id -- true >"$W/ver5.out" 2>"$W/ver5.err"
+  rc=$?; wait $ap
+  local sid
+  sid="$(grep -o 'secret_id [^ ]*' "$W/ver5.err" | head -1 | cut -d' ' -f2)"
+  check "secret_id: printed on stderr after a run (vw://...)" bash -c "[ $rc -eq 0 ] && printf '%s' '$sid' | grep -q '^vw://'"
+  "$SESA" run --item "$sid" --map X=password --reason e2e-secret-id -- true >"$W/ver6.out" 2>"$W/ver6.err"
+  rc=$?
+  check "secret_id: accepted as item (covered by the grant, exit 0)" bash -c "[ $rc -eq 0 ]"
 }
 
 # attachments (P2.11): the seeded login `attachment-demo (test)` of alice has a text attachment
@@ -594,6 +646,7 @@ e2e_sends() {
 
 SUFA="$(date +%s)"
 e2e_attachments
+e2e_verify
 e2e_sends
 if have_sshpass; then e2e_ssh_agent; else skip "ssh-agent section (openssh-client not installable in the container)"; fi
 

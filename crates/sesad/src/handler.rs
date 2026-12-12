@@ -38,6 +38,7 @@ pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
         command_pattern: g.command_pattern.clone(),
         lease_expires_at: None,
         kind: g.kind,
+        secret_id: Some(crate::access::secret_id_of(g)).filter(|s| !s.is_empty()),
     }
 }
 
@@ -49,6 +50,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             | Request::WaitDecision { .. }
             | Request::CaptureCommand { .. }
             | Request::ShareViaSend { .. }
+            | Request::VerifySecret { .. }
     ) {
         inner.touch_activity();
     }
@@ -87,6 +89,36 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         hint,
                         parts,
                         renders,
+                    },
+                )
+                .await
+        }
+        Request::VerifySecret {
+            item,
+            grant,
+            field,
+            candidate,
+            binary,
+            source,
+            reason,
+            wait,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .verify_secret(
+                    agent_id,
+                    &conn.caller,
+                    crate::verify::VerifyArgs {
+                        item,
+                        grant,
+                        field,
+                        candidate,
+                        binary,
+                        source,
+                        reason,
+                        wait,
                     },
                 )
                 .await
@@ -568,19 +600,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     }
                     continue;
                 }
+                // Items outside the scope stay in the list but are flagged (ADR 0011 amendment).
                 let allowed = match &scoped {
-                    Some(a) => Some(inner.scope_allowed_ids(a, &id).await),
-                    None => None,
+                    Some(a) if a.scope.restrict_requests_to_scope => {
+                        Some(inner.scope_allowed_ids(a, &id).await)
+                    }
+                    _ => None,
                 };
                 match e.backend.list_items().await {
-                    Ok(v) => items.extend(
-                        v.into_iter()
-                            .filter(|i| allowed.as_ref().is_none_or(|s| s.contains(&i.id)))
-                            .map(|item| ListedItem {
-                                account: id.clone(),
-                                item,
-                            }),
-                    ),
+                    Ok(v) => items.extend(v.into_iter().map(|item| ListedItem {
+                        account: id.clone(),
+                        outside_scope: allowed.as_ref().is_some_and(|s| !s.contains(&item.id)),
+                        item,
+                    })),
                     Err(er) => return backend_err(&er),
                 }
             }

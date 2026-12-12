@@ -14,10 +14,11 @@ use sesa_client::exec::{
 use sesa_client::project::{
     self, AnchorInfo, Pairing, ProjectFile, RootInputs, agent_type_for_label, ensure_gitignore,
 };
-use sesa_client::proto::{ClientKind, ErrorCode, GrantHandle, SendDeliver};
+use sesa_client::proto::{ClientKind, ErrorCode, GrantHandle, SendDeliver, VerifyResult};
+use sesa_client::verify::{CommandCandidate, Extract as VerifyExtract};
 use sesa_client::{
     AccessOutcome, AccessParams, AgentKey, Client, Error as ClientError, PairOutcome, ShareOutcome,
-    ShareParams,
+    ShareParams, VerifyOutcome, VerifyParams,
 };
 use sesa_core::ids::GrantId;
 use sesa_core::model::{AccessMode, GrantStatus, OutputMode};
@@ -42,6 +43,8 @@ const DOC_HINT: &str = "After the user approved: add or update a short section \
 const SECRET_HINT: &str = "Remember only the secret_id and grant_id, never values. The secret is in the user's sesa inbox until the user places it; you can use it at once: run_with_secrets { secret: \"<secret_id>\", mapping: \"ENV_NAME\", command } or { grant: \"<grant_id>\", command }. Never print the value.";
 const HANDLE_HINT: &str = "Remember only the grant_id: reuse it with run_with_secrets { grant, command } while it is valid. Values were not stored.";
 const REJECT_HINT: &str = "The grant cannot be used (any more): call request_access again, with the item or with targets and a hint. Do not look for other sources of the secret.";
+const VERIFY_HINT: &str = "Only match / no_match was returned; the stored value was not revealed and nothing else about it is known. Do not try to learn it by repeated compares (they are rate limited and need a fresh approval).";
+const STALE_HINT: &str = "The remembered id is no longer valid; the user picked a replacement. Update your notes with the new secret_id.";
 const WAIT_HINT: &str = "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
 Do not look for other sources of the secret and do not ask the user to paste it into the chat.";
 const DENIED_HINT: &str = "Tell the user the access was denied or has expired. Do not work around it: \
@@ -126,7 +129,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference, `uri:<url-or-host>` (the item whose login URI matches; several matches: the user picks among them; none: error) or secret:<secret_id>. Not needed with `profile`, `grant` or `targets`."},
+                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference, `uri:<url-or-host>` (the item whose login URI matches; several matches: the user picks among them; none: the user picks the item) or a remembered secret_id (`secret:<id>`, a bare agent secret id, or the vw:// reference returned as secret_id; an unknown or stale one lets the user pick a replacement). Not needed with `profile`, `grant` or `targets`."},
                     "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` is then the environment variable name."},
                     "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_USER=username,DB_PASS=password (selectors: username, password, totp, uri, notes, field:<name>). Not needed with `profile`, `grant` or `targets`."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
@@ -170,6 +173,35 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "verify_secret",
+            "title": "Compare a value with a stored secret (without revealing it)",
+            "description": "Check whether a candidate value equals a stored field of a vault item, WITHOUT seeing the stored value: the answer is only `match` or `no_match` (never the value, a length or a part of it). Use this instead of reading or revealing a secret when you only need to know whether a deployed configuration is up to date or has drifted (e.g. is the password in this .env still the vault password). The candidate is taken from `candidate.file` (a file inside the project, read by sesa, never by you; optional `extract`: whole (default, one trailing newline trimmed), env:KEY, json:/pointer, yaml:a.b.c or regex:pattern-with-one-group), from `candidate.command` (a command whose stdout is the candidate; the USER approves the command because it runs outside your sandbox) or, as a last resort, from `candidate.literal` (a value that went through you; flagged agent-supplied in the approval and the audit log). For attachments (field `attachment:<name>`) the file bytes are compared (SHA-256), without `extract`. Name the item with `item` (name, UUID, vw:// reference, uri:<url> or a remembered secret_id) or `grant` (a grant_id); a live grant that covers the field needs no new approval, otherwise the user approves a COMPARE ONLY request. Compares are rate limited (default 10 per item and field per hour); above the limit the user has to approve again. An unknown item or a stale secret_id is an error: use request_access with the same item so that the user can pick it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "Item name, UUID, vw:// reference, `uri:<url-or-host>` or a remembered secret_id."},
+                    "secret_id": {"type": "string", "description": "A remembered secret_id (same as `item`)."},
+                    "grant": {"type": "string", "description": "A grant_id you got earlier: compares with that grant's item."},
+                    "field": {"type": "string", "description": "The field to compare: password, username, totp, notes, field:<name>, attachment:<file name>, ssh.private_key, ..."},
+                    "candidate": {
+                        "type": "object",
+                        "description": "Exactly one of file, command, literal.",
+                        "properties": {
+                            "file": {"type": "object", "properties": {"path": {"type": "string", "description": "Path relative to the project root (no `..`, no symlink out of the project, regular file, at most 16 KiB; up to 256 KiB when `extract` is used; attachments up to the attachment limit)."}, "extract": {"type": "string", "description": "whole (default), env:KEY, json:<pointer>, yaml:<dotted path>, regex:<pattern with one capture group>."}}, "required": ["path"], "additionalProperties": false},
+                            "command": {"type": "object", "properties": {"command": {"type": "string", "description": "Shell command line; its stdout is the candidate."}, "argv": {"type": "array", "items": {"type": "string"}, "description": "Alternative to `command`: program and arguments, run without a shell."}, "extract": {"type": "string", "description": "As for file."}, "cwd": {"type": "string", "description": "Working directory (default: the project root)."}}, "additionalProperties": false},
+                            "literal": {"type": "string", "description": "A value you know. Flagged agent-supplied (it went through you); prefer file or command."}
+                        },
+                        "additionalProperties": false
+                    },
+                    "reason": {"type": "string", "description": "Why the compare is needed; shown to the approver."},
+                    "wait": {"type": "boolean", "description": "Wait for the approval decision (default true)."}
+                },
+                "required": ["field", "candidate", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
             "name": "share_via_send",
@@ -258,6 +290,43 @@ struct RequestArgs {
     reason: String,
     command: Option<String>,
     wait: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyArgs {
+    item: Option<String>,
+    secret_id: Option<String>,
+    #[serde(alias = "grant_id")]
+    grant: Option<String>,
+    field: String,
+    candidate: CandidateArgs,
+    reason: String,
+    wait: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CandidateArgs {
+    file: Option<CandidateFile>,
+    command: Option<CandidateCommand>,
+    literal: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateFile {
+    path: String,
+    extract: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateCommand {
+    command: Option<String>,
+    argv: Option<Vec<String>>,
+    extract: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -897,6 +966,7 @@ impl State {
                     | "run_with_secrets"
                     | "create_secret"
                     | "share_via_send"
+                    | "verify_secret"
             )
         {
             // Unpaired projects get guidance instead of an error flood.
@@ -920,6 +990,10 @@ impl State {
             },
             "create_secret" => match serde_json::from_value::<CreateArgs>(args) {
                 Ok(a) => self.create_secret(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "verify_secret" => match serde_json::from_value::<VerifyArgs>(args) {
+                Ok(a) => self.verify_secret(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "share_via_send" => match serde_json::from_value::<ShareArgs>(args) {
@@ -1081,6 +1155,7 @@ impl State {
             .map(|h| {
                 let mut v = json!({
                     "item_ref": h.item_ref,
+                    "secret_id": h.secret_id,
                     "name": h.name,
                     "type": h.kind,
                     "path": h.path,
@@ -1097,14 +1172,16 @@ impl State {
         if page.next_cursor.is_some() {
             text.push_str(" More results: pass next_cursor as cursor.");
         }
-        text.push_str(" Metadata only; use item_ref with request_access. No values are shown.");
+        text.push_str(
+            " Metadata only; use secret_id (or item_ref) as `item` in request_access, and note the secret_id of what you use for later. No values are shown.",
+        );
         ToolOut::ok(
             text,
             json!({
                 "items": items,
                 "total": page.total,
                 "next_cursor": page.next_cursor,
-                "hint": "Use item_ref in request_access { item, mapping, reason }. Values are never shown.",
+                "hint": "Use secret_id as `item` in request_access { item, mapping, reason } and record it with its purpose in your notes so that you do not search again. Values are never shown.",
             }),
         )
     }
@@ -1253,13 +1330,13 @@ impl State {
                 value,
                 captured: false,
                 source,
-                purpose,
+                purpose: purpose.clone(),
                 binary,
             })
             .await
         {
             Ok(r) => {
-                let mut out = created_result(&r, supplied);
+                let mut out = created_result(&r, supplied, &purpose);
                 if a.remove_source
                     && let Some(f) = &from_file
                 {
@@ -1344,6 +1421,8 @@ impl State {
             Err(e) => return e,
         };
         let wait = a.wait.unwrap_or(true);
+        let requested = requested_ref(&target);
+        let reason_text = a.reason.clone();
         let (item, mapping, grant, hint) = match target {
             Target::Grant(g) => (None, String::new(), Some(g), None),
             Target::Item { item, mapping } => (Some(item), mapping, None, None),
@@ -1374,30 +1453,192 @@ impl State {
                 lease_expires_at,
                 output_mode,
                 item_name,
+                secret_id,
                 ..
             }) => {
                 self.record_use(&c, grant_id).await;
+                let remember = remember_line(secret_id.as_deref(), Some(grant_id), &reason_text);
+                let stale = stale_note(requested.as_deref(), secret_id.as_deref());
+                let mut data = json!({
+                    "status": "granted",
+                    "grant_id": grant_id,
+                    "secret_id": secret_id,
+                    "item": item_name,
+                    "output_mode": output_mode.as_str(),
+                    "lease_expires_at": lease_expires_at,
+                    "hint": HANDLE_HINT,
+                    "remember": remember,
+                });
+                if let Some(n) = stale {
+                    data["note"] = json!(n);
+                }
                 ToolOut::ok(
                     format!(
-                        "Access granted (grant_id {grant_id}{}, output mode {output_mode}). Use run_with_secrets {{ grant: \"{grant_id}\", command }} to use it. {HANDLE_HINT}",
+                        "Access granted (grant_id {grant_id}{}, output mode {output_mode}). Use run_with_secrets {{ grant: \"{grant_id}\", command }} to use it. {HANDLE_HINT}{}{}",
                         item_name
                             .as_deref()
                             .map(|n| format!(", item \"{n}\""))
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        remember
+                            .as_deref()
+                            .map(|r| format!(" {r}"))
+                            .unwrap_or_default(),
+                        stale.map(|n| format!(" {n}")).unwrap_or_default(),
                     ),
-                    json!({
-                        "status": "granted",
-                        "grant_id": grant_id,
-                        "item": item_name,
-                        "output_mode": output_mode.as_str(),
-                        "lease_expires_at": lease_expires_at,
-                        "hint": HANDLE_HINT,
-                    }),
+                    data,
                 )
             }
             Ok(AccessOutcome::Pending { request_id }) => pending(request_id),
             Ok(AccessOutcome::Denied { reason }) => denied(&reason),
             Ok(AccessOutcome::GrantRejected { code, reason }) => grant_rejected(code, &reason),
+            Err(e) => self.cerr(e),
+        }
+    }
+
+    async fn verify_secret(&self, a: VerifyArgs) -> ToolOut {
+        let field = a.field.trim().to_owned();
+        if field.is_empty() {
+            return ToolOut::err("`field` must not be empty");
+        }
+        let attachment = field.starts_with("attachment:") || field.starts_with("attachment#");
+        let given = usize::from(a.candidate.file.is_some())
+            + usize::from(a.candidate.command.is_some())
+            + usize::from(a.candidate.literal.is_some());
+        if given != 1 {
+            return ToolOut::err(
+                "give exactly one of candidate.file, candidate.command and candidate.literal",
+            );
+        }
+        let grant = match a.grant.as_deref().map(|g| g.trim().parse::<GrantId>()) {
+            None => None,
+            Some(Ok(g)) => Some(g),
+            Some(Err(_)) => {
+                return ToolOut::err(format!(
+                    "`grant` must be a grant_id as returned by sesa. {REJECT_HINT}"
+                ));
+            }
+        };
+        let item = a.item.or(a.secret_id).filter(|i| !i.trim().is_empty());
+        if item.is_none() && grant.is_none() {
+            return ToolOut::err("give `item` (or `secret_id`, or `grant`) to compare with");
+        }
+        let wait = a.wait.unwrap_or(true);
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let extract_of = |x: &Option<String>| match x {
+            None => Ok(VerifyExtract::Whole),
+            Some(x) => VerifyExtract::parse(x).map_err(ToolOut::err),
+        };
+        let candidate = if let Some(f) = &a.candidate.file {
+            let extract = match extract_of(&f.extract) {
+                Ok(e) => e,
+                Err(e) => return e,
+            };
+            let root = match self.file_root().await {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            match sesa_client::verify::from_project_file(&root, &f.path, &extract, attachment) {
+                Ok(c) => c,
+                Err(e) => return ToolOut::err(format!("candidate.file: {e}")),
+            }
+        } else if let Some(l) = &a.candidate.literal {
+            if attachment {
+                return ToolOut::err(
+                    "an attachment is compared with a file or a command, not a literal",
+                );
+            }
+            if l.is_empty() {
+                return ToolOut::err("the candidate is empty");
+            }
+            sesa_client::verify::Candidate {
+                value: sesa_client::SecretValue::new(l.as_str()),
+                binary: false,
+                source: sesa_client::proto::VerifySource::Literal,
+            }
+        } else if let Some(cmd) = &a.candidate.command {
+            let extract = match extract_of(&cmd.extract) {
+                Ok(e) => e,
+                Err(e) => return e,
+            };
+            let command = match (&cmd.command, &cmd.argv) {
+                (Some(s), None) if !s.trim().is_empty() => ExecCommand::Shell(s.clone()),
+                (None, Some(v)) if !v.is_empty() => ExecCommand::Argv(v.clone()),
+                _ => {
+                    return ToolOut::err(
+                        "candidate.command needs exactly one of `command` and `argv`",
+                    );
+                }
+            };
+            let cwd = match &cmd.cwd {
+                Some(c) => Some(PathBuf::from(c)),
+                None => self.file_root().await.ok(),
+            };
+            match sesa_client::verify::from_command(
+                &c, &command, cwd, &a.reason, &extract, attachment, wait,
+            )
+            .await
+            {
+                Ok(CommandCandidate::Ready(c)) => c,
+                Ok(CommandCandidate::Pending { request_id }) => return pending(request_id),
+                Ok(CommandCandidate::Denied { reason }) => return denied(&reason),
+                Err(e) => return ToolOut::err(format!("candidate.command: {e}")),
+            }
+        } else {
+            return ToolOut::err("no candidate given");
+        };
+        let params = VerifyParams {
+            item: item.clone(),
+            grant,
+            field,
+            candidate: candidate.value,
+            binary: candidate.binary,
+            source: candidate.source,
+            reason: a.reason.clone(),
+            wait,
+        };
+        let r = if wait {
+            c.verify_blocking(params).await
+        } else {
+            c.verify(params).await
+        };
+        match r {
+            Ok(VerifyOutcome::Verified {
+                result,
+                grant_id,
+                item_name,
+                secret_id,
+            }) => {
+                let remember = remember_line(secret_id.as_deref(), grant_id, &a.reason);
+                ToolOut::ok(
+                    format!(
+                        "Result: {}{}. {VERIFY_HINT}{}",
+                        result.as_str(),
+                        item_name
+                            .as_deref()
+                            .map(|n| format!(" (item \"{n}\")"))
+                            .unwrap_or_default(),
+                        remember
+                            .as_deref()
+                            .map(|r| format!(" {r}"))
+                            .unwrap_or_default(),
+                    ),
+                    json!({
+                        "status": "verified",
+                        "result": result.as_str(),
+                        "matches": result == VerifyResult::Match,
+                        "grant_id": grant_id,
+                        "secret_id": secret_id,
+                        "item": item_name,
+                        "hint": VERIFY_HINT,
+                        "remember": remember,
+                    }),
+                )
+            }
+            Ok(VerifyOutcome::Pending { request_id }) => pending(request_id),
+            Ok(VerifyOutcome::Denied { reason }) => denied(&reason),
             Err(e) => self.cerr(e),
         }
     }
@@ -1435,6 +1676,12 @@ impl State {
             || a.mapping.is_some();
         let capture_only =
             !single && a.grants.is_empty() && a.items.is_empty() && !a.capture.is_empty();
+        let requested = a
+            .item
+            .clone()
+            .or_else(|| a.secret.clone())
+            .filter(|_| a.items.is_empty() && a.grants.is_empty());
+        let reason_text = a.reason.clone();
         if !capture_only && (single || (a.grants.is_empty() && a.items.is_empty())) {
             let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
             match self.target(
@@ -1579,7 +1826,22 @@ impl State {
                 for g in &o.grants {
                     self.record_use(&c, g.grant_id).await;
                 }
-                ran_result(&o)
+                let mut out = ran_result(&o);
+                let first = o.grants.first().and_then(|g| g.secret_id.as_deref());
+                if o.grants.len() == 1 {
+                    let remember = remember_line(first, Some(o.grants[0].grant_id), &reason_text);
+                    if let Some(r) = &remember {
+                        out.text.push(' ');
+                        out.text.push_str(r);
+                    }
+                    out.data["remember"] = json!(remember);
+                    if let Some(n) = stale_note(requested.as_deref(), first) {
+                        out.text.push(' ');
+                        out.text.push_str(n);
+                        out.data["note"] = json!(n);
+                    }
+                }
+                out
             }
             Ok(ExecResult::Pending { request_id }) => pending(request_id),
             Ok(ExecResult::Denied { reason }) => denied(&reason),
@@ -1590,6 +1852,53 @@ impl State {
             Err(ExecError::Usage(m)) => ToolOut::err(m),
         }
     }
+}
+
+/// One line telling the agent what to remember (ADR 0019): the stable id, the grant and why.
+fn remember_line(
+    secret_id: Option<&str>,
+    grant_id: Option<GrantId>,
+    reason: &str,
+) -> Option<String> {
+    let id = secret_id.filter(|s| !s.is_empty())?;
+    let why: String = reason
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect();
+    Some(format!(
+        "remember: secret_id {id}{} for {}; pass the secret_id as `item` next time instead of searching again.",
+        grant_id
+            .map(|g| format!(" (grant_id {g})"))
+            .unwrap_or_default(),
+        why.trim()
+    ))
+}
+
+/// The id an `item` argument pins down: the last path segment / bare id (lower case), `None`
+/// for names and `uri:` references.
+fn id_part(item: &str) -> Option<String> {
+    let t = item.trim();
+    let t = t.strip_prefix(secret::SECRET_REF_PREFIX).unwrap_or(t);
+    let last = t.rsplit('/').next().unwrap_or(t);
+    last.parse::<sesa_core::ids::SecretId>()
+        .ok()
+        .map(|u| u.to_string())
+}
+
+/// The item reference a request names, if it is an id form.
+fn requested_ref(t: &Target) -> Option<String> {
+    match t {
+        Target::Item { item, .. } => Some(item.clone()),
+        _ => None,
+    }
+}
+
+/// `STALE_HINT` when the agent passed an id and the user had to pick another item.
+fn stale_note(requested: Option<&str>, got: Option<&str>) -> Option<&'static str> {
+    let want = id_part(requested?)?;
+    let have = id_part(got?)?;
+    (want != have).then_some(STALE_HINT)
 }
 
 fn join_mapping(a: &str, b: &str) -> String {
@@ -1615,7 +1924,7 @@ fn status_name(s: sesa_client::proto::SecretStatus) -> &'static str {
     }
 }
 
-fn created_result(r: &sesa_client::CreatedSecret, supplied: bool) -> ToolOut {
+fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str) -> ToolOut {
     let mut text = format!(
         "Secret created: secret_id {}, grant_id {}, field {} of \"{}\", status {}, origin {}.",
         r.secret_id,
@@ -1632,10 +1941,16 @@ fn created_result(r: &sesa_client::CreatedSecret, supplied: bool) -> ToolOut {
     }
     text.push(' ');
     text.push_str(SECRET_HINT);
+    let remember = remember_line(Some(&r.secret_id.to_string()), Some(r.grant_id), purpose);
+    if let Some(l) = &remember {
+        text.push(' ');
+        text.push_str(l);
+    }
     ToolOut::ok(
         text,
         json!({
             "status": "created",
+            "remember": remember,
             "secret_id": r.secret_id,
             "grant_id": r.grant_id,
             "field": r.selector,
@@ -1679,6 +1994,7 @@ fn grant_rejected(code: GrantRejection, reason: &str) -> ToolOut {
 fn handle_json(h: &GrantHandle) -> Value {
     json!({
         "grant_id": h.grant_id,
+        "secret_id": h.secret_id,
         "item": if h.item_name.is_empty() { &h.item } else { &h.item_name },
         "targets": h.targets,
         "status": h.status,
@@ -1824,6 +2140,7 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
         "status": "completed",
         "grant_id": injected.then_some(o.grant_id),
         "grant_ids": o.grants.iter().map(|g| g.grant_id).collect::<Vec<_>>(),
+        "secret_ids": o.grants.iter().map(|g| g.secret_id.clone()).collect::<Vec<_>>(),
         "item": o.item_name,
         "output_mode": o.output_mode.as_str(),
         "timed_out": o.timed_out,

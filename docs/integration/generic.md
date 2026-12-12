@@ -142,6 +142,12 @@ Examples (MCP):
 
 The waiting time for an approval is bounded by the daemon (`policy.approval_timeout_secs`). `SESA_TOKEN*` are removed from the command's environment.
 
+## Compare without reveal (`verify_secret`, `sesa verify`, A1)
+
+MCP tool `verify_secret { item | secret_id | grant, field, candidate: { file: {path, extract?} | command: {command|argv, extract?} | literal }, reason }` and `sesa verify` ([cli.md](../cli.md#compare-without-reveal-sesa-verify-a1-adr-0019)) answer only `match` or `no_match`, for example to check whether a deployed `.env` still has the vault password. A live grant covering the field covers the compare; otherwise the user approves a "compare only" request. Prefer `candidate.file` (read by sesa inside the project) or `candidate.command` (the user approves the command) over `literal`. Rate limited (`[policy] verify_max_per_hour`, default 10).
+
+Every result about an item includes `secret_id` (and `grant_id`) plus a "remember" hint: keep both with their purpose in your own notes and pass the `secret_id` as `item` next time. An unknown or stale `item` makes the user pick the item; the result then carries the new `secret_id`.
+
 ## Sharing with a third party (`share_via_send`, `sesa share`, P2.12)
 
 For the case "the user asked me to give this secret to someone else". `sesad` creates a Vaultwarden/Bitwarden Send after the user approved it; the value is read by the daemon and never passes the agent. Off unless the user set `[send] allowed = true` (otherwise the request is denied with a message naming that switch).

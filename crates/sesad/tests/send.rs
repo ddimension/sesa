@@ -512,7 +512,7 @@ async fn invalid_requests_are_refused() {
 }
 
 #[tokio::test]
-async fn scope_denial_applies() {
+async fn outside_scope_is_a_warning() {
     let h = harness(&cfg("allowed = true")).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
@@ -528,9 +528,14 @@ async fn scope_denial_applies() {
         })
         .await;
     assert_eq!(r, Response::Ok);
+    // The search scope is only a warning now: the approval is pending and flagged.
+    let id = pending(&mut agent, share(&["password"], None)).await;
     assert!(matches!(
-        agent.call(share(&["password"], None)).await,
-        Response::AccessDenied { .. }
+        pending_send(&mut ap, id).await,
+        PendingKind::Send {
+            outside_scope: true,
+            ..
+        }
     ));
 }
 

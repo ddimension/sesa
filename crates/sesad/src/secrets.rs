@@ -313,9 +313,10 @@ impl Inner {
         mapping: &str,
     ) -> Result<(ItemRefInput, String), Response> {
         let Some(e) = self.lookup_secret(id).await else {
-            return Err(Response::AccessDenied {
-                reason: "unknown secret".into(),
-            });
+            return Err(err(
+                ErrorCode::NotFound,
+                "unknown secret (it may have been deleted or moved out of reach)",
+            ));
         };
         let targets = if mapping.trim().is_empty() {
             let sel: FieldSelector = e

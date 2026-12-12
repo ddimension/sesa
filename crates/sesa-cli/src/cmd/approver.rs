@@ -34,6 +34,9 @@ pub fn why_text(why: ApprovalReason) -> &'static str {
         ApprovalReason::CommandNotCovered => {
             "the command is not covered by the existing (command-bound) grant"
         }
+        ApprovalReason::ManyCompares => {
+            "many compares: more than the allowed number within the hour"
+        }
     }
 }
 
@@ -448,9 +451,14 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 mode,
                 command,
                 renders,
+                not_found,
                 ..
             } => format!(
-                "pick an item for [{}]{}{}{}{}",
+                "{}pick an item for [{}]{}{}{}{}",
+                not_found
+                    .as_deref()
+                    .map(|n| format!("NOT FOUND \"{}\": ", clean(n)))
+                    .unwrap_or_default(),
                 targets
                     .iter()
                     .map(|t| match &t.selector {
@@ -550,13 +558,22 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 command,
                 existing_grants,
                 renders,
+                outside_scope,
+                verify,
                 ..
             } => format!(
-                "{} [{}]{} ({}){}{}{}",
+                "{} [{}]{}{} ({}){}{}{}",
                 item_display.clone().unwrap_or_else(|| item.to_string()),
                 mapping_names(mapping),
                 if *mode == AccessMode::Reveal {
                     " REVEAL"
+                } else if verify.is_some() {
+                    " COMPARE ONLY"
+                } else {
+                    ""
+                },
+                if *outside_scope {
+                    " OUTSIDE SEARCH SCOPE"
                 } else {
                     ""
                 },

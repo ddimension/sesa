@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent remote relaypair)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a

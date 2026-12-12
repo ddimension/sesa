@@ -690,11 +690,22 @@ async fn deleted_secret_line_gives_unknown_secret() {
         Response::GrantRejected { code, .. } => assert_eq!(code, GrantRejection::UnknownSecret),
         other => panic!("{other:?}"),
     }
-    let r = agent.access(&format!("secret:{sid}"), "X", true).await;
-    assert!(
-        matches!(&r, Response::AccessDenied { reason } if reason.contains("unknown secret")),
-        "{r:?}"
-    );
+    // A stale id is not an opaque error: the user is asked to pick a replacement.
+    let r = agent.access(&format!("secret:{sid}"), "X", false).await;
+    let Response::AccessPending { request_id } = r else {
+        panic!("{r:?}")
+    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    assert!(matches!(
+        &requests.iter().find(|p| p.id == request_id).unwrap().kind,
+        PendingKind::PickItem {
+            stale_id: true,
+            not_found: Some(_),
+            ..
+        }
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]

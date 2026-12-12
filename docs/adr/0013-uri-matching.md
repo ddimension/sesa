@@ -16,7 +16,7 @@ Agents often know a URL ("the NetBox at https://netbox.example.org") but not the
   - Never: never matches.
 - **Public suffix list: crate `psl`.** The list is compiled into the binary, so no runtime file or download is needed. The private section is included, so `a.github.io` and `b.github.io` are different domains. License MPL-2.0: compatible with GPLv3, because MPL-2.0 section 3.3 allows combining under a Secondary License and GPL-3.0-or-later is one; the MPL files keep their license, the combined work is GPLv3.
 - **Default Domain; the account setting is not read.** Bitwarden's "default URI match detection" is kept client-side and is not part of `/api/sync`, so the daemon cannot know it. URIs without a type use Domain, which is also the Bitwarden default.
-- **Resolution** (`sesad::access::resolve_uri`) searches the items of all unlocked accounts. With `restrict_requests_to_scope` on, only items inside the agent's search scope are candidates and an empty scope denies at once; with the switch off the scope does not limit `uri:` requests (the approval stays the control, as in ADR 0011). `list_items { uri }` still requires a scope.
+- **Resolution** (`sesad::access::resolve_uri`) searches the items of all unlocked accounts. The scope does not limit `uri:` requests (since A1, ADR 0011 amendment: with the switch on, outside items are only flagged; an empty scope no longer denies). No match opens a picker (ADR 0019). `list_items { uri }` still requires a scope.
   - One match: the request continues as an ordinary request for that item.
   - Several matches: the approval becomes a `PickItem` request with `uri` (as given, control characters removed, at most 300 characters) and `candidates` (`vw://<instance>/<account>/<uuid>`). Approver UIs offer only the candidates and a decision naming another item is rejected ("the item does not match the requested URI"). A non-empty mapping (`NAME=selector`) is required.
   - No match: `not_found` "no item matches the URI (host <host>)" (+ " inside this agent's search scope" with the switch on).
@@ -31,7 +31,7 @@ Agents often know a URL ("the NetBox at https://netbox.example.org") but not the
 ## Consequences
 - Agents can find items by URL without names; the user keeps approving each access, and with several matches picks among exactly those.
 - Matching on full URIs happens in the daemon: an agent can only learn "this in-scope item matches this URL" (threat model: probing could reveal parts of stored URIs). Stored URIs are never returned; hosts only with `show_uri_hosts`.
-- Without `restrict_requests_to_scope` a `uri:` request may surface an item outside the scope to the approver, who sees and decides on it.
+- A `uri:` request may surface an item outside the scope to the approver, who sees (with the switch on: a warning) and decides on it.
 - Domain matching depends on the compiled-in public suffix list, which ages until the crate is updated.
 - Regular expressions from the vault run against agent input; the limits bound the cost.
 

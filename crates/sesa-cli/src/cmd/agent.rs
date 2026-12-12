@@ -552,6 +552,9 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
             if !a.quiet {
                 for g in &o.grants {
                     eprintln!("sesa: grant {}", g.grant_id);
+                    if let Some(id) = &g.secret_id {
+                        eprintln!("sesa: remember secret_id {id}");
+                    }
                 }
             }
             if !a.no_mask && o.unmasked_short > 0 {

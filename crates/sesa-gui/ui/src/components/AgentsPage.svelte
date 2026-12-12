@@ -63,7 +63,7 @@
   }
   const scopeText = (a: AgentInfo) => {
     const n = a.scope?.length ?? 0;
-    return n === 0 ? 'none' : `${n} entr${n === 1 ? 'y' : 'ies'}${a.restrict_requests ? ', restricts requests' : ''}`;
+    return n === 0 ? 'none' : `${n} entr${n === 1 ? 'y' : 'ies'}${a.restrict_requests ? ', warns outside scope' : ''}`;
   };
 
   async function load() {
@@ -209,7 +209,7 @@
       <ScopePicker {api} bind:entries={scopeEntries} />
       <div class="switches">
         <label class="check"><input type="checkbox" bind:checked={showHosts} /> Show URI hosts in search results <span class="muted">(host only, never full URIs)</span></label>
-        <label class="check"><input type="checkbox" bind:checked={restrict} /> Restrict access requests to this scope <span class="muted">(requests for other items are denied, the approval picker offers only in-scope items)</span></label>
+        <label class="check"><input type="checkbox" bind:checked={restrict} /> Warn when a request is outside this scope <span class="muted">(the approval shows a prominent warning and can still be approved; the picker lists in-scope items first)</span></label>
       </div>
       {#if scopeError}<p class="banner error" role="alert">{scopeError}</p>{/if}
       <div class="actions">

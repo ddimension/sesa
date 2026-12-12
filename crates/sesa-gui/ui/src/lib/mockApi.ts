@@ -47,7 +47,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -148,6 +148,21 @@ function pending(kind: MockKind): PendingApproval {
       needs_item_pick: true,
       uri: 'https://netbox.example.org',
       candidates: URI_CANDIDATES.map((c) => `vw://vault.example.invalid/${c.account}/${c.id}`),
+    };
+    return { ...base, kind: k };
+  }
+  if (kind === 'notfound' || kind === 'stale') {
+    const k: PendingKind = {
+      type: 'pick_item',
+      agent_id: AGENT_ID,
+      targets: [{ target: 'NETBOX_TOKEN', selector: 'field:token' }],
+      hint: kind === 'stale' ? null : 'netbox prod',
+      reason: 'Sync the device inventory from NetBox into the monitoring system',
+      mode: 'exec',
+      command: 'netboxctl sync --all',
+      needs_item_pick: true,
+      not_found: kind === 'stale' ? 'vw://vault.example.invalid/personal-account-with-long-id/nb-0' : 'netbox prod',
+      stale_id: kind === 'stale',
     };
     return { ...base, kind: k };
   }
@@ -254,6 +269,12 @@ function pending(kind: MockKind): PendingApproval {
     };
     return { ...base, caller: { ...base.caller, exe: SSH_CHAIN[0], cwd: kind === 'sshsig' ? `${PROJECT}/services/ingestion-pipeline` : base.caller.cwd }, kind: k };
   }
+  const extra: Partial<Extract<PendingKind, { type: 'access' }>> =
+    kind === 'verify' || kind === 'verifymany'
+      ? { mode: 'verify', mapping: 'SESA_VERIFY=password', verify: { field: 'password', source: { type: 'file', path: 'deploy/.env' }, many_compares: kind === 'verifymany' }, reason: 'Check whether the deployed .env still carries the vault password (drift check)' }
+      : kind === 'outscope'
+        ? { outside_scope: true }
+        : {};
   const why = kind === 'extend' ? 'command_not_covered' : kind === 'mismatch' ? 'binding_mismatch' : kind === 'notcovered' ? 'command_not_covered' : kind === 'renew' ? 'lease_expired' : 'no_grant';
   const k: PendingKind = {
     type: 'access',
@@ -266,7 +287,9 @@ function pending(kind: MockKind): PendingApproval {
     why,
     command: LONG_CMD,
     ...(kind === 'extend' ? { grant: 'grant-1', existing_grants: HANDLES } : {}),
+    ...extra,
   };
+  if (kind === 'verifymany') k.why = 'many_compares';
   return { ...base, kind: k };
 }
 
@@ -340,7 +363,7 @@ function context(kind: MockKind): ApprovalContext {
     const item: ListedItem = { account: 'personal-account-with-long-id', item: { id: SSH_ITEM_ID, name: 'Deploy key for the production database cluster', scope: 'personal', kind: 'ssh_key', reprompt: false, writable: true, revision: '1', fields: [] } };
     return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, reprompt: false };
   }
-  if (kind === 'pick' || kind === 'multi' || kind === 'pickuri') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
+  if (kind === 'pick' || kind === 'multi' || kind === 'pickuri' || kind === 'notfound' || kind === 'stale') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
   if (kind === 'attach') {
     const requested = [
       { target: 'PGSSLCERT', selector: 'attachment:client.pem' },
@@ -442,7 +465,7 @@ const AGENTS: AgentInfo[] = Array.from({ length: 5 }, (_, i) => ({
         ? [scopeInfo({ type: 'vault', account: MOCK_ACCOUNT })]
         : [],
   show_uri_hosts: i === 0,
-  restrict_requests: i === 1,
+  restrict_requests: i <= 1,
 }));
 
 // P3.1: a paired relay record and an agent that was paired through it (bound to the relay host).
@@ -791,9 +814,11 @@ export class MockApi implements Api {
   };
   listItems = async (_account?: string, scopeOf?: string): Promise<ListedItem[]> => {
     if (scopeOf) {
-      // Restricted agent: only the items its scope covers (mock: a few of the regular items).
+      // Agent that warns about requests outside its scope: every item, the ones its scope does not
+      // cover flagged (mock: a few of the regular items are inside).
       const all = await this.listItems();
-      return all.slice(0, 3).concat(all.filter((x) => x.item.id === 'nb-1'));
+      const inside = new Set([...all.slice(0, 3), ...all.filter((x) => x.item.id === 'nb-1')]);
+      return all.map((x) => (inside.has(x) ? x : { ...x, outside_scope: true }));
     }
     const ids = [...new Set(GRANTS.map((g) => g.item.item_ref.split('/').pop()!))].filter((id) => id !== ATT_ITEM.item.id);
     const out: ListedItem[] = Array.from({ length: 14 }, (_, i) => ({

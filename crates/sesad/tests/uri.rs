@@ -227,20 +227,16 @@ async fn match_types_through_requests() {
         if ok {
             assert!(matches!(r, Response::AccessPending { .. }), "{uri}: {r:?}");
         } else {
+            // not found: the user is asked to pick the item (ADR 0019)
             assert!(
-                matches!(
-                    &r,
-                    Response::Error {
-                        code: ErrorCode::NotFound,
-                        ..
-                    }
-                ) || matches!(
-                    &r,
-                    Response::Error {
-                        code: ErrorCode::BadRequest,
-                        ..
-                    }
-                ),
+                matches!(&r, Response::AccessPending { .. })
+                    || matches!(
+                        &r,
+                        Response::Error {
+                            code: ErrorCode::BadRequest,
+                            ..
+                        }
+                    ),
                 "{uri}: {r:?}"
             );
         }
@@ -254,11 +250,26 @@ async fn no_match_and_bad_uri_are_clear_errors() {
         .agent
         .access("uri:https://unknown.example.invalid", "X=password", false)
         .await;
-    match r {
+    // nothing matches: the user picks the item; denying gives a clear not_found
+    let Response::AccessPending { request_id } = r else {
+        panic!("{r:?}")
+    };
+    let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
+        panic!()
+    };
+    assert!(matches!(
+        &requests.iter().find(|p| p.id == request_id).unwrap().kind,
+        PendingKind::PickItem {
+            not_found: Some(_),
+            ..
+        }
+    ));
+    w.approver
+        .decide_raw(request_id, false, GrantDuration::Once, None, None, None)
+        .await;
+    match w.agent.call(Request::WaitDecision { request_id }).await {
         Response::Error { code, message } => {
             assert_eq!(code, ErrorCode::NotFound);
-            assert!(message.contains("no item matches the URI"), "{message}");
-            // only the host is echoed
             assert!(!message.contains("https://"), "{message}");
         }
         other => panic!("{other:?}"),
@@ -376,47 +387,35 @@ async fn scope_and_restrict_switch_limit_the_candidates() {
         &p.kind,
         PendingKind::PickItem { candidates, .. } if candidates.len() == 2
     )));
-    // with the switch only the in-scope item counts: one match, an ordinary access
+    // the switch is only a warning now: both candidates are still offered
     let e = w.resolve("collection:alice/Org/Infra").await;
     w.set(vec![e], Some(true)).await;
     let r = w
         .agent
         .access("uri:https://netbox.example.org", "X=password", false)
         .await;
-    let granted = w.approve(r).await;
-    assert_eq!(values(&granted).len(), 1);
-    let Response::AllGrants { grants } = w.approver.call(Request::ListAllGrants).await else {
+    assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
+    let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
     };
-    assert!(
-        grants
-            .iter()
-            .any(|g| g.item.item_ref.item == ItemKey::Id(w.netbox))
-    );
-    assert!(
-        !grants
-            .iter()
-            .any(|g| g.item.item_ref.item == ItemKey::Id(w.netbox_other))
-    );
-    // nothing in scope matches: clear error mentioning the scope
+    assert!(requests.iter().any(|p| matches!(
+        &p.kind,
+        PendingKind::PickItem { candidates, .. } if candidates.len() == 2
+            && candidates.iter().any(|c| c.contains(&w.netbox_other.to_string()))
+    )));
+    // nothing matches at all: the user picks (pending), no scope error
     let r = w
         .agent
         .access("uri:https://x.multi-uri.test", "X=password", false)
         .await;
-    match r {
-        Response::Error { code, message } => {
-            assert_eq!(code, ErrorCode::NotFound);
-            assert!(message.contains("search scope"), "{message}");
-        }
-        other => panic!("{other:?}"),
-    }
-    // switch on, empty scope: denied at once
+    assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
+    // empty scope with the switch: still no denial
     w.set(Vec::new(), None).await;
     let r = w
         .agent
         .access("uri:https://netbox.example.org", "X=password", false)
         .await;
-    assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
+    assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
 }
 
 #[tokio::test]

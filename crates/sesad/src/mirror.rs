@@ -117,8 +117,9 @@ impl Inner {
         let Ok(Some(grant)) = self.store.grant(id) else {
             return;
         };
-        if grant.kind == sesa_core::model::GrantKind::Exec {
-            // Exec grants have no item to mirror into.
+        if !grant.kind.is_secret() {
+            // Exec grants have no item to mirror into; compare-only grants (ADR 0019) are
+            // not mirrored (the vault field format knows no compare-only grant).
             let _ = self.store.set_mirror(id, "not_mirrored", None);
             return;
         }

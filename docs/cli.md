@@ -26,6 +26,7 @@
 | 4 | daemon not reachable |
 | 5 | account locked / not authorized |
 | 6 | request pending (`--no-wait`) |
+| 7 | `sesa verify`: the candidate does not match |
 
 A mapped field that is empty or does not exist is rejected immediately, before any approval prompt: `sesa: access denied: field "username" is empty or does not exist on item "<name>"` (exit code 3). If the field disappears between approval and read, the message distinguishes `is empty` / `does not exist`. Empty fields are not offered by `sesa pick`/`items`.
 
@@ -85,7 +86,7 @@ sesa inbox discard --filter project=old-experiment --yes
 
 ### Search scope of agents
 
-The scope decides what the MCP tool `list_items` shows an agent (metadata only) and, with `--restrict-requests on`, which items it can request ([ADR 0011](adr/0011-agent-search-scope.md)). Without any entry the agent cannot search. `<agent>` is the agent id or name; the account of an entry must be unlocked so that names can be resolved to ids.
+The scope decides what the MCP tool `list_items` shows an agent (metadata only) and, with `--restrict-requests on` ("warn when outside scope"), which requests are flagged with a warning in the approval ([ADR 0011](adr/0011-agent-search-scope.md)). Without any entry the agent cannot search. `<agent>` is the agent id or name; the account of an entry must be unlocked so that names can be resolved to ids.
 
 Entry syntax (one argument):
 
@@ -218,8 +219,8 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 
 - **One match:** the request continues as an ordinary request for that item; a resulting grant binds to the item, not to the URI.
 - **Several matches:** the request becomes a pick request. `sesa approve` shows `URI <uri>: N matching items; you pick one of them` and offers only those candidates; naming another item is refused. The mapping must be given as `NAME=selector`.
-- **No match:** error `not_found` "no item matches the URI (host <host>)".
-- **Restrict switch:** with `agents set --restrict-requests on` only items inside the agent's search scope are candidates (an empty scope denies at once, the error then ends with "inside this agent's search scope"); with the switch off the scope does not limit `uri:` requests, the approval stays the control.
+- **No match:** the user is asked to pick the item (`sesa approve` shows `NOT FOUND`, the search is prefilled with the host); denied or timed out: error `not_found`.
+- **Scope warning switch:** `agents set --restrict-requests on` (meaning "warn when outside scope" since A1) only flags items outside the agent's search scope in the approval; the scope never limits `uri:` requests, the approval stays the control.
 - **Several parts:** a `uri:` part in a multi-part call must match exactly one item, otherwise the call fails and asks for a more specific URI or the `item_ref`.
 
 Selectors for the other item types (use them in `--map`, `NAME=selector`; `*` expands to all non-empty properties):
@@ -318,6 +319,16 @@ Child output is filtered through the masker (`sesa_client::masker`, reused by th
 - values shorter than 4 characters are not masked (a warning is printed once); encodings with a stable core shorter than 8 characters are skipped;
 - attachments (P2.11): the content of a text attachment is masked (valid UTF-8, no control characters other than tab/CR/LF, at most 64 KiB): every non-empty line of at least 8 characters becomes a pattern, so a printed PEM line is concealed. Binary or larger attachments are NOT masked at all. A text field delivered with `--file` is masked like any environment value;
 - limits: reversed, partial, otherwise transformed or file-written output is not caught. Masking is a guard against accidental leakage, not a boundary (see the [threat model](security/threat-model.md)). `--no-mask` disables it.
+
+### Compare without reveal (`sesa verify`, A1, [ADR 0019](adr/0019-verify-and-secret-ids.md))
+
+```
+sesa verify --item REF|--grant ID --field SELECTOR \
+  ( --candidate-file PATH [--extract SPEC] | --candidate-command [--extract SPEC] -- CMD... | --candidate-stdin [--extract SPEC] ) \
+  [--reason TEXT] [--no-wait]
+```
+
+Prints `match` (exit 0) or `no_match` (exit 7); the stored value is never shown, nor its length. `--item` accepts every item reference including a remembered `secret_id`; a live grant covering the field needs no approval, otherwise the approver sees a "compare only - the value is not revealed" request. `--extract`: `whole` (default; one trailing newline trimmed), `env:KEY`, `json:/pointer`, `yaml:a.b.c`, `regex:PATTERN` (exactly one capture group). `--candidate-file` is confined to the agent's project root exactly like the MCP file candidate (`SESA_PROJECT`, else the git root of the working directory; `..`, symlinks out of the project and non-regular files are refused; a path outside gives a clear error). Files up to 16 KiB (256 KiB with an extract mode); for `attachment:<name>` fields the bytes of the file are compared. `--candidate-command` runs the command like a capture-only run (the approver approves the command; stdout is the candidate). More than `[policy] verify_max_per_hour` compares of the same field within an hour need a fresh approval. Every successful `sesa run`/`verify` prints `sesa: remember secret_id ...` on stderr.
 
 ### Creating secrets (`sesa secret`)
 

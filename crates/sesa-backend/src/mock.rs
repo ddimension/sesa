@@ -487,6 +487,18 @@ impl MockBackend {
         self.emit(BackendEvent::ItemChanged(id));
     }
 
+    /// Simulates a rename made in Vaultwarden by someone else and emits `ItemChanged`.
+    pub fn external_rename(&self, id: Uuid, name: &str) {
+        {
+            let mut s = self.st();
+            if let Some((i, rev)) = s.items.iter_mut().find(|(i, _)| i.id == id) {
+                i.name = name.to_owned();
+                *rev = Utc::now();
+            }
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+    }
+
     // ---- test setup and introspection for agent-created secrets (P2.7a) ----
 
     pub fn add_folder(&self, name: &str) -> Uuid {

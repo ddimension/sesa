@@ -298,9 +298,68 @@ pub struct GrantHandle {
     /// Lease expiry of the owning agent.
     #[serde(default)]
     pub lease_expires_at: Option<DateTime<Utc>>,
-    /// `secret` (default) or `exec` (remembered capture-only command approval; no item).
+    /// `secret` (default), `exec` (remembered capture-only command approval; no item) or
+    /// `verify` (compare only).
     #[serde(default, skip_serializing_if = "GrantKind::is_secret")]
     pub kind: GrantKind,
+    /// Stable reference of the item to remember and pass back as `item` (ADR 0019).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_id: Option<String>,
+}
+
+/// Result of a compare (`verify_secret`). Nothing else about the value is ever returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyResult {
+    Match,
+    NoMatch,
+}
+
+impl VerifyResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Match => "match",
+            Self::NoMatch => "no_match",
+        }
+    }
+}
+
+/// Where the candidate of a compare came from (shown to the approver and audited; never the
+/// candidate itself).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VerifySource {
+    /// A file inside the agent's project (path as given).
+    File { path: String },
+    /// The output of an approved command.
+    Command { command: String },
+    /// Standard input of `sesa verify` (a human or a script, not the model).
+    Stdin,
+    /// A value that went through the model (`agent-supplied`).
+    Literal,
+}
+
+impl VerifySource {
+    /// Label for logs and approval prompts.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::File { .. } => "file",
+            Self::Command { .. } => "command",
+            Self::Stdin => "stdin",
+            Self::Literal => "agent-supplied",
+        }
+    }
+}
+
+/// Compare-only details of a pending access approval (ADR 0019). No candidate, no value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyInfo {
+    /// Selector of the compared field.
+    pub field: String,
+    pub source: VerifySource,
+    /// More compares than `[policy] verify_max_per_hour` within the hour.
+    #[serde(default)]
+    pub many_compares: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,6 +497,10 @@ pub struct ScopePreviewItem {
 pub struct SearchHit {
     /// Reference to use in `request_access`.
     pub item_ref: String,
+    /// Stable reference to remember and pass back as `item` (ADR 0019); equal to `item_ref`
+    /// for items that were not created by an agent.
+    #[serde(default)]
+    pub secret_id: String,
     pub name: String,
     pub kind: sesa_backend::ItemKind,
     pub path: String,
@@ -673,6 +736,13 @@ pub enum PendingKind {
         /// Set for docker / git credential-helper requests (ADR 0017).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         helper: Option<Box<HelperInfo>>,
+        /// The item is outside the agent's search scope while the agent's "warn when outside
+        /// scope" switch is on (ADR 0011 amendment); approving anyway is an override.
+        #[serde(default, skip_serializing_if = "is_false")]
+        outside_scope: bool,
+        /// Set for compare-only requests (`mode` is `verify`, ADR 0019).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify: Option<Box<VerifyInfo>>,
     },
     /// The agent asked for access without naming an item: the approver picks the item and
     /// maps every target to a field (`Decide::item` + `Decide::mapping`).
@@ -704,6 +774,14 @@ pub enum PendingKind {
         /// Set for docker / git credential-helper requests (ADR 0017).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         helper: Option<Box<HelperInfo>>,
+        /// The item the agent named could not be found (name, `uri:` without a match, stale
+        /// `secret_id`); holds the term as given (control characters removed). The picker is
+        /// prefilled with it (ADR 0019).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        not_found: Option<String>,
+        /// The term was a remembered id (`secret_id`) that is no longer valid.
+        #[serde(default, skip_serializing_if = "is_false")]
+        stale_id: bool,
     },
     /// One combined approval for a request with several parts (`sesa run --grant G1 --grant
     /// G2`, repeated `--item/--map`). `parts` lists every part that names an item or a grant
@@ -769,6 +847,9 @@ pub enum PendingKind {
         max_access_cap: u32,
         /// The policy would allow `deliver = agent` (so the approver can only downgrade).
         url_to_agent: bool,
+        /// The item is outside the agent's search scope while the agent warns about that.
+        #[serde(default, skip_serializing_if = "is_false")]
+        outside_scope: bool,
     },
     Pairing {
         /// Six-character code shown by the agent and by the approver.
@@ -813,6 +894,9 @@ pub struct PendingPart {
     /// decide); otherwise why it needs approval.
     #[serde(default)]
     pub why: Option<ApprovalReason>,
+    /// Outside the agent's search scope while the agent warns about that (ADR 0011).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside_scope: bool,
 }
 
 /// One item of a decision on an item-less request: `mapping` holds `TARGET=selector` entries
@@ -846,6 +930,9 @@ pub struct GrantedPart {
     /// Target names this part contributed to `values`.
     #[serde(default)]
     pub targets: Vec<String>,
+    /// Stable reference of the part's item (ADR 0019).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_id: Option<String>,
 }
 
 /// One target of an item-less request: the environment variable name and, optionally, the
@@ -872,6 +959,10 @@ pub struct PendingApproval {
 pub struct ListedItem {
     pub account: AccountId,
     pub item: ItemSummary,
+    /// Picker for an agent with "warn when outside scope": the item is outside its search
+    /// scope (ADR 0011 amendment).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside_scope: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,6 +1153,26 @@ pub enum Request {
         /// approver and audited, no content.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         renders: Vec<String>,
+    },
+    /// Compare a candidate with a stored field without revealing it (ADR 0019). Covered by a
+    /// live grant, otherwise a compare-only approval. Answered with [`Response::Verified`],
+    /// `access_pending` (use `wait_decision`), `access_denied` or an error. `item` or `grant`
+    /// names the item (`item` accepts every reference form, also a remembered `secret_id`),
+    /// `field` is one selector (`password`, `field:token`, `attachment:<name>`, ...).
+    /// `candidate` is the text to compare, or the standard base64 of the bytes with `binary`
+    /// (attachments, compared by SHA-256). The candidate is held in memory only.
+    VerifySecret {
+        #[serde(default)]
+        item: Option<String>,
+        #[serde(default)]
+        grant: Option<GrantId>,
+        field: String,
+        candidate: SecretValue,
+        #[serde(default, skip_serializing_if = "is_false")]
+        binary: bool,
+        source: VerifySource,
+        reason: String,
+        wait: bool,
     },
     /// Docker / git credential helper request (ADR 0017); allowed for the `helper` role and
     /// for agents. The daemon resolves the item (configured entry or URI match), runs the
@@ -1416,6 +1527,7 @@ impl Request {
             Self::CreateSecret { .. } => "create_secret",
             Self::CaptureCommand { .. } => "capture_command",
             Self::ShareViaSend { .. } => "share_via_send",
+            Self::VerifySecret { .. } => "verify_secret",
             Self::DecideSend { .. } => "decide_send",
             Self::ListSends => "list_sends",
             Self::RevokeSend { .. } => "revoke_send",
@@ -1466,6 +1578,7 @@ impl Request {
                 | Self::CreateSecret { .. }
                 | Self::CaptureCommand { .. }
                 | Self::ShareViaSend { .. }
+                | Self::VerifySecret { .. }
                 | Self::ListSecrets
                 | Self::SearchItems { .. }
                 | Self::PairStart { .. }
@@ -1566,6 +1679,20 @@ pub enum Response {
         /// as files; empty for requests without attachments.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         binary: Vec<String>,
+        /// Stable reference to remember and pass back as `item` (ADR 0019); for multi-part
+        /// requests see `parts`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret_id: Option<String>,
+    },
+    /// Answer of `verify_secret`: only the result, never the value, its length or a part.
+    Verified {
+        result: VerifyResult,
+        #[serde(default)]
+        grant_id: Option<GrantId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret_id: Option<String>,
     },
     /// Answer of `helper_credential` (ADR 0017). `secret` is set for `found` only.
     Helper {
@@ -1733,6 +1860,7 @@ impl Response {
             Self::Ok => "ok",
             Self::Error { .. } => "error",
             Self::AccessGranted { .. } => "access_granted",
+            Self::Verified { .. } => "verified",
             Self::Helper { .. } => "helper",
             Self::GrantRejected { .. } => "grant_rejected",
             Self::AccessPending { .. } => "access_pending",

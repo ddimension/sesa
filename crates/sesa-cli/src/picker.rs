@@ -146,11 +146,16 @@ pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
         .iter()
         .map(|li| {
             format!(
-                "{} ({}) [{}/{}]",
+                "{} ({}) [{}/{}]{}",
                 li.item.name,
                 kind_label(li.item.kind),
                 li.account,
-                scope_label(&li.item.scope)
+                scope_label(&li.item.scope),
+                if li.outside_scope {
+                    "  [OUTSIDE SEARCH SCOPE]"
+                } else {
+                    ""
+                }
             )
         })
         .collect();
@@ -284,6 +289,7 @@ mod tests {
                 writable: true,
                 revision: chrono::Utc::now(),
             },
+            outside_scope: false,
         }
     }
 
