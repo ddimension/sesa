@@ -2,6 +2,17 @@
 
 Status and agreed order of the remaining work. Every package starts only after explicit approval by the user.
 
+## Resume here (state 2026-12-12)
+
+- Last commit: `7572f6d` (C1). Working tree clean, nothing pushed, binaries in `~/bin` are this state.
+- All approved packages are done. **No package is approved or running.** Next candidates (each needs an explicit go): P-0, W1, W-lite, M1, W2 (see Platforms), the small-gaps bundle (see Backlog).
+- Verification at the last commit: `scripts/test.sh` 973 passed / 13 skipped; `scripts/e2e-testenv.sh` 400 PASS / 0 FAIL (incl. 23 container steps with real docker); GUI build (svelte-check, vitest 205) green.
+- Before trying the installed state: `sesa daemon restart`, unlock, restart `sesa-gui` (an older GUI is no longer accepted as approver); weakened settings need one confirmation (S1b).
+- Way of working per package: brief for a sub-agent (`model: sonnet`) → review (diff, `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `scripts/test.sh`, `scripts/build-gui.sh --debug --ci`, `scripts/e2e-testenv.sh`) → `scripts/build.sh --release --with-gui --ci` → `scripts/clean.sh` → check `SHA256SUMS` in `latest/linux-x86_64` and `latest/linux-x86_64-musl` → `scripts/install.sh --ci` → one commit per package. Never push.
+- Test environment: Vaultwarden login rate limits are raised in `testenv/compose.yaml` (test only), so e2e runs need no pause between them.
+- Known flaky test: `sesa-cli` `cli::render_target_symlink_and_signal_cleanup` fails occasionally under heavy machine load (signal timing); passes alone and in normal runs.
+- Not verified anywhere (no infrastructure here): real GitLab / gitlab-runner / docker executor, real Terraform (only OpenTofu 1.13.11 with vault provider 5.14.0), HTTPS JWKS of a real issuer, polkit/fingerprint presence dialogs, GUI flows on a real desktop session, systemd units, group-shared hub approver socket, Vault API bridge on a relay host, podman/containerd/CRI-O callers (unit tests only), pairing from inside a container.
+
 ## Done
 
 Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) I1 (new folders/collections while placing, always confirm for items and grants, [ADR 0020](adr/0020-always-confirm-and-placement-targets.md)) G2 (status page in the GUI and `sesa status --verbose/--json`) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). and H4a (Vault-compatible read-only API on the laptop daemon and through the relay, `sesa integrate terraform`, [ADR 0026](adr/0026-vault-api-subset.md)) and H1a (hub mode with outbound tunnels and no inbound port, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)) and H1b (remote approvers, remote unlock and notifications for the hub, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md)) and H2 (OIDC workload identity, [ADR 0029](adr/0029-oidc-workload-identity.md)) and H4b (GitLab runner hosts as gateways, [ADR 0030](adr/0030-gitlab-runner-gateways.md)). Details: [CHANGELOG](../CHANGELOG.md).
@@ -31,7 +42,7 @@ Goal: one code base for Linux, macOS, Windows and WSL. Everything operating-syst
 
 Candidate crates: `interprocess` (Unix socket and named pipe), `portable-pty` (PTY and ConPTY), `keyring` (already used), `sysinfo` (process chain, executable, working directory). Signature checks and transport hardening stay own code.
 
-Order:
+Order (W-lite added 2026-12-12: native Windows GUI talking to the daemon inside WSL through `wsl.exe -e sesa bridge`, between W1 and W2):
 
 1. **P-0 platform layer:** move the Linux code behind the traits without behaviour changes; the end-to-end tests stay green.
 2. **W1 WSL with WSLg:** verify and document the Linux build inside WSL2 (GUI through WSLg; no tray, no lock events, not reachable from Windows programs).
@@ -70,18 +81,22 @@ Unix sockets are preferred everywhere; TCP only on loopback and as an explicit o
 
 - **C1 (done):** local container callers: container id from `/proc/<pid>/cgroup`, enrichment through the user's `docker`/`podman inspect` (`[containers] inspect|runtime_cli`), cwd translation through bind mounts (fail closed), `Bindings.container` (image glob, image id, compose project/service, devcontainer folder) with approval check boxes, `sesa ... --container-image ...`, mirror line `container:`, audit `container_uid_rejected`, no approver role from a container, `sesa log --container`, `sesa integrate devcontainer|compose` ([ADR 0031](adr/0031-local-container-callers.md), [guide](integration/containers.md)). Open option: a second socket for other uids.
 
-Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, M1, W2 and the backlog items below; H-series packages are complete.
+Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, W-lite, M1, W2 and the backlog items below; H-series packages are complete.
 
 ## Backlog (not approved)
 
 - Small gaps: `uri:` in `sesa pick`/`sesa grants create`; `--pty` consumes a once-grant before the output mode check; use counting for multi-part runs; `--map` must precede `--file`; attachment placement into organizations untested; test seeding not idempotent; Send access id in the audit.
-- ssh-agent through the relay; destination constraints (`ssh-add -h`).
+- ssh-agent destination constraints (`ssh-add -h`) (ssh-agent through the relay is done, R1c).
+- `sesa remote add --install` does not restart an already running remote relay.
 - Agent authentication: mTLS/SPIFFE, MCP OAuth, delegation to sub-agents ([agent-auth.md](agent-auth.md)).
 - Phase 4: hub mode with web UI, `bw` CLI backend, helper shims (git and docker are done, C2; AWS `credential_process`, HTTP header helpers remain), `aac` adapter, optional freedesktop Secret Service.
 
 ## Open decisions
 
 - Revocation in the vault mirror: `status: revoked` (default) or delete the field; configurable today.
+- C1: build a second agent-only socket that accepts other uids (e.g. root containers under rootful docker)? Proposal: not now.
+- C1: a grant without container binding also serves container callers (current default, container shown in the approval). Alternative: such grants serve host callers only.
+- Platforms: Mac build host available? Windows VM on Proxmox as build/test runner? Do Windows admins run agents inside WSL or natively? Unsigned/ad-hoc signed builds acceptable internally at first?
 
 ## Dropped
 

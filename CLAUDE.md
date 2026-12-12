@@ -2,6 +2,7 @@
 
 Approval-based access for AI agents to individual Vaultwarden items/fields (ssh-agent style, Rust + Tauri v2, GPLv3).
 Concept: `docs/concept.md`, architecture: `docs/architecture.md`, decisions: `docs/adr/`.
+Current status, open decisions and next candidates: `docs/roadmap.md` (section "Resume here"); keep it updated after every package.
 
 ## Storage rules
 

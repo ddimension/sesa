@@ -88,7 +88,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 - [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
 - [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [docker/git credential helpers](docs/integration/credential-helpers.md), [Vault API](docs/integration/vault-api.md), [Terraform](docs/integration/terraform.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
 - [CLI reference](docs/cli.md)
-- [Roadmap](docs/roadmap.md) (platforms: macOS, Windows, WSL; backlog)
+- [Roadmap](docs/roadmap.md) (current status and how to resume, open decisions, platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)
 - [Threat model](docs/security/threat-model.md)
 Items and grants can ask for a fresh confirmation on every use (`sesa items policy <item> --confirm always`, `--confirm-each-use`), and the inbox review can create new folders/collections while placing ([ADR 0020](docs/adr/0020-always-confirm-and-placement-targets.md)).
