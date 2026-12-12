@@ -23,7 +23,7 @@ scripts/install.sh          # copies sesa and sesad to ~/bin
 scripts/clean.sh            # cleanup (incremental, old versions)
 ```
 
-For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`). There is no `target/` in the project folder.
+For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`, enables sccache/mold if installed). `scripts/tools.sh` installs these optional build tools into the cache folder, `scripts/test.sh` runs the tests (nextest if available). There is no `target/` in the project folder.
 
 ## CLI quick start
 
@@ -56,7 +56,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
 | `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, list_items, request_access, run_with_secrets |
-| `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh` |
+| `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |
 

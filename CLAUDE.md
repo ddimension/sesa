@@ -9,7 +9,8 @@ Concept: `docs/concept.md`, architecture: `docs/architecture.md`, decisions: `do
 - Exceptions:
   - Builds, build cache and release artifacts: `/vol/release/sesa` (`cache/target`, `cache/sccache`, `cache/pnpm-store`, `<version>/<platform>/`, symlink `latest`).
   - Installed binaries: `~/bin` (only via `scripts/install.sh`).
-- No `target/` inside the project folder. Clean up after every build (incremental dirs, stale artifacts, keep the last 5 versions) while reusing the cache.
+- No `target/` inside the project folder. Run `scripts/clean.sh` after every build: it bounds `cache/target` (30 GB) and `cache/target-gui` (15 GB) by age and size, keeps `incremental/` for cache hits (only entries older than 7 days are removed) and keeps the last 5 versions.
+- Build tools (sccache, mold, cargo-sweep, cargo-nextest) live in `/vol/release/sesa/cache/tools` (`scripts/tools.sh`); `scripts/env.sh` enables them when present. Tests: `scripts/test.sh` (nextest + doctests, falls back to `cargo test`).
 
 ## Language
 

@@ -4,7 +4,29 @@ All paths are configurable via `SESA_RELEASE_ROOT` (default `/vol/release/sesa`)
 
 ## Environment (`scripts/env.sh`)
 
-Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `SCCACHE_DIR=.../cache/sccache`, the pnpm store `.../cache/pnpm-store`, and creates the directories. `RUSTC_WRAPPER=sccache` only if `sccache` is installed. The global Cargo registry (`~/.cargo/registry`) is shared.
+Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `SCCACHE_DIR=.../cache/sccache`, the pnpm store `.../cache/pnpm-store`, and creates the directories. The global Cargo registry (`~/.cargo/registry`) is shared. If `$SESA_RELEASE_ROOT/cache/tools/bin` exists it is put on `PATH`, and each optional tool is enabled only if present (graceful fallback to plain `cargo`/`cc`):
+
+- `sccache` -> `RUSTC_WRAPPER=sccache`, `SCCACHE_CACHE_SIZE` (default `10G`).
+- `mold` -> `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"` (host target only; opt out with `SESA_NO_MOLD=1`; an already set variable is kept).
+- `SESA_TARGET_MAX_SIZE` (default `30G`), `SESA_GUI_TARGET_MAX_SIZE` (default `15G`): size bounds for `scripts/clean.sh`.
+
+## Build tools (`scripts/tools.sh [--check] [--force]`)
+
+Idempotent installer with pinned versions into `$SESA_RELEASE_ROOT/cache/tools` (nothing in `~/.cargo`, `~/bin` or system-wide). `--check` only reports installed vs. pinned versions (exit 1 if something is missing), `--force` reinstalls. Binary downloads are verified against SHA-256 (the release's `.sha256` file for sccache and nextest; mold publishes none, so the digest from the GitHub release metadata is pinned in the script). Linux x86_64 only.
+
+| Tool | Version | Purpose |
+|---|---|---|
+| `sccache` | 0.21.0 | compiler cache for dependencies (registry/git crates) |
+| `mold` | 3.0.0 | fast linker (`ld.mold` symlink for `gcc -fuse-ld=mold`) |
+| `cargo-nextest` | 0.9.152 | parallel test runner |
+| `cargo-sweep` | 0.8.0 | age/size based cleanup of the target directories (built from crates.io, `cargo install --locked --root`) |
+
+Design decisions:
+
+- **sccache and incremental compilation:** sccache cannot cache incremental crates, and Cargo enables incremental compilation only for workspace (path) crates in the dev profile. So both are kept on: workspace crates stay incremental (`incremental/` is no longer wiped after each build, see cleanup), all dependencies (registry and git, the bulk of the compile time) go through sccache and survive `cargo clean`, sweeps and profile or flag changes. `CARGO_INCREMENTAL` is not touched. Release builds are non-incremental and fully cached by sccache.
+- **mold** is used for the host target only. The GUI build runs in a container (`scripts/build-gui.sh`) that receives only an explicit list of environment variables (`CARGO_HOME`, `CARGO_TARGET_DIR`, ...), so neither `RUSTFLAGS` nor `RUSTC_WRAPPER` reach it: the container keeps `cc` as linker, its `target-gui` cache is not invalidated, and the image does not need mold. Changing the linker flags once rebuilds the host `target` completely (first build after `scripts/tools.sh`).
+- **Profiles** (root `Cargo.toml`): `[profile.dev] debug = "line-tables-only"`, `split-debuginfo = "unpacked"`, `[profile.dev.package."*"] debug = false` (plus the existing `opt-level = 3` for the bignum crates). Backtraces and panics still show `file:line`; only variable debug info is gone. The release profile is unchanged (no LTO change: not measured as necessary).
+- **nextest:** `scripts/test.sh` runs `cargo nextest run --no-fail-fast` plus `cargo test --doc` if nextest is installed, else plain `cargo test`.
 
 ## Build (`scripts/build.sh [--release|--debug] [--ci]`)
 
@@ -18,10 +40,28 @@ Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `S
 
 ## Cleanup (`scripts/clean.sh [--all [--yes]]`)
 
-- Deletes `incremental/` in the target cache.
-- `cargo sweep --time 14` if `cargo-sweep` is available.
+Runs after every build; the build directories stay bounded while the cache stays warm.
+
+- `incremental/` is kept (cache hits for the next build); only entries older than `${SESA_INCREMENTAL_DAYS:-7}` days are removed (target and target-gui).
+- `cargo sweep` (if installed): artifacts older than `${SESA_SWEEP_DAYS:-14}` days, then the oldest artifacts until `target` is below `$SESA_TARGET_MAX_SIZE` (30G) and `target-gui` below `$SESA_GUI_TARGET_MAX_SIZE` (15G). Stale test binaries in `target/debug/deps` were the main space consumer. Prints the sizes before and after. Without `cargo-sweep` the directories are not bounded (hint is printed).
+- sccache is bounded by `SCCACHE_CACHE_SIZE` (10G).
 - Keeps the last `${SESA_KEEP_VERSIONS:-5}` version folders; never `cache`, never the target of `latest`.
-- `--all`: additionally deletes the entire cache, with a confirmation prompt unless `--yes`.
+- `--all`: additionally deletes the entire cache (including `cache/tools`), with a confirmation prompt unless `--yes`.
+
+## Measured effect of the build tuning (B1)
+
+Host: 20 cores, 62 GB RAM, gcc 14.2, Rust 1.98.1. "Before" = plain `cc` linker, full debuginfo, no sccache; "after" = mold, line-tables-only, sccache (warm), incremental kept.
+
+| Step | Before | After |
+|---|---|---|
+| `touch sesa-core/src/lib.rs; cargo test --workspace --no-run` | 43.4 s | 20.2 s |
+| `touch sesad/src/lib.rs; cargo build -p sesad` | 2.8 s | 1.7 s |
+| `cargo test --workspace` (compile warm + run) | 54.6 s | 37.3 s |
+| `cargo nextest run --workspace` (no doctests) | n/a | 11.9 s |
+| `target` size | 108 GB (`debug/deps` 104 GB) | 26 GB (bounded at 30 GB) |
+| `target-gui` size | 19 GB | 12 GB (bounded at 15 GB) |
+
+Cold `cargo test --workspace --no-run` after wiping the host target (empty sccache): about 2 min.
 
 ## Installation (`scripts/install.sh [--ci]`)
 
@@ -39,7 +79,7 @@ scripts/build.sh --with-gui [--release|--debug] [--ci]   # main workspace + GUI 
 - The image is built when missing or when the Dockerfile changed (label with its hash). The container runs as the host uid:gid, mounts the project at the same path and `$SESA_RELEASE_ROOT`; `HOME=/tmp`.
 - Caches below `$SESA_RELEASE_ROOT/cache`: `target-gui` (GUI Cargo target, separate from `target`), `cargo-home` (registry/git), `npm`, `gui-node_modules` (bind-mounted onto `crates/sesa-gui/ui/node_modules`, which stays an empty gitignored directory in the project).
 - Steps: `npm ci` (lock file `ui/package-lock.json` is committed) and frontend build; with `--debug` additionally `svelte-check`, `vitest`, `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test`; then `cargo build -p sesa-gui` (release: `--release`; the `custom-protocol` feature embeds the frontend). `Cargo.lock` of the GUI crate is committed and used with `--locked`.
-- The binary is copied to `<version>/<platform>/sesa-gui` and added to `SHA256SUMS`; `latest` is only updated when the folder also contains `sesa` and `sesad` (use `build.sh --with-gui`). Cleanup (`clean.sh`) also removes `incremental/` of `target-gui`.
+- The binary is copied to `<version>/<platform>/sesa-gui` and added to `SHA256SUMS`; `latest` is only updated when the folder also contains `sesa` and `sesad` (use `build.sh --with-gui`). `clean.sh` also bounds `target-gui` (size and age). The container does not use mold or sccache.
 - `--smoke`: starts the GUI headless under Xvfb against a mock `sesad` (`scripts/gui-smoke.sh`), creates a pairing request with `sesa pair` and checks that the GUI connected and noticed it.
 - The binary needs the host runtime libraries `libwebkit2gtk-4.1`, `libgtk-3`, `libayatana-appindicator3`, `librsvg` (check with `ldd`). `sesa-gui --version` works without a display.
 
@@ -49,8 +89,10 @@ Desktop integration: `scripts/install.sh --desktop` additionally installs `contr
 
 ```bash
 source scripts/env.sh
-cargo build && cargo test && cargo clippy -- -D warnings && cargo fmt --check
+cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && scripts/test.sh
 ```
+
+`scripts/test.sh` uses nextest plus doctests when installed (`scripts/tools.sh`), else `cargo test --workspace`. Note: `pwgen::tests::every_alphabet_char_appears_and_distribution_is_sane` is a statistical test and fails on rare random runs; rerun it.
 
 Open: `cargo-deny`, `cargo-about`, `cargo audit` (not installed, phase 0).
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Cleanup: incremental/, old artifacts (cargo sweep, optional), old version folders.
+# Cleanup: bounded build directories (cargo sweep by age and size), old incremental dirs, old version folders.
 # Usage: scripts/clean.sh [--all [--yes]]
 #   --all  additionally deletes the entire cache (with prompt, unless --yes)
+# Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_SWEEP_DAYS=14,
+#   SESA_INCREMENTAL_DAYS=7, SESA_KEEP_VERSIONS=5. incremental/ is kept (cache hits), only old entries go.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,12 +22,32 @@ done
 source "$SCRIPT_DIR/env.sh"
 KEEP="${SESA_KEEP_VERSIONS:-5}"
 
-echo "==> Removing incremental/" >&2
-find "$CARGO_TARGET_DIR" "$SESA_RELEASE_ROOT/cache/target-gui" -maxdepth 3 -type d -name incremental -prune -exec rm -rf {} + 2>/dev/null || true
+SWEEP_DAYS="${SESA_SWEEP_DAYS:-14}"
+INC_DAYS="${SESA_INCREMENTAL_DAYS:-7}"
+GUI_TARGET="$SESA_RELEASE_ROOT/cache/target-gui"
+
+echo "==> Removing incremental entries older than $INC_DAYS days" >&2
+for t in "$CARGO_TARGET_DIR" "$GUI_TARGET"; do
+  [ -d "$t" ] || continue
+  find "$t" -mindepth 3 -maxdepth 4 -type d -path '*/incremental/*' -prune -mtime "+$INC_DAYS" -exec rm -rf {} + 2>/dev/null || true
+done
 
 if command -v cargo-sweep >/dev/null 2>&1; then
-  echo "==> cargo sweep --time 14" >&2
-  cargo sweep --time 14 --target-dir "$CARGO_TARGET_DIR" >&2 || true
+  PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+  size_of() { du -sh "$1" 2>/dev/null | cut -f1; }
+  echo "==> cargo sweep: target (>${SWEEP_DAYS} days, max ${SESA_TARGET_MAX_SIZE}); now $(size_of "$CARGO_TARGET_DIR")" >&2
+  (cd "$PROJECT_DIR" \
+    && cargo sweep --time "$SWEEP_DAYS" . >&2 \
+    && cargo sweep --maxsize "${SESA_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target)" >&2
+  if [ -d "$GUI_TARGET" ] && [ -f "$PROJECT_DIR/crates/sesa-gui/Cargo.toml" ]; then
+    echo "==> cargo sweep: target-gui (>${SWEEP_DAYS} days, max ${SESA_GUI_TARGET_MAX_SIZE}); now $(size_of "$GUI_TARGET")" >&2
+    (cd "$PROJECT_DIR/crates/sesa-gui" && export CARGO_TARGET_DIR="$GUI_TARGET" \
+      && cargo sweep --time "$SWEEP_DAYS" . >&2 \
+      && cargo sweep --maxsize "${SESA_GUI_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target-gui)" >&2
+  fi
+  echo "==> after sweep: target $(size_of "$CARGO_TARGET_DIR"), target-gui $(size_of "$GUI_TARGET")" >&2
+else
+  echo "==> cargo-sweep not installed (scripts/tools.sh): build directories are not bounded" >&2
 fi
 
 echo "==> Removing old versions (keeping $KEEP)" >&2

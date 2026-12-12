@@ -58,6 +58,14 @@ bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "
 bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-generators = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 
+# Faster dev/test builds: line tables only (file:line in backtraces and panics stay), no debug info for dependencies,
+# split debug info (less linker input). Measured in docs/operations.md. Release semantics are unchanged.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+[profile.dev.package."*"]
+debug = false
+
 # RSA key generation in the ssh-agent tests is far too slow without optimisation.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
