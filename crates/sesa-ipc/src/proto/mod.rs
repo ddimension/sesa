@@ -280,6 +280,9 @@ pub enum ErrorCode {
     Internal,
     /// Daemon or upstream not reachable (relay without an active SSH forward).
     Unavailable,
+    /// The approver connection is not the sesa GUI and holds no CLI approver session
+    /// (ADR 0023): run `sesa approver unlock` on a terminal.
+    PresenceRequired,
 }
 
 /// Handle of a grant as shown to an agent: no values, no internal ids beyond the grant id.
@@ -567,6 +570,66 @@ pub struct StatusReport {
     pub agents: Vec<AgentReport>,
     pub counters: CountersReport,
     pub endpoints: EndpointsReport,
+    /// CLI approver state (ADR 0023).
+    #[serde(default)]
+    pub approver: ApproverReport,
+}
+
+/// An open CLI approver session (no secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverSessionInfo {
+    pub method: sesa_core::config::PresenceMethod,
+    /// Controlling terminal, e.g. `pts/3`.
+    pub tty: String,
+    pub pid: u32,
+    pub opened_at: DateTime<Utc>,
+    /// End of the session lifetime.
+    pub expires_at: DateTime<Utc>,
+    /// The session ends then unless used.
+    pub idle_expires_at: DateTime<Utc>,
+}
+
+/// CLI approver state of the daemon (ADR 0023).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverReport {
+    /// `[approver] cli`: other approvers than the GUI are accepted.
+    pub cli_enabled: bool,
+    /// `[approver] cli_presence = "off"`: CLI approvers need no presence check (test mode).
+    pub presence_off: bool,
+    pub sessions: Vec<ApproverSessionInfo>,
+}
+
+impl Default for ApproverReport {
+    fn default() -> Self {
+        Self {
+            cli_enabled: true,
+            presence_off: false,
+            sessions: Vec::new(),
+        }
+    }
+}
+
+/// What kind of approver the daemon classified a connection as (ADR 0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproverClassInfo {
+    /// The installed `sesa-gui`: trusted approver UI, no presence check.
+    Gui,
+    /// Any other process: needs a CLI approver session (unless presence is off).
+    Cli,
+}
+
+/// Answer of [`Request::ApproverPresence`], [`Request::ApproverUnlock`] and
+/// [`Request::ApproverLock`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverPresenceInfo {
+    pub class: ApproverClassInfo,
+    pub cli_enabled: bool,
+    pub presence_off: bool,
+    /// Methods that can be used now, in the order offered.
+    pub methods: Vec<sesa_core::config::PresenceMethod>,
+    /// The session this connection's terminal holds (not for the GUI).
+    pub session: Option<ApproverSessionInfo>,
 }
 
 /// Quick unlock state of one account (ADR 0010). Never contains key material.
@@ -1759,6 +1822,20 @@ pub enum Request {
     },
     /// Receive pushed [`Event`]s on this connection.
     Subscribe,
+    /// Approver class of this connection and its CLI session (allowed without a session).
+    ApproverPresence,
+    /// Opens a CLI approver session for the caller's terminal after a presence check (ADR 0023).
+    /// `secret` is the PIN or the master password; polkit / fprint need none.
+    ApproverUnlock {
+        method: sesa_core::config::PresenceMethod,
+        #[serde(default)]
+        secret: Option<SecretValue>,
+        /// Account the PIN / master password belongs to (default: the first one that fits).
+        #[serde(default)]
+        account: Option<AccountId>,
+    },
+    /// Ends the CLI approver session of the caller's terminal.
+    ApproverLock,
 }
 
 impl Request {
@@ -1813,6 +1890,9 @@ impl Request {
             Self::ListItems { .. } => "list_items",
             Self::AuditTail { .. } => "audit_tail",
             Self::Subscribe => "subscribe",
+            Self::ApproverPresence => "approver_presence",
+            Self::ApproverUnlock { .. } => "approver_unlock",
+            Self::ApproverLock => "approver_lock",
         }
     }
 
@@ -2031,6 +2111,10 @@ pub enum Response {
     Items {
         items: Vec<ListedItem>,
     },
+    /// Answer of the approver presence requests (ADR 0023).
+    ApproverPresence {
+        info: ApproverPresenceInfo,
+    },
     Audit {
         events: Vec<AuditEvent>,
     },
@@ -2147,6 +2231,7 @@ impl Response {
             Self::GrantUpdated { .. } => "grant_updated",
             Self::GrantCreated { .. } => "grant_created",
             Self::Items { .. } => "items",
+            Self::ApproverPresence { .. } => "approver_presence",
             Self::Audit { .. } => "audit",
             Self::SecretCreated { .. } => "secret_created",
             Self::Secrets { .. } => "secrets",

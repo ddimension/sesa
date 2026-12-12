@@ -65,7 +65,7 @@ relay ──► ClientHello{client: relay, auth: relay{relay_id, hello}} ──�
 
 - The signature covers the whole hello (host, user, machine id, relay socket inode, reported peer), so the reported data cannot be changed in transit. It does not contain the daemon's socket inode (the forwarded socket has another inode).
 - The agent behind the relay authenticates normally end to end. Its Ed25519 proof is bound to the inode of the **relay's** local socket (`relay_socket_inode` from the signed hello), the socket the agent really connected to.
-- The `approver` role cannot be used over a relay. Revoking a relay = removing its record (`sesa agents remove <id>`); new connections are refused at once.
+- The `approver` role cannot be used over a relay. Outside the GUI the approver role additionally needs a terminal-bound presence session (S1a, [ADR 0023](adr/0023-approver-presence.md)): an agent that only knows `approver.key` (or that runs `sesa` without a controlling terminal) gets `presence_required`, and `sesa items`/`sesa pick` list only the agent's own search scope. Revoking a relay = removing its record (`sesa agents remove <id>`); new connections are refused at once.
 - Process data in the hello is reported by the relay and unverified; see the [threat model](security/threat-model.md#remote-via-ssh-relay-p31-adr-0016).
 
 ## Per-project self-pairing (P2.4)

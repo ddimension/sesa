@@ -981,6 +981,12 @@ export interface StatusReport {
     pending_approvals: number;
     inbox: number;
   };
+  /** CLI approver state (ADR 0023); absent in reports of an older daemon. */
+  approver?: {
+    cli_enabled: boolean;
+    presence_off: boolean;
+    sessions: { method: string; tty: string; pid: number; opened_at: string; expires_at: string; idle_expires_at: string }[];
+  };
 }
 
 // ---- Remote hosts (R1b): `sesa remote ...` through the GUI backend ----

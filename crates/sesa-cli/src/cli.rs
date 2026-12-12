@@ -79,6 +79,12 @@ pub enum Command {
         #[arg(long, value_name = "WINDOW", value_parser = ["1h", "24h", "7d"])]
         window: Option<String>,
     },
+    /// CLI approver session: presence check on this terminal (PIN, master password, polkit,
+    /// fingerprint), `lock` ends it (the daemon enforces this, see docs/security/threat-model.md)
+    Approver {
+        #[command(subcommand)]
+        cmd: ApproverCmd,
+    },
     /// Log in to / unlock an account (prompts for master password, TOTP, browser)
     Login(LoginArgs),
     /// Unlock a locked account: quick unlock (PIN, polkit, fingerprint) if available, else the
@@ -125,13 +131,16 @@ pub enum Command {
         #[arg(long)]
         follow: bool,
     },
-    /// List vault items (names and fields only, never values), or set an item policy
+    /// List the items inside the search scope of an agent identity (names and fields only,
+    /// never values; humans browse items in the sesa GUI), or set an item policy
     #[command(args_conflicts_with_subcommands = true)]
     Items {
         #[arg(long)]
         account: Option<String>,
         #[arg(long)]
         search: Option<String>,
+        #[command(flatten)]
+        token: TokenArg,
         #[command(subcommand)]
         cmd: Option<ItemsCmd>,
     },
@@ -775,6 +784,23 @@ pub struct ApproveArgs {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ApproverCmd {
+    /// Open the CLI approver session of this terminal after a presence check
+    Unlock {
+        /// pin, password, polkit or fprint (default: the first available)
+        #[arg(long, value_name = "METHOD")]
+        method: Option<String>,
+        /// Account whose PIN / master password is meant
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// End the CLI approver session of this terminal
+    Lock,
+    /// Show the approver class, the available presence methods and the session
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ItemsCmd {
     /// Set the policy of an item (`sesa_policy` custom field in the vault item)
     Policy(ItemPolicyArgs),
@@ -1003,6 +1029,8 @@ pub enum PickFormat {
 
 #[derive(Args, Debug)]
 pub struct PickArgs {
+    #[command(flatten)]
+    pub token: TokenArg,
     /// Item reference (name, UUID or vw:// URI); interactive fuzzy search if omitted
     #[arg(long)]
     pub item: Option<String>,

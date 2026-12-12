@@ -600,6 +600,14 @@ pub enum AuditKind {
     UseDenied,
     /// An approver changed the item policy `sesa_policy` of an item (detail: confirm mode).
     ItemPolicyChanged,
+    /// A CLI approver session was opened (detail: method, tty, pid; never secrets).
+    ApproverSessionOpened,
+    /// A CLI approver session ended (detail: reason).
+    ApproverSessionClosed,
+    /// A presence check failed or an approver connection was refused (detail: reason).
+    ApproverSessionDenied,
+    /// The daemon runs with `[approver] cli_presence = "off"` (detail: reason/start).
+    ApproverPresenceOff,
 }
 
 /// Audit log entry. Never contains secret values.

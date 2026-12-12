@@ -219,6 +219,30 @@
         <dt>Inbox</dt><dd>{report.endpoints.inbox}</dd>
       </dl>
     </section>
+
+    {#if report.approver}
+      {@const ap = report.approver}
+      <section class="card">
+        <h2>CLI approver</h2>
+        {#if ap.presence_off}
+          <p class="warnline" role="alert"><b>Presence check is OFF</b> (<code>[approver] cli_presence = "off"</code>): any process of this user holding <code>approver.key</code> can approve requests. Test and automation mode only.</p>
+        {/if}
+        <dl>
+          <dt>CLI approver</dt>
+          <dd><span class="pill {ap.cli_enabled ? '' : 'ok'}">{ap.cli_enabled ? 'enabled' : 'disabled (only this GUI approves)'}</span></dd>
+          <dt>Sessions</dt>
+          <dd>
+            {#if ap.sessions.length === 0}
+              none open
+            {:else}
+              {#each ap.sessions as s (s.tty + s.pid)}
+                <div>{clean(s.tty)} via {clean(s.method)} (pid {s.pid}), until {ts(s.expires_at)}</div>
+              {/each}
+            {/if}
+          </dd>
+        </dl>
+      </section>
+    {/if}
   </div>
 {/if}
 

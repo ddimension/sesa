@@ -33,6 +33,7 @@ pub fn scope_label(s: &VaultScope) -> String {
 }
 
 /// Convention-based mapping (`username` -> `<PREFIX>_USER`, ...).
+#[cfg(test)]
 pub fn auto_mapping(item: &ItemSummary, prefix: Option<&str>) -> Res<Mapping> {
     suggest_mapping(prefix.unwrap_or(&item.name), &selectors_of(item))
         .ok_or_else(|| CliError::err(format!("item `{}` has no selectable fields", item.name)))
@@ -87,6 +88,7 @@ pub fn restrict_to_candidates(items: &mut Vec<ListedItem>, candidates: &[String]
 }
 
 /// Finds an item by name, UUID or `vw://` reference.
+#[cfg(test)]
 pub fn find_item<'a>(
     items: &'a [ListedItem],
     reference: &str,

@@ -148,6 +148,12 @@ known_hosts = ["$W/known_hosts"]
 [send]
 allowed = true
 url_to_agent = true
+
+# Approver presence (ADR 0023): this run drives the CLI approver without a terminal (sesa decide,
+# approve, grants add, ...), which needs the test mode. A check below makes sure that the default
+# ("required") refuses a non-TTY approver.
+[approver]
+cli_presence = "off"
 TOML
 chmod 600 "$XDG_CONFIG_HOME/sesa/config.toml"
 
@@ -157,6 +163,16 @@ SESAD_PID=$!
 up() { for _ in $(seq 100); do "$SESA" status >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 check "sesad starts (real SDK backend)" up || { cat "$W/sesad.log"; exit 1; }
 check "status lists both accounts locked" bash -c "'$SESA' status | grep -q 'alice.*vw-sso.*loggedout\|alice.*vw-sso.*locked' && '$SESA' status | grep -q 'bob.*vw-plain'"
+# Approver presence (ADR 0023): `required` must refuse approver functions without a terminal.
+E2E_CFG="$XDG_CONFIG_HOME/sesa/config.toml"
+presence_mode() { sed -i "s/^cli_presence = .*/cli_presence = \"$1\"/" "$E2E_CFG"; kill -HUP "$SESAD_PID"; sleep 1.5; }
+presence_mode required
+check "presence required: non-TTY 'sesa pending' is refused" bash -c "! '$SESA' pending >/dev/null 2>&1 && '$SESA' pending 2>&1 | grep -qi 'presence required'"
+check "presence required: non-TTY 'sesa decide' is refused" bash -c "! '$SESA' decide 00000000-0000-0000-0000-000000000000 --deny >/dev/null 2>&1 && '$SESA' decide 00000000-0000-0000-0000-000000000000 --deny 2>&1 | grep -qi 'presence required'"
+check "presence required: 'sesa items' without an agent identity is refused" bash -c "'$SESA' items 2>&1 | grep -q 'only available in the sesa GUI'"
+presence_mode off
+check "presence off: 'sesa pending' works again" "$SESA" pending
+check "presence off: 'sesa status --verbose' warns" bash -c "'$SESA' status --verbose | grep -q 'presence check is OFF'"
 
 check "daemon status reports the running daemon" bash -c "'$SESA' daemon status | grep -q 'sesad is running'"
 
@@ -794,7 +810,7 @@ EOS" >/dev/null 2>&1
   rssh "rm -f /tmp/sesa-sesa/upstream-e2e.sock" >/dev/null 2>&1
   check "relay ssh-agent without the ssh forward: the agent answers FAILURE (ssh-add -L fails, no key)" bash -c "export SSHPASS='$SSH_PW'; ! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"SSH_AUTH_SOCK=$R/run/sesa/ssh-agent.sock ssh-add -L\" 2>&1 | grep -q 'ssh-ed25519\\|ssh-rsa'"
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
-  rssh "pkill -f 'sesad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
+  rssh "pkill -f '[s]esad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 if [ -n "${SESA_E2E_RELAY:-}" ] && have_sshpass; then e2e_relay; else skip "relay section (sshd test container or openssh-client missing)"; fi
 
@@ -821,7 +837,7 @@ Host e2e-box
     PubkeyAuthentication no
 EOC
   export SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force SESA_REMOTE_NO_BATCH=1 SESA_REMOTE_BIN_DIR=/static
-  rssh "rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
+  rssh "pkill -f '[s]esad --relay'; rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
   flat() { tr -d ' \n' <"$1"; }
   radd() { "$SESA" --json remote add e2e-box --ssh-config "$CFG" --forward-dir "$FWD" "$@"; }
   c_dry() { radd --dry-run >"$W/radd-dry.json" && grep -q '"ssh_include"' "$W/radd-dry.json" && grep -q '"remote_config"' "$W/radd-dry.json" && [ ! -e "$MANAGED" ] && ! rssh 'test -e ~/.local/bin/sesad'; }
@@ -863,6 +879,13 @@ EOC
   check "remote status --json: reachable, same version, forward live" c_status
   c_rsa() { rssh 'eval "$(~/.local/bin/sesa ssh-agent env)"; [ -S "$SSH_AUTH_SOCK" ] && command -v ssh-add >/dev/null && ssh-add -L' >"$W/rsa-add.out" 2>&1 && grep -q "$(cut -d' ' -f2 /data/ssh/authorized_keys)" "$W/rsa-add.out"; }
   check "remote add --ssh-agent: sesa ssh-agent env on the host, ssh-add -L lists the vault key" c_rsa
+  if ! c_rsa; then
+    echo "--- diagnostics: rsa-add.out"; cat "$W/rsa-add.out" 2>/dev/null | cut -c1-300
+    echo "--- diagnostics: desktop status/log tail"; "$SESA" status 2>&1 | head -8
+    grep -iE "relay|ssh-agent|reject|WARN" "$W/sesad.log" 2>/dev/null | tail -20 | cut -c1-300
+    echo "--- diagnostics: remote side"
+    rssh 'ps -eo pid,etime,args | grep "[s]esad"; ls -la ~/.config/sesa ~/.config/sesa/relays 2>&1; ls -la /tmp/sesa-rm-sesa 2>&1; ~/.local/bin/sesa --json relay status 2>&1 | head -c 1500; for f in ~/.local/state/sesa/*.log ~/.cache/sesa/*.log; do [ -f "$f" ] && { echo "== $f"; tail -15 "$f"; }; done; true' 2>&1 | cut -c1-300
+  fi
   kill "$FS" 2>/dev/null; wait "$FS" 2>/dev/null; sleep 1
   c_mux3() { rstat >"$W/rmux3.json" && flat "$W/rmux3.json" | grep -q '"forward_live":true'; }
   check "after the first session closed: master persists, a new session still works through the forward" c_mux3
@@ -870,7 +893,7 @@ EOC
   check "remote upgrade --all: nothing to do" c_upgrade
   check "remote remove --uninstall: block, record and remote binaries gone" c_remove
   check "remote remove: the relay was revoked on the desktop" c_revoked
-  rssh "rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
+  rssh "pkill -f '[s]esad --relay'; rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
   unset SSH_ASKPASS SSH_ASKPASS_REQUIRE SESA_REMOTE_NO_BATCH SESA_REMOTE_BIN_DIR
 }
 if [ -n "${SESA_E2E_REMOTE:-}" ] && have_sshpass; then e2e_remote; else skip "remote add section (static binaries, sshd test container or openssh-client missing)"; fi
@@ -936,7 +959,7 @@ check "new-place: same name again selects the existing collection" bash -c "'$SE
 "$SESA" secret new --name "$NF3" --purpose "e2e confirm" >"$W/n3.out" 2>&1
 NS3="$(uuid_after 'secret_id:' <"$W/n3.out")"
 check "new-place: --new-folder (nested name) creates the folder, --confirm always sets the item policy" bash -c "'$SESA' inbox place '$NS3' --new-folder 'e2e-$SUF/Switches' --confirm always | grep -q 'created folder'"
-check "always confirm: items list flags the item" bash -c "'$SESA' items --account alice | grep '$NF3' | grep -q confirm-always"
+# (item browsing is GUI only since S1a: the policy is proven by the confirmation checks below)
 check "always confirm: the covered use asks (confirmation, approved)" bash -c "$(declare -f approve_next approve_next_timeout); SESA='$SESA'; W='$W'; NS3='$NS3'; approve_next & ap=\$!; '$SESA' run --secret '$NS3' --map E2E_PW --reason e2e -- sh -c 'echo len=\${#E2E_PW}' >'$W/c1.out' 2>'$W/c1.err'; rc=\$?; wait \$ap; [ \$rc -eq 0 ] && grep -q 'len=32' '$W/c1.out'"
 check "always confirm: a denied use is refused, the grant stays" bash -c "$(declare -f approve_next approve_next_timeout); SESA='$SESA'; W='$W'; NS3='$NS3'; ( for i in \$(seq 1 300); do id=\$('$SESA' pending --json 2>/dev/null | tr -d ' \n' | grep -o '\"id\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); if [ -n \"\$id\" ]; then '$SESA' decide \$id --deny >/dev/null 2>&1; break; fi; sleep 0.1; done ) & ap=\$!; ! '$SESA' run --secret '$NS3' --map E2E_PW --reason e2e -- true >/dev/null 2>'$W/c2.err'; rc=\$?; wait \$ap; [ \$rc -eq 0 ]"
 check "always confirm: audit has use_confirmed and use_denied" bash -c "'$SESA' log -n 100 | grep -q use_confirmed && '$SESA' log -n 100 | grep -q use_denied"
@@ -971,7 +994,7 @@ check "lock alice" "$SESA" lock alice
 check "status: locked (quick unlock available: pin)" bash -c "'$SESA' status | grep -q 'alice.*locked (quick unlock available: pin)'"
 check "wrong PIN is refused, account stays locked" bash -c "! printf '%s\n' 0000 | '$SESA' unlock alice --pin 2>/dev/null && '$SESA' status | grep -q 'alice.*locked'"
 check "quick unlock with the PIN" bash -c "printf '%s\n' 4711 | '$SESA' unlock alice --pin"
-check "alice items readable again without a login" bash -c "'$SESA' items --account alice | grep -q 'DB prod'"
+check "alice is unlocked again without a login" bash -c "'$SESA' status | grep -q 'alice.*unlocked'"
 check "no token request for lock + quick unlock" bash -c "[ '$(tokreq)' = '$TOK0' ]"
 check "quick-unlock disable" "$SESA" quick-unlock disable alice
 

@@ -6,6 +6,11 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) I1 (new folders/collections while placing, always confirm for items and grants, [ADR 0020](adr/0020-always-confirm-and-placement-targets.md)) G2 (status page in the GUI and `sesa status --verbose/--json`) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). Details: [CHANGELOG](../CHANGELOG.md).
 
+## Security hardening of the approver role
+
+- **S1a (done):** approver presence ([ADR 0023](adr/0023-approver-presence.md)): the daemon classifies approver connections (installed `sesa-gui` = trusted, everything else = CLI approver), CLI approvers need a terminal-bound presence session (PIN, master password, polkit, fingerprint), `[approver] cli = false` disables the CLI approver, `cli_presence = "off"` is the visible test mode, `sesa items`/`sesa pick` do not list the vault for humans.
+- **S1b (pending):** weakening configuration (`cli_presence = "off"`, `cli = true`, longer sessions, ...) needs a confirmation (not by a process that could be the agent).
+
 ## Platforms (agreed 2026-12-11, not started)
 
 Goal: one code base for Linux, macOS, Windows and WSL. Everything operating-system specific moves behind traits in a new crate `sesa-platform`; daemon, CLI, MCP server and the Tauri GUI only use these traits.

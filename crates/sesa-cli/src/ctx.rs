@@ -48,7 +48,11 @@ impl From<sesa_client::Error> for CliError {
         let code = match &e {
             E::Connect { .. } => EXIT_UNREACHABLE,
             E::Server {
-                code: ErrorCode::Locked | ErrorCode::Unauthorized | ErrorCode::Forbidden,
+                code:
+                    ErrorCode::Locked
+                    | ErrorCode::Unauthorized
+                    | ErrorCode::Forbidden
+                    | ErrorCode::PresenceRequired,
                 ..
             }
             | E::Rejected { .. } => EXIT_LOCKED,
@@ -63,6 +67,10 @@ impl From<sesa_client::Error> for CliError {
                 code: ErrorCode::Locked,
                 ..
             } => c.hint = Some("unlock the account with `sesa login <account>`".into()),
+            E::Server {
+                code: ErrorCode::PresenceRequired,
+                ..
+            } => c.hint = Some("run `sesa approver unlock` on a terminal".into()),
             _ => {}
         }
         c
@@ -126,7 +134,16 @@ impl Ctx {
         }
     }
 
+    /// Approver connection after the presence check (ADR 0023): on a terminal the user is
+    /// asked for the PIN / master password if the terminal holds no CLI approver session yet.
     pub async fn approver(&self) -> Res<Client> {
+        let c = self.approver_raw().await?;
+        crate::cmd::presence::ensure(self, &c).await?;
+        Ok(c)
+    }
+
+    /// Approver connection without the presence check (`sesa approver ...`, `sesa login`).
+    pub async fn approver_raw(&self) -> Res<Client> {
         self.ensure_daemon().await;
         let c =
             Client::connect_approver(&self.paths.socket, &self.paths.state_dir, ClientKind::Cli)

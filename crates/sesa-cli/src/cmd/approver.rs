@@ -20,7 +20,6 @@ use crate::cli::{
 };
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{host_label, table, ts, ts_opt};
-use crate::picker::scope_label;
 
 pub fn why_text(why: ApprovalReason) -> &'static str {
     match why {
@@ -45,6 +44,13 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let accounts = c.status().await?;
     let pending = c.list_pending().await?;
+    let presence = c.approver_presence().await?;
+    if presence.presence_off && !ctx.json {
+        eprintln!(
+            "WARNING: the approver presence check is OFF ([approver] cli_presence = \"off\"): any \
+             process of this user can approve requests (test mode)"
+        );
+    }
     if ctx.json {
         return print_json(&serde_json::json!({"accounts": accounts, "pending": pending.len()}));
     }
@@ -218,7 +224,8 @@ fn open_browser(url: &str) {
 }
 
 pub async fn login(ctx: &Ctx, a: LoginArgs) -> Res<u8> {
-    let c = ctx.approver().await?;
+    // The login asks for the master password itself: on a terminal it opens the approver session.
+    let c = ctx.approver_raw().await?;
     do_login_with(ctx, &c, &a.account, a.password_stdin, a.device).await
 }
 
@@ -1375,50 +1382,5 @@ pub async fn item_policy(ctx: &Ctx, a: crate::cli::ItemPolicyArgs) -> Res<u8> {
             println!("\"{}\" ({account}): item policy removed", clean(&name));
         }
     }
-    Ok(EXIT_OK)
-}
-
-pub async fn items(ctx: &Ctx, account: Option<String>, search: Option<String>) -> Res<u8> {
-    let c = ctx.approver().await?;
-    let mut items = c.list_items(account.as_deref().map(Into::into)).await?;
-    if let Some(s) = search {
-        let s = s.to_lowercase();
-        items.retain(|i| i.item.name.to_lowercase().contains(&s));
-    }
-    if ctx.json {
-        return print_json(&items);
-    }
-    let mut rows = vec![vec![
-        "ACCOUNT".into(),
-        "ITEM".into(),
-        "SCOPE".into(),
-        "FIELDS".into(),
-        "FLAGS".into(),
-    ]];
-    for i in &items {
-        let mut flags = Vec::new();
-        if i.item.reprompt {
-            flags.push("reprompt");
-        }
-        if i.confirm_always {
-            flags.push("confirm-always");
-        }
-        if !i.item.writable {
-            flags.push("read-only");
-        }
-        rows.push(vec![
-            i.account.to_string(),
-            i.item.name.clone(),
-            scope_label(&i.item.scope),
-            i.item
-                .fields
-                .iter()
-                .map(|f| f.selector.to_string())
-                .collect::<Vec<_>>()
-                .join(" "),
-            flags.join(","),
-        ]);
-    }
-    print!("{}", table(&rows));
     Ok(EXIT_OK)
 }

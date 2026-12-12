@@ -752,6 +752,18 @@ impl VaultBackend for MockBackend {
         Ok(())
     }
 
+    async fn verify_master_password(&self, password: &SecretString) -> Result<()> {
+        let s = self.st();
+        if s.status != BackendStatus::Unlocked {
+            return Err(BackendError::NotUnlocked);
+        }
+        if password.expose_secret() == s.master_password {
+            Ok(())
+        } else {
+            Err(BackendError::Auth("invalid master password".into()))
+        }
+    }
+
     async fn lock(&self) -> Result<()> {
         {
             let mut s = self.st();

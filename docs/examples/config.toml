@@ -58,6 +58,19 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # lifetime_secs = 86400         # maximum age since the last FULL unlock (24 h)
 # max_pin_attempts = 5          # wrong PINs before the wrapped key is wiped
 
+# Approver outside the GUI (ADR 0023). The sesa GUI is recognized by its executable and needs no
+# check; every other approver (sesa decide/approve/grants/..., scripts, agents that know
+# approver.key) needs a presence check on a terminal (PIN, master password, polkit, fingerprint)
+# that opens a session bound to the terminal.
+# [approver]
+# cli = true                    # false: only the GUI may approve ("use the sesa GUI")
+# cli_presence = "required"     # "off" = test/automation mode WITHOUT presence check (warned everywhere)
+# cli_session = "10m"           # session lifetime, 1m..8h
+# cli_session_idle = "5m"       # ends the session after this long without a request, 30s..8h
+# methods = ["pin", "password", "polkit", "fprint"]   # order offered, restricted to what is available
+# gui_path = "/home/me/bin/sesa-gui"   # default: sesa-gui next to sesad
+# gui_allow_ld_env = false      # accept the GUI although LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH was set
+
 # ssh-agent (ADR 0012): sesad serves the OpenSSH agent protocol on a second socket
 # (default: ssh-agent.sock next to the daemon socket). Every signature needs an approval.
 # Laptop daemon: connections whose direct peer is one of these programs (an ssh client forwarding

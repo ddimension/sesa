@@ -30,6 +30,8 @@ pub enum ConfigError {
     BadUnlock(String),
     #[error("[quick_unlock] max_pin_attempts and lifetime_secs must be greater than 0")]
     BadQuickUnlock,
+    #[error("[approver] {0}")]
+    BadApprover(String),
     #[error("more than one default account")]
     MultipleDefaults,
     #[error("instance `{0}`: url must start with http:// or https://")]
@@ -138,6 +140,145 @@ impl Default for QuickUnlockConfig {
             lifetime_secs: 24 * 3600,
             max_pin_attempts: 5,
         }
+    }
+}
+
+/// How a CLI approver proves that a user is present (ADR 0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceMethod {
+    /// The quick-unlock PIN (ADR 0010) of an account.
+    Pin,
+    /// The master password of an unlocked account (verified like an unlock).
+    Password,
+    /// polkit authentication (`org.sesa.quick-unlock` action).
+    Polkit,
+    /// Fingerprint (`fprintd-verify`).
+    Fprint,
+}
+
+impl PresenceMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pin => "pin",
+            Self::Password => "password",
+            Self::Polkit => "polkit",
+            Self::Fprint => "fprint",
+        }
+    }
+}
+
+impl std::str::FromStr for PresenceMethod {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "pin" => Ok(Self::Pin),
+            "password" => Ok(Self::Password),
+            "polkit" => Ok(Self::Polkit),
+            "fprint" | "fprintd" => Ok(Self::Fprint),
+            o => Err(format!(
+                "unknown presence method `{o}` (pin, password, polkit, fprint)"
+            )),
+        }
+    }
+}
+
+/// `[approver] cli_presence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliPresence {
+    /// Every CLI approver needs a presence session (default).
+    #[default]
+    Required,
+    /// No presence check: any process of the user holding `approver.key` approves. Test and
+    /// automation mode; reported loudly (start-up warning, status, GUI, audit).
+    Off,
+}
+
+/// Approver role outside the GUI (ADR 0023).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApproverConfig {
+    /// `false`: only the sesa GUI may act as approver; every other approver connection is
+    /// refused.
+    pub cli: bool,
+    /// `required` (default) or `off` (test mode).
+    pub cli_presence: CliPresence,
+    /// Lifetime of a CLI approver session (`1m`..`8h`).
+    pub cli_session: String,
+    /// A session ends after this long without a request (`30s`..`8h`).
+    pub cli_session_idle: String,
+    /// Presence methods in the order offered. Default `["pin", "password", "polkit", "fprint"]`
+    /// restricted to what is available.
+    pub methods: Vec<PresenceMethod>,
+    /// Installed `sesa-gui` binary; default: `sesa-gui` next to the running `sesad`.
+    pub gui_path: Option<PathBuf>,
+    /// Accept the GUI although `LD_PRELOAD` / `LD_AUDIT` / `LD_LIBRARY_PATH` was set in its
+    /// environment at start (default false).
+    pub gui_allow_ld_env: bool,
+}
+
+impl Default for ApproverConfig {
+    fn default() -> Self {
+        Self {
+            cli: true,
+            cli_presence: CliPresence::Required,
+            cli_session: "10m".to_owned(),
+            cli_session_idle: "5m".to_owned(),
+            methods: vec![
+                PresenceMethod::Pin,
+                PresenceMethod::Password,
+                PresenceMethod::Polkit,
+                PresenceMethod::Fprint,
+            ],
+            gui_path: None,
+            gui_allow_ld_env: false,
+        }
+    }
+}
+
+/// Bounds of `cli_session`.
+pub const CLI_SESSION_BOUNDS: std::ops::RangeInclusive<u64> = 60..=8 * 3600;
+/// Bounds of `cli_session_idle`.
+pub const CLI_SESSION_IDLE_BOUNDS: std::ops::RangeInclusive<u64> = 30..=8 * 3600;
+
+impl ApproverConfig {
+    pub fn session_secs(&self) -> Result<u64, ConfigError> {
+        let n = crate::duration::parse_secs(&self.cli_session).map_err(|_| {
+            ConfigError::BadApprover(format!("bad cli_session `{}`", self.cli_session))
+        })?;
+        if CLI_SESSION_BOUNDS.contains(&n) {
+            Ok(n)
+        } else {
+            Err(ConfigError::BadApprover(
+                "cli_session must be between 1m and 8h".into(),
+            ))
+        }
+    }
+
+    pub fn idle_secs(&self) -> Result<u64, ConfigError> {
+        let n = crate::duration::parse_secs(&self.cli_session_idle).map_err(|_| {
+            ConfigError::BadApprover(format!("bad cli_session_idle `{}`", self.cli_session_idle))
+        })?;
+        if CLI_SESSION_IDLE_BOUNDS.contains(&n) {
+            Ok(n)
+        } else {
+            Err(ConfigError::BadApprover(
+                "cli_session_idle must be between 30s and 8h".into(),
+            ))
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.session_secs()?;
+        self.idle_secs()?;
+        let mut seen = HashSet::new();
+        if self.methods.is_empty() || !self.methods.iter().all(|m| seen.insert(*m)) {
+            return Err(ConfigError::BadApprover(
+                "methods must be a non-empty list without duplicates".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -658,6 +799,8 @@ pub struct Config {
     pub inbox: InboxConfig,
     pub gui: GuiConfig,
     pub quick_unlock: QuickUnlockConfig,
+    /// Approver role outside the GUI (ADR 0023).
+    pub approver: ApproverConfig,
     pub ssh_agent: SshAgentConfig,
     /// Docker / git credential helpers (ADR 0017).
     pub credential_helpers: CredentialHelpersConfig,
@@ -684,6 +827,7 @@ impl Default for Config {
             inbox: InboxConfig::default(),
             gui: GuiConfig::default(),
             quick_unlock: QuickUnlockConfig::default(),
+            approver: ApproverConfig::default(),
             ssh_agent: SshAgentConfig::default(),
             credential_helpers: CredentialHelpersConfig::default(),
             limits: LimitsConfig::default(),
@@ -787,6 +931,7 @@ impl Config {
         if self.quick_unlock.max_pin_attempts == 0 || self.quick_unlock.lifetime_secs == 0 {
             return Err(ConfigError::BadQuickUnlock);
         }
+        self.approver.validate()?;
         if let Some(a) = &self.inbox.account
             && !self.accounts.iter().any(|x| &x.id == a)
         {

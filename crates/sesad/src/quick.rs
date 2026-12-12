@@ -439,6 +439,47 @@ impl Inner {
         }
     }
 
+    /// True if any account holds a PIN-sealed key (a presence check by PIN is possible).
+    pub(crate) async fn quick_has_pin(&self) -> bool {
+        let d = self.quick.data.lock().await;
+        d.slots.values().any(|s| s.method == QuickMethod::Pin)
+    }
+
+    /// Checks a PIN against the sealed keys (of `account`, else of any account) without
+    /// unlocking anything and without touching the quick-unlock attempt counters (the presence
+    /// check has its own rate limit).
+    pub(crate) async fn quick_verify_pin(
+        &self,
+        pin: &SecretString,
+        account: Option<&AccountId>,
+    ) -> bool {
+        let jobs: Vec<(AccountId, [u8; 16])> = {
+            let d = self.quick.data.lock().await;
+            d.slots
+                .iter()
+                .filter(|(id, s)| s.method == QuickMethod::Pin && account.is_none_or(|a| a == *id))
+                .map(|(id, s)| (id.clone(), s.sealed.salt))
+                .collect()
+        };
+        for (id, salt) in jobs {
+            let kdf = self.quick.kdf;
+            let pin_bytes = Zeroizing::new(pin.expose_secret().as_bytes().to_vec());
+            let Ok(Ok(key)) =
+                tokio::task::spawn_blocking(move || kdf.derive(&pin_bytes, &salt)).await
+            else {
+                continue;
+            };
+            let d = self.quick.data.lock().await;
+            if d.slots
+                .get(&id)
+                .is_some_and(|s| open(&key, &s.sealed, &aad(&id)).is_some())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Drops the wrapped key of an account.
     pub(crate) async fn quick_wipe(&self, account: &AccountId, reason: &str) {
         let had = self.quick.data.lock().await.slots.remove(account).is_some();

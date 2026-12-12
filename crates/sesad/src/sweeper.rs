@@ -17,6 +17,7 @@ const KEEP_RESOLVED: Duration = Duration::minutes(10);
 
 impl Inner {
     pub async fn sweep(self: &Arc<Self>) {
+        self.sweep_sessions();
         let _op = self.op_lock.lock().await;
         let now = self.clock.now();
         let mut grants = self.store.active_grants().unwrap_or_default();

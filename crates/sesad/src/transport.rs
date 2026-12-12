@@ -29,6 +29,8 @@ use crate::{Inner, hardening};
 /// Per-connection state handed to the request handler.
 pub struct Conn {
     pub role: Role,
+    /// Classification of an approver connection (ADR 0023); `None` for other roles.
+    pub approver: Option<crate::presence::ApproverConn>,
     pub caller: CallerContext,
     pub out: mpsc::UnboundedSender<ServerMessage>,
 }
@@ -528,8 +530,14 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             .and_then(|r| r.route.as_ref())
             .and_then(|r| r.desktop_id.clone()),
     );
+    let approver = if matches!(role, Role::Approver) {
+        Some(inner.classify_approver(peer.pid).await)
+    } else {
+        None
+    };
     let conn = Arc::new(Conn {
         role,
+        approver,
         caller,
         out: out_tx,
     });
@@ -549,6 +557,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             inner.refresh_relay_trust(&mut caller);
             Arc::new(Conn {
                 role: conn.role.clone(),
+                approver: conn.approver,
                 caller,
                 out: conn.out.clone(),
             })
@@ -566,7 +575,30 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
                         | Request::DesktopInfo
                 );
             let body = if allowed(&conn.role, &env.body) && ssh_pairing_ok {
-                crate::handler::handle(&inner, &conn, env.id, env.body).await
+                // Approver requests other than the presence requests need the GUI or a CLI
+                // approver session (ADR 0023).
+                match matches!(conn.role, Role::Approver)
+                    .then(|| {
+                        if crate::presence::needs_no_session(&env.body) {
+                            Ok(())
+                        } else {
+                            inner.approver_gate(&conn, &env.body)
+                        }
+                    })
+                    .unwrap_or(Ok(()))
+                {
+                    Ok(()) => crate::handler::handle(&inner, &conn, env.id, env.body).await,
+                    Err(refusal) => {
+                        let mut ev = inner.ev(sesa_core::model::AuditKind::ApproverSessionDenied);
+                        ev.detail = Some(format!(
+                            "pid={} request={} refused",
+                            conn.caller.pid,
+                            env.body.type_name()
+                        ));
+                        inner.audit.record(ev);
+                        refusal
+                    }
+                }
             } else {
                 crate::err(ErrorCode::Forbidden, "request not allowed for this role")
             };

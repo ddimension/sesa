@@ -366,7 +366,23 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             Response::Status { accounts }
         }
         Request::StatusReport { window } => inner.status_report(window.unwrap_or_default()).await,
-        Request::LoginStart { account } => inner.login_start(account, id, conn.out.clone()).await,
+        Request::LoginStart { account } => {
+            // A login on a terminal that asked for the master password proves presence: it
+            // opens the CLI approver session of that terminal (ADR 0023).
+            let term = inner.login_terminal(conn);
+            let (resp, password_given) = inner.login_start(account, id, conn.out.clone()).await;
+            if let (Some(t), true) = (term, password_given) {
+                inner.session_after_login(conn, t);
+            }
+            resp
+        }
+        Request::ApproverPresence => inner.approver_presence(conn).await,
+        Request::ApproverUnlock {
+            method,
+            secret,
+            account,
+        } => inner.approver_unlock(conn, method, secret, account).await,
+        Request::ApproverLock => inner.approver_lock(conn).await,
         Request::LoginInput { session, value } => {
             inner.login_input(session, value.expose().to_owned()).await
         }

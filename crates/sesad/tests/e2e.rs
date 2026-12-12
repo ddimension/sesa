@@ -855,8 +855,9 @@ async fn t13_audit_has_no_secret_values() {
 }
 
 async fn status(ap: &mut Client) -> Vec<String> {
-    let Response::Status { accounts } = ap.call(Request::Status).await else {
-        panic!()
+    let r = ap.call(Request::Status).await;
+    let Response::Status { accounts } = r else {
+        panic!("{r:?}")
     };
     accounts
         .into_iter()
@@ -939,7 +940,8 @@ async fn t14_config_reload() {
     std::fs::remove_file(&h.config_path).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
     assert_eq!(rep.removed.len(), 1);
-    assert!(status(&mut ap).await.is_empty());
+    // (the empty configuration has the default presence check: ask the account table)
+    assert!(h.daemon.accounts().all().is_empty());
     std::fs::write(&h.config_path, BASE_CONFIG).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
     assert_eq!(rep.added, vec!["alice"]);

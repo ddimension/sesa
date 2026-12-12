@@ -10,6 +10,7 @@ mod git_cmd;
 mod inbox;
 mod inbox_bulk;
 mod pick;
+pub(crate) mod presence;
 mod profile_cmd;
 mod relay;
 mod remote;
@@ -27,6 +28,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
     let ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
     match cli.command {
         Command::Status { verbose, window } => status::run(&ctx, verbose, window).await,
+        Command::Approver { cmd } => presence::run(&ctx, cmd).await,
         Command::Login(a) => approver::login(&ctx, a).await,
         Command::Unlock(a) => approver::unlock(&ctx, a).await,
         Command::QuickUnlock { cmd } => approver::quick_unlock(&ctx, cmd).await,
@@ -55,8 +57,9 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Items {
             account,
             search,
+            token,
             cmd: None,
-        } => approver::items(&ctx, account, search).await,
+        } => pick::items(&ctx, &token, account, search).await,
         Command::Items {
             cmd: Some(crate::cli::ItemsCmd::Policy(a)),
             ..

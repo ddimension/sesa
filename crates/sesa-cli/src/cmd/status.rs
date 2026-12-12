@@ -96,6 +96,37 @@ pub fn render(r: &StatusReport) -> String {
     );
     let _ = writeln!(o, "  desktop id   {}", d.desktop_id);
 
+    let _ = writeln!(o, "\nApprover");
+    let a = &r.approver;
+    let _ = writeln!(
+        o,
+        "  cli approver {}",
+        if a.cli_enabled {
+            "enabled"
+        } else {
+            "disabled (only the sesa GUI approves)"
+        }
+    );
+    if a.presence_off {
+        let _ = writeln!(
+            o,
+            "  WARNING      presence check is OFF ([approver] cli_presence = \"off\"): any process of \
+             this user can approve (test mode)"
+        );
+    }
+    let _ = writeln!(o, "  sessions     {}", a.sessions.len());
+    for s in &a.sessions {
+        let _ = writeln!(
+            o,
+            "    {} via {} (pid {}), until {}, idle until {}",
+            s.tty,
+            s.method.as_str(),
+            s.pid,
+            ts(s.expires_at),
+            ts(s.idle_expires_at)
+        );
+    }
+
     let _ = writeln!(o, "\nAccounts");
     let mut rows = vec![vec![
         "ACCOUNT".into(),
@@ -261,6 +292,7 @@ mod tests {
 
     fn fixture() -> StatusReport {
         StatusReport {
+            approver: Default::default(),
             generated_at: t(7200),
             daemon: DaemonReport {
                 version: "0.0.1+x".into(),

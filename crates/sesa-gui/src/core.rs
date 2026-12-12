@@ -232,7 +232,8 @@ mod tests {
     async fn connects_tracks_pending_and_reconnects() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = "[[instance]]\nid = \"home\"\nurl = \"https://vault.home.example\"\n\
-                   [[account]]\nid = \"alice\"\ninstance = \"home\"\nemail = \"a@h.example\"\nauth = \"password\"\ndefault = true\n";
+                   [[account]]\nid = \"alice\"\ninstance = \"home\"\nemail = \"a@h.example\"\nauth = \"password\"\ndefault = true\n\
+                   [approver]\ncli_presence = \"off\"\n";
         let mk = || {
             let mut o = DaemonOptions::new(
                 Config::from_toml_str(cfg).unwrap(),

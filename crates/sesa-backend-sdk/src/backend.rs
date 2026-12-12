@@ -1733,6 +1733,17 @@ impl VaultBackend for SdkBackend {
         Ok(())
     }
 
+    /// Unlock-equivalent check on a throw-away SDK instance (needs the server: prelogin and
+    /// sync); the live session, cache and keys stay untouched.
+    async fn verify_master_password(&self, password: &SecretString) -> Result<()> {
+        let i = &self.inner;
+        i.sdk()?;
+        let sync = i.fetch_sync().await?;
+        let sdk = i.new_sdk();
+        i.unlock_crypto(&sdk, &sync, UnlockKey::Password(password.clone()))
+            .await
+    }
+
     async fn sync(&self) -> Result<()> {
         self.inner.resync().await
     }

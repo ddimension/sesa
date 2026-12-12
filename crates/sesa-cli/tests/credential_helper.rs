@@ -31,6 +31,9 @@ default = true
 [policy]
 require_reason = true
 allow_unlimited = true
+
+[approver]
+cli_presence = "off"
 "#;
 
 const PW: &str = "dummy-helper-pass-1";

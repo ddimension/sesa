@@ -27,6 +27,9 @@ default = true
 
 [policy]
 require_reason = true
+
+[approver]
+cli_presence = "off"
 "#;
 
 struct Env {
@@ -378,8 +381,48 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pick_auto_profiles_and_items() {
     let env = Env::start().await;
+    // Humans never list the vault in the CLI (ADR 0023): no identity = refused.
+    for args in [
+        &["items"][..],
+        &["items", "--search", "demo"][..],
+        &["pick", "--item", "demo-login", "--auto"][..],
+    ] {
+        let o = env.out(args).await;
+        assert_eq!(o.status.code(), Some(3), "{args:?}");
+        let e = text(&o.stderr);
+        assert!(e.contains("only available in the sesa GUI"), "{e}");
+        assert!(!text(&o.stdout).contains("demo-login"));
+    }
+    let t = paired(&env).await;
+    // Agent identity without a search scope: nothing, naming the missing scope.
+    let o = env.out(&["items", "--token-file", &t]).await;
+    assert!(!o.status.success());
+    assert!(
+        text(&o.stderr).contains("no search scope assigned"),
+        "{}",
+        text(&o.stderr)
+    );
     let o = env
-        .out(&["pick", "--item", "demo-login", "--auto", "--prefix", "DB"])
+        .out(&["pick", "--token-file", &t, "--item", "demo-login", "--auto"])
+        .await;
+    assert!(!o.status.success());
+    assert!(text(&o.stderr).contains("no search scope assigned"));
+    let o = env
+        .out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+
+    let o = env
+        .out(&[
+            "pick",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--auto",
+            "--prefix",
+            "DB",
+        ])
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let map = text(&o.stdout);
@@ -389,6 +432,8 @@ async fn pick_auto_profiles_and_items() {
     let o = env
         .out(&[
             "pick",
+            "--token-file",
+            &t,
             "--item",
             "demo-login",
             "--auto",
@@ -406,6 +451,8 @@ async fn pick_auto_profiles_and_items() {
     let o = env
         .out(&[
             "pick",
+            "--token-file",
+            &t,
             "--item",
             "demo-login",
             "--auto",
@@ -418,10 +465,20 @@ async fn pick_auto_profiles_and_items() {
     assert_eq!(text(&o.stdout).trim(), "demo");
     let o = env.out(&["profile", "show", "demo"]).await;
     assert!(text(&o.stdout).contains("item = "));
-    let o = env.out(&["items", "--search", "demo"]).await;
-    assert!(text(&o.stdout).contains("demo-login"));
-    assert!(!text(&o.stdout).contains(secrets::PASSWORD));
-    let o = env.out(&["pick", "--item", "nope", "--auto"]).await;
+    let o = env
+        .out(&["items", "--token-file", &t, "--search", "demo"])
+        .await;
+    assert!(
+        text(&o.stdout).contains("demo-login"),
+        "{}",
+        text(&o.stderr)
+    );
+    for s in secrets::ALL {
+        assert!(!text(&o.stdout).contains(s), "leaked a value");
+    }
+    let o = env
+        .out(&["pick", "--token-file", &t, "--item", "nope", "--auto"])
+        .await;
     assert_eq!(o.status.code(), Some(1));
     let o = env.out(&["profile", "remove", "demo"]).await;
     assert!(o.status.success());

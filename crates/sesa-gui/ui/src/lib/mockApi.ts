@@ -820,6 +820,11 @@ function statusReport(win: StatusWindow, empty: boolean): StatusReport {
       problems: empty ? { denied: 0, timed_out: 0, errors: 0, relay_bypass_rejected: 0, mirror_failed: 0, rate_limited: 0 } : { denied: 3 * scale, timed_out: 1, errors: scale > 1 ? 2 : 0, relay_bypass_rejected: scale > 14 ? 4 : 0, mirror_failed: 0, rate_limited: 1 },
     },
     endpoints: { ssh_agent: { enabled: true, running: true, socket: `${LONG_PATH}/run/sesa/ssh-agent.sock`, identities: 2 }, docker_entries: 2, git_entries: 1, pending_approvals: 3, inbox: 5 },
+    approver: {
+      cli_enabled: true,
+      presence_off: empty,
+      sessions: empty ? [] : [{ method: 'pin', tty: 'pts/3', pid: 4242, opened_at: ago(180), expires_at: ago(-420), idle_expires_at: ago(-120) }],
+    },
   };
 }
 

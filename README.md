@@ -66,6 +66,8 @@ Agents on a remote host (build server, dev VM over SSH) can use the vault on you
 
 docker (and Podman, Buildah, Skopeo, Helm, oras, crane) and git over HTTPS get registry/host credentials from sesa through credential helpers (`docker-credential-sesa`, `git-credential-sesa`, symlinks to `sesa`; `sesa docker setup`, `sesa git setup`): every use needs a grant or an approval and the value goes only to the docker/git process, never to the agent, see [credential helper guide](docs/integration/credential-helpers.md) and [ADR 0017](docs/adr/0017-credential-helpers.md).
 
+The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-approver-presence.md)): the sesa GUI is recognized by its executable; the CLI approver (`sesa decide`, `approve`, `grants`, ...) needs a presence check on a terminal (`sesa approver unlock`: PIN, master password, polkit, fingerprint), and `[approver] cli = false` disables it. An agent that reads `approver.key` or runs `sesa` without a terminal cannot approve; item browsing is GUI only (`sesa items`/`sesa pick` need an agent identity and show its search scope). Test setups use `[approver] cli_presence = "off"` (reported loudly).
+
 ## Documentation
 
 - [Concept](docs/concept.md)
@@ -83,7 +85,7 @@ docker (and Podman, Buildah, Skopeo, Helm, oras, crane) and git over HTTPS get r
 - [Threat model](docs/security/threat-model.md)
 Items and grants can ask for a fresh confirmation on every use (`sesa items policy <item> --confirm always`, `--confirm-each-use`), and the inbox review can create new folders/collections while placing ([ADR 0020](docs/adr/0020-always-confirm-and-placement-targets.md)).
 
-- [ADRs](docs/adr/)
+- [ADRs](docs/adr/) (approver presence: [ADR 0023](docs/adr/0023-approver-presence.md))
 - [Changelog](CHANGELOG.md), project rules: [CLAUDE.md](CLAUDE.md)
 
 ## License

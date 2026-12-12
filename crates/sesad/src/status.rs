@@ -143,6 +143,7 @@ impl Inner {
                 agents,
                 counters,
                 endpoints,
+                approver: self.approver_report(),
             }),
         }
     }

@@ -11,7 +11,7 @@
 
 | Attacker | Countermeasures |
 |---|---|
-| Other process of the same user | Peer credentials, mandatory token, approver secret, `PR_SET_DUMPABLE=0`, mlock/zeroize |
+| Other process of the same user | Peer credentials, mandatory token, approver secret plus approver presence (GUI exe check or terminal-bound CLI session, S1a), `PR_SET_DUMPABLE=0`, mlock/zeroize |
 | Malicious agent / prompt injection | Approval per item/field with reason, default "Deny", short leases, injection per command, output masking, no `reveal` by default, reason visible in the approval window |
 | Remote host | Approval and secrets stay on the laptop; display "remote: host"; bindings to host |
 | Stolen token | Only hash stored, lease expiry, bindings, Ed25519 proof-of-possession instead of bearer (default since P2.3a) |
@@ -20,7 +20,7 @@
 ## Daemon-local measures (P1.3)
 
 - **Socket**: directory 0700, socket 0600, peers with a different uid are dropped, peer pid/uid come from `SO_PEERCRED` right after `accept`.
-- **`approver.key`**: the approver role is authenticated by a 32-byte random secret in `state_dir/approver.key` (0600, state dir 0700). Any process of the same user that can read the file can act as approver; this is the same trust level as the user's session (see residual risks). Clients refuse a key file readable by group/others.
+- **`approver.key`**: the approver role is authenticated by a 32-byte random secret in `state_dir/approver.key` (0600, state dir 0700). The file alone no longer makes a process an approver: outside the GUI the daemon additionally requires a presence check on a terminal (S1a, [ADR 0023](../adr/0023-approver-presence.md), section "Approver presence" below). Clients refuse a key file readable by group/others.
 - **Pairing**: unknown agents get a role limited to `pair_start`/`pair_wait`; at most 5 pending pairing requests and one new request per 2 s per uid; pending requests time out after `approval_timeout_secs`. A pairing code is shown to the approver; the token is handed out once, only its SHA-256 is stored.
 - **Storage and logs**: `sesa.db` and `audit.jsonl` (0600) hold ids, hashes and metadata only; tests scan them for the mock secrets. Logging uses `tracing` with ids/names only.
 - **Process**: `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0` (warning if not possible).
@@ -201,3 +201,18 @@ Guide: [integration/remote-ssh.md](../integration/remote-ssh.md).
 - **Fail closed.** Unknown format or garbled value counts as `always`; a read error asks for a confirmation.
 - **Confirmation is not a new grant.** A confirmed use cannot extend or widen anything (mapping, duration and output are fixed by the grant); denial refuses only that use. Fatigue risk: items with the policy produce one prompt per use; the prompt is compact on purpose and shows item, fields, command, agent and process chain.
 - **Creating containers.** Folders and collections are created only by an approver at place time; agents can only propose names (hints). Collection creation relies on the account's own Vaultwarden rights; sesa checks them first and shows the reason, the server stays authoritative. Names never contain secrets; audit has names only.
+
+## Approver presence (S1a, [ADR 0023](../adr/0023-approver-presence.md))
+
+The approver role used to depend on `approver.key` only; any process of the user (an AI agent in its shell, or one that talks to the socket directly) could read it and approve its own requests, create grants or list the vault. Now the daemon enforces who is an approver.
+
+- **Classification.** At connect the daemon looks at the peer executable (`/proc/<pid>/exe`, device and inode equal to the installed `sesa-gui`: `[approver] gui_path` or `sesa-gui` next to `sesad`; a copy, a symlink target swap or a renamed binary is a different file). The binary and its directory must not be writable by others (world-writable, other owner, or group-writable by a group with other members; the usual private group of the user is fine). `LD_PRELOAD`, `LD_AUDIT` and `LD_LIBRARY_PATH` in the process environment at start (`/proc/<pid>/environ`, the only place the daemon reads a peer's environment) make the process untrusted as GUI (opt-out `gui_allow_ld_env`); an unreadable environment (non-dumpable process) is untrusted too. The executable is checked again with every request. A GUI-class connection needs no presence check.
+- **CLI sessions.** Everything else is a CLI approver and needs a session opened by a presence check: quick-unlock PIN, master password of an unlocked account (checked like an unlock: prelogin and sync against the server on a throw-away crypto instance, nothing in the live session changes), polkit or fingerprint. The daemon checks itself that the caller has a controlling terminal and that its stdin and stdout are that terminal. The session is bound to (uid, session id, controlling tty) and the process start time; it ends after `cli_session` (default 10 m), after `cli_session_idle` (default 5 m) without use, with `sesa approver lock`, or when the vault is locked (manual lock, screen lock, suspend, daemon stop). Failed checks are audited (`approver_session_denied`, method, pid, never the secret) and rate limited (5 per 5 minutes in total, independent of the quick-unlock attempt counter so that a rogue process cannot wipe the PIN).
+- **What this protects:** agent tools that run commands without a controlling terminal, in their own session or pty (`setsid`, `script`, `ssh`, containers, subprocess pipes), direct socket clients that only know `approver.key`, and processes of other terminals. They get `presence_required`. `sesa items` and `sesa pick` do not list the vault for humans in the CLI at all; browsing is GUI only, agents use their scope.
+- **What this does not protect (residual risks):**
+  - A process in the very same terminal session (same session id and tty, for example an agent started from the user's interactive shell that did not call `setsid`) can use an open session until it expires or is locked. It cannot answer the PIN/password prompt itself. Keep `cli_session` short and `sesa approver lock` after use; prefer the GUI.
+  - A same-uid process can start `sesa-gui` (the real binary) with a different environment or arguments, or inject code into a running GUI when `kernel.yama.ptrace_scope = 0`. The `LD_*` check closes the obvious variant only; the recommended setting is `ptrace_scope >= 1` (default on most distributions). With `ptrace_scope = 0` the GUI exe check is weak against a determined local attacker.
+  - The master password/PIN typed on a terminal can be read by a process that can read that terminal (keylogger, `TIOCSTI`, `ptrace` of the shell); polkit/fingerprint depend on the system's authentication agents (not verified on a headless host).
+  - `cli_presence = "off"` removes the check completely (test mode). It is reported in the daemon log, the audit log (`approver_presence_off`), `sesa status` and the GUI status page; S1b will add a confirmation for weakening this setting.
+  - Root, the kernel and the user's own keyboard are out of scope, as before.
+- **Disabling the CLI approver:** `[approver] cli = false` refuses every non-GUI approver connection (the daemon can then only be controlled through the GUI and the config file).

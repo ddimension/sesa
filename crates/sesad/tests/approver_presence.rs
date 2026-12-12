@@ -1,0 +1,287 @@
+//! Approver classification and the presence gate (ADR 0023), raw protocol level.
+//!
+//! The test process is a same-uid client without a controlling terminal: exactly what an agent
+//! talking to the socket directly looks like.
+
+mod common;
+
+use common::*;
+use sesa_core::model::AuditKind;
+use sesa_ipc::proto::*;
+use sesad::accounts::MockFactory;
+
+fn cfg(approver: &str) -> String {
+    format!("{BASE_CONFIG_NO_APPROVER}\n[approver]\n{approver}\n")
+}
+
+/// `BASE_CONFIG` without its test-mode `[approver]` section.
+const BASE_CONFIG_NO_APPROVER: &str = r#"
+[[instance]]
+id = "home"
+url = "https://vault.home.example"
+
+[[account]]
+id = "alice"
+instance = "home"
+email = "alice@home.example"
+auth = "password"
+default = true
+
+[policy]
+allow_unlimited = true
+require_reason = true
+default_renew_secs = 3600
+approval_timeout_secs = 120
+"#;
+
+async fn raw_approver(h: &H) -> Client {
+    let (c, reply) = Client::connect(
+        h.daemon.socket_path(),
+        ClientAuth::Approver {
+            secret: SecretValue::new(h.secret()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
+    c
+}
+
+fn code(r: &Response) -> Option<ErrorCode> {
+    match r {
+        Response::Error { code, .. } => Some(*code),
+        _ => None,
+    }
+}
+
+fn some_requests() -> Vec<Request> {
+    vec![
+        Request::Subscribe,
+        Request::Status,
+        Request::StatusReport { window: None },
+        Request::ListPending,
+        Request::ListAllGrants,
+        Request::ListAgents,
+        Request::ListItems {
+            account: None,
+            scope_of: None,
+        },
+        Request::Lock { account: None },
+        Request::AuditTail { n: 5 },
+        Request::InboxList,
+        Request::LoginStart {
+            account: "alice".into(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn approver_requests_need_a_session_or_the_gui() {
+    let h = H::start(&cfg(""), MockFactory::new().unlocked()).await;
+    let mut ap = raw_approver(&h).await;
+    for req in some_requests() {
+        let name = req.type_name();
+        let r = ap.call(req).await;
+        assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{name}: {r:?}");
+    }
+    // the presence requests themselves are answered
+    let Response::ApproverPresence { info } = ap.call(Request::ApproverPresence).await else {
+        panic!("presence info")
+    };
+    assert_eq!(info.class, ApproverClassInfo::Cli);
+    assert!(info.cli_enabled && !info.presence_off && info.session.is_none());
+    // no terminal, no session
+    let r = ap
+        .call(Request::ApproverUnlock {
+            method: sesa_core::config::PresenceMethod::Password,
+            secret: Some(SecretValue::new("mock-master-password")),
+            account: None,
+        })
+        .await;
+    assert!(
+        matches!(code(&r), Some(ErrorCode::PresenceRequired)),
+        "{r:?}"
+    );
+    let r = ap.call(Request::Status).await;
+    assert_eq!(code(&r), Some(ErrorCode::PresenceRequired));
+    let kinds: Vec<_> = h
+        .daemon
+        .audit_tail(100)
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&AuditKind::ApproverSessionDenied));
+    assert!(!kinds.contains(&AuditKind::ApproverSessionOpened));
+    assert!(!kinds.contains(&AuditKind::ApproverPresenceOff));
+}
+
+#[tokio::test]
+async fn a_closed_gate_does_not_touch_agents_and_pairing() {
+    let h = H::start(&cfg(""), MockFactory::new().unlocked()).await;
+    // pairing is the unauthenticated role; it stays reachable (the request is then pending)
+    let (mut p, reply) = Client::connect(
+        h.daemon.socket_path(),
+        ClientAuth::Pairing {
+            display_name: "agent".into(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, HelloReply::Accepted(_)));
+    let r = p
+        .call(Request::PairStart {
+            display_name: "agent".into(),
+            public_key: None,
+            project: None,
+            agent_type: None,
+            scope: Vec::new(),
+            relay: None,
+        })
+        .await;
+    assert!(matches!(r, Response::PairPending { .. }), "{r:?}");
+}
+
+#[tokio::test]
+async fn cli_false_refuses_every_non_gui_approver() {
+    let h = H::start(&cfg("cli = false"), MockFactory::new().unlocked()).await;
+    let mut ap = raw_approver(&h).await;
+    for req in some_requests() {
+        let r = ap.call(req).await;
+        let Response::Error { code, message } = &r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(*code, ErrorCode::Forbidden);
+        assert!(message.contains("CLI approver is disabled"), "{message}");
+    }
+    let Response::ApproverPresence { info } = ap.call(Request::ApproverPresence).await else {
+        panic!()
+    };
+    assert!(!info.cli_enabled);
+    let r = ap
+        .call(Request::ApproverUnlock {
+            method: sesa_core::config::PresenceMethod::Pin,
+            secret: Some(SecretValue::new("1234")),
+            account: None,
+        })
+        .await;
+    assert_eq!(code(&r), Some(ErrorCode::Forbidden));
+}
+
+#[tokio::test]
+async fn presence_off_works_and_is_reported() {
+    let h = H::start(
+        &cfg("cli_presence = \"off\""),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = raw_approver(&h).await;
+    let Response::StatusReport { report } = ap.call(Request::StatusReport { window: None }).await
+    else {
+        panic!()
+    };
+    assert!(report.approver.presence_off);
+    assert!(report.approver.cli_enabled);
+    let kinds: Vec<_> = h
+        .daemon
+        .audit_tail(100)
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&AuditKind::ApproverPresenceOff));
+    // a daemon with the default configuration does not report it
+    let h2 = H::start(&cfg(""), MockFactory::new().unlocked()).await;
+    let kinds: Vec<_> = h2
+        .daemon
+        .audit_tail(100)
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(!kinds.contains(&AuditKind::ApproverPresenceOff));
+}
+
+#[tokio::test]
+async fn gui_classification_by_executable() {
+    let me = std::env::current_exe().unwrap();
+    // The installed GUI is this test binary: trusted (unless the environment loads libraries,
+    // which is exactly what the classification refuses).
+    let ld_env = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    let h = H::start(
+        &cfg(&format!("gui_path = \"{}\"", me.display())),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = raw_approver(&h).await;
+    let r = ap.call(Request::Status).await;
+    if ld_env {
+        assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
+    } else {
+        assert!(matches!(r, Response::Status { .. }), "{r:?}");
+    }
+    // ... and with the explicit opt-in always
+    let h = H::start(
+        &cfg(&format!(
+            "gui_path = \"{}\"\ngui_allow_ld_env = true",
+            me.display()
+        )),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = raw_approver(&h).await;
+    let r = ap.call(Request::Status).await;
+    assert!(matches!(r, Response::Status { .. }), "{r:?}");
+    let Response::ApproverPresence { info } = ap.call(Request::ApproverPresence).await else {
+        panic!()
+    };
+    assert_eq!(info.class, ApproverClassInfo::Gui);
+
+    // A copy of the binary is another file (inode): not the GUI.
+    let copy = h.dir.path().join("sesa-gui");
+    std::fs::copy(&me, &copy).unwrap();
+    let h = H::start(
+        &cfg(&format!(
+            "gui_path = \"{}\"\ngui_allow_ld_env = true",
+            copy.display()
+        )),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = raw_approver(&h).await;
+    let r = ap.call(Request::Status).await;
+    assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
+    // A missing GUI binary: nobody is the GUI.
+    let h = H::start(
+        &cfg("gui_path = \"/nonexistent/sesa-gui\""),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = raw_approver(&h).await;
+    let r = ap.call(Request::Status).await;
+    assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
+}
+
+#[tokio::test]
+async fn invalid_approver_config_is_rejected() {
+    for bad in [
+        "cli_session = \"30s\"",
+        "cli_session = \"9h\"",
+        "cli_session = \"soon\"",
+        "cli_session_idle = \"5s\"",
+        "methods = []",
+        "methods = [\"pin\", \"pin\"]",
+        "methods = [\"magic\"]",
+        "cli_presence = \"maybe\"",
+        "other = 1",
+    ] {
+        assert!(
+            sesa_core::config::Config::from_toml_str(&cfg(bad)).is_err(),
+            "{bad}"
+        );
+    }
+    for good in [
+        "cli_session = \"1m\"",
+        "cli_session = \"8h\"\ncli_session_idle = \"30s\"",
+        "methods = [\"password\", \"polkit\"]",
+    ] {
+        sesa_core::config::Config::from_toml_str(&cfg(good)).unwrap();
+    }
+}

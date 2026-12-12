@@ -31,6 +31,9 @@ default = true
 allow_unlimited = true
 require_reason = true
 allow_reveal = true
+
+[approver]
+cli_presence = "off"
 "#;
 
 struct H {

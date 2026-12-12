@@ -33,6 +33,8 @@ struct Ui {
     out: mpsc::UnboundedSender<ServerMessage>,
     input: Mutex<mpsc::Receiver<String>>,
     timeout: Duration,
+    /// The master password was asked and answered (a login on a terminal proves presence).
+    password_given: AtomicBool,
 }
 
 impl Ui {
@@ -60,9 +62,9 @@ impl Ui {
 #[async_trait]
 impl LoginInteractor for Ui {
     async fn master_password(&self, _account: &AccountId) -> Result<SecretString, BackendError> {
-        self.ask(LoginPromptKind::MasterPassword)
-            .await
-            .map(SecretString::from)
+        let pw = self.ask(LoginPromptKind::MasterPassword).await?;
+        self.password_given.store(true, Ordering::SeqCst);
+        Ok(SecretString::from(pw))
     }
     async fn totp_code(&self, _account: &AccountId) -> Result<String, BackendError> {
         self.ask(LoginPromptKind::Totp).await
@@ -115,16 +117,22 @@ impl LoginInteractor for Ui {
 
 impl Inner {
     /// Runs the login of `account`; prompts are sent as responses to request `request_id`.
+    ///
+    /// The flag is true if the login asked for and received the master password and finished
+    /// successfully (so it proves that someone typed the password).
     pub async fn login_start(
         self: &Arc<Self>,
         account: AccountId,
         request_id: u64,
         out: mpsc::UnboundedSender<ServerMessage>,
-    ) -> Response {
+    ) -> (Response, bool) {
         let Some(entry) = self.accounts.get(&account) else {
-            return err(
-                ErrorCode::NotFound,
-                format!("account `{account}` is not configured"),
+            return (
+                err(
+                    ErrorCode::NotFound,
+                    format!("account `{account}` is not configured"),
+                ),
+                false,
             );
         };
         let session = Uuid::new_v4();
@@ -148,6 +156,7 @@ impl Inner {
             out,
             input: Mutex::new(rx),
             timeout: self.opts.login_timeout,
+            password_given: AtomicBool::new(false),
         };
         let res = entry.backend.login_and_unlock(&ui).await;
         self.login_sessions
@@ -164,19 +173,25 @@ impl Inner {
                     account,
                     status: entry.backend.status().await,
                 });
-                Response::LoginPrompt {
-                    session,
-                    kind: LoginPromptKind::Done,
-                }
+                (
+                    Response::LoginPrompt {
+                        session,
+                        kind: LoginPromptKind::Done,
+                    },
+                    ui.password_given.load(Ordering::SeqCst),
+                )
             }
             Err(e) => {
                 tracing::warn!(%account, "login failed: {e}");
-                Response::LoginPrompt {
-                    session,
-                    kind: LoginPromptKind::Failed {
-                        message: e.to_string(),
+                (
+                    Response::LoginPrompt {
+                        session,
+                        kind: LoginPromptKind::Failed {
+                            message: e.to_string(),
+                        },
                     },
-                }
+                    false,
+                )
             }
         }
     }
@@ -232,6 +247,8 @@ impl Inner {
             },
             None => self.accounts.all(),
         };
+        // Locking the vault ends every CLI approver session (ADR 0023).
+        self.end_all_sessions(crate::presence::EndReason::Vault);
         for (id, e) in targets {
             // Automatic locks only touch unlocked accounts (no audit noise).
             if cause.is_some() && e.backend.status().await != sesa_backend::BackendStatus::Unlocked

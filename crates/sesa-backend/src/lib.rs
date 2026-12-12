@@ -567,4 +567,12 @@ pub trait VaultBackend: Send + Sync {
     async fn unlock_with_user_key(&self, _key: &SecretString) -> Result<()> {
         Err(BackendError::Unsupported)
     }
+
+    // ---- approver presence (ADR 0023); default: `Unsupported` ----
+
+    /// Checks the master password of an UNLOCKED account without changing any state (an
+    /// unlock-equivalent check on a throw-away crypto instance). `Auth` if it is wrong.
+    async fn verify_master_password(&self, _password: &SecretString) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
 }

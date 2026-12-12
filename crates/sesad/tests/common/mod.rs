@@ -34,6 +34,10 @@ allow_unlimited = true
 require_reason = true
 default_renew_secs = 3600
 approval_timeout_secs = 120
+
+# Tests drive approvals through the CLI-class approver connection of the test process.
+[approver]
+cli_presence = "off"
 "#;
 
 pub struct H {
@@ -66,6 +70,12 @@ impl H {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
+        // Test processes are CLI-class approvers: no presence check unless the config says so.
+        let config_toml = &if config_toml.contains("[approver]") {
+            config_toml.to_owned()
+        } else {
+            format!("{config_toml}\n[approver]\ncli_presence = \"off\"\n")
+        };
         std::fs::write(&config_path, config_toml).unwrap();
         let factory = Arc::new(factory);
         let clock = Arc::new(TestClock::new(Utc::now()));

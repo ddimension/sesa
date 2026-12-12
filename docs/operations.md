@@ -251,6 +251,15 @@ url_to_agent = false    # default false: the URL goes only to the approver
 - **Keyring:** the remember token is stored in the Secret Service (service `sesa`, key `remember-token:<instance>:<account>`). Without a keyring (headless) it falls back to `devices/<account>.json` with a log warning; an existing file token is migrated and the file copy removed after a successful write. `SESA_KEYRING=off` forces the file (used by the e2e script).
 - Token requests are logged (`token request`, grant type only) to make "no login needed" testable.
 
+## Approver presence, headless servers and test mode (S1a)
+
+The CLI approver (`sesa decide`, `approve`, `grants`, `agents`, `login`, `status`, ...) needs a presence check on a terminal, the sesa GUI does not ([ADR 0023](adr/0023-approver-presence.md)). Settings in `[approver]` (see `docs/examples/config.toml`): `cli` (default true), `cli_presence` (`required` default, `off` = test mode), `cli_session` (default `10m`, `1m`..`8h`), `cli_session_idle` (default `5m`), `methods` (default `pin, password, polkit, fprint`), `gui_path` (default `sesa-gui` next to `sesad`), `gui_allow_ld_env`.
+
+- **Desktop:** use the GUI; the CLI asks for the PIN or the master password once per terminal and period. `cli = false` makes the GUI the only approver.
+- **Headless server (no GUI):** keep `cli = true`. Open the first session by `sesa login <account>` on the terminal (it asks for the master password anyway); with a quick-unlock PIN set, `sesa approver unlock` asks for the PIN. polkit and fingerprint need a running authentication agent and are normally not available there. Run the approver commands from that terminal; `sesa approver lock` when done. A cron job or script without a terminal cannot approve (by design).
+- **Test and automation (e2e script, CI):** set `[approver] cli_presence = "off"`. The daemon logs a warning at start and reload, writes the audit event `approver_presence_off`, `sesa status` prints a warning and `sesa status --verbose` and the GUI status page show a CLI approver section; any process of the user holding `approver.key` can then approve. Never use it on a machine with agents and real secrets. `scripts/e2e-testenv.sh` uses it and checks that `required` refuses a non-terminal `sesa pending`/`sesa decide`.
+- Presence methods that could not be verified on a headless host: polkit (`pkcheck` with `--allow-user-interaction` needs an agent) and fingerprint (`fprintd-verify`); the PIN and master password paths are covered by tests on pseudo terminals with the mock backend (the SDK password check needs the server: prelogin and sync).
+
 ## Status and monitoring (G2)
 
 `sesa status --verbose` (or the **Status** page of the GUI, refreshed every 5 s) shows the daemon (version, uptime), accounts (state, last sync, live notifications connection, last sync error), relays, active agents, counters for 1 h / 24 h / 7 d and the endpoints. For monitoring use the JSON form:

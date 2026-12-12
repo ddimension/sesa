@@ -24,6 +24,7 @@ pub mod helper;
 pub mod login;
 pub mod mirror;
 pub mod multi;
+pub mod presence;
 pub mod quick;
 pub mod relay;
 mod relay_trust;
@@ -157,6 +158,8 @@ pub struct Inner {
     pub(crate) op_lock: tokio::sync::Mutex<()>,
     pub(crate) login_sessions: Mutex<HashMap<Uuid, login::Session>>,
     pub(crate) quick: quick::QuickState,
+    /// CLI approver sessions (ADR 0023).
+    pub(crate) presence: presence::PresenceState,
     pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
     /// Compares per agent, item and field (rate limit, ADR 0019).
     pub(crate) verify_log: verify::VerifyLog,
@@ -252,6 +255,7 @@ impl Daemon {
             op_lock: tokio::sync::Mutex::new(()),
             login_sessions: Mutex::new(HashMap::new()),
             quick,
+            presence: presence::PresenceState::default(),
             pair_limiter: Mutex::new(HashMap::new()),
             verify_log: verify::VerifyLog::default(),
             lease_logged: Mutex::new(HashSet::new()),
@@ -358,6 +362,7 @@ impl Daemon {
         let inner = &self.inner;
         let cfg = Arc::new(cfg);
         *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+        inner.announce_presence_mode();
         let rec = inner
             .accounts
             .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);

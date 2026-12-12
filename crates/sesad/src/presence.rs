@@ -1,0 +1,1115 @@
+//! Approver presence (ADR 0023): classification of approver connections and CLI approver
+//! sessions.
+//!
+//! Every approver connection is classified when it connects:
+//!
+//! * **GUI**: the peer executable is the installed `sesa-gui` (same file as a configured or
+//!   sibling path, compared by device and inode; the file and its directory are not writable by
+//!   others; no `LD_PRELOAD`-like variables in the process environment). The GUI is the trusted
+//!   approver UI and needs no presence check.
+//! * **CLI**: everything else. It needs an approver *session*: a presence check (PIN, master
+//!   password, polkit, fingerprint) on a real terminal opens a session that is bound to the
+//!   terminal (uid, session id, controlling tty). Requests from other terminals, from processes
+//!   without a controlling terminal or from other sessions are refused with `presence_required`.
+//!
+//! Nothing here handles secrets except the PIN / password in transit to the verifier.
+
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::{DateTime, Duration, Utc};
+use secrecy::SecretString;
+use sesa_backend::{BackendError, BackendStatus};
+use sesa_core::config::{ApproverConfig, CliPresence, PresenceMethod};
+use sesa_core::ids::AccountId;
+use sesa_core::model::AuditKind;
+use sesa_ipc::proto::{
+    ApproverClassInfo, ApproverPresenceInfo, ApproverReport, ApproverSessionInfo, ErrorCode,
+    Request, Response, SecretValue,
+};
+
+use crate::quick::AuthFail;
+use crate::transport::Conn;
+use crate::{Inner, err};
+
+/// Failed presence attempts per window before further attempts are refused.
+pub const MAX_FAILURES: usize = 5;
+/// Window of [`MAX_FAILURES`] (also the lock-out time).
+pub const FAILURE_WINDOW_SECS: i64 = 300;
+/// Open sessions at most (one per terminal).
+pub const MAX_SESSIONS: usize = 16;
+/// Variables that load code into a process before its own code runs.
+pub const LD_VARS: [&str; 3] = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"];
+
+/// How an approver connection was classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// The installed `sesa-gui`; remembered by the (device, inode) of its executable.
+    Gui {
+        dev: u64,
+        ino: u64,
+    },
+    Cli,
+}
+
+impl Class {
+    pub fn info(self) -> ApproverClassInfo {
+        match self {
+            Self::Gui { .. } => ApproverClassInfo::Gui,
+            Self::Cli => ApproverClassInfo::Cli,
+        }
+    }
+}
+
+/// Identity of a terminal session: the owner, the session id and the controlling terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermId {
+    pub uid: u32,
+    pub sid: u32,
+    pub tty_nr: u64,
+}
+
+/// Terminal facts of a process from `/proc/<pid>/stat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcTerm {
+    pub sid: u32,
+    pub tty_nr: u64,
+    pub start_ticks: u64,
+}
+
+/// Parses `/proc/<pid>/stat` (session id, controlling tty, start time).
+pub fn parse_term(stat: &str) -> Option<ProcTerm> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // rest starts at field 3 (state): field n is at index n-3.
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    Some(ProcTerm {
+        sid: f.get(3)?.parse().ok()?,
+        tty_nr: f.get(4)?.parse().ok()?,
+        start_ticks: f.get(19)?.parse().ok()?,
+    })
+}
+
+pub fn read_term(pid: u32) -> Option<ProcTerm> {
+    parse_term(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Device major/minor of a kernel `tty_nr` (old 8+8 bit encoding with the high minor bits).
+fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
+    let major = ((tty_nr >> 8) & 0xfff) as u32;
+    let minor = ((tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00)) as u32;
+    (major, minor)
+}
+
+/// `pts/3`, `tty1`, ... for the controlling terminal number.
+pub fn tty_name(tty_nr: u64) -> String {
+    let (major, minor) = tty_major_minor(tty_nr);
+    match major {
+        136..=143 => format!("pts/{}", minor + (major - 136) * 256),
+        4 => format!("tty{minor}"),
+        5 if minor == 0 => "tty".to_owned(),
+        _ => format!("tty{major}:{minor}"),
+    }
+}
+
+/// True if file descriptors 0 and 1 of `pid` are the character device `tty_nr` (the controlling
+/// terminal): a command that reads and writes on a real terminal.
+pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
+    let (major, minor) = tty_major_minor(tty_nr);
+    [0, 1].iter().all(|fd| {
+        std::fs::metadata(format!("/proc/{pid}/fd/{fd}")).is_ok_and(|m| {
+            m.file_type().is_char_device()
+                && libc::major(m.rdev()) == major
+                && libc::minor(m.rdev()) == minor
+        })
+    })
+}
+
+/// True if `gid` is a private group of the user `own_uid`: `/etc/group` lists no member other
+/// than the owner (user private groups, the default on most distributions).
+pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> bool {
+    let Some(line) = group_txt.lines().find(|l| {
+        let mut f = l.split(':');
+        f.nth(2).and_then(|g| g.parse::<u32>().ok()) == Some(gid)
+    }) else {
+        return false;
+    };
+    let members = line.split(':').nth(3).unwrap_or("");
+    members
+        .split(',')
+        .filter(|m| !m.is_empty())
+        .all(|m| Some(m) == owner_name)
+}
+
+fn user_name(uid: u32, passwd_txt: &str) -> Option<String> {
+    passwd_txt.lines().find_map(|l| {
+        let mut f = l.split(':');
+        let name = f.next()?;
+        (f.nth(1)?.parse::<u32>().ok()? == uid).then(|| name.to_owned())
+    })
+}
+
+/// True if a file (or directory) can be modified by someone other than the owner or root:
+/// world-writable, owned by another user, or group-writable by a group with other members.
+pub fn writable_by_others(m: &std::fs::Metadata, own_uid: u32) -> bool {
+    if m.mode() & 0o002 != 0 || (m.uid() != own_uid && m.uid() != 0) {
+        return true;
+    }
+    if m.mode() & 0o020 == 0 {
+        return false;
+    }
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    !group_is_private(m.gid(), user_name(m.uid(), &passwd).as_deref(), &group)
+}
+
+/// True if a `/proc/<pid>/environ` blob contains one of [`LD_VARS`].
+pub fn has_ld_env(environ: &[u8]) -> bool {
+    environ.split(|b| *b == 0).any(|kv| {
+        LD_VARS.iter().any(|v| {
+            kv.strip_prefix(v.as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&b'='))
+        })
+    })
+}
+
+/// Why a peer was not classified as the GUI (for the log only).
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotGui {
+    NoGuiBinary,
+    OtherExecutable,
+    Writable(PathBuf),
+    LdEnv,
+    EnvUnreadable,
+}
+
+/// Checks `candidates` (installed `sesa-gui` paths) against the executable of `pid`.
+pub fn classify_gui(
+    pid: u32,
+    own_uid: u32,
+    candidates: &[PathBuf],
+    allow_ld_env: bool,
+) -> Result<(u64, u64), NotGui> {
+    // `metadata` follows the magic link: the file the process really runs (even if it was
+    // replaced on disk since).
+    let exe = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|_| NotGui::OtherExecutable)?;
+    let mut saw_candidate = false;
+    for c in candidates {
+        let Ok(real) = std::fs::canonicalize(c) else {
+            continue;
+        };
+        let Ok(m) = std::fs::metadata(&real) else {
+            continue;
+        };
+        saw_candidate = true;
+        if m.dev() != exe.dev() || m.ino() != exe.ino() {
+            continue;
+        }
+        if writable_by_others(&m, own_uid) {
+            return Err(NotGui::Writable(real));
+        }
+        if let Some(dir) = real.parent()
+            && std::fs::metadata(dir).is_ok_and(|d| writable_by_others(&d, own_uid))
+        {
+            return Err(NotGui::Writable(dir.to_owned()));
+        }
+        if !allow_ld_env {
+            // The only place where the daemon reads a peer's environment: an environment that
+            // loads libraries into the GUI is not trusted as approver UI. Unreadable
+            // (non-dumpable) counts as untrusted.
+            match std::fs::read(format!("/proc/{pid}/environ")) {
+                Ok(env) if has_ld_env(&env) => return Err(NotGui::LdEnv),
+                Ok(_) => {}
+                Err(_) => return Err(NotGui::EnvUnreadable),
+            }
+        }
+        return Ok((exe.dev(), exe.ino()));
+    }
+    Err(if saw_candidate {
+        NotGui::OtherExecutable
+    } else {
+        NotGui::NoGuiBinary
+    })
+}
+
+/// Default installed GUI location: `sesa-gui` next to the running daemon.
+pub fn default_gui_paths(cfg: &ApproverConfig) -> Vec<PathBuf> {
+    if let Some(p) = &cfg.gui_path {
+        return vec![p.clone()];
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("sesa-gui")))
+        .into_iter()
+        .collect()
+}
+
+/// An open CLI approver session.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub term: TermId,
+    pub method: PresenceMethod,
+    pub label: &'static str,
+    pub tty: String,
+    pub pid: u32,
+    pub opened_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub idle_secs: i64,
+    pub last_used: DateTime<Utc>,
+}
+
+impl Session {
+    pub fn idle_expires_at(&self) -> DateTime<Utc> {
+        self.last_used + Duration::seconds(self.idle_secs)
+    }
+
+    fn live(&self, now: DateTime<Utc>) -> bool {
+        now < self.expires_at && now < self.idle_expires_at()
+    }
+
+    fn info(&self) -> ApproverSessionInfo {
+        ApproverSessionInfo {
+            method: self.method,
+            tty: self.tty.clone(),
+            pid: self.pid,
+            opened_at: self.opened_at,
+            expires_at: self.expires_at,
+            idle_expires_at: self.idle_expires_at(),
+        }
+    }
+}
+
+/// Why a session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    Expired,
+    Idle,
+    Locked,
+    Vault,
+    Reconfigured,
+}
+
+impl EndReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Expired => "lifetime over",
+            Self::Idle => "idle timeout",
+            Self::Locked => "locked by the user",
+            Self::Vault => "vault locked",
+            Self::Reconfigured => "approver configuration changed",
+        }
+    }
+}
+
+/// Session table and failure log (pure, clock passed in; unit tested).
+#[derive(Default)]
+pub struct Sessions {
+    list: Vec<Session>,
+    failures: Vec<DateTime<Utc>>,
+}
+
+impl Sessions {
+    /// Drops expired sessions and returns them with the reason.
+    pub fn sweep(&mut self, now: DateTime<Utc>) -> Vec<(Session, EndReason)> {
+        let mut ended = Vec::new();
+        self.list.retain(|s| {
+            if now >= s.expires_at {
+                ended.push((s.clone(), EndReason::Expired));
+                false
+            } else if now >= s.idle_expires_at() {
+                ended.push((s.clone(), EndReason::Idle));
+                false
+            } else {
+                true
+            }
+        });
+        ended
+    }
+
+    /// Looks up the live session of `term` and marks it used.
+    pub fn touch(&mut self, term: TermId, now: DateTime<Utc>) -> Option<&Session> {
+        let s = self.list.iter_mut().find(|s| s.term == term)?;
+        if !s.live(now) {
+            return None;
+        }
+        s.last_used = now;
+        Some(s)
+    }
+
+    pub fn get(&self, term: TermId, now: DateTime<Utc>) -> Option<&Session> {
+        self.list.iter().find(|s| s.term == term && s.live(now))
+    }
+
+    /// Inserts (replacing the one of the same terminal). `false` if the table is full.
+    pub fn open(&mut self, s: Session) -> bool {
+        self.list.retain(|x| x.term != s.term);
+        if self.list.len() >= MAX_SESSIONS {
+            return false;
+        }
+        self.list.push(s);
+        true
+    }
+
+    pub fn close(&mut self, term: TermId) -> Option<Session> {
+        let i = self.list.iter().position(|s| s.term == term)?;
+        Some(self.list.remove(i))
+    }
+
+    pub fn close_all(&mut self) -> Vec<Session> {
+        std::mem::take(&mut self.list)
+    }
+
+    pub fn list(&self, now: DateTime<Utc>) -> Vec<&Session> {
+        self.list.iter().filter(|s| s.live(now)).collect()
+    }
+
+    /// Seconds until another attempt is allowed (None = allowed now).
+    pub fn locked_out(&mut self, now: DateTime<Utc>) -> Option<i64> {
+        let from = now - Duration::seconds(FAILURE_WINDOW_SECS);
+        self.failures.retain(|t| *t > from);
+        if self.failures.len() >= MAX_FAILURES {
+            let oldest = self.failures.first().copied().unwrap_or(now);
+            Some(
+                (oldest + Duration::seconds(FAILURE_WINDOW_SECS) - now)
+                    .num_seconds()
+                    .max(1),
+            )
+        } else {
+            None
+        }
+    }
+
+    pub fn fail(&mut self, now: DateTime<Utc>) {
+        self.failures.push(now);
+    }
+
+    pub fn clear_failures(&mut self) {
+        self.failures.clear();
+    }
+}
+
+/// Daemon state of the approver presence.
+#[derive(Default)]
+pub struct PresenceState {
+    pub(crate) sessions: Mutex<Sessions>,
+}
+
+impl PresenceState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Sessions> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Per connection facts of an approver (set when it connects).
+#[derive(Debug, Clone, Copy)]
+pub struct ApproverConn {
+    pub class: Class,
+    /// Start time of the peer process (guards against pid reuse).
+    pub start_ticks: u64,
+}
+
+/// Requests an approver may send without a session (they open or inspect one).
+pub fn needs_no_session(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::ApproverPresence | Request::ApproverUnlock { .. } | Request::ApproverLock
+    )
+}
+
+fn presence_required(msg: &str) -> Response {
+    err(ErrorCode::PresenceRequired, msg)
+}
+
+impl Inner {
+    /// Classifies a new approver connection (blocking `/proc` reads).
+    pub(crate) async fn classify_approver(&self, pid: u32) -> ApproverConn {
+        let cfg = self.cfg();
+        let own_uid = self.own_uid;
+        let paths = default_gui_paths(&cfg.approver);
+        let allow = cfg.approver.gui_allow_ld_env;
+        let res = tokio::task::spawn_blocking(move || {
+            let start = read_term(pid).map_or(0, |t| t.start_ticks);
+            (start, classify_gui(pid, own_uid, &paths, allow))
+        })
+        .await;
+        let (start_ticks, class) = match res {
+            Ok((s, Ok((dev, ino)))) => (s, Class::Gui { dev, ino }),
+            Ok((s, Err(why))) => {
+                if matches!(
+                    why,
+                    NotGui::Writable(_) | NotGui::LdEnv | NotGui::EnvUnreadable
+                ) {
+                    let mut ev = self.ev(AuditKind::ApproverSessionDenied);
+                    ev.detail = Some(format!(
+                        "pid {pid} is sesa-gui but not trusted as GUI approver: {why:?}"
+                    ));
+                    self.audit.record(ev);
+                }
+                (s, Class::Cli)
+            }
+            Err(_) => (0, Class::Cli),
+        };
+        ApproverConn { class, start_ticks }
+    }
+
+    /// Terminal identity of the connection's peer if it still is the process that connected.
+    fn peer_term(&self, conn: &Conn, ac: &ApproverConn) -> Option<(TermId, ProcTerm)> {
+        let t = read_term(conn.caller.pid)?;
+        if t.start_ticks != ac.start_ticks || t.tty_nr == 0 {
+            return None;
+        }
+        Some((
+            TermId {
+                uid: conn.caller.uid,
+                sid: t.sid,
+                tty_nr: t.tty_nr,
+            },
+            t,
+        ))
+    }
+
+    /// Gate for every approver request except the presence requests. `Err` carries the answer.
+    pub(crate) fn approver_gate(&self, conn: &Conn, req: &Request) -> Result<(), Response> {
+        let Some(ac) = conn.approver else {
+            return Ok(()); // not an approver connection
+        };
+        let cfg = self.cfg();
+        if let Class::Gui { dev, ino } = ac.class {
+            // Still the same executable (an exec after connecting changes it).
+            let same = std::fs::metadata(format!("/proc/{}/exe", conn.caller.pid))
+                .is_ok_and(|m| m.dev() == dev && m.ino() == ino);
+            if same {
+                return Ok(());
+            }
+            return Err(err(
+                ErrorCode::Forbidden,
+                "the GUI approver connection changed its executable",
+            ));
+        }
+        if !cfg.approver.cli {
+            return Err(err(
+                ErrorCode::Forbidden,
+                "the CLI approver is disabled; use the sesa GUI",
+            ));
+        }
+        if cfg.approver.cli_presence == CliPresence::Off {
+            return Ok(());
+        }
+        let now = self.clock.now();
+        let Some((term, _)) = self.peer_term(conn, &ac) else {
+            return Err(presence_required(
+                "the CLI approver needs a terminal: run `sesa approver unlock` on a terminal",
+            ));
+        };
+        let mut s = self.presence.lock();
+        let ended = s.sweep(now);
+        let ok = s.touch(term, now).is_some();
+        drop(s);
+        self.audit_ended(ended);
+        // A login on a terminal asks for the master password itself: it is the way to open the
+        // first session of a locked vault without a PIN (and opens one when it succeeds).
+        let login_on_tty = matches!(
+            req,
+            Request::LoginStart { .. } | Request::LoginInput { .. } | Request::LoginCancel { .. }
+        ) && self.terminal_of(conn, &ac).is_ok();
+        if ok || login_on_tty {
+            Ok(())
+        } else {
+            Err(presence_required(
+                "presence required: run `sesa approver unlock` on this terminal",
+            ))
+        }
+    }
+
+    fn audit_ended(&self, ended: Vec<(Session, EndReason)>) {
+        for (s, why) in ended {
+            self.audit_closed(&s, why);
+        }
+    }
+
+    fn audit_closed(&self, s: &Session, why: EndReason) {
+        let mut ev = self.ev(AuditKind::ApproverSessionClosed);
+        ev.detail = Some(format!(
+            "method={} tty={} pid={}: {}",
+            s.label,
+            s.tty,
+            s.pid,
+            why.as_str()
+        ));
+        self.audit.record(ev);
+    }
+
+    /// Ends every session (vault locked, configuration changed).
+    pub(crate) fn end_all_sessions(&self, why: EndReason) {
+        let all = self.presence.lock().close_all();
+        for s in all {
+            self.audit_closed(&s, why);
+        }
+    }
+
+    /// Periodic maintenance: ends expired sessions.
+    pub(crate) fn sweep_sessions(&self) {
+        let ended = self.presence.lock().sweep(self.clock.now());
+        self.audit_ended(ended);
+    }
+
+    /// Methods usable right now, in the configured order.
+    pub(crate) async fn presence_methods(&self) -> Vec<PresenceMethod> {
+        let cfg = self.cfg();
+        let mut out = Vec::new();
+        for m in &cfg.approver.methods {
+            let ok = match m {
+                PresenceMethod::Pin => self.quick_has_pin().await,
+                PresenceMethod::Password => {
+                    let mut any = false;
+                    for (_, e) in self.accounts.all() {
+                        if e.backend.status().await == BackendStatus::Unlocked {
+                            any = true;
+                            break;
+                        }
+                    }
+                    any
+                }
+                PresenceMethod::Polkit => self
+                    .quick
+                    .auth
+                    .check_available(sesa_core::config::QuickMethod::Polkit)
+                    .is_ok(),
+                PresenceMethod::Fprint => self
+                    .quick
+                    .auth
+                    .check_available(sesa_core::config::QuickMethod::Fprint)
+                    .is_ok(),
+            };
+            if ok {
+                out.push(*m);
+            }
+        }
+        out
+    }
+
+    async fn presence_info(&self, conn: &Conn, ac: &ApproverConn) -> ApproverPresenceInfo {
+        let cfg = self.cfg();
+        let now = self.clock.now();
+        let session = self
+            .peer_term(conn, ac)
+            .and_then(|(t, _)| self.presence.lock().get(t, now).map(Session::info));
+        ApproverPresenceInfo {
+            class: ac.class.info(),
+            cli_enabled: cfg.approver.cli,
+            presence_off: cfg.approver.cli_presence == CliPresence::Off,
+            methods: self.presence_methods().await,
+            session,
+        }
+    }
+
+    /// `ApproverPresence`.
+    pub(crate) async fn approver_presence(&self, conn: &Conn) -> Response {
+        let Some(ac) = conn.approver else {
+            return err(ErrorCode::Forbidden, "approvers only");
+        };
+        self.sweep_sessions();
+        Response::ApproverPresence {
+            info: self.presence_info(conn, &ac).await,
+        }
+    }
+
+    /// `ApproverLock`: ends the session of the caller's terminal.
+    pub(crate) async fn approver_lock(&self, conn: &Conn) -> Response {
+        let Some(ac) = conn.approver else {
+            return err(ErrorCode::Forbidden, "approvers only");
+        };
+        if let Some((term, _)) = self.peer_term(conn, &ac) {
+            let s = self.presence.lock().close(term);
+            if let Some(s) = s {
+                self.audit_closed(&s, EndReason::Locked);
+            }
+        }
+        Response::ApproverPresence {
+            info: self.presence_info(conn, &ac).await,
+        }
+    }
+
+    /// Checks that the caller is a CLI process on a real terminal; returns its terminal.
+    fn terminal_of(&self, conn: &Conn, ac: &ApproverConn) -> Result<(TermId, ProcTerm), Response> {
+        let Some((term, t)) = self.peer_term(conn, ac) else {
+            return Err(presence_required(
+                "a presence check needs a terminal (no controlling terminal)",
+            ));
+        };
+        if !stdio_is_tty(conn.caller.pid, t.tty_nr) {
+            return Err(presence_required(
+                "a presence check needs stdin and stdout on the terminal",
+            ));
+        }
+        Ok((term, t))
+    }
+
+    fn deny(&self, conn: &Conn, why: &str) {
+        let mut ev = self.ev(AuditKind::ApproverSessionDenied);
+        ev.detail = Some(format!("pid={} {why}", conn.caller.pid));
+        self.audit.record(ev);
+    }
+
+    /// Opens (or renews) the session of `term` and audits it.
+    pub(crate) fn open_session(
+        &self,
+        conn: &Conn,
+        term: TermId,
+        tty_nr: u64,
+        method: PresenceMethod,
+        label: &'static str,
+    ) -> Result<(), Response> {
+        let cfg = self.cfg();
+        let (Ok(life), Ok(idle)) = (cfg.approver.session_secs(), cfg.approver.idle_secs()) else {
+            return Err(err(ErrorCode::Internal, "invalid [approver] configuration"));
+        };
+        let now = self.clock.now();
+        let s = Session {
+            term,
+            method,
+            label,
+            tty: tty_name(tty_nr),
+            pid: conn.caller.pid,
+            opened_at: now,
+            expires_at: now + Duration::seconds(i64::try_from(life).unwrap_or(i64::MAX / 4)),
+            idle_secs: i64::try_from(idle).unwrap_or(i64::MAX / 4),
+            last_used: now,
+        };
+        let detail = format!("method={label} tty={} pid={}", s.tty, s.pid);
+        let mut g = self.presence.lock();
+        g.clear_failures();
+        let ok = g.open(s);
+        drop(g);
+        if !ok {
+            return Err(err(
+                ErrorCode::RateLimited,
+                "too many open approver sessions",
+            ));
+        }
+        let mut ev = self.ev(AuditKind::ApproverSessionOpened);
+        ev.detail = Some(detail);
+        self.audit.record(ev);
+        Ok(())
+    }
+
+    /// Terminal check for a login that opens a session (`sesa login` on a terminal).
+    pub(crate) fn login_terminal(&self, conn: &Conn) -> Option<(TermId, u64)> {
+        let ac = conn.approver?;
+        if !matches!(ac.class, Class::Cli) {
+            return None;
+        }
+        let cfg = self.cfg();
+        if !cfg.approver.cli || cfg.approver.cli_presence == CliPresence::Off {
+            return None;
+        }
+        let (term, t) = self.terminal_of(conn, &ac).ok()?;
+        Some((term, t.tty_nr))
+    }
+
+    /// `ApproverUnlock`.
+    pub(crate) async fn approver_unlock(
+        &self,
+        conn: &Conn,
+        method: PresenceMethod,
+        secret: Option<SecretValue>,
+        account: Option<AccountId>,
+    ) -> Response {
+        let Some(ac) = conn.approver else {
+            return err(ErrorCode::Forbidden, "approvers only");
+        };
+        let cfg = self.cfg();
+        if matches!(ac.class, Class::Cli) {
+            if !cfg.approver.cli {
+                return err(
+                    ErrorCode::Forbidden,
+                    "the CLI approver is disabled; use the sesa GUI",
+                );
+            }
+            if cfg.approver.cli_presence == CliPresence::Required
+                && let Err(e) = self.unlock_cli(conn, &ac, method, secret, account).await
+            {
+                return e;
+            }
+        }
+        Response::ApproverPresence {
+            info: self.presence_info(conn, &ac).await,
+        }
+    }
+
+    async fn unlock_cli(
+        &self,
+        conn: &Conn,
+        ac: &ApproverConn,
+        method: PresenceMethod,
+        secret: Option<SecretValue>,
+        account: Option<AccountId>,
+    ) -> Result<(), Response> {
+        let cfg = self.cfg();
+        let (term, t) = self.terminal_of(conn, ac).inspect_err(|_| {
+            self.deny(conn, "no terminal");
+        })?;
+        if !cfg.approver.methods.contains(&method) {
+            return Err(err(
+                ErrorCode::BadRequest,
+                format!("the method `{}` is not enabled", method.as_str()),
+            ));
+        }
+        let now = self.clock.now();
+        if let Some(wait) = self.presence.lock().locked_out(now) {
+            self.deny(conn, "locked out after failed attempts");
+            return Err(err(
+                ErrorCode::RateLimited,
+                format!("too many failed attempts; try again in {wait} s"),
+            ));
+        }
+        let secret = secret.map(|s| SecretString::from(s.expose().to_owned()));
+        let verdict = self.verify_presence(method, secret, account).await?;
+        if let Err(msg) = verdict {
+            self.presence.lock().fail(self.clock.now());
+            self.deny(conn, &format!("method={} failed", method.as_str()));
+            return Err(err(ErrorCode::Unauthorized, msg));
+        }
+        self.open_session(conn, term, t.tty_nr, method, method.as_str())
+    }
+
+    /// `Ok(Ok(()))` = proven, `Ok(Err(msg))` = wrong / refused, `Err` = cannot be checked.
+    async fn verify_presence(
+        &self,
+        method: PresenceMethod,
+        secret: Option<SecretString>,
+        account: Option<AccountId>,
+    ) -> Result<Result<(), String>, Response> {
+        match method {
+            PresenceMethod::Pin => {
+                let Some(pin) = secret else {
+                    return Err(err(ErrorCode::BadRequest, "a PIN is required"));
+                };
+                if !self.quick_has_pin().await {
+                    return Err(err(ErrorCode::Unsupported, "no quick-unlock PIN is set"));
+                }
+                Ok(if self.quick_verify_pin(&pin, account.as_ref()).await {
+                    Ok(())
+                } else {
+                    Err("wrong PIN".to_owned())
+                })
+            }
+            PresenceMethod::Password => {
+                let Some(pw) = secret else {
+                    return Err(err(
+                        ErrorCode::BadRequest,
+                        "the master password is required",
+                    ));
+                };
+                let mut tried = false;
+                for (id, e) in self.accounts.all() {
+                    if account.as_ref().is_some_and(|a| *a != id)
+                        || e.backend.status().await != BackendStatus::Unlocked
+                    {
+                        continue;
+                    }
+                    tried = true;
+                    match e.backend.verify_master_password(&pw).await {
+                        Ok(()) => return Ok(Ok(())),
+                        Err(BackendError::Auth(_)) => {}
+                        Err(BackendError::Unsupported) => tried = false,
+                        Err(e) => {
+                            tracing::warn!("master password check failed: {e}");
+                            return Err(err(
+                                ErrorCode::Unavailable,
+                                "the master password could not be checked (server unreachable?)",
+                            ));
+                        }
+                    }
+                }
+                if !tried {
+                    return Err(err(
+                        ErrorCode::Locked,
+                        "no unlocked account to check the master password against",
+                    ));
+                }
+                Ok(Err("wrong master password".to_owned()))
+            }
+            PresenceMethod::Polkit | PresenceMethod::Fprint => {
+                let qm = if method == PresenceMethod::Polkit {
+                    sesa_core::config::QuickMethod::Polkit
+                } else {
+                    sesa_core::config::QuickMethod::Fprint
+                };
+                if let Err(m) = self.quick.auth.check_available(qm) {
+                    return Err(err(ErrorCode::Unsupported, m));
+                }
+                let acct = account
+                    .or_else(|| self.accounts.all().into_iter().next().map(|(id, _)| id))
+                    .unwrap_or_else(|| AccountId::from("presence"));
+                match self.quick.auth.authenticate(qm, &acct).await {
+                    Ok(()) => Ok(Ok(())),
+                    Err(AuthFail::Denied(m)) => Ok(Err(m)),
+                    Err(AuthFail::Unavailable(m)) => Err(err(ErrorCode::Unsupported, m)),
+                }
+            }
+        }
+    }
+
+    /// Opens a session after a master-password login on a terminal (`sesa login`).
+    pub(crate) fn session_after_login(&self, conn: &Conn, term: (TermId, u64)) {
+        let _ = self.open_session(conn, term.0, term.1, PresenceMethod::Password, "login");
+    }
+
+    /// CLI approver state for the status report.
+    pub(crate) fn approver_report(&self) -> ApproverReport {
+        let cfg = self.cfg();
+        let now = self.clock.now();
+        self.sweep_sessions();
+        let sessions = self
+            .presence
+            .lock()
+            .list(now)
+            .into_iter()
+            .map(Session::info)
+            .collect();
+        ApproverReport {
+            cli_enabled: cfg.approver.cli,
+            presence_off: cfg.approver.cli_presence == CliPresence::Off,
+            sessions,
+        }
+    }
+
+    /// Start-up (and reload) notice for the test mode `cli_presence = "off"`.
+    pub(crate) fn announce_presence_mode(&self) {
+        let cfg = self.cfg();
+        if cfg.approver.cli_presence == CliPresence::Off {
+            tracing::warn!(
+                "[approver] cli_presence = \"off\": any process of this user holding approver.key \
+                 can approve requests (test / automation mode)"
+            );
+            let mut ev = self.ev(AuditKind::ApproverPresenceOff);
+            ev.detail = Some("CLI approver without presence check (cli_presence = off)".into());
+            self.audit.record(ev);
+        }
+        if !cfg.approver.cli {
+            tracing::info!("[approver] cli = false: only the sesa GUI may approve");
+        }
+    }
+}
+
+/// Helper for tests: a path is a usable GUI candidate.
+pub fn is_trusted_binary(p: &Path, own_uid: u32) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| !writable_by_others(&m, own_uid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000 + s, 0).unwrap()
+    }
+
+    fn term(sid: u32, tty: u64) -> TermId {
+        TermId {
+            uid: 1000,
+            sid,
+            tty_nr: tty,
+        }
+    }
+
+    fn session(t: TermId, life: i64, idle: i64) -> Session {
+        Session {
+            term: t,
+            method: PresenceMethod::Pin,
+            label: "pin",
+            tty: "pts/1".into(),
+            pid: 1,
+            opened_at: at(0),
+            expires_at: at(life),
+            idle_secs: idle,
+            last_used: at(0),
+        }
+    }
+
+    #[test]
+    fn parses_stat_with_odd_comm() {
+        let stat = "123 (we) ird) S 1 123 456 34817 123 4194304 1 0 0 0 0 0 0 0 20 0 1 0 9999 1 1 18446744073709551615";
+        let t = parse_term(stat).unwrap();
+        assert_eq!(t.sid, 456);
+        assert_eq!(t.tty_nr, 34817);
+        assert_eq!(t.start_ticks, 9999);
+    }
+
+    #[test]
+    fn tty_names() {
+        // pts/3 = major 136, minor 3
+        assert_eq!(tty_name((136 << 8) | 3), "pts/3");
+        assert_eq!(tty_name((4 << 8) | 1), "tty1");
+        // pts/300 = major 137, minor 44
+        assert_eq!(tty_name((137 << 8) | 44), "pts/300");
+    }
+
+    #[test]
+    fn ld_env_detection() {
+        assert!(has_ld_env(b"HOME=/x\0LD_PRELOAD=/tmp/e.so\0A=b\0"));
+        assert!(has_ld_env(b"LD_LIBRARY_PATH=/x\0"));
+        assert!(!has_ld_env(b"HOME=/x\0MY_LD_PRELOAD=1\0LD_PRELOAD_NOT\0"));
+        assert!(!has_ld_env(b""));
+    }
+
+    #[test]
+    fn session_binding_and_expiry() {
+        let mut s = Sessions::default();
+        let t = term(10, 100);
+        assert!(s.open(session(t, 600, 120)));
+        // same sid + tty ok, other sid or tty refused
+        assert!(s.touch(t, at(10)).is_some());
+        assert!(s.touch(term(11, 100), at(10)).is_none());
+        assert!(s.touch(term(10, 101), at(10)).is_none());
+        assert!(s.touch(TermId { uid: 1001, ..t }, at(10)).is_none());
+        // idle: last use at 10, idle 120 -> alive at 100, over at 130
+        assert!(s.touch(t, at(100)).is_some());
+        assert!(s.touch(t, at(221)).is_none());
+        let ended = s.sweep(at(221));
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].1, EndReason::Idle);
+    }
+
+    #[test]
+    fn session_lifetime_is_absolute() {
+        let mut s = Sessions::default();
+        let t = term(10, 100);
+        assert!(s.open(session(t, 300, 120)));
+        for i in 1..=4 {
+            assert!(s.touch(t, at(i * 60)).is_some(), "use {i}");
+        }
+        assert!(s.touch(t, at(300)).is_none(), "lifetime over despite use");
+        assert_eq!(s.sweep(at(300))[0].1, EndReason::Expired);
+    }
+
+    #[test]
+    fn lock_ends_sessions() {
+        let mut s = Sessions::default();
+        assert!(s.open(session(term(1, 1), 600, 120)));
+        assert!(s.open(session(term(2, 2), 600, 120)));
+        assert!(s.close(term(1, 1)).is_some());
+        assert!(s.get(term(1, 1), at(1)).is_none());
+        assert_eq!(s.close_all().len(), 1);
+        assert!(s.list(at(1)).is_empty());
+    }
+
+    #[test]
+    fn failures_lock_out_then_recover() {
+        let mut s = Sessions::default();
+        for i in 0..MAX_FAILURES as i64 {
+            assert!(s.locked_out(at(i)).is_none());
+            s.fail(at(i));
+        }
+        let wait = s.locked_out(at(10)).unwrap();
+        assert!(wait > 0 && wait <= FAILURE_WINDOW_SECS);
+        assert!(s.locked_out(at(FAILURE_WINDOW_SECS + 10)).is_none());
+        s.fail(at(0));
+        s.clear_failures();
+        assert!(s.locked_out(at(1)).is_none());
+    }
+
+    #[test]
+    fn table_is_bounded() {
+        let mut s = Sessions::default();
+        for i in 0..MAX_SESSIONS as u32 {
+            assert!(s.open(session(term(i, 1), 600, 120)));
+        }
+        assert!(!s.open(session(term(999, 1), 600, 120)));
+        // replacing the session of a terminal always works
+        assert!(s.open(session(term(0, 1), 600, 120)));
+    }
+
+    #[test]
+    fn gui_classification_by_inode_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = std::process::id();
+        let own = unsafe_uid();
+        let exe = std::env::current_exe().unwrap();
+        // a copy of the test binary is a different file (inode): not the GUI
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("sesa-gui");
+        std::fs::copy(&exe, &copy).unwrap();
+        assert_eq!(
+            classify_gui(me, own, std::slice::from_ref(&copy), true),
+            Err(NotGui::OtherExecutable)
+        );
+        assert_eq!(
+            classify_gui(me, own, &[dir.path().join("missing")], true),
+            Err(NotGui::NoGuiBinary)
+        );
+        // a hard link is the same inode: the GUI (ld env allowed: the test run may set it)
+        let link = dir.path().join("link");
+        if std::fs::hard_link(&exe, &link).is_ok() {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let ok = classify_gui(me, own, std::slice::from_ref(&link), true);
+            assert!(ok.is_ok(), "{ok:?}");
+            // world-writable directory: refused
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o702)).unwrap();
+            assert!(matches!(
+                classify_gui(me, own, std::slice::from_ref(&link), true),
+                Err(NotGui::Writable(_))
+            ));
+        }
+        // the test binary itself, trusted directory expected (target dir is private)
+        if let Ok(m) = std::fs::metadata(&exe)
+            && !writable_by_others(&m, own)
+            && is_trusted_binary(exe.parent().unwrap(), own)
+        {
+            assert!(classify_gui(me, own, &[exe], true).is_ok());
+        }
+    }
+
+    #[test]
+    fn private_groups() {
+        let grp = "root:x:0:\nusers:x:100:alice,bob\nalice:x:1000:\nteam:x:1001:alice\nshared:x:1002:alice,carol\n";
+        assert!(
+            group_is_private(1000, Some("alice"), grp),
+            "empty member list"
+        );
+        assert!(group_is_private(1001, Some("alice"), grp), "only the owner");
+        assert!(
+            !group_is_private(1002, Some("alice"), grp),
+            "another member"
+        );
+        assert!(!group_is_private(100, Some("alice"), grp));
+        assert!(!group_is_private(4242, Some("alice"), grp), "unknown group");
+        let pw = "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n";
+        assert_eq!(user_name(1000, pw).as_deref(), Some("alice"));
+        assert_eq!(user_name(7, pw), None);
+    }
+
+    #[test]
+    fn writable_file_is_not_trusted() {
+        use std::os::unix::fs::PermissionsExt;
+        let own = unsafe_uid();
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("x");
+        std::fs::write(&f, b"x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!writable_by_others(&std::fs::metadata(&f).unwrap(), own));
+        // group-writable counts unless the group is private to the owner
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let g = std::fs::metadata(&f).unwrap().gid();
+        let private = group_is_private(
+            g,
+            user_name(
+                own,
+                &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+            )
+            .as_deref(),
+            &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+        );
+        assert_eq!(
+            writable_by_others(&std::fs::metadata(&f).unwrap(), own),
+            !private
+        );
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(writable_by_others(&std::fs::metadata(&f).unwrap(), own));
+    }
+
+    fn unsafe_uid() -> u32 {
+        std::fs::metadata("/proc/self").unwrap().uid()
+    }
+}

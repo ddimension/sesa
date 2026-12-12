@@ -1009,6 +1009,43 @@ impl Client {
         self.call_ok(Request::LoginInput { session, value }).await
     }
 
+    /// Approver class of this connection and the CLI approver session of this terminal
+    /// (ADR 0023). Allowed without a session.
+    pub async fn approver_presence(&self) -> Result<sesa_ipc::proto::ApproverPresenceInfo> {
+        match self.call(Request::ApproverPresence).await? {
+            Response::ApproverPresence { info } => Ok(info),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Opens a CLI approver session for this terminal after a presence check.
+    pub async fn approver_unlock(
+        &self,
+        method: sesa_core::config::PresenceMethod,
+        secret: Option<SecretValue>,
+        account: Option<AccountId>,
+    ) -> Result<sesa_ipc::proto::ApproverPresenceInfo> {
+        match self
+            .call(Request::ApproverUnlock {
+                method,
+                secret,
+                account,
+            })
+            .await?
+        {
+            Response::ApproverPresence { info } => Ok(info),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Ends the CLI approver session of this terminal.
+    pub async fn approver_lock(&self) -> Result<sesa_ipc::proto::ApproverPresenceInfo> {
+        match self.call(Request::ApproverLock).await? {
+            Response::ApproverPresence { info } => Ok(info),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
     pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
         self.call_ok(Request::Lock { account }).await
     }

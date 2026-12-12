@@ -369,11 +369,24 @@ impl Shared {
 
     /// Trust level of the pairing with the desktop behind `path`, asked with a handshake.
     async fn trust_of(&self, path: &Path) -> Option<RelayTrust> {
-        let (id, _) = self.desktop(path).await?;
-        let (key, _) = self.key_for(&id)?;
-        let hello = self.hello(None, None);
-        let (_up, trust) = handshake(path, &key, hello).await.ok()?;
-        trust.map(|(t, legacy)| if legacy { RelayTrust::Personal } else { t })
+        for attempt in 0..2 {
+            let (id, _) = self.desktop(path).await?;
+            let hello = self.hello(None, None);
+            if let Some((key, _)) = self.key_for(&id)
+                && let Ok((_up, trust)) = handshake(path, &key, hello).await
+            {
+                return trust.map(|(t, legacy)| if legacy { RelayTrust::Personal } else { t });
+            }
+            // A socket file can reappear with the same inode but another desktop behind it
+            // (new forward after a reconnect, inode reuse): forget the cached identity once.
+            if attempt == 0 {
+                self.desktops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(path);
+            }
+        }
+        None
     }
 
     fn hello(&self, peer: Option<RelayPeer>, route: Option<ReportedRoute>) -> RelayHello {
@@ -476,12 +489,19 @@ impl Shared {
             });
         }
         // 3. no session match: exactly one live forward of a personal desktop.
-        if live.len() == 1 && self.trust_of(&live[0]).await == Some(RelayTrust::Personal) {
-            return Ok(Selected {
-                path: live[0].clone(),
-                mapping: "single",
-                sshd_pid: sm.sshd_pid,
-            });
+        if live.len() == 1 {
+            let trust = self.trust_of(&live[0]).await;
+            if trust == Some(RelayTrust::Personal) {
+                return Ok(Selected {
+                    path: live[0].clone(),
+                    mapping: "single",
+                    sshd_pid: sm.sshd_pid,
+                });
+            }
+            tracing::info!(
+                trust = ?trust,
+                "relay: the only live forward is not used without a session match (needs a personal pairing)"
+            );
         }
         let mut names = Vec::new();
         for f in &live {

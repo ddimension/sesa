@@ -38,11 +38,16 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 
 ## Approver commands
 
+**Presence (S1a, [ADR 0023](adr/0023-approver-presence.md)).** Every command of this section talks to the daemon as approver. The daemon requires a CLI approver session for it: on a terminal (stdin and stdout are the terminal) the first command asks for a presence check (quick-unlock PIN, else master password of an unlocked account, polkit or fingerprint; order and availability: `[approver] methods`) and the session then covers all commands from the same terminal (same session id and tty) for `[approver] cli_session` (default 10 m, idle 5 m); `sesa approver unlock|lock|status` control it explicitly, `sesa lock` and a vault lock end all sessions. `sesa login` on a terminal asks for the master password anyway and opens the session too (the way in when the vault is locked and no PIN is set). Without a terminal (scripts, agent tools, pipes) the commands fail with exit code 5 and `presence required`; with `[approver] cli = false` they fail with "the CLI approver is disabled; use the sesa GUI". Automation (the e2e script, tests) uses `[approver] cli_presence = "off"`; `sesa status` then prints a warning.
+
 | Command | Description |
 |---|---|
 | `status [--verbose] [--window 1h\|24h\|7d]` | accounts with state, number of pending requests. `--verbose`: sections Daemon (version, uptime, socket, config), Accounts (server, auth, state, last sync, live notifications, last error), Relays (trust, connected, last seen), Active agents, Counters of the window (deliveries and problems, default 24h) and Endpoints (ssh-agent, credential helpers, pending, inbox). `--json`: the full status report with stable field names for monitoring ([interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) plus the legacy key `pending`. Without both flags the output is the short table as before. |
 | `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it |
-| `lock [account]` | lock one or all accounts |
+| `lock [account]` | lock one or all accounts (also ends every CLI approver session) |
+| `approver unlock [--method pin\|password\|polkit\|fprint] [--account A]` | presence check on this terminal; opens the CLI approver session of the terminal (S1a, below) |
+| `approver lock` | ends the CLI approver session of this terminal |
+| `approver status` | approver class (`cli`/`gui`), whether the CLI approver is enabled, presence check off?, available methods, session of this terminal (`--json`) |
 | `daemon status` | whether `sesad` runs, its pid and version; warns if the version differs from this `sesa` (exit 4 if not running; `--json`: `running`, `pid`, `daemon_version`, `installed_version`, `mismatch`) |
 | `daemon start` | start `sesad` detached (log `<state dir>/sesad.log`), also if autostart is disabled |
 | `daemon stop` | graceful stop (approver): locks all accounts, removes the socket, waits up to 10 s |
@@ -179,8 +184,10 @@ Host binding of grants (approver, on the laptop): `sesa grants add|duplicate --h
 
 ## Field picker and profiles
 
+**Item browsing is GUI only (S1a).** `sesa items` and `sesa pick` never list the vault for a human: without an agent identity they fail with exit code 3 ("item browsing is only available in the sesa GUI; agents use `sesa items` with their identity"). With an agent identity (`--agent`, `--key-file`, `--token-file`, `SESA_AGENT`/`SESA_TOKEN_FILE`, or `.sesa/agent.toml` of the project) they behave like the MCP tool `list_items`: only the items inside the agent's search scope, metadata only (names, type, path, field names, never values), no scope = an error naming the missing scope, outside-scope items never listed. `sesa pick` for an agent chooses from that list and prints mapping / `sesa run` command / profile (no values). `sesa items policy` is an approver command (needs a session).
+
 ```bash
-sesa pick                                              # interactive: fuzzy item, multi-select fields, target names (prefilled by convention)
+sesa pick                                              # interactive (agent identity): fuzzy item of the search scope, multi-select fields, target names (prefilled by convention)
 sesa pick --item "prod db" --auto --prefix DB          # headless: DB_USER=username,DB_PASS=password,...
 sesa pick --item "prod db" --auto --format run         # ready command; --format profile prints TOML; --save NAME stores it
 sesa profile save db --item vw://home/alice/personal/<uuid> --map DB_USER=username,DB_PASS=password
