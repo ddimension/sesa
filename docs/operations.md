@@ -104,7 +104,7 @@ Profiles (item + mapping) live in `$XDG_CONFIG_HOME/sesa/profiles/<name>.toml` (
 
 ### Changing servers at runtime
 
-Edit `config.toml` (add/remove `[[instance]]`/`[[account]]`) and send `SIGHUP` (`pkill -HUP sesad` or `systemctl --user reload sesad`). The result is logged. An invalid file is rejected and the running configuration stays. New accounts start locked (log in via an approver client). Removed accounts are locked and dropped; their grants remain stored but access is denied with "account is not configured" until the account is configured again. Changing an instance URL or an account definition counts as remove + add (the account is locked afterwards).
+Edit `config.toml` (add/remove `[[instance]]`/`[[account]]`) and send `SIGHUP` (`pkill -HUP sesad` or `systemctl --user reload sesad`). The result is logged. An invalid file is rejected and the running configuration stays. New accounts start locked (log in via an approver client). Removed accounts are locked and dropped; their grants remain stored but access is denied with "account is not configured" until the account is configured again. Changing an instance URL or an account definition counts as remove + add (the account is locked afterwards). The daemon remembers the config path even if the file did not exist at start, so a file created later (e.g. by `sesa server add` or the GUI) is picked up on the next reload; a missing file reloads as an empty configuration.
 
 ### systemd user unit
 

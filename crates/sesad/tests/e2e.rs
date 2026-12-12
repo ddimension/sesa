@@ -888,6 +888,17 @@ async fn t14_config_reload() {
     assert_eq!((rep.removed.len(), rep.added.len()), (1, 1));
     assert_eq!(h.factory.created_count(), n + 1);
     let _: Config = h.daemon.config().as_ref().clone();
+
+    // config file missing (daemon started before `sesa server add` created it): reload works,
+    // first as an empty configuration, then picks the file up once it exists
+    std::fs::remove_file(&h.config_path).unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert_eq!(rep.removed.len(), 1);
+    assert!(status(&mut ap).await.is_empty());
+    std::fs::write(&h.config_path, BASE_CONFIG).unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert_eq!(rep.added, vec!["alice"]);
+    assert_eq!(status(&mut ap).await, vec!["alice"]);
 }
 
 #[tokio::test]

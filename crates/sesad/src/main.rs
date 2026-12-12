@@ -105,7 +105,9 @@ async fn run() -> Result<(), String> {
         .unwrap_or_else(|| config.state_dir(&dirs));
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(&dirs));
     let mut opts = DaemonOptions::new(config, state_dir, socket, factory(cli.mock)?);
-    opts.config_path = config_file.exists().then_some(config_file);
+    // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may
+    // create it later and trigger a reload (SIGHUP). Only the built-in mock setup has no path.
+    opts.config_path = (config_file.exists() || !cli.mock).then_some(config_file);
     let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;
     tracing::info!(socket = %daemon.socket_path().display(), "sesad started");
 

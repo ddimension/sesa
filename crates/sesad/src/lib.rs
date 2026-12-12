@@ -268,6 +268,13 @@ impl Daemon {
         let Some(path) = &self.inner.config_path else {
             return Err(Error::Other("no configuration file to reload".into()));
         };
+        if !path.exists() {
+            tracing::warn!(
+                "config file {} not found; reloading as an empty configuration",
+                path.display()
+            );
+            return Ok(self.apply_config(Config::default()).await);
+        }
         match Config::load(path) {
             Ok(cfg) => Ok(self.apply_config(cfg).await),
             Err(e) => {
