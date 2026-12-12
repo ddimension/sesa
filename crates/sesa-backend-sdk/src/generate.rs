@@ -1,12 +1,10 @@
-//! Value generation for agent-created secrets: Bitwarden SDK generator for passwords and
-//! passphrases, OS randomness for hex/base64/uuid. Values never leave this module except as
+//! Value generation for agent-created secrets: own generator (`sesa_core::pwgen`) for passwords, Bitwarden SDK
+//! generator for passphrases, OS randomness for hex/base64/uuid. Values never leave this module except as
 //! `SecretString`.
 
 use base64::Engine as _;
 use bitwarden_core::Client;
-use bitwarden_generators::{
-    GeneratorClientsExt, PassphraseGeneratorRequest, PasswordGeneratorRequest,
-};
+use bitwarden_generators::{GeneratorClientsExt, PassphraseGeneratorRequest};
 use rand::TryRngCore;
 use secrecy::SecretString;
 use sesa_core::secret::{GenSpec, SecretError};
@@ -27,27 +25,8 @@ fn random_bytes(n: usize) -> Result<Vec<u8>, SecretError> {
 pub fn generate(spec: &GenSpec) -> Result<SecretString, SecretError> {
     spec.validate()?;
     let value = match spec {
-        GenSpec::Password {
-            length,
-            lowercase,
-            uppercase,
-            digits,
-            symbols,
-            avoid_ambiguous,
-        } => {
-            let req = PasswordGeneratorRequest {
-                lowercase: *lowercase,
-                uppercase: *uppercase,
-                numbers: *digits,
-                special: *symbols,
-                length: *length,
-                avoid_ambiguous: *avoid_ambiguous,
-                ..Default::default()
-            };
-            Client::new(None)
-                .generator()
-                .password(req)
-                .map_err(|e| err(format!("password generator: {e}")))?
+        GenSpec::Password { .. } => {
+            return sesa_core::pwgen::generate_password(spec);
         }
         GenSpec::Passphrase {
             words,
@@ -82,8 +61,9 @@ pub fn generate(spec: &GenSpec) -> Result<SecretString, SecretError> {
 mod tests {
     use super::*;
     use secrecy::ExposeSecret;
+    use sesa_core::secret::SymbolSet;
 
-    fn pw(len: u8, l: bool, u: bool, d: bool, s: bool, amb: bool) -> GenSpec {
+    fn pw(len: u8, l: bool, u: bool, d: bool, s: SymbolSet, amb: bool) -> GenSpec {
         GenSpec::Password {
             length: len,
             lowercase: l,
@@ -91,6 +71,11 @@ mod tests {
             digits: d,
             symbols: s,
             avoid_ambiguous: amb,
+            require_each_class: false,
+            min_lowercase: 0,
+            min_uppercase: 0,
+            min_digits: 0,
+            min_symbols: 0,
         }
     }
     fn g(s: &GenSpec) -> String {
@@ -99,27 +84,25 @@ mod tests {
 
     #[test]
     fn password_length_and_classes() {
-        for len in [5u8, 24, 128] {
+        for len in [8u8, 24, 128] {
             assert_eq!(
-                g(&pw(len, true, true, true, false, false)).len(),
+                g(&pw(len, true, true, true, SymbolSet::None, false)).len(),
                 len as usize
             );
         }
-        let digits_only = g(&pw(40, false, false, true, false, false));
+        let digits_only = g(&pw(40, false, false, true, SymbolSet::None, false));
         assert!(digits_only.chars().all(|c| c.is_ascii_digit()));
-        let lower_only = g(&pw(40, true, false, false, false, false));
+        let lower_only = g(&pw(40, true, false, false, SymbolSet::None, false));
         assert!(lower_only.chars().all(|c| c.is_ascii_lowercase()));
-        let sym = g(&pw(60, true, true, true, true, false));
-        assert!(sym.chars().any(|c| "!@#$%^&*".contains(c)));
-        let no_sym = g(&pw(60, true, true, true, false, false));
+        let no_sym = g(&pw(60, true, true, true, SymbolSet::None, false));
         assert!(no_sym.chars().all(|c| c.is_ascii_alphanumeric()));
     }
 
     #[test]
     fn password_avoids_ambiguous() {
         for _ in 0..30 {
-            let p = g(&pw(64, true, true, true, false, true));
-            assert!(!p.chars().any(|c| "IOl01".contains(c)), "{}", p.len());
+            let p = g(&pw(64, true, true, true, SymbolSet::Bitwarden, true));
+            assert!(!p.chars().any(|c| "IOl01o|".contains(c)), "{}", p.len());
         }
     }
 
@@ -127,8 +110,8 @@ mod tests {
     fn passwords_differ_and_bad_specs_fail() {
         let s = GenSpec::default();
         assert_ne!(g(&s), g(&s));
-        assert!(generate(&pw(4, true, true, true, true, false)).is_err());
-        assert!(generate(&pw(20, false, false, false, false, false)).is_err());
+        assert!(generate(&pw(7, true, true, true, SymbolSet::None, false)).is_err());
+        assert!(generate(&pw(20, false, false, false, SymbolSet::None, false)).is_err());
     }
 
     #[test]

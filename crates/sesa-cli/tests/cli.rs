@@ -2518,7 +2518,7 @@ async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
         "create_secret",
         serde_json::json!({"name":"sw1 admin","username":"admin","purpose":"switch admin",
         "uris":[{"uri":"https://sw1","match":"host"}],"fields":[{"name":"site","value":"dc1"}],
-        "placement":{"org":"acme"},"generate":{"kind":"password","length":32}}),
+        "placement":{"org":"acme"}}),
     )
     .await;
     let r = m.recv().await;
@@ -2531,7 +2531,18 @@ async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
     let entries = ap.inbox_list().await.unwrap();
     assert_eq!(entries.len(), 1);
     let value = stored_value(&env, &entries[0]).await;
+    // No `generate`: default preset strong_shell_safe (32 chars, shell-safe, all classes).
     assert_eq!(value.len(), 32);
+    assert!(!value.starts_with('-'));
+    assert!(
+        value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@%+=_-.,:".contains(c))
+    );
+    assert!(value.chars().any(|c| c.is_ascii_lowercase()));
+    assert!(value.chars().any(|c| c.is_ascii_uppercase()));
+    assert!(value.chars().any(|c| c.is_ascii_digit()));
+    assert!(value.chars().any(|c| "@%+=_-.,:".contains(c)));
     assert!(!r.to_string().contains(&value), "create result leaks");
 
     // usable at once through the secret id and through the grant id; output masked

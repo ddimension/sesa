@@ -184,6 +184,25 @@ pub enum GenKind {
     Uuid,
 }
 
+/// `--gen` value: kind with an optional password preset (`password:strong`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenKindArg {
+    pub kind: GenKind,
+    pub preset: Option<String>,
+}
+
+fn parse_gen_kind(s: &str) -> Result<GenKindArg, String> {
+    let (k, p) = match s.split_once(':') {
+        Some((k, p)) => (k, Some(p.to_owned())),
+        None => (s, None),
+    };
+    let kind = <GenKind as ValueEnum>::from_str(k, true)?;
+    if p.is_some() && kind != GenKind::Password {
+        return Err("a preset only exists for password".into());
+    }
+    Ok(GenKindArg { kind, preset: p })
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
 pub enum ItemTypeArg {
     Login,
@@ -235,10 +254,14 @@ pub struct SecretNewArgs {
     /// Placement hint: folder
     #[arg(long)]
     pub folder: Option<String>,
-    /// Generator
-    #[arg(long = "gen", value_enum, default_value = "password")]
-    pub gen_kind: GenKind,
-    /// Password length (5-128, default 24)
+    /// Generator: password[:PRESET], passphrase, hex, base64, uuid
+    #[arg(long = "gen", alias = "generate", value_name = "KIND", default_value = "password", value_parser = parse_gen_kind)]
+    pub gen_kind: GenKindArg,
+    /// Password preset: strong_shell_safe (default), strong, config_safe, alnum. Also
+    /// `--gen password:PRESET`; explicit flags override the preset
+    #[arg(long, value_name = "PRESET")]
+    pub preset: Option<String>,
+    /// Password length (8-128, default 32)
     #[arg(long)]
     pub length: Option<u8>,
     #[arg(long)]
@@ -247,10 +270,26 @@ pub struct SecretNewArgs {
     pub no_upper: bool,
     #[arg(long)]
     pub no_digits: bool,
-    /// Include special characters (! @ # $ % ^ & *)
+    /// Password symbol set: none, bitwarden (! @ # $ % ^ & *), shell_safe (@ % + = _ - . , :),
+    /// config_safe (_ - .) or custom:CHARS
+    #[arg(long, value_name = "SET")]
+    pub symbols: Option<String>,
+    /// Password: minimum number of lowercase letters
+    #[arg(long, value_name = "N")]
+    pub min_lower: Option<u8>,
+    /// Password: minimum number of uppercase letters
+    #[arg(long, value_name = "N")]
+    pub min_upper: Option<u8>,
+    /// Password: minimum number of digits
+    #[arg(long, value_name = "N")]
+    pub min_digits: Option<u8>,
+    /// Password: minimum number of symbols
+    #[arg(long, value_name = "N")]
+    pub min_symbols: Option<u8>,
+    /// Password: do not require every enabled class to appear
     #[arg(long)]
-    pub symbols: bool,
-    /// Avoid ambiguous characters (I O l 0 1)
+    pub no_require_each_class: bool,
+    /// Avoid ambiguous characters (I l 1 O 0 o |)
     #[arg(long)]
     pub avoid_ambiguous: bool,
     /// Passphrase: number of words (3-20, default 5)

@@ -8,8 +8,8 @@ use sesa_client::SecretValue;
 use sesa_client::proto::SecretStatus;
 use sesa_client::valuefile::{self, Trim};
 use sesa_core::secret::{
-    self, CustomFieldKind, CustomFieldSpec, GenSpec, NewItemKind, NewItemSpec, PlacementHints,
-    SecretSource, SecretTarget, UriMatch, UriSpec,
+    self, CustomFieldKind, CustomFieldSpec, GenSpec, NewItemKind, NewItemSpec, PasswordPreset,
+    PlacementHints, SecretSource, SecretTarget, SymbolSet, UriMatch, UriSpec,
 };
 
 use super::print_json;
@@ -67,17 +67,47 @@ pub fn parse_kv(s: &str, what: &str) -> Res<(String, String)> {
         .ok_or_else(|| CliError::err(format!("{what} needs NAME=VALUE")))
 }
 
+fn password_spec(a: &SecretNewArgs) -> Res<GenSpec> {
+    let bad = |e: sesa_core::secret::SecretError| CliError::err(e.to_string());
+    let preset = match a.preset.as_deref().or(a.gen_kind.preset.as_deref()) {
+        Some(p) => PasswordPreset::parse(p).map_err(bad)?,
+        None => PasswordPreset::StrongShellSafe,
+    };
+    let GenSpec::Password {
+        length,
+        lowercase,
+        uppercase,
+        digits,
+        symbols,
+        avoid_ambiguous,
+        require_each_class,
+        ..
+    } = preset.spec()
+    else {
+        unreachable!("a preset is a password spec")
+    };
+    Ok(GenSpec::Password {
+        length: a.length.unwrap_or(length),
+        lowercase: lowercase && !a.no_lower,
+        uppercase: uppercase && !a.no_upper,
+        digits: digits && !a.no_digits,
+        symbols: match &a.symbols {
+            Some(s) => SymbolSet::parse(s).map_err(bad)?,
+            None => symbols,
+        },
+        avoid_ambiguous: avoid_ambiguous || a.avoid_ambiguous,
+        require_each_class: require_each_class && !a.no_require_each_class,
+        min_lowercase: a.min_lower.unwrap_or(0),
+        min_uppercase: a.min_upper.unwrap_or(0),
+        min_digits: a.min_digits.unwrap_or(0),
+        min_symbols: a.min_symbols.unwrap_or(0),
+    })
+}
+
 /// Generator selected by the flags.
 pub fn gen_spec(a: &SecretNewArgs) -> Res<GenSpec> {
-    let g = match a.gen_kind {
-        GenKind::Password => GenSpec::Password {
-            length: a.length.unwrap_or(24),
-            lowercase: !a.no_lower,
-            uppercase: !a.no_upper,
-            digits: !a.no_digits,
-            symbols: a.symbols,
-            avoid_ambiguous: a.avoid_ambiguous,
-        },
+    let g = match a.gen_kind.kind {
+        GenKind::Password => password_spec(a)?,
         GenKind::Passphrase => GenSpec::Passphrase {
             words: a.words.unwrap_or(5),
             separator: a.separator.clone().unwrap_or_else(|| "-".into()),
@@ -338,7 +368,11 @@ mod tests {
             "40",
             "--no-digits",
             "--symbols",
+            "bitwarden",
             "--avoid-ambiguous",
+            "--no-require-each-class",
+            "--min-symbols",
+            "2",
         ]);
         assert_eq!(
             gen_spec(&a).unwrap(),
@@ -347,8 +381,13 @@ mod tests {
                 lowercase: true,
                 uppercase: true,
                 digits: false,
-                symbols: true,
-                avoid_ambiguous: true
+                symbols: SymbolSet::Bitwarden,
+                avoid_ambiguous: true,
+                require_each_class: false,
+                min_lowercase: 0,
+                min_uppercase: 0,
+                min_digits: 0,
+                min_symbols: 2,
             }
         );
         let a = parse(&[
@@ -372,8 +411,22 @@ mod tests {
         ));
         let a = parse(&["--name", "x", "--gen", "hex", "--bytes", "16"]);
         assert_eq!(gen_spec(&a).unwrap(), GenSpec::Hex { bytes: 16 });
-        let a = parse(&["--name", "x", "--length", "3"]);
+        let a = parse(&["--name", "x", "--length", "7"]);
         assert!(gen_spec(&a).is_err());
+        let a = parse(&["--name", "x", "--gen", "password:alnum", "--length", "12"]);
+        let GenSpec::Password {
+            symbols, length, ..
+        } = gen_spec(&a).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((symbols, length), (SymbolSet::None, 12));
+        let a = parse(&["--name", "x", "--symbols", "custom:#~"]);
+        assert!(matches!(
+            gen_spec(&a).unwrap(),
+            GenSpec::Password { symbols: SymbolSet::Custom(c), .. } if c == "#~"
+        ));
+        assert!(gen_spec(&parse(&["--name", "x", "--preset", "nope"])).is_err());
     }
 
     #[test]

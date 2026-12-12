@@ -155,7 +155,7 @@ async fn create_use_place_new_item() {
     assert!(line.contains("origin: generated"));
     assert!(b.custom_value(item, "sesa_inbox").is_some());
     let value = stored(&b, item, &FieldSelector::Password);
-    assert_eq!(value.len(), 24);
+    assert_eq!(value.len(), 32);
 
     // the agent never sees the value in create/list answers or the audit log
     let list = agent.call(Request::ListSecrets).await;

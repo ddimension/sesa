@@ -113,24 +113,195 @@ impl fmt::Display for SecretOrigin {
 // ---------------------------------------------------------------------------------------------
 // Generator specs
 
-/// How sesa generates a value. Executed by `sesa_backend_sdk::generate` (Bitwarden SDK
-/// generator for `password` and `passphrase`).
+/// Symbol set of a generated password. JSON: `"none"`, `"bitwarden"`, `"shell_safe"`,
+/// `"config_safe"`, `"custom:<chars>"`; legacy booleans are accepted when reading
+/// (`true` = bitwarden, `false` = none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SymbolSet {
+    None,
+    /// `!@#$%^&*` (Bitwarden generator set).
+    Bitwarden,
+    /// `@%+=_-.,:` - needs no quoting in shells and is safe in URLs and most config files.
+    ShellSafe,
+    /// `_-.` - safe almost everywhere.
+    ConfigSafe,
+    /// Own set: printable ASCII, no whitespace, no letters/digits, no duplicates, 1-32 chars.
+    Custom(String),
+}
+
+/// Characters removed by `avoid_ambiguous`.
+pub const AMBIGUOUS_CHARS: &str = "Il1O0o|";
+/// Maximum length of a custom symbol set.
+pub const MAX_CUSTOM_SYMBOLS: usize = 32;
+
+impl SymbolSet {
+    /// The characters of the set (before `avoid_ambiguous`).
+    pub fn chars(&self) -> &str {
+        match self {
+            Self::None => "",
+            Self::Bitwarden => "!@#$%^&*",
+            Self::ShellSafe => "@%+=_-.,:",
+            Self::ConfigSafe => "_-.",
+            Self::Custom(c) => c,
+        }
+    }
+
+    /// Wire/CLI text (`none`, `shell_safe`, `custom:<chars>`, ...).
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::None => "none".into(),
+            Self::Bitwarden => "bitwarden".into(),
+            Self::ShellSafe => "shell_safe".into(),
+            Self::ConfigSafe => "config_safe".into(),
+            Self::Custom(c) => format!("custom:{c}"),
+        }
+    }
+
+    /// Parses the wire/CLI text (also `true`/`false` for the legacy boolean).
+    pub fn parse(t: &str) -> Result<Self, SecretError> {
+        Ok(match t {
+            "none" | "false" => Self::None,
+            "bitwarden" | "true" => Self::Bitwarden,
+            "shell_safe" | "shell-safe" => Self::ShellSafe,
+            "config_safe" | "config-safe" => Self::ConfigSafe,
+            _ => match t.strip_prefix("custom:") {
+                Some(c) => Self::Custom(c.to_owned()),
+                None => {
+                    return bad(
+                        "symbols must be none, bitwarden, shell_safe, config_safe or custom:<chars>",
+                    );
+                }
+            },
+        })
+    }
+
+    fn validate(&self) -> Result<(), SecretError> {
+        if let Self::Custom(c) = self {
+            if c.is_empty() || c.len() > MAX_CUSTOM_SYMBOLS {
+                return bad(format!(
+                    "custom symbols must be 1 to {MAX_CUSTOM_SYMBOLS} characters"
+                ));
+            }
+            if !c
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !b.is_ascii_alphanumeric())
+            {
+                return bad(
+                    "custom symbols must be printable ASCII without spaces, letters or digits",
+                );
+            }
+            let mut seen: Vec<u8> = c.bytes().collect();
+            seen.sort_unstable();
+            seen.dedup();
+            if seen.len() != c.len() {
+                return bad("custom symbols must not contain duplicates");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for SymbolSet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_text())
+    }
+}
+
+impl<'de> Deserialize<'de> for SymbolSet {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Flag(bool),
+            Text(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Flag(true) => Ok(Self::Bitwarden),
+            Raw::Flag(false) => Ok(Self::None),
+            Raw::Text(t) => Self::parse(&t).map_err(|e| serde::de::Error::custom(e.0)),
+        }
+    }
+}
+
+/// Password presets (`generate.preset`); explicit fields override the preset's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordPreset {
+    /// 32 chars, 4 classes, symbols `@%+=_-.,:`, no ambiguous characters (the default).
+    StrongShellSafe,
+    /// 32 chars, 4 classes, symbols `!@#$%^&*`.
+    Strong,
+    /// 32 chars, 4 classes, symbols `_-.`.
+    ConfigSafe,
+    /// 32 chars, letters and digits only.
+    Alnum,
+}
+
+impl PasswordPreset {
+    pub fn parse(t: &str) -> Result<Self, SecretError> {
+        Ok(match t.replace('-', "_").as_str() {
+            "strong_shell_safe" => Self::StrongShellSafe,
+            "strong" => Self::Strong,
+            "config_safe" => Self::ConfigSafe,
+            "alnum" => Self::Alnum,
+            _ => return bad("preset must be strong_shell_safe, strong, config_safe or alnum"),
+        })
+    }
+
+    /// The spec this preset stands for.
+    pub fn spec(self) -> GenSpec {
+        let (symbols, avoid_ambiguous) = match self {
+            Self::StrongShellSafe => (SymbolSet::ShellSafe, true),
+            Self::Strong => (SymbolSet::Bitwarden, false),
+            Self::ConfigSafe => (SymbolSet::ConfigSafe, false),
+            Self::Alnum => (SymbolSet::None, false),
+        };
+        GenSpec::Password {
+            length: 32,
+            lowercase: true,
+            uppercase: true,
+            digits: true,
+            symbols,
+            avoid_ambiguous,
+            require_each_class: true,
+            min_lowercase: 0,
+            min_uppercase: 0,
+            min_digits: 0,
+            min_symbols: 0,
+        }
+    }
+}
+
+/// How sesa generates a value. Executed by `sesa_backend_sdk::generate` (own generator
+/// [`crate::pwgen`] for `password`, Bitwarden SDK generator for `passphrase`).
+///
+/// Reading a `password` spec: fields not given come from `preset` (default
+/// `strong_shell_safe`), so `{"kind":"password"}` is a strong shell-safe password. Writing
+/// always emits the resolved fields (no `preset`). Legacy `symbols: true|false` is accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(from = "GenSpecWire")]
 pub enum GenSpec {
     Password {
-        #[serde(default = "default_pw_len")]
+        /// 8-128.
         length: u8,
-        #[serde(default = "yes")]
         lowercase: bool,
-        #[serde(default = "yes")]
         uppercase: bool,
-        #[serde(default = "yes")]
         digits: bool,
-        #[serde(default)]
-        symbols: bool,
-        #[serde(default)]
+        symbols: SymbolSet,
+        /// Removes `Il1O0o|` from all classes.
         avoid_ambiguous: bool,
+        /// Every enabled class appears at least once.
+        require_each_class: bool,
+        /// Minimum counts per class (0 = no extra minimum).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        min_lowercase: u8,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        min_uppercase: u8,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        min_digits: u8,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        min_symbols: u8,
     },
     Passphrase {
         #[serde(default = "default_words")]
@@ -156,12 +327,112 @@ pub enum GenSpec {
     Uuid,
 }
 
-fn yes() -> bool {
-    true
+fn is_zero(v: &u8) -> bool {
+    *v == 0
 }
-fn default_pw_len() -> u8 {
-    24
+
+/// Deserialization form of [`GenSpec`] (optional password fields + preset).
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum GenSpecWire {
+    Password {
+        #[serde(default)]
+        preset: Option<PasswordPreset>,
+        length: Option<u8>,
+        lowercase: Option<bool>,
+        uppercase: Option<bool>,
+        digits: Option<bool>,
+        symbols: Option<SymbolSet>,
+        avoid_ambiguous: Option<bool>,
+        require_each_class: Option<bool>,
+        min_lowercase: Option<u8>,
+        min_uppercase: Option<u8>,
+        min_digits: Option<u8>,
+        min_symbols: Option<u8>,
+    },
+    Passphrase {
+        #[serde(default = "default_words")]
+        words: u8,
+        #[serde(default = "default_sep")]
+        separator: String,
+        #[serde(default)]
+        capitalize: bool,
+        #[serde(default)]
+        include_number: bool,
+    },
+    Hex {
+        #[serde(default = "default_bytes")]
+        bytes: u16,
+    },
+    Base64 {
+        #[serde(default = "default_bytes")]
+        bytes: u16,
+    },
+    Uuid,
 }
+
+impl From<GenSpecWire> for GenSpec {
+    fn from(w: GenSpecWire) -> Self {
+        match w {
+            GenSpecWire::Password {
+                preset,
+                length,
+                lowercase,
+                uppercase,
+                digits,
+                symbols,
+                avoid_ambiguous,
+                require_each_class,
+                min_lowercase,
+                min_uppercase,
+                min_digits,
+                min_symbols,
+            } => {
+                let Self::Password {
+                    length: l0,
+                    lowercase: lo0,
+                    uppercase: up0,
+                    digits: d0,
+                    symbols: s0,
+                    avoid_ambiguous: a0,
+                    require_each_class: r0,
+                    ..
+                } = preset.unwrap_or(PasswordPreset::StrongShellSafe).spec()
+                else {
+                    unreachable!("a preset is a password spec")
+                };
+                Self::Password {
+                    length: length.unwrap_or(l0),
+                    lowercase: lowercase.unwrap_or(lo0),
+                    uppercase: uppercase.unwrap_or(up0),
+                    digits: digits.unwrap_or(d0),
+                    symbols: symbols.unwrap_or(s0),
+                    avoid_ambiguous: avoid_ambiguous.unwrap_or(a0),
+                    require_each_class: require_each_class.unwrap_or(r0),
+                    min_lowercase: min_lowercase.unwrap_or(0),
+                    min_uppercase: min_uppercase.unwrap_or(0),
+                    min_digits: min_digits.unwrap_or(0),
+                    min_symbols: min_symbols.unwrap_or(0),
+                }
+            }
+            GenSpecWire::Passphrase {
+                words,
+                separator,
+                capitalize,
+                include_number,
+            } => Self::Passphrase {
+                words,
+                separator,
+                capitalize,
+                include_number,
+            },
+            GenSpecWire::Hex { bytes } => Self::Hex { bytes },
+            GenSpecWire::Base64 { bytes } => Self::Base64 { bytes },
+            GenSpecWire::Uuid => Self::Uuid,
+        }
+    }
+}
+
 fn default_words() -> u8 {
     5
 }
@@ -173,15 +444,9 @@ fn default_bytes() -> u16 {
 }
 
 impl Default for GenSpec {
+    /// Preset `strong_shell_safe`.
     fn default() -> Self {
-        Self::Password {
-            length: default_pw_len(),
-            lowercase: true,
-            uppercase: true,
-            digits: true,
-            symbols: false,
-            avoid_ambiguous: false,
-        }
+        PasswordPreset::StrongShellSafe.spec()
     }
 }
 
@@ -195,25 +460,104 @@ fn bad<T>(m: impl Into<String>) -> Result<T, SecretError> {
     Err(SecretError(m.into()))
 }
 
+/// Minimum password length.
+pub const MIN_PASSWORD_LEN: u8 = 8;
+/// Maximum password length.
+pub const MAX_PASSWORD_LEN: u8 = 128;
+
+/// One character class of a password plan: alphabet (after `avoid_ambiguous`) and the minimum
+/// number of characters that must come from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassPlan {
+    pub alphabet: Vec<u8>,
+    pub min: usize,
+}
+
 impl GenSpec {
-    /// Checks bounds (Bitwarden clients: password 5..=128, passphrase 3..=20 words).
-    pub fn validate(&self) -> Result<(), SecretError> {
-        match self {
-            Self::Password {
-                length,
-                lowercase,
-                uppercase,
-                digits,
-                symbols,
-                ..
-            } => {
-                if !(5..=128).contains(length) {
-                    return bad("password length must be between 5 and 128");
-                }
-                if !(*lowercase || *uppercase || *digits || *symbols) {
-                    return bad("password needs at least one character class");
-                }
+    /// Resolves a password spec into its classes (validating it); `None` for other kinds.
+    pub fn password_plan(&self) -> Option<Result<(usize, Vec<ClassPlan>), SecretError>> {
+        let Self::Password {
+            length,
+            lowercase,
+            uppercase,
+            digits,
+            symbols,
+            avoid_ambiguous,
+            require_each_class,
+            min_lowercase,
+            min_uppercase,
+            min_digits,
+            min_symbols,
+        } = self
+        else {
+            return None;
+        };
+        Some((|| {
+            if !(MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(length) {
+                return bad(format!(
+                    "password length must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN}"
+                ));
             }
+            symbols.validate()?;
+            let has_symbols = *symbols != SymbolSet::None;
+            let defs: [(&str, bool, String, u8); 4] = [
+                (
+                    "lowercase",
+                    *lowercase,
+                    "abcdefghijklmnopqrstuvwxyz".into(),
+                    *min_lowercase,
+                ),
+                (
+                    "uppercase",
+                    *uppercase,
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(),
+                    *min_uppercase,
+                ),
+                ("digits", *digits, "0123456789".into(), *min_digits),
+                (
+                    "symbols",
+                    has_symbols,
+                    symbols.chars().to_owned(),
+                    *min_symbols,
+                ),
+            ];
+            let mut classes = Vec::new();
+            let mut total = 0usize;
+            for (name, on, chars, explicit) in defs {
+                if !on {
+                    if explicit > 0 {
+                        return bad(format!("min_{name} given but the class {name} is disabled"));
+                    }
+                    continue;
+                }
+                let alphabet: Vec<u8> = chars
+                    .bytes()
+                    .filter(|b| !*avoid_ambiguous || !AMBIGUOUS_CHARS.as_bytes().contains(b))
+                    .collect();
+                if alphabet.is_empty() {
+                    return bad(format!("class {name} is empty after avoid_ambiguous"));
+                }
+                let min = usize::from(explicit).max(usize::from(*require_each_class));
+                total += min;
+                classes.push(ClassPlan { alphabet, min });
+            }
+            if classes.is_empty() {
+                return bad("password needs at least one character class");
+            }
+            if total > usize::from(*length) {
+                return bad("the minimum character counts exceed the password length");
+            }
+            Ok((usize::from(*length), classes))
+        })())
+    }
+
+    /// Checks bounds (password 8..=128 with consistent classes/minimums, passphrase 3..=20
+    /// words).
+    pub fn validate(&self) -> Result<(), SecretError> {
+        if let Some(r) = self.password_plan() {
+            return r.map(|_| ());
+        }
+        match self {
             Self::Passphrase {
                 words, separator, ..
             } => {
@@ -224,23 +568,48 @@ impl GenSpec {
                     return bad("passphrase separator must be 1 to 4 characters");
                 }
             }
-            Self::Hex { bytes } | Self::Base64 { bytes } => {
-                if !(8..=1024).contains(bytes) {
-                    return bad("bytes must be between 8 and 1024");
-                }
+            Self::Hex { bytes } | Self::Base64 { bytes } if !(8..=1024).contains(bytes) => {
+                return bad("bytes must be between 8 and 1024");
             }
-            Self::Uuid => {}
+            _ => {}
         }
         Ok(())
     }
 
-    /// Short description for audit/inbox (`password(24)`, `hex(32)`), no values.
+    /// Human-readable summary for approval/inbox texts and the audit, never a value
+    /// (`password, 32 chars, 4 classes, shell-safe symbols, no ambiguous characters`).
     pub fn describe(&self) -> String {
         match self {
-            Self::Password { length, .. } => format!("password({length})"),
-            Self::Passphrase { words, .. } => format!("passphrase({words})"),
-            Self::Hex { bytes } => format!("hex({bytes})"),
-            Self::Base64 { bytes } => format!("base64({bytes})"),
+            Self::Password {
+                length,
+                symbols,
+                avoid_ambiguous,
+                require_each_class,
+                ..
+            } => {
+                let n = self
+                    .password_plan()
+                    .and_then(|r| r.ok())
+                    .map_or(0, |(_, c)| c.len());
+                let sym = match symbols {
+                    SymbolSet::None => "no symbols".to_owned(),
+                    SymbolSet::Bitwarden => "symbols !@#$%^&*".into(),
+                    SymbolSet::ShellSafe => "shell-safe symbols".into(),
+                    SymbolSet::ConfigSafe => "config-safe symbols".into(),
+                    SymbolSet::Custom(c) => format!("custom symbols {c}"),
+                };
+                let mut t = format!("password, {length} chars, {n} classes, {sym}");
+                if *require_each_class {
+                    t.push_str(", each class required");
+                }
+                if *avoid_ambiguous {
+                    t.push_str(", no ambiguous characters");
+                }
+                t
+            }
+            Self::Passphrase { words, .. } => format!("passphrase, {words} words"),
+            Self::Hex { bytes } => format!("hex, {bytes} bytes"),
+            Self::Base64 { bytes } => format!("base64, {bytes} bytes"),
             Self::Uuid => "uuid".into(),
         }
     }
@@ -851,7 +1220,7 @@ mod tests {
         assert!(GenSpec::default().validate().is_ok());
         let mut s = GenSpec::default();
         if let GenSpec::Password { length, .. } = &mut s {
-            *length = 4;
+            *length = 7;
         }
         assert!(s.validate().is_err());
         assert!(
@@ -860,8 +1229,13 @@ mod tests {
                 lowercase: false,
                 uppercase: false,
                 digits: false,
-                symbols: false,
-                avoid_ambiguous: false
+                symbols: SymbolSet::None,
+                avoid_ambiguous: false,
+                require_each_class: true,
+                min_lowercase: 0,
+                min_uppercase: 0,
+                min_digits: 0,
+                min_symbols: 0,
             }
             .validate()
             .is_err()
