@@ -4,6 +4,7 @@
   import { clean } from '../lib/format';
   import ApprovalsPage from './ApprovalsPage.svelte';
   import ActivityPage from './ActivityPage.svelte';
+  import StatusPage from './StatusPage.svelte';
   import InboxPage from './InboxPage.svelte';
   import GrantsPage from './GrantsPage.svelte';
   import AgentsPage from './AgentsPage.svelte';
@@ -15,6 +16,7 @@
 
   const pages = [
     { id: 'approvals', label: 'Approvals' },
+    { id: 'status', label: 'Status' },
     { id: 'inbox', label: 'Inbox' },
     { id: 'grants', label: 'Grants' },
     { id: 'agents', label: 'Agents' },
@@ -27,6 +29,14 @@
   const initial = q.has('mock') ? q.get('page') : null;
   // svelte-ignore state_referenced_locally
   let page = $state(pages.some((p) => p.id === initial) ? (initial as string) : 'approvals');
+  // Activity filter set by a problem counter of the status page (see lib/status.ts); the mock
+  // harness can preset it with `?filter=denied`.
+  // svelte-ignore state_referenced_locally
+  let activityFilter = $state<string | null>(q.has('mock') ? q.get('filter') : null);
+  function openActivity(filter: string | null) {
+    activityFilter = filter;
+    page = 'activity';
+  }
   let startError = $state<string | null>(null);
 
   let restarting = $state(false);
@@ -104,8 +114,10 @@
       <ApprovalsPage {api} {store} />
     {:else if page === 'inbox'}
       <InboxPage {api} {store} />
+    {:else if page === 'status'}
+      <StatusPage {api} {store} onActivity={openActivity} />
     {:else if page === 'activity'}
-      <ActivityPage {store} />
+      <ActivityPage {store} filter={activityFilter} onClear={() => (activityFilter = null)} />
     {:else if page === 'grants'}
       <GrantsPage {api} />
     {:else if page === 'agents'}

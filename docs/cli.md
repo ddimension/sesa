@@ -40,7 +40,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 
 | Command | Description |
 |---|---|
-| `status` | accounts with state, number of pending requests |
+| `status [--verbose] [--window 1h\|24h\|7d]` | accounts with state, number of pending requests. `--verbose`: sections Daemon (version, uptime, socket, config), Accounts (server, auth, state, last sync, live notifications, last error), Relays (trust, connected, last seen), Active agents, Counters of the window (deliveries and problems, default 24h) and Endpoints (ssh-agent, credential helpers, pending, inbox). `--json`: the full status report with stable field names for monitoring ([interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) plus the legacy key `pending`. Without both flags the output is the short table as before. |
 | `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it |
 | `lock [account]` | lock one or all accounts |
 | `daemon status` | whether `sesad` runs, its pid and version; warns if the version differs from this `sesa` (exit 4 if not running; `--json`: `running`, `pid`, `daemon_version`, `installed_version`, `mismatch`) |

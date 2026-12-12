@@ -237,6 +237,7 @@ pub fn run(background: bool) {
             commands::approval_context,
             commands::decide,
             commands::ssh_agent_info,
+            commands::status_report,
             commands::decide_send,
             commands::list_sends,
             commands::revoke_send,

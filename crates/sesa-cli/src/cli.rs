@@ -69,8 +69,16 @@ fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     // ---- approver ----
-    /// Show accounts with their state and the number of pending requests
-    Status,
+    /// Show accounts with their state and the number of pending requests (`--verbose`: daemon,
+    /// relays, agents, counters, endpoints; `--json`: the full report for monitoring)
+    Status {
+        /// Human-readable report: daemon, accounts, relays, agents, counters and endpoints
+        #[arg(long, short = 'v')]
+        verbose: bool,
+        /// Window of the counters: 1h, 24h or 7d (with --verbose or --json; default 24h)
+        #[arg(long, value_name = "WINDOW", value_parser = ["1h", "24h", "7d"])]
+        window: Option<String>,
+    },
     /// Log in to / unlock an account (prompts for master password, TOTP, browser)
     Login(LoginArgs),
     /// Unlock a locked account: quick unlock (PIN, polkit, fingerprint) if available, else the

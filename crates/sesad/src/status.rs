@@ -1,0 +1,149 @@
+//! Status report for the status page and `sesa status --verbose/--json` (approver only).
+//!
+//! Everything is read from in-memory state or the SQLite store; the counters come from the
+//! incremental [`crate::stats::Stats`] (no audit scan). Sync and notification state is asked
+//! from the backends and never contains secrets.
+
+use chrono::Duration;
+use sesa_core::config::AuthMethod;
+use sesa_core::model::HOST_ANY;
+use sesa_ipc::proto::{
+    AccountReport, AgentReport, CountersReport, DaemonReport, EndpointsReport, PROTOCOL_VERSION,
+    RelayReport, Response, SshEndpointReport, StatusReport, StatusWindow,
+};
+
+use crate::{Inner, internal};
+
+/// An agent counts as active when it has an open connection or a delivery this recently.
+pub const ACTIVE_AGENT_MINUTES: i64 = 15;
+
+impl Inner {
+    pub(crate) async fn status_report(
+        self: &std::sync::Arc<Self>,
+        window: StatusWindow,
+    ) -> Response {
+        let now = self.clock.now();
+        let cfg = self.cfg();
+
+        let mut accounts = Vec::new();
+        for (account, e) in self.accounts.all() {
+            let info = e.backend.sync_info().await;
+            let auth = match e.cfg.auth {
+                Some(AuthMethod::Sso) => "sso",
+                Some(AuthMethod::Password) => "password",
+                Some(AuthMethod::ApiKey) => "api_key",
+                None if e.instance.sso => "sso",
+                None => "password",
+            };
+            accounts.push(AccountReport {
+                quick_unlock: self.quick_info(&account).await,
+                account,
+                instance: e.instance.id.clone(),
+                instance_url: e.instance.url.clone(),
+                auth: auth.to_owned(),
+                status: e.backend.status().await,
+                last_sync: info.last_sync,
+                notifications: info.notifications,
+                last_error: info.last_error,
+                unlock_methods: e.cfg.unlock.clone(),
+            });
+        }
+
+        let records = match self.store.agents() {
+            Ok(a) => a,
+            Err(e) => return internal(&e),
+        };
+        let grants = match self.store.active_grants() {
+            Ok(g) => g,
+            Err(e) => return internal(&e),
+        };
+        let mut relays = Vec::new();
+        let mut agents = Vec::new();
+        let recent = now - Duration::minutes(ACTIVE_AGENT_MINUTES);
+        for a in records {
+            if let Some(r) = &a.relay {
+                let act = self.activity.relay(a.id);
+                relays.push(RelayReport {
+                    id: a.id,
+                    host: r.host.clone(),
+                    user: r.user.clone(),
+                    machine_id: r.machine_id.clone(),
+                    trust: r.trust.map_or("legacy", |t| t.as_str()).to_owned(),
+                    connected: act.open > 0,
+                    open_connections: act.open,
+                    last_seen: act.last_seen,
+                    reported_desktop_id: act.reported_desktop,
+                });
+                continue;
+            }
+            let act = self.activity.agent(a.id);
+            let last_access = self.audit.stats.last_access(a.id);
+            if act.open == 0 && !last_access.is_some_and(|t| t >= recent) {
+                continue;
+            }
+            agents.push(AgentReport {
+                id: a.id,
+                name: a.display_name.clone(),
+                open_connections: act.open,
+                last_access,
+                lease_expires_at: a.lease_expires_at,
+                lease_active: a.lease_expires_at > now,
+                active_grants: u32::try_from(grants.iter().filter(|g| g.agent_id == a.id).count())
+                    .unwrap_or(u32::MAX),
+                relay_host: a.bindings.host.clone().filter(|h| h != HOST_ANY),
+            });
+        }
+        relays.sort_by(|a, b| a.host.cmp(&b.host).then(a.user.cmp(&b.user)));
+        agents.sort_by(|a, b| b.last_access.cmp(&a.last_access).then(a.name.cmp(&b.name)));
+
+        let identities = self.ssh_identity_count().await;
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let endpoints = EndpointsReport {
+            ssh_agent: SshEndpointReport {
+                enabled: cfg.ssh_agent.enabled,
+                running: self.ssh.socket().is_some(),
+                socket: self
+                    .ssh
+                    .socket()
+                    .unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket))
+                    .display()
+                    .to_string(),
+                identities: count(identities),
+            },
+            docker_entries: count(cfg.credential_helpers.docker.len()),
+            git_entries: count(cfg.credential_helpers.git.len()),
+            pending_approvals: count(self.broker.list().len()),
+            inbox: count(
+                self.secrets
+                    .all()
+                    .iter()
+                    .filter(|e| e.inbox.is_some())
+                    .count(),
+            ),
+        };
+
+        let uptime = (now - self.started_at).num_seconds().max(0);
+        let counters: CountersReport = self.audit.stats.counters(window, now);
+        Response::StatusReport {
+            report: Box::new(StatusReport {
+                generated_at: now,
+                daemon: DaemonReport {
+                    version: self.version.clone(),
+                    protocol_version: PROTOCOL_VERSION,
+                    pid: std::process::id(),
+                    started_at: self.started_at,
+                    uptime_secs: uptime.unsigned_abs(),
+                    socket: self.daemon_socket.display().to_string(),
+                    config_path: self.config_path.as_ref().map(|p| p.display().to_string()),
+                    desktop_id: self.desktop_id.clone(),
+                    hostname: self.hostname.clone(),
+                },
+                accounts,
+                relays,
+                agents,
+                counters,
+                endpoints,
+            }),
+        }
+    }
+}

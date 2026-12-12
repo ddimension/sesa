@@ -399,6 +399,7 @@ impl Inner {
                         gid,
                         &p.ctx.req.mapping,
                         caller,
+                        crate::access::Via::of(p.ctx.req.mode, false),
                     )
                     .await
                 };

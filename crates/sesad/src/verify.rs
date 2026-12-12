@@ -432,9 +432,15 @@ impl Inner {
         }
         audit(
             format!(
-                "outcome={} {}",
+                "outcome={} {}{}",
                 if matched { "match" } else { "no_match" },
-                v.audit_label()
+                v.audit_label(),
+                // The compare limit was exceeded and an approver confirmed the warning.
+                if v.many_compares {
+                    " many_compares=1"
+                } else {
+                    ""
+                }
             ),
             Some(grant.id),
         );

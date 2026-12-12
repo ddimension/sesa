@@ -4,7 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Done
 
-Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) I1 (new folders/collections while placing, always confirm for items and grants, [ADR 0020](adr/0020-always-confirm-and-placement-targets.md)) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). Details: [CHANGELOG](../CHANGELOG.md).
+Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`) I1 (new folders/collections while placing, always confirm for items and grants, [ADR 0020](adr/0020-always-confirm-and-placement-targets.md)) G2 (status page in the GUI and `sesa status --verbose/--json`) and A1 (compare without reveal `verify_secret`, stable `secret_id`s, picker for items that are not found, search scope as warning, [ADR 0019](adr/0019-verify-and-secret-ids.md)). Details: [CHANGELOG](../CHANGELOG.md).
 
 ## Platforms (agreed 2026-12-11, not started)
 
@@ -38,7 +38,7 @@ Open before M1/W2: build and test machines (macOS and Windows hosts or CI runner
 ## Relay follow-ups
 
 - **R1a (done):** several admins on one remote account, relay trust levels, UID-independent forward path ([ADR 0018](adr/0018-multi-desktop-relay-and-trust.md)).
-- **R1b (pending), R1c (pending):** see the agreed plan.
+- **R1b (pending), R1c (pending):** see the agreed plan. R1b (remote server management) will add its controls to the Status page (G2): the relay rows there are the place for install/update/restart actions of the remote `sesad --relay`.
 
 ## Backlog (not approved)
 

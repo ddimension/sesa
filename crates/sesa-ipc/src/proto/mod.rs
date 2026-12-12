@@ -375,6 +375,193 @@ pub struct AccountStatus {
     pub unlock_methods: Vec<UnlockMethod>,
 }
 
+/// Window of the status counters (`Request::StatusReport`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusWindow {
+    #[serde(rename = "1h")]
+    Hour,
+    #[default]
+    #[serde(rename = "24h")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+}
+
+impl StatusWindow {
+    pub const ALL: [Self; 3] = [Self::Hour, Self::Day, Self::Week];
+
+    pub fn secs(self) -> i64 {
+        match self {
+            Self::Hour => 3600,
+            Self::Day => 24 * 3600,
+            Self::Week => 7 * 24 * 3600,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hour => "1h",
+            Self::Day => "24h",
+            Self::Week => "7d",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|w| w.as_str() == s)
+    }
+}
+
+/// Daemon facts of the status report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonReport {
+    pub version: String,
+    pub protocol_version: u32,
+    pub pid: u32,
+    pub started_at: DateTime<Utc>,
+    pub uptime_secs: u64,
+    pub socket: String,
+    /// Configuration file the daemon reloads on SIGHUP; `None` = started without one.
+    #[serde(default)]
+    pub config_path: Option<String>,
+    /// Stable id of this daemon for relays (ADR 0018).
+    pub desktop_id: String,
+    #[serde(default)]
+    pub hostname: Option<String>,
+}
+
+/// One account in the status report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountReport {
+    pub account: AccountId,
+    pub instance: InstanceId,
+    pub instance_url: String,
+    /// `password`, `sso` or `api_key`.
+    pub auth: String,
+    pub status: BackendStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_unlock: Option<QuickUnlockInfo>,
+    /// Last successful sync; `None` while locked or when the backend does not report it.
+    #[serde(default)]
+    pub last_sync: Option<DateTime<Utc>>,
+    pub notifications: sesa_backend::NotificationsState,
+    /// Last sync / notification error (short, no secrets).
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Unlock methods allowed for a full unlock, in the order offered.
+    #[serde(default)]
+    pub unlock_methods: Vec<UnlockMethod>,
+}
+
+/// A paired relay (remote host) in the status report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayReport {
+    pub id: AgentId,
+    pub host: String,
+    pub user: String,
+    pub machine_id: String,
+    /// `shared`, `personal` or `legacy` (paired before trust levels existed; behaves as personal).
+    pub trust: String,
+    /// At least one forwarded connection is open.
+    pub connected: bool,
+    pub open_connections: u32,
+    /// Last request or connection change through this relay (since the daemon started).
+    #[serde(default)]
+    pub last_seen: Option<DateTime<Utc>>,
+    /// Desktop id the relay reported on its last connection (unverified).
+    #[serde(default)]
+    pub reported_desktop_id: Option<String>,
+}
+
+/// An agent that is active now (open connection or access within the last 15 minutes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub id: AgentId,
+    pub name: String,
+    pub open_connections: u32,
+    /// Last delivery to this agent (from the audit log, at most 7 days back).
+    #[serde(default)]
+    pub last_access: Option<DateTime<Utc>>,
+    pub lease_expires_at: DateTime<Utc>,
+    pub lease_active: bool,
+    pub active_grants: u32,
+    /// Host of the relay the agent was paired through, if any.
+    #[serde(default)]
+    pub relay_host: Option<String>,
+}
+
+/// Deliveries per kind within a window. `files` is a subset of `access` and `run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryCounts {
+    /// Values returned to the caller (`reveal`, and uses without a recorded mode).
+    pub access: u64,
+    /// Uses injected into a command (`sesa run`, exec mode).
+    pub run: u64,
+    pub ssh_sign: u64,
+    /// docker / git credential helper `get` requests answered with a credential.
+    pub credential_helper: u64,
+    /// Compares (`sesa verify`) that completed with `match` or `no_match`.
+    pub verify: u64,
+    /// Sends created for third parties.
+    pub send: u64,
+    /// Access deliveries that carried at least one attachment (subset of access/run).
+    pub files: u64,
+}
+
+/// Problem events within a window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProblemCounts {
+    /// Denied by policy, by the approver, or an unusable ssh / helper request.
+    pub denied: u64,
+    pub timed_out: u64,
+    /// Failures: verify, ssh signing or credential helper errors.
+    pub errors: u64,
+    pub relay_bypass_rejected: u64,
+    pub mirror_failed: u64,
+    /// Verifies that exceeded the compare rate limit and needed a confirmation.
+    pub rate_limited: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountersReport {
+    pub window: StatusWindow,
+    /// Start of the window (minute resolution).
+    pub since: DateTime<Utc>,
+    pub deliveries: DeliveryCounts,
+    pub problems: ProblemCounts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshEndpointReport {
+    pub enabled: bool,
+    pub running: bool,
+    pub socket: String,
+    pub identities: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointsReport {
+    pub ssh_agent: SshEndpointReport,
+    /// Configured `[[credential_helpers.docker]]` entries.
+    pub docker_entries: u32,
+    /// Configured `[[credential_helpers.git]]` entries.
+    pub git_entries: u32,
+    pub pending_approvals: u32,
+    pub inbox: u32,
+}
+
+/// Answer of [`Request::StatusReport`] (approver only). Field names are stable: monitoring
+/// scripts read them through `sesa status --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusReport {
+    pub generated_at: DateTime<Utc>,
+    pub daemon: DaemonReport,
+    pub accounts: Vec<AccountReport>,
+    pub relays: Vec<RelayReport>,
+    pub agents: Vec<AgentReport>,
+    pub counters: CountersReport,
+    pub endpoints: EndpointsReport,
+}
+
 /// Quick unlock state of one account (ADR 0010). Never contains key material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickUnlockInfo {
@@ -1363,6 +1550,11 @@ pub enum Request {
         account: Option<AccountId>,
     },
     Status,
+    /// Full status report for the status page and `sesa status --verbose/--json`.
+    StatusReport {
+        #[serde(default)]
+        window: Option<StatusWindow>,
+    },
     LoginStart {
         account: AccountId,
     },
@@ -1584,6 +1776,7 @@ impl Request {
             Self::InboxDiscard { .. } => "inbox_discard",
             Self::PlacementOptions { .. } => "placement_options",
             Self::Status => "status",
+            Self::StatusReport { .. } => "status_report",
             Self::LoginStart { .. } => "login_start",
             Self::LoginInput { .. } => "login_input",
             Self::Lock { .. } => "lock",
@@ -1792,6 +1985,9 @@ pub enum Response {
     Status {
         accounts: Vec<AccountStatus>,
     },
+    StatusReport {
+        report: Box<StatusReport>,
+    },
     LoginPrompt {
         session: Uuid,
         kind: LoginPromptKind,
@@ -1927,6 +2123,7 @@ impl Response {
             Self::Paired { .. } => "paired",
             Self::Desktop { .. } => "desktop",
             Self::Status { .. } => "status",
+            Self::StatusReport { .. } => "status_report",
             Self::LoginPrompt { .. } => "login_prompt",
             Self::QuickUnlock { .. } => "quick_unlock",
             Self::Pending { .. } => "pending",

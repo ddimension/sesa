@@ -242,6 +242,19 @@ url_to_agent = false    # default false: the URL goes only to the approver
 - **Keyring:** the remember token is stored in the Secret Service (service `sesa`, key `remember-token:<instance>:<account>`). Without a keyring (headless) it falls back to `devices/<account>.json` with a log warning; an existing file token is migrated and the file copy removed after a successful write. `SESA_KEYRING=off` forces the file (used by the e2e script).
 - Token requests are logged (`token request`, grant type only) to make "no login needed" testable.
 
+## Status and monitoring (G2)
+
+`sesa status --verbose` (or the **Status** page of the GUI, refreshed every 5 s) shows the daemon (version, uptime), accounts (state, last sync, live notifications connection, last sync error), relays, active agents, counters for 1 h / 24 h / 7 d and the endpoints. For monitoring use the JSON form:
+
+```sh
+sesa status --json --window 1h | jq '{unlocked: [.accounts[] | select(.status == "unlocked") | .account],
+  stale: [.accounts[] | select(.status == "unlocked" and .notifications != "connected") | .account],
+  errors: [.accounts[] | select(.last_error != null) | .last_error],
+  denied: .counters.problems.denied, bypass: .counters.problems.relay_bypass_rejected}'
+```
+
+The command needs the approver key (same user) and exits 4 when the daemon is not running. Useful checks: an unlocked account with `notifications != "connected"` for longer than a few minutes (no live updates, revocations in the vault are only noticed at the next sync); `counters.problems.relay_bypass_rejected > 0` (something tried to use the forwarded socket without a relay); `mirror_failed > 0`; `endpoints.pending_approvals` staying above 0 (nobody approving). The counters come from the audit log (`audit.jsonl`, last 7 days) and survive daemon restarts; connection data (open connections, relay last seen) restarts empty. Details and field list: [interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2).
+
 ## Remote relay (P3.1)
 
 Relay mode runs on a remote host and forwards agent connections to the laptop daemon over an SSH-forwarded socket; setup and troubleshooting: [integration/remote-ssh.md](integration/remote-ssh.md), design: [ADR 0016](adr/0016-ssh-relay.md), [ADR 0018](adr/0018-multi-desktop-relay-and-trust.md).

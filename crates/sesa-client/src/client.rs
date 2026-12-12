@@ -985,6 +985,17 @@ impl Client {
         }
     }
 
+    /// Full status report (approver); `window` selects the counters window (default 24 h).
+    pub async fn status_report(
+        &self,
+        window: Option<sesa_ipc::proto::StatusWindow>,
+    ) -> Result<sesa_ipc::proto::StatusReport> {
+        match self.call(Request::StatusReport { window }).await? {
+            Response::StatusReport { report } => Ok(*report),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
     /// Starts a login; prompts arrive on the returned stream (all with the request id).
     pub async fn login_start(&self, account: AccountId) -> Result<LoginStream> {
         let stream = self.call_stream(Request::LoginStart { account }).await?;

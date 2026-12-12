@@ -263,6 +263,10 @@ fn requests() -> Vec<Request> {
             request_id: RequestId::new(),
         },
         Request::Status,
+        Request::StatusReport { window: None },
+        Request::StatusReport {
+            window: Some(StatusWindow::Week),
+        },
         Request::LoginStart {
             account: "alice".into(),
         },

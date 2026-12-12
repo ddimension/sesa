@@ -200,6 +200,24 @@ probe() {
 check "mirror field agent_e2e-agent_<grant uuid> (format sesa/1) status: active" probe active
 
 
+# 6b. status report (G2): `sesa status --json` has the documented fields, the counters rise after a
+# further (grant-covered) access, `--verbose` prints the sections. No values involved.
+# (The container has no python3/jq: the JSON is compacted and matched with grep/sed.)
+st_load() { "$SESA" status --json --window 1h 2>"$W/status.err" | tr -d ' \n' >"$W/status.json"; }
+st_run() { sed -n 's/.*"deliveries":{[^}]*"run":\([0-9]*\).*/\1/p' "$W/status.json"; }
+st_load
+check "status --json: report fields present" bash -c "for k in generated_at daemon accounts relays agents counters endpoints pending version started_at socket deliveries problems ssh_agent; do grep -q \"\\\"\$k\\\":\" '$W/status.json' || { echo missing \$k; exit 1; }; done"
+check "status --json: alice unlocked with a last sync time" bash -c "grep -o '{[^{}]*\"account\":\"alice\"[^{}]*}' '$W/status.json' | grep '\"status\":\"unlocked\"' | grep -q '\"last_sync\":\"'"
+check "status --json: notifications state is reported" bash -c "grep -qE '\"notifications\":\"(connected|reconnecting|off)\"' '$W/status.json'"
+check "status --json: the e2e agent is active" bash -c "grep -q '\"name\":\"e2e-agent\"' '$W/status.json'"
+RUN0="$(st_run)"
+run_covered() { "$SESA" run --item 'DB prod (test)' --map DB_USER=username --reason e2e -- true >"$W/run-st.out" 2>"$W/run-st.err"; }
+check "a grant-covered run after the first status call" run_covered
+st_load
+check "status counters: run deliveries increased ($RUN0 -> $(st_run))" bash -c "[ -n '$RUN0' ] && [ \"$(st_run)\" -gt '$RUN0' ]"
+check "status --verbose prints the sections" bash -c "'$SESA' status --verbose | grep -q '^Daemon' && '$SESA' status --verbose | grep -q '^Counters (last 24h' && '$SESA' status --verbose | grep -q '^Endpoints'"
+check "status output has no secret values" bash -c "! grep -q \"$ALICE_PW\\|s3cret-Dummy-pw\\|bob-Dummy-pw-1\" '$W/status.json'"
+
 # ---------------- sshpass / multi-item / render / pty (P2.6c) ----------------
 SSH_PW="$(envval SSH_TEST_PASSWORD)"; SSH_PW="${SSH_PW:-sesa-ssh-dummy-pw-1}"   # dummy; item testenv-ssh
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 18022"

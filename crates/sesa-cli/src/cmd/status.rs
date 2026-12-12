@@ -1,0 +1,406 @@
+//! `sesa status [--verbose] [--json] [--window W]`.
+//!
+//! Without `--verbose` the output is the classic short account table (JSON: `accounts` and
+//! `pending`). With `--verbose` the daemon's status report is printed in sections; with
+//! `--json` the full report is printed (stable field names, see `docs/design/interfaces.md`),
+//! plus the legacy `pending` key.
+
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Utc};
+use sesa_client::proto::{StatusReport, StatusWindow};
+use sesa_client::{BackendStatus, NotificationsState};
+
+use super::print_json;
+use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
+use crate::fmt::{table, ts};
+
+pub async fn run(ctx: &Ctx, verbose: bool, window: Option<String>) -> Res<u8> {
+    if !verbose && !ctx.json {
+        return super::approver::status(ctx).await;
+    }
+    let window = window
+        .map(|w| StatusWindow::parse(&w).ok_or_else(|| CliError::err(format!("bad window {w}"))))
+        .transpose()?;
+    let c = ctx.approver().await?;
+    let report = c.status_report(window).await?;
+    if ctx.json {
+        let mut v = serde_json::to_value(&report).map_err(|e| CliError::err(e.to_string()))?;
+        if let Some(o) = v.as_object_mut() {
+            // Legacy key of the short JSON output.
+            o.insert("pending".into(), report.endpoints.pending_approvals.into());
+        }
+        return print_json(&v);
+    }
+    print!("{}", render(&report));
+    Ok(EXIT_OK)
+}
+
+/// `3 h 12 min`, `45 s`, ...
+pub fn duration_label(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{secs} s"),
+        (0, 0, m) => format!("{m} min"),
+        (0, h, m) => format!("{h} h {m} min"),
+        (d, h, _) => format!("{d} d {h} h"),
+    }
+}
+
+/// How long ago `t` was, relative to `now` (`3 min ago`); `never` for `None`.
+pub fn ago(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match t {
+        None => "never".to_owned(),
+        Some(t) => {
+            let s = (now - t).num_seconds();
+            if s < 0 {
+                "just now".to_owned()
+            } else {
+                format!("{} ago", duration_label(s.unsigned_abs()))
+            }
+        }
+    }
+}
+
+fn notifications_label(n: NotificationsState) -> &'static str {
+    match n {
+        NotificationsState::Connected => "connected",
+        NotificationsState::Reconnecting => "reconnecting",
+        NotificationsState::Off => "off",
+    }
+}
+
+/// Human-readable report (pure, for tests).
+pub fn render(r: &StatusReport) -> String {
+    let now = r.generated_at;
+    let mut o = String::new();
+    let d = &r.daemon;
+    let _ = writeln!(o, "Daemon");
+    let _ = writeln!(
+        o,
+        "  version      {} (protocol {})",
+        d.version, d.protocol_version
+    );
+    let _ = writeln!(
+        o,
+        "  started      {} (up {})",
+        ts(d.started_at),
+        duration_label(d.uptime_secs)
+    );
+    let _ = writeln!(o, "  pid          {}", d.pid);
+    let _ = writeln!(o, "  socket       {}", d.socket);
+    let _ = writeln!(
+        o,
+        "  config       {}",
+        d.config_path.as_deref().unwrap_or("(none)")
+    );
+    let _ = writeln!(o, "  desktop id   {}", d.desktop_id);
+
+    let _ = writeln!(o, "\nAccounts");
+    let mut rows = vec![vec![
+        "ACCOUNT".into(),
+        "SERVER".into(),
+        "AUTH".into(),
+        "STATE".into(),
+        "LAST SYNC".into(),
+        "NOTIFICATIONS".into(),
+    ]];
+    for a in &r.accounts {
+        let state = match (&a.quick_unlock, a.status) {
+            (Some(q), BackendStatus::Locked) if q.available => {
+                format!("locked (quick unlock: {})", q.method.as_str())
+            }
+            _ => format!("{:?}", a.status).to_lowercase(),
+        };
+        rows.push(vec![
+            a.account.to_string(),
+            a.instance_url.clone(),
+            a.auth.clone(),
+            state,
+            ago(a.last_sync, now),
+            notifications_label(a.notifications).to_owned(),
+        ]);
+    }
+    o.push_str(&indent(&table(&rows)));
+    for a in r.accounts.iter().filter(|a| a.last_error.is_some()) {
+        let _ = writeln!(
+            o,
+            "  last error ({}): {}",
+            a.account,
+            a.last_error.as_deref().unwrap_or("")
+        );
+    }
+
+    let _ = writeln!(o, "\nRelays (remote hosts)");
+    if r.relays.is_empty() {
+        let _ = writeln!(o, "  none paired");
+    } else {
+        let mut rows = vec![vec![
+            "HOST".into(),
+            "USER".into(),
+            "TRUST".into(),
+            "CONNECTED".into(),
+            "LAST SEEN".into(),
+        ]];
+        for x in &r.relays {
+            rows.push(vec![
+                x.host.clone(),
+                x.user.clone(),
+                x.trust.clone(),
+                if x.connected {
+                    format!("yes ({} open)", x.open_connections)
+                } else {
+                    "no".into()
+                },
+                ago(x.last_seen, now),
+            ]);
+        }
+        o.push_str(&indent(&table(&rows)));
+    }
+
+    let _ = writeln!(o, "\nActive agents");
+    if r.agents.is_empty() {
+        let _ = writeln!(
+            o,
+            "  none (no open connection, no access in the last 15 min)"
+        );
+    } else {
+        let mut rows = vec![vec![
+            "AGENT".into(),
+            "OPEN".into(),
+            "LAST ACCESS".into(),
+            "LEASE".into(),
+            "GRANTS".into(),
+        ]];
+        for a in &r.agents {
+            rows.push(vec![
+                a.name.clone(),
+                a.open_connections.to_string(),
+                ago(a.last_access, now),
+                if a.lease_active {
+                    format!("active until {}", ts(a.lease_expires_at))
+                } else {
+                    "expired".into()
+                },
+                a.active_grants.to_string(),
+            ]);
+        }
+        o.push_str(&indent(&table(&rows)));
+    }
+
+    let c = &r.counters;
+    let _ = writeln!(
+        o,
+        "\nCounters (last {}, since {})",
+        c.window.as_str(),
+        ts(c.since)
+    );
+    let dl = &c.deliveries;
+    let _ = writeln!(
+        o,
+        "  deliveries   access {}, run {}, ssh signatures {}, credential helper {}, verify {}, sends {}, files {}",
+        dl.access, dl.run, dl.ssh_sign, dl.credential_helper, dl.verify, dl.send, dl.files
+    );
+    let p = &c.problems;
+    let _ = writeln!(
+        o,
+        "  problems     denied {}, timed out {}, errors {}, relay bypass rejected {}, mirror failed {}, rate limited {}",
+        p.denied, p.timed_out, p.errors, p.relay_bypass_rejected, p.mirror_failed, p.rate_limited
+    );
+
+    let e = &r.endpoints;
+    let _ = writeln!(o, "\nEndpoints");
+    let _ = writeln!(
+        o,
+        "  ssh-agent    {} ({}), {} identities, {}",
+        if e.ssh_agent.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        if e.ssh_agent.running {
+            "running"
+        } else {
+            "not running"
+        },
+        e.ssh_agent.identities,
+        e.ssh_agent.socket
+    );
+    let _ = writeln!(
+        o,
+        "  credential helpers  {} docker entries, {} git entries",
+        e.docker_entries, e.git_entries
+    );
+    let _ = writeln!(
+        o,
+        "  pending approvals {}, inbox {}",
+        e.pending_approvals, e.inbox
+    );
+    o
+}
+
+fn indent(t: &str) -> String {
+    t.lines().fold(String::new(), |mut s, l| {
+        let _ = writeln!(s, "  {l}");
+        s
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sesa_client::proto::{
+        AccountReport, AgentReport, CountersReport, DaemonReport, DeliveryCounts, EndpointsReport,
+        ProblemCounts, RelayReport, SshEndpointReport,
+    };
+    use sesa_core::ids::AgentId;
+
+    fn t(s: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + s, 0).unwrap()
+    }
+
+    fn fixture() -> StatusReport {
+        StatusReport {
+            generated_at: t(7200),
+            daemon: DaemonReport {
+                version: "0.0.1+x".into(),
+                protocol_version: 2,
+                pid: 42,
+                started_at: t(0),
+                uptime_secs: 7200,
+                socket: "/run/user/1000/sesa/sesad.sock".into(),
+                config_path: None,
+                desktop_id: "desk-1".into(),
+                hostname: None,
+            },
+            accounts: vec![AccountReport {
+                account: "alice".into(),
+                instance: "home".into(),
+                instance_url: "https://vault.example.invalid".into(),
+                auth: "password".into(),
+                status: BackendStatus::Unlocked,
+                quick_unlock: None,
+                last_sync: Some(t(7200 - 300)),
+                notifications: NotificationsState::Reconnecting,
+                last_error: Some("websocket: connection refused".into()),
+                unlock_methods: Vec::new(),
+            }],
+            relays: vec![RelayReport {
+                id: AgentId::new(),
+                host: "build-1".into(),
+                user: "ci".into(),
+                machine_id: "m".into(),
+                trust: "shared".into(),
+                connected: true,
+                open_connections: 2,
+                last_seen: Some(t(7190)),
+                reported_desktop_id: None,
+            }],
+            agents: vec![AgentReport {
+                id: AgentId::new(),
+                name: "Claude Code".into(),
+                open_connections: 1,
+                last_access: None,
+                lease_expires_at: t(9000),
+                lease_active: true,
+                active_grants: 3,
+                relay_host: None,
+            }],
+            counters: CountersReport {
+                window: StatusWindow::Day,
+                since: t(0),
+                deliveries: DeliveryCounts {
+                    run: 5,
+                    ..Default::default()
+                },
+                problems: ProblemCounts {
+                    denied: 2,
+                    ..Default::default()
+                },
+            },
+            endpoints: EndpointsReport {
+                ssh_agent: SshEndpointReport {
+                    enabled: true,
+                    running: true,
+                    socket: "/run/user/1000/sesa/ssh-agent.sock".into(),
+                    identities: 2,
+                },
+                docker_entries: 1,
+                git_entries: 0,
+                pending_approvals: 1,
+                inbox: 4,
+            },
+        }
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(duration_label(30), "30 s");
+        assert_eq!(duration_label(3 * 3600 + 120), "3 h 2 min");
+        assert_eq!(duration_label(90_000), "1 d 1 h");
+        assert_eq!(ago(None, t(0)), "never");
+        assert_eq!(ago(Some(t(0)), t(300)), "5 min ago");
+    }
+
+    #[test]
+    fn verbose_output_has_all_sections() {
+        let out = render(&fixture());
+        for needle in [
+            "Daemon",
+            "version      0.0.1+x (protocol 2)",
+            "up 2 h 0 min",
+            "config       (none)",
+            "Accounts",
+            "https://vault.example.invalid",
+            "5 min ago",
+            "reconnecting",
+            "last error (alice): websocket: connection refused",
+            "Relays (remote hosts)",
+            "build-1",
+            "yes (2 open)",
+            "shared",
+            "Active agents",
+            "Claude Code",
+            "active until",
+            "Counters (last 24h",
+            "run 5",
+            "denied 2",
+            "Endpoints",
+            "2 identities",
+            "pending approvals 1, inbox 4",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in:\n{out}");
+        }
+    }
+
+    #[test]
+    fn empty_sections_say_so() {
+        let mut r = fixture();
+        r.relays.clear();
+        r.agents.clear();
+        let out = render(&r);
+        assert!(out.contains("none paired"));
+        assert!(out.contains("none (no open connection"));
+    }
+
+    #[test]
+    fn json_field_names_are_stable() {
+        let v = serde_json::to_value(fixture()).unwrap();
+        for k in [
+            "generated_at",
+            "daemon",
+            "accounts",
+            "relays",
+            "agents",
+            "counters",
+            "endpoints",
+        ] {
+            assert!(v.get(k).is_some(), "missing {k}");
+        }
+        assert_eq!(v["counters"]["window"], "24h");
+        assert_eq!(v["counters"]["deliveries"]["run"], 5);
+        assert_eq!(v["counters"]["problems"]["denied"], 2);
+        assert_eq!(v["accounts"][0]["notifications"], "reconnecting");
+        assert_eq!(v["endpoints"]["ssh_agent"]["identities"], 2);
+    }
+}

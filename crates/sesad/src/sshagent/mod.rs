@@ -336,6 +336,11 @@ impl Inner {
 
     // ---------------------------------------------------------------- info
 
+    /// Number of identities the ssh-agent can expose or has (status report).
+    pub(crate) async fn ssh_identity_count(self: &Arc<Self>) -> usize {
+        self.ssh_identities(None, true).await.0.len()
+    }
+
     pub(crate) async fn ssh_agent_info(self: &Arc<Self>) -> Response {
         let cfg = self.cfg();
         let (ids, _) = self.ssh_identities(None, true).await;

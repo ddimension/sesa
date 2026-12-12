@@ -311,3 +311,43 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 - `PendingKind::PickItem { not_found, stale_id }`: the picker opened because the named item was not found (`not_found` = the term, `uri:` as host only; `stale_id` = the term was an id). Deny/timeout answers `not_found`.
 - `PendingKind::Access { outside_scope, verify: VerifyInfo { field, source, many_compares } }`, `PendingKind::Send.outside_scope`, `PendingPart.outside_scope`, `ListedItem.outside_scope` (set by `ListItems { scope_of }` when the agent's switch is on; the list is no longer filtered).
 - CLI/MCP: `sesa verify`, MCP `verify_secret`; both build the candidate in the client (`sesa_client::verify`: extract modes whole/env/json/yaml/regex, project file confinement, capture-command approval).
+
+## Status report (G2, additive, protocol stays v2)
+
+`Request::StatusReport { window?: "1h"|"24h"|"7d" }` (approver only; agents and relays get `forbidden`) -> `Response::StatusReport { report }`. Default window `24h`. `sesa status --json` prints `report` as the top-level object (plus the legacy key `pending`); the field names below are stable and meant for monitoring (additions only).
+
+| Field | Content |
+|---|---|
+| `generated_at` | time of the report |
+| `daemon` | `version`, `protocol_version`, `pid`, `started_at`, `uptime_secs`, `socket`, `config_path` (null when started without a file), `desktop_id`, `hostname` |
+| `accounts[]` | `account`, `instance`, `instance_url`, `auth` (`password`/`sso`/`api_key`), `status` (`unlocked`/`locked`/`logged_out`), `quick_unlock`, `last_sync` (last successful full sync; null while locked), `notifications` (`connected`/`reconnecting`/`off`: the live websocket hub), `last_error` (short, secret-free; cleared by the next successful sync), `unlock_methods` |
+| `relays[]` | paired relays (agent records with relay info): `id`, `host`, `user`, `machine_id`, `trust` (`shared`/`personal`/`legacy`), `connected`, `open_connections`, `last_seen` (since the daemon started), `reported_desktop_id` (reported by the relay, unverified) |
+| `agents[]` | active agents only (open connection or a delivery in the last 15 minutes): `id`, `name`, `open_connections`, `last_access`, `lease_expires_at`, `lease_active`, `active_grants`, `relay_host` |
+| `counters` | `window`, `since` (minute resolution), `deliveries { access, run, ssh_sign, credential_helper, verify, send, files }`, `problems { denied, timed_out, errors, relay_bypass_rejected, mirror_failed, rate_limited }` |
+| `endpoints` | `ssh_agent { enabled, running, socket, identities }`, `docker_entries`, `git_entries` (configured `[[credential_helpers.*]]` entries), `pending_approvals`, `inbox` |
+
+**Counters.** They count audit events of the window (events, not requests):
+
+| Counter | Audit event |
+|---|---|
+| `access` | `access_allowed` with `mode=reveal` (or without a `mode=` token: events of older daemons) |
+| `run` | `access_allowed` with `mode=exec`, and capture-only runs (`capture_command`) |
+| `files` | `access_allowed` with `files=N`, N > 0 (a subset of `access`/`run`) |
+| `ssh_sign` | `ssh_sign` with `outcome=signed` |
+| `credential_helper` | `credential_helper` with `op=get outcome=found` (the access it caused is audited with `mode=helper` and not counted again) |
+| `verify` | `secret_verified` with `outcome=match` or `no_match` |
+| `send` | `send_created` |
+| `denied` | `access_denied`, `approval_denied`, `use_denied`; ssh outcomes `denied`, `denied_by_policy`, `unknown_key`; helper outcome `denied` |
+| `timed_out` | `approval_timed_out`; ssh outcome `timed_out` |
+| `errors` | ssh outcomes other than the above; helper outcomes `error`, `config_error`, `store_failed`; `secret_verified` with `outcome=error` |
+| `relay_bypass_rejected`, `mirror_failed` | the audit kinds of the same name |
+| `rate_limited` | `secret_verified` with `many_compares=1` (the compare limit was exceeded and an approver confirmed) |
+
+`access_allowed` details now end with `mode=<reveal|exec|helper> files=<n>` (additive; the GUI Activity filter in `ui/src/lib/status.ts` parses the same tokens).
+
+**Cost.** `sesad` keeps per-minute buckets (13 counters each) of the last 7 days, built when the audit file is opened (the file is read backwards in 256 KiB chunks until it is older than 7 days: cost proportional to the window, not to the history) and updated for every recorded event. A query sums at most 10,080 buckets; nothing is scanned per refresh. A window starts at the beginning of the minute `now - window` falls into (up to one minute more, never less). "Last access" per agent comes from the same pass. The connection data (`open_connections`, relay `last_seen`) is in memory only and starts empty with the daemon.
+
+**Backend sync state.** `VaultBackend::sync_info() -> SyncInfo { last_sync, notifications, last_error }` (default: nothing known; the SDK backend tracks full syncs and the websocket hub, the mock reports unlocked = connected). Error text is truncated to 200 characters and access tokens in URLs are cut.
+
+**Not part of the report.** A daemon in relay mode (`sesad --relay`) has no approver socket and cannot answer; use `sesa relay status` on the remote host.
+

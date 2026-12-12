@@ -41,7 +41,7 @@ pub fn why_text(why: ApprovalReason) -> &'static str {
     }
 }
 
-pub async fn status(ctx: &Ctx) -> Res<u8> {
+pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let accounts = c.status().await?;
     let pending = c.list_pending().await?;

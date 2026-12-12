@@ -228,6 +228,15 @@ pub async fn ssh_agent_info(core: Ctx<'_>) -> Res<sesa_client::SshAgentStatus> {
     core.client()?.ssh_agent_info().await.map_err(err)
 }
 
+/// Status page: daemon, accounts, relays, active agents, counters and endpoints (G2).
+#[tauri::command]
+pub async fn status_report(
+    core: Ctx<'_>,
+    window: Option<sesa_client::proto::StatusWindow>,
+) -> Res<sesa_client::proto::StatusReport> {
+    core.client()?.status_report(window).await.map_err(err)
+}
+
 #[tauri::command]
 pub async fn list_grants(core: Ctx<'_>) -> Res<Vec<Grant>> {
     core.client()?.list_all_grants().await.map_err(err)

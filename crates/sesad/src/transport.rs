@@ -467,6 +467,21 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             }
         }
     });
+    let act_agent = match &role {
+        Role::Agent { agent_id } => Some(*agent_id),
+        _ => None,
+    };
+    let act_relay = caller.relay.as_ref().map(|r| r.relay_id);
+    let _active = crate::activity::ConnGuard::open(
+        &inner,
+        act_agent,
+        act_relay,
+        caller
+            .relay
+            .as_ref()
+            .and_then(|r| r.route.as_ref())
+            .and_then(|r| r.desktop_id.clone()),
+    );
     let conn = Arc::new(Conn {
         role,
         caller,
@@ -478,6 +493,9 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             Ok(e) => e,
             Err(_) => break,
         };
+        inner
+            .activity
+            .touch(act_agent, act_relay, inner.clock.now());
         // The trust level of a relay pairing can change while a connection lives: refresh it
         // for every request (the daemon's record is authoritative).
         let conn = if conn.caller.relay.is_some() {

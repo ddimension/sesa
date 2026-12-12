@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import type { AuditEvent } from './types';
+import { agoLabel, auditClasses, durationLabel, matchesFilter, notificationsClass, sum, token, trustLabel } from './status';
+
+const ev = (kind: AuditEvent['kind'], detail: string | null): AuditEvent => ({ timestamp: '2026-12-10T09:00:00Z', kind, agent_id: null, grant_id: null, item: null, caller: null, detail });
+
+describe('status helpers', () => {
+  it('formats durations and ages', () => {
+    expect(durationLabel(30)).toBe('30 s');
+    expect(durationLabel(125)).toBe('2 min');
+    expect(durationLabel(3 * 3600 + 300)).toBe('3 h 5 min');
+    expect(durationLabel(90000)).toBe('1 d 1 h');
+    const now = Date.parse('2026-12-10T10:00:00Z');
+    expect(agoLabel(null, now)).toBe('never');
+    expect(agoLabel('2026-12-10T09:55:00Z', now)).toBe('5 min ago');
+    expect(agoLabel('2026-12-10T09:59:59Z', now)).toBe('just now');
+  });
+
+  it('reads detail tokens', () => {
+    expect(token('outcome=signed fingerprint=x', 'outcome')).toBe('signed');
+    expect(token('x', 'outcome')).toBeNull();
+    expect(token(null, 'outcome')).toBeNull();
+  });
+
+  it('classifies like the daemon', () => {
+    expect(auditClasses(ev('access_allowed', 'targets=A mode=exec files=2'))).toEqual(['run', 'files']);
+    expect(auditClasses(ev('access_allowed', 'targets=A mode=reveal files=0'))).toEqual(['access']);
+    expect(auditClasses(ev('access_allowed', 'targets=A'))).toEqual(['access']);
+    expect(auditClasses(ev('access_allowed', 'targets=A mode=helper files=0'))).toEqual([]);
+    expect(auditClasses(ev('access_allowed', 'capture_command (exec grant) captures=1'))).toEqual(['run']);
+    expect(auditClasses(ev('ssh_sign', 'outcome=signed fingerprint=x'))).toEqual(['ssh_sign']);
+    expect(auditClasses(ev('ssh_sign', 'outcome=denied_by_policy'))).toEqual(['denied']);
+    expect(auditClasses(ev('ssh_sign', 'outcome=account is locked'))).toEqual(['errors']);
+    expect(auditClasses(ev('credential_helper', 'helper=git op=get target=h outcome=found'))).toEqual(['credential_helper']);
+    expect(auditClasses(ev('credential_helper', 'helper=git op=store outcome=stored'))).toEqual([]);
+    expect(auditClasses(ev('secret_verified', 'outcome=no_match many_compares=1'))).toEqual(['verify', 'rate_limited']);
+    expect(auditClasses(ev('approval_timed_out', null))).toEqual(['timed_out']);
+    expect(auditClasses(ev('mirror_failed', 'x'))).toEqual(['mirror_failed']);
+    expect(auditClasses(ev('relay_bypass_rejected', 'x'))).toEqual(['relay_bypass_rejected']);
+    expect(auditClasses(ev('unlocked', 'x'))).toEqual([]);
+  });
+
+  it('filters activity by problem key', () => {
+    expect(matchesFilter(ev('access_denied', 'no grant'), 'denied')).toBe(true);
+    expect(matchesFilter(ev('access_denied', 'no grant'), 'errors')).toBe(false);
+    expect(matchesFilter(ev('unlocked', null), null)).toBe(true);
+  });
+
+  it('labels', () => {
+    expect(trustLabel('legacy')).toBe('personal (legacy)');
+    expect(trustLabel('shared')).toBe('shared');
+    expect(notificationsClass({ notifications: 'connected', status: 'unlocked' })).toBe('ok');
+    expect(notificationsClass({ notifications: 'reconnecting', status: 'unlocked' })).toBe('warn');
+    expect(notificationsClass({ notifications: 'off', status: 'locked' })).toBe('');
+    expect(sum({ a: 1, b: 2 })).toBe(3);
+  });
+});

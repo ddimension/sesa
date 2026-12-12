@@ -40,6 +40,33 @@ pub struct AccessArgs {
     pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
 }
 
+/// How a delivery was requested (audited as `mode=` for the status counters).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    Reveal,
+    Exec,
+    /// docker / git credential helper (counted by its own audit event).
+    Helper,
+}
+
+impl Via {
+    pub(crate) fn of(mode: AccessMode, helper: bool) -> Self {
+        match (helper, mode) {
+            (true, _) => Self::Helper,
+            (false, AccessMode::Exec) => Self::Exec,
+            (false, _) => Self::Reveal,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Reveal => "reveal",
+            Self::Exec => "exec",
+            Self::Helper => "helper",
+        }
+    }
+}
+
 /// Parameters of [`Inner::capture_command`].
 pub struct CaptureArgs {
     pub command: String,
@@ -586,6 +613,7 @@ impl Inner {
                         grant_id,
                         &p.req.mapping,
                         caller,
+                        Via::of(p.req.mode, helper.is_some()),
                     )
                     .await;
                 drop(op);
@@ -838,7 +866,15 @@ impl Inner {
                     }
                     HandleDecision::Allow => {
                         let r = self
-                            .serve(&entry.backend, &summary, agent, gid, &grant.mapping, caller)
+                            .serve(
+                                &entry.backend,
+                                &summary,
+                                agent,
+                                gid,
+                                &grant.mapping,
+                                caller,
+                                Via::of(a.mode, false),
+                            )
                             .await;
                         drop(op);
                         r
@@ -1360,6 +1396,7 @@ impl Inner {
             gid,
             &entries,
             &ctx.req.caller,
+            Via::of(ctx.req.mode, ctx.helper.is_some()),
         )
         .await
     }
@@ -1386,6 +1423,7 @@ impl Inner {
     }
 
     /// Reads the values, records the use, persists, audits and schedules the mirror update.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn serve(
         &self,
         backend: &Arc<dyn VaultBackend>,
@@ -1394,6 +1432,7 @@ impl Inner {
         grant_id: GrantId,
         entries: &Mapping,
         caller: &CallerContext,
+        via: Via,
     ) -> Response {
         let prefix = env_slug(&summary.name);
         let mut wanted: Vec<(String, FieldSelector)> = Vec::new();
@@ -1495,11 +1534,13 @@ impl Inner {
         ev.item = Some(summary.name.clone());
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
-            "targets={}",
+            "targets={} mode={} files={}",
             out.iter()
                 .map(|(t, _)| t.as_str())
                 .collect::<Vec<_>>()
-                .join(",")
+                .join(","),
+            via.label(),
+            binary.len()
         ));
         self.audit.record(ev);
         if grant.status == GrantStatus::Consumed {

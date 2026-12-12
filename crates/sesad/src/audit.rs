@@ -9,12 +9,16 @@ use std::sync::Mutex;
 
 use sesa_core::model::AuditEvent;
 use sesa_ipc::proto::Event;
+
+use crate::stats::Stats;
 use tokio::sync::broadcast;
 
 pub struct Audit {
     file: Mutex<File>,
     path: PathBuf,
     events: broadcast::Sender<Event>,
+    /// Incremental counters for the status report.
+    pub(crate) stats: Stats,
 }
 
 impl Audit {
@@ -24,7 +28,9 @@ impl Audit {
             .append(true)
             .mode(0o600)
             .open(path)?;
+        let stats = Stats::load(path, chrono::Utc::now());
         Ok(Self {
+            stats,
             file: Mutex::new(file),
             path: path.to_owned(),
             events,
@@ -41,6 +47,7 @@ impl Audit {
             }
             Err(e) => tracing::error!("audit serialization failed: {e}"),
         }
+        self.stats.record(&ev);
         tracing::info!(kind = ?ev.kind, "audit");
         let _ = self.events.send(Event::Audit { event: ev }); // no subscribers is fine
     }

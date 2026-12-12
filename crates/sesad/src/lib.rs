@@ -8,6 +8,7 @@
 
 pub mod access;
 pub mod accounts;
+pub mod activity;
 pub mod approver;
 pub mod attribution;
 pub mod audit;
@@ -31,6 +32,8 @@ pub mod secrets;
 pub mod send;
 pub mod session_watch;
 pub mod sshagent;
+pub mod stats;
+pub mod status;
 pub mod store;
 pub mod sweeper;
 pub mod transport;
@@ -173,6 +176,10 @@ pub struct Inner {
     pub(crate) helper: helper::HelperState,
     /// Path of the daemon socket (the ssh-agent socket defaults to its directory).
     pub(crate) daemon_socket: PathBuf,
+    /// Start time (daemon clock) for the status report.
+    pub(crate) started_at: chrono::DateTime<chrono::Utc>,
+    /// Open connections and last requests per agent / relay.
+    pub(crate) activity: activity::Activity,
 }
 
 impl Inner {
@@ -223,6 +230,7 @@ impl Daemon {
         let (mirror_tx, mirror_rx) = mpsc::unbounded_channel();
         let listener = transport::bind(&opts.socket).await?;
         let quick = quick::QuickState::load(&opts.state_dir, opts.quick_auth, opts.quick_kdf);
+        let started_at = opts.clock.now();
         let inner = Arc::new(Inner {
             clock: opts.clock,
             config: RwLock::new(Arc::new(Config::default())),
@@ -263,6 +271,8 @@ impl Daemon {
             ssh: sshagent::SshState::default(),
             helper: helper::HelperState::default(),
             daemon_socket: opts.socket.clone(),
+            started_at,
+            activity: activity::Activity::default(),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![

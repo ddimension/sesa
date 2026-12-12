@@ -1,0 +1,238 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { Api } from '../lib/api';
+  import type { Store } from '../lib/store.svelte';
+  import { onDaemonEvents } from '../lib/live';
+  import { clean, ts } from '../lib/format';
+  import type { StatusReport, StatusWindow } from '../lib/types';
+  import {
+    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, trustLabel,
+  } from '../lib/status';
+
+  let { api, store, onActivity }: { api: Api; store: Store; onActivity: (filter: string) => void } = $props();
+
+  const q = new URLSearchParams(location.search);
+  const startWindow = q.has('mock') && WINDOWS.includes(q.get('window') as StatusWindow) ? (q.get('window') as StatusWindow) : '24h';
+  // svelte-ignore state_referenced_locally
+  let win = $state<StatusWindow>(startWindow);
+  let report = $state<StatusReport | null>(null);
+  let error = $state<string | null>(null);
+  let loading = $state(false);
+  let now = $state(Date.now());
+
+  async function load() {
+    loading = true;
+    try {
+      report = await api.statusReport(win);
+      error = null;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+      now = Date.now();
+    }
+  }
+  function pick(w: StatusWindow) {
+    win = w;
+    void load();
+  }
+
+  onMount(() => {
+    void load();
+    // Refresh every 5 s while the window is visible, and on daemon events.
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 5000);
+    let off: (() => void) | undefined;
+    void onDaemonEvents(
+      api,
+      ['audit', 'lock_state_changed', 'new_approval_request', 'approval_resolved', 'grant_changed', 'inbox_changed'],
+      load,
+      400,
+    ).then((u) => (off = u));
+    return () => {
+      clearInterval(timer);
+      off?.();
+    };
+  });
+
+  const stateClass = (s: string) => (s === 'unlocked' ? 'ok' : s === 'locked' ? 'warn' : 'bad');
+  const stateLabel = (s: string) => (s === 'logged_out' ? 'logged out' : s);
+  const mismatch = $derived(!!store.version?.mismatch);
+  const problems = $derived(report ? sum(report.counters.problems) : 0);
+</script>
+
+<h1>Status</h1>
+<div class="toolbar">
+  <div class="seg" role="group" aria-label="Counter window">
+    {#each WINDOWS as w (w)}
+      <button class="small" class:primary={win === w} aria-pressed={win === w} onclick={() => pick(w)}>{w}</button>
+    {/each}
+  </div>
+  <button class="small" onclick={load} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+  {#if report}<span class="muted">Updated {ts(report.generated_at)}; refreshes every 5 s</span>{/if}
+</div>
+{#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
+
+{#if !report}
+  {#if !error}<p class="muted">Loading…</p>{/if}
+{:else}
+  <div class="scroll body">
+    <section class="card">
+      <h2>Daemon</h2>
+      <dl>
+        <dt>Version</dt><dd>sesad {clean(report.daemon.version)} <span class="muted">(protocol {report.daemon.protocol_version})</span></dd>
+        <dt>GUI</dt>
+        <dd>
+          {store.version?.gui_version ?? '?'}
+          {#if mismatch}
+            <span class="pill warn">differs from the daemon</span>
+            <div class="warnline">Restart the daemon to use the installed version: <span class="mono">sesa daemon restart</span> or the <em>Restart daemon</em> button above. Accounts are locked by a restart.</div>
+          {:else}
+            <span class="pill ok">same version</span>
+          {/if}
+        </dd>
+        <dt>Started</dt><dd>{ts(report.daemon.started_at)} <span class="muted">(up {durationLabel(report.daemon.uptime_secs)})</span></dd>
+        <dt>Socket</dt><dd class="mono">{clean(report.daemon.socket)}</dd>
+        <dt>Config</dt><dd class="mono">{report.daemon.config_path ? clean(report.daemon.config_path) : '(none)'}</dd>
+        <dt>Desktop id</dt><dd class="mono">{clean(report.daemon.desktop_id)}</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>Servers &amp; accounts</h2>
+      {#if report.accounts.length === 0}
+        <p class="muted">No accounts configured.</p>
+      {:else}
+        <div class="xscroll tbl"><table class="data fixed" style="min-width: 40rem">
+          <colgroup><col style="width: 22%" /><col /><col style="width: 11%" /><col style="width: 15%" /><col style="width: 15%" /><col style="width: 17%" /></colgroup>
+          <thead><tr><th>Account</th><th>Server</th><th>Auth</th><th>State</th><th>Last sync</th><th>Live updates</th></tr></thead>
+          <tbody>
+            {#each report.accounts as a (a.account)}
+              <tr>
+                <td class="cut" title={clean(a.account)}>{clean(a.account)}</td>
+                <td class="cut mono" title={clean(a.instance_url)}>{clean(a.instance_url)}</td>
+                <td class="cut">{clean(a.auth)}</td>
+                <td class="cut"><span class="pill {stateClass(a.status)}">{stateLabel(a.status)}</span>{#if a.status === 'locked' && a.quick_unlock?.available} <span class="muted" title="Quick unlock ({a.quick_unlock.method}) is available">quick</span>{/if}</td>
+                <td class="cut" title={a.last_sync ? ts(a.last_sync) : ''}>{a.last_sync ? agoLabel(a.last_sync, now) : '-'}</td>
+                <td class="cut"><span class="pill {notificationsClass(a)}">{notificationsLabel(a.notifications)}</span></td>
+              </tr>
+              {#if a.last_error}
+                <tr><td colspan="6" class="err">Last sync error ({clean(a.account)}): {clean(a.last_error)}</td></tr>
+              {/if}
+            {/each}
+          </tbody>
+        </table></div>
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>Remote hosts (relays)</h2>
+      {#if report.relays.length === 0}
+        <p class="muted">No relay paired. See Agents &rarr; remote hosts (<span class="mono">sesa relay pair</span> on the remote host).</p>
+      {:else}
+        <div class="xscroll tbl"><table class="data fixed" style="min-width: 40rem">
+          <colgroup><col /><col style="width: 14%" /><col style="width: 17%" /><col style="width: 19%" /><col style="width: 17%" /></colgroup>
+          <thead><tr><th>Host</th><th>User</th><th>Trust</th><th>Connected</th><th>Last seen</th></tr></thead>
+          <tbody>
+            {#each report.relays as r (r.id)}
+              <tr>
+                <td class="cut" title="{clean(r.host)} (machine {clean(r.machine_id)})">{clean(r.host)}</td>
+                <td class="cut">{clean(r.user)}</td>
+                <td class="cut"><span class="pill {r.trust === 'shared' ? 'warn' : ''}">{trustLabel(r.trust)}</span></td>
+                <td class="cut"><span class="pill {r.connected ? 'ok' : ''}">{r.connected ? `yes (${r.open_connections})` : 'no'}</span></td>
+                <td class="cut" title={r.last_seen ? ts(r.last_seen) : ''}>{agoLabel(r.last_seen, now)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table></div>
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>Active agents</h2>
+      {#if report.agents.length === 0}
+        <p class="muted">No agent with an open connection or an access in the last 15 minutes.</p>
+      {:else}
+        <div class="xscroll tbl"><table class="data fixed" style="min-width: 40rem">
+          <colgroup><col /><col style="width: 9%" /><col style="width: 19%" /><col style="width: 21%" /><col style="width: 11%" /></colgroup>
+          <thead><tr><th>Agent</th><th>Open</th><th>Last access</th><th>Lease</th><th>Grants</th></tr></thead>
+          <tbody>
+            {#each report.agents as a (a.id)}
+              <tr>
+                <td class="cut" title={clean(a.name)}>{clean(a.name)}{#if a.relay_host} <span class="pill">remote: {clean(a.relay_host)}</span>{/if}</td>
+                <td>{a.open_connections}</td>
+                <td class="cut" title={a.last_access ? ts(a.last_access) : ''}>{agoLabel(a.last_access, now)}</td>
+                <td class="cut"><span class="pill {a.lease_active ? 'ok' : 'bad'}" title={ts(a.lease_expires_at)}>{a.lease_active ? 'active' : 'expired'}</span></td>
+                <td>{a.active_grants}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table></div>
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>Counters <span class="muted">last {report.counters.window}</span></h2>
+      <h3>Deliveries</h3>
+      <ul class="tiles">
+        <li title="Values returned to the caller"><b>{report.counters.deliveries.access}</b><span>access / reveal</span></li>
+        <li title="Uses injected into a command (sesa run)"><b>{report.counters.deliveries.run}</b><span>run</span></li>
+        <li><b>{report.counters.deliveries.ssh_sign}</b><span>ssh signatures</span></li>
+        <li><b>{report.counters.deliveries.credential_helper}</b><span>credential helper</span></li>
+        <li title="Compares with a stored field (match / no match)"><b>{report.counters.deliveries.verify}</b><span>verify</span></li>
+        <li><b>{report.counters.deliveries.send}</b><span>sends</span></li>
+        <li title="Deliveries that carried an attachment (included in access / run)"><b>{report.counters.deliveries.files}</b><span>files</span></li>
+      </ul>
+      <h3>Problems {#if problems === 0}<span class="pill ok">none</span>{/if}</h3>
+      <ul class="tiles">
+        {#each PROBLEM_KEYS as k (k)}
+          {@const n = report.counters.problems[k]}
+          <li class:bad={n > 0}>
+            {#if n > 0}
+              <button class="link" onclick={() => onActivity(k)} title="Show the matching events on the Activity page"><b>{n}</b><span>{PROBLEM_LABELS[k]}</span></button>
+            {:else}
+              <b>{n}</b><span>{PROBLEM_LABELS[k]}</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Endpoints</h2>
+      <dl>
+        <dt>ssh-agent</dt>
+        <dd>
+          <span class="pill {report.endpoints.ssh_agent.running ? 'ok' : ''}">{report.endpoints.ssh_agent.enabled ? (report.endpoints.ssh_agent.running ? 'listening' : 'enabled, not listening') : 'disabled'}</span>
+          {report.endpoints.ssh_agent.identities} {report.endpoints.ssh_agent.identities === 1 ? 'key' : 'keys'}
+          <div class="mono muted">{clean(report.endpoints.ssh_agent.socket)}</div>
+        </dd>
+        <dt>Credential helpers</dt><dd>{report.endpoints.docker_entries} docker, {report.endpoints.git_entries} git entries in the config <span class="muted">(lookup by URI works without entries)</span></dd>
+        <dt>Pending approvals</dt><dd>{report.endpoints.pending_approvals}</dd>
+        <dt>Inbox</dt><dd>{report.endpoints.inbox}</dd>
+      </dl>
+    </section>
+  </div>
+{/if}
+
+<style>
+  .body { padding: .6rem; display: grid; gap: .6rem; align-content: start; }
+  .body section { min-width: 0; }
+  h2 { font-size: 1rem; margin: 0 0 .4rem; }
+  h3 { font-size: .85rem; margin: .5rem 0 .3rem; color: var(--muted); font-weight: 600; }
+  .seg { display: inline-flex; gap: .2rem; }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .8rem; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .warnline { color: var(--warn); font-size: .85rem; margin-top: .2rem; }
+  .tbl { margin-bottom: 0; }
+  .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .4rem; }
+  .tiles li { border: 1px solid var(--border); border-radius: 8px; padding: .3rem .5rem; display: flex; flex-direction: column; min-width: 0; }
+  .tiles li.bad { border-color: var(--danger); }
+  .tiles b { font-size: 1.15rem; }
+  .tiles span { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+  button.link { all: unset; cursor: pointer; display: flex; flex-direction: column; min-width: 0; }
+  button.link b { color: var(--danger); text-decoration: underline; }
+  button.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>

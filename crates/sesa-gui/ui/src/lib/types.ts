@@ -426,7 +426,22 @@ export type AuditKind =
   | 'mirror_failed'
   | 'send_created'
   | 'send_revoked'
-  | 'relay_bypass_rejected';
+  | 'relay_bypass_rejected'
+  | 'relay_trust_changed'
+  | 'ssh_sign'
+  | 'credential_helper'
+  | 'secret_verified'
+  | 'secret_created'
+  | 'secret_captured'
+  | 'secret_placed'
+  | 'secret_discarded'
+  | 'items_listed'
+  | 'scope_changed'
+  | 'folder_created'
+  | 'collection_created'
+  | 'use_confirmed'
+  | 'use_denied'
+  | 'item_policy_changed';
 
 export interface AuditEvent {
   timestamp: string;
@@ -874,4 +889,92 @@ export interface ScopePreviewItem {
 export interface ScopePreview {
   total: number;
   items: ScopePreviewItem[];
+}
+
+// ---- status page (G2): mirrors `sesa_ipc::proto::StatusReport` ----
+
+export type StatusWindow = '1h' | '24h' | '7d';
+export type NotificationsState = 'connected' | 'reconnecting' | 'off';
+
+export interface StatusDaemon {
+  version: string;
+  protocol_version: number;
+  pid: number;
+  started_at: string;
+  uptime_secs: number;
+  socket: string;
+  config_path: string | null;
+  desktop_id: string;
+  hostname: string | null;
+}
+
+export interface StatusAccount {
+  account: string;
+  instance: string;
+  instance_url: string;
+  auth: string;
+  status: string;
+  quick_unlock?: { method: string; available: boolean; needs_pin: boolean; expires_at: string | null } | null;
+  last_sync: string | null;
+  notifications: NotificationsState;
+  last_error: string | null;
+}
+
+export interface StatusRelay {
+  id: Id;
+  host: string;
+  user: string;
+  machine_id: string;
+  /** `shared`, `personal` or `legacy`. */
+  trust: string;
+  connected: boolean;
+  open_connections: number;
+  last_seen: string | null;
+  reported_desktop_id: string | null;
+}
+
+export interface StatusAgent {
+  id: Id;
+  name: string;
+  open_connections: number;
+  last_access: string | null;
+  lease_expires_at: string;
+  lease_active: boolean;
+  active_grants: number;
+  relay_host: string | null;
+}
+
+export interface DeliveryCounts {
+  access: number;
+  run: number;
+  ssh_sign: number;
+  credential_helper: number;
+  verify: number;
+  send: number;
+  files: number;
+}
+
+export interface ProblemCounts {
+  denied: number;
+  timed_out: number;
+  errors: number;
+  relay_bypass_rejected: number;
+  mirror_failed: number;
+  rate_limited: number;
+}
+
+export interface StatusReport {
+  generated_at: string;
+  daemon: StatusDaemon;
+  accounts: StatusAccount[];
+  relays: StatusRelay[];
+  agents: StatusAgent[];
+  counters: { window: StatusWindow; since: string; deliveries: DeliveryCounts; problems: ProblemCounts };
+  endpoints: {
+    ssh_agent: { enabled: boolean; running: boolean; socket: string; identities: number };
+    docker_entries: number;
+    git_entries: number;
+    pending_approvals: number;
+    inbox: number;
+  };
 }

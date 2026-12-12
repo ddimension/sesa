@@ -43,6 +43,8 @@ import type {
   SendResult,
   SettingsView,
   SshAgentStatus,
+  StatusReport,
+  StatusWindow,
   SshSignInfo,
   UnlockMethod,
 } from './types';
@@ -757,6 +759,40 @@ const PLACEMENTS: AccountPlacements[] = [
   { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org', can_create_collections: true }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }, { id: 'c-w2', org_id: 'o-work', name: 'Finance', writable: false, reason: 'read-only access to this collection' }] },
 ];
 
+/** Status page data (G2): nasty dummy values (long names, every state); `?emptystatus` has no relays and agents. */
+function statusReport(win: StatusWindow, empty: boolean): StatusReport {
+  const now = Date.now();
+  const ago = (s: number) => new Date(now - s * 1000).toISOString();
+  const scale = win === '1h' ? 1 : win === '24h' ? 14 : 70;
+  return {
+    generated_at: new Date(now).toISOString(),
+    daemon: { version: '0.0.0-mock', protocol_version: 2, pid: 4242, started_at: ago(3 * 3600 + 540), uptime_secs: 3 * 3600 + 540, socket: `${LONG_PATH}/run/sesa/sesad.sock`, config_path: `${LONG_PATH}/.config/sesa/config.toml`, desktop_id: 'desktop-8f3a1c2e-with-a-long-identifier', hostname: 'laptop' },
+    accounts: [
+      { account: 'personal-account-with-long-id', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'unlocked', quick_unlock: null, last_sync: ago(95), notifications: 'connected', last_error: null },
+      { account: 'work', instance: 'work-instance-with-a-rather-long-name', instance_url: 'https://passwords.very-long-company-name-for-layout-tests.example.invalid:8443', auth: 'sso', status: 'unlocked', quick_unlock: null, last_sync: ago(7200), notifications: 'reconnecting', last_error: 'websocket: connection refused (os error 111) while talking to the notification hub of the server, retrying with backoff' },
+      { account: 'shared', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'locked', quick_unlock: { method: 'pin', available: true, needs_pin: false, expires_at: null }, last_sync: null, notifications: 'off', last_error: null },
+      { account: 'old', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'sso', status: 'logged_out', quick_unlock: null, last_sync: null, notifications: 'off', last_error: null },
+    ],
+    relays: empty ? [] : [
+      { id: 'relay-1', host: REMOTE_HOST, user: 'ci', machine_id: 'machine-1', trust: 'shared', connected: true, open_connections: 3, last_seen: ago(12), reported_desktop_id: 'desktop-8f3a1c2e' },
+      { id: 'relay-2', host: 'dev-box-with-a-very-long-host-name.internal.example.invalid', user: 'someone-with-a-long-user-name', machine_id: 'machine-2', trust: 'personal', connected: false, open_connections: 0, last_seen: ago(5 * 3600), reported_desktop_id: null },
+      { id: 'relay-3', host: 'old-server', user: 'root', machine_id: 'machine-3', trust: 'legacy', connected: false, open_connections: 0, last_seen: null, reported_desktop_id: null },
+    ],
+    agents: empty ? [] : [
+      { id: AGENT_ID, name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name', open_connections: 2, last_access: ago(40), lease_expires_at: new Date(now + 3600_000).toISOString(), lease_active: true, active_grants: 7, relay_host: null },
+      { id: 'agent-2', name: 'ci-bot', open_connections: 0, last_access: ago(420), lease_expires_at: ago(60), lease_active: false, active_grants: 1, relay_host: REMOTE_HOST },
+      { id: 'agent-3', name: 'codex', open_connections: 1, last_access: null, lease_expires_at: new Date(now + 600_000).toISOString(), lease_active: true, active_grants: 0, relay_host: null },
+    ],
+    counters: {
+      window: win,
+      since: ago(win === '1h' ? 3600 : win === '24h' ? 86400 : 7 * 86400),
+      deliveries: { access: 2 * scale, run: 12 * scale, ssh_sign: 5 * scale, credential_helper: 3 * scale, verify: scale, send: 1, files: 2 },
+      problems: empty ? { denied: 0, timed_out: 0, errors: 0, relay_bypass_rejected: 0, mirror_failed: 0, rate_limited: 0 } : { denied: 3 * scale, timed_out: 1, errors: scale > 1 ? 2 : 0, relay_bypass_rejected: scale > 14 ? 4 : 0, mirror_failed: 0, rate_limited: 1 },
+    },
+    endpoints: { ssh_agent: { enabled: true, running: true, socket: `${LONG_PATH}/run/sesa/ssh-agent.sock`, identities: 2 }, docker_entries: 2, git_entries: 1, pending_approvals: 3, inbox: 5 },
+  };
+}
+
 export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; page: string | null; theme: string | null } {
   const q = new URLSearchParams(location.search);
   const k = q.get('kind') as MockKind | null;
@@ -809,6 +845,7 @@ export class MockApi implements Api {
     s.state = 'revoked';
   };
   releaseApproval = async (): Promise<void> => {};
+  statusReport = async (window: StatusWindow = '24h'): Promise<StatusReport> => statusReport(window, this.q.has('emptystatus'));
   auditTail = async (_n: number): Promise<AuditEvent[]> => (this.q.has('remotelist') ? AUDIT.filter((_, i) => i < 12) : AUDIT.slice().reverse());
   // The first items match the grants' item ids (so the edit dialog can offer their fields).
   scopeCatalog = async (): Promise<CatalogAccount[]> => CATALOG;

@@ -43,7 +43,7 @@ trap 'kill $SERVER 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2>&1 && break; sleep 0.1; done
 BASE="http://127.0.0.1:$PORT/index.html"
 
-PAGES=(approvals inbox grants agents activity items servers settings)
+PAGES=(approvals status inbox grants agents activity items servers settings)
 KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
@@ -117,6 +117,10 @@ for theme in light dark; do
     shot "dash-inbox-bulk-review-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&theme=$theme"
     shot "dash-inbox-bulk-report-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&ack&autorun&bulkfail&theme=$theme"
     shot "dash-inbox-bulk-discard-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,7,8&bulk=discard&theme=$theme"
+    # status page (G2): no relays/agents, version mismatch hint, 7 d window, Activity filtered by a problem counter
+    shot "dash-status-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptystatus&theme=$theme"
+    shot "dash-status-mismatch-$size-$theme" "${size%x*}" "${size#*x}" "page=status&mismatch&window=7d&theme=$theme"
+    shot "dash-activity-filter-$size-$theme" "${size%x*}" "${size#*x}" "page=activity&filter=denied&theme=$theme"
     shot "dash-version-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&mismatch&theme=$theme"
     # quick unlock + login with device (P2.9): PIN prompt (also after a wrong PIN), polkit/fingerprint
     # prompt (refused), method choice, fingerprint phrase to confirm on the other device, failure

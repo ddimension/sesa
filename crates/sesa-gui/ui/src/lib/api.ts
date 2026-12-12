@@ -15,6 +15,8 @@ import type {
   ServersView,
   SettingsView,
   SshAgentStatus,
+  StatusReport,
+  StatusWindow,
   AccountPlacements,
   ApprovalContext,
   DaemonVersionStatus,
@@ -63,6 +65,8 @@ export interface Api {
   /** The Send result dialog was closed: the approval window may close again. */
   releaseApproval(): Promise<void>;
   auditTail(n: number): Promise<AuditEvent[]>;
+  /** Status page (G2): daemon, accounts, relays, active agents, counters of `window`, endpoints. */
+  statusReport(window?: StatusWindow): Promise<StatusReport>;
   /** `scopeOf`: only items inside that agent's search scope (picker for restricted agents). */
   listItems(account?: string, scopeOf?: string): Promise<ListedItem[]>;
   /** Names and placement of all items per account, for the scope picker. */

@@ -315,6 +315,48 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
     let o = env.out(&["--json", "status"]).await;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["pending"], 1);
+    // The default text output stays the short table.
+    let o = env.out(&["status"]).await;
+    let short = text(&o.stdout);
+    assert!(
+        short.contains("ACCOUNT") && short.contains("pending requests: 1"),
+        "{short}"
+    );
+    assert!(!short.contains("Daemon"), "{short}");
+    // --verbose: sections.
+    let o = env.out(&["status", "--verbose"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let long = text(&o.stdout);
+    for s in [
+        "Daemon",
+        "Accounts",
+        "Relays",
+        "Active agents",
+        "Counters (last 24h",
+        "Endpoints",
+    ] {
+        assert!(long.contains(s), "missing {s}: {long}");
+    }
+    // --json: the full report plus the legacy keys.
+    let o = env.out(&["status", "--json", "--window", "7d"]).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    for k in [
+        "daemon",
+        "accounts",
+        "relays",
+        "agents",
+        "counters",
+        "endpoints",
+        "generated_at",
+    ] {
+        assert!(v.get(k).is_some(), "missing {k}: {v}");
+    }
+    assert_eq!(v["pending"], 1);
+    assert_eq!(v["counters"]["window"], "7d");
+    assert!(v["counters"]["deliveries"]["run"].is_u64());
+    assert!(v["accounts"][0]["last_sync"].is_string() || v["accounts"][0]["last_sync"].is_null());
+    let o = env.out(&["status", "--window", "2h"]).await;
+    assert!(!o.status.success());
     let o = env.out(&["my-grants", "--token-file", &t]).await;
     assert!(text(&o.stdout).contains("active"), "{}", text(&o.stdout));
     let o = env.out(&["renew", "--token-file", &t]).await;

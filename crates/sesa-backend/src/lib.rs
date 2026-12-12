@@ -220,6 +220,29 @@ pub struct ItemMeta {
     pub attachments: Vec<AttachmentMeta>,
 }
 
+/// State of the live notifications connection (Vaultwarden websocket hub) of an account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationsState {
+    /// Connected: changes arrive live.
+    Connected,
+    /// Unlocked, but the connection is down; a reconnect is scheduled.
+    Reconnecting,
+    /// No connection (locked, logged out, or the backend has none).
+    #[default]
+    Off,
+}
+
+/// Synchronisation state of an account for the status page. Never contains secrets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncInfo {
+    /// Last successful full sync (unlock or resync).
+    pub last_sync: Option<DateTime<Utc>>,
+    pub notifications: NotificationsState,
+    /// Last sync / notification error (short, sanitized); cleared by the next success.
+    pub last_error: Option<String>,
+}
+
 /// Change notification of a backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
@@ -416,6 +439,11 @@ pub trait VaultBackend: Send + Sync {
         Ok(())
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent>;
+
+    /// Sync and notification state for the status page (default: nothing known).
+    async fn sync_info(&self) -> SyncInfo {
+        SyncInfo::default()
+    }
 
     // ---- agent-created secrets and inbox (P2.7a); defaults: `Unsupported` ----
 

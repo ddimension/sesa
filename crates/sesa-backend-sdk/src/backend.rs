@@ -25,8 +25,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
-    CreatedSend, FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, NewSend, OrgInfo,
-    Result, SendStatus, UpdateItem, VaultBackend,
+    CreatedSend, FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, NewSend,
+    NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, UpdateItem, VaultBackend,
 };
 use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
@@ -102,6 +102,8 @@ struct Inner {
     cache: RwLock<Cache>,
     events: broadcast::Sender<BackendEvent>,
     watcher: StdMutex<Option<JoinHandle<()>>>,
+    /// Sync / notification state for the status page.
+    sync_state: StdMutex<SyncInfo>,
     login_lock: Mutex<()>,
 }
 
@@ -165,6 +167,7 @@ impl SdkBackend {
                 cache: RwLock::new(Cache::default()),
                 events,
                 watcher: StdMutex::new(None),
+                sync_state: StdMutex::new(SyncInfo::default()),
                 login_lock: Mutex::new(()),
             }),
         })
@@ -267,6 +270,17 @@ impl SdkBackend {
 impl Inner {
     fn emit(&self, e: BackendEvent) {
         let _ = self.events.send(e);
+    }
+
+    fn set_sync_state(&self, f: impl FnOnce(&mut SyncInfo)) {
+        if let Ok(mut s) = self.sync_state.lock() {
+            f(&mut s);
+        }
+    }
+
+    fn note_error(&self, e: &BackendError) {
+        let msg = sanitize_error(&e.to_string());
+        self.set_sync_state(|s| s.last_error = Some(msg));
     }
 
     fn sdk(&self) -> Result<Client> {
@@ -820,14 +834,25 @@ impl Inner {
         }
         let n = items.len();
         *self.cache.write().map_err(|_| internal("poisoned"))? = Cache { items, ctx };
+        self.set_sync_state(|s| {
+            s.last_sync = Some(chrono::Utc::now());
+            s.last_error = None;
+        });
         tracing::debug!(account = %self.account, items = n, "cache rebuilt");
         Ok(())
     }
 
     async fn resync(&self) -> Result<()> {
-        let sdk = self.sdk()?;
-        let sync = self.fetch_sync().await?;
-        self.rebuild_cache(&sdk, &sync).await
+        let r = async {
+            let sdk = self.sdk()?;
+            let sync = self.fetch_sync().await?;
+            self.rebuild_cache(&sdk, &sync).await
+        }
+        .await;
+        if let Err(e) = &r {
+            self.note_error(e);
+        }
+        r
     }
 
     /// Re-fetches and re-decrypts one cipher into the cache. Returns the event to emit.
@@ -886,6 +911,7 @@ impl Inner {
         if let Ok(mut c) = self.cache.write() {
             *c = Cache::default();
         }
+        self.set_sync_state(|s| s.notifications = NotificationsState::Off);
         if matches!(event, Some(BackendEvent::LoggedOut)) {
             *self.tokens.lock().await = None;
         }
@@ -1488,6 +1514,7 @@ impl Inner {
             .await
             .map_err(net)?;
         tracing::debug!(account = %self.account, "notification hub connected");
+        self.set_sync_state(|s| s.notifications = NotificationsState::Connected);
         if reconnected {
             // Events may have been missed while disconnected.
             self.resync().await?;
@@ -1525,14 +1552,19 @@ async fn watch_loop(inner: Arc<Inner>) {
     let mut reconnected = false;
     loop {
         let started = tokio::time::Instant::now();
-        match inner.watch_once(reconnected).await {
-            Ok(false) => return,
+        let res = inner.watch_once(reconnected).await;
+        match res {
+            Ok(false) | Err(BackendError::NotUnlocked) => {
+                inner.set_sync_state(|s| s.notifications = NotificationsState::Off);
+                return;
+            }
             Ok(true) => {}
-            Err(BackendError::NotUnlocked) => return,
             Err(e) => {
-                tracing::warn!(account = %inner.account, error = %e, "notification hub error")
+                tracing::warn!(account = %inner.account, error = %e, "notification hub error");
+                inner.note_error(&e);
             }
         }
+        inner.set_sync_state(|s| s.notifications = NotificationsState::Reconnecting);
         if started.elapsed() > Duration::from_secs(30) {
             backoff = Duration::from_secs(1);
         }
@@ -1542,7 +1574,26 @@ async fn watch_loop(inner: Arc<Inner>) {
     }
 }
 
+/// Short, secret-free error text for the status page: tokens in URLs are cut, length limited.
+fn sanitize_error(msg: &str) -> String {
+    let mut out = String::new();
+    for word in msg.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        match word.find("access_token=") {
+            Some(i) => {
+                out.push_str(&word[..i]);
+                out.push_str("access_token=<redacted>");
+            }
+            None => out.push_str(word),
+        }
+    }
+    out.chars().take(200).collect()
+}
+
 fn start_watcher(inner: &Arc<Inner>) {
+    inner.set_sync_state(|s| s.notifications = NotificationsState::Reconnecting);
     let h = tokio::spawn(watch_loop(inner.clone()));
     if let Some(old) = inner.watcher.lock().ok().and_then(|mut w| w.replace(h)) {
         old.abort();
@@ -1834,6 +1885,14 @@ impl VaultBackend for SdkBackend {
 
     fn subscribe(&self) -> broadcast::Receiver<BackendEvent> {
         self.inner.events.subscribe()
+    }
+
+    async fn sync_info(&self) -> SyncInfo {
+        self.inner
+            .sync_state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
     }
 
     async fn meta_items(&self) -> Result<Vec<MetaItem>> {

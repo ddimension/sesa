@@ -365,6 +365,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
             Response::Status { accounts }
         }
+        Request::StatusReport { window } => inner.status_report(window.unwrap_or_default()).await,
         Request::LoginStart { account } => inner.login_start(account, id, conn.out.clone()).await,
         Request::LoginInput { session, value } => {
             inner.login_input(session, value.expose().to_owned()).await

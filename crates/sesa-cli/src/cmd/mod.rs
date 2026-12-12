@@ -16,6 +16,7 @@ mod secret;
 mod server;
 mod share;
 mod ssh_agent;
+mod status;
 mod verify;
 
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
@@ -24,7 +25,7 @@ use crate::ctx::{Ctx, EXIT_OK, Res};
 pub async fn dispatch(cli: Cli) -> Res<u8> {
     let ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
     match cli.command {
-        Command::Status => approver::status(&ctx).await,
+        Command::Status { verbose, window } => status::run(&ctx, verbose, window).await,
         Command::Login(a) => approver::login(&ctx, a).await,
         Command::Unlock(a) => approver::unlock(&ctx, a).await,
         Command::QuickUnlock { cmd } => approver::quick_unlock(&ctx, cmd).await,

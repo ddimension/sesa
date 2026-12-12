@@ -255,6 +255,7 @@ pub struct MockSend {
 }
 
 struct State {
+    last_sync: Option<chrono::DateTime<Utc>>,
     sends: Vec<MockSend>,
     status: BackendStatus,
     master_password: String,
@@ -383,6 +384,7 @@ impl MockBackend {
         Self {
             account: account.into(),
             state: Mutex::new(State {
+                last_sync: None,
                 sends: Vec::new(),
                 status: BackendStatus::LoggedOut,
                 master_password: "mock-master-password".to_owned(),
@@ -439,7 +441,11 @@ impl MockBackend {
     }
     /// Skips login (state `Unlocked`).
     pub fn unlocked(self) -> Self {
-        self.st().status = BackendStatus::Unlocked;
+        {
+            let mut s = self.st();
+            s.status = BackendStatus::Unlocked;
+            s.last_sync = Some(Utc::now());
+        }
         self
     }
 
@@ -717,7 +723,11 @@ impl VaultBackend for MockBackend {
                         "device login denied on the other device".into(),
                     ));
                 }
-                self.st().status = BackendStatus::Unlocked;
+                {
+                    let mut s = self.st();
+                    s.status = BackendStatus::Unlocked;
+                    s.last_sync = Some(Utc::now());
+                }
                 return Ok(());
             }
         }
@@ -734,7 +744,11 @@ impl VaultBackend for MockBackend {
                 return Err(BackendError::Auth("invalid two-factor code".into()));
             }
         }
-        self.st().status = BackendStatus::Unlocked;
+        {
+            let mut s = self.st();
+            s.status = BackendStatus::Unlocked;
+            s.last_sync = Some(Utc::now());
+        }
         Ok(())
     }
 
@@ -757,7 +771,22 @@ impl VaultBackend for MockBackend {
         let mut s = self.begin(Call::Sync)?;
         // A sync refetches the server state: stale cached answers are gone.
         s.stale_agent_fields.clear();
+        s.last_sync = Some(Utc::now());
         Ok(())
+    }
+
+    async fn sync_info(&self) -> crate::SyncInfo {
+        let s = self.st();
+        let up = s.status == BackendStatus::Unlocked;
+        crate::SyncInfo {
+            last_sync: s.last_sync.filter(|_| up),
+            notifications: if up {
+                crate::NotificationsState::Connected
+            } else {
+                crate::NotificationsState::Off
+            },
+            last_error: None,
+        }
     }
 
     async fn list_items(&self) -> Result<Vec<ItemSummary>> {
