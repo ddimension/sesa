@@ -375,19 +375,25 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             let _ = write_frame(&mut wr, &HelloReply::Rejected { code, message }).await;
             return;
         }
+        // Authoritative trust level of this pairing (from the daemon's own record).
+        let mut remote = remote_caller_context(*relay_id, rh);
+        inner.refresh_relay_trust(&mut remote);
+        let trust = remote.relay.as_ref().and_then(|r| r.trust);
         let ok = HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
             role: Role::Relay {
                 relay_id: *relay_id,
             },
             daemon_version: Some(inner.version.clone()),
+            relay_trust: Some(trust.unwrap_or(sesa_core::model::RelayTrust::Personal)),
+            relay_trust_legacy: trust.is_none(),
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
         }
         // Relay verified: the forwarded agent is a remote caller now.
         via_ssh = false;
-        caller = remote_caller_context(*relay_id, rh);
+        caller = remote;
         socket_inode = rh.relay_socket_inode;
         // The forwarded agent's own hello follows.
         hello = match tokio::time::timeout(Duration::from_secs(10), read_frame(&mut rd)).await {
@@ -447,6 +453,8 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         version: hello.version.min(PROTOCOL_VERSION),
         role: role.clone(),
         daemon_version: Some(inner.version.clone()),
+        relay_trust: None,
+        relay_trust_legacy: false,
     });
     if write_frame(&mut wr, &reply).await.is_err() {
         return;
@@ -470,13 +478,28 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             Ok(e) => e,
             Err(_) => break,
         };
-        let (inner, conn) = (inner.clone(), conn.clone());
+        // The trust level of a relay pairing can change while a connection lives: refresh it
+        // for every request (the daemon's record is authoritative).
+        let conn = if conn.caller.relay.is_some() {
+            let mut caller = conn.caller.clone();
+            inner.refresh_relay_trust(&mut caller);
+            Arc::new(Conn {
+                role: conn.role.clone(),
+                caller,
+                out: conn.out.clone(),
+            })
+        } else {
+            conn.clone()
+        };
+        let inner = inner.clone();
         tasks.spawn(async move {
             let ssh_pairing_ok = !via_ssh
                 || !matches!(conn.role, Role::Pairing)
                 || matches!(
                     env.body,
-                    Request::PairStart { relay: Some(_), .. } | Request::PairWait { .. }
+                    Request::PairStart { relay: Some(_), .. }
+                        | Request::PairWait { .. }
+                        | Request::DesktopInfo
                 );
             let body = if allowed(&conn.role, &env.body) && ssh_pairing_ok {
                 crate::handler::handle(&inner, &conn, env.id, env.body).await
@@ -510,7 +533,10 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::SearchItems { .. }
         ),
         Role::Helper => matches!(req, Request::HelperCredential { .. }),
-        Role::Pairing => matches!(req, Request::PairStart { .. } | Request::PairWait { .. }),
+        Role::Pairing => matches!(
+            req,
+            Request::PairStart { .. } | Request::PairWait { .. } | Request::DesktopInfo
+        ),
         // A relay connection only carries the handshake; requests come from the forwarded role.
         Role::Relay { .. } => false,
     }

@@ -60,7 +60,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |
 
-Agents on a remote host (build server, dev VM over SSH) can use the vault on your laptop through `sesad --relay` and an SSH-forwarded socket: approval and secrets stay on the laptop, the approval shows `remote: <host>`, see [remote guide](docs/integration/remote-ssh.md) and [ADR 0016](docs/adr/0016-ssh-relay.md).
+Agents on a remote host (build server, dev VM over SSH) can use the vault on your laptop through `sesad --relay` and an SSH-forwarded socket: approval and secrets stay on the laptop, the approval shows `remote: <host>`, see [remote guide](docs/integration/remote-ssh.md) and [ADR 0016](docs/adr/0016-ssh-relay.md). Several admins can share one remote account (one forward and key per desktop, trust levels `shared`/`personal`, [ADR 0018](docs/adr/0018-multi-desktop-relay-and-trust.md)).
 
 docker (and Podman, Buildah, Skopeo, Helm, oras, crane) and git over HTTPS get registry/host credentials from sesa through credential helpers (`docker-credential-sesa`, `git-credential-sesa`, symlinks to `sesa`; `sesa docker setup`, `sesa git setup`): every use needs a grant or an approval and the value goes only to the docker/git process, never to the agent, see [credential helper guide](docs/integration/credential-helpers.md) and [ADR 0017](docs/adr/0017-credential-helpers.md).
 

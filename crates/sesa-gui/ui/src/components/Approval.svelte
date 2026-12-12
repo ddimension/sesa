@@ -10,7 +10,7 @@
   import { describe } from '../lib/mapping';
   import PickPanel from './PickPanel.svelte';
   import { filterCandidates } from '../lib/itemKind';
-  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew } from '../lib/duration';
+  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
   import { type PatternChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
@@ -45,6 +45,8 @@
   let sshLimit = $state<SshLimit>('any');
   // remote requests: the new grant/agent is bound to the relay host unless the approver widens it
   let hostChoice = $state<'bound' | 'any'>('bound');
+  // relay pairing: trust level of the new pairing (ADR 0018), default shared
+  let relayTrust = $state<'shared' | 'personal'>('shared');
   // item-less / multi-part requests
   let items = $state<ListedItem[]>([]);
   let accounts = $state<AccountStatus[]>([]);
@@ -82,6 +84,10 @@
   const relay = $derived(current?.caller.relay ?? null);
   const remoteHost = $derived(current?.caller.host ?? relay?.relay_host ?? 'unknown host');
   const relayPairing = $derived(pairing?.relay ?? null);
+  // requests through a shared relay: other users of the remote account can use this connection
+  const shared = $derived(remote && relay?.trust === 'shared');
+  const sharedMax = $derived(relay?.shared_max_secs ?? 900);
+  const durationOptions = $derived(shared ? DURATIONS.filter((d) => d.value === 'once' || (d.value !== 'unlimited' && (parseSecs(d.value) ?? Infinity) <= sharedMax)) : DURATIONS);
   const req = $derived(access ?? pick ?? multi);
   // The agent's project root (capture requests only; from the agent list).
   let agentInfo = $state<AgentInfo | null>(null);
@@ -124,7 +130,8 @@
     error = null;
     shownAt = Date.now();
     const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
-    duration = p?.kind.type === 'capture_command' ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
+    relayTrust = 'shared';
+    duration = p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared') ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
     patternChoice = p?.kind.type === 'capture_command' ? 'exact' : 'any';
@@ -277,7 +284,8 @@
       request_id: current.id,
       approve: true,
       renew_secs: renewSecs ?? undefined,
-      host: widenable && hostChoice === 'any' ? '*' : undefined,
+      host: widenable && !shared && hostChoice === 'any' ? '*' : undefined,
+      relay_trust: relayPairing ? relayTrust : undefined,
       ...(grantish
         ? {
             duration,
@@ -399,6 +407,12 @@
           </dl>
         </section>
       {/if}
+      {#if shared}
+        <p class="notice forwarded" role="alert"><strong>Shared remote account:</strong> other users of {clean(relay?.relay_user ?? '')}@{clean(remoteHost)} can use this connection. Only once or short grants (up to {formatSecs(sharedMax)}) are offered.</p>
+      {/if}
+      {#if relay?.route}
+        <p class="muted note">Route (reported by relay, unverified): desktop {clean(relay.route.desktop_id ?? '?')}, mapping {clean(relay.route.mapping ?? '?')}{#if relay.route.sshd_pid}, sshd session {relay.route.sshd_pid}{/if}{#if relay.route.client_addr}, client {clean(relay.route.client_addr)}{/if}</p>
+      {/if}
       {#if relayPairing}
         <section class="card remotebox" aria-label="Relay pairing" role="note">
           <h2 class="remote">Relay pairing</h2>
@@ -410,6 +424,14 @@
             <dt>Key fingerprint</dt><dd class="mono fpr">{clean(pairing?.fingerprint ?? 'unknown')}</dd>
             <dd class="span">Compare the fingerprint with <code>sesa relay status</code> on that host before approving.</dd>
             <dd class="span notice" role="note"><strong>A relay can never approve.</strong> It only forwards requests; every grant created from them is bound to its host.</dd>
+            <dt>Trust level</dt>
+            <dd>
+              <select id="rtrust" bind:value={relayTrust} aria-label="Trust level of this relay">
+                <option value="shared">shared (default)</option>
+                <option value="personal">personal</option>
+              </select>
+            </dd>
+            <dd class="span muted">Shared: other users of the remote account can use this connection, so only once or short grants are possible. Personal: the remote account is yours alone.</dd>
           </dl>
         </section>
       {/if}
@@ -657,7 +679,7 @@
           <div class="opt">
             <label for="dur">Duration</label>
             <select id="dur" bind:value={duration}>
-              {#each DURATIONS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
+              {#each durationOptions as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
             </select>
           </div>
           {#if ssh}
@@ -689,7 +711,7 @@
           <div class="opt">
             <label for="cdur">Approve</label>
             <select id="cdur" bind:value={duration}>
-              {#each DURATIONS as d (d.value)}<option value={d.value}>{d.value === 'once' ? 'Once (this run only)' : `Remember for ${d.label.toLowerCase()}`}</option>{/each}
+              {#each durationOptions as d (d.value)}<option value={d.value}>{d.value === 'once' ? 'Once (this run only)' : `Remember for ${d.label.toLowerCase()}`}</option>{/each}
             </select>
           </div>
           <div class="opt">

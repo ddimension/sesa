@@ -13,6 +13,7 @@ pub mod attribution;
 pub mod audit;
 pub mod broker;
 pub mod clock;
+pub mod desktop;
 pub mod error;
 pub mod gui_launch;
 pub mod handler;
@@ -23,6 +24,7 @@ pub mod mirror;
 pub mod multi;
 pub mod quick;
 pub mod relay;
+mod relay_trust;
 pub mod scope;
 pub mod secrets;
 pub mod send;
@@ -153,6 +155,8 @@ pub struct Inner {
     pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
     pub(crate) lease_logged: Mutex<HashSet<AgentId>>,
     pub(crate) hostname: Option<String>,
+    /// Stable id of this daemon for relays (ADR 0018).
+    pub(crate) desktop_id: String,
     pub(crate) own_uid: u32,
     /// Inode of the listening socket (bound into the Ed25519 proof).
     pub(crate) socket_inode: u64,
@@ -208,6 +212,7 @@ impl Daemon {
         std::fs::create_dir_all(&opts.state_dir)?;
         std::fs::set_permissions(&opts.state_dir, std::fs::Permissions::from_mode(0o700))?;
         let secret = approver::load_or_create(&opts.state_dir)?;
+        let desktop_id = desktop::load_or_create(&opts.state_dir)?;
         let store = Store::open(&opts.state_dir.join("sesa.db"))?;
         let (events, _) = broadcast::channel(256);
         let audit = Audit::open(&opts.state_dir.join("audit.jsonl"), events.clone())?;
@@ -241,6 +246,7 @@ impl Daemon {
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            desktop_id,
             own_uid: hardening::own_uid(),
             socket_inode: {
                 use std::os::unix::fs::MetadataExt;

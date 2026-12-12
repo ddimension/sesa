@@ -32,6 +32,7 @@ import type {
   ScopePreview,
   MapEntry,
   PendingApproval,
+  RelayTrustLevel,
   SendDecisionInput,
   SendInfo,
   SendResult,
@@ -81,6 +82,7 @@ export interface Api {
   createGrant(input: CreateGrantInput): Promise<Grant>;
   listAgents(): Promise<AgentInfo[]>;
   agentSetRenew(agentId: string, renewSecs: number): Promise<void>;
+  agentSetRelayTrust(agentId: string, trust: RelayTrustLevel): Promise<void>;
   agentRemove(agentId: string): Promise<void>;
   pickOutput(account: string, itemId: string, entries: MapEntry[], reason: string): Promise<PickOutput>;
   profileList(): Promise<string[]>;

@@ -37,6 +37,7 @@ export class TauriApi implements Api {
   createGrant = (input: CreateGrantInput) => invoke<Grant>('create_grant', { input });
   listAgents = () => invoke<Awaited<ReturnType<Api['listAgents']>>>('list_agents');
   agentSetRenew = (agentId: string, renewSecs: number) => invoke<void>('agent_set_renew', { agentId, renewSecs });
+  agentSetRelayTrust = (agentId: string, trust: string) => invoke<void>('agent_set_relay_trust', { agentId, trust });
   agentRemove = (agentId: string) => invoke<void>('agent_remove', { agentId });
   pickOutput = (account: string, itemId: string, entries: MapEntry[], reason: string) =>
     invoke<Awaited<ReturnType<Api['pickOutput']>>>('pick_output', { account, itemId, entries, reason });

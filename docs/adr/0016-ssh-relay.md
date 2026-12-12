@@ -27,6 +27,9 @@ Agents also run on remote hosts (build servers, dev machines reached over SSH). 
 - Protocol additions (protocol stays v2): `ClientKind::relay`, `ClientAuth::relay`, `Role::relay`, `RelayHello`, `PairStart.relay`, pending pairing `relay`/`fingerprint`, `AgentInfo.relay`, `CreateGrant.host`, `GrantChanges.host`, `ErrorCode::unavailable`; `CallerContext.remote/relay`.
 - The remote host is trusted with delivered values; the process data it reports is unverified (see the threat model).
 
+## Follow-up
+- Several desktops on one remote account, relay trust levels and the UID-independent forward path: [ADR 0018](0018-multi-desktop-relay-and-trust.md) (replaces the single `upstream.sock` and `relay.key` described above; the old layout keeps working).
+
 ## Residual risks
 - Values pass through the relay and SSH; root on the remote host reads them anyway.
 - A compromised remote host forges the process chain, cwd and exe; mitigated by labelling and by deciding on host and reason.

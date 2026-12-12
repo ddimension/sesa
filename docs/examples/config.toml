@@ -93,7 +93,10 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # starts `sesad --relay` (no vault) that forwards agent connections to the laptop daemon through
 # an SSH-forwarded socket (ssh -R <upstream>:<laptop sesad.sock>). Pair once: `sesa relay pair`.
 # [relay]
-# upstream = "/run/user/1001/sesa/upstream.sock"   # default: upstream.sock next to the local socket
+# forward_dir = "/tmp/sesa-alice"   # default /tmp/sesa-<user> (0700); every upstream-*.sock in it is a desktop (ADR 0018)
+#   ssh: RemoteForward /tmp/sesa-%r/upstream-%C.sock <laptop sesad.sock>
+# upstream = "/run/user/1001/sesa/upstream.sock"   # legacy single forward / explicit choice
+# shared_max_grant = "15m"   # LAPTOP side: longest grant through a `shared` relay (once..1h, default 15m)
 # host = "build-1"                                  # name shown in approvals; default: system host name
 
 # Credential helpers for docker and git (ADR 0017, docs/integration/credential-helpers.md).

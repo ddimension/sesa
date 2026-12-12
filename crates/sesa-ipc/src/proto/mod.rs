@@ -31,7 +31,10 @@ use sesa_core::secret::{
 };
 use uuid::Uuid;
 
-pub use frame::{FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, write_frame};
+pub use frame::{
+    FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, read_frame_raw, write_frame,
+    write_frame_raw,
+};
 pub use relay::{
     MAX_RELAY_CHAIN, RELAY_DOMAIN, RelayHello, RelayPeer, RelayProc, key_fingerprint, relay_message,
 };
@@ -130,6 +133,8 @@ pub enum ClientKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// The relay hello is large but built once per connection; boxing it would change the wire-facing API.
+#[allow(clippy::large_enum_variant)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientAuth {
     /// Agent bearer token (`sesa_...`).
@@ -167,6 +172,38 @@ pub struct ClientHello {
     pub version: u32,
     pub client: ClientKind,
     pub auth: ClientAuth,
+    /// Facts the client reports about itself (additive; older clients omit them). A relay
+    /// uses them to map the connection to a desktop (ADR 0018); they are reported data, never
+    /// trusted on their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hints: Option<ClientHints>,
+}
+
+/// Reported by the client in its hello.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientHints {
+    /// Value of `SESA_UPSTREAM` in the client's environment (a forward socket path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    /// Value of `SSH_CONNECTION` in the client's environment (client address of the login).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_connection: Option<String>,
+}
+
+impl ClientHints {
+    /// Hints from the environment of this process; `None` if neither variable is set.
+    pub fn from_env() -> Option<Self> {
+        let get = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .filter(|v| !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control))
+        };
+        let h = Self {
+            upstream: get("SESA_UPSTREAM"),
+            ssh_connection: get("SSH_CONNECTION"),
+        };
+        (h != Self::default()).then_some(h)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +229,12 @@ pub struct ServerHello {
     /// Build version of the daemon (`0.0.1` or `0.0.1+<git id>`); absent from older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
+    /// Answer to a relay handshake: the trust level of this pairing on the laptop (ADR 0018).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// The pairing predates trust levels: behaves as `personal` ("personal (legacy)").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_trust_legacy: bool,
 }
 
 /// Server answer to [`ClientHello`].
@@ -1216,6 +1259,9 @@ pub enum Request {
         pin: Option<SecretValue>,
     },
     ListPending,
+    /// Identity of the laptop daemon (desktop id and name): lets a relay pick its key for this
+    /// forward. Allowed for the `pairing` role, also through an ssh forward (ADR 0018).
+    DesktopInfo,
     Decide {
         request_id: RequestId,
         approve: bool,
@@ -1248,6 +1294,9 @@ pub enum Request {
         /// of the pairing request; `Some` = exactly these entries (empty = no scope).
         #[serde(default)]
         scope: Option<Vec<ScopeEntry>>,
+        /// Relay pairing requests: the trust level of the relay (ADR 0018). `None` = `shared`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_trust: Option<sesa_core::model::RelayTrust>,
     },
     /// Approves a [`PendingKind::Send`] request with the limits the approver chose (ADR 0015);
     /// creates the Send and answers with [`Response::SendCreated`] (URL and password only for
@@ -1295,6 +1344,12 @@ pub enum Request {
     },
     RemoveAgent {
         agent_id: AgentId,
+    },
+    /// Changes the trust level of a paired relay (ADR 0018); audited. Answered with
+    /// [`Response::Ok`].
+    SetRelayTrust {
+        agent_id: AgentId,
+        trust: sesa_core::model::RelayTrust,
     },
     SetRenewInterval {
         agent_id: AgentId,
@@ -1383,6 +1438,8 @@ impl Request {
             Self::SetQuickUnlock { .. } => "set_quick_unlock",
             Self::QuickUnlock { .. } => "quick_unlock",
             Self::ListPending => "list_pending",
+            Self::DesktopInfo => "desktop_info",
+            Self::SetRelayTrust { .. } => "set_relay_trust",
             Self::Decide { .. } => "decide",
             Self::ListAgents => "list_agents",
             Self::RemoveAgent { .. } => "remove_agent",
@@ -1413,6 +1470,7 @@ impl Request {
                 | Self::SearchItems { .. }
                 | Self::PairStart { .. }
                 | Self::PairWait { .. }
+                | Self::DesktopInfo
         )
     }
 }
@@ -1546,6 +1604,13 @@ pub enum Response {
         request_id: RequestId,
         code: String,
     },
+    /// Answer to [`Request::DesktopInfo`].
+    Desktop {
+        /// Stable id of this daemon (`[A-Za-z0-9_-]`, at most 64 characters).
+        desktop_id: String,
+        /// Name shown to the admin (the laptop's host name).
+        name: String,
+    },
     Paired {
         agent_id: AgentId,
         /// Bearer token; `None` when the agent was paired with a public key.
@@ -1676,6 +1741,7 @@ impl Response {
             Self::Grants { .. } => "grants",
             Self::PairPending { .. } => "pair_pending",
             Self::Paired { .. } => "paired",
+            Self::Desktop { .. } => "desktop",
             Self::Status { .. } => "status",
             Self::LoginPrompt { .. } => "login_prompt",
             Self::QuickUnlock { .. } => "quick_unlock",

@@ -646,6 +646,9 @@ pub struct DecideArgs {
     /// Pairing only: give the new agent no search scope (ignores the agent's proposal)
     #[arg(long, conflicts_with = "scope")]
     pub no_scope: bool,
+    /// Relay pairing only: trust level of the relay (default shared)
+    #[arg(long, value_name = "shared|personal", value_parser = parse_trust)]
+    pub relay_trust: Option<sesa_core::model::RelayTrust>,
     #[command(flatten)]
     pub send: SendLimitArgs,
 }
@@ -688,6 +691,9 @@ pub struct ApproveArgs {
     /// Note; `reprompt-confirmed` for re-prompt items
     #[arg(long, requires = "request_id")]
     pub note: Option<String>,
+    /// Relay pairing only: trust level of the relay (default shared)
+    #[arg(long, value_name = "shared|personal", value_parser = parse_trust, requires = "request_id")]
+    pub relay_trust: Option<sesa_core::model::RelayTrust>,
     #[command(flatten)]
     pub send: SendLimitArgs,
 }
@@ -834,7 +840,8 @@ pub enum AgentsCmd {
         #[command(subcommand)]
         cmd: ScopeCmd,
     },
-    /// Change the search scope options of an agent
+    /// Change the search scope options of an agent, or the trust level of a paired relay
+    #[command(alias = "edit")]
     Set(AgentSetArgs),
 }
 
@@ -869,6 +876,15 @@ pub struct AgentSetArgs {
     /// Deny access requests for items outside the search scope
     #[arg(long, value_name = "on|off", value_parser = parse_on_off)]
     pub restrict_requests: Option<bool>,
+    /// Paired relay only: `shared` (other users of the remote account can use the connection:
+    /// only once/short grants bound to that host) or `personal` (one person uses the account)
+    #[arg(long, value_name = "shared|personal", value_parser = parse_trust)]
+    pub relay_trust: Option<sesa_core::model::RelayTrust>,
+}
+
+/// Parses `shared` / `personal`.
+pub fn parse_trust(s: &str) -> Result<sesa_core::model::RelayTrust, String> {
+    sesa_core::model::RelayTrust::parse(s).ok_or_else(|| "expected shared or personal".to_owned())
 }
 
 fn parse_on_off(s: &str) -> Result<bool, String> {
@@ -951,11 +967,15 @@ pub enum RelayCmd {
     /// Pair this host's relay with the daemon behind the SSH-forwarded socket (waits for the
     /// approval on the laptop; writes <config dir>/relay.key)
     Pair {
-        /// Pair again although a paired key exists
+        /// Pair again although this desktop is already paired (replaces only its key)
         #[arg(long)]
         force: bool,
+        /// Forward socket of the desktop to pair with (default: the forward of this ssh
+        /// session, or `SESA_UPSTREAM`)
+        #[arg(long, value_name = "PATH")]
+        forward: Option<std::path::PathBuf>,
     },
-    /// Show host, key fingerprint, pairing and whether the upstream (ssh forward) answers
+    /// List all desktops: name, id, key fingerprint, pairing, forward state and trust level
     Status,
 }
 

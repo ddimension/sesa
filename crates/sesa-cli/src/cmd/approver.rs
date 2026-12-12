@@ -642,7 +642,18 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
             "--max-access, --expires, --password, --no-password and --deliver apply to send requests only",
         ));
     }
-    let duration: GrantDuration = a.duration.as_deref().unwrap_or("1h").parse()?;
+    // A request through a shared relay (ADR 0018) defaults to a single use.
+    let shared = c
+        .list_pending()
+        .await?
+        .into_iter()
+        .find(|p| p.id == request_id)
+        .is_some_and(|p| p.caller.relay.as_ref().is_some_and(|r| r.is_shared()));
+    let duration: GrantDuration = a
+        .duration
+        .as_deref()
+        .unwrap_or(if shared { "once" } else { "1h" })
+        .parse()?;
     let renew_secs = a.renew.as_deref().map(parse_renew).transpose()?;
     let extend_grant: Option<GrantId> = a.extend.as_deref().map(str::parse).transpose()?;
     let scope = if a.no_scope {
@@ -683,6 +694,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
                 mapping: c[1].clone(),
             })
             .collect(),
+        relay_trust: a.relay_trust,
     })
     .await?;
     if ctx.json {
@@ -717,6 +729,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             command_pattern: a.command_pattern,
             scope: a.scope,
             no_scope: a.no_scope,
+            relay_trust: a.relay_trust,
             send: a.send,
         },
     )
@@ -1096,6 +1109,7 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
         "PAIRED".into(),
         "PROJECT".into(),
         "SCOPE".into(),
+        "RELAY TRUST".into(),
     ]];
     for a in &list {
         rows.push(vec![
@@ -1113,6 +1127,9 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
             } else {
                 format!("{} entries", a.scope.len())
             },
+            a.relay
+                .as_ref()
+                .map_or_else(|| "-".into(), |r| crate::fmt::relay_trust_label(r.trust)),
         ]);
     }
     print!("{}", table(&rows));
@@ -1212,17 +1229,23 @@ fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
 
-/// `sesa agents set <agent> --show-uri-hosts on|off --restrict-requests on|off`.
+/// `sesa agents set <agent> --show-uri-hosts on|off --restrict-requests on|off
+/// --relay-trust shared|personal` (alias `edit`).
 pub async fn agent_set(ctx: &Ctx, a: crate::cli::AgentSetArgs) -> Res<u8> {
-    if a.show_uri_hosts.is_none() && a.restrict_requests.is_none() {
+    if a.show_uri_hosts.is_none() && a.restrict_requests.is_none() && a.relay_trust.is_none() {
         return Err(CliError::err(
-            "nothing to change (use --show-uri-hosts and/or --restrict-requests)",
+            "nothing to change (use --show-uri-hosts, --restrict-requests and/or --relay-trust)",
         ));
     }
     let c = ctx.approver().await?;
     let id = resolve_agent(&c, &a.agent).await?;
-    c.set_agent_scope(id, None, a.show_uri_hosts, a.restrict_requests)
-        .await?;
+    if let Some(t) = a.relay_trust {
+        c.set_relay_trust(id, t).await?;
+    }
+    if a.show_uri_hosts.is_some() || a.restrict_requests.is_some() {
+        c.set_agent_scope(id, None, a.show_uri_hosts, a.restrict_requests)
+            .await?;
+    }
     if ctx.json {
         return print_json(&serde_json::json!({"agent": id}));
     }

@@ -272,6 +272,7 @@ pub fn run(background: bool) {
             pages::profile_save,
             pages::profile_delete,
             pages::agent_set_renew,
+            pages::agent_set_relay_trust,
             pages::agent_remove,
             pages::servers_list,
             pages::server_probe,

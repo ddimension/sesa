@@ -569,7 +569,7 @@ impl Inner {
             let covering = grants.into_iter().find(|g| {
                 g.kind == sesa_core::model::GrantKind::Exec
                     && crate::store::is_live(g, now)
-                    && g.bindings.matches(caller)
+                    && g.usable_by(caller)
                     && g.command_pattern
                         .as_deref()
                         .is_some_and(|p| sesa_core::model::glob_match(p, &a.command))
@@ -1013,6 +1013,17 @@ impl Inner {
             return err(ErrorCode::NotFound, "no such agent");
         };
         let now = self.clock.now();
+        // A host binding that names a shared relay (ADR 0018) allows only short grants.
+        if let Some(h) = n
+            .host
+            .as_deref()
+            .or(agent.bindings.host.as_deref())
+            .filter(|h| *h != sesa_core::model::HOST_ANY)
+            && let Some(max) = self.shared_limit_for_host(h)
+            && !crate::relay_trust::duration_ok(n.duration, max)
+        {
+            return bad(crate::relay_trust::refusal(h, max));
+        }
         let (once, expires_at) = duration_parts(n.duration, now);
         let grant = Grant {
             id: GrantId::new(),
@@ -1493,6 +1504,23 @@ impl Inner {
             if h != g.bindings.host {
                 g.bindings.host = h;
                 changed.push("host");
+            }
+        }
+        // Bound to a shared relay host (ADR 0018): the whole validity must stay within the limit.
+        if (changed.contains(&"expires") || changed.contains(&"host"))
+            && let Some(h) = g
+                .bindings
+                .host
+                .as_deref()
+                .filter(|h| *h != sesa_core::model::HOST_ANY)
+            && let Some(max) = self.shared_limit_for_host(h)
+        {
+            // A new validity counts from now (the duration limit is measured from the grant).
+            if changed.contains(&"expires") {
+                g.granted_at = now;
+            }
+            if !g.within_secs(max) {
+                return bad(crate::relay_trust::refusal(h, max));
             }
         }
         if changed.is_empty() {

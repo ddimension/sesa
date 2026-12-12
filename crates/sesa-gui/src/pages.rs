@@ -206,6 +206,17 @@ pub async fn agent_set_renew(core: Ctx<'_>, agent_id: AgentId, renew_secs: u64) 
         .map_err(err)
 }
 
+/// Changes the trust level of a paired relay (`shared` | `personal`); audited by the daemon.
+#[tauri::command]
+pub async fn agent_set_relay_trust(core: Ctx<'_>, agent_id: AgentId, trust: String) -> Res<()> {
+    let trust = sesa_core::model::RelayTrust::parse(&trust)
+        .ok_or_else(|| format!("unknown relay trust level `{trust}`"))?;
+    core.client()?
+        .set_relay_trust(agent_id, trust)
+        .await
+        .map_err(err)
+}
+
 /// Removes the agent; the daemon revokes its grants.
 #[tauri::command]
 pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId) -> Res<()> {

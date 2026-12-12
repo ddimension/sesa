@@ -247,6 +247,7 @@ fn requests() -> Vec<Request> {
                 host: "build-1".into(),
                 user: "ci".into(),
                 machine_id: "abc".into(),
+                trust: None,
             }),
         },
         Request::PairWait {
@@ -304,6 +305,7 @@ fn requests() -> Vec<Request> {
                     account: "alice".into(),
                 },
             )]),
+            relay_trust: None,
         },
         Request::Decide {
             request_id: RequestId::new(),
@@ -319,6 +321,7 @@ fn requests() -> Vec<Request> {
             item: None,
             groups: vec![],
             scope: None,
+            relay_trust: None,
         },
         Request::ListAgents,
         Request::RemoveAgent {
@@ -640,6 +643,7 @@ fn responses() -> Vec<Response> {
                         host: "build-1".into(),
                         user: "ci".into(),
                         machine_id: "abc".into(),
+                        trust: None,
                     }),
                     fingerprint: Some("SHA256:abc".into()),
                 }),
@@ -820,6 +824,7 @@ fn handshake_roundtrips() {
                 version: PROTOCOL_VERSION,
                 client,
                 auth: auth.clone(),
+                hints: None,
             });
         }
     }
@@ -837,6 +842,8 @@ fn handshake_roundtrips() {
             version: PROTOCOL_VERSION,
             role,
             daemon_version: Some("0.0.1+abc".into()),
+            relay_trust: None,
+            relay_trust_legacy: false,
         }));
     }
     roundtrip(&HelloReply::Rejected {
@@ -924,6 +931,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
         auth: ClientAuth::AgentToken {
             token: SecretValue::new("sesa_tok"),
         },
+        hints: None,
     };
     assert!(!format!("{hello:?}").contains("sesa_tok"));
 }
@@ -996,6 +1004,7 @@ async fn frames_carry_protocol_messages() {
         auth: ClientAuth::AgentToken {
             token: SecretValue::new("sesa_t"),
         },
+        hints: None,
     };
     write_frame(&mut c, &hello).await.unwrap();
     assert_eq!(read_frame::<_, ClientHello>(&mut s).await.unwrap(), hello);
@@ -1144,6 +1153,7 @@ fn relay_hello() -> RelayHello {
             }],
             project: Some("/srv/app".into()),
         },
+        route: None,
     }
 }
 
@@ -1216,6 +1226,7 @@ fn helper_messages_roundtrip_and_stay_additive() {
         auth: ClientAuth::Helper {
             helper: HelperKind::Git,
         },
+        hints: None,
     };
     let j = serde_json::to_string(&hello).unwrap();
     assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), hello);
@@ -1250,4 +1261,45 @@ fn helper_messages_roundtrip_and_stay_additive() {
             .unwrap()
             .contains("helper")
     );
+}
+
+#[test]
+fn relay_trust_and_route_additions_roundtrip_and_stay_compatible() {
+    use sesa_core::model::{RelayTrust, ReportedRoute};
+    roundtrip(&Request::DesktopInfo);
+    roundtrip(&Request::SetRelayTrust {
+        agent_id: AgentId::new(),
+        trust: RelayTrust::Personal,
+    });
+    roundtrip(&Response::Desktop {
+        desktop_id: "desk-0123456789abcdef".into(),
+        name: "laptop".into(),
+    });
+    roundtrip(&ClientHints {
+        upstream: Some("/tmp/sesa-ci/upstream-a.sock".into()),
+        ssh_connection: Some("203.0.113.7 5000 10.0.0.1 22".into()),
+    });
+    // the route is part of the signed hello only when present
+    let plain = relay_hello();
+    let mut routed = plain.clone();
+    routed.route = Some(ReportedRoute {
+        forward: Some("/tmp/sesa-ci/upstream-a.sock".into()),
+        desktop_id: Some("desk-1".into()),
+        mapping: Some("session".into()),
+        sshd_pid: Some(11),
+        client_addr: Some("203.0.113.7".into()),
+    });
+    roundtrip(&routed);
+    assert_ne!(plain.canonical(), routed.canonical());
+    assert!(
+        !String::from_utf8(plain.canonical())
+            .unwrap()
+            .contains("route")
+    );
+    let rc = routed.remote_caller(AgentId::new());
+    assert_eq!(rc.route, routed.route);
+    assert_eq!(rc.trust, None, "a relay cannot claim a trust level");
+    // an old hello without `route` still parses
+    let old: RelayHello = serde_json::from_slice(&plain.canonical()).unwrap();
+    assert!(old.route.is_none());
 }

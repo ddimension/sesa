@@ -606,7 +606,7 @@ approve_capture() {
   for ((i = 0; i < 600; i++)); do
     "$SESA" pending --json >"$1.tmp" 2>/dev/null
     id="$(tr -d ' \n' <"$1.tmp" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
-    if [ -n "$id" ]; then mv "$1.tmp" "$1"; "$SESA" decide "$id" --approve --duration 1h --renew 1h >/dev/null 2>&1; return $?; fi
+    if [ -n "$id" ]; then mv "$1.tmp" "$1"; "$SESA" decide "$id" --approve --duration 1h --renew 1h ${2:-} >/dev/null 2>&1; return $?; fi
     sleep 0.1
   done
   return 1
@@ -624,17 +624,21 @@ sesa() { \$R/lib/ld-linux-x86-64.so.2 --library-path \$R/lib \$R/bin/sesa \"\$@\
 sesad() { \$R/lib/ld-linux-x86-64.so.2 --library-path \$R/lib \$R/bin/sesad \"\$@\"; }
 EOS" >/dev/null 2>&1
   check "relay: remote host prepared (binaries run through the staged glibc loader)" rssh ". $R/env.sh; sesa --version"
-  sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR -o ExitOnForwardFailure=yes -N -R "$R/run/sesa/upstream.sock:$SESA_SOCKET" sesa@127.0.0.1 &
+  # ADR 0018: UID-independent forward path in /tmp/sesa-<user> (0700), one socket per desktop
+  rssh "mkdir -p -m 700 /tmp/sesa-sesa" >/dev/null 2>&1
+  sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR -o ExitOnForwardFailure=yes -N -R "/tmp/sesa-%r/upstream-e2e.sock:$SESA_SOCKET" sesa@127.0.0.1 &
   local FWD=$!
   rssh ". $R/env.sh; setsid nohup $R/lib/ld-linux-x86-64.so.2 --library-path $R/lib $R/bin/sesad --relay >$R/relay.log 2>&1 </dev/null &" >/dev/null 2>&1
-  for _ in $(seq 50); do rssh "test -S $R/run/sesa/sesad.sock && test -S $R/run/sesa/upstream.sock" && break; sleep 0.2; done
-  check "relay: relay and forwarded upstream sockets exist on the remote host" rssh "test -S $R/run/sesa/sesad.sock && test -S $R/run/sesa/upstream.sock" || { kill $FWD 2>/dev/null; return 1; }
+  for _ in $(seq 50); do rssh "test -S $R/run/sesa/sesad.sock && test -S /tmp/sesa-sesa/upstream-e2e.sock" && break; sleep 0.2; done
+  check "relay: relay socket and the per-desktop forward exist on the remote host" rssh "test -S $R/run/sesa/sesad.sock && test -S /tmp/sesa-sesa/upstream-e2e.sock" || { kill $FWD 2>/dev/null; return 1; }
   # pair the relay
   rssh ". $R/env.sh; sesa relay pair" >"$W/rpair.out" 2>&1 &
   local P1=$!
-  check "relay pairing request shows the remote host and a key fingerprint" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/rpair.json' && grep -q 'e2e-remote' '$W/rpair.json' && grep -q 'SHA256:' '$W/rpair.json'"
+  check "relay pairing request shows the remote host and a key fingerprint" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/rpair.json' '--relay-trust personal' && grep -q 'e2e-remote' '$W/rpair.json' && grep -q 'SHA256:' '$W/rpair.json'"
   wait $P1
-  check "relay: paired (relay status on the remote host)" rssh ". $R/env.sh; sesa relay status | grep -q 'paired:       yes'"
+  check "relay: paired (relay status on the remote host)" rssh ". $R/env.sh; sesa relay status | grep -q 'paired:     yes'"
+  check "relay: key stored per desktop (relays/desk-*.key, 0600)" rssh "ls -l $R/cfg/sesa/relays/ | grep -q '^-rw------- .*desk-.*\\.key\$'"
+  check "relay: status shows the trust level answered by the laptop (personal)" rssh ". $R/env.sh; sesa relay status | grep -q 'trust:      personal'"
   # pair an agent on the remote host, through the relay
   rssh ". $R/env.sh; sesa pair --name relay-agent" >"$W/ragent.out" 2>&1 &
   local P2=$!
@@ -649,11 +653,15 @@ EOS" >/dev/null 2>&1
   check "remote process got the value (sha256 of the dummy password matches)" grep -q "$want" "$W/rrun.out"
   check "the grant is bound to the relay host" bash -c "'$SESA' grants --json | grep -q 'e2e-remote'"
   check "second remote run is covered by the host-bound grant (no approval)" bash -c "rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; rssh \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason again -- true\""
+  # shared trust: requests through the relay get only once/short grants (ADR 0018)
+  check "relay: switch the relay to shared (agents set --relay-trust)" "$SESA" agents set relay:e2e-remote --relay-trust shared
+  check "relay: audit has relay_trust_changed" bash -c "'$SESA' log -n 50 | grep -q relay_trust_changed"
+  check "relay: agents list shows the trust level shared" bash -c "'$SESA' agents | grep 'relay:e2e-remote' | grep -q shared"
   # without the forward: clear error
   kill $FWD 2>/dev/null; wait $FWD 2>/dev/null
-  rssh "rm -f $R/run/sesa/upstream.sock" >/dev/null 2>&1
+  rssh "rm -f /tmp/sesa-sesa/upstream-e2e.sock" >/dev/null 2>&1
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
-  rssh "pkill -f 'sesad --relay'; rm -rf $R" >/dev/null 2>&1
+  rssh "pkill -f 'sesad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 if [ -n "${SESA_E2E_RELAY:-}" ] && have_sshpass; then e2e_relay; else skip "relay section (sshd test container or openssh-client missing)"; fi
 

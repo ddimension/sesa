@@ -90,6 +90,21 @@ impl AgentKey {
         Ok(B64.encode(sig.to_bytes()))
     }
 
+    /// Signs a relay hello (ADR 0016) for a base64 `challenge` of the upstream.
+    pub fn sign_relay(
+        &self,
+        challenge_b64: &str,
+        hello: &sesa_ipc::proto::RelayHello,
+    ) -> Result<String> {
+        let ch = B64
+            .decode(challenge_b64)
+            .map_err(|_| Error::Other("malformed challenge".into()))?;
+        let sig = self
+            .signing
+            .sign(&sesa_ipc::proto::relay_message(&ch, hello));
+        Ok(B64.encode(sig.to_bytes()))
+    }
+
     fn render(&self) -> SecretString {
         let mut s = B64.encode(self.signing.to_bytes());
         s.push('\n');

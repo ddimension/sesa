@@ -74,6 +74,20 @@ pub fn dotenv_quote(s: &str) -> String {
     o
 }
 
+/// Text for the trust level of a relay pairing (`None` = paired before trust levels existed).
+pub fn relay_trust_label(t: Option<sesa_core::model::RelayTrust>) -> String {
+    t.map_or_else(|| "personal (legacy)".to_owned(), |t| t.to_string())
+}
+
+/// `once` for 0 seconds, else the duration text.
+pub fn secs_label(secs: u64) -> String {
+    if secs == 0 {
+        "once".to_owned()
+    } else {
+        format!("once or {}", sesa_core::duration::format_secs(secs))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +108,14 @@ mod tests {
             vec!["long".into(), "x".into(), "y".into()],
         ]);
         assert_eq!(t, "A     BBB  C\nlong  x    y\n");
+    }
+
+    #[test]
+    fn trust_and_limit_labels() {
+        use sesa_core::model::RelayTrust;
+        assert_eq!(relay_trust_label(None), "personal (legacy)");
+        assert_eq!(relay_trust_label(Some(RelayTrust::Shared)), "shared");
+        assert_eq!(secs_label(0), "once");
+        assert_eq!(secs_label(900), "once or 15m");
     }
 }

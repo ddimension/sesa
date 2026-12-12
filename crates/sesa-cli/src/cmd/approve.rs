@@ -45,6 +45,16 @@ pub struct State {
     pub more: Vec<(String, String, Mapping)>,
     /// Editable values of a send request (`None` for other requests).
     pub send: Option<super::share::SendEdit>,
+    /// Relay pairing: trust level of the relay (default shared, ADR 0018).
+    pub relay_trust: sesa_core::model::RelayTrust,
+}
+
+/// Grant limit of a request through a shared relay (`None` = no limit).
+fn shared_limit(c: &sesa_core::model::CallerContext) -> Option<u64> {
+    c.relay
+        .as_ref()
+        .filter(|r| r.is_shared())
+        .map(|r| r.shared_max_secs.unwrap_or(0))
 }
 
 /// Lines describing a docker / git credential-helper request (metadata only).
@@ -139,6 +149,30 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
             "Via:      relay user {} (paired relay)\n",
             clean(&r.relay_user)
         ));
+    }
+    if let Some(r) = &c.relay {
+        o.push_str(&format!(
+            "Trust:    {}\n",
+            crate::fmt::relay_trust_label(r.trust)
+        ));
+        if r.is_shared() {
+            o.push_str(&format!(
+                "WARNING:  shared remote account: other users of {}@{} can use this connection.\n          Only `once` or up to {} is offered; the grant is bound to this host.\n",
+                clean(&r.relay_user),
+                clean(host),
+                crate::fmt::secs_label(r.shared_max_secs.unwrap_or(0)),
+            ));
+        }
+        if let Some(route) = &r.route {
+            o.push_str(&format!(
+                "Route:    desktop {}, forward {}, mapped by {}, sshd session pid {}, client {} (reported by relay, unverified)\n",
+                clean(route.desktop_id.as_deref().unwrap_or("?")),
+                clean(route.forward.as_deref().unwrap_or("?")),
+                clean(route.mapping.as_deref().unwrap_or("?")),
+                route.sshd_pid.map_or_else(|| "none".to_owned(), |p| p.to_string()),
+                clean(route.client_addr.as_deref().unwrap_or("unknown")),
+            ));
+        }
     }
     o.push_str("Caller:   reported by relay (unverified)\n");
     let anchor = c
@@ -251,6 +285,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     clean(&r.machine_id),
                     clean(fingerprint.as_deref().unwrap_or("unknown"))
                 ));
+                o.push_str(&format!(
+                    "Trust level: {}  ([t] switches)\n  shared   = other users of that remote account can use this connection: requests through it get only `once` or short grants bound to that host (default)\n  personal = only you use that remote account: grants work as for a local agent\n",
+                    st.relay_trust
+                ));
             }
             if let Some(pr) = project {
                 o.push_str(&format!(
@@ -276,7 +314,11 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     ));
                 }
             }
-            o.push_str("\n[a] approve   [d] deny (default)   [r] renew interval   [q] quit\n");
+            o.push_str(if relay.is_some() {
+                "\n[a] approve   [d] deny (default)   [t] trust level   [r] renew interval   [q] quit\n"
+            } else {
+                "\n[a] approve   [d] deny (default)   [r] renew interval   [q] quit\n"
+            });
         }
         PendingKind::Send { .. } => {
             if let Some(e) = &st.send {
@@ -838,13 +880,24 @@ enum Flow {
     Quit,
 }
 
-fn pick_duration() -> Res<GrantDuration> {
+fn pick_duration(limit: Option<u64>) -> Res<GrantDuration> {
+    // A shared relay (ADR 0018) offers `once` and the durations within the limit only.
+    let items: Vec<&str> = DURATIONS
+        .iter()
+        .copied()
+        .filter(|d| match (limit, d.parse::<GrantDuration>()) {
+            (None, _) => true,
+            (Some(_), Ok(GrantDuration::Once)) => true,
+            (Some(max), Ok(GrantDuration::For(s))) => s <= max,
+            _ => false,
+        })
+        .collect();
     let i = Select::new()
         .with_prompt("Grant duration")
-        .items(DURATIONS)
-        .default(2)
+        .items(&items)
+        .default(if limit.is_some() { 0 } else { 2 })
         .interact()?;
-    if DURATIONS[i] == "unlimited" {
+    if items[i] == "unlimited" {
         let typed: String = Input::new()
             .with_prompt("Unlimited access. Type \"unlimited\" to confirm")
             .allow_empty(true)
@@ -853,7 +906,7 @@ fn pick_duration() -> Res<GrantDuration> {
             return Err(CliError::err("not confirmed"));
         }
     }
-    Ok(DURATIONS[i].parse()?)
+    Ok(items[i].parse()?)
 }
 
 fn pick_output() -> Res<OutputMode> {
@@ -950,7 +1003,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
     let is_capture = matches!(&p.kind, PendingKind::CaptureCommand { .. });
     let mut st = State {
         // A capture-only command is approved for this run only unless the approver chooses more.
-        duration: if is_capture {
+        duration: if is_capture || shared_limit(&p.caller).is_some() {
             GrantDuration::Once
         } else {
             GrantDuration::For(3600)
@@ -972,6 +1025,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         picked: None,
         more: Vec::new(),
         send: super::share::SendEdit::from_kind(&p.kind),
+        relay_trust: sesa_core::model::RelayTrust::Shared,
     };
     eprint!("\x07");
     loop {
@@ -1049,11 +1103,22 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     Err(e) => eprintln!("{e}"),
                 }
             }
-            Key::Char('t' | 'T') if (is_access && !renewing) || is_capture => match pick_duration()
+            Key::Char('t' | 'T') if (is_access && !renewing) || is_capture => {
+                match pick_duration(shared_limit(&p.caller)) {
+                    Ok(d) => st.duration = d,
+                    Err(e) => eprintln!("{}", e.msg),
+                }
+            }
+            Key::Char('t' | 'T')
+                if matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. }) =>
             {
-                Ok(d) => st.duration = d,
-                Err(e) => eprintln!("{}", e.msg),
-            },
+                use sesa_core::model::RelayTrust;
+                st.relay_trust = if st.relay_trust == RelayTrust::Shared {
+                    RelayTrust::Personal
+                } else {
+                    RelayTrust::Shared
+                };
+            }
             Key::Char('o' | 'O') if is_access && !renewing => match pick_output() {
                 Ok(m) => st.output = m,
                 Err(e) => eprintln!("{}", e.msg),
@@ -1102,6 +1167,9 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                 let mut d = DecideParams::deny(p.id);
                 d.approve = true;
                 d.renew_secs = Some(st.renew);
+                if matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. }) {
+                    d.relay_trust = Some(st.relay_trust);
+                }
                 if let Some((targets, _)) = pick_info(&p.kind) {
                     if st.picked.is_none() || !open_targets(&st, targets).is_empty() {
                         if let Err(e) = pick_item(c, &p, &items, &mut st).await {
@@ -1453,6 +1521,7 @@ mod tests {
             picked: None,
             more: Vec::new(),
             send: None,
+            relay_trust: sesa_core::model::RelayTrust::Shared,
         }
     }
 
@@ -1603,6 +1672,7 @@ mod tests {
             picked: None,
             more: Vec::new(),
             send: None,
+            relay_trust: sesa_core::model::RelayTrust::Shared,
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -1649,6 +1719,9 @@ mod tests {
                 },
             ],
             project: Some("/work/proj".into()),
+            route: None,
+            trust: None,
+            shared_max_secs: None,
         });
         let s = render_request(&p, &state(), None);
         for want in [
@@ -1679,6 +1752,7 @@ mod tests {
             proposed_scope: Vec::new(),
             proposed_unresolved: Vec::new(),
             relay: Some(sesa_core::model::RelayInfo {
+                trust: None,
                 host: "build-1".into(),
                 user: "ci".into(),
                 machine_id: "m1".into(),
@@ -1702,6 +1776,7 @@ mod tests {
             picked: None,
             more: Vec::new(),
             send: None,
+            relay_trust: sesa_core::model::RelayTrust::Shared,
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -1738,6 +1813,7 @@ mod tests {
             picked: None,
             more: Vec::new(),
             send: None,
+            relay_trust: sesa_core::model::RelayTrust::Shared,
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));

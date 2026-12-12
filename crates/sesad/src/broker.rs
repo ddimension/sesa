@@ -64,6 +64,8 @@ pub struct ApproverGrantOpts {
     /// Set by `decide` when the request came through a relay: new grants and agents are bound
     /// to this host unless the approver chose another host binding (`*` widens).
     pub remote_host: Option<String>,
+    /// Relay pairing: trust level chosen by the approver (`None` = `shared`, ADR 0018).
+    pub relay_trust: Option<sesa_core::model::RelayTrust>,
 }
 
 /// Bindings of a new grant or agent: the approver's choice, with the host defaulting to the
@@ -832,6 +834,18 @@ impl Inner {
         let mut opts = opts;
         if pending.caller.remote {
             opts.remote_host = pending.caller.host.clone();
+            // A shared relay (ADR 0018): only `once` / short durations, bound to its host.
+            if approve {
+                let dur = if matches!(kind, EntryKind::Pairing { .. }) {
+                    GrantDuration::Once
+                } else {
+                    duration
+                };
+                let host = bindings.as_ref().and_then(|b| b.host.as_deref());
+                if let Err(m) = self.check_shared_choice(&pending.caller, dur, host) {
+                    return bad(m);
+                }
+            }
         }
         let now = self.clock.now();
         if !approve {
@@ -893,7 +907,13 @@ impl Inner {
                     agent_type: agent_type
                         .clone()
                         .or_else(|| relay.is_some().then(|| "relay".to_owned())),
-                    relay: relay.clone(),
+                    relay: relay.clone().map(|mut r| {
+                        r.trust = Some(
+                            opts.relay_trust
+                                .unwrap_or(sesa_core::model::RelayTrust::Shared),
+                        );
+                        r
+                    }),
                     scope: sesa_core::scope::SearchScope {
                         entries: opts.scope.clone().unwrap_or_else(|| proposed_scope.clone()),
                         ..Default::default()
@@ -910,17 +930,24 @@ impl Inner {
                 }
                 let mut ev = self.ev(AuditKind::AgentPaired);
                 ev.agent_id = Some(agent.id);
-                ev.detail = Some(format!(
-                    "name={} auth={} scope_entries={}{}",
-                    agent.display_name,
-                    agent.auth.label(),
-                    agent.scope.entries.len(),
-                    agent
-                        .project
+                ev.detail = Some(
+                    format!(
+                        "name={} auth={} scope_entries={}{}",
+                        agent.display_name,
+                        agent.auth.label(),
+                        agent.scope.entries.len(),
+                        agent
+                            .project
+                            .as_ref()
+                            .map(|p| format!(" project={}", p.display()))
+                            .unwrap_or_default()
+                    ) + &agent
+                        .relay
                         .as_ref()
-                        .map(|p| format!(" project={}", p.display()))
-                        .unwrap_or_default()
-                ));
+                        .and_then(|r| r.trust)
+                        .map(|t| format!(" relay_trust={t}"))
+                        .unwrap_or_default(),
+                );
                 self.audit.record(ev);
                 let bearer = if public_key.is_some() {
                     String::new()

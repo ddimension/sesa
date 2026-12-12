@@ -66,6 +66,9 @@ pub struct DecideInput {
     /// keeps the daemon's default (bound to the relay host for remote requests).
     #[serde(default)]
     pub host: Option<String>,
+    /// Relay pairing requests: trust level of the new relay pairing (`shared` | `personal`).
+    #[serde(default)]
+    pub relay_trust: Option<String>,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -118,6 +121,14 @@ impl DecideInput {
             })
             .collect::<Result<_, String>>()?;
         d.output_mode = self.output_mode;
+        d.relay_trust = self
+            .relay_trust
+            .as_deref()
+            .map(|t| {
+                sesa_core::model::RelayTrust::parse(t)
+                    .ok_or_else(|| format!("unknown relay trust level `{t}`"))
+            })
+            .transpose()?;
         d.bindings = self
             .host
             .map(|h| h.trim().to_owned())
@@ -669,6 +680,7 @@ mod tests {
             reprompt_names: vec![],
             scope: None,
             host: None,
+            relay_trust: None,
         }
     }
 
@@ -1002,5 +1014,19 @@ mod tests {
             Some(bin)
         );
         assert_eq!(find_sesad(Some("/nonexistent"), None), None);
+    }
+
+    #[test]
+    fn relay_trust_is_validated_and_passed_on() {
+        let mut i = input(true);
+        i.relay_trust = Some("personal".into());
+        assert_eq!(
+            i.into_params().unwrap().relay_trust,
+            Some(sesa_core::model::RelayTrust::Personal)
+        );
+        let mut i = input(true);
+        i.relay_trust = Some("bogus".into());
+        assert!(i.into_params().is_err());
+        assert_eq!(input(true).into_params().unwrap().relay_trust, None);
     }
 }

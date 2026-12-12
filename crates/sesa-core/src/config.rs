@@ -42,6 +42,8 @@ pub enum ConfigError {
     BadSend,
     #[error("[send] max_access_count must be between 1 and 100")]
     BadSendAccess,
+    #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
+    BadSharedMaxGrant,
     #[error("invalid [credential_helpers]: {0}")]
     BadCredentialHelper(String),
     #[error("invalid policy: {0}")]
@@ -499,11 +501,52 @@ impl CredentialHelpersConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayConfig {
-    /// Socket of the SSH-forwarded daemon (`ssh -R <this path>:<local daemon socket>`).
-    /// Default `upstream.sock` next to the local agent socket.
+    /// Explicit forward to use for every connection (`ssh -R <this path>:<local daemon
+    /// socket>`); skips the session mapping. Without it (and without `SESA_UPSTREAM`) the relay
+    /// uses the forwards in `forward_dir`, or the legacy `upstream.sock` next to the local
+    /// agent socket.
     pub upstream: Option<PathBuf>,
     /// Host name shown to the approver; default the system host name.
     pub host: Option<String>,
+    /// Directory with the forwards of the desktops (`upstream-*.sock`, ADR 0018). Default
+    /// `/tmp/sesa-<user>`; it must be owned by the relay user and not accessible by others.
+    pub forward_dir: Option<PathBuf>,
+    /// LAPTOP side: longest validity of a grant usable through a `shared` relay (`once` or
+    /// `<n>[smh]`, up to 1h, default 15m). A `[relay]` section that only sets this key does
+    /// not switch the host to relay mode.
+    pub shared_max_grant: Option<String>,
+}
+
+/// Default of `[relay] shared_max_grant`.
+pub const DEFAULT_SHARED_MAX_GRANT_SECS: u64 = 15 * 60;
+/// Upper bound of `[relay] shared_max_grant`.
+pub const MAX_SHARED_MAX_GRANT_SECS: u64 = 3600;
+
+impl RelayConfig {
+    /// True if this section makes the host a relay: any section except one that sets only the
+    /// laptop-side `shared_max_grant`.
+    pub fn is_relay_mode(&self) -> bool {
+        let laptop_only = Self {
+            shared_max_grant: self.shared_max_grant.clone(),
+            ..Self::default()
+        };
+        !(self.shared_max_grant.is_some() && *self == laptop_only)
+    }
+
+    /// Validity limit of grants through a shared relay in seconds (`once` = 0: only `once`
+    /// grants qualify).
+    pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
+        let Some(t) = self.shared_max_grant.as_deref() else {
+            return Ok(DEFAULT_SHARED_MAX_GRANT_SECS);
+        };
+        if t.trim() == "once" {
+            return Ok(0);
+        }
+        match crate::duration::parse_secs(t) {
+            Ok(s) if (1..=MAX_SHARED_MAX_GRANT_SECS).contains(&s) => Ok(s),
+            _ => Err(ConfigError::BadSharedMaxGrant),
+        }
+    }
 }
 
 /// Connections whose direct peer is one of these programs (an `ssh` client forwarding the
@@ -693,6 +736,7 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.credential_helpers.validate()?;
+        self.shared_max_grant_secs()?;
         if self.limits.attachment_max_bytes == 0
             || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
         {
@@ -765,7 +809,21 @@ impl Config {
         })
     }
 
-    /// Upstream socket of a relay (override, else `upstream.sock` next to the local socket).
+    /// True if this host runs as a relay (`[relay]` present, except the laptop-only form).
+    pub fn is_relay(&self) -> bool {
+        self.relay.as_ref().is_some_and(RelayConfig::is_relay_mode)
+    }
+
+    /// `[relay] shared_max_grant` in seconds (default 15m; validated at load).
+    pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
+        self.relay.as_ref().map_or(
+            Ok(DEFAULT_SHARED_MAX_GRANT_SECS),
+            RelayConfig::shared_max_grant_secs,
+        )
+    }
+
+    /// Legacy single upstream socket of a relay (override, else `upstream.sock` next to the
+    /// local socket).
     pub fn relay_upstream(&self, local_socket: &Path) -> PathBuf {
         self.relay
             .as_ref()
@@ -825,6 +883,36 @@ url = "http://b.example"
         );
         assert!(Config::default().relay.is_none());
         assert!(Config::from_toml_str("[relay]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn shared_max_grant_and_relay_mode() {
+        // default and the laptop-only form
+        assert_eq!(
+            Config::default().shared_max_grant_secs().unwrap(),
+            DEFAULT_SHARED_MAX_GRANT_SECS
+        );
+        let c = Config::from_toml_str("[relay]\nshared_max_grant = '30m'\n").unwrap();
+        assert_eq!(c.shared_max_grant_secs().unwrap(), 1800);
+        assert!(!c.is_relay(), "laptop-only section is not relay mode");
+        // an empty section and any relay key keep the host a relay
+        assert!(Config::from_toml_str("[relay]\n").unwrap().is_relay());
+        assert!(
+            Config::from_toml_str("[relay]\nhost = 'h'\nshared_max_grant = '5m'\n")
+                .unwrap()
+                .is_relay()
+        );
+        assert!(!Config::default().is_relay());
+        // range once..1h
+        let once = Config::from_toml_str("[relay]\nshared_max_grant = 'once'\n").unwrap();
+        assert_eq!(once.shared_max_grant_secs().unwrap(), 0);
+        assert!(Config::from_toml_str("[relay]\nshared_max_grant = '1h'\n").is_ok());
+        for bad in ["2h", "0s", "1d", "x", "unlimited"] {
+            assert!(
+                Config::from_toml_str(&format!("[relay]\nshared_max_grant = '{bad}'\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

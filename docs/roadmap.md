@@ -35,6 +35,11 @@ Order:
 
 Open before M1/W2: build and test machines (macOS and Windows hosts or CI runners; this Linux host can only cross-compile), Windows versions in use, software distribution (e.g. Intune/MSI), Apple Developer ID and a Windows code-signing certificate (an internal PKI certificate is enough when trusted by policy).
 
+## Relay follow-ups
+
+- **R1a (done):** several admins on one remote account, relay trust levels, UID-independent forward path ([ADR 0018](adr/0018-multi-desktop-relay-and-trust.md)).
+- **R1b (pending), R1c (pending):** see the agreed plan.
+
 ## Backlog (not approved)
 
 - Small gaps: `uri:` in `sesa pick`/`sesa grants create`; `--pty` consumes a once-grant before the output mode check; use counting for multi-part runs; `--map` must precede `--file`; attachment placement into organizations untested; test seeding not idempotent; Send access id in the audit.

@@ -81,6 +81,38 @@ where
     out
 }
 
+/// Reads one frame without interpreting it (the bytes are returned as sent; the caller zeroizes
+/// them). Used by the relay, which forwards the agent's first frame unchanged.
+pub async fn read_frame_raw<R>(r: &mut R, max_len: usize) -> Result<Vec<u8>, FrameError>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut len_buf = [0u8; 4];
+    match r.read_exact(&mut len_buf).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Err(FrameError::Closed),
+        Err(e) => return Err(e.into()),
+    }
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > max_len.min(MAX_FRAME_LEN) {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut body = vec![0u8; len];
+    if let Err(e) = r.read_exact(&mut body).await {
+        body.zeroize();
+        return Err(e.into());
+    }
+    Ok(body)
+}
+
+/// Writes already serialized frame bytes (counterpart of [`read_frame_raw`]).
+pub async fn write_frame_raw<W>(w: &mut W, body: &[u8]) -> Result<(), FrameError>
+where
+    W: AsyncWrite + Unpin,
+{
+    write_body(w, body).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

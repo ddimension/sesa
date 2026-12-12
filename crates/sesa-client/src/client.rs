@@ -251,6 +251,8 @@ pub struct DecideParams {
     pub groups: Vec<PickGroup>,
     /// Pairing: scope for the new agent (`None` = the agent's proposal).
     pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
+    /// Relay pairing: trust level (`None` = `shared`, ADR 0018).
+    pub relay_trust: Option<sesa_core::model::RelayTrust>,
 }
 
 impl DecideParams {
@@ -269,6 +271,7 @@ impl DecideParams {
             item: None,
             groups: Vec::new(),
             scope: None,
+            relay_trust: None,
         }
     }
 }
@@ -424,6 +427,8 @@ impl Client {
             version: PROTOCOL_VERSION,
             client: kind,
             auth,
+            // Reported to a relay so that it can map the connection to a desktop (ADR 0018).
+            hints: sesa_ipc::proto::ClientHints::from_env(),
         }
     }
 
@@ -968,6 +973,7 @@ impl Client {
             item: d.item,
             groups: d.groups,
             scope: d.scope,
+            relay_trust: d.relay_trust,
         })
         .await
     }
@@ -1017,6 +1023,24 @@ impl Client {
         match self.call(Request::ListAgents).await? {
             Response::Agents { agents } => Ok(agents),
             r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Changes the trust level of a paired relay (ADR 0018).
+    pub async fn set_relay_trust(
+        &self,
+        agent_id: AgentId,
+        trust: sesa_core::model::RelayTrust,
+    ) -> Result<()> {
+        self.call_ok(Request::SetRelayTrust { agent_id, trust })
+            .await
+    }
+
+    /// `(desktop id, name)` of the daemon behind this connection (pairing role, ADR 0018).
+    pub async fn desktop_info(&self) -> Result<(String, String)> {
+        match self.call(Request::DesktopInfo).await? {
+            Response::Desktop { desktop_id, name } => Ok((desktop_id, name)),
+            r => check(r).and_then(|r| Err(Error::Unexpected(r.type_name()))),
         }
     }
 

@@ -149,28 +149,39 @@ async fn run_relay(
     config_file: &std::path::Path,
 ) -> Result<(), String> {
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(dirs));
+    let upstream_explicit =
+        cli.upstream.is_some() || config.relay.as_ref().is_some_and(|r| r.upstream.is_some());
     let upstream = cli
         .upstream
         .clone()
         .unwrap_or_else(|| config.relay_upstream(&socket));
-    let key_path = cli.relay_key.clone().unwrap_or_else(|| {
-        config_file
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("relay.key")
-    });
+    let config_dir = config_file
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
     let host_override = config.relay.as_ref().and_then(|r| r.host.as_deref());
     let (host, user, machine_id) = sesa_ipc::proto::relay::local_identity(host_override);
-    let relay = sesad::relay::Relay::start(sesad::relay::RelayOptions {
+    let mut opts = sesad::relay::RelayOptions::new(
         socket,
-        upstream: upstream.clone(),
-        key_path,
+        upstream.clone(),
+        config_dir,
         host,
         user,
         machine_id,
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    );
+    opts.upstream_explicit = upstream_explicit;
+    if let Some(d) = config.relay.as_ref().and_then(|r| r.forward_dir.clone()) {
+        opts.forward_dir = d;
+    }
+    if let Some(k) = &cli.relay_key {
+        // Test/legacy switch: a key file outside the config directory is used as the legacy key.
+        if let Some(dir) = k.parent() {
+            opts.config_dir = dir.to_path_buf();
+        }
+    }
+    let relay = sesad::relay::Relay::start(opts)
+        .await
+        .map_err(|e| e.to_string())?;
     tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), "sesad relay started");
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;

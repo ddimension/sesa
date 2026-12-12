@@ -7,23 +7,33 @@
 //! local peer; after the upstream accepted it, bytes are piped unchanged, so the agent's own
 //! authentication (token or Ed25519 proof) runs end to end with the laptop daemon.
 //!
-//! The relay keeps no state besides its key file (`relay.key`, written by `sesa relay pair`)
-//! and its configuration. Values pass through it in the responses; root on the remote host can
-//! read them anyway.
+//! Several admins can share one remote account (ADR 0018): every desktop (laptop daemon) has its
+//! own forward `upstream-*.sock` in the forward directory and its own key
+//! `relays/<desktop id>.key`. The relay decides per connection which forward to use (explicit
+//! hint, else the forward of the caller's ssh session, else the only live forward of a
+//! `personal` desktop) and refuses otherwise.
+//!
+//! The relay keeps no state besides its key files (written by `sesa relay pair`) and its
+//! configuration. Values pass through it in the responses; root on the remote host can read
+//! them anyway.
 
+use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer, SigningKey};
 use sesa_core::ids::AgentId;
+use sesa_core::model::{RelayTrust, ReportedRoute};
+use sesa_ipc::forward::{self, ProcEnv, RealProcEnv};
 use sesa_ipc::peer::{PeerCred, ProcessInfo, process_chain};
 use sesa_ipc::proto::{
     ClientAuth, ClientHello, ClientKind, ClientProof, ErrorCode, HelloReply, PROTOCOL_VERSION,
-    RelayHello, RelayPeer, RelayProc, Role, read_frame, relay_message, write_frame,
+    RelayHello, RelayPeer, RelayProc, Role, read_frame, read_frame_raw, relay_message, write_frame,
+    write_frame_raw,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
@@ -39,17 +49,49 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const NO_UPSTREAM: &str = "no upstream (ssh session with RemoteForward not active)";
 
 /// What the relay is, as it tells the daemon.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RelayOptions {
     /// Local agent socket the relay listens on.
     pub socket: PathBuf,
-    /// Forwarded socket of the daemon on the user's machine.
+    /// Single upstream of the old layout (default `upstream.sock` next to the local socket, or
+    /// `[relay] upstream` / `--upstream`).
     pub upstream: PathBuf,
-    /// Key file written by `sesa relay pair` (seed line + `agent_id:` line).
-    pub key_path: PathBuf,
+    /// `upstream` was set explicitly: it is used for every connection (no session mapping).
+    pub upstream_explicit: bool,
+    /// Directory with the forwards of the desktops (`upstream-*.sock`).
+    pub forward_dir: PathBuf,
+    /// Config directory: keys live in `relays/<desktop id>.key`; a legacy `relay.key` there is
+    /// moved on first use.
+    pub config_dir: PathBuf,
     pub host: String,
     pub user: String,
     pub machine_id: String,
+    /// `/proc` and socket access of the session mapping (replaced in tests).
+    pub env: Arc<dyn ProcEnv + Send + Sync>,
+}
+
+impl RelayOptions {
+    /// Options with the default forward directory (`/tmp/sesa-<user>`) and the real system.
+    pub fn new(
+        socket: PathBuf,
+        upstream: PathBuf,
+        config_dir: PathBuf,
+        host: String,
+        user: String,
+        machine_id: String,
+    ) -> Self {
+        Self {
+            socket,
+            upstream,
+            upstream_explicit: false,
+            forward_dir: forward::default_forward_dir(&user),
+            config_dir,
+            host,
+            user,
+            machine_id,
+            env: Arc::new(RealProcEnv),
+        }
+    }
 }
 
 /// The relay's identity: Ed25519 key and the id the laptop daemon gave it at pairing.
@@ -98,6 +140,17 @@ impl RelayKey {
     }
 }
 
+/// Shared state of a running relay.
+struct Shared {
+    opts: RelayOptions,
+    inode: u64,
+    /// Listener pid per forward `(inode of the socket file, pid)`: avoids a probe connection
+    /// (an ssh channel to the laptop) for every agent connection.
+    holders: Mutex<HashMap<PathBuf, (u64, u32)>>,
+    /// Desktop id and name per forward `(inode, id, name)`.
+    desktops: Mutex<HashMap<PathBuf, (u64, String, String)>>,
+}
+
 /// A running relay.
 pub struct Relay {
     socket: PathBuf,
@@ -109,9 +162,20 @@ impl Relay {
     pub async fn start(opts: RelayOptions) -> Result<Self> {
         let listener = crate::transport::bind(&opts.socket).await?;
         let inode = std::fs::metadata(&opts.socket)?.ino();
+        // The forward directory exists with mode 0700 before the first `ssh -R` needs it. An
+        // unusable directory (foreign owner, group/other access) is reported when it matters.
+        if let Err(e) = forward::ensure_forward_dir(&opts.forward_dir, hardening::own_uid()) {
+            tracing::warn!("relay: {e}");
+        }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let socket = opts.socket.clone();
-        let task = tokio::spawn(serve(Arc::new(opts), listener, inode, shutdown_rx));
+        let shared = Arc::new(Shared {
+            opts,
+            inode,
+            holders: Mutex::new(HashMap::new()),
+            desktops: Mutex::new(HashMap::new()),
+        });
+        let task = tokio::spawn(serve(shared, listener, shutdown_rx));
         Ok(Self {
             socket,
             shutdown_tx,
@@ -130,12 +194,7 @@ impl Relay {
     }
 }
 
-async fn serve(
-    opts: Arc<RelayOptions>,
-    listener: UnixListener,
-    inode: u64,
-    mut shutdown: watch::Receiver<bool>,
-) {
+async fn serve(shared: Arc<Shared>, listener: UnixListener, mut shutdown: watch::Receiver<bool>) {
     let own_uid = hardening::own_uid();
     loop {
         tokio::select! {
@@ -143,7 +202,7 @@ async fn serve(
             acc = listener.accept() => match acc {
                 Ok((stream, _)) => match PeerCred::from_socket(&stream) {
                     Ok(peer) if hardening::uid_allowed(peer.uid, own_uid) => {
-                        tokio::spawn(forward(opts.clone(), stream, peer, inode));
+                        tokio::spawn(forward(shared.clone(), stream, peer));
                     }
                     Ok(peer) => tracing::warn!(uid = peer.uid, "relay: rejecting a different uid"),
                     Err(e) => tracing::warn!("relay: peer identification failed: {e}"),
@@ -189,39 +248,301 @@ pub(crate) fn peer_info(pid: u32, uid: u32, chain: &[ProcessInfo]) -> RelayPeer 
     }
 }
 
-/// Reads the agent's first frame and answers it with a rejection carrying a clear message
-/// (the client library shows `message`).
-async fn reject(mut agent: UnixStream, code: ErrorCode, message: &str) {
-    let (mut rd, mut wr) = agent.split();
-    let _ = tokio::time::timeout(
-        Duration::from_secs(5),
-        read_frame::<_, serde_json::Value>(&mut rd),
-    )
-    .await;
-    let _ = write_frame(
-        &mut wr,
-        &HelloReply::Rejected {
-            code,
-            message: message.to_owned(),
-        },
-    )
-    .await;
+/// Which forward a connection uses and how the relay found out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selected {
+    pub path: PathBuf,
+    /// `explicit`, `session`, `single` or `legacy`.
+    pub mapping: &'static str,
+    pub sshd_pid: Option<u32>,
 }
 
-/// Opens the upstream and completes the relay handshake. Error = (code, message for the agent).
-async fn open_upstream(
-    opts: &RelayOptions,
+/// What the agent's hello says about itself (reported, only used as hints).
+#[derive(Debug, Default, serde::Deserialize)]
+struct HelloHints {
+    #[serde(default)]
+    hints: Option<sesa_ipc::proto::ClientHints>,
+}
+
+fn inode_of(p: &Path) -> Option<u64> {
+    std::fs::symlink_metadata(p).ok().map(|m| m.ino())
+}
+
+impl Shared {
+    /// Pid of the process that listens on `path`, cached while the socket file is unchanged and
+    /// that process exists. `None` = nobody answers.
+    fn holder(&self, path: &Path) -> Option<u32> {
+        let ino = inode_of(path)?;
+        if let Some((i, pid)) = self
+            .holders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .copied()
+            && i == ino
+            && self.opts.env.node(pid).is_some()
+        {
+            return Some(pid);
+        }
+        let pid = self.opts.env.listener_pid(path)?;
+        self.holders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_owned(), (ino, pid));
+        Some(pid)
+    }
+
+    /// All forwards: the discovered ones plus the legacy single upstream if it exists.
+    fn forwards(&self) -> Vec<PathBuf> {
+        let mut v = forward::discover(&self.opts.forward_dir, hardening::own_uid());
+        if !v.contains(&self.opts.upstream)
+            && std::fs::symlink_metadata(&self.opts.upstream).is_ok()
+        {
+            v.push(self.opts.upstream.clone());
+        }
+        v
+    }
+
+    /// Desktop id and name behind a forward (cached per socket file).
+    async fn desktop(&self, path: &Path) -> Option<(String, String)> {
+        let ino = inode_of(path)?;
+        if let Some((i, id, name)) = self
+            .desktops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .cloned()
+            && i == ino
+        {
+            return Some((id, name));
+        }
+        let (id, name) = query_desktop(path).await?;
+        if !forward::valid_desktop_id(&id) {
+            return None;
+        }
+        self.desktops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_owned(), (ino, id.clone(), name.clone()));
+        Some((id, name))
+    }
+
+    /// Key for desktop `id`: its own key file, else the legacy `relay.key` (moved on use).
+    fn key_for(&self, id: &str) -> Option<(RelayKey, bool)> {
+        if let Some(p) = forward::relay_key_path(&self.opts.config_dir, id)
+            && p.exists()
+        {
+            return RelayKey::load(&p).ok().map(|k| (k, false));
+        }
+        let legacy = forward::legacy_key_path(&self.opts.config_dir);
+        legacy
+            .exists()
+            .then(|| RelayKey::load(&legacy).ok())
+            .flatten()
+            .map(|k| (k, true))
+    }
+
+    /// Trust level of the pairing with the desktop behind `path`, asked with a handshake.
+    async fn trust_of(&self, path: &Path) -> Option<RelayTrust> {
+        let (id, _) = self.desktop(path).await?;
+        let (key, _) = self.key_for(&id)?;
+        let hello = self.hello(None, None);
+        let (_up, trust) = handshake(path, &key, hello).await.ok()?;
+        trust.map(|(t, legacy)| if legacy { RelayTrust::Personal } else { t })
+    }
+
+    fn hello(&self, peer: Option<RelayPeer>, route: Option<ReportedRoute>) -> RelayHello {
+        RelayHello {
+            relay_host: self.opts.host.clone(),
+            relay_user: self.opts.user.clone(),
+            relay_machine_id: self.opts.machine_id.clone(),
+            relay_socket_inode: self.inode,
+            peer: peer.unwrap_or(RelayPeer {
+                pid: std::process::id(),
+                uid: hardening::own_uid(),
+                exe: None,
+                cmdline: Vec::new(),
+                cwd: None,
+                chain: Vec::new(),
+                project: None,
+            }),
+            route,
+        }
+    }
+
+    /// Chooses the forward of a connection (ADR 0018). Error = (code, message for the agent).
+    async fn select(
+        self: &Arc<Self>,
+        hint: Option<&sesa_ipc::proto::ClientHints>,
+        peer_pid: u32,
+    ) -> std::result::Result<Selected, (ErrorCode, String)> {
+        let unavailable = |m: String| (ErrorCode::Unavailable, m);
+        let o = &self.opts;
+        // 1. explicit: SESA_UPSTREAM of the client, else `[relay] upstream`.
+        if let Some(h) = hint.and_then(|h| h.upstream.as_deref()) {
+            let p = PathBuf::from(h);
+            if forward::is_in_forward_dir(&p, &o.forward_dir) || p == o.upstream {
+                return Ok(Selected {
+                    path: p,
+                    mapping: "explicit",
+                    sshd_pid: None,
+                });
+            }
+            return Err((
+                ErrorCode::BadRequest,
+                format!(
+                    "SESA_UPSTREAM must name a forward socket inside {} (upstream-*.sock)",
+                    o.forward_dir.display()
+                ),
+            ));
+        }
+        if o.upstream_explicit {
+            return Ok(Selected {
+                path: o.upstream.clone(),
+                mapping: "explicit",
+                sshd_pid: None,
+            });
+        }
+        // 2. session ancestry.
+        let (this, uid) = (self.clone(), hardening::own_uid());
+        let (all, live) = tokio::task::spawn_blocking(move || {
+            let all = this.forwards();
+            // Resolve (and cache) the holders; only forwards that answer take part.
+            let live: Vec<PathBuf> = all
+                .iter()
+                .filter(|f| this.holder(f).is_some())
+                .cloned()
+                .collect();
+            (all, live)
+        })
+        .await
+        .unwrap_or_default();
+        if all.is_empty() {
+            let mut m = NO_UPSTREAM.to_owned();
+            if let Err(e) = forward::validate_forward_dir(&o.forward_dir, uid)
+                && o.forward_dir.exists()
+            {
+                m = format!("{m}; {e}");
+            }
+            return Err(unavailable(m));
+        }
+        // The old single upstream keeps working without any mapping.
+        if all.len() == 1 && all[0] == o.upstream {
+            return Ok(Selected {
+                path: o.upstream.clone(),
+                mapping: "legacy",
+                sshd_pid: None,
+            });
+        }
+        let this = self.clone();
+        let live2 = live.clone();
+        let sm = tokio::task::spawn_blocking(move || {
+            // The env's `listener_pid` is served from the cache by `holder`.
+            let env = HolderEnv(&this);
+            forward::map_by_session(&env, peer_pid, uid, &live2)
+        })
+        .await
+        .map_err(|_| unavailable("internal error".into()))?;
+        if let Some(path) = sm.forward {
+            return Ok(Selected {
+                path,
+                mapping: "session",
+                sshd_pid: sm.sshd_pid,
+            });
+        }
+        // 3. no session match: exactly one live forward of a personal desktop.
+        if live.len() == 1 && self.trust_of(&live[0]).await == Some(RelayTrust::Personal) {
+            return Ok(Selected {
+                path: live[0].clone(),
+                mapping: "single",
+                sshd_pid: sm.sshd_pid,
+            });
+        }
+        let mut names = Vec::new();
+        for f in &live {
+            let n = self
+                .desktop(f)
+                .await
+                .map_or_else(|| "unknown desktop".to_owned(), |(_, n)| n);
+            names.push((n, f.clone()));
+        }
+        Err((ErrorCode::Unavailable, forward::ambiguous_message(&names)))
+    }
+}
+
+/// Asks the daemon behind a forward for its desktop id and name (pairing role, no secrets).
+async fn query_desktop(path: &Path) -> Option<(String, String)> {
+    use sesa_ipc::proto::{Request, RequestEnvelope, Response, ServerMessage};
+    let step = async {
+        let mut s = UnixStream::connect(path).await.ok()?;
+        write_frame(
+            &mut s,
+            &ClientHello {
+                version: PROTOCOL_VERSION,
+                client: ClientKind::Relay,
+                auth: ClientAuth::Pairing {
+                    display_name: "relay".to_owned(),
+                },
+                hints: None,
+            },
+        )
+        .await
+        .ok()?;
+        let reply: HelloReply = read_frame(&mut s).await.ok()?;
+        if !matches!(reply, HelloReply::Accepted(_)) {
+            return None;
+        }
+        write_frame(
+            &mut s,
+            &RequestEnvelope {
+                id: 1,
+                body: Request::DesktopInfo,
+            },
+        )
+        .await
+        .ok()?;
+        loop {
+            match read_frame::<_, ServerMessage>(&mut s).await.ok()? {
+                ServerMessage::Response(r) if r.id == 1 => {
+                    return match r.body {
+                        Response::Desktop { desktop_id, name } => Some((
+                            desktop_id,
+                            name.chars().filter(|c| !c.is_control()).take(64).collect(),
+                        )),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, step).await.ok()?
+}
+
+/// [`ProcEnv`] over the relay's cached holder lookups.
+struct HolderEnv<'a>(&'a Shared);
+
+impl ProcEnv for HolderEnv<'_> {
+    fn node(&self, pid: u32) -> Option<forward::ProcNode> {
+        self.0.opts.env.node(pid)
+    }
+    fn listener_pid(&self, path: &Path) -> Option<u32> {
+        self.0.holder(path)
+    }
+}
+
+/// Opens `path` and completes the relay handshake; returns the connection and the trust level
+/// the laptop reported (`(level, legacy)`).
+async fn handshake(
+    path: &Path,
+    key: &RelayKey,
     hello: RelayHello,
-) -> std::result::Result<UnixStream, (ErrorCode, String)> {
+) -> std::result::Result<(UnixStream, Option<(RelayTrust, bool)>), (ErrorCode, String)> {
     let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
-    let mut up =
-        match tokio::time::timeout(UPSTREAM_TIMEOUT, UnixStream::connect(&opts.upstream)).await {
-            Ok(Ok(s)) => s,
-            _ => return Err(unavailable(NO_UPSTREAM)),
-        };
-    let key = RelayKey::load(&opts.key_path).map_err(|_| {
-        unavailable("this relay is not paired with the laptop daemon (run `sesa relay pair`)")
-    })?;
+    let mut up = match tokio::time::timeout(UPSTREAM_TIMEOUT, UnixStream::connect(path)).await {
+        Ok(Ok(s)) => s,
+        _ => return Err(unavailable(NO_UPSTREAM)),
+    };
     let relay_id = key.relay_id.ok_or_else(|| {
         unavailable("this relay is not paired with the laptop daemon (run `sesa relay pair`)")
     })?;
@@ -240,6 +561,7 @@ async fn open_upstream(
                     relay_id,
                     hello: hello.clone(),
                 },
+                hints: None,
             },
         )
         .await
@@ -255,7 +577,9 @@ async fn open_upstream(
             reply = read_frame(&mut up).await.map_err(|_| closed())?;
         }
         match reply {
-            HelloReply::Accepted(h) if matches!(h.role, Role::Relay { .. }) => Ok(()),
+            HelloReply::Accepted(h) if matches!(h.role, Role::Relay { .. }) => {
+                Ok(h.relay_trust.map(|t| (t, h.relay_trust_legacy)))
+            }
             HelloReply::Rejected { message, .. } => Err((
                 ErrorCode::Unauthorized,
                 format!(
@@ -266,32 +590,106 @@ async fn open_upstream(
         }
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, step).await {
-        Ok(Ok(())) => Ok(up),
+        Ok(Ok(t)) => Ok((up, t)),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(unavailable("the upstream did not answer in time")),
     }
 }
 
-async fn forward(opts: Arc<RelayOptions>, agent: UnixStream, peer: PeerCred, inode: u64) {
+/// Opens the selected forward with the key of its desktop. Error = (code, message).
+async fn open_upstream(
+    shared: &Shared,
+    sel: &Selected,
+    mut hello: RelayHello,
+    client_addr: Option<String>,
+) -> std::result::Result<UnixStream, (ErrorCode, String)> {
+    let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
+    let Some((desktop_id, desktop_name)) = shared.desktop(&sel.path).await else {
+        return Err(unavailable(NO_UPSTREAM));
+    };
+    hello.route = Some(ReportedRoute {
+        forward: Some(path_str(&sel.path)),
+        desktop_id: Some(desktop_id.clone()),
+        mapping: Some(sel.mapping.to_owned()),
+        sshd_pid: sel.sshd_pid,
+        client_addr,
+    });
+    let Some((key, legacy)) = shared.key_for(&desktop_id) else {
+        return Err(unavailable(&format!(
+            "this relay is not paired with the laptop daemon of desktop {desktop_name} (run `sesa relay pair`)"
+        )));
+    };
+    if key.relay_id.is_none() {
+        return Err(unavailable(&format!(
+            "this relay is not paired with the laptop daemon of desktop {desktop_name} (run `sesa relay pair`)"
+        )));
+    }
+    let (up, _) = handshake(&sel.path, &key, hello).await?;
+    if legacy {
+        // The old key is accepted by this desktop: it belongs to it from now on.
+        match forward::migrate_legacy_key(&shared.opts.config_dir, &desktop_id) {
+            Ok(true) => tracing::info!(desktop = %desktop_id, "relay: moved relay.key to relays/"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("relay: cannot move relay.key: {e}"),
+        }
+    }
+    Ok(up)
+}
+
+/// `SSH_CONNECTION` is `client-ip client-port server-ip server-port`; the relay reports the
+/// client address only (and only if it looks like an address).
+fn client_addr(ssh_connection: Option<&str>) -> Option<String> {
+    let a = ssh_connection?.split_whitespace().next()?;
+    (a.len() <= 64
+        && a.chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':'))
+    .then(|| a.to_owned())
+}
+
+async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
+    let mut agent = agent;
+    // The agent's hello is read first: it may carry hints (SESA_UPSTREAM); it is forwarded
+    // unchanged once the upstream accepted the relay.
+    let mut first = match tokio::time::timeout(
+        Duration::from_secs(10),
+        read_frame_raw(&mut agent, 64 * 1024),
+    )
+    .await
+    {
+        Ok(Ok(f)) => f,
+        _ => return,
+    };
+    let hints: HelloHints = serde_json::from_slice(&first).unwrap_or_default();
     let pid = peer.pid;
     let chain = tokio::task::spawn_blocking(move || process_chain(pid))
         .await
         .unwrap_or_default();
-    let hello = RelayHello {
-        relay_host: opts.host.clone(),
-        relay_user: opts.user.clone(),
-        relay_machine_id: opts.machine_id.clone(),
-        relay_socket_inode: inode,
-        peer: peer_info(peer.pid, peer.uid, &chain),
-    };
-    match open_upstream(&opts, hello).await {
+    let result = async {
+        let sel = shared.select(hints.hints.as_ref(), pid).await?;
+        let hello = shared.hello(Some(peer_info(peer.pid, peer.uid, &chain)), None);
+        let addr = client_addr(
+            hints
+                .hints
+                .as_ref()
+                .and_then(|h| h.ssh_connection.as_deref()),
+        );
+        open_upstream(&shared, &sel, hello, addr).await
+    }
+    .await;
+    match result {
         Ok(mut up) => {
-            let mut agent = agent;
-            let _ = tokio::io::copy_bidirectional(&mut agent, &mut up).await;
+            let ok = write_frame_raw(&mut up, &first).await.is_ok();
+            zeroize::Zeroize::zeroize(&mut first);
+            if ok {
+                let _ = tokio::io::copy_bidirectional(&mut agent, &mut up).await;
+            }
         }
         Err((code, message)) => {
+            zeroize::Zeroize::zeroize(&mut first);
             tracing::info!(pid = peer.pid, "relay: {message}");
-            reject(agent, code, &message).await;
+            // The first frame is consumed already: answer it directly.
+            let (_rd, mut wr) = agent.split();
+            let _ = write_frame(&mut wr, &HelloReply::Rejected { code, message }).await;
         }
     }
 }

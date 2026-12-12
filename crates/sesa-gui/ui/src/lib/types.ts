@@ -21,6 +21,18 @@ export interface ReportedProcess {
   cmdline: string[];
 }
 
+/** Trust level of a relay pairing, set on the laptop (ADR 0018). */
+export type RelayTrustLevel = 'shared' | 'personal';
+
+/** Forward chosen by the relay for a request (reported, unverified). */
+export interface ReportedRoute {
+  forward?: string | null;
+  desktop_id?: string | null;
+  mapping?: string | null;
+  sshd_pid?: number | null;
+  client_addr?: string | null;
+}
+
 /** What a relay (`sesad --relay` on a remote host) tells about the caller; all of it is unverified. */
 export interface RemoteCaller {
   relay_id: Id;
@@ -29,6 +41,11 @@ export interface RemoteCaller {
   /** Reported chain, innermost first. */
   chain: ReportedProcess[];
   project?: string | null;
+  route?: ReportedRoute | null;
+  /** Authoritative (set by the daemon from its own record): absent = personal (legacy). */
+  trust?: RelayTrustLevel | null;
+  /** Longest grant duration through a shared relay, seconds (0 = once only). */
+  shared_max_secs?: number | null;
 }
 
 /** Identity a relay claims at pairing (self-reported). */
@@ -36,6 +53,8 @@ export interface RelayInfo {
   host: string;
   user: string;
   machine_id: string;
+  /** Laptop-side trust level; absent = legacy pairing (behaves as personal). */
+  trust?: RelayTrustLevel | null;
 }
 
 /** Host binding value that matches every caller, local or remote. */
@@ -423,6 +442,8 @@ export interface DecideInput {
   scope?: ScopeEntry[];
   /** Remote requests: `*` widens the new grant/agent to any host; absent = bound to the relay host. */
   host?: string;
+  /** Relay pairing requests: trust level of the new pairing (default shared). */
+  relay_trust?: RelayTrustLevel;
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */

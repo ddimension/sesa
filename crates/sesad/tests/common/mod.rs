@@ -195,6 +195,25 @@ impl Client {
         auth: ClientAuth,
         proof: Option<Prover<'_>>,
     ) -> (Self, HelloReply) {
+        Self::connect_full(sock, version, auth, proof, None).await
+    }
+
+    /// Connects with hints (`SESA_UPSTREAM`, `SSH_CONNECTION`) in the hello.
+    pub async fn connect_hinted(
+        sock: &std::path::Path,
+        auth: ClientAuth,
+        hints: ClientHints,
+    ) -> (Self, HelloReply) {
+        Self::connect_full(sock, PROTOCOL_VERSION, auth, None, Some(hints)).await
+    }
+
+    pub async fn connect_full(
+        sock: &std::path::Path,
+        version: u32,
+        auth: ClientAuth,
+        proof: Option<Prover<'_>>,
+        hints: Option<ClientHints>,
+    ) -> (Self, HelloReply) {
         let s = UnixStream::connect(sock).await.unwrap();
         let (mut rd, mut wr) = s.into_split();
         write_frame(
@@ -203,6 +222,7 @@ impl Client {
                 version,
                 client: ClientKind::Cli,
                 auth,
+                hints,
             },
         )
         .await
@@ -322,6 +342,7 @@ impl Client {
             item: None,
             groups: Default::default(),
             scope: None,
+            relay_trust: None,
         })
         .await
     }
@@ -348,6 +369,7 @@ impl Client {
                 item: None,
                 groups: Default::default(),
                 scope: None,
+                relay_trust: None,
             })
             .await;
         assert_eq!(r, Response::Ok);
@@ -472,6 +494,7 @@ impl Client {
             item: item.map(str::to_owned),
             groups: Default::default(),
             scope: None,
+            relay_trust: None,
         })
         .await
     }

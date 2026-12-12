@@ -186,7 +186,7 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
         .arg("--config")
         .arg(&r.config_file);
     // `[relay]` in the config: this host forwards to the laptop daemon (ADR 0016).
-    if r.config.as_ref().is_some_and(|c| c.relay.is_some()) {
+    if r.config.as_ref().is_some_and(|c| c.is_relay()) {
         cmd.arg("--relay");
     }
     cmd.stdin(Stdio::null())

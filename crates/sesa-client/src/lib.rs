@@ -16,6 +16,7 @@ pub mod masker;
 pub mod paths;
 pub mod profile;
 pub mod project;
+pub mod relay_probe;
 pub mod sys;
 pub mod token;
 pub mod valuefile;
@@ -28,6 +29,7 @@ pub use client::{
 };
 pub use error::{Error, Result};
 pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};
+pub use sesa_ipc::forward;
 pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};
 
 // Re-exports so dependents need only this crate for the wire types.

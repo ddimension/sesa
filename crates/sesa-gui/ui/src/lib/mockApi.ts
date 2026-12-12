@@ -853,6 +853,7 @@ export class MockApi implements Api {
   };
   listAgents = async (): Promise<AgentInfo[]> => (this.q.has('remotelist') ? AGENTS.slice(0, 1).concat(AGENTS.slice(5)) : AGENTS);
   agentSetRenew = async (): Promise<void> => {};
+  agentSetRelayTrust = async (): Promise<void> => {};
   agentRemove = async (): Promise<void> => {};
   pickOutput = async (account: string, itemId: string, entries: { target: string; selector: string }[], reason: string) => {
     const map = entries.map((e) => `${e.target}=${e.selector}`).join(',');

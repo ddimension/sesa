@@ -64,6 +64,66 @@ pub struct ReportedProcess {
     pub cmdline: Vec<String>,
 }
 
+/// Trust level of a relay pairing (ADR 0018). Chosen by the approver on the laptop; the laptop
+/// daemon is authoritative, a relay cannot claim a level.
+///
+/// * `Shared`: other users of the remote account can use the connection. Requests through the
+///   relay get no durable grants (only `once` and short durations, `[relay] shared_max_grant`),
+///   and only grants bound to exactly that relay host and within the limit match.
+/// * `Personal`: the remote account is used by one person only (the previous behaviour).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayTrust {
+    Shared,
+    Personal,
+}
+
+impl RelayTrust {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Personal => "personal",
+        }
+    }
+
+    /// Parses `shared` / `personal`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "shared" => Some(Self::Shared),
+            "personal" => Some(Self::Personal),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for RelayTrust {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How the relay mapped an agent connection to a desktop (forward). REPORTED by the relay,
+/// unverified (the relay host may be compromised).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedRoute {
+    /// Forward socket path on the relay host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<String>,
+    /// Desktop id the relay believes it talks to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_id: Option<String>,
+    /// `explicit` (hint or config), `session` (sshd session ancestry), `single` (the only live
+    /// forward of a personal desktop) or `legacy` (the old single `upstream`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<String>,
+    /// Pid of the sshd session process the caller descends from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sshd_pid: Option<u32>,
+    /// Client address of the ssh login (`SSH_CONNECTION` of the caller, reported by the client).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_addr: Option<String>,
+}
+
 /// What the relay (a paired, signed peer) tells about the remote caller. The relay vouches
 /// for its own identity (key); the process data is only as trustworthy as the remote host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +138,44 @@ pub struct RemoteCaller {
     /// Reported project root of the caller, if it found one.
     #[serde(default)]
     pub project: Option<PathBuf>,
+    /// How the relay mapped the connection to this desktop (reported, unverified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<ReportedRoute>,
+    /// Trust level of the relay pairing, set by the daemon from its own record (authoritative,
+    /// never taken from the relay). `None` for a relay paired before trust levels existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<RelayTrust>,
+    /// Longest validity of a grant usable through a shared relay (`[relay] shared_max_grant`),
+    /// set by the daemon together with `trust`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_max_secs: Option<u64>,
+}
+
+impl RemoteCaller {
+    /// True if the relay pairing is `shared` (other users of the remote account can use it).
+    pub fn is_shared(&self) -> bool {
+        self.trust == Some(RelayTrust::Shared)
+    }
+
+    /// Short text for audit and approval: trust level plus the reported route details.
+    pub fn detail(&self) -> String {
+        let mut parts = vec![format!(
+            "relay_trust={}",
+            self.trust.map_or("personal(legacy)", RelayTrust::as_str)
+        )];
+        if let Some(r) = &self.route {
+            if let Some(d) = &r.desktop_id {
+                parts.push(format!("desktop={d}"));
+            }
+            if let Some(p) = r.sshd_pid {
+                parts.push(format!("sshd_pid={p}"));
+            }
+            if let Some(a) = &r.client_addr {
+                parts.push(format!("client={a}"));
+            }
+        }
+        parts.join(" ")
+    }
 }
 
 /// Identity a relay claims at pairing (shown to the approver together with the key
@@ -87,6 +185,11 @@ pub struct RelayInfo {
     pub host: String,
     pub user: String,
     pub machine_id: String,
+    /// Trust level chosen by the approver (ADR 0018). Never taken from the relay: the daemon
+    /// clears it on pairing requests and sets it on approval. `None` = paired before trust
+    /// levels existed ("personal (legacy)").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<RelayTrust>,
 }
 
 /// Host binding value that matches every caller, local or remote ("widened" grants).
@@ -113,7 +216,10 @@ impl CallerContext {
         if self.remote {
             // Reported by the relay, not verified by the daemon.
             let h = self.host.as_deref().unwrap_or("?");
-            return format!("{who}{cwd} [remote: {h}]");
+            return match &self.relay {
+                Some(r) => format!("{who}{cwd} [remote: {h}] {{{}}}", r.detail()),
+                None => format!("{who}{cwd} [remote: {h}]"),
+            };
         }
         format!("{who}{host}{cwd}")
     }
@@ -247,6 +353,33 @@ pub struct Grant {
     /// capture-only commands (`command_pattern` only); never grants secret access.
     #[serde(default, skip_serializing_if = "GrantKind::is_secret")]
     pub kind: GrantKind,
+}
+
+impl Grant {
+    /// True if the grant's validity is within `max_secs` (`once` always is; unlimited never).
+    pub fn within_secs(&self, max_secs: u64) -> bool {
+        self.once
+            || self.expires_at.is_some_and(|e| {
+                u64::try_from((e - self.granted_at).num_seconds()).is_ok_and(|d| d <= max_secs)
+            })
+    }
+
+    /// True if the caller may use this grant: the bindings match and, for a caller that comes
+    /// through a `shared` relay, the grant is bound to exactly that relay host (not `*`) and
+    /// is not longer than `shared_max_grant` (ADR 0018).
+    pub fn usable_by(&self, c: &CallerContext) -> bool {
+        if !self.bindings.matches(c) {
+            return false;
+        }
+        match c.relay.as_ref().filter(|r| r.is_shared()) {
+            None => true,
+            Some(r) => {
+                self.bindings.host.is_some()
+                    && self.bindings.host.as_deref() == c.host.as_deref()
+                    && self.within_secs(r.shared_max_secs.unwrap_or(0))
+            }
+        }
+    }
 }
 
 /// What a [`Grant`] approves.
@@ -436,6 +569,9 @@ pub enum AuditKind {
     /// A connection forwarded by an ssh client did not start with a valid relay hello and was
     /// rejected (detail: peer exe and pid, reason; no secrets).
     RelayBypassRejected,
+    /// An approver changed the trust level of a paired relay (detail: relay host, old and new
+    /// level).
+    RelayTrustChanged,
     /// A docker / git credential helper request (detail: helper, op, target host, outcome;
     /// never values or paths with tokens).
     CredentialHelper,
@@ -579,6 +715,89 @@ mod tests {
                 .token_hash
                 .is_some()
         );
+    }
+
+    fn via_relay(host: &str, trust: Option<RelayTrust>, max: Option<u64>) -> CallerContext {
+        CallerContext {
+            pid: 1,
+            uid: 1,
+            exe: None,
+            cwd: None,
+            anchor_exe: None,
+            anchor_label: None,
+            host: Some(host.into()),
+            remote: true,
+            relay: Some(RemoteCaller {
+                relay_id: crate::ids::AgentId::new(),
+                relay_host: host.into(),
+                relay_user: "ci".into(),
+                chain: Vec::new(),
+                project: None,
+                route: Some(ReportedRoute {
+                    desktop_id: Some("desk-1".into()),
+                    sshd_pid: Some(42),
+                    ..Default::default()
+                }),
+                trust,
+                shared_max_secs: max,
+            }),
+        }
+    }
+
+    #[test]
+    fn shared_relay_uses_only_host_bound_short_grants() {
+        let a = agent(1);
+        let mut g = grant(&a, "X=password");
+        g.bindings.host = Some("build-1".into());
+        g.granted_at = t(0);
+        g.expires_at = Some(t(0) + chrono::Duration::minutes(10));
+        let shared = via_relay("build-1", Some(RelayTrust::Shared), Some(900));
+        assert!(g.usable_by(&shared));
+        // longer than the limit, unlimited, wildcard host, local-only: not usable
+        g.expires_at = Some(t(1));
+        assert!(!g.usable_by(&shared));
+        g.expires_at = None;
+        assert!(!g.usable_by(&shared));
+        g.expires_at = Some(t(0) + chrono::Duration::minutes(10));
+        g.bindings.host = Some("*".into());
+        assert!(!g.usable_by(&shared));
+        assert!(g.usable_by(&via_relay("build-1", Some(RelayTrust::Personal), None)));
+        g.bindings.host = None;
+        assert!(!g.usable_by(&shared));
+        // once is always within the limit; legacy (no trust) behaves as personal
+        g.bindings.host = Some("build-1".into());
+        g.once = true;
+        g.expires_at = None;
+        assert!(g.usable_by(&shared));
+        g.once = false;
+        assert!(g.usable_by(&via_relay("build-1", None, None)));
+    }
+
+    #[test]
+    fn relay_trust_text_and_legacy_serde() {
+        assert_eq!(RelayTrust::parse("shared"), Some(RelayTrust::Shared));
+        assert_eq!(RelayTrust::parse(" personal "), Some(RelayTrust::Personal));
+        assert_eq!(RelayTrust::parse("x"), None);
+        let c = via_relay("h", Some(RelayTrust::Shared), Some(900));
+        let d = c.relay.as_ref().unwrap().detail();
+        assert!(
+            d.contains("relay_trust=shared") && d.contains("sshd_pid=42"),
+            "{d}"
+        );
+        assert!(
+            via_relay("h", None, None)
+                .relay
+                .unwrap()
+                .detail()
+                .contains("personal(legacy)")
+        );
+        // records written before ADR 0018 have no trust, route or limit
+        let mut v = serde_json::to_value(&c).unwrap();
+        for k in ["trust", "route", "shared_max_secs"] {
+            v["relay"].as_object_mut().unwrap().remove(k);
+        }
+        let old: CallerContext = serde_json::from_value(v).unwrap();
+        assert!(!old.relay.unwrap().is_shared());
     }
 
     #[test]

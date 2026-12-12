@@ -1,0 +1,29 @@
+# ADR 0018: several desktops on one remote account, relay trust levels, UID-independent forward path
+
+Status: accepted (R1a). Extends [ADR 0016](0016-ssh-relay.md).
+
+## Context
+
+ADR 0016 assumed one laptop per remote account: one forward `/run/user/<uid>/sesa/upstream.sock` (the last `ssh -R` replaced it, so requests of admin A could reach the desktop of admin B), one `relay.key` (`--force` by one admin broke the other) and a `RemoteForward` line that needed the remote UID. On shared service accounts several admins work in parallel, and other users of the account can read everything the account owns.
+
+## Decisions
+
+1. **Forward path without the remote UID.** sshd expands nothing in a `RemoteForward` path; relative and `~` paths fail ("remote port forwarding failed", sshd runs in `/`). The ssh client expands `%%, %C, %d, %h, %i, %j, %k, %L, %l, %n, %p, %r, %u` and `${ENV}` (listening and destination path), but no token gives the remote UID or home. Default: `RemoteForward /tmp/sesa-%r/upstream-%C.sock <laptop sesad.sock>`. `%r` is the remote user, `%C` a hash of local host, remote host, port and user, so it is unique per laptop and target. `/tmp/sesa-<user>` is created by the relay with mode 0700 (one-time `mkdir -m 700` by hand if the first `ssh -R` comes earlier); the relay verifies owner, mode and "not a symlink" and refuses to use any other directory. Override: `[relay] forward_dir`.
+2. **Discovery.** The relay serves every `upstream-*.sock` in the forward directory plus the legacy single `upstream` (`[relay] upstream`, `--upstream`, `upstream.sock` next to the local socket; unchanged behaviour).
+3. **Mapping an agent connection to a desktop**, in this order: (a) `SESA_UPSTREAM` of the client (sent in the client hello as a hint, `/proc/<pid>/environ` is never read; only paths inside the forward directory are accepted) or `[relay] upstream`; (b) session ancestry: walk the peer's process chain to the nearest `sshd` session process (`sshd: user@pts/N`, `sshd-session`) and pick the forward that this process created; (c) no session: exactly one live forward whose desktop trust is `personal` is used, otherwise the request is refused with "cannot tell which desktop this request belongs to; run inside the SSH session or set SESA_UPSTREAM=<path>" and the live forwards by desktop name. The result (forward, desktop id, mapping kind `explicit|session|single|legacy`, sshd pid, client address from the hinted `SSH_CONNECTION`) travels in the relay hello (`route`) as reported data.
+4. **Session link via `SO_PEERCRED`.** The sshd session child of a login is not dumpable: `/proc/<pid>/fd` is unreadable even for the same uid, so the socket inode cannot be matched to a holder. Connecting to the forward socket and reading `SO_PEERCRED` returns the process that called `listen()`, i.e. the unprivileged sshd session child that created the forward; its pid is compared with the nearest sshd ancestor of the caller (cached per socket inode). Limit: a forward created by a separate connection (`ssh -N` / autossh) cannot be linked to the login session; use `-R` on the interactive login or `SESA_UPSTREAM`.
+5. **One key per desktop.** The laptop daemon has a stable desktop id (`desk-<16 hex>`, file `desktop-id` in the state directory), given to the relay on demand (`desktop_info`, pairing role). Keys: `~/.config/sesa/relays/<desktop id>.key`. A legacy `relay.key` keeps working and is moved to its desktop's file after the first successful handshake. `sesa relay pair [--force]` acts on the desktop of the current session's forward only.
+6. **Trust level per relay pairing**, stored on the laptop (authoritative; a relay cannot claim one): `shared` (default for new pairings) or `personal`. Existing pairings have none and behave as `personal` ("personal (legacy)"). Shared rules, enforced by the daemon: approvals offer `once` and durations up to `[relay] shared_max_grant` (default 15m, `once`..1h); `grants add --host`, grant edits and the approval refuse longer ones for a shared relay host; grants usable through a shared relay must be bound exactly to that relay host (not `*`, not local-only) and be `once` or within the limit, others are ignored (the request needs an approval). The approval shows the warning "shared remote account: other users of <user>@<host> can use this connection"; audit entries carry `relay_trust`, desktop id, sshd pid and client address. The level is re-read on every request, so changes apply to open connections; changing it is audited (`relay_trust_changed`).
+7. **Protocol** (additive, v2): `ClientHello.hints{upstream, ssh_connection}`, `RelayHello.route`, `ServerHello.relay_trust/relay_trust_legacy`, `RelayInfo.trust`, `RemoteCaller.route/trust/shared_max_secs`, `Decide.relay_trust`, requests `desktop_info` and `set_relay_trust`, response `desktop`, audit kind `relay_trust_changed`. `route` is omitted from the signed bytes when empty, so old relays stay valid. Upgrade the laptop first: a new relay against an old daemon fails the signature check.
+
+## Consequences
+
+- Several admins can use one account at the same time; each request reaches the desktop of its own SSH session.
+- Shared mode limits the damage of other users of the account (no durable grants through the connection) but does not stop them from using a live forward for requests that you approve once.
+- Remote data (route, client address, process chain) stays unverified.
+
+## Residual risks
+
+- Other users of the account can read relay keys (same uid), reach the forward sockets and start agents; shared mode bounds grants, it does not authenticate people. Prefer separate accounts.
+- Without a session match and with several forwards the user must set `SESA_UPSTREAM`.
+- `/tmp/sesa-<user>` is a world-visible name; owner and mode checks prevent use of a foreign directory, an attacker pre-creating it only causes a refusal.

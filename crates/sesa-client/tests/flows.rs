@@ -313,6 +313,8 @@ async fn closed_connection_is_reported() {
             version: PROTOCOL_VERSION,
             role: Role::Approver,
             daemon_version: None,
+            relay_trust: None,
+            relay_trust_legacy: false,
         });
         write_frame(&mut s, &reply).await.unwrap();
         // dropped: connection closes
@@ -323,6 +325,7 @@ async fn closed_connection_is_reported() {
         auth: sesa_client::proto::ClientAuth::Pairing {
             display_name: "x".into(),
         },
+        hints: None,
     };
     let c = Client::connect(&sock, hello).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -335,6 +338,7 @@ async fn closed_connection_is_reported() {
             auth: sesa_client::proto::ClientAuth::Pairing {
                 display_name: "x".into(),
             },
+            hints: None,
         },
     )
     .await;

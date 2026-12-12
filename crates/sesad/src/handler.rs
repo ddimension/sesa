@@ -267,6 +267,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         host: clean(&r.host),
                         user: clean(&r.user),
                         machine_id: clean(&r.machine_id),
+                        // The trust level is the approver's choice, never the relay's.
+                        trust: None,
                     };
                     if r.host.is_empty() || r.user.is_empty() {
                         return bad("relay host and user must not be empty");
@@ -365,6 +367,14 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::ListPending => Response::Pending {
             requests: inner.broker.list(),
         },
+        Request::DesktopInfo => Response::Desktop {
+            desktop_id: inner.desktop_id.clone(),
+            name: inner
+                .hostname
+                .clone()
+                .unwrap_or_else(|| "unknown-host".to_owned()),
+        },
+        Request::SetRelayTrust { agent_id, trust } => set_relay_trust(inner, agent_id, trust).await,
         Request::Decide {
             request_id,
             approve,
@@ -379,6 +389,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             item,
             groups,
             scope,
+            relay_trust,
         } => {
             inner
                 .decide(
@@ -397,6 +408,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         groups,
                         scope,
                         remote_host: None,
+                        relay_trust,
                     },
                 )
                 .await
@@ -641,6 +653,35 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             Response::Ok
         }
     }
+}
+
+/// Changes the trust level of a paired relay (audited).
+async fn set_relay_trust(
+    inner: &Arc<Inner>,
+    agent_id: sesa_core::ids::AgentId,
+    trust: sesa_core::model::RelayTrust,
+) -> Response {
+    let _op = inner.op_lock.lock().await;
+    let Some(mut agent) = inner.relay_record(agent_id) else {
+        return err(ErrorCode::NotFound, "no such relay");
+    };
+    let Some(info) = agent.relay.as_mut() else {
+        return err(ErrorCode::NotFound, "no such relay");
+    };
+    let old = info.trust;
+    info.trust = Some(trust);
+    let host = info.host.clone();
+    if let Err(e) = inner.store.put_agent(&agent) {
+        return internal(&e);
+    }
+    let mut ev = inner.ev(AuditKind::RelayTrustChanged);
+    ev.agent_id = Some(agent_id);
+    ev.detail = Some(format!(
+        "relay {host}: {} -> {trust}",
+        old.map_or("personal(legacy)", sesa_core::model::RelayTrust::as_str)
+    ));
+    inner.audit.record(ev);
+    Response::Ok
 }
 
 async fn remove_agent(inner: &Arc<Inner>, agent_id: sesa_core::ids::AgentId) -> Response {

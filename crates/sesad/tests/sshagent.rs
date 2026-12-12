@@ -194,6 +194,7 @@ async fn decide(
         item: None,
         groups: Default::default(),
         scope: None,
+        relay_trust: None,
     })
     .await
 }

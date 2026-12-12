@@ -5,7 +5,7 @@
   import { grantCounts, hostLabel, hostPill } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
-  import type { AgentInfo, ScopeEntry } from '../lib/types';
+  import type { AgentInfo, RelayTrustLevel, ScopeEntry } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ScopePicker from './ScopePicker.svelte';
 
@@ -18,6 +18,19 @@
   let editing = $state<AgentInfo | null>(null);
   let renewText = $state('');
   let toRemove = $state<AgentInfo | null>(null);
+  let trustFor = $state<AgentInfo | null>(null);
+  const trustLabel = (a: AgentInfo) => (a.relay?.trust ?? 'personal (legacy)');
+  async function setTrust(t: RelayTrustLevel) {
+    const a = trustFor;
+    trustFor = null;
+    if (!a) return;
+    try {
+      await api.agentSetRelayTrust(a.id, t);
+      await load();
+    } catch (e) {
+      error = String(e);
+    }
+  }
   const renewSecs = $derived(parseRenew(renewText));
   // search scope editor (ADR 0011)
   let scopeFor = $state<AgentInfo | null>(null);
@@ -128,7 +141,7 @@
           <td class="mono cut" title={a.id}>{a.id.slice(0, 8)}</td>
           <td class="cut">{a.auth || 'unknown'}</td>
           {#if a.relay}
-            <td class="cut" title="Self-reported by the relay: host {clean(a.relay.host)}, user {clean(a.relay.user)}, machine id {clean(a.relay.machine_id)}">{clean(a.relay.user)}@{clean(a.relay.host)} <span class="muted">(self-reported)</span></td>
+            <td class="cut" title="Self-reported by the relay: host {clean(a.relay.host)}, user {clean(a.relay.user)}, machine id {clean(a.relay.machine_id)}">{clean(a.relay.user)}@{clean(a.relay.host)} <span class="muted">(self-reported)</span> <span class="pill rel" class:shared={a.relay.trust === 'shared'} title="Trust level (set on this laptop): shared = other users of the remote account can use the connection, only once/short grants; personal = the remote account is yours alone">{trustLabel(a)}</span></td>
           {:else}
             <td class="mono cut" title={a.project ? clean(a.project) : ''}>{a.project ? clean(a.project) : ''}</td>
           {/if}
@@ -138,7 +151,7 @@
           <td>{counts.get(a.id) ?? 0}</td>
           <td class="cut" title={scopeText(a)}>{scopeText(a)}</td>
           <td class="act">
-            {#if !a.relay}<button class="small" onclick={() => editScope(a)}>Search scope</button>{/if}
+            {#if !a.relay}<button class="small" onclick={() => editScope(a)}>Search scope</button>{:else}<button class="small" onclick={() => (trustFor = a)}>Trust level</button>{/if}
             <button class="small" onclick={() => edit(a)}>Renew interval</button>
             <button class="small danger" onclick={() => (toRemove = a)}>Remove</button>
           </td>
@@ -166,6 +179,21 @@
       <div class="actions">
         <button onclick={() => (editing = null)}>Cancel</button>
         <button class="primary" disabled={renewSecs === null} onclick={saveRenew}>Save</button>
+      </div>
+    </div>
+  </div>
+{/if}
+{#if trustFor}
+  <div class="overlay" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Relay trust level" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (trustFor = null)}>
+      <h2>Trust level of {clean(trustFor.display_name)}</h2>
+      <p class="muted">Current: <strong>{trustLabel(trustFor)}</strong>.</p>
+      <p><strong>shared</strong>: other users of the remote account can use this connection; requests through it get only <em>once</em> or short grants (15 minutes by default) bound to that host.</p>
+      <p><strong>personal</strong>: the remote account is yours alone; grants work as for local agents (bound to the host).</p>
+      <div class="actions">
+        <button onclick={() => (trustFor = null)}>Cancel</button>
+        <button onclick={() => setTrust('shared')}>Shared</button>
+        <button class="primary" onclick={() => setTrust('personal')}>Personal</button>
       </div>
     </div>
   </div>

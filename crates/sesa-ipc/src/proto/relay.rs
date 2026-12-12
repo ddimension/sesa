@@ -4,7 +4,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
-use sesa_core::model::{RemoteCaller, ReportedProcess};
+use sesa_core::model::{RemoteCaller, ReportedProcess, ReportedRoute};
 use sha2::{Digest, Sha256};
 
 /// Domain separator of the relay proof.
@@ -51,6 +51,11 @@ pub struct RelayHello {
     /// this inode (the socket they connected to), not over the daemon's socket.
     pub relay_socket_inode: u64,
     pub peer: RelayPeer,
+    /// How the relay mapped the connection to this desktop (ADR 0018); reported, unverified.
+    /// Absent from older relays. Not serialized when empty so that the signed bytes of an old
+    /// relay's hello stay identical after the daemon parsed and re-serialized them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<ReportedRoute>,
 }
 
 impl RelayHello {
@@ -67,6 +72,15 @@ impl RelayHello {
         }
         if self.peer.chain.len() > MAX_RELAY_CHAIN || self.peer.cmdline.len() > 256 {
             return Err("reported process chain too long".into());
+        }
+        if let Some(r) = &self.route {
+            let long = |o: &Option<String>| {
+                o.as_deref()
+                    .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+            };
+            if long(&r.forward) || long(&r.desktop_id) || long(&r.mapping) || long(&r.client_addr) {
+                return Err("invalid reported route".into());
+            }
         }
         Ok(())
     }
@@ -88,6 +102,9 @@ impl RelayHello {
                 })
                 .collect(),
             project: self.peer.project.as_ref().map(Into::into),
+            route: self.route.clone(),
+            trust: None,
+            shared_max_secs: None,
         }
     }
 }

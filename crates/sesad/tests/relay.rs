@@ -11,7 +11,7 @@ use common::{Client, H};
 use ed25519_dalek::{Signer, SigningKey};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::AgentId;
-use sesa_core::model::RelayInfo;
+use sesa_core::model::{RelayInfo, RelayTrust};
 use sesa_ipc::proto::*;
 use sesad::accounts::MockFactory;
 use sesad::relay::{Relay, RelayOptions};
@@ -52,16 +52,16 @@ impl Remote {
 async fn start_relay(upstream: &Path) -> Remote {
     let dir = tempfile::tempdir().unwrap();
     let key = SigningKey::from_bytes(&[9u8; 32]);
-    let relay = Relay::start(RelayOptions {
-        socket: dir.path().join("run/sesad.sock"),
-        upstream: upstream.to_owned(),
-        key_path: dir.path().join("relay.key"),
-        host: "build-1".into(),
-        user: "ci".into(),
-        machine_id: "machine-1".into(),
-    })
-    .await
-    .unwrap();
+    let mut opts = RelayOptions::new(
+        dir.path().join("run/sesad.sock"),
+        upstream.to_owned(),
+        dir.path().to_owned(),
+        "build-1".into(),
+        "ci".into(),
+        "machine-1".into(),
+    );
+    opts.forward_dir = dir.path().join("fwd");
+    let relay = Relay::start(opts).await.unwrap();
     Remote {
         _relay: relay,
         dir,
@@ -74,11 +74,13 @@ fn relay_info() -> RelayInfo {
         host: "build-1".into(),
         user: "ci".into(),
         machine_id: "machine-1".into(),
+        trust: None,
     }
 }
 
 /// Pairs the relay of `r` with the laptop daemon (approved by `ap`) and writes its key file.
-async fn pair_relay(h: &H, ap: &mut Client, r: &Remote) -> AgentId {
+/// `trust` is the approver's choice (`None` = the default, `shared`).
+async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust>) -> AgentId {
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
         ClientAuth::Pairing {
@@ -99,7 +101,11 @@ async fn pair_relay(h: &H, ap: &mut Client, r: &Remote) -> AgentId {
     else {
         panic!("pair_start")
     };
-    ap.decide(request_id, true, GrantDuration::Once, None).await;
+    assert_eq!(
+        ap.call(decide_req(request_id, GrantDuration::Once, None, trust))
+            .await,
+        Response::Ok
+    );
     let Response::Paired { agent_id, token } = p.call(Request::PairWait { request_id }).await
     else {
         panic!("pair_wait")
@@ -116,11 +122,41 @@ struct Setup {
     relay_id: AgentId,
 }
 
+/// A decide request with an explicit trust level / bindings.
+fn decide_req(
+    id: sesa_core::ids::RequestId,
+    duration: GrantDuration,
+    bindings: Option<sesa_core::model::Bindings>,
+    relay_trust: Option<RelayTrust>,
+) -> Request {
+    Request::Decide {
+        request_id: id,
+        approve: true,
+        duration,
+        renew_secs: Some(3600),
+        mapping: None,
+        bindings,
+        note: None,
+        output_mode: None,
+        command_pattern: None,
+        extend_grant: None,
+        item: None,
+        groups: Vec::new(),
+        scope: None,
+        relay_trust,
+    }
+}
+
+/// A relay paired as `personal` (the behaviour before trust levels).
 async fn setup() -> Setup {
+    setup_trust(Some(RelayTrust::Personal)).await
+}
+
+async fn setup_trust(trust: Option<RelayTrust>) -> Setup {
     let h = H::start(common::BASE_CONFIG, MockFactory::new().unlocked()).await;
     let mut ap = h.approver().await;
     let remote = start_relay(h.daemon.socket_path()).await;
-    let relay_id = pair_relay(&h, &mut ap, &remote).await;
+    let relay_id = pair_relay(&h, &mut ap, &remote, trust).await;
     Setup {
         h,
         ap,
@@ -551,7 +587,7 @@ async fn unpaired_and_revoked_relays_are_refused_with_a_hint() {
     assert_eq!(code, ErrorCode::Unauthorized);
     assert!(message.contains("refused"), "{message}");
     // Paired, then revoked.
-    let id = pair_relay(&h, &mut ap, &remote).await;
+    let id = pair_relay(&h, &mut ap, &remote, Some(RelayTrust::Personal)).await;
     let (_c, reply) = Client::connect(&remote.socket(), agent.clone()).await;
     assert!(
         matches!(
@@ -595,6 +631,7 @@ async fn raw_relay(
                 relay_id,
                 hello: hello.clone(),
             },
+            hints: None,
         },
     )
     .await
@@ -630,6 +667,7 @@ fn hello() -> RelayHello {
             }],
             project: None,
         },
+        route: None,
     }
 }
 
@@ -687,6 +725,7 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
                 relay_id: s.relay_id,
                 hello: h0.clone(),
             },
+            hints: None,
         },
     )
     .await
@@ -744,6 +783,7 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
                 relay_id: s.relay_id,
                 hello: h0.clone(),
             },
+            hints: None,
         },
     )
     .await
@@ -767,6 +807,7 @@ async fn approver_hello_after_a_valid_relay_handshake_is_forbidden() {
             auth: ClientAuth::Approver {
                 secret: SecretValue::new(s.h.secret()),
             },
+            hints: None,
         },
     )
     .await

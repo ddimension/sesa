@@ -215,7 +215,7 @@ pub fn evaluate(
                 any_live = true;
                 if g.mapping.covers(&req.mapping) {
                     covering_live = true;
-                    if !(g.bindings.matches(&req.caller) && agent.bindings.matches(&req.caller)) {
+                    if !(g.usable_by(&req.caller) && agent.bindings.matches(&req.caller)) {
                         continue;
                     }
                     if !command_ok(g, req.mode, req.command.as_deref()) {
@@ -356,7 +356,7 @@ pub fn evaluate_handle(
             why: A::BindingMismatch,
         };
     }
-    if !(g.bindings.matches(&req.caller) && agent.bindings.matches(&req.caller)) {
+    if !(g.usable_by(&req.caller) && agent.bindings.matches(&req.caller)) {
         return NeedApproval {
             why: A::BindingMismatch,
         };

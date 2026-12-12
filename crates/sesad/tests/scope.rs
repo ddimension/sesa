@@ -479,6 +479,7 @@ async fn pairing_with_proposed_scope_and_edit() {
             item: None,
             groups: Vec::new(),
             scope: Some(Vec::new()),
+            relay_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);
