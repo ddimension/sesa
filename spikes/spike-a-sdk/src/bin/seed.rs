@@ -12,6 +12,34 @@ use spike_a_sdk::*;
 
 const EMAIL: &str = "alice@sesa.test";
 const SSH_KEY_ITEM: &str = "testenv-ssh-key";
+const ATTACH_ITEM: &str = "attachment-demo (test)";
+/// Dummy PEM-like content; the e2e script recomputes its hash from the same text.
+const ATTACH_PEM: &str = "-----BEGIN DUMMY CERTIFICATE-----\nZHVtbXktY2VydC1saW5lLW9uZS0wMDAx\nZHVtbXktY2VydC1saW5lLXR3by0wMDAy\n-----END DUMMY CERTIFICATE-----\n";
+
+/// Encrypts `data` with the SDK and uploads it with the v2 attachment API.
+async fn upload_attachment(sdk: &bitwarden_core::Client, h: &reqwest::Client, tok: &str, id: &str, name: &str, data: &[u8]) -> Result<()> {
+    use bitwarden_api_api::models::CipherDetailsResponseModel;
+    use bitwarden_vault::{AttachmentView, Cipher};
+    let raw = api_ok(h, tok, Method::GET, &format!("/ciphers/{id}"), None).await?;
+    let model: CipherDetailsResponseModel = serde_json::from_value(raw.clone())?;
+    let cipher = Cipher::try_from(model)?;
+    let view = AttachmentView { id: None, url: None, size: None, size_name: None, file_name: Some(name.into()), key: None };
+    let enc = sdk.vault().attachments().encrypt_buffer(cipher, view, data)?;
+    let (Some(key), Some(fname)) = (&enc.attachment.key, &enc.attachment.file_name) else { bail!("no key/name") };
+    let resp = api_ok(h, tok, Method::POST, &format!("/ciphers/{id}/attachment/v2"), Some(&json!({
+        "key": key.to_string(), "fileName": fname.to_string(), "fileSize": enc.contents.len(),
+        "adminRequest": false, "lastKnownRevisionDate": raw["revisionDate"],
+    }))).await?;
+    let att = resp["attachmentId"].as_str().or(resp["AttachmentId"].as_str()).ok_or_else(|| anyhow::anyhow!("no attachment id"))?.to_string();
+    let boundary = "sesaseedboundary0123456789";
+    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+    body.extend_from_slice(&enc.contents);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let r = h.post(format!("{}/api/ciphers/{id}/attachment/{att}", base())).bearer_auth(tok)
+        .header("content-type", format!("multipart/form-data; boundary={boundary}")).body(body).send().await?;
+    if !r.status().is_success() { bail!("attachment upload -> {}", r.status()); }
+    Ok(())
+}
 
 async fn register(h: &reqwest::Client, email: &str, pw: &str) -> Result<()> {
     let sdk = sdk_client();
@@ -240,6 +268,20 @@ async fn seed_sso(env: &Env) -> Result<()> {
         if have.iter().any(|n| n == name) { println!("  {name} exists"); continue; }
         let r = create(&sdk, &h, &tok, view(name, typ, body), None).await?;
         println!("  {name} created: {}", r["id"]);
+    }
+
+    // P2.11: a login with a text attachment (dummy PEM-like) and a small binary attachment.
+    if have.iter().any(|n| n == ATTACH_ITEM) { println!("  {ATTACH_ITEM} exists"); } else {
+        let v = view(ATTACH_ITEM, 1, json!({"login": {"username": "attach-user", "password": "attach-pw-Dummy-1"}}));
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        let id = r["id"].as_str().unwrap().to_string();
+        println!("  {ATTACH_ITEM} created: {id}");
+        let mut bin = vec![0u8; 64];
+        bin.extend(std::iter::repeat(0xffu8).take(64));
+        for (name, data) in [("dummy.pem", ATTACH_PEM.as_bytes().to_vec()), ("dummy.bin", bin)] {
+            upload_attachment(&sdk, &h, &tok, &id, name, &data).await?;
+            println!("  attachment {name} uploaded ({} bytes)", data.len());
+        }
     }
 
     println!("[3] Organization sesa-test-org");

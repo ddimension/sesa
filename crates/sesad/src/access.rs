@@ -114,6 +114,8 @@ pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(
         let sel = &e.selector;
         if matches!(sel, FieldSelector::All)
             || matches!(sel, FieldSelector::Custom(n) if FieldSelector::is_agent_field(n))
+            // Attachment ids are not part of the descriptors; the backend reports a missing one.
+            || matches!(sel, FieldSelector::AttachmentId(_))
         {
             continue;
         }
@@ -150,6 +152,7 @@ pub fn backend_err(e: &BackendError) -> Response {
         BackendError::NotFound | BackendError::FieldUnavailable { .. } => ErrorCode::NotFound,
         BackendError::Ambiguous(_) => ErrorCode::Ambiguous,
         BackendError::Forbidden => ErrorCode::Forbidden,
+        BackendError::TooLarge { .. } => ErrorCode::BadRequest,
         BackendError::Conflict => ErrorCode::Conflict,
         BackendError::RateLimited { .. } => ErrorCode::RateLimited,
         BackendError::Unsupported => ErrorCode::Unsupported,
@@ -175,6 +178,9 @@ pub(crate) fn deny_text(why: DenyReason) -> &'static str {
         DenyReason::RevealDisabled => "reveal mode is disabled by policy",
         DenyReason::ReasonRequired => "a reason is required",
         DenyReason::ForbiddenField => "agent_* fields are never accessible",
+        DenyReason::AttachmentReveal => {
+            "attachments can only be delivered to commands as files (sesa run --file), never revealed"
+        }
     }
 }
 
@@ -806,6 +812,15 @@ impl Inner {
         if mode == AccessMode::Reveal && !cfg.policy.allow_reveal {
             return Err(deny(DenyReason::RevealDisabled));
         }
+        if mode == AccessMode::Reveal
+            && targets.iter().any(|t| {
+                t.selector
+                    .as_ref()
+                    .is_some_and(FieldSelector::is_attachment)
+            })
+        {
+            return Err(deny(DenyReason::AttachmentReveal));
+        }
         if cfg.policy.require_reason && reason.trim().is_empty() {
             return Err(deny(DenyReason::ReasonRequired));
         }
@@ -1154,6 +1169,7 @@ impl Inner {
             output_mode: grant.output_mode,
             item_name: Some(grant.item.display_name.clone()),
             parts: Vec::new(),
+            binary: Vec::new(),
         }
     }
 
@@ -1171,9 +1187,11 @@ impl Inner {
         let mut wanted: Vec<(String, FieldSelector)> = Vec::new();
         for e in entries.entries() {
             if e.selector == FieldSelector::All {
+                // `*` never includes attachments.
                 for d in &summary.fields {
                     if d.selector != FieldSelector::All
                         && !d.selector.touches_agent_field()
+                        && !d.selector.is_attachment()
                         && let Ok(t) = auto_target(&prefix, &d.selector)
                     {
                         wanted.push((t.as_str().to_owned(), d.selector.clone()));
@@ -1185,27 +1203,63 @@ impl Inner {
         }
         let mut seen = std::collections::HashSet::new();
         wanted.retain(|(t, _)| seen.insert(t.clone()));
-        let sels: Vec<FieldSelector> = wanted.iter().map(|(_, s)| s.clone()).collect();
-        let values = match backend.read_fields(summary.id, &sels).await {
-            Ok(v) => v,
-            Err(BackendError::FieldUnavailable { field, reason }) => {
-                return Response::AccessDenied {
-                    reason: format!("field \"{field}\" {reason} on item \"{}\"", summary.name),
-                };
+        let text_sels: Vec<FieldSelector> = wanted
+            .iter()
+            .filter(|(_, s)| !s.is_attachment())
+            .map(|(_, s)| s.clone())
+            .collect();
+        let mut text_values = if text_sels.is_empty() {
+            Vec::new()
+        } else {
+            match backend.read_fields(summary.id, &text_sels).await {
+                Ok(v) => v,
+                Err(BackendError::FieldUnavailable { field, reason }) => {
+                    return Response::AccessDenied {
+                        reason: format!("field \"{field}\" {reason} on item \"{}\"", summary.name),
+                    };
+                }
+                Err(e) => return backend_err(&e),
             }
-            Err(e) => return backend_err(&e),
         };
-        if values.len() != wanted.len() {
+        if text_values.len() != text_sels.len() {
             return err(
                 ErrorCode::Internal,
                 "backend returned an unexpected number of fields",
             );
         }
-        let out: Vec<(String, SecretValue)> = wanted
-            .into_iter()
-            .zip(values)
-            .map(|((t, _), (_, v))| (t, SecretValue::from(v)))
-            .collect();
+        text_values.reverse();
+        let max_bytes = self.cfg().limits.attachment_max_bytes;
+        let mut binary: Vec<String> = Vec::new();
+        let mut out: Vec<(String, SecretValue)> = Vec::new();
+        for (t, sel) in wanted {
+            if sel.is_attachment() {
+                let bytes = match backend.read_attachment(summary.id, &sel, max_bytes).await {
+                    Ok(b) => b,
+                    Err(BackendError::FieldUnavailable { field, reason }) => {
+                        return Response::AccessDenied {
+                            reason: format!(
+                                "attachment \"{field}\" {reason} on item \"{}\"",
+                                summary.name
+                            ),
+                        };
+                    }
+                    Err(e @ BackendError::TooLarge { .. }) => {
+                        return Response::AccessDenied {
+                            reason: format!(
+                                "{e} (raise [limits] attachment_max_bytes to allow it)"
+                            ),
+                        };
+                    }
+                    Err(e) => return backend_err(&e),
+                };
+                // Best effort: keep the plaintext out of swap while it is in this process.
+                let locked = sesa_ipc::secmem::LockedBytes::new(bytes);
+                out.push((t.clone(), SecretValue::from(locked.to_base64_secret())));
+                binary.push(t);
+            } else if let Some((_, v)) = text_values.pop() {
+                out.push((t, SecretValue::from(v)));
+            }
+        }
 
         let Ok(Some(mut grant)) = self.store.grant(grant_id) else {
             return err(ErrorCode::NotFound, "grant vanished");
@@ -1252,6 +1306,7 @@ impl Inner {
             output_mode: grant.output_mode,
             item_name: Some(summary.name.clone()),
             parts: Vec::new(),
+            binary,
         }
     }
 

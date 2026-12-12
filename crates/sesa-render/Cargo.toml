@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 libc = "0.2"
 rand.workspace = true
+zeroize.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

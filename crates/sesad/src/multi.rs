@@ -470,6 +470,7 @@ fn combine(resps: Vec<Response>) -> Response {
     let mut mode = OutputMode::Masked;
     let mut lease = None;
     let mut names: Vec<String> = Vec::new();
+    let mut binary: Vec<String> = Vec::new();
     for r in resps {
         let Response::AccessGranted {
             grant_id,
@@ -477,6 +478,7 @@ fn combine(resps: Vec<Response>) -> Response {
             lease_expires_at,
             output_mode,
             item_name,
+            binary: b,
             ..
         } = r
         else {
@@ -499,6 +501,7 @@ fn combine(resps: Vec<Response>) -> Response {
             targets: v.iter().map(|(t, _)| t.clone()).collect(),
         });
         values.extend(v);
+        binary.extend(b);
     }
     let mut seen = std::collections::HashSet::new();
     if let Some((t, _)) = values.iter().find(|(t, _)| !seen.insert(t.as_str())) {
@@ -516,5 +519,6 @@ fn combine(resps: Vec<Response>) -> Response {
         output_mode: mode,
         item_name: Some(names.join(", ")),
         parts,
+        binary,
     }
 }

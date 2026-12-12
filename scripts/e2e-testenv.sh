@@ -357,6 +357,56 @@ e2e_uri_items() {
   check "identity: ssn masked" bash -c "! grep -qF '000-00-0000' '$W/ident.out' '$W/ident.err'"
 }
 
+# attachments (P2.11): the seeded login `attachment-demo (test)` of alice has a text attachment
+# `dummy.pem` and a 128-byte binary `dummy.bin` (run seed). Delivered as files in all three modes;
+# only hashes and lengths are printed. Also: an agent-created attachment is uploaded and placed.
+e2e_attachments() {
+  local pem_h bin_h rc ap mode
+  pem_h="$(printf '%s\n%s\n%s\n%s\n' '-----BEGIN DUMMY CERTIFICATE-----' 'ZHVtbXktY2VydC1saW5lLW9uZS0wMDAx' 'ZHVtbXktY2VydC1saW5lLXR3by0wMDAy' '-----END DUMMY CERTIFICATE-----' | sha256sum | cut -d' ' -f1)"
+  bin_h="$({ head -c 64 /dev/zero; head -c 64 /dev/zero | tr '\0' '\377'; } | sha256sum | cut -d' ' -f1)"
+  for mode in memfd fifo tmpfs; do
+    approve_maybe &
+    ap=$!
+    "$SESA" run --item 'attachment-demo (test)' --file CERT=attachment:dummy.pem --file-mode $mode --reason e2e-attach \
+      -- sh -c 'sha256sum < "$CERT"; case "$CERT" in /proc/self/fd/*) echo memfd-path;; esac' >"$W/att-$mode.out" 2>"$W/att-$mode.err"
+    rc=$?; wait $ap
+    check "attachment $mode: dummy.pem delivered, sha256 matches" bash -c "[ $rc -eq 0 ] && grep -q '^$pem_h' '$W/att-$mode.out'"
+    check "attachment $mode: no content in output or errors" bash -c "! grep -q 'DUMMY CERTIFICATE' '$W/att-$mode.out' '$W/att-$mode.err'"
+  done
+  check "attachment memfd: path is /proc/self/fd/N" grep -q memfd-path "$W/att-memfd.out"
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'attachment-demo (test)' --file BLOB=attachment:dummy.bin --reason e2e-attach \
+    -- sh -c 'sha256sum < "$BLOB"; echo size=$(wc -c < "$BLOB")' >"$W/att-bin.out" 2>"$W/att-bin.err"
+  rc=$?; wait $ap
+  check "attachment binary: sha256 and size (128) match" bash -c "[ $rc -eq 0 ] && grep -q '^$bin_h' '$W/att-bin.out' && grep -q '^size=128' '$W/att-bin.out'"
+  # {{file:NAME}} placeholder in the command line, memfd is readable by a grandchild
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'attachment-demo (test)' --file CERT=attachment:dummy.pem --reason e2e-attach \
+    -- sh -c 'cat {{file:CERT}} | sha256sum' >"$W/att-ph.out" 2>"$W/att-ph.err"
+  rc=$?; wait $ap
+  check "attachment: {{file:CERT}} placeholder in the command" bash -c "[ $rc -eq 0 ] && grep -q '^$pem_h' '$W/att-ph.out'"
+  # attachment targets must use --file; reveal is refused
+  timeout 30 "$SESA" run --item 'attachment-demo (test)' --map X=attachment:dummy.pem --reason e2e-attach -- true >"$W/att-m.out" 2>"$W/att-m.err"
+  check "attachment in --map is refused with a hint" bash -c "[ $? -ne 0 ] && grep -q -- '--file' '$W/att-m.err'"
+  # agent-created attachment: upload to the inbox item, place it, deliver it again
+  local nm="e2e-attach-$SUFA" in="$W/client.pem" sid
+  printf '%s\n%s\n' '-----BEGIN DUMMY CERTIFICATE-----' 'YWdlbnQtY3JlYXRlZC1kdW1teS1saW5lLTAwMDE=' >"$in"
+  local want_h; want_h="$(sha256sum <"$in" | cut -d' ' -f1)"
+  "$SESA" secret new --name "$nm" --attach "client.pem=$in" --purpose "e2e attachment" >"$W/att-new.out" 2>&1
+  sid="$(grep -o 'secret_id: [0-9a-f-]\{36\}' "$W/att-new.out" | head -1 | awk '{print $2}')"
+  check "secret new --attach creates an inbox entry" bash -c "[ -n '$sid' ]"
+  check "inbox shows the attachment size" bash -c "'$SESA' inbox show '$sid' | grep -q 'size:'"
+  check "place the attachment secret into the personal vault" "$SESA" inbox place "$sid" --personal
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item "$nm" --file CERT=attachment:client.pem --reason e2e-attach -- sh -c 'sha256sum < "$CERT"' >"$W/att-new-run.out" 2>"$W/att-new-run.err"
+  rc=$?; wait $ap
+  check "placed attachment is delivered with the original hash (upload/download roundtrip)" bash -c "[ $rc -eq 0 ] && grep -q '^$want_h' '$W/att-new-run.out'"
+  check "no attachment content in the daemon log or audit log" bash -c "! grep -q 'DUMMY CERTIFICATE\|ZHVtbXktY2VydC1saW5l' '$W/sesad.log' '$XDG_STATE_HOME/sesa/audit.jsonl'"
+}
+
 # ssh-agent (P2.10): the sesa agent socket serves the vault's SSH key; `ssh` logs in to the test sshd
 # (public key auth, authorized_keys written by `seed`); every signature needs an approval.
 pending_json() { "$SESA" pending --json 2>/dev/null | tr -d ' \n'; }
@@ -457,6 +507,8 @@ e2e_multi_items
 e2e_render
 e2e_pty
 e2e_uri_items
+SUFA="$(date +%s)"
+e2e_attachments
 if have_sshpass; then e2e_ssh_agent; else skip "ssh-agent section (openssh-client not installable in the container)"; fi
 
 SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"

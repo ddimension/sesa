@@ -623,6 +623,7 @@ async fn itemless_exec_gets_grant_id_after_the_approver_picked() {
 
 #[tokio::test]
 async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
+    let _env = RUNTIME_DIR_LOCK.lock().await;
     let h = H::start(MockFactory::new().unlocked()).await;
     let approver = h.approver().await;
     let (agent, _) = h.pair(&approver, "render-agent").await;
@@ -663,4 +664,125 @@ async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
         msg.contains("NOPE") && !msg.contains(secrets::PASSWORD),
         "{msg}"
     );
+}
+
+/// Tests that set `XDG_RUNTIME_DIR` (process-wide) run one at a time.
+static RUNTIME_DIR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn files_spec(cmd: &str, mapping: &str, targets: &[&str]) -> ExecSpec {
+    let mut s = ExecSpec::new(
+        "files-demo".into(),
+        mapping.into(),
+        "file delivery test".into(),
+        ExecCommand::Shell(cmd.into()),
+    );
+    s.capture = true;
+    s.file_targets = targets.iter().map(|t| (*t).to_owned()).collect();
+    s
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn exec_delivers_attachments_as_files_in_all_modes() {
+    let _env = RUNTIME_DIR_LOCK.lock().await;
+    use sesa_render::files::FileMode;
+    let h = H::start(MockFactory::new().unlocked()).await;
+    let approver = h.approver().await;
+    let (agent, _) = h.pair(&approver, "files-agent").await;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("run");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::set_permissions(
+        &runtime,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    // only this test sets the variable among the tests of this file that deliver files
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
+    let pem_hash = sha256_hex(secrets::ATTACH_PEM.as_bytes());
+    let bin_hash = sha256_hex(secrets::ATTACH_BIN);
+    for mode in [FileMode::Memfd, FileMode::Tmpfs, FileMode::Fifo] {
+        let mut s = files_spec(
+            "sha256sum < \"$CERT\"; sha256sum < {{file:BLOB}}; echo user=$U",
+            "CERT=attachment:dummy.pem,BLOB=attachment:dummy.bin,U=username",
+            &["CERT", "BLOB"],
+        );
+        s.file_mode = Some(mode);
+        s.file_max_reads = 1;
+        if mode == FileMode::Fifo {
+            // a fifo is read once: only one of the two reads per file here
+            s.command = ExecCommand::Shell("sha256sum < \"$CERT\"; sha256sum < \"$BLOB\"".into());
+        }
+        let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
+        let ExecResult::Ran(o) = r else {
+            panic!("{r:?}")
+        };
+        let out = o.stdout.clone();
+        assert_eq!(o.exit_code, 0, "{mode:?}: {out} {}", o.stderr);
+        assert!(out.contains(&pem_hash), "{mode:?}: {out}");
+        assert!(out.contains(&bin_hash), "{mode:?}: {out}");
+        assert!(!out.contains("DUMMY CERTIFICATE"));
+    }
+    // nothing is left in the private render dir
+    let left = std::fs::read_dir(runtime.join("sesa/render"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "file dirs removed after the commands ended");
+}
+
+#[tokio::test]
+async fn exec_attachment_lines_are_masked_and_tmpfs_is_removed_after_timeout() {
+    let _env = RUNTIME_DIR_LOCK.lock().await;
+    use sesa_render::files::FileMode;
+    let h = H::start(MockFactory::new().unlocked()).await;
+    let approver = h.approver().await;
+    let (agent, _) = h.pair(&approver, "files-agent-2").await;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("run");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::set_permissions(
+        &runtime,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
+    // text attachment: printing the file is masked line-wise
+    let mut s = files_spec("cat \"$CERT\"", "CERT=attachment:dummy.pem", &["CERT"]);
+    s.file_mode = Some(FileMode::Tmpfs);
+    let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
+    let ExecResult::Ran(o) = r else {
+        panic!("{r:?}")
+    };
+    let out = o.stdout.clone();
+    assert!(out.contains("concealed by sesa"), "{out}");
+    assert!(!out.contains("ZHVtbXktY2VydC1saW5l"), "{out}");
+    // timeout kills the command; the tmpfs file is removed
+    let mut s = files_spec(
+        "test -f \"$CERT\" && sleep 30",
+        "CERT=attachment:dummy.pem",
+        &["CERT"],
+    );
+    s.file_mode = Some(FileMode::Tmpfs);
+    s.timeout = Some(Duration::from_millis(500));
+    let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
+    let ExecResult::Ran(o) = r else {
+        panic!("{r:?}")
+    };
+    assert!(o.timed_out);
+    let left = std::fs::read_dir(runtime.join("sesa/render"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "tmpfs dir removed after the timeout");
+    // an attachment target without --file is refused, `*` never delivers attachments
+    let mut s = files_spec("true", "CERT=attachment:dummy.pem", &[]);
+    s.file_mode = None;
+    let e = run_with_secrets(&agent, s).await.unwrap_err().to_string();
+    assert!(e.contains("--file"), "{e}");
 }

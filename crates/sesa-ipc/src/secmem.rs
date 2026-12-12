@@ -1,0 +1,113 @@
+//! Memory hygiene for binary secrets (attachments): zeroizing buffers that are `mlock`ed on a
+//! best-effort basis (P2.11, ADR 0014).
+//!
+//! `mlock` keeps the plaintext out of swap. It is best effort: when it fails (`EPERM`,
+//! `ENOMEM` because of `RLIMIT_MEMLOCK`) a debug message is logged and the buffer is used
+//! unlocked. The buffer is zeroized on drop either way.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use secrecy::SecretString;
+use zeroize::Zeroizing;
+
+/// Binary secret in zeroizing, best-effort locked memory.
+pub struct LockedBytes {
+    buf: Zeroizing<Vec<u8>>,
+    locked: bool,
+}
+
+impl LockedBytes {
+    /// Takes ownership of `buf` and tries to `mlock` it.
+    #[allow(unsafe_code)]
+    pub fn new(buf: Zeroizing<Vec<u8>>) -> Self {
+        let mut locked = false;
+        if !buf.is_empty() {
+            // SAFETY: pointer and length describe the live heap allocation of `buf`; the
+            // allocation is not moved or freed while `self` exists (the Vec is never grown).
+            let rc = unsafe { libc::mlock(buf.as_ptr().cast(), buf.len()) };
+            if rc == 0 {
+                locked = true;
+            } else {
+                tracing::debug!(
+                    "mlock of an attachment buffer failed (continuing unlocked): {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+        Self { buf, locked }
+    }
+
+    pub fn from_vec(v: Vec<u8>) -> Self {
+        Self::new(Zeroizing::new(v))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    /// True if `mlock` succeeded.
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Standard base64 of the content as a `SecretString` (wire form of binary values).
+    pub fn to_base64_secret(&self) -> SecretString {
+        let mut out = String::with_capacity(self.buf.len().div_ceil(3) * 4);
+        STANDARD.encode_string(self.buf.as_slice(), &mut out);
+        SecretString::from(out)
+    }
+
+    /// Decodes the wire form (standard base64) into locked memory.
+    pub fn from_base64(text: &str) -> Result<Self, base64::DecodeError> {
+        Ok(Self::from_vec(STANDARD.decode(text)?))
+    }
+}
+
+impl Drop for LockedBytes {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.locked {
+            // SAFETY: same range that was locked in `new`.
+            unsafe {
+                libc::munlock(self.buf.as_ptr().cast(), self.buf.len());
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for LockedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LockedBytes(<{} bytes redacted>)", self.buf.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secrecy::ExposeSecret;
+
+    #[test]
+    fn base64_roundtrip() {
+        let b = LockedBytes::from_vec(vec![0, 1, 2, 255, 254, 10, 13]);
+        let t = b.to_base64_secret();
+        let back = LockedBytes::from_base64(t.expose_secret()).unwrap();
+        assert_eq!(back.as_slice(), &[0, 1, 2, 255, 254, 10, 13]);
+        assert!(LockedBytes::from_base64("!!!").is_err());
+    }
+
+    #[test]
+    fn empty_and_debug_are_safe() {
+        let b = LockedBytes::from_vec(Vec::new());
+        assert!(b.is_empty() && !b.is_locked());
+        let b = LockedBytes::from_vec(b"topsecretbytes".to_vec());
+        assert!(!format!("{b:?}").contains("topsecret"));
+    }
+}

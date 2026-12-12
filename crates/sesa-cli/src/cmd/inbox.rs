@@ -102,6 +102,9 @@ pub fn render_entry(e: &InboxEntry) -> String {
     line("agent:", e.agent_name.clone());
     line("what:", what(e));
     line("field:", e.secret.selector.clone());
+    if let Some(n) = e.attachment_size {
+        line("size:", crate::picker::human_size(n));
+    }
     if let Some(x) = e.secret.origin {
         line("origin:", x.label().into());
     }
@@ -440,6 +443,7 @@ mod tests {
                 fields: vec![],
                 hints: Default::default(),
             }),
+            attachment_size: None,
         }
     }
 

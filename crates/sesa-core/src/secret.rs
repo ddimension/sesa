@@ -729,8 +729,29 @@ pub fn parse_target_selector(s: &str) -> Result<FieldSelector, SecretError> {
             validate_custom_name(n)?;
             Ok(sel)
         }
-        _ => bad("field must be password, username, totp, notes or field:<name>"),
+        FieldSelector::Attachment(n) => {
+            validate_attachment_name(n)?;
+            Ok(sel)
+        }
+        _ => bad(
+            "field must be password, username, totp, notes, field:<name> or attachment:<file name>",
+        ),
     }
+}
+
+/// Attachment file name check: non-empty, bounded, a plain file name (no path separators, no
+/// control characters).
+pub fn validate_attachment_name(name: &str) -> Result<(), SecretError> {
+    if name.trim().is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || name.chars().any(char::is_control)
+        || name.contains(['/', '\\'])
+        || name == "."
+        || name == ".."
+    {
+        return bad("invalid attachment file name (a plain file name without `/` or `\\`)");
+    }
+    Ok(())
 }
 
 /// Custom field name check: non-empty, bounded, not reserved, no control characters.

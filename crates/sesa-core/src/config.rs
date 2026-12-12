@@ -36,6 +36,8 @@ pub enum ConfigError {
     BadUrl(String),
     #[error("[inbox] account `{0}` is not a configured account")]
     UnknownInboxAccount(String),
+    #[error("[limits] attachment_max_bytes must be between 1 and 16 MiB (16777216)")]
+    BadLimits,
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
     #[error("neither $HOME nor an XDG variable is set")]
@@ -236,6 +238,28 @@ impl Default for InboxConfig {
     }
 }
 
+/// Upper bound of `[limits] attachment_max_bytes` (the IPC frame must hold the base64 form).
+pub const MAX_ATTACHMENT_BYTES_CAP: u64 = 16 * 1024 * 1024;
+/// Default `[limits] attachment_max_bytes`: 10 MiB.
+pub const DEFAULT_ATTACHMENT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Size limits (P2.11, ADR 0014).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Largest attachment (decrypted bytes) that is delivered to a command or uploaded for
+    /// an agent-created secret. Larger ones are refused with a clear error.
+    pub attachment_max_bytes: u64,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            attachment_max_bytes: DEFAULT_ATTACHMENT_MAX_BYTES,
+        }
+    }
+}
+
 /// Which SSH keys the ssh-agent lists (ADR 0012).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -376,6 +400,7 @@ pub struct Config {
     pub gui: GuiConfig,
     pub quick_unlock: QuickUnlockConfig,
     pub ssh_agent: SshAgentConfig,
+    pub limits: LimitsConfig,
     /// Seconds the other device has to approve a "login with device" request.
     pub device_login_timeout_secs: u64,
     pub paths: Paths,
@@ -394,6 +419,7 @@ impl Default for Config {
             gui: GuiConfig::default(),
             quick_unlock: QuickUnlockConfig::default(),
             ssh_agent: SshAgentConfig::default(),
+            limits: LimitsConfig::default(),
             device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
@@ -443,6 +469,11 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.limits.attachment_max_bytes == 0
+            || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
+        {
+            return Err(ConfigError::BadLimits);
+        }
         let mut ids = HashSet::new();
         for i in &self.instances {
             if !ids.insert(i.id.as_str()) {
@@ -531,6 +562,18 @@ url = "http://b.example"
 
     fn with(extra: &str) -> Result<Config, ConfigError> {
         Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn limits_defaults_and_override() {
+        let c = Config::from_toml_str("").unwrap();
+        assert_eq!(c.limits.attachment_max_bytes, 10 * 1024 * 1024);
+        let c = Config::from_toml_str("[limits]\nattachment_max_bytes = 2048\n").unwrap();
+        assert_eq!(c.limits.attachment_max_bytes, 2048);
+        assert!(Config::from_toml_str("[limits]\nbogus = 1\n").is_err());
+        assert!(Config::from_toml_str("[limits]\nattachment_max_bytes = 0\n").is_err());
+        assert!(Config::from_toml_str("[limits]\nattachment_max_bytes = 16777217\n").is_err());
+        assert!(Config::from_toml_str("[limits]\nattachment_max_bytes = 16777216\n").is_ok());
     }
 
     #[test]

@@ -8,6 +8,8 @@ Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); deskto
 
 Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md).
 
+Files stored as Vaultwarden attachments (kubeconfigs, TLS client certificates, key files) and any secret field can be handed to a command as a file with `sesa run --file NAME=attachment:client.pem` (memfd, fifo or tmpfs, the path in `NAME` and `{{file:NAME}}`); the agent never receives the bytes, see [ADR 0014](docs/adr/0014-attachments-and-file-delivery.md).
+
 SSH keys stored in Vaultwarden can be used through an optional ssh-agent served by `sesad` (`sesa ssh-agent enable`): the private key never leaves the daemon and every signature needs a grant or an approval that shows the key, host and requesting process, see [ssh-agent guide](docs/integration/ssh-agent.md) and [ADR 0012](docs/adr/0012-ssh-agent.md).
 
 ## Quick start

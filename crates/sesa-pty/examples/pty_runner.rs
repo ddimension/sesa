@@ -18,6 +18,7 @@ async fn main() {
         env_remove: Vec::new(),
         cwd: None,
         timeout,
+        inherit_fds: Vec::new(),
     };
     let filter = |chunk: &[u8], out: &mut Vec<u8>| {
         let s = String::from_utf8_lossy(chunk).replace(SECRET, "<concealed by sesa>");

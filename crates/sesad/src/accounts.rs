@@ -205,6 +205,11 @@ mod mock_factory {
         pub const CUSTOM: &str = "demo-api-key-123";
         pub const ORG_PASSWORD: &str = "org-secret-pw-456";
         pub const RO_PASSWORD: &str = "ro-secret-pw-789";
+        pub const FILES_PASSWORD: &str = "files-secret-pw-321";
+        /// Text attachment of `files-demo` (dummy PEM-like content).
+        pub const ATTACH_PEM: &str = "-----BEGIN DUMMY CERTIFICATE-----\nZHVtbXktY2VydC1saW5lLW9uZS0wMDAx\nZHVtbXktY2VydC1saW5lLXR3by0wMDAy\n-----END DUMMY CERTIFICATE-----\n";
+        /// Binary attachment of `files-demo`.
+        pub const ATTACH_BIN: &[u8] = &[0, 255, 254, 16, 128, 0, 127, 195, 40, 160, 161];
         pub const ALL: &[&str] = &[
             MASTER_PASSWORD,
             USERNAME,
@@ -286,7 +291,10 @@ mod mock_factory {
         let mut ro = MockItem::login("readonly-item", "ro-user", secrets::RO_PASSWORD).read_only();
         ro.id = MockFactory::READONLY_ID;
         let empty_user = MockItem::login("empty-user", "", secrets::RO_PASSWORD);
-        vec![login, org, ro, empty_user]
+        let files = MockItem::login("files-demo", "files-user", secrets::FILES_PASSWORD)
+            .with_attachment_bytes("dummy.pem", secrets::ATTACH_PEM.as_bytes())
+            .with_attachment_bytes("dummy.bin", secrets::ATTACH_BIN);
+        vec![login, org, ro, empty_user, files]
     }
 
     impl BackendFactory for MockFactory {

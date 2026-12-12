@@ -57,6 +57,8 @@ pub struct CreateSecretParams {
     /// Where a plain `value` came from (stdin, project file); `None` = typed by the agent.
     pub source: Option<SecretSource>,
     pub purpose: String,
+    /// `value` is base64 of binary content (attachment targets).
+    pub binary: bool,
 }
 
 /// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
@@ -156,6 +158,8 @@ pub enum AccessOutcome {
         item_name: Option<String>,
         /// Multi-part requests: one entry per part (grant id, item name, targets).
         parts: Vec<GrantedPart>,
+        /// Targets whose value is base64 of binary attachment content.
+        binary: Vec<String>,
     },
     Pending {
         request_id: RequestId,
@@ -536,6 +540,7 @@ impl Client {
                 output_mode,
                 item_name,
                 parts,
+                binary,
             } => Ok(AccessOutcome::Granted {
                 grant_id,
                 values,
@@ -543,6 +548,7 @@ impl Client {
                 output_mode,
                 item_name,
                 parts,
+                binary,
             }),
             Response::GrantRejected { code, reason } => {
                 Ok(AccessOutcome::GrantRejected { code, reason })
@@ -1000,6 +1006,7 @@ impl Client {
                 captured: p.captured,
                 source: p.source,
                 purpose: p.purpose,
+                binary: p.binary,
             })
             .await?
         {

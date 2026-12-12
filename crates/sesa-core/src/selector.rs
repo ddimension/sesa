@@ -32,7 +32,11 @@ pub enum FieldSelector {
     CardExpYear,
     /// Property of an identity item (`identity.<name>`).
     Identity(IdentityField),
-    /// `*`: everything except `agent_*` fields.
+    /// Attachment of the item by file name (`attachment:<file name>`).
+    Attachment(String),
+    /// Attachment of the item by its Vaultwarden attachment id (`attachment#<id>`).
+    AttachmentId(String),
+    /// `*`: everything except `agent_*` fields (and except attachments).
     All,
 }
 
@@ -160,10 +164,29 @@ impl FieldSelector {
             && name[..GRANT_FIELD_PREFIX.len()].eq_ignore_ascii_case(GRANT_FIELD_PREFIX)
     }
 
+    /// True for `attachment:<name>` and `attachment#<id>`.
+    pub fn is_attachment(&self) -> bool {
+        matches!(self, Self::Attachment(_) | Self::AttachmentId(_))
+    }
+
     /// True if this selector names a reserved `agent_*` field.
     pub fn touches_agent_field(&self) -> bool {
         matches!(self, Self::Custom(n) if Self::is_agent_field(n) || crate::secret::is_meta_field(n))
     }
+}
+
+fn write_name(f: &mut fmt::Formatter<'_>, n: &str) -> fmt::Result {
+    if is_plain_name(n) {
+        return f.write_str(n);
+    }
+    f.write_str("\"")?;
+    for c in n.chars() {
+        if matches!(c, '"' | '\\') {
+            f.write_str("\\")?;
+        }
+        write!(f, "{c}")?;
+    }
+    f.write_str("\"")
 }
 
 fn is_plain_name(n: &str) -> bool {
@@ -192,6 +215,11 @@ impl fmt::Display for FieldSelector {
                 }
                 f.write_str("\"")
             }
+            Self::Attachment(n) => {
+                f.write_str("attachment:")?;
+                write_name(f, n)
+            }
+            Self::AttachmentId(i) => write!(f, "attachment#{i}"),
             Self::SshPrivateKey => f.write_str("ssh.private_key"),
             Self::SshPublicKey => f.write_str("ssh.public_key"),
             Self::SshSign => f.write_str("ssh.sign"),
@@ -242,6 +270,25 @@ impl FromStr for FieldSelector {
                 Err(SelectorError::EmptyName)
             } else {
                 Ok(Self::Custom(name))
+            };
+        }
+        if let Some(rest) = s.strip_prefix("attachment:") {
+            let name = if rest.starts_with('"') {
+                unquote(rest)?
+            } else {
+                rest.to_owned()
+            };
+            return if name.is_empty() {
+                Err(SelectorError::EmptyName)
+            } else {
+                Ok(Self::Attachment(name))
+            };
+        }
+        if let Some(rest) = s.strip_prefix("attachment#") {
+            return if rest.is_empty() {
+                Err(SelectorError::EmptyName)
+            } else {
+                Ok(Self::AttachmentId(rest.to_owned()))
             };
         }
         if let Some(rest) = s.strip_prefix("uri[") {
@@ -316,6 +363,10 @@ mod tests {
             Custom("with space".into()),
             Custom("a,b=c".into()),
             Custom("q\"uote\\".into()),
+            Attachment("id_rsa.pem".into()),
+            Attachment("my file.pem".into()),
+            Attachment("a,b\"c".into()),
+            AttachmentId("0a1b-2c".into()),
             SshPrivateKey,
             SshPublicKey,
             SshSign,
@@ -368,6 +419,26 @@ mod tests {
         assert!(!FieldSelector::is_agent_field("my_agent_x"));
         assert!(Custom("agent_a".into()).touches_agent_field());
         assert!(!Password.touches_agent_field());
+    }
+
+    #[test]
+    fn attachment_forms() {
+        assert_eq!(
+            "attachment:id_rsa.pem".parse::<FieldSelector>().unwrap(),
+            Attachment("id_rsa.pem".into())
+        );
+        assert_eq!(
+            "attachment#abc".parse::<FieldSelector>().unwrap(),
+            AttachmentId("abc".into())
+        );
+        assert_eq!(
+            Attachment("my file".into()).to_string(),
+            "attachment:\"my file\""
+        );
+        assert!("attachment:".parse::<FieldSelector>().is_err());
+        assert!("attachment#".parse::<FieldSelector>().is_err());
+        assert!(Attachment("x".into()).is_attachment());
+        assert!(!Password.is_attachment());
     }
 
     #[test]

@@ -104,6 +104,14 @@ pub struct Ctx {
     pub folders: HashMap<Uuid, String>,
 }
 
+/// Metadata of one attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachInfo {
+    pub id: String,
+    pub name: String,
+    pub size: Option<u64>,
+}
+
 /// One decrypted item. Secret values are `SecretString` (zeroized on drop).
 pub struct ItemData {
     pub id: Uuid,
@@ -128,8 +136,8 @@ pub struct ItemData {
     pub uris: Vec<String>,
     /// Match type of each URI (parallel to `uris`; `None` = default).
     pub uri_match: Vec<Option<sesa_core::secret::UriMatch>>,
-    /// Attachment names and sizes (never content).
-    pub attachments: Vec<(String, Option<u64>)>,
+    /// Attachment ids, names and sizes (never content).
+    pub attachments: Vec<AttachInfo>,
     pub ssh_private: Option<SecretString>,
     pub ssh_public: Option<SecretString>,
     pub card_number: Option<SecretString>,
@@ -325,10 +333,11 @@ impl ItemData {
                 .iter()
                 .flatten()
                 .filter_map(|a| {
-                    Some((
-                        a.file_name.clone().filter(|n| !n.is_empty())?,
-                        a.size.as_deref().and_then(|s| s.parse().ok()),
-                    ))
+                    Some(AttachInfo {
+                        id: a.id.clone().filter(|i| !i.is_empty())?,
+                        name: a.file_name.clone().filter(|n| !n.is_empty())?,
+                        size: a.size.as_deref().and_then(|s| s.parse().ok()),
+                    })
                 })
                 .collect(),
             ssh_private: v
@@ -510,6 +519,9 @@ impl ItemData {
                     .find(|(k, _)| k == f)
                     .map(|(_, v)| v.expose_secret()),
             ),
+            FieldSelector::Attachment(_) | FieldSelector::AttachmentId(_) => Err(
+                BackendError::Internal("attachments are read with read_attachment".into()),
+            ),
             FieldSelector::All => Err(BackendError::Internal("unexpanded selector".into())),
         }
     }
@@ -550,7 +562,9 @@ impl ItemData {
                 .summary()
                 .fields
                 .into_iter()
-                .filter(|f| !matches!(f.selector, FieldSelector::Uri(_)))
+                .filter(|f| {
+                    !matches!(f.selector, FieldSelector::Uri(_)) && !f.selector.is_attachment()
+                })
                 .map(|f| match f.selector {
                     // Card and identity properties are listed by selector name so that an
                     // agent can use them in a mapping.
@@ -582,9 +596,10 @@ impl ItemData {
             attachments: self
                 .attachments
                 .iter()
-                .map(|(name, size)| sesa_backend::AttachmentMeta {
-                    name: name.clone(),
-                    size: *size,
+                .map(|a| sesa_backend::AttachmentMeta {
+                    name: a.name.clone(),
+                    size: a.size,
+                    id: Some(a.id.clone()),
                 })
                 .collect(),
         }
@@ -616,13 +631,27 @@ impl ItemData {
                 FieldSelector::CardExpMonth => ("Card expiry month".into(), false),
                 FieldSelector::CardExpYear => ("Card expiry year".into(), false),
                 FieldSelector::Identity(f) => (f.label().to_owned(), f.is_secret()),
-                FieldSelector::All | FieldSelector::SshSign => continue,
+                FieldSelector::All
+                | FieldSelector::SshSign
+                | FieldSelector::Attachment(_)
+                | FieldSelector::AttachmentId(_) => continue,
             };
             fields.push(FieldDescriptor {
                 selector: s,
                 label,
                 secret,
                 linked_to: None,
+                size: None,
+            });
+        }
+        // Attachments are listed with name and size, but are not part of `*`.
+        for a in &self.attachments {
+            fields.push(FieldDescriptor {
+                selector: FieldSelector::Attachment(a.name.clone()),
+                label: format!("Attachment: {}", a.name),
+                secret: true,
+                linked_to: None,
+                size: a.size,
             });
         }
         // Linked custom fields resolve to the property they point to (not part of `*`).
@@ -645,6 +674,7 @@ impl ItemData {
                 label: c.name.clone(),
                 secret,
                 linked_to: c.linked.as_ref().map(LinkedTarget::label),
+                size: None,
             });
         }
         ItemSummary {
@@ -790,6 +820,8 @@ pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
             sesa_core::secret::validate_custom_name(n).map_err(|_| BackendError::Forbidden)?;
             fields.push(field_json(n, secret, 1));
         }
+        // The attachment is uploaded after the item exists (`add_attachment`).
+        FieldSelector::Attachment(_) => {}
         _ => return Err(BackendError::Unsupported),
     }
     let mut v = serde_json::json!({

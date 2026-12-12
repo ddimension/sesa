@@ -81,9 +81,10 @@ fn kind(e: &std::io::Error) -> String {
     e.kind().to_string()
 }
 
-/// Reads `rel` (relative to `root`) for the MCP tool: no `..`, no absolute path, and the
-/// canonical file (symlinks resolved) must stay inside the canonical project root.
-pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue, String> {
+/// Confines `rel` to the project root: no `..`, no absolute path, and the canonical file
+/// (symlinks resolved) and its directory must stay inside the canonical project root.
+/// Returns `(lexical path, canonical path, canonical root)`.
+fn confine(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let rel_path = Path::new(rel);
     if rel.trim().is_empty() {
         return Err("`value_file` is empty".into());
@@ -113,6 +114,13 @@ pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue
     if !parent.starts_with(&canon_root) {
         return Err("`value_file` resolves to a path outside the project root".into());
     }
+    Ok((lexical, canon, canon_root))
+}
+
+/// Reads `rel` (relative to `root`) for the MCP tool: no `..`, no absolute path, and the
+/// canonical file (symlinks resolved) must stay inside the canonical project root.
+pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue, String> {
+    let (lexical, canon, canon_root) = confine(root, rel)?;
     let value = read_limited(&canon, trim)?;
     let display_path = lexical
         .strip_prefix(&canon_root)
@@ -121,6 +129,80 @@ pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue
         value,
         display_path,
         source: lexical,
+    })
+}
+
+/// A binary file read for an attachment.
+pub struct FileBytes {
+    pub bytes: zeroize::Zeroizing<Vec<u8>>,
+    pub display_path: String,
+    pub source: PathBuf,
+}
+
+impl std::fmt::Debug for FileBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileBytes")
+            .field("display_path", &self.display_path)
+            .field("len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FileBytes {
+    /// The content in wire form (standard base64) for `create_secret { binary: true }`.
+    pub fn to_wire_value(&self) -> SecretValue {
+        use base64::Engine as _;
+        SecretValue::new(base64::engine::general_purpose::STANDARD.encode(self.bytes.as_slice()))
+    }
+}
+
+fn read_bytes_limited(path: &Path, max: u64) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let f = std::fs::File::open(path).map_err(|e| format!("cannot open the file: {}", kind(&e)))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    if meta.len() > max {
+        return Err(format!("the file is too large (limit {max} bytes)"));
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    f.take(max + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
+    let buf = zeroize::Zeroizing::new(buf);
+    if buf.len() as u64 > max {
+        return Err(format!("the file is too large (limit {max} bytes)"));
+    }
+    if buf.is_empty() {
+        return Err("the file is empty".into());
+    }
+    Ok(buf)
+}
+
+/// Reads the binary file `rel` inside the project root (same confinement as
+/// [`read_project_file`]) for an attachment of at most `max` bytes.
+pub fn read_project_bytes(root: &Path, rel: &str, max: u64) -> Result<FileBytes, String> {
+    let (lexical, canon, canon_root) = confine(root, rel)?;
+    let bytes = read_bytes_limited(&canon, max)?;
+    let display_path = lexical
+        .strip_prefix(&canon_root)
+        .map_or_else(|_| rel.to_owned(), |p| p.display().to_string());
+    Ok(FileBytes {
+        bytes,
+        display_path,
+        source: lexical,
+    })
+}
+
+/// Reads any file the user can read as an attachment (CLI).
+pub fn read_any_bytes(path: &Path, max: u64) -> Result<FileBytes, String> {
+    let bytes = read_bytes_limited(path, max)?;
+    Ok(FileBytes {
+        bytes,
+        display_path: path.display().to_string(),
+        source: path.to_owned(),
     })
 }
 

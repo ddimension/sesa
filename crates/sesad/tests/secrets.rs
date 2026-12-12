@@ -60,6 +60,7 @@ async fn create(
             captured,
             source: None,
             purpose: "integration test".into(),
+            binary: false,
         })
         .await
 }
@@ -592,7 +593,8 @@ async fn validation_and_reserved_names() {
             value: None,
             captured: false,
             source: None,
-            purpose: String::new()
+            purpose: String::new(),
+            binary: false,
         })
         .await,
         ErrorCode::Forbidden
@@ -758,6 +760,7 @@ async fn stdin_and_file_origins_are_recorded_without_content() {
         captured: false,
         source,
         purpose: "import".into(),
+        binary: false,
     };
     let r1 = agent
         .call(mk("from stdin", Some(SecretSource::Stdin)))

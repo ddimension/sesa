@@ -132,12 +132,21 @@ fn summary() -> ItemSummary {
                 label: "password".into(),
                 secret: true,
                 linked_to: None,
+                size: None,
             },
             FieldDescriptor {
                 selector: FieldSelector::Custom("pw".into()),
                 label: "pw".into(),
                 secret: true,
                 linked_to: Some("password".into()),
+                size: None,
+            },
+            FieldDescriptor {
+                selector: FieldSelector::Attachment("client.pem".into()),
+                label: "Attachment: client.pem".into(),
+                secret: true,
+                linked_to: None,
+                size: Some(1234),
             },
         ],
         reprompt: false,
@@ -384,6 +393,19 @@ fn requests() -> Vec<Request> {
                 path: "secrets/x".into(),
             }),
             purpose: "switch admin".into(),
+            binary: false,
+        },
+        Request::CreateSecret {
+            target: sesa_core::secret::SecretTarget::Existing {
+                item: "tls".into(),
+                field: "attachment:client.pem".into(),
+            },
+            generate: None,
+            value: Some(SecretValue::new("AAEC")),
+            captured: false,
+            source: None,
+            purpose: "client cert".into(),
+            binary: true,
         },
         Request::CaptureCommand {
             command: "tr -d x < f".into(),
@@ -427,6 +449,7 @@ fn responses() -> Vec<Response> {
                 item_name: Some("GitHub".into()),
                 targets: vec!["GH".into()],
             }],
+            binary: vec!["CERT".into()],
         },
         Response::GrantRejected {
             code: sesa_core::policy::GrantRejection::Revoked,
@@ -774,6 +797,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
         output_mode: OutputMode::Masked,
         item_name: None,
         parts: vec![],
+        binary: vec![],
     };
     assert!(!format!("{resp:?}").contains("v4lue"));
     assert!(serde_json::to_string(&resp).unwrap().contains("v4lue"));

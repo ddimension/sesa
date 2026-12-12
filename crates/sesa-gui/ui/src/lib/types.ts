@@ -197,6 +197,8 @@ export interface FieldDescriptor {
   secret: boolean;
   /** Linked custom field: selector of the property it points at (`password`, `card.number`, ...). */
   linked_to?: string;
+  /** Attachments (`attachment:<file name>`): size in bytes. */
+  size?: number | null;
 }
 
 export interface ItemSummary {
@@ -563,6 +565,8 @@ export interface InboxEntry {
   target_item?: string | null;
   target_field?: string | null;
   proposal?: NewItemSpec | null;
+  /** Staged attachment: size in bytes (the content is never shown). */
+  attachment_size?: number | null;
 }
 
 export interface ItemEdits {

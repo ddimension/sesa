@@ -1,7 +1,7 @@
 <script lang="ts">
   // Item tree with search (instance > account > scope > item > fields). Shared by the Items page
   // and the approval window / grant dialog. Only names and types are shown, never values.
-  import { buildTree, filterTree, type TreeNode } from '../lib/tree';
+  import { buildTree, filterTree, isAttachment, type TreeNode } from '../lib/tree';
   import type { AccountStatus, ListedItem } from '../lib/types';
   import KindPill from './KindPill.svelte';
 
@@ -60,7 +60,7 @@
             type="button"
             class="fieldbtn"
             onclick={() => n.item && n.field && onfield?.(n.item, n.field.selector)}
-            title="Click to add to the mapping"
+            title={n.field && isAttachment(n.field) ? 'Attachment: delivered to the command as a file path, not as a value. Click to add to the mapping' : 'Click to add to the mapping'}
           >{n.label} <span class="muted">{n.note}</span></button>
         {:else}
           <button type="button" class="twisty" aria-expanded={isOpen(n.id)} aria-label="Toggle {n.label}" onclick={() => toggle(n.id)} disabled={kids(n).length === 0}>

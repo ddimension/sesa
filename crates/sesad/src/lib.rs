@@ -2,6 +2,9 @@
 //! mirror, audit). Backends are plugged in through [`accounts::BackendFactory`].
 
 #![deny(unsafe_code)]
+// `Response` is a large enum (the attachment `binary` list pushed it over 128 bytes); the daemon
+// returns it as a ready-to-send error value on cold paths, boxing it would only add noise.
+#![allow(clippy::result_large_err)]
 
 pub mod access;
 pub mod accounts;

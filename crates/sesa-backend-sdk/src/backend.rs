@@ -947,6 +947,284 @@ impl Inner {
         Err(BackendError::Conflict)
     }
 
+    /// Fresh `GET /ciphers/{id}`: the encrypted cipher and its decrypted view.
+    async fn fetch_cipher(&self, sdk: &Client, id: Uuid) -> Result<(Cipher, CipherView)> {
+        let text = self
+            .api_ok(Method::GET, &format!("/ciphers/{id}"), None)
+            .await?;
+        let model: CipherDetailsResponseModel = serde_json::from_str(&text).map_err(internal)?;
+        let cipher = Cipher::try_from(model).map_err(internal)?;
+        let view = sdk
+            .vault()
+            .ciphers()
+            .decrypt(cipher.clone())
+            .await
+            .map_err(internal)?;
+        Ok((cipher, view))
+    }
+
+    /// Download URL of the attachment contents. Vaultwarden may announce its configured
+    /// `DOMAIN`; when that origin differs from the instance URL the request goes to the
+    /// instance with the announced path and query instead.
+    fn attachment_url(&self, announced: &str) -> Result<String> {
+        let a = url::Url::parse(announced).map_err(|_| internal("invalid attachment url"))?;
+        let b = url::Url::parse(self.http.base()).map_err(internal)?;
+        if a.origin() == b.origin() {
+            return Ok(a.to_string());
+        }
+        let mut u = b;
+        u.set_path(a.path());
+        u.set_query(a.query());
+        Ok(u.to_string())
+    }
+
+    async fn read_attachment(
+        &self,
+        item_id: Uuid,
+        sel: &FieldSelector,
+        max_bytes: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        use bitwarden_vault::AttachmentView;
+        let sdk = self.sdk()?;
+        let info = self.with_item(item_id, |i| {
+            i.attachments
+                .iter()
+                .find(|a| match sel {
+                    FieldSelector::Attachment(n) => &a.name == n,
+                    FieldSelector::AttachmentId(x) => &a.id == x,
+                    _ => false,
+                })
+                .cloned()
+                .ok_or_else(|| BackendError::FieldUnavailable {
+                    field: sel.to_string(),
+                    reason: sesa_backend::FieldUnavailableReason::Missing,
+                })
+        })?;
+        let too_large = |size: u64| BackendError::TooLarge {
+            field: sel.to_string(),
+            size,
+            max: max_bytes,
+        };
+        if let Some(size) = info.size
+            && size > max_bytes
+        {
+            return Err(too_large(size));
+        }
+        let (cipher, view) = self.fetch_cipher(&sdk, item_id).await?;
+        let att: AttachmentView = view
+            .attachments
+            .iter()
+            .flatten()
+            .find(|a| a.id.as_deref() == Some(info.id.as_str()))
+            .cloned()
+            .ok_or(BackendError::NotFound)?;
+        let text = self
+            .api_ok(
+                Method::GET,
+                &format!("/ciphers/{item_id}/attachment/{}", info.id),
+                None,
+            )
+            .await?;
+        let v: Value = serde_json::from_str(&text).map_err(internal)?;
+        let announced = v["url"]
+            .as_str()
+            .or_else(|| v["Url"].as_str())
+            .ok_or_else(|| internal("attachment response without url"))?;
+        let url = self.attachment_url(announced)?;
+        let mut resp = self.http.send(|c| c.get(&url)).await?;
+        let st = resp.status().as_u16();
+        if !(200..300).contains(&st) {
+            return Err(map_api_error(st, "", None));
+        }
+        // Ciphertext is larger than the plaintext by a small constant (IV, MAC, type byte).
+        let cap = max_bytes.saturating_add(1024);
+        if let Some(l) = resp.content_length()
+            && l > cap
+        {
+            return Err(too_large(l));
+        }
+        let mut enc: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| BackendError::Network(e.without_url().to_string()))?
+        {
+            if enc.len() as u64 + chunk.len() as u64 > cap {
+                return Err(too_large(enc.len() as u64 + chunk.len() as u64));
+            }
+            enc.extend_from_slice(&chunk);
+        }
+        let plain = sdk
+            .vault()
+            .attachments()
+            .decrypt_buffer(cipher, att, &enc)
+            .map_err(|_| internal("cannot decrypt attachment"))?;
+        let plain = zeroize::Zeroizing::new(plain);
+        if plain.len() as u64 > max_bytes {
+            return Err(too_large(plain.len() as u64));
+        }
+        Ok(plain)
+    }
+
+    async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
+        use bitwarden_vault::AttachmentView;
+        let sdk = self.sdk()?;
+        self.with_item(item_id, |i| {
+            if i.writable {
+                Ok(())
+            } else {
+                Err(BackendError::Forbidden)
+            }
+        })?;
+        let (cipher, view) = self.fetch_cipher(&sdk, item_id).await?;
+        // An existing attachment of the same name is replaced.
+        let old: Vec<String> = view
+            .attachments
+            .iter()
+            .flatten()
+            .filter(|a| a.file_name.as_deref() == Some(file_name))
+            .filter_map(|a| a.id.clone())
+            .collect();
+        let enc = sdk
+            .vault()
+            .attachments()
+            .encrypt_buffer(
+                cipher,
+                AttachmentView {
+                    id: None,
+                    url: None,
+                    size: None,
+                    size_name: None,
+                    file_name: Some(file_name.to_owned()),
+                    key: None,
+                },
+                content,
+            )
+            .map_err(|_| internal("cannot encrypt attachment"))?;
+        let rev = self
+            .api_ok(Method::GET, &format!("/ciphers/{item_id}"), None)
+            .await
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| v["revisionDate"].clone())
+            .filter(|v| !v.is_null())
+            .unwrap_or_else(|| Value::String(chrono::Utc::now().to_rfc3339()));
+        let (Some(key), Some(fname)) = (&enc.attachment.key, &enc.attachment.file_name) else {
+            return Err(internal("encrypted attachment without key or name"));
+        };
+        let body = serde_json::json!({
+            "key": key.to_string(),
+            "fileName": fname.to_string(),
+            "fileSize": enc.contents.len(),
+            "adminRequest": false,
+            "lastKnownRevisionDate": rev,
+        });
+        let text = self
+            .api_ok(
+                Method::POST,
+                &format!("/ciphers/{item_id}/attachment/v2"),
+                Some(&body),
+            )
+            .await?;
+        let resp: Value = serde_json::from_str(&text).map_err(internal)?;
+        let att_id = resp["attachmentId"]
+            .as_str()
+            .or_else(|| resp["AttachmentId"].as_str())
+            .ok_or_else(|| internal("attachment response without id"))?
+            .to_owned();
+        // Direct upload (0); Azure blob storage is not used by Vaultwarden.
+        let ft = resp["fileUploadType"]
+            .as_i64()
+            .or_else(|| resp["FileUploadType"].as_i64())
+            .unwrap_or(0);
+        if ft != 0 {
+            let _ = self
+                .api(
+                    Method::DELETE,
+                    &format!("/ciphers/{item_id}/attachment/{att_id}"),
+                    None,
+                )
+                .await;
+            return Err(BackendError::Unsupported);
+        }
+        let up = self
+            .upload_attachment_data(item_id, &att_id, fname.to_string().as_str(), &enc.contents)
+            .await;
+        if let Err(e) = up {
+            let _ = self
+                .api(
+                    Method::DELETE,
+                    &format!("/ciphers/{item_id}/attachment/{att_id}"),
+                    None,
+                )
+                .await;
+            return Err(e);
+        }
+        for o in old {
+            let _ = self
+                .api(
+                    Method::DELETE,
+                    &format!("/ciphers/{item_id}/attachment/{o}"),
+                    None,
+                )
+                .await;
+        }
+        let ev = self.refresh_cipher(item_id).await?;
+        self.emit(ev);
+        Ok(())
+    }
+
+    /// `POST /ciphers/{id}/attachment/{attachmentId}` with a multipart body (field `data`).
+    async fn upload_attachment_data(
+        &self,
+        item_id: Uuid,
+        att_id: &str,
+        enc_name: &str,
+        data: &[u8],
+    ) -> Result<()> {
+        let boundary = format!("sesa{:032x}", rand::random::<u128>());
+        let safe_name: String = enc_name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '|' | '=' | '+' | '/'))
+            .collect();
+        let mut body: Vec<u8> = Vec::with_capacity(data.len() + 256);
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"{safe_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let url = self
+            .http
+            .api(&format!("/ciphers/{item_id}/attachment/{att_id}"));
+        for attempt in 0..2 {
+            let tok = self.access_token().await?;
+            let ct = format!("multipart/form-data; boundary={boundary}");
+            let resp = self
+                .http
+                .send(|c| {
+                    c.post(&url)
+                        .bearer_auth(tok.expose_secret())
+                        .header(reqwest::header::CONTENT_TYPE, ct.clone())
+                        .body(body.clone())
+                })
+                .await?;
+            let st = resp.status().as_u16();
+            if st == 401 && attempt == 0 {
+                self.refresh_after_401(&tok).await?;
+                continue;
+            }
+            if (200..300).contains(&st) {
+                return Ok(());
+            }
+            let text = resp.text().await.unwrap_or_default();
+            return Err(map_api_error(st, &text, None));
+        }
+        Err(BackendError::Auth("unauthorized".into()))
+    }
+
     /// Fresh `GET /ciphers/{id}`, decrypted. Returns the raw JSON and the view.
     async fn fetch_view(&self, sdk: &Client, id: Uuid) -> Result<(Value, CipherView)> {
         let text = self
@@ -1710,6 +1988,19 @@ impl VaultBackend for SdkBackend {
             .await
             .map_err(internal)?;
         Ok(crate::model::proposal_of(&view))
+    }
+
+    async fn read_attachment(
+        &self,
+        item_id: Uuid,
+        sel: &FieldSelector,
+        max_bytes: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        self.inner.read_attachment(item_id, sel, max_bytes).await
+    }
+
+    async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
+        self.inner.add_attachment(item_id, file_name, content).await
     }
 
     async fn delete_item_permanent(&self, id: Uuid) -> Result<()> {

@@ -128,16 +128,20 @@ pub fn gen_spec(a: &SecretNewArgs) -> Res<GenSpec> {
 
 /// Target of the new secret (new item or existing item + field).
 pub fn target(a: &SecretNewArgs) -> Res<SecretTarget> {
-    secret::parse_target_selector(&a.target_field).map_err(|e| CliError::err(e.to_string()))?;
+    let target_field = match attach_spec(a)? {
+        Some((name, _)) => sesa_core::selector::FieldSelector::Attachment(name).to_string(),
+        None => a.target_field.clone(),
+    };
+    secret::parse_target_selector(&target_field).map_err(|e| CliError::err(e.to_string()))?;
     if let Some(item) = &a.existing {
-        if a.target_field == "password" && !raw_has_flag("--target-field") {
+        if a.attach.is_none() && a.target_field == "password" && !raw_has_flag("--target-field") {
             return Err(CliError::err(
                 "--existing needs --target-field (password, totp, field:NAME, ...)",
             ));
         }
         return Ok(SecretTarget::Existing {
             item: item.clone(),
-            field: a.target_field.clone(),
+            field: target_field,
         });
     }
     let name = a
@@ -184,8 +188,24 @@ pub fn target(a: &SecretNewArgs) -> Res<SecretTarget> {
     item.validate().map_err(|e| CliError::err(e.to_string()))?;
     Ok(SecretTarget::New {
         item,
-        field: a.target_field.clone(),
+        field: target_field,
     })
+}
+
+/// `--attach NAME=PATH` as `(file name, path)`.
+pub fn attach_spec(a: &SecretNewArgs) -> Res<Option<(String, std::path::PathBuf)>> {
+    let Some(t) = &a.attach else {
+        return Ok(None);
+    };
+    let (name, path) = t
+        .split_once('=')
+        .filter(|(n, p)| !n.trim().is_empty() && !p.trim().is_empty())
+        .ok_or_else(|| CliError::err("--attach needs NAME=PATH"))?;
+    secret::validate_attachment_name(name.trim()).map_err(|e| CliError::err(e.to_string()))?;
+    Ok(Some((
+        name.trim().to_owned(),
+        std::path::PathBuf::from(path.trim()),
+    )))
 }
 
 /// Whether the process arguments contain `flag` (clap gives no "was given" for defaults).
@@ -199,7 +219,23 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
         .ok_or_else(|| CliError::err("--trim must be \"newline\" or \"none\""))?;
     let mut source = None;
     let mut from_file = None;
-    let (generate, value) = if a.value_stdin {
+    let mut binary = false;
+    let attach = attach_spec(&a)?;
+    let (generate, value) = if let Some((_, path)) = &attach {
+        let f = valuefile::read_any_bytes(path, sesa_core::config::MAX_ATTACHMENT_BYTES_CAP)
+            .map_err(|e| CliError::err(format!("--attach {}: {e}", path.display())))?;
+        source = Some(SecretSource::File {
+            path: f.display_path.clone(),
+        });
+        binary = true;
+        let v = f.to_wire_value();
+        from_file = Some(valuefile::FileValue {
+            value: SecretValue::new(String::new()),
+            display_path: f.display_path.clone(),
+            source: f.source.clone(),
+        });
+        (None, Some(v))
+    } else if a.value_stdin {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s)?;
         if trim == Trim::Newline {
@@ -235,6 +271,7 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
             captured: false,
             source,
             purpose: a.purpose.clone(),
+            binary,
         })
         .await?;
     if a.remove_source

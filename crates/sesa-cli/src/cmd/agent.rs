@@ -117,6 +117,8 @@ enum PartSpec {
 
 struct Spec {
     parts: Vec<PartSpec>,
+    /// Names of the `--file` targets.
+    files: Vec<String>,
     /// Item-less requests: what the item is about.
     hint: Option<String>,
     reason: String,
@@ -172,7 +174,7 @@ impl Spec {
 /// The `--item` / `--map` / `--grant` tokens in command line order. Without a recorded order
 /// (programmatic parsing) the i-th `--map` follows the i-th `--item`.
 fn tokens(a: &AccessArgs) -> Vec<Tok> {
-    if a.order.len() == a.item.len() + a.map.len() + a.grant.len() + a.secret.len()
+    if a.order.len() == a.item.len() + a.map.len() + a.grant.len() + a.secret.len() + a.file.len()
         && !a.order.is_empty()
     {
         return a.order.clone();
@@ -186,6 +188,7 @@ fn tokens(a: &AccessArgs) -> Vec<Tok> {
         v.extend(a.item.get(i).cloned().map(Tok::Item));
         v.extend(a.map.get(i).cloned().map(Tok::Map));
     }
+    v.extend(a.file.iter().cloned().map(Tok::File));
     v
 }
 
@@ -244,6 +247,7 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
         ))),
         None => Ok(()),
     };
+    let mut files: Vec<String> = Vec::new();
     for t in toks {
         match t {
             Tok::Grant(g) => {
@@ -264,6 +268,32 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
                 id.parse::<sesa_core::ids::SecretId>()
                     .map_err(|_| CliError::err("--secret needs a secret id (a UUID)"))?;
                 open = Some((format!("secret:{id}"), None));
+            }
+            Tok::File(m) => {
+                let targets = sesa_core::mapping::parse_targets(&m).map_err(|e| {
+                    CliError::err(format!("invalid --file `{m}`: {e}"))
+                        .hint("use --file NAME=selector, e.g. --file CERT=attachment:client.pem")
+                })?;
+                if targets.iter().any(|x| x.selector.is_none()) {
+                    return Err(CliError::err(format!(
+                        "--file `{m}` needs a selector (NAME=selector)"
+                    )));
+                }
+                files.extend(targets.iter().map(|x| x.target.to_string()));
+                match &mut open {
+                    Some((_, slot @ None)) => *slot = Some(m),
+                    Some((_, Some(existing))) => {
+                        existing.push(',');
+                        existing.push_str(&m);
+                    }
+                    None => match parts.last_mut() {
+                        Some(PartSpec::Pick { map }) => {
+                            map.push(',');
+                            map.push_str(&m);
+                        }
+                        _ => parts.push(PartSpec::Pick { map: m }),
+                    },
+                }
             }
             Tok::Map(m) => match &mut open {
                 Some((_, slot @ None)) => *slot = Some(m),
@@ -290,6 +320,7 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
     }
     Ok(Spec {
         parts,
+        files,
         hint: a.hint.clone(),
         reason,
     })
@@ -408,6 +439,7 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     }
     let acc = &a.access;
     let capture_only = !a.capture.is_empty()
+        && a.file.is_empty()
         && acc.item.is_empty()
         && acc.map.is_empty()
         && acc.grant.is_empty()
@@ -421,6 +453,7 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     let s = if capture_only {
         Spec {
             parts: Vec::new(),
+            files: Vec::new(),
             hint: None,
             reason: acc.reason.clone(),
         }
@@ -463,6 +496,18 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     es.wait = !a.no_wait;
     es.pty = a.pty;
     es.render = renders;
+    es.file_targets = s.files.clone();
+    es.file_mode = a
+        .file_mode
+        .as_deref()
+        .and_then(sesa_render::files::FileMode::parse);
+    es.file_max_reads = a.file_max_reads.max(1);
+    if a.file_mode.as_deref() != Some("fifo") && a.file_max_reads != 1 {
+        return Err(CliError::new(
+            2,
+            "--file-max-reads only applies to --file-mode fifo",
+        ));
+    }
     es.allow_argv_secret = a.allow_argv_secret;
     if !captures.is_empty() {
         // Buffered output (masked, with the captured values), printed after the run.

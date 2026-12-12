@@ -43,6 +43,7 @@ impl Cli {
             && let Some(sub) = matches.subcommand_matches("run")
         {
             r.access.order = ordered_tokens(sub);
+            r.access.file = r.file.clone();
         }
         cli
     }
@@ -55,6 +56,7 @@ fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
         ("map", Tok::Map),
         ("grant", Tok::Grant),
         ("secret", Tok::Secret),
+        ("file", Tok::File),
     ] {
         if let (Some(idx), Some(vals)) = (m.indices_of(id), m.get_many::<String>(id)) {
             v.extend(idx.zip(vals).map(|(i, val)| (i, mk(val.clone()))));
@@ -256,6 +258,11 @@ pub struct SecretNewArgs {
     /// Field that receives the value: password, username, totp, notes or field:NAME
     #[arg(long, value_name = "SELECTOR", default_value = "password")]
     pub target_field: String,
+    /// Store a FILE as an attachment of the item: NAME=PATH (binary safe; at most
+    /// `[limits] attachment_max_bytes`, default 10 MiB). The content goes straight from the
+    /// file to the daemon; use it with `sesa run --file CERT=attachment:NAME`
+    #[arg(long, value_name = "NAME=PATH", conflicts_with_all = ["value_stdin", "value_file"])]
+    pub attach: Option<String>,
     /// What the secret is for (shown to the approver, recorded in the item)
     #[arg(long, default_value = "")]
     pub purpose: String,
@@ -917,6 +924,8 @@ pub enum Tok {
     Grant(String),
     /// `--secret ID`: like `--item secret:ID`.
     Secret(String),
+    /// `--file NAME=selector`: like `--map`, but the target is delivered as a file.
+    File(String),
 }
 
 #[derive(Args, Debug)]
@@ -949,9 +958,13 @@ pub struct AccessArgs {
     pub reason: String,
     #[command(flatten)]
     pub token: TokenArg,
-    /// Command line order of --item/--map/--grant/--secret (filled by [`Cli::parse_ordered`]).
+    /// Command line order of --item/--map/--grant/--secret/--file (filled by
+    /// [`Cli::parse_ordered`]).
     #[arg(skip)]
     pub order: Vec<Tok>,
+    /// The `--file` entries of `sesa run` (filled by [`Cli::parse_ordered`]).
+    #[arg(skip)]
+    pub file: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -976,6 +989,21 @@ pub struct RunArgs {
     /// command. Repeatable
     #[arg(long, value_name = "TEMPLATE[:TARGET]")]
     pub render: Vec<String>,
+    /// Deliver a field or an attachment as a FILE: NAME=selector (e.g.
+    /// CERT=attachment:client.pem or KEY=ssh.private_key). The command gets the path in the
+    /// environment variable NAME and in `{{file:NAME}}` (arguments and --render templates);
+    /// binds to the preceding --item like --map. Repeatable. Attachments need --file
+    #[arg(long, value_name = "NAME=SELECTOR")]
+    pub file: Vec<String>,
+    /// How --file content is handed over: memfd (Linux default: sealed in-memory file, path
+    /// /proc/self/fd/N, valid only in the child process tree), fifo (named pipe, single read,
+    /// no seek) or tmpfs (0600 file in a private directory below $XDG_RUNTIME_DIR, removed
+    /// after the run)
+    #[arg(long, value_name = "MODE", value_parser = ["memfd", "fifo", "tmpfs"])]
+    pub file_mode: Option<String>,
+    /// Fifo mode: how many readers are served before the fifo disappears
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    pub file_max_reads: u32,
     /// Allow `sshpass -p` (the password would be visible in the process list)
     #[arg(long)]
     pub allow_argv_secret: bool,

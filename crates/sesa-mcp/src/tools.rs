@@ -162,7 +162,8 @@ pub fn tool_definitions() -> Value {
                     "value": {"type": "string", "description": "Discouraged: a value you already know. Flagged as agent-supplied (seen by the model)."},
                     "value_file": {"type": "string", "description": "Import an EXISTING secret from a file: path relative to the project root (no `..`, no symlink out of the project, regular file, at most 16 KiB). sesa reads it; the content never reaches you (never cat the file). Origin: imported-file (path recorded, never the content)."},
                     "trim": {"type": "string", "enum": ["newline", "none"], "description": "With value_file: `newline` (default) strips one trailing newline, `none` keeps the content as is."},
-                    "remove_source": {"type": "boolean", "description": "With value_file: delete the file after the secret was stored in the inbox (only inside the project)."}
+                    "remove_source": {"type": "boolean", "description": "With value_file: delete the file after the secret was stored in the inbox (only inside the project)."},
+                    "attachment": {"type": "object", "properties": {"file_name": {"type": "string", "description": "File name of the attachment (a plain name such as client.pem)."}, "value_file": {"type": "string", "description": "Binary-safe import of an EXISTING file as the attachment: path relative to the project root (no `..`, no symlink out of the project, regular file, at most the user's attachment limit, default 10 MiB). sesa reads it; the content never reaches you."}, "generate": {"type": "object", "description": "Generate the content instead (same generator spec as `generate`, e.g. {kind: base64, bytes: 64} for a key file)."}, "remove_source": {"type": "boolean", "description": "With value_file: delete the file after it was stored."}}, "required": ["file_name"], "additionalProperties": false, "description": "Store the secret as an ATTACHMENT (a certificate, key file, kubeconfig) instead of a field: of the new item (`name`) or of the `existing` item (then `existing.field` is ignored). It is uploaded to the inbox item right away (for an `existing` item it moves onto that item when the user places the entry). Use it with run_with_secrets { file_mapping: \"CERT=attachment:<file_name>\" }."}
                 },
                 "required": ["purpose"],
                 "additionalProperties": false
@@ -196,6 +197,8 @@ pub fn tool_definitions() -> Value {
                     "purpose": {"type": "string", "description": "What the secret is for (shown to the user and recorded in the item)."}, "extract": {"description": "What of the command's stdout is the value: \"stdout\" (default), \"first_line\" or {\"regex\": \"...\"} (first capture group, else the whole match)."}}, "additionalProperties": false}, "description": "Store the command's output as new secrets (see above). Needs exit code 0."},
                     "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: the environment variable names you need (`DB_USER`, or `DB_PASS=password` with a field hint). The user picks the item and maps the fields."},
                     "hint": {"type": "string", "description": "Item-less request: what the item is about (shown to the user)."},
+                    "file_mapping": {"type": "string", "description": "Fields and ATTACHMENTS delivered to the command as FILES: NAME=selector pairs, e.g. `CERT=attachment:client.pem,KEY=ssh.private_key` (selectors as in `mapping`, plus attachment:<file name>). The command gets the PATH in the environment variable NAME and in `{{file:NAME}}` (the placeholder in `command` and in rendered templates is replaced). The content never reaches you. Attachments (kubeconfig, TLS client certificates, key files) must be requested this way, never via `mapping`."},
+                    "file_mode": {"type": "string", "enum": ["memfd", "fifo", "tmpfs"], "description": "How `file_mapping` content is handed over. memfd (default on Linux): sealed in-memory file, path /proc/self/fd/N, valid only inside the command's process tree (not after sudo/containers); fifo: named pipe, readable ONCE, no seek; tmpfs: 0600 file in a private directory below $XDG_RUNTIME_DIR, removed after the command ended."},
                     "command": {"type": "string", "description": "Shell command line; the secrets are available as the mapped environment variables."},
                     "cwd": {"type": "string", "description": "Working directory (default: the MCP server's)."},
                     "reason": {"type": "string", "description": "Why the command needs the secrets; shown to the approver."},
@@ -256,6 +259,9 @@ struct RunArgs {
     cwd: Option<String>,
     reason: String,
     timeout_secs: Option<u64>,
+    /// `NAME=selector` pairs delivered as FILES (`{{file:NAME}}`, env var NAME = path).
+    file_mapping: Option<String>,
+    file_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +327,18 @@ struct CreateArgs {
     value: Option<String>,
     value_file: Option<String>,
     trim: Option<String>,
+    #[serde(default)]
+    remove_source: bool,
+    attachment: Option<AttachmentArg>,
+}
+
+/// `create_secret { attachment }`: the secret is a file attached to the item.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentArg {
+    file_name: String,
+    value_file: Option<String>,
+    generate: Option<GenSpec>,
     #[serde(default)]
     remove_source: bool,
 }
@@ -1049,6 +1067,66 @@ impl State {
     }
 
     async fn create_secret(&self, a: CreateArgs) -> ToolOut {
+        let mut a = a;
+        // Attachment secrets: the field is `attachment:<file name>`, the content comes from a
+        // project file (read by sesa, binary-safe) or from the generator.
+        let mut att_file: Option<sesa_client::valuefile::FileBytes> = None;
+        let mut att_gen: Option<GenSpec> = None;
+        let mut att_remove = false;
+        if let Some(att) = a.attachment.take() {
+            if a.value.is_some()
+                || a.value_file.is_some()
+                || a.generate.is_some()
+                || a.trim.is_some()
+                || a.remove_source
+            {
+                return ToolOut::err(
+                    "with `attachment` give the content as attachment.value_file or attachment.generate, not as value / value_file / generate",
+                );
+            }
+            if let Err(e) = secret::validate_attachment_name(&att.file_name) {
+                return ToolOut::err(e.to_string());
+            }
+            let field =
+                sesa_core::selector::FieldSelector::Attachment(att.file_name.clone()).to_string();
+            match &mut a.spec.existing {
+                Some(e) => e.field = field,
+                None => {
+                    if a.spec.field.is_some() {
+                        return ToolOut::err("`field` and `attachment` exclude each other");
+                    }
+                    a.spec.field = Some(field);
+                }
+            }
+            match (att.value_file, att.generate) {
+                (Some(rel), None) => {
+                    let root = match self.file_root().await {
+                        Ok(r) => r,
+                        Err(e) => return e,
+                    };
+                    match sesa_client::valuefile::read_project_bytes(
+                        &root,
+                        &rel,
+                        sesa_core::config::MAX_ATTACHMENT_BYTES_CAP,
+                    ) {
+                        Ok(f) => att_file = Some(f),
+                        Err(e) => return ToolOut::err(format!("attachment.value_file: {e}")),
+                    }
+                    att_remove = att.remove_source;
+                }
+                (None, Some(g)) => {
+                    if att.remove_source {
+                        return ToolOut::err("`remove_source` needs attachment.value_file");
+                    }
+                    att_gen = Some(g);
+                }
+                _ => {
+                    return ToolOut::err(
+                        "give exactly one of attachment.value_file and attachment.generate",
+                    );
+                }
+            }
+        }
         let target = match build_target(&a.spec) {
             Ok(t) => t,
             Err(e) => return ToolOut::err(e),
@@ -1074,6 +1152,9 @@ impl State {
             },
         };
         let mut from_file: Option<sesa_client::valuefile::FileValue> = None;
+        if att_gen.is_some() {
+            a.generate = att_gen.take();
+        }
         let (generate, value) = match (a.generate, a.value) {
             (Some(g), None) => (Some(g), None),
             (None, Some(v)) => (None, Some(sesa_client::SecretValue::new(v))),
@@ -1091,6 +1172,20 @@ impl State {
         };
         let mut value = value;
         let mut source = None;
+        let mut binary = false;
+        if let Some(f) = &att_file {
+            value = Some(f.to_wire_value());
+            source = Some(SecretSource::File {
+                path: f.display_path.clone(),
+            });
+            binary = true;
+            from_file = Some(sesa_client::valuefile::FileValue {
+                value: sesa_client::SecretValue::new(String::new()),
+                display_path: f.display_path.clone(),
+                source: f.source.clone(),
+            });
+            a.remove_source = att_remove;
+        }
         if let Some(rel) = &a.value_file {
             let root = match self.file_root().await {
                 Ok(r) => r,
@@ -1116,6 +1211,7 @@ impl State {
                 captured: false,
                 source,
                 purpose,
+                binary,
             })
             .await
         {
@@ -1371,6 +1467,30 @@ impl State {
                 .collect();
             ExecSpec::multi(parts, a.reason, command)
         };
+        if let Some(fm) = a.file_mapping.as_deref().filter(|m| !m.trim().is_empty()) {
+            let names = match sesa_core::mapping::parse_targets(fm) {
+                Ok(t) if t.iter().all(|x| x.selector.is_some()) => t,
+                Ok(_) => {
+                    return ToolOut::err("`file_mapping` entries need a selector (NAME=selector)");
+                }
+                Err(e) => return ToolOut::err(format!("`file_mapping`: {e}")),
+            };
+            spec.file_targets = names.iter().map(|t| t.target.to_string()).collect();
+            // The file targets are part of the request mapping (approval and grant cover them).
+            if let Some(p) = spec.parts.first_mut() {
+                if p.grant.is_none() {
+                    p.mapping = join_mapping(&p.mapping, fm);
+                }
+            } else if spec.grant.is_none() {
+                spec.mapping = join_mapping(&spec.mapping, fm);
+            }
+        }
+        if let Some(m) = a.file_mode.as_deref() {
+            match sesa_render::files::FileMode::parse(m) {
+                Some(m) => spec.file_mode = Some(m),
+                None => return ToolOut::err("`file_mode` must be memfd, fifo or tmpfs"),
+            }
+        }
         let cwd = a.cwd.map(PathBuf::from);
         spec.render = a
             .files
@@ -1411,6 +1531,14 @@ impl State {
             Err(ExecError::Io(e)) => ToolOut::err(format!("I/O error: {e}")),
             Err(ExecError::Usage(m)) => ToolOut::err(m),
         }
+    }
+}
+
+fn join_mapping(a: &str, b: &str) -> String {
+    if a.trim().is_empty() {
+        b.to_owned()
+    } else {
+        format!("{a},{b}")
     }
 }
 

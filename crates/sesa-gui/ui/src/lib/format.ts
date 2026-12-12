@@ -40,3 +40,17 @@ export function ts(iso: string): string {
 export function auditLine(e: AuditEvent): string {
   return [e.kind.replace(/_/g, ' '), e.item, e.detail].filter(Boolean).map((s) => clean(s)).join(' – ');
 }
+
+/** Human-readable byte size (`1.2 KiB`, `512 B`). */
+export function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '?';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let v = bytes / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[u]}`;
+}

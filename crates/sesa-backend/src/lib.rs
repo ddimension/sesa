@@ -41,6 +41,9 @@ pub enum BackendError {
     Ambiguous(Vec<ItemSummary>),
     #[error("forbidden")]
     Forbidden,
+    /// An attachment is larger than the configured limit (`[limits] attachment_max_bytes`).
+    #[error("attachment \"{field}\" is too large ({size} bytes, limit {max} bytes)")]
+    TooLarge { field: String, size: u64, max: u64 },
     /// The item changed on the server since it was read (revision mismatch).
     #[error("conflict (item changed)")]
     Conflict,
@@ -163,6 +166,9 @@ pub struct FieldDescriptor {
     /// shown as `linked -> password`): the selector of the property, e.g. `password`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_to: Option<String>,
+    /// Size in bytes (attachments only; never the content).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// Item metadata without any values. `agent_*` fields are never listed.
@@ -185,6 +191,9 @@ pub struct ItemSummary {
 pub struct AttachmentMeta {
     pub name: String,
     pub size: Option<u64>,
+    /// Vaultwarden attachment id (`attachment#<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// Metadata of an item for the agent search scope (ADR 0011): placement, names of non-empty
@@ -404,6 +413,27 @@ pub trait VaultBackend: Send + Sync {
     /// Non-secret data of an item as a proposal (name, type, username, URIs, notes, text and
     /// boolean custom fields except `agent_*`/`sesa_*`; hidden fields and values are omitted).
     async fn read_proposal(&self, _id: Uuid) -> Result<sesa_core::secret::NewItemSpec> {
+        Err(BackendError::Unsupported)
+    }
+    /// Content of one attachment (`attachment:<name>` or `attachment#<id>`), decrypted into
+    /// zeroizing memory. `max_bytes` is checked against the announced size before the download
+    /// and against the real size after it (`TooLarge`). Never logged.
+    async fn read_attachment(
+        &self,
+        _item_id: Uuid,
+        _sel: &FieldSelector,
+        _max_bytes: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        Err(BackendError::Unsupported)
+    }
+    /// Uploads a new attachment (encrypted with a fresh attachment key) to an item the account
+    /// may write to. An existing attachment of the same name is replaced.
+    async fn add_attachment(
+        &self,
+        _item_id: Uuid,
+        _file_name: &str,
+        _content: &[u8],
+    ) -> Result<()> {
         Err(BackendError::Unsupported)
     }
     /// Deletes an item permanently (not into the trash).

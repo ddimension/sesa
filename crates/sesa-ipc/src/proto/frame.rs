@@ -5,8 +5,13 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroize;
 
-/// Maximum frame payload (1 MiB).
-pub const MAX_FRAME_LEN: usize = 1 << 20;
+/// Maximum frame payload (32 MiB). Ordinary messages are a few KiB; the room is for attachment
+/// content (base64 on the wire, at most [`MAX_ATTACHMENT_BYTES`] raw bytes per attachment).
+pub const MAX_FRAME_LEN: usize = 32 << 20;
+
+/// Hard upper bound of `[limits] attachment_max_bytes`: base64 of this many bytes plus the JSON
+/// envelope fits into one frame (several attachments in one multi-part request share a frame).
+pub const MAX_ATTACHMENT_BYTES: u64 = 16 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {

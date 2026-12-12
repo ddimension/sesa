@@ -45,6 +45,10 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 
 `sesa_core::secret` holds specs, limits, reserved names, TOTP validation and the `sesa_secret_id`/`sesa_inbox` parsers; `sesa_backend_sdk` generates values (Bitwarden SDK generator) and implements create/share/folder/permanent-delete; `sesad` keeps the secret index, creates the automatic grant, places and discards inbox entries and emits `inbox_changed`. The inbox is a folder in Vaultwarden, not local state. See [ADR 0009](adr/0009-agent-created-secrets-and-inbox.md) and [interfaces](design/interfaces.md).
 
+## Attachments and file delivery (P2.11)
+
+`sesad` reads an attachment through `VaultBackend::read_attachment` (size-checked, `Zeroizing`), sends it base64 inside `AccessGranted.values` (`binary` names the targets; frame limit 32 MiB), and `sesa-client` decodes it into locked, zeroized buffers. `sesa_render::files::FileDelivery` creates the memfd/fifo/tmpfs files and `sesa_client::exec` passes NAME=path and replaces `{{file:NAME}}`; `masker::attachment_patterns` masks text attachments. Agent-created attachments go through `create_secret` (`binary`) and `add_attachment`. See [ADR 0014](adr/0014-attachments-and-file-delivery.md).
+
 ## ssh-agent (P2.10)
 
 `sesad` serves the OpenSSH agent protocol on a second Unix socket (default `ssh-agent.sock` beside `sesad.sock`, mode 0600 in a 0700 directory) when `[ssh_agent] enabled = true`. Peer identification and process chain are the same as on the main socket, but the connection has no role and no token: the caller is attributed to a registered agent by binding/project or to the built-in pseudo agent `ssh client`. A sign request becomes an `AccessRequest` for the item with mapping `SSH_SIGN=ssh.sign` and goes through `Policy::evaluate` and, without a grant, the approval broker (`PendingKind::Access` with `ssh` info). Only after allow/approval is the private key read from the backend, parsed, used and dropped. See [integration/ssh-agent.md](integration/ssh-agent.md) and [ADR 0012](adr/0012-ssh-agent.md).

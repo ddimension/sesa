@@ -34,6 +34,16 @@ pub struct MockCustomField {
     pub boolean: bool,
 }
 
+/// An attachment of a mock item.
+#[derive(Clone)]
+pub struct MockAttachment {
+    pub id: String,
+    pub name: String,
+    /// Size announced in the metadata (may differ from `content.len()` in limit tests).
+    pub size: Option<u64>,
+    pub content: Vec<u8>,
+}
+
 /// A stored item with values. `Debug` is intentionally not derived.
 #[derive(Clone)]
 pub struct MockItem {
@@ -53,8 +63,8 @@ pub struct MockItem {
     pub collection_ids: Vec<Uuid>,
     /// Replaced password / hidden field values (password history).
     pub history: Vec<String>,
-    /// Attachment names and sizes.
-    pub attachments: Vec<(String, Option<u64>)>,
+    /// Attachments (content is kept so tests can read and compare it).
+    pub attachments: Vec<MockAttachment>,
     /// Match types of the `Uri(n)` values (index = n); missing = default.
     pub uri_match: Vec<(usize, sesa_core::secret::UriMatch)>,
     /// Linked custom fields: `(field name, property it points to)`.
@@ -149,8 +159,27 @@ impl MockItem {
         self.collection_ids = collections.to_vec();
         self
     }
+    /// An attachment with an announced size and zero-filled content of that size (metadata
+    /// tests; use [`MockItem::with_attachment_bytes`] for real content).
     pub fn with_attachment(mut self, name: &str, size: u64) -> Self {
-        self.attachments.push((name.to_owned(), Some(size)));
+        let id = format!("att-{}", self.attachments.len() + 1);
+        self.attachments.push(MockAttachment {
+            id,
+            name: name.to_owned(),
+            size: Some(size),
+            content: vec![0; usize::try_from(size.min(1 << 20)).unwrap_or(0)],
+        });
+        self
+    }
+    /// An attachment with content (size = content length).
+    pub fn with_attachment_bytes(mut self, name: &str, content: &[u8]) -> Self {
+        let id = format!("att-{}", self.attachments.len() + 1);
+        self.attachments.push(MockAttachment {
+            id,
+            name: name.to_owned(),
+            size: Some(content.len() as u64),
+            content: content.to_vec(),
+        });
         self
     }
     pub fn in_scope(mut self, scope: VaultScope) -> Self {
@@ -197,6 +226,8 @@ pub enum Call {
     CreateFolder(String),
     ExportKey,
     UnlockWithKey,
+    ReadAttachment(Uuid, String),
+    AddAttachment(Uuid, String),
 }
 
 struct State {
@@ -252,6 +283,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
             label: s.to_string(),
             secret: secret_selector(s),
             linked_to: None,
+            size: None,
         })
         .collect();
     fields.extend(
@@ -263,8 +295,16 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
                 label: c.name.clone(),
                 secret: c.hidden,
                 linked_to: None,
+                size: None,
             }),
     );
+    fields.extend(item.attachments.iter().map(|a| FieldDescriptor {
+        selector: FieldSelector::Attachment(a.name.clone()),
+        label: format!("Attachment: {}", a.name),
+        secret: true,
+        linked_to: None,
+        size: a.size,
+    }));
     fields.extend(item.linked.iter().filter_map(|(n, t)| {
         let v = item.values.iter().find(|(k, _)| k == t)?;
         (!v.1.is_empty() && !hidden_name(n)).then(|| FieldDescriptor {
@@ -272,6 +312,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
             label: n.clone(),
             secret: secret_selector(t),
             linked_to: Some(t.to_string()),
+            size: None,
         })
     }));
     ItemSummary {
@@ -492,6 +533,16 @@ impl MockBackend {
                 .iter()
                 .find(|(k, _)| k == o)
                 .map(|(_, v)| v.clone()),
+        })
+        .flatten()
+    }
+    /// Content of an attachment by name, for tests.
+    pub fn attachment_content(&self, id: Uuid, name: &str) -> Option<Vec<u8>> {
+        self.peek(id, |i| {
+            i.attachments
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.content.clone())
         })
         .flatten()
     }
@@ -854,7 +905,10 @@ impl VaultBackend for MockBackend {
                     fields: sum
                         .fields
                         .iter()
-                        .filter(|f| !matches!(f.selector, FieldSelector::Uri(_)))
+                        .filter(|f| {
+                            !matches!(f.selector, FieldSelector::Uri(_))
+                                && !f.selector.is_attachment()
+                        })
                         .map(|f| f.label.clone())
                         .collect(),
                     uris: i
@@ -877,9 +931,10 @@ impl VaultBackend for MockBackend {
                     attachments: i
                         .attachments
                         .iter()
-                        .map(|(name, size)| crate::AttachmentMeta {
-                            name: name.clone(),
-                            size: *size,
+                        .map(|a| crate::AttachmentMeta {
+                            name: a.name.clone(),
+                            size: a.size,
+                            id: Some(a.id.clone()),
                         })
                         .collect(),
                 }
@@ -945,6 +1000,8 @@ impl VaultBackend for MockBackend {
                     hidden: true,
                     boolean: false,
                 }),
+                // The attachment is uploaded by the caller afterwards (`add_attachment`).
+                FieldSelector::Attachment(_) | FieldSelector::AttachmentId(_) => {}
                 other => m.values.push((other.clone(), v)),
             }
             for (n, v) in &item.meta {
@@ -1140,6 +1197,69 @@ impl VaultBackend for MockBackend {
             *rev = Utc::now();
         }
         self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn read_attachment(
+        &self,
+        item_id: Uuid,
+        sel: &FieldSelector,
+        max_bytes: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let s = self.begin(Call::ReadAttachment(item_id, sel.to_string()))?;
+        let (item, _) = s
+            .items
+            .iter()
+            .find(|(i, _)| i.id == item_id)
+            .ok_or(BackendError::NotFound)?;
+        let hit = item.attachments.iter().find(|a| match sel {
+            FieldSelector::Attachment(n) => &a.name == n,
+            FieldSelector::AttachmentId(i) => &a.id == i,
+            _ => false,
+        });
+        let Some(a) = hit else {
+            return Err(BackendError::FieldUnavailable {
+                field: sel.to_string(),
+                reason: FieldUnavailableReason::Missing,
+            });
+        };
+        let size = a.size.unwrap_or(a.content.len() as u64);
+        if size > max_bytes || a.content.len() as u64 > max_bytes {
+            return Err(BackendError::TooLarge {
+                field: sel.to_string(),
+                size: size.max(a.content.len() as u64),
+                max: max_bytes,
+            });
+        }
+        Ok(zeroize::Zeroizing::new(a.content.clone()))
+    }
+
+    async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
+        {
+            let mut s = self.begin(Call::AddAttachment(item_id, file_name.to_owned()))?;
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == item_id)
+                .ok_or(BackendError::NotFound)?;
+            if !m.writable {
+                return Err(BackendError::Forbidden);
+            }
+            m.attachments.retain(|a| a.name != file_name);
+            let id = format!(
+                "att-{}-{}",
+                m.attachments.len() + 1,
+                uuid::Uuid::new_v4().simple()
+            );
+            m.attachments.push(MockAttachment {
+                id,
+                name: file_name.to_owned(),
+                size: Some(content.len() as u64),
+                content: content.to_vec(),
+            });
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(item_id));
         Ok(())
     }
 

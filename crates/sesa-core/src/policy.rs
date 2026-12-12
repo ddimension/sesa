@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::duration::{DurationError, GrantDuration, check_renew};
 use crate::item_ref::{ItemKey, ItemRef};
 use crate::model::{AccessMode, AccessRequest, Agent, Grant, GrantStatus};
+use crate::selector::FieldSelector;
 use crate::{DEFAULT_RENEW_SECS, MAX_RENEW_SECS};
 
 /// Central policy settings (`[policy]` in the config).
@@ -110,6 +111,8 @@ pub enum DenyReason {
     RevealDisabled,
     ReasonRequired,
     ForbiddenField,
+    /// Attachments are only delivered to commands (as files), never revealed.
+    AttachmentReveal,
 }
 
 /// Why an approval prompt is needed.
@@ -163,6 +166,11 @@ pub fn evaluate(
     if req.mode == AccessMode::Reveal && !policy.allow_reveal {
         return Deny {
             why: DenyReason::RevealDisabled,
+        };
+    }
+    if req.mode == AccessMode::Reveal && req.mapping.selectors().any(FieldSelector::is_attachment) {
+        return Deny {
+            why: DenyReason::AttachmentReveal,
         };
     }
     if policy.require_reason && req.reason.trim().is_empty() {
@@ -324,6 +332,11 @@ pub fn evaluate_handle(
     if req.mode == AccessMode::Reveal && !policy.allow_reveal {
         return Deny {
             why: DenyReason::RevealDisabled,
+        };
+    }
+    if req.mode == AccessMode::Reveal && req.mapping.selectors().any(FieldSelector::is_attachment) {
+        return Deny {
+            why: DenyReason::AttachmentReveal,
         };
     }
     if policy.require_reason && req.reason.trim().is_empty() {

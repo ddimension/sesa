@@ -27,6 +27,9 @@ pub struct PtyCommand {
     pub cwd: Option<PathBuf>,
     /// Kill the process group after this long.
     pub timeout: Option<Duration>,
+    /// Descriptors (close-on-exec in this process) that the child inherits (`sesa run --file`
+    /// memfds).
+    pub inherit_fds: Vec<RawFd>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,9 +341,16 @@ pub async fn run_pty(
         .stdout(dup(&slave)?)
         .stderr(dup(&slave)?);
     c.kill_on_drop(true);
-    // SAFETY: only async-signal-safe calls (setsid, ioctl) between fork and exec.
+    let inherit = cmd.inherit_fds.clone();
+    // SAFETY: only async-signal-safe calls (setsid, ioctl, fcntl) between fork and exec.
     unsafe {
-        c.pre_exec(|| {
+        c.pre_exec(move || {
+            for &fd in &inherit {
+                let fl = libc::fcntl(fd, libc::F_GETFD);
+                if fl < 0 || libc::fcntl(fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }

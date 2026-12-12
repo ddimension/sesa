@@ -71,6 +71,11 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # account = "home"            # account whose PERSONAL vault holds the inbox; default: default account
 # max_open_per_agent = 20     # open (not yet placed) inbox entries per agent
 
+# Attachments (ADR 0014): largest attachment (decrypted bytes) that is delivered to a command
+# (`sesa run --file`) or uploaded (`sesa secret new --attach`). Valid: 1..16777216 (16 MiB).
+# [limits]
+# attachment_max_bytes = 10485760   # 10 MiB
+
 # [paths]
 # state_dir = "/var/lib/sesa"
 # socket = "/run/user/1000/sesa/sesad.sock"

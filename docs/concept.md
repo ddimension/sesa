@@ -84,13 +84,23 @@ An approver places an entry (`sesa inbox place`): account, vault (personal or or
 
 ## Field selection and field picker
 
-Selectors: `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `ssh.sign` (signing through the ssh-agent only, never a value), `card.number`, `card.cardholder`, `card.exp_month`, `identity.first_name`, `identity.ssn`, etc. (cards and identities, P2.10b); `field:<name>` also resolves Bitwarden linked fields; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
+Selectors: `attachment:<file name>` / `attachment#<id>` (files, delivered only with `--file`, P2.11), `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `ssh.sign` (signing through the ssh-agent only, never a value), `card.number`, `card.cardholder`, `card.exp_month`, `identity.first_name`, `identity.ssn`, etc. (cards and identities, P2.10b); `field:<name>` also resolves Bitwarden linked fields; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
 
 Field picker:
 - **GUI/web UI:** tree of instance, account, vault/org/collection, item, field, with search. Values hidden, only name and type. Click or drag and drop onto target names, suggestions (`username` to `*_USER`, `password` to `*_PASS`), preview of the mapping or the `sesa run` command, save as profile.
 - **Approval window:** the agent proposes a mapping, the user corrects and narrows it.
 - **TUI:** `sesa pick` with fuzzy search, multi-select, target names; output as mapping string, profile or ready-made command.
 - **Headless:** `--item/--map`, profile files or JSON via the API, e.g. `sesa pick --item ... --auto` (assignment by convention).
+
+## Attachments and files (P2.11, ADR 0014)
+
+Some secrets are files: kubeconfigs, TLS client certificates, key files. Vaultwarden stores them as item attachments, and many tools want a path, not an environment value.
+
+- **Selectors.** `attachment:<file name>` (quoted when the name has special characters, `attachment:"my file.pem"`) and `attachment#<attachment id>`. Pickers, approval windows and `list_items` show attachments with name and size only, never content. `*` does not cover attachments: they must be granted by name; grants cover attachments like fields (the mirror line shows `attachment:<name>`).
+- **Delivery only as a file.** `sesa run --file NAME=selector` (MCP `run_with_secrets { file_mapping }`) gives the child a path in the environment variable NAME and in `{{file:NAME}}`; any field can be delivered this way, not only attachments. The file is a sealed in-memory file (`memfd`, default on Linux), a named pipe (`fifo`) or a 0600 file on tmpfs (`tmpfs`), see [cli.md](cli.md#--file-attachments-and-fields-as-files-p211-adr-0014). Attachments never go through the environment, never into `sesa get`, and reveal mode is denied. The agent receives only the command output (masked) and never a byte of the attachment.
+- **Limit.** `[limits] attachment_max_bytes` (default 10 MiB, at most 16 MiB).
+- **Masking.** Text attachments (UTF-8, at most 64 KiB) are masked line by line; binary or larger attachments cannot be masked (see the [threat model](security/threat-model.md#attachments-and-file-delivery-p211-adr-0014)).
+- **Agent-created attachments.** `create_secret { attachment }` / `sesa secret new --attach NAME=PATH` stores a file in the inbox item at once; the user places it later like any other inbox entry.
 
 ## Multiple instances and accounts
 

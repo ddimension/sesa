@@ -84,7 +84,12 @@ enum Filter {
 #[derive(Debug)]
 enum Tok {
     Lit(String),
-    Var { name: String, filter: Filter },
+    Var {
+        name: String,
+        filter: Filter,
+    },
+    /// `{{file:NAME}}`: path of a delivered file (`sesa run --file NAME=...`).
+    File(String),
 }
 
 fn parse(src: &str, label: &str) -> Result<Vec<Tok>> {
@@ -125,6 +130,19 @@ fn parse(src: &str, label: &str) -> Result<Vec<Tok>> {
                 }
                 None => (inner.trim(), Filter::Raw),
             };
+            if let Some(fname) = name.strip_prefix("file:") {
+                let fname = fname.trim();
+                if !valid_name(fname) || filter != Filter::Raw {
+                    let shown: String = name.chars().take(40).collect();
+                    return e(format!("{label}:{line}: invalid placeholder `{shown}`"));
+                }
+                if !lit.is_empty() {
+                    toks.push(Tok::Lit(std::mem::take(&mut lit)));
+                }
+                toks.push(Tok::File(fname.to_owned()));
+                i += 2 + end + 2;
+                continue;
+            }
             if !valid_name(name) {
                 let shown: String = name.chars().take(40).collect();
                 return e(format!("{label}:{line}: invalid placeholder `{shown}`"));
@@ -222,20 +240,34 @@ fn read_template(path: &Path) -> Result<String> {
     String::from_utf8(buf).or_else(|_| e(format!("template {} is not valid UTF-8", path.display())))
 }
 
-fn load(path: &Path, allowed: &[String]) -> Result<Vec<Tok>> {
+fn load(path: &Path, allowed: &[String], files: &[String]) -> Result<Vec<Tok>> {
     let src = read_template(path)?;
     let label = path.display().to_string();
     let toks = parse(&src, &label)?;
     for t in &toks {
-        if let Tok::Var { name, .. } = t
-            && !allowed.iter().any(|a| a == name)
-        {
-            let line = src
-                .find(name.as_str())
-                .map_or(1, |p| src[..p].matches('\n').count() + 1);
-            return e(format!(
-                "{label}:~{line}: placeholder `{name}` is not a target of this request"
-            ));
+        let line_of = |name: &str| {
+            src.find(name)
+                .map_or(1, |p| src[..p].matches('\n').count() + 1)
+        };
+        match t {
+            Tok::Var { name, .. } if !allowed.iter().any(|a| a == name) => {
+                let line = line_of(name);
+                let hint = if files.iter().any(|f| f == name) {
+                    " (it is a file target: use {{file:NAME}} to insert its path)"
+                } else {
+                    ""
+                };
+                return e(format!(
+                    "{label}:~{line}: placeholder `{name}` is not a text target of this request{hint}"
+                ));
+            }
+            Tok::File(name) if !files.iter().any(|a| a == name) => {
+                let line = line_of(name);
+                return e(format!(
+                    "{label}:~{line}: file placeholder `{name}` is not a --file target of this request"
+                ));
+            }
+            _ => {}
         }
     }
     Ok(toks)
@@ -245,7 +277,7 @@ fn load(path: &Path, allowed: &[String]) -> Result<Vec<Tok>> {
 pub fn check_templates(specs: &[RenderSpec], allowed: &[String]) -> Result<()> {
     let mut names = HashSet::new();
     for s in specs {
-        load(&s.template, allowed)?;
+        load(&s.template, allowed, &[])?;
         if !names.insert(s.name()) {
             return e(format!("two --render files are both named `{}`", s.name()));
         }
@@ -262,11 +294,11 @@ pub struct Rendered {
     warnings: Vec<String>,
 }
 
-fn render_base(runtime: &Path) -> PathBuf {
+pub(crate) fn render_base(runtime: &Path) -> PathBuf {
     runtime.join("sesa").join("render")
 }
 
-fn statfs_is_memfs(p: &Path) -> Option<bool> {
+pub(crate) fn statfs_is_memfs(p: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statfs = unsafe { std::mem::zeroed() };
@@ -293,10 +325,40 @@ impl Rendered {
         Self::create_with(specs, values, cwd, runtime_dir, &statfs_is_memfs)
     }
 
+    /// Like [`Rendered::create`] with delivered files: `{{file:NAME}}` in a template becomes
+    /// the path of the file `NAME` (see [`files::FileDelivery`]).
+    pub fn create_with_files(
+        specs: &[RenderSpec],
+        values: &[(String, String)],
+        file_paths: &[(String, PathBuf)],
+        cwd: &Path,
+        runtime_dir: Option<PathBuf>,
+    ) -> Result<Self> {
+        Self::create_full(
+            specs,
+            values,
+            file_paths,
+            cwd,
+            runtime_dir,
+            &statfs_is_memfs,
+        )
+    }
+
     /// Like [`Rendered::create`] with an injectable "is tmpfs/ramfs" check (`None` = unknown).
     pub fn create_with(
         specs: &[RenderSpec],
         values: &[(String, String)],
+        cwd: &Path,
+        runtime_dir: Option<PathBuf>,
+        memfs: &dyn Fn(&Path) -> Option<bool>,
+    ) -> Result<Self> {
+        Self::create_full(specs, values, &[], cwd, runtime_dir, memfs)
+    }
+
+    fn create_full(
+        specs: &[RenderSpec],
+        values: &[(String, String)],
+        file_paths: &[(String, PathBuf)],
         cwd: &Path,
         runtime_dir: Option<PathBuf>,
         memfs: &dyn Fn(&Path) -> Option<bool>,
@@ -312,6 +374,7 @@ impl Rendered {
             return e("XDG_RUNTIME_DIR is not an absolute path; refusing to render files");
         }
         let allowed: Vec<String> = values.iter().map(|(n, _)| n.clone()).collect();
+        let file_names: Vec<String> = file_paths.iter().map(|(n, _)| n.clone()).collect();
         let abs = |p: &Path| {
             if p.is_absolute() {
                 p.to_path_buf()
@@ -322,7 +385,7 @@ impl Rendered {
         let mut parsed = Vec::new();
         let mut names = HashSet::new();
         for s in specs {
-            parsed.push(load(&abs(&s.template), &allowed)?);
+            parsed.push(load(&abs(&s.template), &allowed, &file_names)?);
             if !names.insert(s.name()) {
                 return e(format!("two --render files are both named `{}`", s.name()));
             }
@@ -366,6 +429,13 @@ impl Rendered {
                             .find(|(n, _)| n == name)
                             .map_or("", |(_, v)| v);
                         out.push_str(&apply(*filter, v));
+                    }
+                    Tok::File(name) => {
+                        let p = file_paths
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .map_or_else(String::new, |(_, p)| p.to_string_lossy().into_owned());
+                        out.push_str(&p);
                     }
                 }
             }
@@ -509,6 +579,8 @@ pub fn sweep_stale(runtime_dir: &Path, max_age: Duration) -> usize {
     let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
     n
 }
+
+pub mod files;
 
 #[cfg(test)]
 mod tests;

@@ -4,7 +4,7 @@
   import { addEmptyRow, addField, assign, emptyBuilder, isValid, problems, removeRow, rename, toEntries, type Builder } from '../lib/builder';
   import { onDaemonEvents } from '../lib/live';
   import { loadProfile, saveProfile, type Selection } from '../lib/pick';
-  import { pickableFields, fieldType, fieldName } from '../lib/tree';
+  import { pickableFields, fieldType, fieldName, isAttachment } from '../lib/tree';
   import type { AccountStatus, ListedItem, MapEntry, PickOutput } from '../lib/types';
   import ItemPicker from './ItemPicker.svelte';
   import KindPill from './KindPill.svelte';
@@ -199,7 +199,7 @@
             ondragstart={(e) => dragStart(e, f.selector)}
             ondragend={() => (dragSelector = null)}
             onclick={() => (builder = addField(builder, f.selector, suggested))}
-            title="Click to add, or drag onto a target row"
+            title={isAttachment(f) ? 'Attachment: delivered to the command as a file path, not as a value. Click to add, or drag onto a target row' : 'Click to add, or drag onto a target row'}
           >{fieldName(current.item.kind, f)} <span class="muted">{fieldType(f)}</span></button>
         {/each}
         {#if fields.length === 0}<span class="muted">This item has no grantable fields.</span>{/if}

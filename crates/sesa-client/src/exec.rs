@@ -11,6 +11,7 @@ use sesa_core::model::{AccessMode, OutputMode};
 use sesa_core::secret::SecretTarget;
 use sesa_ipc::proto::SecretStatus;
 use sesa_ipc::proto::{AccessPart, GrantedPart};
+use sesa_render::files::{FileDelivery, FileItem, FileMode, FileOptions};
 use sesa_render::{RenderSpec, Rendered};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -151,6 +152,14 @@ pub struct ExecSpec {
     pub allow_argv_secret: bool,
     /// Store the command's output as new secrets (needs `capture = true`).
     pub capture_secrets: Vec<CaptureSpec>,
+    /// Targets (names of `mapping`) that are delivered as FILES: the child gets the path in
+    /// the environment variable of that name and in `{{file:NAME}}` (`sesa run --file`).
+    /// Attachment targets must be listed here.
+    pub file_targets: Vec<String>,
+    /// How the files are delivered (`None`: memfd on Linux, tmpfs elsewhere).
+    pub file_mode: Option<FileMode>,
+    /// Fifo mode: number of readers served (default 1).
+    pub file_max_reads: u32,
 }
 
 impl ExecSpec {
@@ -174,6 +183,9 @@ impl ExecSpec {
             pty: false,
             allow_argv_secret: false,
             capture_secrets: Vec::new(),
+            file_targets: Vec::new(),
+            file_mode: None,
+            file_max_reads: 1,
         }
     }
 
@@ -453,6 +465,7 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             output_mode,
             item_name,
             parts,
+            binary,
             ..
         } => {
             if spec.pty && output_mode != OutputMode::Masked {
@@ -470,15 +483,19 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             } else {
                 parts
             };
-            // Rendered files (and the symlinks to them) live until the command ended.
+            // Files first (memfd / fifo / tmpfs), then rendered templates (which may refer to
+            // them with `{{file:NAME}}`); everything lives until the command ended.
             let mut spec = spec;
-            let mut rendered: Option<Rendered> = None;
             let mut warnings = Vec::new();
+            let mut inj = Injection::prepare(&spec, values, &binary)?;
+            warnings.extend(inj.files.warnings().iter().cloned());
+            let mut rendered: Option<Rendered> = None;
             if !spec.render.is_empty() {
                 if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
                     sesa_render::sweep_stale(std::path::Path::new(&dir), Duration::from_secs(3600));
                 }
-                let plain: Vec<(String, String)> = values
+                let plain: Vec<(String, String)> = inj
+                    .env_values
                     .iter()
                     .map(|(k, v)| (k.clone(), v.expose().to_owned()))
                     .collect();
@@ -486,19 +503,37 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                     Some(c) => c.clone(),
                     None => std::env::current_dir()?,
                 };
-                let r = Rendered::create(&spec.render, &plain, &cwd, None)
-                    .map_err(|e| ExecError::Usage(e.to_string()))?;
+                let r = Rendered::create_with_files(
+                    &spec.render,
+                    &plain,
+                    &inj.files.placeholders(),
+                    &cwd,
+                    None,
+                )
+                .map_err(|e| ExecError::Usage(e.to_string()))?;
                 warnings.extend(r.warnings().iter().cloned());
-                spec.command = substitute_command(&spec.command, &r);
                 rendered = Some(r);
             }
+            let mut placeholders = inj.files.placeholders();
+            if let Some(r) = &rendered {
+                for (n, p) in r.placeholders() {
+                    if placeholders.iter().any(|(x, _)| *x == n) {
+                        return Err(ExecError::Usage(format!(
+                            "the name `{n}` is used by a --file target and a --render file"
+                        )));
+                    }
+                    placeholders.push((n, p));
+                }
+            }
+            spec.command = substitute_command(&spec.command, &placeholders);
             let res = if spec.capture_secrets.is_empty() {
-                execute(&spec, grant_id, &values, output_mode).await
+                execute(&spec, grant_id, &inj, output_mode).await
             } else {
-                execute_capturing(client, &spec, grant_id, &values, output_mode).await
+                execute_capturing(client, &spec, grant_id, &inj, output_mode).await
             };
-            // Remove files and links on every path (the guard also covers panics).
+            // Remove files and links on every path (the guards also cover panics).
             drop(rendered);
+            inj.files.cleanup();
             let mut o = res?;
             o.item_name = item_name;
             o.grants = grants;
@@ -506,6 +541,129 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             Ok(ExecResult::Ran(Box::new(o)))
         }
     }
+}
+
+/// Everything that goes into the child besides the command line: plain environment values,
+/// the delivered files and the extra mask patterns of their content.
+struct Injection {
+    /// Values injected as environment variables (and masked).
+    env_values: Vec<(String, crate::SecretValue)>,
+    /// Delivered files; their paths are injected as environment variables of the same name.
+    files: FileDelivery,
+    /// Patterns masked in addition to `env_values`: text values delivered as files, and the
+    /// line patterns of text attachments (see [`crate::masker::attachment_patterns`]).
+    extra_mask: Vec<String>,
+}
+
+impl Injection {
+    /// Splits `values` into environment values and files and creates the files.
+    fn prepare(
+        spec: &ExecSpec,
+        values: Vec<(String, crate::SecretValue)>,
+        binary: &[String],
+    ) -> Result<Self, ExecError> {
+        use sesa_ipc::secmem::LockedBytes;
+        let is_file = |t: &str| spec.file_targets.iter().any(|f| f == t);
+        for (t, _) in &values {
+            if binary.contains(t) && !is_file(t) {
+                return Err(ExecError::Usage(format!(
+                    "target {t} is an attachment: deliver it as a file with --file {t}=<selector> \
+                     (attachments are never put into environment variables)"
+                )));
+            }
+        }
+        for f in &spec.file_targets {
+            if !values.iter().any(|(t, _)| t == f) {
+                return Err(ExecError::Usage(format!(
+                    "--file target {f} is not part of the granted mapping"
+                )));
+            }
+        }
+        let hints = file_name_hints(spec);
+        let mut env_values = Vec::new();
+        let mut contents: Vec<(String, LockedBytes)> = Vec::new();
+        let mut extra_mask = Vec::new();
+        for (t, v) in values {
+            if !is_file(&t) {
+                env_values.push((t, v));
+            } else if binary.contains(&t) {
+                let b = LockedBytes::from_base64(v.expose())
+                    .map_err(|_| ExecError::Usage(format!("attachment {t} arrived undecodable")))?;
+                extra_mask.extend(crate::masker::attachment_patterns(b.as_slice()));
+                contents.push((t, b));
+            } else {
+                // A text field delivered as a file: the value itself is masked as usual.
+                extra_mask.push(v.expose().to_owned());
+                contents.push((t, LockedBytes::from_vec(v.expose().as_bytes().to_vec())));
+            }
+        }
+        let items: Vec<FileItem<'_>> = contents
+            .iter()
+            .map(|(t, b)| FileItem {
+                name: t,
+                content: b.as_slice(),
+                file_name: hints.get(t.as_str()).map(String::as_str),
+            })
+            .collect();
+        let files = FileDelivery::create(
+            &items,
+            &FileOptions {
+                mode: spec.file_mode.unwrap_or_else(FileMode::platform_default),
+                max_reads: spec.file_max_reads.max(1),
+                runtime_dir: None,
+            },
+        )
+        .map_err(|e| ExecError::Usage(e.to_string()))?;
+        Ok(Self {
+            env_values,
+            files,
+            extra_mask,
+        })
+    }
+
+    /// Values to mask: environment values plus the extra patterns.
+    fn mask_values(&self) -> impl Iterator<Item = &str> {
+        self.env_values
+            .iter()
+            .map(|(_, v)| v.expose())
+            .chain(self.extra_mask.iter().map(String::as_str))
+    }
+
+    /// Sets the environment variables and makes the child inherit the memfd descriptors.
+    fn apply(&self, cmd: &mut tokio::process::Command) {
+        for (k, v) in &self.env_values {
+            cmd.env(k, v.expose());
+        }
+        for (n, p) in self.files.placeholders() {
+            cmd.env(n, p);
+        }
+        let fds = self.files.inherit_fds();
+        if !fds.is_empty() {
+            // SAFETY: the closure only calls fcntl, which is async-signal-safe.
+            #[allow(unsafe_code)]
+            unsafe {
+                cmd.pre_exec(move || sesa_render::files::clear_cloexec(&fds));
+            }
+        }
+    }
+}
+
+/// File names of attachment selectors per target (`CERT=attachment:ca.pem` -> `ca.pem`), used
+/// as the file name of fifo / tmpfs files. Best effort.
+fn file_name_hints(spec: &ExecSpec) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut texts = vec![spec.mapping.clone()];
+    texts.extend(spec.parts.iter().map(|p| p.mapping.clone()));
+    for t in texts {
+        if let Ok(m) = sesa_core::mapping::Mapping::parse_with_prefix(&t, Some("X")) {
+            for e in m.entries() {
+                if let sesa_core::selector::FieldSelector::Attachment(n) = &e.selector {
+                    out.insert(e.target.as_str().to_owned(), n.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Capture-only run: the daemon asks a human to approve the COMMAND (it runs outside the
@@ -539,7 +697,8 @@ async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult,
         crate::CaptureApproval::Denied { reason } => Ok(ExecResult::Denied { reason }),
         crate::CaptureApproval::Approved => {
             let nil = GrantId::from_uuid(uuid::Uuid::nil());
-            let mut o = execute_capturing(client, &spec, nil, &[], OutputMode::Masked).await?;
+            let inj = Injection::prepare(&spec, Vec::new(), &[])?;
+            let mut o = execute_capturing(client, &spec, nil, &inj, OutputMode::Masked).await?;
             o.item_name = None;
             o.grants = Vec::new();
             Ok(ExecResult::Ran(Box::new(o)))
@@ -547,14 +706,24 @@ async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult,
     }
 }
 
-/// Replaces `{{file:NAME}}` by the rendered path (shell-quoted in a shell command string,
-/// verbatim in argv: no shell expansion).
-fn substitute_command(c: &ExecCommand, r: &Rendered) -> ExecCommand {
+/// Replaces `{{file:NAME}}` by the path of the delivered or rendered file (shell-quoted in a
+/// shell command string, verbatim in argv: no shell expansion).
+fn substitute_command(c: &ExecCommand, files: &[(String, PathBuf)]) -> ExecCommand {
     match c {
-        ExecCommand::Argv(a) => ExecCommand::Argv(r.substitute_argv(a)),
+        ExecCommand::Argv(a) => ExecCommand::Argv(
+            a.iter()
+                .map(|arg| {
+                    let mut arg = arg.clone();
+                    for (n, p) in files {
+                        arg = arg.replace(&format!("{{{{file:{n}}}}}"), &p.to_string_lossy());
+                    }
+                    arg
+                })
+                .collect(),
+        ),
         ExecCommand::Shell(s) => {
             let mut out = s.clone();
-            for (name, path) in r.placeholders() {
+            for (name, path) in files {
                 out = out.replace(
                     &format!("{{{{file:{name}}}}}"),
                     &shell_quote(&path.to_string_lossy()),
@@ -593,12 +762,12 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
 async fn execute(
     spec: &ExecSpec,
     grant_id: GrantId,
-    values: &[(String, crate::SecretValue)],
+    inj: &Injection,
     mode: OutputMode,
 ) -> Result<ExecOutcome, ExecError> {
     let make_masker = || {
         if spec.mask {
-            Masker::new(values.iter().map(|(_, v)| v.expose()))
+            Masker::new(inj.mask_values())
         } else {
             Masker::new(std::iter::empty())
         }
@@ -609,12 +778,10 @@ async fn execute(
         0
     };
     if spec.pty {
-        return execute_pty(spec, grant_id, values, mode, unmasked_short).await;
+        return execute_pty(spec, grant_id, inj, mode, unmasked_short).await;
     }
     let (mut cmd, name) = make_command(spec);
-    for (k, v) in values {
-        cmd.env(k, v.expose());
-    }
+    inj.apply(&mut cmd);
     cmd.kill_on_drop(spec.capture || spec.timeout.is_some());
     if spec.capture || spec.timeout.is_some() {
         cmd.process_group(0);
@@ -707,14 +874,12 @@ async fn execute_capturing(
     client: &Client,
     spec: &ExecSpec,
     grant_id: GrantId,
-    values: &[(String, crate::SecretValue)],
+    inj: &Injection,
     mode: OutputMode,
 ) -> Result<ExecOutcome, ExecError> {
     use zeroize::Zeroize;
     let (mut cmd, name) = make_command(spec);
-    for (k, v) in values {
-        cmd.env(k, v.expose());
-    }
+    inj.apply(&mut cmd);
     cmd.kill_on_drop(true).process_group(0).stdin(Stdio::null());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|source| ExecError::Spawn {
@@ -802,6 +967,7 @@ async fn execute_capturing(
                     captured: true,
                     source: None,
                     purpose: c.purpose.clone(),
+                    binary: false,
                 })
                 .await
             {
@@ -824,9 +990,7 @@ async fn execute_capturing(
     }
     let mask_all = |raw: &[u8]| -> (String, bool) {
         let mut m = Masker::new(
-            values
-                .iter()
-                .map(|(_, v)| v.expose())
+            inj.mask_values()
                 .chain(captured_values.iter().map(String::as_str)),
         );
         let mut masked = m.feed(raw);
@@ -878,7 +1042,7 @@ async fn execute_capturing(
 async fn execute_pty(
     spec: &ExecSpec,
     grant_id: GrantId,
-    values: &[(String, crate::SecretValue)],
+    inj: &Injection,
     mode: OutputMode,
     unmasked_short: usize,
 ) -> Result<ExecOutcome, ExecError> {
@@ -887,10 +1051,17 @@ async fn execute_pty(
         ExecCommand::Argv(a) => a.clone(),
         ExecCommand::Shell(s) => vec!["sh".to_owned(), "-c".to_owned(), s.clone()],
     };
-    let mut env: Vec<(String, String)> = values
+    let mut env: Vec<(String, String)> = inj
+        .env_values
         .iter()
         .map(|(k, v)| (k.clone(), v.expose().to_owned()))
         .collect();
+    env.extend(
+        inj.files
+            .placeholders()
+            .into_iter()
+            .map(|(n, p)| (n, p.to_string_lossy().into_owned())),
+    );
     env.push((ENV_RUN_DEPTH.to_owned(), "1".to_owned()));
     let env_remove = if spec.env_clear_tokens {
         vec![
@@ -901,9 +1072,7 @@ async fn execute_pty(
     } else {
         Vec::new()
     };
-    let masker = Arc::new(Mutex::new(Masker::new(
-        values.iter().map(|(_, v)| v.expose()),
-    )));
+    let masker = Arc::new(Mutex::new(Masker::new(inj.mask_values())));
     let (m1, m2) = (masker.clone(), masker);
     let out = sesa_pty::run_pty(
         sesa_pty::PtyCommand {
@@ -912,6 +1081,7 @@ async fn execute_pty(
             env_remove,
             cwd: spec.cwd.clone(),
             timeout: spec.timeout,
+            inherit_fds: inj.files.inherit_fds(),
         },
         move |chunk, out| {
             m1.lock()

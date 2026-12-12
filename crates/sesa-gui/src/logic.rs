@@ -702,6 +702,23 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_cover_attachments() {
+        let s = mapping_suggest(
+            "prod db",
+            &[
+                "attachment:client.pem".into(),
+                "attachment:keystore.p12".into(),
+            ],
+        )
+        .unwrap();
+        let t: Vec<_> = s.iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(
+            t,
+            ["PROD_DB_CLIENT_CERT_FILE", "PROD_DB_KEYSTORE_PKCS12_FILE"]
+        );
+    }
+
+    #[test]
     fn suggestions_cover_card_and_identity() {
         let s = mapping_suggest(
             "bank",

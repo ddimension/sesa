@@ -30,7 +30,7 @@ use sesa_core::secret::{
 };
 use uuid::Uuid;
 
-pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
+pub use frame::{FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, write_frame};
 
 /// Current protocol version. Version 2 adds the Ed25519 challenge-response handshake
 /// ([`ClientAuth::Ed25519`], [`HelloReply::Challenge`], [`ClientProof`]); version 1 clients
@@ -105,6 +105,10 @@ impl<'de> Deserialize<'de> for SecretValue {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d).map(Self::new)
     }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -703,6 +707,9 @@ pub struct InboxEntry {
     /// New-item proposal (non-secret data of the staged cipher).
     #[serde(default)]
     pub proposal: Option<NewItemSpec>,
+    /// Size of the staged attachment in bytes (attachment secrets only; never the content).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_size: Option<u64>,
 }
 
 /// Edits of the proposal made by the approver when placing a new item (absent = keep).
@@ -847,6 +854,9 @@ pub enum Request {
         source: Option<SecretSource>,
         #[serde(default)]
         purpose: String,
+        /// `value` is the standard base64 of binary content (attachment targets only).
+        #[serde(default, skip_serializing_if = "is_false")]
+        binary: bool,
     },
     /// Approval of a capture-only command (no secret is injected; the command runs outside
     /// the agent's sandbox and its output is stored as new secrets). Answered with `ok`
@@ -1189,6 +1199,11 @@ pub enum Response {
         /// most restrictive mode of the parts. Empty for single-part requests.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         parts: Vec<GrantedPart>,
+        /// Names of the targets in `values` whose value is the standard base64 of binary
+        /// attachment content (attachments, P2.11). The client decodes them and delivers them
+        /// as files; empty for requests without attachments.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        binary: Vec<String>,
     },
     /// The grant handle of an access request cannot be used; `code` is machine-readable
     /// (`unknown_grant`, `revoked`, `expired`, `consumed`): request access again.

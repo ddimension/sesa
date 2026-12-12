@@ -91,6 +91,45 @@ pub fn env_slug(s: &str) -> String {
     }
 }
 
+/// Conventional environment variable suffix for the attachment `file_name`, derived from its
+/// stem and extension: `client.pem` -> `CLIENT_CERT_FILE`, `tls.key` -> `TLS_KEY_FILE`,
+/// `kubeconfig.yaml` -> `KUBECONFIG`, `id_ed25519` -> `ID_ED25519_SSH_KEY_FILE`, anything
+/// else `<NAME>_FILE`. Used for suggestions only; the user can rename the target.
+pub fn attachment_target_suffix(file_name: &str) -> String {
+    let lower = file_name.to_ascii_lowercase();
+    let (stem, ext) = match lower.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_owned(), e.to_owned()),
+        _ => (lower.clone(), String::new()),
+    };
+    if lower.contains("kubeconfig") || lower.contains("kube.config") {
+        return "KUBECONFIG".into();
+    }
+    let slug = env_slug(&stem);
+    let kind = match ext.as_str() {
+        "pem" | "crt" | "cer" | "der" | "cert" => {
+            if stem.contains("key") {
+                "KEY_FILE"
+            } else {
+                "CERT_FILE"
+            }
+        }
+        "key" => "KEY_FILE",
+        "p12" | "pfx" => "PKCS12_FILE",
+        "ppk" => "SSH_KEY_FILE",
+        "gpg" | "asc" | "pgp" => "GPG_FILE",
+        "" if stem.starts_with("id_") => "SSH_KEY_FILE",
+        _ => "FILE",
+    };
+    if slug.is_empty() {
+        return kind.to_owned();
+    }
+    // `cert.pem` -> CERT_FILE, not CERT_CERT_FILE
+    if kind.starts_with(&slug) {
+        return kind.to_owned();
+    }
+    format!("{slug}_{kind}")
+}
+
 fn suffix(sel: &FieldSelector) -> String {
     match sel {
         FieldSelector::Username => "USER".into(),
@@ -100,6 +139,8 @@ fn suffix(sel: &FieldSelector) -> String {
         FieldSelector::Uri(0) => "URI".into(),
         FieldSelector::Uri(n) => format!("URI_{n}"),
         FieldSelector::Custom(n) => env_slug(n),
+        FieldSelector::Attachment(n) => attachment_target_suffix(n),
+        FieldSelector::AttachmentId(i) => format!("FILE_{}", env_slug(i)),
         FieldSelector::SshPrivateKey => "SSH_PRIVATE_KEY".into(),
         FieldSelector::SshPublicKey => "SSH_PUBLIC_KEY".into(),
         FieldSelector::SshSign => "SSH_SIGN".into(),
@@ -190,7 +231,8 @@ impl Mapping {
         let has_all = self.selectors().any(|s| *s == FieldSelector::All);
         other.selectors().all(|want| {
             !want.touches_agent_field()
-                && (has_all
+                // `*` never covers attachments: they must be granted by name.
+                && ((has_all && !want.is_attachment())
                     || self.selectors().any(|h| {
                         h == want
                             // Access to the private key includes signing with it.
@@ -324,6 +366,37 @@ pub fn suggest_mapping(prefix: &str, available: &[FieldSelector]) -> Option<Mapp
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attachment_target_suggestions() {
+        use super::attachment_target_suffix as t;
+        assert_eq!(t("client.pem"), "CLIENT_CERT_FILE");
+        assert_eq!(t("cert.pem"), "CERT_FILE");
+        assert_eq!(t("tls.key"), "TLS_KEY_FILE");
+        assert_eq!(t("server-key.pem"), "SERVER_KEY_KEY_FILE");
+        assert_eq!(t("bundle.p12"), "BUNDLE_PKCS12_FILE");
+        assert_eq!(t("my.kubeconfig"), "KUBECONFIG");
+        assert_eq!(t("id_ed25519"), "ID_ED25519_SSH_KEY_FILE");
+        assert_eq!(t("notes.txt"), "NOTES_FILE");
+        assert_eq!(
+            auto_target("prod", &FieldSelector::Attachment("client.pem".into()))
+                .unwrap()
+                .as_str(),
+            "PROD_CLIENT_CERT_FILE"
+        );
+    }
+
+    #[test]
+    fn star_never_covers_attachments() {
+        let all = Mapping::parse_with_prefix("A=*", None).unwrap();
+        let att = Mapping::parse_with_prefix("F=attachment:x.pem", None).unwrap();
+        let pw = Mapping::parse_with_prefix("P=password", None).unwrap();
+        assert!(all.covers(&pw));
+        assert!(!all.covers(&att));
+        assert!(att.covers(&att));
+        let both = Mapping::parse_with_prefix("A=*,F=attachment:x.pem", None).unwrap();
+        assert!(both.covers(&att) && both.covers(&pw));
+    }
+
     #[test]
     fn itemless_targets() {
         let t = parse_targets("DB_USER, DB_PASS=password,TOK=field:api key").unwrap();

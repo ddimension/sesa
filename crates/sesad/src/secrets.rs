@@ -429,6 +429,7 @@ impl Inner {
         captured: bool,
         source: Option<SecretSource>,
         purpose: String,
+        binary: bool,
     ) -> Response {
         let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
             return err(ErrorCode::Unauthorized, "agent no longer registered");
@@ -475,7 +476,40 @@ impl Inner {
             ),
             _ => return bad("give exactly one of `generate` and `value`"),
         };
-        let raw = if matches!(sel, FieldSelector::Totp) && origin != SecretOrigin::Generated {
+        // Attachment secrets carry bytes (base64 on the wire for binary content) and are
+        // limited by `[limits] attachment_max_bytes` instead of the text value limit.
+        let mut raw = raw;
+        let att_bytes: Option<sesa_ipc::secmem::LockedBytes> = if sel.is_attachment() {
+            let bytes = if binary && origin != SecretOrigin::Generated {
+                match sesa_ipc::secmem::LockedBytes::from_base64(raw.trim()) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        zeroize::Zeroize::zeroize(&mut raw);
+                        return bad("attachment content is not valid base64");
+                    }
+                }
+            } else {
+                sesa_ipc::secmem::LockedBytes::from_vec(raw.clone().into_bytes())
+            };
+            zeroize::Zeroize::zeroize(&mut raw);
+            let max = self.cfg().limits.attachment_max_bytes;
+            if bytes.is_empty() {
+                return bad("the attachment is empty");
+            }
+            if bytes.len() as u64 > max {
+                return bad(format!(
+                    "the attachment is too large ({} bytes, limit {max} bytes; \
+                     [limits] attachment_max_bytes)",
+                    bytes.len()
+                ));
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+        let raw = if att_bytes.is_some() {
+            String::new()
+        } else if matches!(sel, FieldSelector::Totp) && origin != SecretOrigin::Generated {
             match secret::validate_totp_seed(&raw) {
                 Ok(n) => n,
                 Err(e) => return bad(e.0),
@@ -483,7 +517,9 @@ impl Inner {
         } else {
             raw
         };
-        if let Err(e) = secret::validate_value(&sel, &raw) {
+        if att_bytes.is_none()
+            && let Err(e) = secret::validate_value(&sel, &raw)
+        {
             return bad(e.0);
         }
         let (account, backend) = match self.inbox_backend().await {
@@ -586,7 +622,12 @@ impl Inner {
                 Ok(x) => x,
                 Err(e) => return backend_err(&e),
             };
-            let staged = FieldSelector::Custom(STAGED_FIELD.into());
+            // An attachment is staged as an attachment of the staging note.
+            let staged = if sel.is_attachment() {
+                sel.clone()
+            } else {
+                FieldSelector::Custom(STAGED_FIELD.into())
+            };
             line.selector = staged.to_string();
             meta.kind = InboxKind::Existing;
             meta.field = staged.to_string();
@@ -624,6 +665,16 @@ impl Inner {
             Ok(i) => i,
             Err(e) => return backend_err(&e),
         };
+        if let Some(bytes) = &att_bytes
+            && let FieldSelector::Attachment(att_name) = &sel
+            && let Err(e) = backend
+                .add_attachment(item_id, att_name, bytes.as_slice())
+                .await
+        {
+            // No half-created inbox entry without its attachment.
+            let _ = backend.delete_item_permanent(item_id).await;
+            return backend_err(&e);
+        }
         self.refresh_secrets(&account).await;
         let (item_ref, summary) = match self.item_ref_of(&account, &backend, item_id).await {
             Ok(x) => x,
@@ -803,6 +854,7 @@ impl Inner {
             .filter(|e| e.inbox.is_some())
             .collect();
         all.sort_by_key(|a| a.id);
+        let mut summaries: HashMap<AccountId, Vec<ItemSummary>> = HashMap::new();
         for e in all {
             let Some(m) = e.inbox.clone() else { continue };
             let Some(acc) = self.accounts.get(&e.account) else {
@@ -840,6 +892,20 @@ impl Inner {
                 _ => None,
             };
             let grant = self.secret_grant(e.id).map(|g| g.id);
+            let attachment_size = match e.line.selector.parse::<FieldSelector>() {
+                Ok(sel) if sel.is_attachment() => {
+                    if !summaries.contains_key(&e.account) {
+                        let l = acc.backend.list_items().await.unwrap_or_default();
+                        summaries.insert(e.account.clone(), l);
+                    }
+                    summaries
+                        .get(&e.account)
+                        .and_then(|l| l.iter().find(|i| i.id == e.item_id))
+                        .and_then(|i| i.fields.iter().find(|d| d.selector == sel))
+                        .and_then(|d| d.size)
+                }
+                _ => None,
+            };
             entries.push(InboxEntry {
                 secret: self.secret_info(&e, grant),
                 kind: m.kind,
@@ -850,6 +916,7 @@ impl Inner {
                 target_item: m.target_item.clone(),
                 target_field: m.target_field.clone(),
                 proposal,
+                attachment_size,
             });
         }
         Response::Inbox { entries }
@@ -1102,16 +1169,27 @@ impl Inner {
             .selector
             .parse()
             .map_err(|_| bad("secret has an unreadable field selector"))?;
-        let value = backend
-            .read_fields(e.item_id, std::slice::from_ref(&sel))
-            .await
-            .map_err(|er| backend_err(&er))?
-            .into_iter()
-            .next()
-            .map(|(_, v)| v)
-            .ok_or_else(|| err(ErrorCode::Internal, "staged value missing"))?;
+        let max = self.cfg().limits.attachment_max_bytes;
+        let (value, att) = if sel.is_attachment() {
+            let b = backend
+                .read_attachment(e.item_id, &sel, max)
+                .await
+                .map_err(|er| backend_err(&er))?;
+            (SecretString::from(String::new()), Some(b))
+        } else {
+            let v = backend
+                .read_fields(e.item_id, std::slice::from_ref(&sel))
+                .await
+                .map_err(|er| backend_err(&er))?
+                .into_iter()
+                .next()
+                .map(|(_, v)| v)
+                .ok_or_else(|| err(ErrorCode::Internal, "staged value missing"))?;
+            (v, None)
+        };
         let mut doc = SecretFieldDoc::default();
         doc.upsert(e.line.clone());
+        let att_sel = sel.clone();
         let new_id = tgt
             .create_item(CreateItem {
                 name: merged.name.trim().to_owned(),
@@ -1127,6 +1205,12 @@ impl Inner {
             })
             .await
             .map_err(|er| backend_err(&er))?;
+        if let (Some(b), FieldSelector::Attachment(n)) = (&att, &att_sel)
+            && let Err(er) = tgt.add_attachment(new_id, n, b.as_slice()).await
+        {
+            let _ = tgt.delete_item_permanent(new_id).await;
+            return Err(backend_err(&er));
+        }
         if mv.org.is_some() || folder_id.is_some() {
             tgt.move_item(new_id, mv)
                 .await
@@ -1205,14 +1289,31 @@ impl Inner {
             .selector
             .parse()
             .map_err(|_| bad("secret has an unreadable field selector"))?;
-        let value = backend
-            .read_fields(e.item_id, std::slice::from_ref(&staged))
-            .await
-            .map_err(|er| backend_err(&er))?
-            .into_iter()
-            .next()
-            .map(|(_, v)| v)
-            .ok_or_else(|| err(ErrorCode::Internal, "staged value missing"))?;
+        let max = self.cfg().limits.attachment_max_bytes;
+        let value = if staged.is_attachment() {
+            None
+        } else {
+            Some(
+                backend
+                    .read_fields(e.item_id, std::slice::from_ref(&staged))
+                    .await
+                    .map_err(|er| backend_err(&er))?
+                    .into_iter()
+                    .next()
+                    .map(|(_, v)| v)
+                    .ok_or_else(|| err(ErrorCode::Internal, "staged value missing"))?,
+            )
+        };
+        let att = if staged.is_attachment() {
+            Some(
+                backend
+                    .read_attachment(e.item_id, &staged, max)
+                    .await
+                    .map_err(|er| backend_err(&er))?,
+            )
+        } else {
+            None
+        };
         // existing secret lines of the target
         let mut doc = SecretFieldDoc::default();
         for it in tb.meta_items().await.unwrap_or_default() {
@@ -1226,9 +1327,17 @@ impl Inner {
                  not modified",
             ));
         }
-        tb.write_secret_field(t_id, &sel, value)
-            .await
-            .map_err(|er| backend_err(&er))?;
+        match (value, &att, &sel) {
+            (Some(v), _, _) => tb
+                .write_secret_field(t_id, &sel, v)
+                .await
+                .map_err(|er| backend_err(&er))?,
+            (None, Some(b), FieldSelector::Attachment(n)) => tb
+                .add_attachment(t_id, n, b.as_slice())
+                .await
+                .map_err(|er| backend_err(&er))?,
+            _ => return Err(err(ErrorCode::Internal, "staged value missing")),
+        }
         let mut line = e.line.clone();
         line.selector = sel.to_string();
         doc.upsert(line);

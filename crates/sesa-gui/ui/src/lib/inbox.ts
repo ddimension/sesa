@@ -11,6 +11,8 @@ import type {
   SecretOrigin,
   UriSpec,
 } from './types';
+import { formatSize } from './format';
+import { attachmentName, isAttachmentSelector } from './mapping';
 
 export interface OriginInfo {
   label: string;
@@ -38,6 +40,12 @@ export function originInfo(o: SecretOrigin | null | undefined): OriginInfo {
 /** Short name of the staged field: `password`, `field:token` -> `token`. */
 export function selectorLabel(selector: string): string {
   return selector.startsWith('field:') ? selector.slice('field:'.length) : selector;
+}
+
+/** `attachment, 1.2 KiB` for a staged attachment entry, else `null` (the content is never shown). */
+export function attachmentInfo(e: InboxEntry): string | null {
+  if (e.attachment_size == null && !isAttachmentSelector(e.secret.selector)) return null;
+  return e.attachment_size == null ? 'attachment' : `attachment, ${formatSize(e.attachment_size)}`;
 }
 
 /** Last path segment of an item reference (`vw://instance/account/scope/<id>` or a bare id). */
@@ -82,6 +90,12 @@ export function diffInfo(entry: InboxEntry, target: ListedItem | null): DiffInfo
   const selector = entry.target_field ?? '';
   const field = selectorLabel(selector);
   if (!target) return { kind: 'unknown', field, text: `writes field \`${field}\` (the target item is not available, so it is unknown whether the field exists)` };
+  if (isAttachmentSelector(selector)) {
+    const has = target.item.fields.some((f) => f.selector === selector);
+    return has
+      ? { kind: 'replace', field, text: `replaces attachment \`${attachmentName(selector) ?? field}\`` }
+      : { kind: 'add', field, text: `adds attachment \`${attachmentName(selector) ?? field}\`` };
+  }
   const exists = target.item.fields.some((f) => f.selector.toLowerCase() === selector.toLowerCase());
   if (exists) {
     return { kind: 'replace', field, text: `replaces \`${field}\` (old value kept in password history)` };

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { assignTarget, problems, rename, toggle, type Row } from '../lib/mapping';
   import { fieldName, fieldType } from '../lib/tree';
+  import { isAttachmentSelector, attachmentName } from '../lib/mapping';
+  import { formatSize } from '../lib/format';
   import type { FieldDescriptor } from '../lib/types';
 
   // `targets`: fixed target names (item-less requests): each field is assigned to one of them
@@ -10,8 +12,13 @@
   let { rows = $bindable(), targets = undefined, fields = undefined, kind = '' }: { rows: Row[]; targets?: string[]; fields?: FieldDescriptor[]; kind?: string } = $props();
   const desc = (sel: string) => fields?.find((f) => f.selector === sel);
   const errs = $derived(problems(rows));
+  const hasFile = $derived(rows.some((r) => isAttachmentSelector(r.selector)));
+  const sizeOf = (sel: string) => desc(sel)?.size;
 </script>
 
+{#if hasFile}
+  <p class="muted hint">Attachments are delivered to the command as a file path (the target names the environment variable holding the path), never as a value. <span class="mono">*</span> does not include them.</p>
+{/if}
 <table class="rows">
   <caption class="sr-only">Fields to grant and their target names</caption>
   <thead>
@@ -31,6 +38,8 @@
           {#if desc(r.selector)}
             {@const d = desc(r.selector)!}
             {fieldName(kind, d)}{#if fieldType(d) !== fieldName(kind, d)}&nbsp; <span class="muted">{fieldType(d)}</span>{/if}
+          {:else if isAttachmentSelector(r.selector)}
+            {attachmentName(r.selector) ?? r.selector}&nbsp; <span class="muted">attachment{#if sizeOf(r.selector) != null}, {formatSize(sizeOf(r.selector)!)}{/if}</span>
           {:else}{r.selector}{/if}
         </td>
         <td>
@@ -61,10 +70,12 @@
   </tbody>
 </table>
 
+
 <style>
   .rows { width: 100%; border-collapse: collapse; }
   th { text-align: left; font-weight: 500; color: var(--muted); padding: .2rem .4rem; white-space: nowrap; }
   td { padding: .2rem .4rem; vertical-align: top; }
   select { width: 100%; min-width: 0; }
+  .hint { margin: .3rem 0 0; font-size: .85rem; overflow-wrap: anywhere; }
   .err { color: var(--danger); font-size: .85rem; }
 </style>

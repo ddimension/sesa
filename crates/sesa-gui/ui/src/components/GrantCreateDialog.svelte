@@ -32,6 +32,7 @@
   let chosen = $state<ListedItem | null>(null);
   let rows = $state<Row[]>([]);
   let fieldsKnown = $state(false);
+  let chosenFields = $state<import('../lib/types').FieldDescriptor[] | undefined>(undefined);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
@@ -47,6 +48,7 @@
   async function loadFields(li: ListedItem, requested: ReturnType<typeof parseMapping>) {
     const selectors = pickableFields(li.item.fields).map((f) => f.selector);
     const suggested: MapEntry[] = await api.mappingSuggest(li.item.name, selectors).catch(() => []);
+    chosenFields = li.item.fields;
     rows = initRows(selectors, requested, suggested.concat(requested));
     fieldsKnown = true;
   }
@@ -88,7 +90,8 @@
   // Screenshot harness: `&pickitem` (mock only) chooses an item right away.
   if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('pickitem') && !orig) {
     setTimeout(() => {
-      const li = items.find((i) => i.item.name.startsWith('NetBox'));
+      const want = new URLSearchParams(location.search).get('pickitem') || 'NetBox';
+      const li = items.find((i) => i.item.name.startsWith(want));
       if (li) void choose(li);
     }, 400);
   }
@@ -133,7 +136,7 @@
         <div class="field">
           <span class="lbl">Fields (mapping)</span>
           {#if fieldsKnown && rows.length > 0}
-            <MappingEditor bind:rows />
+            <MappingEditor bind:rows fields={chosenFields} />
           {:else}
             <input type="text" class="mono" aria-label="Mapping" bind:value={form.mapping} placeholder="TARGET=selector,..." />
             <span class="muted">The item's fields are not available; the mapping is validated by the daemon.</span>

@@ -18,6 +18,39 @@ pub const MIN_LEN: usize = 4;
 /// Shortest stable core of an encoded form that is masked.
 pub const MIN_ENC_LEN: usize = 8;
 
+/// Attachments larger than this are not added to the masker.
+pub const ATTACHMENT_MASK_MAX_BYTES: usize = 64 * 1024;
+/// Shortest line of a text attachment that is used as a mask pattern.
+pub const ATTACHMENT_MIN_LINE: usize = 8;
+
+/// Mask patterns of an attachment (P2.11): a TEXT attachment of at most
+/// [`ATTACHMENT_MASK_MAX_BYTES`] is masked line by line (every non-empty line of at least
+/// [`ATTACHMENT_MIN_LINE`] characters is a pattern, so a printed excerpt of e.g. a PEM key is
+/// concealed); binary content (not valid UTF-8, or with control characters other than tab,
+/// CR, LF) and large files are not masked at all - a limit of the heuristic, documented.
+pub fn attachment_patterns(bytes: &[u8]) -> Vec<String> {
+    if bytes.len() > ATTACHMENT_MASK_MAX_BYTES {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().chars().count() >= ATTACHMENT_MIN_LINE && !out.iter().any(|l| l == line) {
+            out.push(line.to_owned());
+        }
+    }
+    out
+}
+
 const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -356,6 +389,32 @@ impl Masker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attachment_heuristic() {
+        // text: every line of at least 8 characters, once
+        let pem = b"-----BEGIN KEY-----\nAAAABBBBCCCCDDDD\r\nshort\n\n   \nAAAABBBBCCCCDDDD\n-----END KEY-----\n";
+        let p = super::attachment_patterns(pem);
+        assert_eq!(
+            p,
+            [
+                "-----BEGIN KEY-----",
+                "AAAABBBBCCCCDDDD",
+                "-----END KEY-----"
+            ]
+        );
+        // binary (invalid UTF-8, NUL) and large attachments are not masked
+        assert!(super::attachment_patterns(&[0xff, 0xfe, 0x00, 0x01]).is_empty());
+        assert!(super::attachment_patterns(b"AAAABBBBCCCC\0DDDD").is_empty());
+        let big = "x".repeat(super::ATTACHMENT_MASK_MAX_BYTES + 1);
+        assert!(super::attachment_patterns(big.as_bytes()).is_empty());
+        let edge = "y".repeat(super::ATTACHMENT_MASK_MAX_BYTES);
+        assert_eq!(super::attachment_patterns(edge.as_bytes()).len(), 1);
+        // a masked excerpt really disappears from output
+        let mut m = Masker::new(p.iter().map(String::as_str));
+        let out = m.feed(b"oops AAAABBBBCCCCDDDD leaked\n");
+        assert!(!String::from_utf8_lossy(&out).contains("AAAABBBB"));
+    }
+
     use super::*;
 
     fn run(m: &mut Masker, chunks: &[&[u8]]) -> Vec<u8> {

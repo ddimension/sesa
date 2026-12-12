@@ -1,5 +1,6 @@
 // Item tree of the field picker: instance > account > personal / organization > collection >
 // item > fields. Only names and types are shown, never values; `agent_*` fields and `*` are hidden.
+import { formatSize } from './format';
 import type { AccountStatus, FieldDescriptor, ListedItem, VaultScope } from './types';
 
 export type NodeKind = 'instance' | 'account' | 'scope' | 'collection' | 'item' | 'field';
@@ -21,18 +22,31 @@ export function isAgentField(selector: string): boolean {
   return /^field:"?agent_/i.test(selector);
 }
 
+/** Attachment fields (`attachment:<file name>`): delivered as files, never as environment values. */
+export function isAttachment(f: FieldDescriptor): boolean {
+  return f.selector.startsWith('attachment:') || f.selector.startsWith('attachment#');
+}
+
+/** Regular fields first, then the attachments (stable within both groups). */
+export function groupFields(fields: FieldDescriptor[]): { fields: FieldDescriptor[]; attachments: FieldDescriptor[] } {
+  return { fields: fields.filter((f) => !isAttachment(f)), attachments: fields.filter(isAttachment) };
+}
+
 export function pickableFields(fields: FieldDescriptor[]): FieldDescriptor[] {
-  return fields.filter((f) => f.selector !== '*' && !isAgentField(f.selector));
+  const g = groupFields(fields.filter((f) => f.selector !== '*' && !isAgentField(f.selector)));
+  return [...g.fields, ...g.attachments];
 }
 
 /** Short type of a field for display (`secret` fields are marked, values are never shown). */
 export function fieldType(f: FieldDescriptor): string {
+  if (isAttachment(f)) return f.size != null ? `attachment, ${formatSize(f.size)}` : 'attachment';
   const base = f.linked_to ? `linked -> ${f.linked_to}` : f.selector.startsWith('field:') ? 'custom' : f.selector.replace(/\[\d+\]$/, '');
   return f.secret ? `${base}, secret` : base;
 }
 
 /** Human name of a field: card and identity fields carry a label (`Card number`), others show the selector. */
 export function fieldName(kind: string, f: FieldDescriptor): string {
+  if (isAttachment(f)) return f.label.replace(/^Attachment: /, '') || f.selector;
   return (kind === 'card' || kind === 'identity' || f.linked_to) && f.label ? f.label : f.selector;
 }
 

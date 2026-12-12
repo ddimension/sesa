@@ -72,6 +72,20 @@ The SDK pins `p521 = "=0.14.0"`, which is yanked on crates.io, so a fresh resolu
 
 The custom text fields `sesa_secret_id` and `sesa_inbox` are kept out of the item model: they are not listed in `ItemSummary`, not expanded by `*` and `field:sesa_*` is `Forbidden` (like `agent_*`); `meta_items()` returns their raw text with the item's folder and organization.
 
+<a id="attachments"></a>
+### Attachments (P2.11)
+
+`SdkBackend` implements `read_attachment` and `add_attachment` ([ADR 0014](adr/0014-attachments-and-file-delivery.md)):
+
+| Operation | API |
+|---|---|
+| list | `attachments` of the cipher in `/api/sync` (file name and size are encrypted/announced; `ItemSummary` carries name, size and attachment id only) |
+| download | `GET /api/ciphers/{id}/attachment/{aid}` returns a `url`; the encrypted blob is fetched from it; the announced size is checked against `[limits] attachment_max_bytes` before the download and the real size after it (`TooLarge`) |
+| decrypt | Bitwarden SDK `AttachmentsClient`: the attachment key (wrapped by the cipher key) decrypts the blob into a `Zeroizing<Vec<u8>>` |
+| upload | `POST /api/ciphers/{id}/attachment/v2` with the encrypted attachment key, the encrypted file name and the size, then a multipart `POST` of the encrypted blob to the returned upload URL; an attachment of the same name is replaced |
+
+Placement of agent-created attachments: the attachment is uploaded to the inbox item right away. Placing a NEW item moves the inbox item (same account) and keeps its attachment; across accounts the item is recreated and the attachment re-uploaded; placing into an EXISTING item uploads the attachment to the target item (replacing one of the same name) and deletes the staging item. Moving an item with attachments into an organization (re-encryption with the organization key, attachment keys wrapped by the new cipher key): not verified against org shares; depending on the server it may be refused or need re-sharing. Content is never logged.
+
 ## P2.9: quick unlock, device login, keyring
 
 - `export_user_key` / `unlock_with_user_key`: the SDK backend re-initialises crypto with `InitUserCryptoMethod::DecryptedKey`, re-syncs and rebuilds the cache. Tokens are kept across `lock()`; a token request happens only if the access token has expired.

@@ -18,6 +18,7 @@
     runSequential,
     selectionState,
     selectorLabel,
+    attachmentInfo,
     setIds,
     toggleId,
     type InboxFilters,
@@ -30,7 +31,8 @@
   let { api, store }: { api: Api; store: Store } = $props();
 
   let agents = $state<AgentInfo[]>([]);
-  let query = $state('');
+  // Screenshot harness (mock only): `&search=<text>` prefills the search box.
+  let query = $state(new URLSearchParams(location.search).has('mock') ? (new URLSearchParams(location.search).get('search') ?? '') : '');
   let filters = $state<InboxFilters>({ ...NO_FILTERS });
   let grouped = $state(true);
   let collapsed = $state(new Set<string>());
@@ -207,7 +209,8 @@
                 <td class="cut">
                   <div><span class="pill {e.kind === 'new' ? 'ok' : 'warn'}">{e.kind === 'new' ? 'new item' : 'existing item'}</span></div>
                   <div title={clean(e.kind === 'new' ? e.proposal?.name : e.target)}>{clean(e.kind === 'new' ? (e.proposal?.name ?? e.secret.item_name) : (e.target ?? ''))}</div>
-                  <div class="mono muted">{e.kind === 'new' ? selectorLabel(e.secret.selector) : `field ${selectorLabel(e.target_field ?? e.secret.selector)}`}{#if e.kind === 'new' && e.proposal?.fields?.length}{' · +'}{e.proposal.fields.length} field{e.proposal.fields.length === 1 ? '' : 's'}{/if}</div>
+                  <div class="mono muted">{e.kind === 'new' ? selectorLabel(e.secret.selector) : attachmentInfo(e) ? selectorLabel(e.target_field ?? e.secret.selector) : `field ${selectorLabel(e.target_field ?? e.secret.selector)}`}{#if e.kind === 'new' && e.proposal?.fields?.length}{' · +'}{e.proposal.fields.length} field{e.proposal.fields.length === 1 ? '' : 's'}{/if}</div>
+                  {#if attachmentInfo(e)}<div class="muted">{attachmentInfo(e)}</div>{/if}
                 </td>
                 <td><span class="pill {o.tone}" title={o.hint}>{o.label}</span>{#if o.tone === 'warn'}<div class="warnText" title={o.hint}>was in model context</div>{/if}</td>
                 <td class="cut" title={created(e)}>{created(e)}</td>

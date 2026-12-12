@@ -161,6 +161,7 @@ sesa run  --item A --map NETBOX_TOKEN=password --item B --map SWITCH_PASS=passwo
 sesa run  --pty ... -- CMD                                      # command on a pseudo terminal
 sesa run  --render app.conf.tpl[:app.conf] ... -- CMD --config '{{file:app.conf.tpl}}'
 sesa run  --item uri:https://netbox.example.org --map NETBOX_TOKEN=password -- CMD   # find the item by URL (P2.10b)
+sesa run  --item prod --file CERT=attachment:client.pem --file KEY=ssh.private_key -- curl --cert '{{file:CERT}}' --key '{{file:KEY}}' URL   # files (P2.11)
 sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
 sesa renew | sesa my-grants
 sesa secret new --name "switch admin" --username admin --uri https://sw1=host --purpose "switch admin password"   # sesa GENERATES the value
@@ -211,6 +212,48 @@ Never run `sesa run` inside `sesa run` (or `run_with_secrets`): the command of a
 
 `sesa run --pty -- CMD` runs CMD on a pseudo terminal: sesa's own stdin and stdout must be terminals (otherwise exit 2); the MCP server never uses a pty. CMD gets the slave as stdin/stdout/stderr and as controlling terminal (own session), the window size is copied and `SIGWINCH` is forwarded; sesa's terminal is put into raw mode and restored on every exit path (also after a panic or a signal). **stdout and stderr are merged** (a terminal has one output stream) and pass through the masker; what you type is passed on **unmasked** to CMD (the terminal echo of a typed secret is masked like any other output). The exit code is propagated. Only output mode `masked` works with `--pty`; `--no-mask` and the modes `exit-code-only`/`none` are errors (a terminal session would show the output). `sshpass -e ssh host` with `--pty` is the usual interactive use.
 
+#### `--file`: attachments and fields as files (P2.11, [ADR 0014](adr/0014-attachments-and-file-delivery.md))
+
+`--file NAME=selector` (repeatable; MCP: `file_mapping`) hands a field or an attachment to the command as a FILE instead of an environment value. Any selector works: `--file CERT=attachment:client.pem` (an attachment, quoted when the name has special characters: `attachment:"my file.pem"`; `attachment#<id>` by attachment id), `--file KEY=ssh.private_key`, `--file TOKEN=password`. Like `--map` it binds to the preceding `--item` (put the `--map` entries of an item before its `--file` entries). The command gets the environment variable NAME set to the PATH, and `{{file:NAME}}` in the command arguments is replaced by it (argv verbatim; a shell command string is shell-quoted) and inside `--render` templates (`{{file:NAME}}` inserts the path). The names of `--file` targets and `--render` files share the `{{file:NAME}}` namespace; names must be unique.
+
+| Flag | Meaning |
+|---|---|
+| `--file NAME=selector` | deliver the selector as a file; NAME is the environment variable and the placeholder name |
+| `--file-mode memfd\|fifo\|tmpfs` | how the content is handed over (default `memfd` on Linux, `tmpfs` elsewhere); see below |
+| `--file-max-reads N` | with `fifo`: how many readers may read the content one after another (default 1) |
+| `secret new --attach NAME=PATH` | store a file as an attachment (see [Creating secrets](#creating-secrets-sesa-secret)) |
+
+Attachments are **never** part of `--map`, `sesa get` or the environment: an attachment in plain `--map` is an error (`target X is an attachment: deliver it as a file with --file X=<selector>`), reveal is denied (`attachments can only be delivered to commands as files (sesa run --file), never revealed`), and an attachment larger than `[limits] attachment_max_bytes` (default 10 MiB, at most 16 MiB) stops the run with an error ending in `(raise [limits] attachment_max_bytes to allow it)`. `*` does not include attachments; they must be granted by name. Item pickers and `list_items` show attachments with name and size only.
+
+| | `memfd` (Linux default) | `fifo` | `tmpfs` |
+|---|---|---|---|
+| What it is | sealed anonymous in-memory file (`memfd_create`, sealed against write/shrink/grow after filling); path `/proc/self/fd/N` | named pipe in a private 0700 directory below `$XDG_RUNTIME_DIR/sesa/render/<random>/` written by a helper thread | 0600 file in the same kind of private directory |
+| Lifetime | the child process tree that inherited the descriptor | one read by default (`--file-max-reads`); unlinked after the last read, a later open fails instead of hanging | until the command ended (also when the child dies by signal; `sesa` forwards SIGINT/SIGTERM and cleans up); stale directories older than 1 h are swept at the next run (after a crash) |
+| Re-open / seek | yes | no (readers must come one after another) | yes |
+| Works through `sudo`, `su`, `env -i`-like fd-closing wrappers | no | yes (a path) | yes |
+| Other containers / namespaces | no | no (path not visible) unless the runtime dir is mounted | only with a bind mount of the file |
+| On disk | never | never (a pipe) | only on tmpfs (a warning is printed when `$XDG_RUNTIME_DIR` is not one) |
+| Visible to | processes of the same uid that can open `/proc/<pid>/fd/N` of the child, root | whoever opens it first (one reader) | every same-uid process and root while the command runs |
+
+Details: memfd clears `FD_CLOEXEC` only for the child (`pre_exec`), so the path is valid only inside the child process tree that inherited the descriptor: not after `sudo`/`su` or wrappers that close inherited descriptors, not in other containers or namespaces, and not when the tool itself closes inherited fds. Without `$XDG_RUNTIME_DIR` the private directory is `/dev/shm/sesa-<uid>` on Linux and a directory `sesa-<uid>` in the temp dir elsewhere, with a warning. Fifo and tmpfs files keep the attachment name when it is a plain name (the extension helps tools). `--pty` supports files too (memfd descriptors are inherited).
+
+**Tools that need a file path.** Environment variables are not enough for tools that want a path:
+
+```
+sesa run --item cluster --file KUBECONFIG=attachment:kubeconfig.yaml --reason R -- kubectl get pods     # KUBECONFIG=<path> is set
+sesa run --item cluster --file KC=attachment:kubeconfig.yaml -- kubectl --kubeconfig '{{file:KC}}' get pods
+sesa run --item api --file CERT=attachment:client.pem --file KEY=attachment:client.key -- curl --cert '{{file:CERT}}' --key '{{file:KEY}}' https://api.example.org
+sesa run --item deploy --file ID=ssh.private_key --file-mode tmpfs -- ssh -i '{{file:ID}}' host
+sesa run --item pgp --file K=attachment:key.asc -- gpg --import '{{file:K}}'
+```
+
+- `kubectl`: `KUBECONFIG` env or `--kubeconfig`; memfd is fine.
+- `curl --cert/--key`: curl may read a file more than once, so use `memfd` or `tmpfs`, not `fifo`.
+- `ssh -i`: OpenSSH insists on mode 0600 and ownership by the user; `/proc/self/fd/N` of a memfd works in most versions; if not, use `--file-mode tmpfs`. ssh may read the key more than once, so `fifo` is unsuitable.
+- `gpg --import`, `openssl ... -in`: memfd or tmpfs; `fifo` only for tools that read exactly once.
+- `docker` / `podman`: the container does not see `/proc/self/fd` of the host; pass the content by environment variable where the image supports it, or bind-mount the `tmpfs` file (`-v '{{file:KEY}}:/key:ro'`).
+- `sudo` closes inherited descriptors: use `--file-mode tmpfs` (or run only the tool that needs the secret under sesa, not `sudo` itself).
+
 #### `--render`: config files with secrets
 
 `--render TEMPLATE[:TARGET]` (repeatable; MCP: `files: [{template, target?}]`) renders a template into a private file for the command. Template syntax: `{{ NAME }}` with an optional filter `{{ NAME | json|yaml|shell|url }}` (`json` JSON string literal, `yaml` double-quoted scalar, `shell` POSIX single quoting, `url` percent-encoding); `{{{{` and `}}}}` are literal `{{` and `}}`. NAME must be one of the environment targets of the request, otherwise the run stops before spawning (the error names the template, line and NAME, never a value). The file is created in `$XDG_RUNTIME_DIR/sesa/render/<random>/` (directory 0700, file 0600; sesa refuses to run without `XDG_RUNTIME_DIR` and warns if it is not a tmpfs). `{{file:NAME}}` in the command line (NAME = template file name, or the file name of TARGET) is replaced by the rendered path; this is plain text substitution, not shell expansion. With `TARGET` a symlink is created there (relative to the working directory) pointing to the rendered file; an existing regular file or foreign symlink is never overwritten, a stale link of sesa's own is replaced. File, directory and symlink are removed when the command ends (normal and non-zero exit, timeout, SIGINT/SIGTERM, panic); at startup sesa also removes render directories older than one hour that belong to the user. The approval shows `renders N file(s): <template names>` and the audit log records template names only. Rendered files contain the values in plain text for the lifetime of the command: they are not masked, so a command that prints the file shows it unmasked in encoded forms the masker does not know (see the threat model).
@@ -240,6 +283,7 @@ Child output is filtered through the masker (`sesa_client::masker`, reused by th
 - matches split across read chunks are found. **Hold-back rule:** only the trailing bytes of a chunk that are a proper prefix of some secret pattern (usually none) are withheld until the next chunk or end of stream; a prompt such as `Password: ` is therefore shown immediately. If output literally ends in such a prefix it appears with the next output or at EOF (masked if it was a secret, unchanged otherwise);
 - stdout and stderr are pumped by separate concurrent tasks (64 KiB reads, one flush per written chunk); with `--no-mask` the child inherits the file descriptors directly. `exit-code-only`/`none` skip masking and just drain the output; MCP capture stops masking once the cap is reached (the rest is drained);
 - values shorter than 4 characters are not masked (a warning is printed once); encodings with a stable core shorter than 8 characters are skipped;
+- attachments (P2.11): the content of a text attachment is masked (valid UTF-8, no control characters other than tab/CR/LF, at most 64 KiB): every non-empty line of at least 8 characters becomes a pattern, so a printed PEM line is concealed. Binary or larger attachments are NOT masked at all. A text field delivered with `--file` is masked like any environment value;
 - limits: reversed, partial, otherwise transformed or file-written output is not caught. Masking is a guard against accidental leakage, not a boundary (see the [threat model](security/threat-model.md)). `--no-mask` disables it.
 
 ### Creating secrets (`sesa secret`)
@@ -254,6 +298,7 @@ Child output is filtered through the masker (`sesa_client::masker`, reused by th
 | `--purpose TEXT` | what it is for (inbox, audit, item) |
 | `--account A`, `--org O`, `--collection C` (repeatable), `--folder F` | placement hints for the approver |
 | `--gen password\|passphrase\|hex\|base64\|uuid` | generator (default `password`, preset `strong_shell_safe`: 32 chars, `@%+=_-.,:` symbols, no ambiguous characters, every class present, never starting with `-`). `--gen password:PRESET` or `--preset PRESET` (`strong_shell_safe`, `strong` = symbols `!@#$%^&*`, `config_safe` = `_-.`, `alnum`); overrides: `--length` (8-128, default 32), `--symbols SET` (`none`, `bitwarden`, `shell_safe`, `config_safe`, `custom:CHARS`), `--no-lower`, `--no-upper`, `--no-digits`, `--avoid-ambiguous`, `--min-lower/--min-upper/--min-digits/--min-symbols N`, `--no-require-each-class`; passphrase: `--words` (3-20, default 5), `--separator`, `--capitalize`, `--number`; hex/base64: `--bytes` (8-1024, default 32) |
+| `--attach NAME=PATH` | store the file PATH as an ATTACHMENT called NAME instead of a field (binary safe, at most `[limits] attachment_max_bytes`; excludes `--value-stdin`/`--value-file`/`--gen`); with `--name X` a new item, with `--existing ITEM` an attachment of that item (an attachment of the same name is replaced). The content goes straight from the file to the daemon and is uploaded to the inbox item at once; an automatic grant on `attachment:NAME` exists, so `sesa run --secret ID --file CERT=attachment:NAME -- CMD` works immediately |
 | `--value-stdin` | use a value read from stdin instead (allowed, flagged `agent-supplied (seen by model)` in the inbox and audit, warning on stderr; discouraged) |
 
 It prints `secret_id`, `grant_id`, `status` (`inbox`), the field and the origin. The grant for the creating agent is created automatically (unlimited, masked output), so `sesa run --secret SECRET_ID --map NAME -- CMD` or `sesa run --grant GRANT_ID -- CMD` work immediately and keep working after the entry was placed or the item renamed/moved. `--secret ID` binds to the following `--map` (just the variable name, default `SECRET`) like `--item`; it can be repeated and mixed with `--item`/`--grant`. `sesa secret list` shows the agent's own secrets with status `inbox`/`placed`. A secret whose `sesa_secret_id` line was deleted in Vaultwarden answers `unknown_secret`.

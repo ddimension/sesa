@@ -33,6 +33,8 @@ One instance per account; the daemon holds `Box<dyn VaultBackend>` (object safe 
 
 P2.7a additions (all default to `Unsupported`; `Capabilities.create_items`): `meta_items()` (items with `sesa_secret_id`/`sesa_inbox`: raw field text, folder, org), `list_folders`, `create_folder(name)`, `list_orgs`, `list_collections` (with `writable`), `create_item(CreateItem)` (personal item; secret value, non-secret fields, meta fields, folder), `update_item(id, UpdateItem)`, `write_secret_field(id, selector, value)` (add/overwrite `password`/`username`/`totp`/`notes`/`field:<name>` hidden; replaced password or hidden value goes to the password history; reserved names `Forbidden`), `set_meta_field(id, name, Option<value>)` (`sesa_secret_id`/`sesa_inbox` text fields), `move_item(id, MoveItem{org?, collections, folder: None=unchanged\|Some(None)=no folder\|Some(Some(id))})` (org: SDK share, re-encrypts with the org key), `read_proposal(id)` (non-secret data as `NewItemSpec`), `delete_item_permanent(id)` (not trash). `read_fields` never returns `sesa_secret_id`/`sesa_inbox` (`FieldSelector::touches_agent_field` is true for them; `*` skips them).
 
+P2.11 additions (default `Unsupported`): `read_attachment(item, selector, max_bytes) -> Zeroizing<Vec<u8>>` (selector `attachment:<name>` or `attachment#<id>`; decrypted into zeroizing memory; `max_bytes` is checked against the announced size before the download and against the real size after it, never logged) and `add_attachment(item, file_name, content)` (upload with a fresh attachment key; an attachment of the same name is replaced). `CreateItem` can carry an attachment selector as its secret target: the item is created first, then `add_attachment` uploads the content. Errors add `TooLarge{field, size, max}` (see [ADR 0014](../adr/0014-attachments-and-file-delivery.md)).
+
 Errors: `NotUnlocked, NotFound` (item only)`, FieldUnavailable{field, reason: Missing|Empty}` (item exists, field absent or empty string; message never contains values)`, Ambiguous, Forbidden, Conflict, TwoFactorRequired, Auth, Network, RateLimited{retry_after}, Unsupported, Internal`.
 
 `ItemSummary.fields` (and `*` expansion) list only non-empty fields, so pickers and `suggest_mapping` offer usable fields only. `sesad` reports `FieldUnavailable` on access as `AccessDenied` with `field "<selector>" is empty|does not exist on item "<item name>"`. Before any approval, `sesad` checks every mapped selector against `ItemSummary.fields` and denies immediately with `field "<selector>" is empty or does not exist on item "<name>"`.
@@ -43,7 +45,7 @@ The mock (`sesa_backend::mock`, feature `mock`) offers `MockBackend` with `MockI
 
 ## Protocol (sesa-ipc `proto`)
 
-Framing: `u32` big-endian length + JSON, maximum 1 MiB. `PROTOCOL_VERSION = 2` (the daemon accepts 1 and 2; version 2 adds the Ed25519 handshake).
+Framing: `u32` big-endian length + JSON, maximum 32 MiB (`MAX_FRAME_LEN`; 1 MiB before P2.11, raised so that a base64 attachment of up to `MAX_ATTACHMENT_BYTES` = 16 MiB fits). `PROTOCOL_VERSION = 2` (the daemon accepts 1 and 2; version 2 adds the Ed25519 handshake).
 Handshake: `ClientHello { version, client: cli|mcp|gui|web|relay, auth: agent_token{token} | approver{secret} | pairing{display_name} | ed25519{agent_id} }` answered by `HelloReply: accepted{version, role} | rejected{code, message} | challenge{challenge}`; for `ed25519` (v2 only) the server sends `challenge{challenge: base64 of 32 random bytes}`, the client answers with the frame `ClientProof{signature: base64}` over `"sesa-auth-v1" || challenge || socket inode (u64 BE)`, then the server sends `accepted` or `rejected{unauthorized}` (see [agent-auth.md](../agent-auth.md)); role is `agent{agent_id}`, `approver` or `pairing`.
 After that: `RequestEnvelope { id, body }` from the client; the server sends `ServerMessage`: `response{id, body}` or `event{...}`.
 Secrets cross the wire as `SecretValue` (the only serializer of secret strings; `Debug` is redacted).
@@ -120,7 +122,9 @@ selector  = "username" | "password" | "totp" | "notes"
           | "card.number" | "card.code" | "card.cardholder" | "card.brand"
           | "card.exp_month" | "card.exp_year" | "card.expiry"   (* "card.holder" is an alias, normalized to card.cardholder *)
           | "identity." idfield             (* FieldSelector::Identity(IdentityField), P2.10b *)
-          | "*" ;                           (* all fields except agent_* *)
+          | "attachment:" name              (* attachment by file name, P2.11; quoted when the name has special characters, e.g. attachment:"my file.pem" *)
+          | "attachment#" id                 (* attachment by Vaultwarden attachment id *)
+          | "*" ;                           (* all fields except agent_* and attachments *)
 idfield   = "title" | "first_name" | "middle_name" | "last_name" | "address1" | "address2" | "address3"
           | "city" | "state" | "postal_code" | "country" | "company" | "email" | "phone"
           | "ssn" | "username" | "passport_number" | "license_number" ;
@@ -145,6 +149,8 @@ Segments are percent-encoded except `A-Za-z0-9-._~`. A name that looks like a UU
 
 Reference forms accepted wherever an agent names an item (`access.item`, parts, `run_with_secrets`, `request_access`): `vw://...` / UUID / name (above), `secret:<id>` (P2.7a) and `uri:<url-or-host>` (P2.10b). `uri:` is parsed by `sesa_core::uri_match::parse_uri_ref` / `UriQuery::parse`: trimmed, at most 2048 characters, a missing scheme means `https`, `host`, `host:port`, `//host/path` and full URLs work, IDN hosts become punycode; empty or unparsable input is an error "invalid URI reference".
 
+Mapping and files (P2.11): `attachment:` and `attachment#` selectors are valid only as `--file NAME=selector` / MCP `file_mapping` entries (same `NAME=selector` grammar as `mapping`; any other selector such as `password` or `ssh.private_key` is allowed there too and is delivered as a file). An attachment in a plain mapping is an error (`target X is an attachment: deliver it as a file with --file X=<selector>`). `*` never covers attachments: they must be granted by name (a grant holding `attachment:<name>` covers exactly that attachment; the grant mirror line shows `attachment:<name>`). Attachment targets get suggested names from `sesa_core::mapping::attachment_target_suffix`: `client.pem` -> `CLIENT_CERT_FILE`, `tls.key` -> `TLS_KEY_FILE`, `bundle.p12` -> `BUNDLE_PKCS12_FILE`, `*.kubeconfig` -> `KUBECONFIG`, `id_*` -> `..._SSH_KEY_FILE`, other -> `<STEM>_FILE`; with an item prefix the auto target is e.g. `PROD_CLIENT_CERT_FILE`.
+
 ## Config schema (`config.toml`)
 
 See `docs/examples/config.toml`. Unknown keys are rejected.
@@ -157,6 +163,7 @@ See `docs/examples/config.toml`. Unknown keys are rejected.
 | `[mirror]` | `enabled` (true), `on_revoke` = `status`\|`remove`, `throttle_secs` (default: agent renew interval) |
 | `[inbox]` (P2.7a) | `account` (default: default account; must be a configured account; its PERSONAL vault holds the folder `sesa inbox`), `max_open_per_agent` (default 20) |
 | `[ssh_agent]` (P2.10) | `enabled` (false), `socket` (default `ssh-agent.sock` in the directory of the daemon socket), `expose` = `granted` (default)\|`all_in_scope`\|`list`, `keys` (item references, for `list`), `known_hosts` (files; default `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`) |
+| `[limits]` (P2.11) | `attachment_max_bytes` (default 10485760 = 10 MiB, valid 1..16 MiB = 16777216; larger attachments are refused with an error naming the limit) |
 | `[paths]` | `state_dir`, `socket` |
 
 Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/sesa/`, socket `$XDG_RUNTIME_DIR/sesa/sesad.sock` (fallback `<state>/run/sesad.sock`). Validation: unique ids, account to existing instance, `sso` auth needs `sso = true`, at most one default account, valid policy bounds.
@@ -228,3 +235,16 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - **Events and audit.** `Event::UnlockNeeded { account, reason }` (see above; also starts `sesa-gui` when no approver listens). Audit kind `ssh_sign` with `detail = "outcome=<signed|denied|timed_out|unknown_key|denied_by_policy|<error>> fingerprint=... host=... hostkey=... kind=... [namespace=...]"`, item = key name. Grants, approvals, revocations are audited as for other grants.
 - **Mirror.** The grant's field shows `fields: SSH_SIGN=ssh.sign` and, when a host pattern is set, `command: ssh-sign ...` ([grant-field-format.md](../grant-field-format.md)).
 - `Config::ssh_socket(daemon_socket)` resolves the socket path; `sesa ssh-agent env` uses it without a daemon. Decision: [ADR 0012](../adr/0012-ssh-agent.md).
+
+## Attachments and file delivery (P2.11, additive, protocol stays v2)
+
+Details and rationale: [ADR 0014](../adr/0014-attachments-and-file-delivery.md).
+
+- Selectors `FieldSelector::Attachment(name)` and `FieldSelector::AttachmentId(id)` (`is_attachment()`); not part of `*`; covered by a grant only by name.
+- `FieldDescriptor.size: Option<u64>` (additive): size of an attachment in bytes (label "Attachment: <name>"); never content. `AttachmentMeta.id` carries the Vaultwarden attachment id; `InboxEntry.attachment_size` the size of an agent-created attachment. `list_items` lists attachment names and sizes.
+- `AccessGranted.values` carries the attachment as base64 inside the usual `SecretValue`; `AccessGranted.binary: Vec<String>` lists the target names whose value is base64 of binary content (the client decodes them into `Zeroizing` buffers; absent = empty). `CreateSecret.binary: bool` (additive) marks a value as base64 binary (used by `attachment`, `value_file` bytes and `generate`).
+- Reveal mode (`sesa get`, `access{mode: reveal}`) is denied for attachments: `attachments can only be delivered to commands as files (sesa run --file), never revealed`. An attachment larger than `[limits] attachment_max_bytes` is refused with `<error> (raise [limits] attachment_max_bytes to allow it)` (`BackendError::TooLarge`).
+- Client side: `sesa_client::exec` splits the targets into environment values and `Injection` files (`file_targets`); `sesa_render::files::FileDelivery` (memfd, fifo, tmpfs) creates the files and the child gets NAME=path in its environment; `{{file:NAME}}` in the command (argv verbatim; shell command strings shell-quoted) and in `--render` templates is replaced by the path. File targets and `--render` files share the `{{file:NAME}}` namespace. `sesa_client::masker::attachment_patterns` derives mask patterns from text attachments.
+- Creation: `create_secret` with an attachment target (`target` selector `attachment:<name>`, `binary: true`, content base64 in the value) uploads the attachment to the inbox item at once and creates the automatic grant on `attachment:<name>`; `inbox_place` moves/recreates/uploads as described in [vaultwarden-backends.md](../vaultwarden-backends.md#attachments).
+- Memory: `sesa_ipc::secmem::LockedBytes` (`Zeroizing<Vec<u8>>` plus best-effort `mlock`; `EPERM`/`ENOMEM` only logged at debug level).
+

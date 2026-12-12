@@ -39,6 +39,22 @@ pub fn auto_mapping(item: &ItemSummary, prefix: Option<&str>) -> Res<Mapping> {
 }
 
 /// Short type label of an item kind (`login`, `card`, ...).
+/// `1.2 KiB` style size.
+pub fn human_size(n: u64) -> String {
+    const U: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
+}
+
 pub fn kind_label(k: sesa_client::ItemKind) -> &'static str {
     use sesa_client::ItemKind::*;
     match k {
@@ -160,8 +176,11 @@ pub fn choose_fields(item: &ItemSummary, preselect: &[FieldSelector]) -> Res<Vec
         .filter(|f| sels.contains(&f.selector))
         .map(|f| {
             format!(
-                "{}  ({}){}",
+                "{}{}  ({}){}",
                 f.label,
+                f.size
+                    .map(|n| format!(" [{}]", human_size(n)))
+                    .unwrap_or_default(),
                 f.selector,
                 if f.secret { "  [secret]" } else { "" }
             )
@@ -238,6 +257,7 @@ mod tests {
 
     fn li(name: &str, account: &str, id: u128) -> ListedItem {
         let f = |selector, label: &str, secret| FieldDescriptor {
+            size: None,
             selector,
             label: label.into(),
             secret,

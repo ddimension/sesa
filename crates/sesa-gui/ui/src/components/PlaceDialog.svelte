@@ -14,6 +14,7 @@
     originInfo,
     optionsFor,
     selectorLabel,
+    attachmentInfo,
     validateForm,
     type PlaceForm,
   } from '../lib/inbox';
@@ -109,7 +110,7 @@
       <dt>Origin</dt><dd><span class="pill {origin.tone}">{origin.label}</span> <span class:warnText={origin.tone === 'warn'} class="muted">{origin.hint}</span></dd>
       <dt>Secret</dt>
       <dd>
-        <span class="mono">{selectorLabel(e.secret.selector)}</span> <span class="muted">(value hidden)</span><br />
+        <span class="mono">{selectorLabel(e.secret.selector)}</span> <span class="muted">({attachmentInfo(e) ? `${attachmentInfo(e)}, content hidden` : 'value hidden'})</span><br />
         <span class="mono muted" title="secret_id">{e.secret.secret_id}</span>
       </dd>
     </dl>

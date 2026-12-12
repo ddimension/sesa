@@ -160,6 +160,8 @@
       ctx = c;
       renewText = formatSecs(c.renew_secs);
       rows = initRows(c.selectors, c.requested, c.suggested);
+      // Screenshot harness (mock only): `&editor` opens the field editor.
+      if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('editor')) showEditor = true;
     } catch (e) {
       error = String(e);
     }
@@ -523,7 +525,7 @@
           {#if rows.length === 0}
             <p class="muted">The item's fields are not available; the requested mapping is used as is.</p>
           {:else}
-            <MappingEditor bind:rows />
+            <MappingEditor bind:rows fields={ctx?.item?.item.fields} />
           {/if}
         </details>
       {/if}

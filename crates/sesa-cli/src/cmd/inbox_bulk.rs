@@ -640,6 +640,7 @@ mod tests {
                 fields: vec![],
                 hints: Default::default(),
             }),
+            attachment_size: None,
         }
     }
 

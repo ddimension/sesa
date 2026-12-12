@@ -4237,6 +4237,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4312,6 +4313,7 @@ dependencies = [
 name = "sesa-ipc"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "libc",
  "secrecy",
@@ -4321,6 +4323,7 @@ dependencies = [
  "sesa-core",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
  "zeroize",
 ]
@@ -4340,6 +4343,7 @@ dependencies = [
  "libc",
  "rand 0.9.5",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

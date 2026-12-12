@@ -44,7 +44,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -208,9 +208,9 @@ function pending(kind: MockKind): PendingApproval {
   const k: PendingKind = {
     type: 'access',
     agent_id: '0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
-    item: 'vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
-    item_display: LONG_NAME,
-    mapping: 'PGUSER=username,PGPASSWORD=password,PGHOST=field:db_host_primary_eu_central,PGSSLCERT=field:client_certificate_pem_base64',
+    item: `vw://vault.example.invalid/personal-account-with-long-id/personal/${kind === 'attach' ? 'att-1' : '0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10'}`,
+    item_display: kind === 'attach' ? 'TLS client material (mutual TLS)' : LONG_NAME,
+    mapping: kind === 'attach' ? 'PGSSLCERT=attachment:client.pem,PGSSLROOTCERT=attachment:ca-bundle.pem,PGUSER=username' : 'PGUSER=username,PGPASSWORD=password,PGHOST=field:db_host_primary_eu_central,PGSSLCERT=field:client_certificate_pem_base64',
     reason: 'Nightly export of the customer table to the analytics bucket; the job failed twice yesterday and I need to rerun it with the corrected date range. '.repeat(2),
     mode: kind === 'reveal' ? 'reveal' : 'exec',
     why,
@@ -272,6 +272,17 @@ const IDENTITY = mkItem('id-1', 'Alex Example (identity)', 'identity', [
   fld('identity.ssn', 'Social Security number', true),
   fld('identity.passport_number', 'Passport number', true),
 ]);
+const att = (name: string, size: number): FieldDescriptor => ({ selector: `attachment:${name}`, label: `Attachment: ${name}`, secret: true, size });
+const LONG_ATT = 'production-wildcard-certificate-chain-for-the-customer-analytics-warehouse-cluster-2026-q4-renewal.pem';
+// An item with attachments (P2.11): regular fields first, then client.pem, ca-bundle.pem, a binary keystore and a long file name.
+const ATT_ITEM = mkItem('att-1', 'TLS client material (mutual TLS)', 'login', [
+  fld('username'),
+  fld('password', 'password', true),
+  att('client.pem', 1229),
+  att('ca-bundle.pem', 3482),
+  att('keystore.p12', 2150),
+  att(LONG_ATT, 18432),
+]);
 const NOTE = mkItem('note-1', 'Recovery codes', 'secure_note', [fld('notes', 'notes', true)]);
 
 function context(kind: MockKind): ApprovalContext {
@@ -280,6 +291,14 @@ function context(kind: MockKind): ApprovalContext {
     return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, reprompt: false };
   }
   if (kind === 'pick' || kind === 'multi' || kind === 'pickuri') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
+  if (kind === 'attach') {
+    const requested = [
+      { target: 'PGSSLCERT', selector: 'attachment:client.pem' },
+      { target: 'PGSSLROOTCERT', selector: 'attachment:ca-bundle.pem' },
+      { target: 'PGUSER', selector: 'username' },
+    ];
+    return { item: ATT_ITEM, selectors: ATT_ITEM.item.fields.map((f) => f.selector), requested, suggested: ATT_ITEM.item.fields.map((f) => ({ target: autoTarget('TLS client material (mutual TLS)', f.selector), selector: f.selector })), renew_secs: 3600, reprompt: false };
+  }
   const requested = [
     { target: 'PGUSER', selector: 'username' },
     { target: 'PGPASSWORD', selector: 'password' },
@@ -401,6 +420,16 @@ const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
   command_pattern: i < 4 ? VARIANT_PATTERNS[i] : i % 2 ? LONG_CMD.slice(0, 120) + '*' : null,
 }));
 
+// A grant with attachments (P2.11), for the edit dialog.
+GRANTS.push({
+  ...GRANTS[0],
+  id: 'grant-12',
+  item: { item_ref: 'vw://vault.example.invalid/personal-account-with-long-id/personal/att-1', display_name: 'TLS client material (mutual TLS)' },
+  mapping: 'PGSSLCERT=attachment:client.pem,PGSSLROOTCERT=attachment:ca-bundle.pem,PGUSER=username',
+  status: 'active',
+  command_pattern: 'psql *',
+});
+
 // An ssh signing grant, limited to one host (ADR 0012).
 Object.assign(GRANTS[7], {
   item: { item_ref: `vw://vault.example.invalid/personal-account-with-long-id/personal/${SSH_ITEM_ID}`, display_name: 'Deploy key for the production database cluster' },
@@ -464,7 +493,7 @@ const SETTINGS: SettingsView = {
 // --- inbox (P2.7b): all variants, placement options with a read-only collection ---------------
 const SW_ACCOUNT = 'personal-account-with-long-id';
 const sec = (n: number, selector: string, origin: InboxEntry['secret']['origin'], item_name: string, purpose: string) => ({
-  secret_id: `0190aa00-0000-7000-8000-00000000000${n}`,
+  secret_id: `0190aa00-0000-7000-8000-${String(n).padStart(12, '0')}`,
   selector,
   account: SW_ACCOUNT,
   item_id: `inbox-item-${n}`,
@@ -472,7 +501,7 @@ const sec = (n: number, selector: string, origin: InboxEntry['secret']['origin']
   status: 'inbox' as const,
   origin,
   purpose,
-  created: `2026-12-10T0${n}:15:00Z by ${n === 1 ? 'claude-code@customer-analytics-platform' : 'agent-' + n}`,
+  created: `2026-12-10T${String(n).padStart(2, '0')}:15:00Z by ${n === 1 ? 'claude-code@customer-analytics-platform' : 'agent-' + n}`,
   grant_id: `grant-${n}`,
 });
 const INBOX_ENTRIES = (): InboxEntry[] => [
@@ -560,6 +589,24 @@ const INBOX_ENTRIES = (): InboxEntry[] => [
     hints: { account: 'work', org: 'Work Org', collections: ['Shared logins'], folder: 'Work logins' },
     proposal: { name: 'Monitoring API key', kind: 'login', uris: [], hints: { account: 'work', org: 'Work Org', collections: ['Shared logins'], folder: 'Work logins' } },
   },
+  {
+    secret: { ...sec(10, 'attachment:client.pem', 'captured', 'TLS client material (mutual TLS) / client.pem', 'Client certificate issued by the internal CA for the mutual-TLS database connection.'), item_id: 'att-1' },
+    kind: 'existing',
+    agent_id: AGENTS[2].id,
+    agent_name: AGENTS[2].display_name,
+    target: 'TLS client material (mutual TLS) / client.pem',
+    target_item: `vw://vault.example.invalid/${SW_ACCOUNT}/personal/att-1`,
+    target_field: 'attachment:client.pem',
+    attachment_size: 1229,
+  },
+  {
+    secret: { ...sec(11, `attachment:${LONG_ATT}`, 'generated', 'Warehouse wildcard certificate bundle', 'Renewed wildcard certificate chain for the warehouse cluster, generated by the ACME client.'), item_id: 'inbox-item-11' },
+    kind: 'new',
+    agent_id: AGENTS[0].id,
+    agent_name: AGENTS[0].display_name,
+    proposal: { name: 'Warehouse wildcard certificate bundle', kind: 'secure_note', uris: [] },
+    attachment_size: 18432,
+  },
 ];
 const PLACEMENTS: AccountPlacements[] = [
   {
@@ -628,12 +675,12 @@ export class MockApi implements Api {
       const all = await this.listItems();
       return all.slice(0, 3).concat(all.filter((x) => x.item.id === 'nb-1'));
     }
-    const ids = [...new Set(GRANTS.map((g) => g.item.item_ref.split('/').pop()!))];
+    const ids = [...new Set(GRANTS.map((g) => g.item.item_ref.split('/').pop()!))].filter((id) => id !== ATT_ITEM.item.id);
     const out: ListedItem[] = Array.from({ length: 14 }, (_, i) => ({
       account: i < ids.length ? ITEM.account : SERVERS.accounts[i % 2].id,
       item: { ...ITEM.item, id: i < ids.length ? ids[i] : `item-${i}`, name: i % 3 === 0 ? LONG_NAME : `Item number ${i}` },
     }));
-    out.push(NB_PROD, NB_STAGING, NB_LINKED, NOT_A_CANDIDATE, CARD, IDENTITY, NOTE);
+    out.push(NB_PROD, NB_STAGING, NB_LINKED, NOT_A_CANDIDATE, CARD, IDENTITY, NOTE, ATT_ITEM);
     return out;
   };
   lock = async (): Promise<void> => {};

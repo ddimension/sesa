@@ -107,6 +107,38 @@ export function envSlug(s: string): string {
   return /^[0-9]/.test(out) ? `_${out}` : out;
 }
 
+/** True for `attachment:<file name>` and `attachment#<id>` selectors (delivered as files, never as values). */
+export function isAttachmentSelector(sel: string): boolean {
+  return sel.startsWith('attachment:') || sel.startsWith('attachment#');
+}
+
+/** File name of an `attachment:<name>` selector (quotes removed); `null` for other selectors. */
+export function attachmentName(sel: string): string | null {
+  if (!sel.startsWith('attachment:')) return null;
+  const rest = sel.slice('attachment:'.length);
+  if (rest.startsWith('"') && rest.endsWith('"') && rest.length >= 2) return rest.slice(1, -1).replace(/\\(.)/g, '$1');
+  return rest;
+}
+
+/** Mirror of `sesa_core::mapping::attachment_target_suffix` (the real GUI asks the Rust core; this is for the mock and tests). */
+export function attachmentSuffix(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [lower.slice(0, dot), lower.slice(dot + 1)] : [lower, ''];
+  if (lower.includes('kubeconfig') || lower.includes('kube.config')) return 'KUBECONFIG';
+  const slug = envSlug(stem);
+  let kind = 'FILE';
+  if (['pem', 'crt', 'cer', 'der', 'cert'].includes(ext)) kind = stem.includes('key') ? 'KEY_FILE' : 'CERT_FILE';
+  else if (ext === 'key') kind = 'KEY_FILE';
+  else if (ext === 'p12' || ext === 'pfx') kind = 'PKCS12_FILE';
+  else if (ext === 'ppk') kind = 'SSH_KEY_FILE';
+  else if (['gpg', 'asc', 'pgp'].includes(ext)) kind = 'GPG_FILE';
+  else if (ext === '' && stem.startsWith('id_')) kind = 'SSH_KEY_FILE';
+  if (slug === '') return kind;
+  if (kind.startsWith(slug)) return kind;
+  return `${slug}_${kind}`;
+}
+
 /** Conventional target-name suffix of a selector (`password` -> `PASS`, `card.number` -> `CARD_NUMBER`). */
 export function selectorSuffix(sel: string): string {
   const card = normalizeCardIdentitySelector(sel);
@@ -119,6 +151,9 @@ export function selectorSuffix(sel: string): string {
   if (fixed[sel]) return fixed[sel];
   const uri = /^uri(?:\[(\d+)\])?$/.exec(sel);
   if (uri) return !uri[1] || uri[1] === '0' ? 'URI' : `URI_${uri[1]}`;
+  const att = attachmentName(sel);
+  if (att !== null) return attachmentSuffix(att);
+  if (sel.startsWith('attachment#')) return `FILE_${envSlug(sel.slice(11))}`;
   if (sel.startsWith('field:')) return envSlug(sel.slice(6).replace(/^"|"$/g, ''));
   return envSlug(sel);
 }

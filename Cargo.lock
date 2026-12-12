@@ -4601,6 +4601,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4722,6 +4723,7 @@ dependencies = [
 name = "sesa-ipc"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "libc",
  "secrecy",
@@ -4732,6 +4734,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
  "zeroize",
 ]
@@ -4768,6 +4771,7 @@ dependencies = [
  "rand 0.9.5",
  "tempfile",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

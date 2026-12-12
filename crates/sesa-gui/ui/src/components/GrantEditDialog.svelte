@@ -23,6 +23,7 @@
   let confirmUnlimited = $state(false);
   let rows = $state<Row[]>([]);
   let fieldsKnown = $state(false);
+  let itemFields = $state<import('../lib/types').FieldDescriptor[] | undefined>(undefined);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
@@ -50,6 +51,7 @@
       } catch {
         /* suggestions are optional */
       }
+      itemFields = found.item.fields;
       rows = initRows(selectors, parseMapping(g.mapping), suggested);
       fieldsKnown = true;
     } catch {
@@ -134,7 +136,7 @@
           <span class="mono">ssh.sign</span>
           <span class="muted">Signing with the SSH key (no value is released). The fields cannot be edited; the pattern below restricts the host (<span class="mono">ssh-sign &lt;host&gt; &lt;host key&gt;</span>, empty = any host).</span>
         {:else if fieldsKnown && rows.length > 0}
-          <MappingEditor bind:rows />
+          <MappingEditor bind:rows fields={itemFields} />
         {:else}
           <input type="text" class="mono" aria-label="Mapping" bind:value={form.mapping} placeholder="TARGET=selector,..." />
           <span class="muted">The item's fields are not available; the mapping is validated by the daemon.</span>
