@@ -1,0 +1,25 @@
+//! Async client for `sesad`: connection, request/response correlation, event stream, typed
+//! request methods, path/token resolution and the output [`masker`].
+//!
+//! Used by the `sesa` CLI and the MCP server. Secrets are only exposed where a method hands
+//! out [`SecretValue`]s the caller asked for.
+
+pub mod client;
+pub mod error;
+pub mod exec;
+pub mod masker;
+pub mod paths;
+pub mod profile;
+pub mod sys;
+pub mod token;
+
+pub use client::{
+    AccessOutcome, AccessParams, Client, DecideParams, LoginStream, PairOutcome, ResponseStream,
+};
+pub use error::{Error, Result};
+pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};
+pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};
+
+// Re-exports so dependents need only this crate for the wire types.
+pub use sesa_backend::{BackendStatus, ItemSummary};
+pub use sesa_ipc::proto::{self, Event, Request, Response, Role, SecretValue};

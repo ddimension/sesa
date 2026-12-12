@@ -1,0 +1,387 @@
+//! Configuration (`config.toml`) and XDG default locations.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{AccountId, InstanceId};
+use crate::policy::{Policy, PolicyError};
+
+/// Error loading or validating the configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid TOML: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("duplicate instance id `{0}`")]
+    DuplicateInstance(String),
+    #[error("duplicate account id `{0}`")]
+    DuplicateAccount(String),
+    #[error("account `{account}` refers to unknown instance `{instance}`")]
+    UnknownInstance { account: String, instance: String },
+    #[error("account `{0}` uses SSO but its instance has sso = false")]
+    SsoNotEnabled(String),
+    #[error("more than one default account")]
+    MultipleDefaults,
+    #[error("instance `{0}`: url must start with http:// or https://")]
+    BadUrl(String),
+    #[error("invalid policy: {0}")]
+    Policy(#[from] PolicyError),
+    #[error("neither $HOME nor an XDG variable is set")]
+    NoHome,
+}
+
+/// Login method of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    Sso,
+    Password,
+    ApiKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceConfig {
+    pub id: InstanceId,
+    pub url: String,
+    #[serde(default)]
+    pub sso: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConfig {
+    #[serde(alias = "alias")]
+    pub id: AccountId,
+    pub instance: InstanceId,
+    pub email: String,
+    /// Defaults to `sso` for SSO instances, otherwise `password`.
+    #[serde(default)]
+    pub auth: Option<AuthMethod>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevokeMode {
+    /// Keep the field and set `status: revoked`.
+    #[default]
+    Status,
+    /// Remove the field.
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MirrorConfig {
+    pub enabled: bool,
+    pub on_revoke: RevokeMode,
+    /// Minimum seconds between `last_access`/`last_renew` writes; `None` = agent renew interval.
+    pub throttle_secs: Option<u64>,
+}
+
+impl Default for MirrorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_revoke: RevokeMode::Status,
+            throttle_secs: None,
+        }
+    }
+}
+
+impl MirrorConfig {
+    pub fn effective_throttle(&self, agent_renew_secs: u64) -> u64 {
+        self.throttle_secs.unwrap_or(agent_renew_secs)
+    }
+}
+
+/// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Paths {
+    pub state_dir: Option<PathBuf>,
+    pub socket: Option<PathBuf>,
+}
+
+/// Resolved default directories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dirs {
+    pub config_file: PathBuf,
+    pub state_dir: PathBuf,
+    pub socket: PathBuf,
+}
+
+impl Dirs {
+    /// Resolves from an environment lookup (injectable for tests).
+    pub fn from_env_fn(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let abs = |k: &str| {
+            get(k)
+                .filter(|v| Path::new(v).is_absolute())
+                .map(PathBuf::from)
+        };
+        let home = abs("HOME");
+        let under_home = |rel: &str| {
+            home.as_ref()
+                .map(|h| h.join(rel))
+                .ok_or(ConfigError::NoHome)
+        };
+        let config = match abs("XDG_CONFIG_HOME") {
+            Some(p) => p,
+            None => under_home(".config")?,
+        };
+        let state = match abs("XDG_STATE_HOME") {
+            Some(p) => p,
+            None => under_home(".local/state")?,
+        };
+        let state_dir = state.join("sesa");
+        // Without XDG_RUNTIME_DIR the socket lives in the (user-private) state directory.
+        let socket = abs("XDG_RUNTIME_DIR")
+            .map_or_else(|| state_dir.join("run"), |r| r.join("sesa"))
+            .join("sesad.sock");
+        Ok(Self {
+            config_file: config.join("sesa").join("config.toml"),
+            state_dir,
+            socket,
+        })
+    }
+
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_env_fn(|k| std::env::var(k).ok())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    #[serde(rename = "instance")]
+    pub instances: Vec<InstanceConfig>,
+    #[serde(rename = "account")]
+    pub accounts: Vec<AccountConfig>,
+    pub policy: Policy,
+    pub mirror: MirrorConfig,
+    pub paths: Paths,
+}
+
+impl Config {
+    /// Parses and validates a TOML document.
+    pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
+        let c: Self = toml::from_str(s)?;
+        c.validate()?;
+        Ok(c)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let s = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::from_toml_str(&s)
+    }
+
+    pub fn instance(&self, id: &InstanceId) -> Option<&InstanceConfig> {
+        self.instances.iter().find(|i| &i.id == id)
+    }
+
+    /// Effective auth method of an account (explicit, else derived from the instance).
+    pub fn auth_of(&self, a: &AccountConfig) -> AuthMethod {
+        a.auth.unwrap_or_else(|| {
+            if self.instance(&a.instance).is_some_and(|i| i.sso) {
+                AuthMethod::Sso
+            } else {
+                AuthMethod::Password
+            }
+        })
+    }
+
+    /// The default account, or the only account if there is exactly one.
+    pub fn default_account(&self) -> Option<&AccountConfig> {
+        self.accounts.iter().find(|a| a.default).or_else(|| {
+            if self.accounts.len() == 1 {
+                self.accounts.first()
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let mut ids = HashSet::new();
+        for i in &self.instances {
+            if !ids.insert(i.id.as_str()) {
+                return Err(ConfigError::DuplicateInstance(i.id.to_string()));
+            }
+            if !(i.url.starts_with("http://") || i.url.starts_with("https://")) {
+                return Err(ConfigError::BadUrl(i.id.to_string()));
+            }
+        }
+        let mut accs = HashSet::new();
+        for a in &self.accounts {
+            if !accs.insert(a.id.as_str()) {
+                return Err(ConfigError::DuplicateAccount(a.id.to_string()));
+            }
+            let inst = self
+                .instance(&a.instance)
+                .ok_or_else(|| ConfigError::UnknownInstance {
+                    account: a.id.to_string(),
+                    instance: a.instance.to_string(),
+                })?;
+            if self.auth_of(a) == AuthMethod::Sso && !inst.sso {
+                return Err(ConfigError::SsoNotEnabled(a.id.to_string()));
+            }
+        }
+        if self.accounts.iter().filter(|a| a.default).count() > 1 {
+            return Err(ConfigError::MultipleDefaults);
+        }
+        self.policy.validate()?;
+        Ok(())
+    }
+
+    /// State directory (override or XDG default).
+    pub fn state_dir(&self, d: &Dirs) -> PathBuf {
+        self.paths
+            .state_dir
+            .clone()
+            .unwrap_or_else(|| d.state_dir.clone())
+    }
+
+    /// Daemon socket path (override or XDG default).
+    pub fn socket(&self, d: &Dirs) -> PathBuf {
+        self.paths
+            .socket
+            .clone()
+            .unwrap_or_else(|| d.socket.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../../docs/examples/config.toml");
+
+    const BASE: &str = r#"
+[[instance]]
+id = "a"
+url = "https://a.example"
+sso = true
+[[instance]]
+id = "b"
+url = "http://b.example"
+"#;
+
+    fn with(extra: &str) -> Result<Config, ConfigError> {
+        Config::from_toml_str(&format!("{BASE}{extra}"))
+    }
+
+    #[test]
+    fn example_parses() {
+        let c = Config::from_toml_str(EXAMPLE).unwrap();
+        assert_eq!(c.instances.len(), 2);
+        assert!(c.instances.iter().any(|i| i.sso) && c.instances.iter().any(|i| !i.sso));
+        assert!(c.accounts.len() >= 2);
+        assert!(c.default_account().is_some());
+        assert!(c.mirror.enabled);
+    }
+
+    #[test]
+    fn defaults() {
+        let c = Config::from_toml_str("").unwrap();
+        assert_eq!(c.policy, Policy::default());
+        assert!(c.mirror.enabled);
+        assert_eq!(c.mirror.on_revoke, RevokeMode::Status);
+        assert_eq!(c.mirror.effective_throttle(900), 900);
+    }
+
+    #[test]
+    fn auth_derivation() {
+        let c = with("[[account]]\nid='x'\ninstance='a'\nemail='e'\n[[account]]\nid='y'\ninstance='b'\nemail='e'\n").unwrap();
+        assert_eq!(c.auth_of(&c.accounts[0]), AuthMethod::Sso);
+        assert_eq!(c.auth_of(&c.accounts[1]), AuthMethod::Password);
+    }
+
+    #[test]
+    fn validation_errors() {
+        let acc = |id: &str, inst: &str, extra: &str| {
+            format!("[[account]]\nid='{id}'\ninstance='{inst}'\nemail='e'\n{extra}\n")
+        };
+        assert!(matches!(
+            with(&acc("x", "zz", "")),
+            Err(ConfigError::UnknownInstance { .. })
+        ));
+        assert!(matches!(
+            with(&format!("{}{}", acc("x", "a", ""), acc("x", "b", ""))),
+            Err(ConfigError::DuplicateAccount(_))
+        ));
+        assert!(matches!(
+            with(&acc("x", "b", "auth='sso'")),
+            Err(ConfigError::SsoNotEnabled(_))
+        ));
+        assert!(matches!(
+            with(&format!(
+                "{}{}",
+                acc("x", "a", "default=true"),
+                acc("y", "b", "default=true")
+            )),
+            Err(ConfigError::MultipleDefaults)
+        ));
+        assert!(matches!(
+            Config::from_toml_str("[[instance]]\nid='a'\nurl='x'\n"),
+            Err(ConfigError::BadUrl(_))
+        ));
+        assert!(matches!(
+            Config::from_toml_str(&format!("{BASE}[[instance]]\nid='a'\nurl='http://z'\n")),
+            Err(ConfigError::DuplicateInstance(_))
+        ));
+        assert!(matches!(
+            Config::from_toml_str("[policy]\ndefault_renew_secs = 5\n"),
+            Err(ConfigError::Policy(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_fields_rejected() {
+        assert!(Config::from_toml_str("bogus = 1").is_err());
+        assert!(Config::from_toml_str("[mirror]\nbogus = 1").is_err());
+        assert!(with("[[account]]\nid='x'\ninstance='a'\nemail='e'\nbogus=1\n").is_err());
+        assert!(Config::from_toml_str("[policy]\nbogus = 1").is_err());
+    }
+
+    #[test]
+    fn alias_accepted() {
+        let c = with("[[account]]\nalias='x'\ninstance='b'\nemail='e'\n").unwrap();
+        assert_eq!(c.accounts[0].id.as_str(), "x");
+    }
+
+    #[test]
+    fn xdg_dirs() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let d =
+            Dirs::from_env_fn(env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1")])).unwrap();
+        assert_eq!(d.config_file, Path::new("/h/.config/sesa/config.toml"));
+        assert_eq!(d.state_dir, Path::new("/h/.local/state/sesa"));
+        assert_eq!(d.socket, Path::new("/run/user/1/sesa/sesad.sock"));
+        let d =
+            Dirs::from_env_fn(env(&[("XDG_CONFIG_HOME", "/c"), ("XDG_STATE_HOME", "/s")])).unwrap();
+        assert_eq!(d.config_file, Path::new("/c/sesa/config.toml"));
+        assert_eq!(d.socket, Path::new("/s/sesa/run/sesad.sock"));
+        assert!(Dirs::from_env_fn(env(&[])).is_err());
+        let c = Config::from_toml_str("[paths]\nsocket='/x/s.sock'\n").unwrap();
+        assert_eq!(c.socket(&d), Path::new("/x/s.sock"));
+        assert_eq!(c.state_dir(&d), Path::new("/s/sesa"));
+    }
+}

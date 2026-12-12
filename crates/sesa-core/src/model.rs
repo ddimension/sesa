@@ -1,0 +1,540 @@
+//! Domain model: agents, grants, requests, caller context, audit events.
+//!
+//! No type in this module holds a secret value.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{AgentId, GrantId, RequestId};
+use crate::item_ref::{ItemRef, ItemRefInput};
+use crate::mapping::Mapping;
+use crate::token::TokenHash;
+
+/// How an agent authenticates. Open for later methods (Ed25519, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAuthKind {
+    BearerToken,
+}
+
+/// Process/host context of a caller, gathered by the daemon (not claimed by the client).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallerContext {
+    pub pid: u32,
+    pub uid: u32,
+    pub exe: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    /// Executable of the anchor process (e.g. the agent CLI the call originates from).
+    pub anchor_exe: Option<PathBuf>,
+    pub anchor_label: Option<String>,
+    pub host: Option<String>,
+    /// True if the request arrived through a relay (remote host).
+    pub remote: bool,
+}
+
+impl CallerContext {
+    /// Short human-readable summary for approval prompts and audit (no values).
+    pub fn summary(&self) -> String {
+        let who = self
+            .anchor_label
+            .clone()
+            .or_else(|| self.exe.as_ref().map(|p| p.display().to_string()))
+            .unwrap_or_else(|| format!("pid {}", self.pid));
+        let host = self
+            .host
+            .as_deref()
+            .map(|h| format!("@{h}"))
+            .unwrap_or_default();
+        let cwd = self
+            .cwd
+            .as_ref()
+            .map(|c| format!(" in {}", c.display()))
+            .unwrap_or_default();
+        let remote = if self.remote { " [remote]" } else { "" };
+        format!("{who}{host}{cwd}{remote}")
+    }
+}
+
+/// Restrictions on where a grant/agent may be used. `None` = unrestricted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bindings {
+    /// Caller's cwd must be below this directory.
+    pub cwd_prefix: Option<PathBuf>,
+    /// Caller's anchor executable must equal this path.
+    pub anchor_exe: Option<PathBuf>,
+    /// Caller's host must equal this name.
+    pub host: Option<String>,
+}
+
+impl Bindings {
+    pub fn is_empty(&self) -> bool {
+        self.cwd_prefix.is_none() && self.anchor_exe.is_none() && self.host.is_none()
+    }
+
+    /// True if every configured restriction is satisfied. A restriction whose caller
+    /// attribute is unknown does not match.
+    pub fn matches(&self, c: &CallerContext) -> bool {
+        let cwd_ok = self
+            .cwd_prefix
+            .as_ref()
+            .is_none_or(|p| c.cwd.as_ref().is_some_and(|cwd| cwd.starts_with(p)));
+        let exe_ok = self
+            .anchor_exe
+            .as_ref()
+            .is_none_or(|p| c.anchor_exe.as_ref() == Some(p));
+        let host_ok = self
+            .host
+            .as_ref()
+            .is_none_or(|h| c.host.as_ref() == Some(h));
+        cwd_ok && exe_ok && host_ok
+    }
+}
+
+/// A registered agent. Holds only the token hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: AgentId,
+    pub display_name: String,
+    pub renew_interval_secs: u64,
+    pub token_hash: TokenHash,
+    pub lease_expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub bindings: Bindings,
+    pub auth: AgentAuthKind,
+}
+
+/// Grant lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantStatus {
+    Active,
+    Revoked,
+    Expired,
+    /// A `once` grant that has been used.
+    Consumed,
+}
+
+impl fmt::Display for GrantStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Active => "active",
+            Self::Revoked => "revoked",
+            Self::Expired => "expired",
+            Self::Consumed => "consumed",
+        })
+    }
+}
+
+/// Item with its resolved identity and a display name (for UI/audit/mirror).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedItem {
+    /// Always carries `ItemKey::Id`.
+    pub item_ref: ItemRef,
+    pub display_name: String,
+}
+
+/// Approval of an agent for fields of one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub id: GrantId,
+    pub agent_id: AgentId,
+    pub item: ResolvedItem,
+    pub mapping: Mapping,
+    pub reason: String,
+    pub granted_at: DateTime<Utc>,
+    pub granted_by: String,
+    /// `None` = unlimited.
+    pub expires_at: Option<DateTime<Utc>>,
+    pub once: bool,
+    pub uses: u64,
+    pub last_access_at: Option<DateTime<Utc>>,
+    pub bindings: Bindings,
+    pub status: GrantStatus,
+    /// What of the command's output the agent may see. Set by the approver only.
+    #[serde(default)]
+    pub output_mode: OutputMode,
+    /// Glob (`*`, `?`) over the whole command line; `None` = any command.
+    #[serde(default)]
+    pub command_pattern: Option<String>,
+}
+
+impl Grant {
+    /// True if the time limit has passed (independent of `status`).
+    pub fn is_time_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|e| now >= e)
+    }
+}
+
+/// How much of a command's output an agent may see (grant property, set by the approver).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputMode {
+    /// stdout/stderr with secret values masked.
+    #[default]
+    Masked,
+    /// Only the exit code.
+    ExitCodeOnly,
+    /// Only success/failure; no output, no exit code detail.
+    None,
+}
+
+impl OutputMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Masked => "masked",
+            Self::ExitCodeOnly => "exit-code-only",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for OutputMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for OutputMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim() {
+            "masked" => Ok(Self::Masked),
+            "exit-code-only" | "exit_code_only" => Ok(Self::ExitCodeOnly),
+            "none" => Ok(Self::None),
+            o => Err(format!(
+                "unknown output mode `{o}` (masked, exit-code-only, none)"
+            )),
+        }
+    }
+}
+
+/// Glob match of `pattern` against the whole of `text`: `*` = any run (also empty),
+/// `?` = exactly one character, everything else literal.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) && p[pi] != '*' {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// How the values are to be delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessMode {
+    /// Injected into a child process; never shown.
+    Exec,
+    /// Returned to the caller in plain form (needs `allow_reveal`).
+    Reveal,
+}
+
+/// An agent's request for access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessRequest {
+    pub id: RequestId,
+    pub agent_id: AgentId,
+    pub item: ItemRefInput,
+    pub mapping: Mapping,
+    pub reason: String,
+    pub mode: AccessMode,
+    pub caller: CallerContext,
+    pub created_at: DateTime<Utc>,
+    /// Command line the agent wants to run (for command-bound grants and approval prompts).
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+/// Kind of an audit event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    AccessAllowed,
+    AccessDenied,
+    ApprovalRequested,
+    ApprovalGranted,
+    ApprovalDenied,
+    ApprovalTimedOut,
+    GrantRevoked,
+    LeaseRenewed,
+    LeaseExpired,
+    AgentPaired,
+    AgentRemoved,
+    Unlocked,
+    Locked,
+    MirrorFailed,
+}
+
+/// Audit log entry. Never contains secret values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub timestamp: DateTime<Utc>,
+    pub kind: AuditKind,
+    pub agent_id: Option<AgentId>,
+    pub grant_id: Option<GrantId>,
+    /// Display name of the item (and requested selectors), never values.
+    pub item: Option<String>,
+    /// [`CallerContext::summary`].
+    pub caller: Option<String>,
+    /// Free-form detail (deny reason, error text without secrets).
+    pub detail: Option<String>,
+}
+
+impl AuditEvent {
+    pub fn new(timestamp: DateTime<Utc>, kind: AuditKind) -> Self {
+        Self {
+            timestamp,
+            kind,
+            agent_id: None,
+            grant_id: None,
+            item: None,
+            caller: None,
+            detail: None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+    use crate::DEFAULT_RENEW_SECS;
+    use crate::item_ref::{ItemKey, VaultScope};
+
+    pub fn t(h: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + h * 3600, 0).unwrap()
+    }
+
+    pub fn caller() -> CallerContext {
+        CallerContext {
+            pid: 1,
+            uid: 1000,
+            exe: Some("/usr/bin/sesa".into()),
+            cwd: Some("/home/u/proj/x".into()),
+            anchor_exe: Some("/usr/bin/claude".into()),
+            anchor_label: Some("claude-code".into()),
+            host: Some("laptop".into()),
+            remote: false,
+        }
+    }
+
+    pub fn agent(lease_h: i64) -> Agent {
+        Agent {
+            id: AgentId::new(),
+            display_name: "Claude Code".into(),
+            renew_interval_secs: DEFAULT_RENEW_SECS,
+            token_hash: TokenHash::of("x"),
+            lease_expires_at: t(lease_h),
+            created_at: t(-100),
+            bindings: Bindings::default(),
+            auth: AgentAuthKind::BearerToken,
+        }
+    }
+
+    pub fn item_ref() -> ItemRef {
+        ItemRef {
+            instance: "home".into(),
+            account: "alice".into(),
+            scope: VaultScope::Personal,
+            item: ItemKey::Id(uuid::Uuid::from_u128(42)),
+        }
+    }
+
+    pub fn grant(agent: &Agent, mapping: &str) -> Grant {
+        Grant {
+            id: GrantId::new(),
+            agent_id: agent.id,
+            item: ResolvedItem {
+                item_ref: item_ref(),
+                display_name: "DB prod".into(),
+            },
+            mapping: mapping.parse().unwrap(),
+            reason: "migrate".into(),
+            granted_at: t(0),
+            granted_by: "andre@laptop".into(),
+            expires_at: Some(t(10)),
+            once: false,
+            uses: 0,
+            last_access_at: None,
+            bindings: Bindings::default(),
+            status: GrantStatus::Active,
+            output_mode: OutputMode::Masked,
+            command_pattern: None,
+        }
+    }
+
+    pub fn request(agent: &Agent, mapping: &str) -> AccessRequest {
+        AccessRequest {
+            id: RequestId::new(),
+            agent_id: agent.id,
+            item: item_ref().into(),
+            mapping: mapping.parse().unwrap(),
+            reason: "migrate".into(),
+            mode: AccessMode::Exec,
+            caller: caller(),
+            created_at: t(1),
+            command: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::*;
+    use super::*;
+
+    #[test]
+    fn glob_table() {
+        for (p, t, want) in [
+            ("*", "", true),
+            ("npm *", "npm test", true),
+            ("npm *", "npm", false),
+            ("npm test", "npm test", true),
+            ("npm test", "npm test x", false),
+            ("a?c", "abc", true),
+            ("a?c", "ac", false),
+            ("*x*y*", "1x2y3", true),
+            ("*x*y*", "1y2x3", false),
+            ("psql -c *", "psql -c 'select 1'", true),
+            ("", "", true),
+            ("", "a", false),
+        ] {
+            assert_eq!(glob_match(p, t), want, "{p} vs {t}");
+        }
+    }
+
+    #[test]
+    fn output_mode_roundtrip() {
+        for m in [
+            OutputMode::Masked,
+            OutputMode::ExitCodeOnly,
+            OutputMode::None,
+        ] {
+            assert_eq!(m.to_string().parse::<OutputMode>().unwrap(), m);
+        }
+        assert!("x".parse::<OutputMode>().is_err());
+    }
+
+    #[test]
+    fn bindings_match_table() {
+        let c = caller();
+        let cases = [
+            (Bindings::default(), true),
+            (
+                Bindings {
+                    cwd_prefix: Some("/home/u/proj".into()),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                Bindings {
+                    cwd_prefix: Some("/home/u/pro".into()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Bindings {
+                    cwd_prefix: Some("/other".into()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Bindings {
+                    anchor_exe: Some("/usr/bin/claude".into()),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                Bindings {
+                    anchor_exe: Some("/usr/bin/codex".into()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Bindings {
+                    host: Some("laptop".into()),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                Bindings {
+                    host: Some("server".into()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Bindings {
+                    cwd_prefix: Some("/home".into()),
+                    anchor_exe: Some("/usr/bin/claude".into()),
+                    host: Some("server".into()),
+                },
+                false,
+            ),
+        ];
+        for (b, want) in cases {
+            assert_eq!(b.matches(&c), want, "{b:?}");
+        }
+        let mut unknown = caller();
+        unknown.cwd = None;
+        assert!(
+            !Bindings {
+                cwd_prefix: Some("/".into()),
+                ..Default::default()
+            }
+            .matches(&unknown)
+        );
+        assert!(Bindings::default().is_empty());
+    }
+
+    #[test]
+    fn caller_summary() {
+        assert_eq!(caller().summary(), "claude-code@laptop in /home/u/proj/x");
+    }
+
+    #[test]
+    fn serde_roundtrip() {
+        let a = agent(5);
+        let g = grant(&a, "A=password");
+        let j = serde_json::to_string(&g).unwrap();
+        assert_eq!(serde_json::from_str::<Grant>(&j).unwrap(), g);
+        let r = request(&a, "A=password");
+        let j = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<AccessRequest>(&j).unwrap(), r);
+        let aj = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<Agent>(&aj).unwrap(), a);
+        let e = AuditEvent::new(t(0), AuditKind::MirrorFailed);
+        assert!(serde_json::to_string(&e).unwrap().contains("mirror_failed"));
+    }
+
+    #[test]
+    fn time_expiry() {
+        let a = agent(5);
+        let g = grant(&a, "A=password");
+        assert!(!g.is_time_expired(t(9)));
+        assert!(g.is_time_expired(t(10)));
+    }
+}

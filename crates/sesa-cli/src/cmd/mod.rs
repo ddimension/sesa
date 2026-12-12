@@ -1,0 +1,66 @@
+//! Command implementations.
+
+mod agent;
+mod approve;
+mod approver;
+mod pick;
+mod profile_cmd;
+mod server;
+
+use crate::cli::{AgentsCmd, Cli, Command};
+use crate::ctx::{Ctx, EXIT_OK, Res};
+
+pub async fn dispatch(cli: Cli) -> Res<u8> {
+    let ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
+    match cli.command {
+        Command::Status => approver::status(&ctx).await,
+        Command::Login(a) => approver::login(&ctx, a).await,
+        Command::Lock { account } => approver::lock(&ctx, account).await,
+        Command::Approve => approve::run(&ctx).await,
+        Command::Pending => approver::pending(&ctx).await,
+        Command::Decide(a) => approver::decide(&ctx, a).await,
+        Command::Grants { agent } => approver::grants(&ctx, agent).await,
+        Command::Revoke { grant_id } => approver::revoke(&ctx, &grant_id).await,
+        Command::Agents { cmd } => match cmd.unwrap_or(AgentsCmd::List) {
+            AgentsCmd::List => approver::agents(&ctx).await,
+            AgentsCmd::Remove { id } => approver::agent_remove(&ctx, &id).await,
+            AgentsCmd::RenewInterval { id, duration } => {
+                approver::agent_renew_interval(&ctx, &id, &duration).await
+            }
+        },
+        Command::Log { n, follow } => approver::log(&ctx, n, follow).await,
+        Command::Items { account, search } => approver::items(&ctx, account, search).await,
+        Command::Pick(a) => pick::run(&ctx, a).await,
+        Command::Profile(c) => profile_cmd::run(&ctx, c),
+        Command::Server(c) => server::server(&ctx, c).await,
+        Command::Account(c) => server::account(&ctx, c).await,
+        Command::Pair(a) => agent::pair(&ctx, a).await,
+        Command::Run(a) => agent::run(&ctx, a).await,
+        Command::Get(a) => agent::get(&ctx, a).await,
+        Command::Renew(t) => agent::renew(&ctx, t).await,
+        Command::MyGrants(t) => agent::my_grants(&ctx, t).await,
+        Command::Mcp(t) => mcp(&ctx, t).await,
+    }
+}
+
+/// `sesa mcp`: stdio MCP server. Logs go to stderr only and never contain values.
+async fn mcp(ctx: &Ctx, t: crate::cli::TokenArg) -> Res<u8> {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing_subscriber::filter::LevelFilter::WARN)
+        .try_init();
+    sesa_mcp::run_stdio(sesa_mcp::McpOptions {
+        socket: Some(ctx.paths.socket.clone()),
+        config: Some(ctx.paths.config_file.clone()),
+        token_file: t.token_file,
+    })
+    .await?;
+    Ok(EXIT_OK)
+}
+
+/// Prints a JSON document.
+pub fn print_json<T: serde::Serialize>(v: &T) -> Res<u8> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(EXIT_OK)
+}

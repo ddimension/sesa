@@ -1,0 +1,73 @@
+# Generic integration (`sesa` CLI)
+
+Works with any agent that can run shell commands. Full command reference: [../cli.md](../cli.md).
+
+## One-time setup (human)
+
+```bash
+sesad &                                   # daemon (see operations.md)
+sesa server add --url https://vault.example.org
+sesa account add --server example --email me@example.org
+sesa login me                             # unlock (master password, TOTP, browser)
+sesa approve                              # leave running in a terminal: approval prompts appear here
+```
+
+## Pairing the agent
+
+```bash
+sesa pair --name my-agent --token-file ~/.config/sesa/token   # approve in `sesa approve` (check the 6-char code)
+```
+
+The token file has mode 0600. Give the agent process `SESA_TOKEN_FILE=<path>` (preferred), or `--token-file`. `SESA_TOKEN` also works but is the least preferred source (environment variables leak into children and `/proc`).
+
+## `sesa run` (recommended)
+
+```bash
+sesa run --item "prod db" --map DB_USER=username,DB_PASS=password \
+         --reason "run migrations" -- ./migrate.sh
+```
+
+- Waits for approval if there is no valid grant; `--no-wait` exits with code 6 and prints the request id.
+- Injects the values as environment variables of that one command (not into the agent session; `SESA_TOKEN*` are not inherited by the child).
+- Masks the values in stdout/stderr (`<concealed by sesa>`; `--no-mask` disables). Exit code and SIGINT/SIGTERM are forwarded. Details and limits: [cli.md](../cli.md#output-masking).
+- `--profile NAME` replaces `--item/--map` (create with `sesa pick --save NAME` or `sesa profile save`).
+
+## `sesa get` (reveal)
+
+Prints values (`--format env|dotenv|json`). Denied by default (`policy.allow_reveal = false`, exit code 3); prefer `run`.
+
+## Field picker
+
+```bash
+sesa pick                                  # interactive: fuzzy item search, multi-select fields, target names
+sesa pick --item "prod db" --auto --format run
+```
+
+## MCP server (`sesa mcp`)
+
+For agents that speak the Model Context Protocol. `sesa mcp [--token-file F]` is a stdio server (hand-written JSON-RPC 2.0, protocol versions 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05). It runs as a child of the agent, holds the agent token (from `--token-file`, `SESA_TOKEN_FILE`, `SESA_TOKEN` or the default token file) and talks to `sesad`. **No secret value ever appears in an MCP message**: the values are injected into the child process of `run_with_secrets`, its output is masked and limited by the grant's output mode, and nothing is logged (logs go to stderr via `tracing`, no values).
+
+Setup: `sesa pair --name my-agent --token-file ~/.config/sesa/token`, approve it, then register the server in the agent (snippets: [claude-code.md](claude-code.md), [codex.md](codex.md), [opencode.md](opencode.md), [gemini.md](gemini.md)). Without a token every tool returns an error asking the user to run `sesa pair --name <agent>`.
+
+Tools (no reveal tool):
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `list_access` | - | own grants as handles: `grant_id`, item name, target names, status, expiry, lease expiry, `output_mode`, `command_pattern` |
+| `request_access` | `item`+`mapping` or `profile`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied, `grant_id`, `output_mode`, hint. A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
+| `run_with_secrets` | `grant_id` or `profile` or `item`+`mapping`, `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
+
+The waiting time for an approval is bounded by the daemon (`policy.approval_timeout_secs`). `SESA_TOKEN*` are removed from the command's environment.
+
+## Output mode and command binding
+
+The approver (`sesa approve`: keys `o`, `c`; or `sesa decide --output-mode M --command-pattern GLOB`) can restrict a grant:
+
+- Output mode `masked` (default: masked stdout/stderr and exit code), `exit-code-only` (no output) or `none` (only success/failure). The daemon returns the mode with the values and `sesa_client::exec` enforces it for `sesa run` and the MCP server; agents cannot widen it.
+- Command pattern: glob over the whole command line (`*` any run of characters, `?` one character, everything else literal). `sesa run` sends its argv shell-quoted and joined; the MCP server sends the `sh -c` string. A request whose command does not match (or that gives none) needs a new approval, whose prompt shows the command. Reveal requests never match a command-bound grant.
+
+## Later
+
+Helper shims: git-credential, docker-credential, AWS `credential_process`, Claude `headersHelper`, Codex `http_headers_helper`; optionally an egress proxy with placeholders.
+
+Handling rules for agents (MCP instructions, snippets): see [agent-rules.md](agent-rules.md).

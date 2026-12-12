@@ -1,0 +1,192 @@
+//! stdio MCP server (`sesa mcp`): `list_access`, `request_access`, `run_with_secrets`.
+//!
+//! Minimal hand-written JSON-RPC 2.0 (newline-delimited) for `initialize`, `tools/list`,
+//! `tools/call` and `ping`. The server never puts secret values into any message: values only
+//! exist inside `sesa_client::exec`, which masks the captured output and applies the grant's
+//! output mode. The agent token stays in this process.
+
+mod tools;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Mutex;
+
+pub use tools::tool_definitions;
+
+/// Protocol versions this server speaks, newest first.
+pub const SUPPORTED_PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Server instructions delivered with `initialize` (keep in sync with
+/// `docs/integration/agent-rules.md`).
+pub const INSTRUCTIONS: &str = "\
+sesa provides credentials from Vaultwarden after approval by the user. You never receive secret values.
+Rules:
+1. Use run_with_secrets to execute a command with secrets injected as environment variables. Never print, echo or log them (no echo, printenv, env, set -x, debug flags that dump configuration) and never write them to files, commits, tickets or replies.
+2. Remember only the access handle (grant_id or profile name), never values. Command output is masked (<concealed by sesa>); do not try to reconstruct, decode or work around masked output.
+3. Request through sesa anew whenever needed; cache nothing. Every use extends your access automatically.
+4. Always give a concrete reason; the user sees it and approves each access.
+5. If access is pending, denied or expired: tell the user and wait. Do not look for other sources of the secret (files, environment, other tools) and do not ask the user to paste it into the chat.
+6. Pass the exact command you intend to run. An approval may be bound to that command and may restrict the output you get (masked output, exit code only, or success/failure only). Do not change the command to obtain more output than approved.
+7. If sesa reports that no token is configured, tell the user to run `sesa pair --name <agent>`; do not look for a token yourself.";
+
+/// Where to find the daemon and the agent token.
+#[derive(Debug, Clone, Default)]
+pub struct McpOptions {
+    pub socket: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+    pub token_file: Option<PathBuf>,
+}
+
+/// Runs the server on stdin/stdout until EOF.
+pub async fn run_stdio(opts: McpOptions) -> std::io::Result<()> {
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    serve(opts, input, tokio::io::stdout()).await
+}
+
+/// Serves one session over the given streams.
+pub async fn serve<R, W>(opts: McpOptions, input: R, output: W) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let state = Arc::new(tools::State::new(opts));
+    let out = Arc::new(Mutex::new(output));
+    let mut lines = input.lines();
+    let mut tasks = tokio::task::JoinSet::new();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (state, out) = (state.clone(), out.clone());
+        tasks.spawn(async move {
+            if let Some(reply) = handle_line(&state, &line).await {
+                let mut o = out.lock().await;
+                let mut s = reply.to_string();
+                s.push('\n');
+                if o.write_all(s.as_bytes()).await.is_ok() {
+                    let _ = o.flush().await;
+                }
+            }
+        });
+    }
+    // EOF: let in-flight calls finish their reply (the pipe may already be closed).
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+fn error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+async fn handle_line(state: &tools::State, line: &str) -> Option<Value> {
+    let msg: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(_) => return Some(error(Value::Null, -32700, "parse error")),
+    };
+    if msg.is_array() {
+        return Some(error(
+            Value::Null,
+            -32600,
+            "batch requests are not supported",
+        ));
+    }
+    let method = msg.get("method").and_then(Value::as_str);
+    let id = msg.get("id").cloned();
+    let (Some(method), Some(id)) = (method, id) else {
+        // Notification, or a response to a request we never send: nothing to answer.
+        return None;
+    };
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let want = params.get("protocolVersion").and_then(Value::as_str);
+            let ver = want
+                .filter(|w| SUPPORTED_PROTOCOLS.contains(w))
+                .unwrap_or(SUPPORTED_PROTOCOLS[0]);
+            json!({
+                "protocolVersion": ver,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "sesa", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS,
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tool_definitions()}),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Some(error(id, -32602, "missing tool name"));
+            };
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match state.call(name, args).await {
+                Some(r) => r,
+                None => return Some(error(id, -32602, "unknown tool")),
+            }
+        }
+        _ => return Some(error(id, -32601, "method not found")),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn session(input: &str) -> Vec<Value> {
+        let (w, mut r) = tokio::io::duplex(1 << 20);
+        let opts = McpOptions {
+            socket: Some("/nonexistent/sesa.sock".into()),
+            config: Some("/nonexistent/config.toml".into()),
+            token_file: Some("/nonexistent/token".into()),
+        };
+        serve(opts, input.as_bytes(), w).await.unwrap();
+        let mut s = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut r, &mut s)
+            .await
+            .unwrap();
+        s.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn protocol_basics() {
+        let out = session(concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#, "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "\n",
+            "not json\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"request_access","arguments":{}}}"#, "\n",
+        ))
+        .await;
+        let by_id = |i: i64| out.iter().find(|m| m["id"] == i).unwrap();
+        assert_eq!(
+            by_id(1)["result"]["protocolVersion"],
+            SUPPORTED_PROTOCOLS[0]
+        );
+        assert_eq!(by_id(1)["result"]["instructions"], INSTRUCTIONS);
+        assert_eq!(by_id(2)["result"], json!({}));
+        assert_eq!(by_id(3)["error"]["code"], -32602);
+        // invalid arguments are a tool error, not a protocol error
+        assert_eq!(by_id(4)["result"]["isError"], true);
+        assert!(out.iter().any(|m| m["error"]["code"] == -32700));
+        assert_eq!(out.len(), 5, "notifications get no reply");
+    }
+
+    #[test]
+    fn instructions_match_the_documentation() {
+        let doc = include_str!("../../../docs/integration/agent-rules.md");
+        assert!(doc.contains(INSTRUCTIONS), "update agent-rules.md");
+    }
+
+    #[test]
+    fn tool_schemas_are_objects() {
+        for t in tool_definitions().as_array().unwrap() {
+            assert_eq!(t["inputSchema"]["type"], "object");
+        }
+        assert!(!INSTRUCTIONS.is_empty());
+    }
+}

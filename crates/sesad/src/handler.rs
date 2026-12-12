@@ -1,0 +1,300 @@
+//! Request dispatch per role.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use sesa_backend::BackendStatus;
+use sesa_core::model::{AuditKind, Grant};
+use sesa_ipc::proto::{
+    AccountStatus, AgentInfo, ErrorCode, GrantHandle, ListedItem, Request, Response, Role,
+};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::access::{AccessArgs, backend_err};
+use crate::broker::ApproverGrantOpts;
+use crate::transport::Conn;
+use crate::{Inner, bad, err, internal};
+
+const MAX_PENDING_PAIRINGS: usize = 5;
+
+fn handle_of(g: &Grant) -> GrantHandle {
+    GrantHandle {
+        grant_id: g.id,
+        item: g.item.item_ref.to_string(),
+        item_name: g.item.display_name.clone(),
+        targets: g
+            .mapping
+            .entries()
+            .iter()
+            .map(|e| e.target.as_str().to_owned())
+            .collect(),
+        expires_at: g.expires_at,
+        once: g.once,
+        status: g.status,
+        mapping: g.mapping.to_string(),
+        output_mode: g.output_mode,
+        command_pattern: g.command_pattern.clone(),
+        lease_expires_at: None,
+    }
+}
+
+pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request) -> Response {
+    tracing::debug!(request = req.type_name(), "request");
+    match req {
+        // ---- agent ----
+        Request::Access {
+            item,
+            mapping,
+            reason,
+            mode,
+            wait,
+            command,
+            dry_run,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .access(
+                    agent_id,
+                    &conn.caller,
+                    AccessArgs {
+                        item,
+                        mapping,
+                        reason,
+                        mode,
+                        wait,
+                        command,
+                        dry_run,
+                    },
+                )
+                .await
+        }
+        Request::WaitDecision { request_id } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.finish_access(agent_id, request_id).await
+        }
+        Request::Renew => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.renew_lease(agent_id)
+        }
+        Request::ListGrants => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            match inner.store.grants_for_agent(agent_id) {
+                Ok(g) => {
+                    let lease = inner
+                        .store
+                        .agent(agent_id)
+                        .ok()
+                        .flatten()
+                        .map(|a| a.lease_expires_at);
+                    Response::Grants {
+                        grants: g
+                            .iter()
+                            .map(|x| GrantHandle {
+                                lease_expires_at: lease,
+                                ..handle_of(x)
+                            })
+                            .collect(),
+                    }
+                }
+                Err(e) => internal(&e),
+            }
+        }
+        // ---- pairing ----
+        Request::PairStart { display_name } => {
+            let name = display_name.trim().chars().take(64).collect::<String>();
+            if name.is_empty() {
+                return bad("display name must not be empty");
+            }
+            if inner.broker.pending_pairings() >= MAX_PENDING_PAIRINGS {
+                return err(ErrorCode::RateLimited, "too many pending pairing requests");
+            }
+            {
+                let mut lim = inner.pair_limiter.lock().unwrap_or_else(|e| e.into_inner());
+                let min = inner.opts.pairing_min_interval;
+                if lim.get(&conn.caller.uid).is_some_and(|t| t.elapsed() < min) {
+                    return err(ErrorCode::RateLimited, "pairing requests are rate limited");
+                }
+                lim.insert(conn.caller.uid, Instant::now());
+            }
+            let (request_id, code) = inner.submit_pairing(name, conn.caller.clone());
+            Response::PairPending { request_id, code }
+        }
+        Request::PairWait { request_id } => inner.pair_wait(request_id).await,
+        // ---- approver ----
+        Request::Status => {
+            let mut accounts = Vec::new();
+            for (account, e) in inner.accounts.all() {
+                accounts.push(AccountStatus {
+                    account,
+                    instance: e.instance.id.clone(),
+                    status: e.backend.status().await,
+                });
+            }
+            Response::Status { accounts }
+        }
+        Request::LoginStart { account } => inner.login_start(account, id, conn.out.clone()).await,
+        Request::LoginInput { session, value } => {
+            inner.login_input(session, value.expose().to_owned()).await
+        }
+        Request::Lock { account } => inner.lock_accounts(account).await,
+        Request::ListPending => Response::Pending {
+            requests: inner.broker.list(),
+        },
+        Request::Decide {
+            request_id,
+            approve,
+            duration,
+            renew_secs,
+            mapping,
+            bindings,
+            note,
+            output_mode,
+            command_pattern,
+        } => {
+            inner
+                .decide(
+                    request_id,
+                    approve,
+                    duration,
+                    renew_secs,
+                    mapping,
+                    bindings,
+                    note,
+                    ApproverGrantOpts {
+                        output_mode: output_mode.unwrap_or_default(),
+                        command_pattern,
+                    },
+                )
+                .await
+        }
+        Request::ListAgents => match inner.store.agents() {
+            Ok(a) => Response::Agents {
+                agents: a
+                    .into_iter()
+                    .map(|a| AgentInfo {
+                        id: a.id,
+                        display_name: a.display_name,
+                        renew_interval_secs: a.renew_interval_secs,
+                        lease_expires_at: a.lease_expires_at,
+                        created_at: a.created_at,
+                        bindings: a.bindings,
+                    })
+                    .collect(),
+            },
+            Err(e) => internal(&e),
+        },
+        Request::RemoveAgent { agent_id } => remove_agent(inner, agent_id).await,
+        Request::SetRenewInterval {
+            agent_id,
+            renew_secs,
+        } => {
+            if let Err(e) = inner.cfg().policy.check_renew(renew_secs) {
+                return bad(e.to_string());
+            }
+            let _op = inner.op_lock.lock().await;
+            match inner.store.agent(agent_id) {
+                Ok(Some(mut a)) => {
+                    a.renew_interval_secs = renew_secs;
+                    match inner.store.put_agent(&a) {
+                        Ok(()) => Response::Ok,
+                        Err(e) => internal(&e),
+                    }
+                }
+                Ok(None) => err(ErrorCode::NotFound, "no such agent"),
+                Err(e) => internal(&e),
+            }
+        }
+        Request::ListAllGrants => match inner.store.all_grants() {
+            Ok(grants) => Response::AllGrants { grants },
+            Err(e) => internal(&e),
+        },
+        Request::Revoke { grant_id } => {
+            let _op = inner.op_lock.lock().await;
+            if inner.revoke_grant(grant_id, "approver", true) {
+                Response::Ok
+            } else {
+                err(ErrorCode::NotFound, "no active grant with this id")
+            }
+        }
+        Request::ListItems { account } => {
+            let mut items = Vec::new();
+            for (id, e) in inner.accounts.all() {
+                if account.as_ref().is_some_and(|a| *a != id) {
+                    continue;
+                }
+                if e.backend.status().await != BackendStatus::Unlocked {
+                    if account.is_some() {
+                        return err(ErrorCode::Locked, "account is locked");
+                    }
+                    continue;
+                }
+                match e.backend.list_items().await {
+                    Ok(v) => items.extend(v.into_iter().map(|item| ListedItem {
+                        account: id.clone(),
+                        item,
+                    })),
+                    Err(er) => return backend_err(&er),
+                }
+            }
+            Response::Items { items }
+        }
+        Request::AuditTail { n } => Response::Audit {
+            events: inner.audit.tail(n.min(10_000)),
+        },
+        Request::Subscribe => {
+            let mut rx = inner.events.subscribe();
+            let out = conn.out.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        ev = rx.recv() => match ev {
+                            Ok(ev) => {
+                                if out.send(sesa_ipc::proto::ServerMessage::Event(ev)).is_err() { break }
+                            }
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => break,
+                        },
+                        () = out.closed() => break,
+                    }
+                }
+            });
+            Response::Ok
+        }
+    }
+}
+
+async fn remove_agent(inner: &Arc<Inner>, agent_id: sesa_core::ids::AgentId) -> Response {
+    let _op = inner.op_lock.lock().await;
+    let grants = match inner.store.grants_for_agent(agent_id) {
+        Ok(g) => g,
+        Err(e) => return internal(&e),
+    };
+    for g in grants {
+        // Write the revoked state into the vault before the agent record (needed for the
+        // field name) disappears.
+        if inner.revoke_grant(g.id, "agent_removed", false) {
+            inner
+                .mirror_one(g.id, crate::mirror::Cause::Changed, None, 0)
+                .await;
+        }
+    }
+    match inner.store.delete_agent(agent_id) {
+        Ok(true) => {
+            let _ = inner.store.delete_grants_of_agent(agent_id);
+            let mut ev = inner.ev(AuditKind::AgentRemoved);
+            ev.agent_id = Some(agent_id);
+            inner.audit.record(ev);
+            Response::Ok
+        }
+        Ok(false) => err(ErrorCode::NotFound, "no such agent"),
+        Err(e) => internal(&e),
+    }
+}

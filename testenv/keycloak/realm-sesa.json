@@ -1,0 +1,45 @@
+{
+  "realm": "sesa",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "clients": [
+    {
+      "clientId": "vaultwarden",
+      "name": "Vaultwarden",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "sesa-test-only-client-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:18080/identity/connect/oidc-signin"],
+      "webOrigins": ["http://localhost:18080"],
+      "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
+      "optionalClientScopes": ["offline_access"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:18080/*"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "alice@sesa.test", "email": "alice@sesa.test",
+      "firstName": "Alice", "lastName": "Test",
+      "enabled": true, "emailVerified": true, "realmRoles": ["default-roles-sesa"],
+      "credentials": [{"type": "password", "value": "sesa-test-only-alice", "temporary": false}]
+    },
+    {
+      "username": "bob@sesa.test", "email": "bob@sesa.test",
+      "firstName": "Bob", "lastName": "Test",
+      "enabled": true, "emailVerified": true, "realmRoles": ["default-roles-sesa"],
+      "credentials": [{"type": "password", "value": "sesa-test-only-bob", "temporary": false}]
+    }
+  ]
+}

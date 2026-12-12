@@ -1,0 +1,52 @@
+# Vaultwarden backends
+
+All variants implement the trait `VaultBackend` (see [Architecture](architecture.md)).
+
+| # | Variant | Advantages | Disadvantages / risks |
+|---|---|---|---|
+| 1 | `backend-sdk` (default): `bitwarden/sdk-internal` | Crypto incl. v2, blob ciphers, per-item key | SDK API internal and unstable (pin version, encapsulate access); SSO login against Vaultwarden possibly to be built ourselves |
+| 2 | `backend-bwcli` (fallback): one `bw serve` per account with its own `BITWARDENCLI_APPDATA_DIR`, loopback, random port | official, robust | needs Node, slow start; `bw serve` without its own authentication (make reachable only for the daemon) |
+| 3 | `backend-native` (optional, later): own implementation modeled on rbw (MIT) | fast, lean | v2 only if kept up to date; only if 1 and 2 are not enough |
+| 4 | Server add-on service (optional) | Accesses as events in Vaultwarden (`POST /events/collect`) | cannot read secrets; org items only; needs `ORG_EVENTS_ENABLED` |
+| 5 | Agent access interop `sesa-aac` (optional, phase 4) | `aac run`/`aac connect` clients against sesa; `ap-client` (`UserClient`) embedded | pinned `ap-client` revision, self-hosted relay, PSK pairing only; aac is "early preview" |
+
+## Notes
+
+- **License:** The Bitwarden SDK is GPLv3; together with Vaultwarden (AGPL) we end up at GPLv3-only (decision see [ADR 0002](adr/0002-gplv3-bitwarden-sdk.md)). Open: license check with `cargo-deny`/`cargo-about`.
+- **v2 encryption:** Account encryption v2 (COSE, blob ciphers, PR #7764) is coming on the Vaultwarden main branch. Self-written crypto code would break; hence the SDK as main backend.
+- **SSO facts:** Vaultwarden SSO since 1.35.0 (currently 1.37.5); the master password remains necessary for decryption. For own clients `client_id=cli`, redirect only to `http://localhost:8065-8070`, PKCE with S256. Live updates via `/notifications/hub` (SignalR/MessagePack).
+- Spike A ([result](spikes/spike-a-sdk-vaultwarden.md)): the SDK (rev `e78c632`) handles crypto, unlock (user and org keys), encryption/decryption incl. per-item key and TOTP against Vaultwarden 1.37.5. The SSO code exchange (and password/API key login) is **not** handled by the SDK but built with our own HTTP (SDK login needs a `TokenHandler`); the SSO chain works headless against Keycloak. Writing via `PUT /api/ciphers/{id}` with `lastKnownRevisionDate` works, a stale revision is rejected with HTTP 400. Websocket notifications (MessagePack) arrive.
+- - P0.6: password login with TOTP 2FA, remember token (`TwoFactorToken`, provider 5), multi-instance (two independent SDK clients in one process) and password history work; see the [Spike A addendum](spikes/spike-a-sdk-vaultwarden.md#instance-without-sso-2fa-multi-instance-password-history). Password history is client logic (Hidden fields only), the GrantMirror writes Text fields and is therefore unaffected.
+- Open: V2 accounts (blob ciphers), Argon2 KDF, 2FA methods other than TOTP, password history on a real password change, license check (`cargo-deny`), pin/lockfile strategy for the SDK (yanked `p521`).
+
+## backend-sdk (`crates/sesa-backend-sdk`, P1.2)
+
+`SdkBackend::new(&InstanceConfig, &AccountConfig, state_dir)` implements `VaultBackend` on top of the Bitwarden SDK (rev `e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1`, crates `bitwarden-core` (feature `internal`), `-crypto`, `-vault`, `-api-api`, `-collections`). The SDK does crypto only (unlock, decrypt/encrypt, TOTP); HTTP, login flows, sync and the websocket are our own code (the SDK login needs a `TokenHandler`).
+
+| Feature | Status |
+|---|---|
+| Password login (prelogin, KDF PBKDF2/Argon2id, token) | done |
+| TOTP 2FA (provider 0) with remember token (provider 5); a replayed/invalid code prompts again (no sleeping) | done |
+| SSO (PKCE S256, `client_id=cli`, loopback `127.0.0.1:8065-8070`, 5 min timeout, then master password for unlock) | done |
+| API key | **unsupported** (`BackendError::Unsupported`): Phase 4, the client secret needs secure storage first |
+| Other 2FA methods (email, WebAuthn, Duo) | not supported (error) |
+| Unlock (user + org keys), sync, in-memory decrypted cache (secrets as `SecretString`) | done |
+| `list_items`/`resolve`/`read_fields` incl. org items, TOTP, `uri[n]`, custom fields, ssh/card fields | done; trashed items are not listed |
+| `agent_fields`, `upsert_text_field`, `remove_field` (`PUT /api/ciphers/{id}`, field type Text, password history untouched) | done |
+| Websocket `/notifications/hub` (SignalR MessagePack), reconnect with backoff, full sync after a reconnect | done |
+| Token refresh before expiry and after HTTP 401 (one retry); HTTP 429 -> bounded backoff, then `RateLimited` | done |
+
+Behaviour notes:
+
+- **Writes:** the item is fetched fresh (`GET /api/ciphers/{id}`) before every write, then decrypted, changed, re-encrypted and sent with `lastKnownRevisionDate`. Vaultwarden rejects a stale revision only if the server copy is more than about one second newer (HTTP 400 "out of date"), so a cached copy could overwrite a change made moments earlier; the fresh read avoids that. A 400 "out of date" is retried (max 3 attempts, then `Conflict`). Writability: personal items are writable; org items need `edit` and `viewPassword` and a collection that is not read-only.
+- **Lock:** `lock()` stops the watcher and drops the SDK client (keys) and the cache; the refresh token stays in memory, so the next `login_and_unlock` skips the identity login and only asks for the master password. Device id and remember token stay on disk. Without a refresh token (or if it is rejected) a full login runs.
+- **Events:** our own writes also produce `ItemChanged` (once from the write, once from the websocket).
+- **Collection names** are decrypted with the org key; if that fails the collection id is used as name.
+- **Headers:** `Bitwarden-Client-Name: cli`, `Bitwarden-Client-Version: 2026.6.0` (`CLIENT_VERSION`, the compatibility version Vaultwarden 1.37.x reports; bump with the SDK rev), `Device-Type: 25` (Linux CLI), `device_name=sesa`, user agent `sesa/<version>`.
+- **State files** (in `state_dir/devices/<account>.json`, mode 0600, directory 0700): `device_id` (UUID, stable per account) and `remember_token` (Vaultwarden `TwoFactorToken`, only if TOTP 2FA was used). See the [threat model](security/threat-model.md).
+- **Runtime:** the SDK HTTP client loads the system CA certificates and panics without a CA bundle (see [Spike A](spikes/spike-a-sdk-vaultwarden.md)).
+- **Tests:** unit tests in the crate; integration tests `tests/testenv.rs` (ignored by default) against the [test environment](test-environment.md): `scripts/hostnet-test.sh` (sandbox shells) or `cargo test -p sesa-backend-sdk --test testenv -- --ignored --test-threads=1`. They use few logins because of the token rate limit (burst 10, 1 per minute).
+
+### Lockfile and the yanked `p521`
+
+The SDK pins `p521 = "=0.14.0"`, which is yanked on crates.io, so a fresh resolution fails. Cargo keeps a yanked version that is already in `Cargo.lock`. Therefore the `[[package]] name = "p521" version = "0.14.0"` entry (with its checksum) was copied from `spikes/spike-a-sdk/Cargo.lock` into the root `Cargo.lock` before the first resolution; cargo then resolved the rest. Rules: always commit `Cargo.lock`; never run `cargo update` blindly (it can drop the entry and break resolution); when bumping the SDK rev, copy the new `p521` entry from the SDK's `Cargo.lock` (same rev) first, and re-check this section. All SDK crates are declared once in the root `Cargo.toml` (`[workspace.dependencies]`) with the same rev.

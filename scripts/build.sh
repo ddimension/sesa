@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Build with cache reuse, output under $SESA_RELEASE_ROOT, and cleanup.
+# Usage: scripts/build.sh [--release|--debug] [--ci]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+PROFILE=release
+CI=0
+for arg in "$@"; do
+  case "$arg" in
+    --release) PROFILE=release ;;
+    --debug) PROFILE=debug ;;
+    --ci) CI=1 ;;
+    -h | --help) sed -n '2,3p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$CI" -eq 0 ] && [ -t 2 ]; then
+  C_OK=$'\033[32m'; C_ERR=$'\033[31m'; C_INFO=$'\033[36m'; C_OFF=$'\033[0m'
+else
+  C_OK=""; C_ERR=""; C_INFO=""; C_OFF=""
+fi
+info() { [ "$CI" -eq 1 ] || printf '%s==>%s %s\n' "$C_INFO" "$C_OFF" "$*" >&2; }
+ok() { [ "$CI" -eq 1 ] || printf '%s ok%s %s\n' "$C_OK" "$C_OFF" "$*" >&2; }
+fail() { printf '%sError:%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; exit 1; }
+
+# shellcheck source=scripts/env.sh
+source "$SCRIPT_DIR/env.sh"
+cd "$PROJECT_DIR"
+
+VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' Cargo.toml)"
+[ -n "$VERSION" ] || fail "Version not found in Cargo.toml"
+if HASH="$(git rev-parse --short HEAD 2>/dev/null)"; then
+  FULL_VERSION="$VERSION+$HASH"
+else
+  FULL_VERSION="$VERSION"
+fi
+
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH="$(uname -m)"
+PLATFORM="$OS-$ARCH"
+DEST="$SESA_RELEASE_ROOT/$FULL_VERSION/$PLATFORM"
+
+CARGO_FLAGS=(--workspace)
+[ "$PROFILE" = release ] && CARGO_FLAGS+=(--release)
+[ "$CI" -eq 1 ] && CARGO_FLAGS+=(--quiet --color never)
+
+info "Build $FULL_VERSION ($PROFILE, $PLATFORM)"
+cargo build "${CARGO_FLAGS[@]}" >&2 || fail "cargo build failed"
+
+info "Copying binaries to $DEST"
+mkdir -p "$DEST"
+for bin in sesa sesad; do
+  src="$CARGO_TARGET_DIR/$PROFILE/$bin"
+  [ -f "$src" ] || fail "Binary missing: $src"
+  cp -f "$src" "$DEST/.$bin.tmp.$$"
+  chmod 755 "$DEST/.$bin.tmp.$$"
+  mv -f "$DEST/.$bin.tmp.$$" "$DEST/$bin"
+done
+(cd "$DEST" && sha256sum sesa sesad > SHA256SUMS)
+
+info "Setting symlink latest"
+ln -sfn "$FULL_VERSION" "$SESA_RELEASE_ROOT/.latest.tmp.$$"
+mv -T "$SESA_RELEASE_ROOT/.latest.tmp.$$" "$SESA_RELEASE_ROOT/latest"
+
+"$SCRIPT_DIR/clean.sh" >&2 || fail "Cleanup failed"
+
+ok "done: $DEST"
+if [ "$CI" -eq 1 ]; then
+  printf '{"status":"ok","version":"%s","path":"%s"}\n' "$FULL_VERSION" "$DEST"
+fi

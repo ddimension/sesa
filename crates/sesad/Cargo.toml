@@ -1,0 +1,38 @@
+[package]
+name = "sesad"
+description = "sesa daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Phase 1: the mock backend is part of the default build (`sesad --mock`).
+default = ["mock", "sdk"]
+mock = ["sesa-backend/mock"]
+# Real Vaultwarden backend (`SdkFactory`, used without `--mock`).
+sdk = ["dep:sesa-backend-sdk"]
+
+[dependencies]
+sesa-core.workspace = true
+sesa-backend.workspace = true
+sesa-backend-sdk = { path = "../sesa-backend-sdk", optional = true }
+sesa-ipc = { path = "../sesa-ipc" }
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+secrecy.workspace = true
+base64.workspace = true
+rand.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

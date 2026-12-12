@@ -1,0 +1,533 @@
+//! Peer identification over Unix domain sockets (Linux) and process tree analysis.
+//!
+//! The results serve as a binding and for display, **not** as sole
+//! authentication (see `docs/spikes/spike-b-peer-identification.md`).
+//! `/proc/<pid>/environ` is deliberately never read.
+
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::PathBuf;
+
+/// Error of the peer identification.
+#[derive(Debug, thiserror::Error)]
+pub enum PeerError {
+    /// Platform is not (yet) supported.
+    #[error("peer identification is not supported on this platform")]
+    Unsupported,
+    /// I/O error (socket option, `/proc`).
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    /// `/proc/<pid>/stat` could not be parsed.
+    #[error("invalid stat format: {0}")]
+    Parse(String),
+}
+
+/// Credentials of the peer of a Unix socket.
+#[derive(Debug)]
+pub struct PeerCred {
+    pub pid: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// Stable process handle (`SO_PEERPIDFD`, Linux >= 6.5), if available.
+    pub pidfd: Option<OwnedFd>,
+}
+
+/// Information about a process from `/proc/<pid>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub exe: Option<PathBuf>,
+    pub cmdline: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    /// Start time in clock ticks since boot (stat field 22); protection against PID reuse.
+    pub start_time_ticks: u64,
+}
+
+/// Relevant fields from `/proc/<pid>/stat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatFields {
+    pub ppid: u32,
+    pub start_time_ticks: u64,
+}
+
+/// Parses `/proc/<pid>/stat`. `comm` (field 2) may contain spaces and parentheses,
+/// so the line is split after the **last** `)`.
+pub fn parse_stat(stat: &str) -> Result<StatFields, PeerError> {
+    let err = |m: &str| PeerError::Parse(m.to_string());
+    let rest = &stat[stat.rfind(')').ok_or_else(|| err("no ')'"))? + 1..];
+    // rest starts at field 3 (state): field n is at index n-3.
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let ppid = f
+        .get(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| err("ppid"))?;
+    let start_time_ticks = f
+        .get(19)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| err("starttime"))?;
+    Ok(StatFields {
+        ppid,
+        start_time_ticks,
+    })
+}
+
+/// Kind of anchor rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleKind {
+    /// Known agent: name matches the exe basename or the argv[0]/argv[1] basename.
+    Agent,
+    /// Interpreter (`node`, `bun`, `python*`) whose argv[1] contains one of the words.
+    Interpreter,
+    /// Terminal/multiplexer/login service: the fallback anchor is the process directly below it.
+    Terminal,
+}
+
+/// Rule for detecting an anchor process.
+///
+/// Patterns: exact, `foo*` (prefix) or `*foo*` (contains), each case-sensitive.
+/// For [`RuleKind::Interpreter`], `interpreters` are the interpreter patterns and
+/// `patterns` are the words that must occur in the script path (argv[1]).
+#[derive(Debug, Clone)]
+pub struct AnchorRule {
+    pub label: String,
+    pub kind: RuleKind,
+    pub patterns: Vec<String>,
+    pub interpreters: Vec<String>,
+}
+
+impl AnchorRule {
+    fn agent(name: &str) -> Self {
+        Self {
+            label: name.into(),
+            kind: RuleKind::Agent,
+            patterns: vec![name.into()],
+            interpreters: vec![],
+        }
+    }
+    fn terminal(name: &str) -> Self {
+        Self {
+            label: name.trim_matches('*').into(),
+            kind: RuleKind::Terminal,
+            patterns: vec![name.into()],
+            interpreters: vec![],
+        }
+    }
+
+    /// Default rules for known agents and terminals.
+    pub fn defaults() -> Vec<AnchorRule> {
+        let agents = [
+            "claude", "codex", "opencode", "gemini", "aider", "goose", "cursor", "code",
+        ];
+        let mut v: Vec<_> = agents.iter().map(|n| Self::agent(n)).collect();
+        v.push(AnchorRule {
+            label: "script-agent".into(),
+            kind: RuleKind::Interpreter,
+            patterns: agents.iter().map(|s| s.to_string()).collect(),
+            interpreters: vec!["node".into(), "bun".into(), "python*".into()],
+        });
+        for t in [
+            "sshd",
+            "tmux: server",
+            "*-terminal*",
+            "konsole",
+            "alacritty",
+            "kitty",
+            "wezterm*",
+            "foot",
+            "xterm",
+        ] {
+            v.push(Self::terminal(t));
+        }
+        v
+    }
+}
+
+fn pat_match(pat: &str, s: &str) -> bool {
+    match (pat.strip_prefix('*'), pat.strip_suffix('*')) {
+        (Some(_), Some(_)) if pat.len() > 1 => s.contains(&pat[1..pat.len() - 1]),
+        (_, Some(p)) => s.starts_with(p),
+        _ => s == pat,
+    }
+}
+
+fn basename(s: &str) -> &str {
+    s.rsplit('/').next().unwrap_or(s)
+}
+
+/// Candidate names of a process: exe basename, argv[0] basename, first token of argv[0].
+fn names(p: &ProcessInfo) -> Vec<String> {
+    let mut v = Vec::new();
+    if let Some(e) = &p.exe {
+        v.push(basename(&e.to_string_lossy()).to_string());
+    }
+    if let Some(a0) = p.cmdline.first() {
+        v.push(basename(a0).to_string());
+        if let Some(t) = a0.split_whitespace().next() {
+            v.push(basename(t.trim_end_matches(':')).to_string());
+        }
+    }
+    v
+}
+
+fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
+    let n = names(p);
+    match r.kind {
+        RuleKind::Agent => {
+            let mut cand = n;
+            if let Some(a1) = p.cmdline.get(1) {
+                cand.push(basename(a1).to_string());
+            }
+            cand.iter()
+                .any(|c| r.patterns.iter().any(|pt| pat_match(pt, c)))
+        }
+        RuleKind::Interpreter => {
+            let is_interp = n
+                .iter()
+                .any(|c| r.interpreters.iter().any(|pt| pat_match(pt, c)));
+            let script = p.cmdline.get(1).map(|s| s.to_lowercase());
+            is_interp && script.is_some_and(|s| r.patterns.iter().any(|w| s.contains(w.as_str())))
+        }
+        RuleKind::Terminal => n
+            .iter()
+            .any(|c| r.patterns.iter().any(|pt| pat_match(pt, c))),
+    }
+}
+
+/// Finds the anchor in a chain (`chain[0]` = peer, then upward to the parents).
+///
+/// 1. Nearest agent (agent/interpreter rule) from the peer upward.
+/// 2. Otherwise: first terminal in the chain; the anchor is the process directly below it
+///    (index - 1). If the peer itself is the terminal, there is no anchor.
+pub fn find_anchor(chain: &[ProcessInfo], known: &[AnchorRule]) -> Option<usize> {
+    let agent_rules = || known.iter().filter(|r| r.kind != RuleKind::Terminal);
+    if let Some(i) = chain
+        .iter()
+        .position(|p| agent_rules().any(|r| matches_rule(p, r)))
+    {
+        return Some(i);
+    }
+    let term = known.iter().filter(|r| r.kind == RuleKind::Terminal);
+    let t = chain
+        .iter()
+        .position(|p| term.clone().any(|r| matches_rule(p, r)))?;
+    t.checked_sub(1)
+}
+
+/// Label of the first matching rule for a process (display only).
+pub fn anchor_label(p: &ProcessInfo, known: &[AnchorRule]) -> Option<String> {
+    known
+        .iter()
+        .find(|r| matches_rule(p, r))
+        .map(|r| r.label.clone())
+}
+
+/// Maximum depth of [`process_chain`].
+pub const MAX_CHAIN_DEPTH: usize = 32;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::fs;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::MetadataExt;
+
+    /// `SO_PEERPIDFD` (Linux >= 6.5); the libc crate has no guaranteed constant (yet).
+    const SO_PEERPIDFD: libc::c_int = 77;
+
+    impl PeerCred {
+        /// Determines the credentials of the peer of a connected Unix socket.
+        pub fn from_socket<S: AsFd>(sock: &S) -> Result<PeerCred, PeerError> {
+            let fd = sock.as_fd().as_raw_fd();
+            let mut cred = libc::ucred {
+                pid: 0,
+                uid: 0,
+                gid: 0,
+            };
+            let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+            // SAFETY: cred/len point to valid memory of the right size; fd is open.
+            let rc = unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    (&raw mut cred).cast(),
+                    &mut len,
+                )
+            };
+            if rc != 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            let pidfd = peer_pidfd(fd)?;
+            Ok(PeerCred {
+                pid: cred.pid as u32,
+                uid: cred.uid,
+                gid: cred.gid,
+                pidfd,
+            })
+        }
+
+        /// Process is still alive (meaningful only with a pidfd; otherwise `true`).
+        pub fn is_alive(&self) -> bool {
+            let Some(fd) = &self.pidfd else { return true };
+            let raw = fd.as_raw_fd();
+            let mut p = libc::pollfd {
+                fd: raw,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: p is a valid pollfd, count 1, timeout 0.
+            let n = unsafe { libc::poll(&mut p, 1, 0) };
+            if n > 0 && p.revents & libc::POLLIN != 0 {
+                return false; // pidfd readable = process exited
+            }
+            // SAFETY: Signal 0 only checks existence; siginfo = NULL.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    raw,
+                    0,
+                    std::ptr::null::<libc::c_void>(),
+                    0,
+                )
+            };
+            !(rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+        }
+
+        /// Checks that `info` is still the same process (start time) and alive (pidfd).
+        pub fn verify(&self, info: &ProcessInfo) -> bool {
+            info.pid == self.pid && self.is_alive() && verify_same_process(info)
+        }
+    }
+
+    fn peer_pidfd(fd: libc::c_int) -> Result<Option<OwnedFd>, PeerError> {
+        let mut pidfd: libc::c_int = -1;
+        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: pidfd/len valid; the kernel writes at most one int.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                SO_PEERPIDFD,
+                (&raw mut pidfd).cast(),
+                &mut len,
+            )
+        };
+        if rc == 0 {
+            // SAFETY: the kernel returned a new fd that we own.
+            return Ok(Some(unsafe { OwnedFd::from_raw_fd(pidfd) }));
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // Kernel < 6.5 or socket without pidfd (e.g. peer already exited): continue without pidfd.
+            Some(libc::EINVAL | libc::ENOPROTOOPT) => Ok(None),
+            _ => Err(e.into()),
+        }
+    }
+
+    impl ProcessInfo {
+        /// Reads `/proc/<pid>/{stat,exe,cmdline,cwd}`; only `stat` is mandatory.
+        pub fn read(pid: u32) -> Result<ProcessInfo, PeerError> {
+            let dir = format!("/proc/{pid}");
+            let st = parse_stat(&fs::read_to_string(format!("{dir}/stat"))?)?;
+            let cmdline = fs::read(format!("{dir}/cmdline"))
+                .map(|b| {
+                    b.split(|&c| c == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| String::from_utf8_lossy(s).into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(ProcessInfo {
+                pid,
+                ppid: st.ppid,
+                uid: fs::metadata(&dir)?.uid(),
+                exe: fs::read_link(format!("{dir}/exe")).ok(),
+                cmdline,
+                cwd: fs::read_link(format!("{dir}/cwd")).ok(),
+                start_time_ticks: st.start_time_ticks,
+            })
+        }
+    }
+
+    /// Chain `pid`, parents, ... up to PID 1 or [`MAX_CHAIN_DEPTH`] levels.
+    pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
+        let mut chain = Vec::new();
+        let mut cur = pid;
+        while chain.len() < MAX_CHAIN_DEPTH && cur != 0 {
+            let Ok(info) = ProcessInfo::read(cur) else {
+                break;
+            };
+            let next = info.ppid;
+            chain.push(info);
+            if cur == 1 {
+                break;
+            }
+            cur = next;
+        }
+        chain
+    }
+
+    /// Re-reads the process and compares the start time (PID-reuse protection).
+    pub fn verify_same_process(info: &ProcessInfo) -> bool {
+        ProcessInfo::read(info.pid).is_ok_and(|n| n.start_time_ticks == info.start_time_ticks)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::{process_chain, verify_same_process};
+
+#[cfg(not(target_os = "linux"))]
+mod other {
+    use super::*;
+
+    impl PeerCred {
+        /// Not supported on this platform.
+        pub fn from_socket<S: AsFd>(_sock: &S) -> Result<PeerCred, PeerError> {
+            Err(PeerError::Unsupported)
+        }
+        pub fn is_alive(&self) -> bool {
+            false
+        }
+        pub fn verify(&self, _info: &ProcessInfo) -> bool {
+            false
+        }
+    }
+
+    impl ProcessInfo {
+        pub fn read(_pid: u32) -> Result<ProcessInfo, PeerError> {
+            Err(PeerError::Unsupported)
+        }
+    }
+
+    pub fn process_chain(_pid: u32) -> Vec<ProcessInfo> {
+        Vec::new()
+    }
+
+    pub fn verify_same_process(_info: &ProcessInfo) -> bool {
+        false
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub use other::{process_chain, verify_same_process};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_simple() {
+        let s = "1234 (bash) S 1 1234 1234 34816 1234 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 100 18446744073709551615";
+        let f = parse_stat(s).unwrap();
+        assert_eq!(f.ppid, 1);
+        assert_eq!(f.start_time_ticks, 987654);
+    }
+
+    #[test]
+    fn stat_comm_with_spaces_and_parens() {
+        let s = "1234 (a b) c) S 77 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 424242 1 1 0";
+        let f = parse_stat(s).unwrap();
+        assert_eq!(f.ppid, 77);
+        assert_eq!(f.start_time_ticks, 424242);
+    }
+
+    #[test]
+    fn stat_invalid() {
+        assert!(parse_stat("garbage").is_err());
+        assert!(parse_stat("1 (x) S 1 2").is_err());
+    }
+
+    fn p(pid: u32, exe: &str, args: &[&str]) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            ppid: pid.saturating_sub(1),
+            uid: 1000,
+            exe: Some(exe.into()),
+            cmdline: args.iter().map(|s| s.to_string()).collect(),
+            cwd: None,
+            start_time_ticks: 1,
+        }
+    }
+
+    #[test]
+    fn anchor_agent_by_exe_and_argv() {
+        let r = AnchorRule::defaults();
+        let c = vec![
+            p(5, "/usr/bin/sesa", &["sesa", "get"]),
+            p(4, "/bin/bash", &["bash"]),
+            p(3, "/home/u/.local/bin/claude", &["claude"]),
+            p(2, "/usr/bin/konsole", &["konsole"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(2));
+        let c = vec![
+            p(3, "/usr/bin/sesa", &["sesa"]),
+            p(2, "/usr/bin/node", &["node", "/opt/codex/bin/codex.js"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+    }
+
+    #[test]
+    fn anchor_interpreter_script() {
+        let r = AnchorRule::defaults();
+        let c = vec![
+            p(3, "/usr/bin/sesa", &["sesa"]),
+            p(
+                2,
+                "/usr/bin/python3.12",
+                &["python3", "/x/aider-wrapper.py"],
+            ),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+        let c = vec![
+            p(3, "/usr/bin/sesa", &["sesa"]),
+            p(2, "/usr/bin/python3", &["python3", "/x/backup.py"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), None);
+    }
+
+    #[test]
+    fn anchor_terminal_fallback() {
+        let r = AnchorRule::defaults();
+        let c = vec![
+            p(5, "/usr/bin/sesa", &["sesa"]),
+            p(4, "/usr/bin/make", &["make"]),
+            p(3, "/bin/zsh", &["zsh"]),
+            p(2, "/usr/bin/kitty", &["kitty"]),
+            p(1, "/sbin/init", &["init"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(2)); // zsh directly below kitty
+        let c = vec![
+            p(3, "/usr/bin/sesa", &["sesa"]),
+            p(2, "/usr/bin/sshd-session", &["sshd-session: u@pts/0"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), None); // sshd-session is not sshd
+        let c = vec![
+            p(3, "/bin/bash", &["bash"]),
+            p(2, "/usr/sbin/sshd", &["sshd: u@pts/0"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(0));
+        let c = vec![
+            p(3, "/bin/bash", &["bash"]),
+            p(2, "/usr/bin/tmux", &["tmux: server"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(0));
+        let c = vec![
+            p(3, "/bin/bash", &["bash"]),
+            p(
+                2,
+                "/usr/bin/gnome-terminal-server",
+                &["gnome-terminal-server"],
+            ),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(0));
+    }
+
+    #[test]
+    fn anchor_none() {
+        let r = AnchorRule::defaults();
+        assert_eq!(find_anchor(&[p(2, "/bin/ls", &["ls"])], &r), None);
+        assert_eq!(find_anchor(&[], &r), None);
+    }
+}

@@ -1,0 +1,40 @@
+[package]
+name = "sesa-backend-sdk"
+description = "Vaultwarden backend based on the Bitwarden SDK"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sesa-core.workspace = true
+sesa-backend.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+secrecy.workspace = true
+zeroize.workspace = true
+sha2.workspace = true
+base64.workspace = true
+rand.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+url.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+rmpv.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "net", "io-util"] }
+bitwarden-core.workspace = true
+bitwarden-crypto.workspace = true
+bitwarden-vault.workspace = true
+bitwarden-api-api.workspace = true
+bitwarden-collections.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util"] }
+tempfile = "3.27.0"
+regex = "1"

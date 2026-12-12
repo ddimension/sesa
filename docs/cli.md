@@ -1,0 +1,115 @@
+# `sesa` command line
+
+`sesa` talks to `sesad` over the Unix socket (library: `crates/sesa-client`). Approver commands authenticate with `approver.key` in the state directory; agent commands with the agent token.
+
+## Global options and environment
+
+| Option / variable | Meaning |
+|---|---|
+| `--socket PATH`, `SESA_SOCKET` | daemon socket (default: `[paths].socket`, else `$XDG_RUNTIME_DIR/sesa/sesad.sock`) |
+| `--config PATH`, `SESA_CONFIG` | `config.toml` (default `$XDG_CONFIG_HOME/sesa/config.toml`) |
+| `SESA_STATE_DIR` | state directory holding `approver.key` (default: `[paths].state_dir`, else `$XDG_STATE_HOME/sesa`) |
+| `--json` | machine-readable JSON on stdout, errors as JSON on stderr, no interactive prompts |
+| `--token-file F`, `SESA_TOKEN_FILE`, `SESA_TOKEN` | agent token sources in this order, then `<config dir>/sesa/token`. `SESA_TOKEN` is least preferred. Token files must be mode 0600. |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | error |
+| 2 | usage error |
+| 3 | denied (access/pairing denied, reveal disabled, timed out) |
+| 4 | daemon not reachable |
+| 5 | account locked / not authorized |
+| 6 | request pending (`--no-wait`) |
+
+`sesa run` returns the exit code of the child once it started (128+n if killed by signal n; 126/127 if it cannot be executed). Codes 3-6 can then also come from the child; sesa's own messages go to stderr.
+
+## Approver commands
+
+| Command | Description |
+|---|---|
+| `status` | accounts with state, number of pending requests |
+| `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it |
+| `lock [account]` | lock one or all accounts |
+| `approve` | interactive approver (needs a terminal), see below |
+| `pending` | pending requests |
+| `decide <id> --approve\|--deny [--duration D] [--renew R] [--mapping M] [--note N] [--output-mode masked\|exit-code-only\|none] [--command-pattern GLOB]` | headless decision (`--output-mode`: what the agent may see of command output; `--command-pattern`: bind the grant to commands matching the glob, see below); durations `once`, `15m`, `1h`, `8h`, `1d`, `7d`, `30d`, `unlimited`; default `1h`; reprompt items need `--note reprompt-confirmed` |
+| `grants [--agent A]`, `revoke <grant-id>` | list/revoke grants |
+| `agents`, `agents remove <id\|name>`, `agents renew-interval <id\|name> <dur>` | manage agents |
+| `log [-n N] [--follow]` | audit log |
+| `items [--account A] [--search S]` | items with their fields (never values) |
+| `pick ...`, `profile ...` | field picker and profiles |
+| `server ...`, `account ...` | configuration |
+
+### Interactive approver (`sesa approve`)
+
+Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. Keys are ignored for 1 s after a request is displayed. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
+
+## Field picker and profiles
+
+```bash
+sesa pick                                              # interactive: fuzzy item, multi-select fields, target names (prefilled by convention)
+sesa pick --item "prod db" --auto --prefix DB          # headless: DB_USER=username,DB_PASS=password,...
+sesa pick --item "prod db" --auto --format run         # ready command; --format profile prints TOML; --save NAME stores it
+sesa profile save db --item vw://home/alice/personal/<uuid> --map DB_USER=username,DB_PASS=password
+sesa profile list | show db | remove db
+sesa run --profile db --reason "migrate" -- ./migrate.sh
+```
+
+Profiles are stored in `$XDG_CONFIG_HOME/sesa/profiles/<name>.toml` (mode 0600) with `item`, `map`, optional `reason`; `--item`/`--map` override them.
+
+## Servers and accounts
+
+```bash
+sesa server add                                         # wizard: URL -> connection test -> SSO detection -> id
+sesa server add --id home --url https://vault.example.org --sso auto   # headless (auto = detect; --skip-test with explicit --sso)
+sesa server list | test home | edit home --url ... --sso true | remove home
+sesa account add --server home --email me@example.org --auth password --default
+sesa account list | remove me
+```
+
+The configuration is edited with comments preserved, validated (`sesa-core`), written atomically with mode 0600, and the daemon is reloaded with SIGHUP if it runs. `account add` offers to log in. `server test` reports reachability, server name and version, `/api/alive` and SSO (`GET /identity/sso/prevalidate?domainHint=x`; 200 with a token means enabled, an error answer means disabled; checked against Vaultwarden 1.37.5). Exit code 1 if unreachable.
+
+## Agent commands
+
+```bash
+sesa pair --name my-agent [--token-file F | --print-token]    # waits for approval; saves token (0600) or prints it
+sesa mcp  [--token-file F]
+sesa run  --item REF --map M --reason "why" [--no-mask] [--no-wait] -- CMD ARGS...
+sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
+sesa renew | sesa my-grants
+```
+
+`REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
+
+`sesa get` uses reveal mode: denied unless `policy.allow_reveal = true` (exit 3). `--format env` prints shell-quoted `KEY='value'` lines; `--json` forces JSON.
+
+### Output mode and command binding
+
+- `--output-mode` / key `o`: `masked` (default) shows masked stdout/stderr and the exit code; `exit-code-only` shows only the exit code (output is read and dropped); `none` shows only success/failure (exit code 0 or 1). It applies to `sesa run` and to the MCP server; the daemon returns it with the access, agents cannot widen it.
+- `--command-pattern` / key `c`: glob over the whole command line, `*` = any run of characters, `?` = one character, no other special characters (an exact command containing `*`/`?` therefore matches more broadly). `sesa run` sends its argv shell-quoted and joined (`sesa run ... -- psql -c 'select 1'` is `psql -c 'select 1'`). A command that does not match, or a request without a command, needs a new approval ("the command is not covered by the existing grant"). `sesa get` (reveal) never matches a command-bound grant. Approving again for the same item replaces the previous output mode and pattern.
+- `sesa grants` and `sesa my-grants` list `OUTPUT` and `COMMAND`; the pending list shows the command.
+
+### MCP server
+
+`sesa mcp [--token-file F]` runs the stdio MCP server for AI agents; see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp). Logs go to stderr (warnings only, never values).
+
+### Output masking
+
+Child output is filtered through the masker (`sesa_client::masker`, reused by the MCP server) that replaces matches with `<concealed by sesa>`:
+
+- exact value and whitespace-trimmed value; base64 (standard and URL-safe, padded/unpadded, all three byte alignments; shifted alignments may leave the last character visible), hex (lower/upper), percent-encoding (also `+` for space), JSON string form;
+- matches split across read chunks are found (rolling buffer of the longest pattern); overlapping matches become one marker;
+- values shorter than 4 characters are not masked (a warning is printed once); encodings with a stable core shorter than 8 characters are skipped;
+- limits: reversed, partial, otherwise transformed or file-written output is not caught. Masking is a guard against accidental leakage, not a boundary (see the [threat model](security/threat-model.md)). `--no-mask` disables it.
+
+## Examples (headless)
+
+```bash
+sesa pair --name ci --token-file /run/user/1000/sesa-ci.token &
+sesa pending                                  # in another shell
+sesa decide <request-id> --approve --renew 1h
+SESA_TOKEN_FILE=/run/user/1000/sesa-ci.token sesa run --item db --map PGPASSWORD=password --reason deploy -- psql -c 'select 1'
+```

@@ -1,0 +1,17 @@
+# ADR 0004: Grant mirror in the Vaultwarden item
+
+Status: accepted
+
+## Context
+
+Approvals must be visible in the vault and revocable there.
+
+## Decision
+
+One custom field of type text `agent_<display_name>_<uuid>` per agent and item (one `key: value` per line). The local grant DB remains authoritative; the field is a mirror and a revocation channel. Type text instead of hidden, to avoid filling the password history.
+
+## Consequences
+
+- Write access to items is required; with missing permissions only a local grant with a warning.
+- Throttled writing of `last_access`/`last_renew`; conflict handling via `revisionDate`.
+- Details: [grant-field-format.md](../grant-field-format.md).

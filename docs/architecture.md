@@ -1,0 +1,87 @@
+# Architecture
+
+```
+ Agents (local)     Agents (remote/CI)
+   │ sesa run / sesa mcp / helper
+   ▼                       ▼ (SSH socket forward or relay)
+ ┌──────────────── sesad (daemon, Rust) ─────────────────┐
+ │ IPC server (UDS / named pipe) + peer identification    │
+ │ Policy engine: grant ∩ token lease ∩ binding ∩ unlocked│
+ │ Approval broker ──► approver role (GUI / CLI / web)    │
+ │ Audit log │ grant store (local, authoritative)         │
+ │ AccountManager: N instances × N accounts × vaults      │
+ │   └─ trait VaultBackend ─┬─ backend-sdk (default)      │
+ │                          ├─ backend-bwcli (fallback)   │
+ │                          ├─ backend-native (optional)  │
+ │                          └─ backend-mock (tests)       │
+ │ GrantMirror: writes the field agent_<name>_<uuid>      │
+ └───────────────────────────────────────────────────────┘
+```
+
+See [Interfaces](design/interfaces.md) for the binding trait, protocol and grammar definitions.
+
+## Crates
+
+| Crate | Status | Purpose |
+|---|---|---|
+| `sesa-core` | implemented (P1.1) | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine |
+| `sesa-backend` | trait + mock (P1.1) | Trait `VaultBackend`, mock (feature `mock`), implementations as feature crates |
+| `sesa-ipc` | peer module (Linux), `proto` (P1.1) | Protocol (length-prefixed JSON, decided), UDS/named pipe, peer credentials, process tree |
+| `sesad` | implemented (P1.3, mock backend) | Daemon: account management, approval broker, token/grant store (SQLite, hashes/metadata only), audit, GrantMirror |
+| `sesa-cli` | skeleton | Binary `sesa`: `login`, `unlock`, `lock`, `status`, `agents`, `grants`, `approve`/`deny`, `run`, `mcp`, `log` (planned) |
+| `sesa-mcp` | implemented (P1.5) | stdio MCP server (`sesa mcp`), no values in MCP messages |
+| `sesa-gui` | planned | Tauri v2: tray, approval window, dashboard |
+| `sesa-web` | planned | Web UI served by the daemon on 127.0.0.1 with a one-time token and host/origin checks |
+
+## Backends
+
+`VaultBackend`: `login(SSO+PKCE | API key | password+2FA)`, `unlock`, `lock`, `sync`, `watch`, `list(scope)`, `get(item_ref, selectors)`, `upsert_custom_field`, `remove_custom_field`, `capabilities`. For variants see [Vaultwarden backends](vaultwarden-backends.md).
+
+## IPC and peer identification
+
+- Unix domain socket (Linux/macOS), named pipe (Windows).
+- Peer credentials: SO_PEERCRED + SO_PEERPIDFD (Linux, implemented in `sesa_ipc::peer`, pidfd from kernel 6.5, otherwise fallback without pidfd), LOCAL_PEERTOKEN (macOS, TODO), pipe impersonation (Windows, TODO). Details and limits: [Spike B](spikes/spike-b-peer-identification.md).
+- Process tree from `/proc/<pid>/{stat,exe,cmdline,cwd}` (never `environ`), start time against PID reuse, anchor detection by rules (`find_anchor`).
+- Process tree analysis for anchor process, caller, cwd; used as a binding and for display, not as sole authentication.
+- Agent authentication: [agent-auth.md](agent-auth.md).
+
+## Security measures in the daemon
+
+- Memory protection: zeroize/secrecy, mlock, `PR_SET_DUMPABLE=0`.
+- The token and grant store holds only hashes and metadata, never secrets.
+- Lock on screen lock and standby.
+- Approver role with executable/signature verification and its own secret.
+- Centrally distributable policy (max grant duration, allowed auth methods, mandatory reason), exportable audit log (JSON Lines, syslog/SIEM) - planned.
+
+Decided (P1.1): IPC format is length-prefixed JSON (`u32` big-endian, max 1 MiB).
+
+## sesad internals (P1.3)
+
+Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-process):
+
+| Module | Role |
+|---|---|
+| `clock` | `Clock` trait, `SystemClock`, `TestClock`; all lease/expiry/throttle decisions use it (approval timeouts and the 30 s sweeper tick use real tokio time) |
+| `transport` | `UnixListener` (socket dir 0700, socket 0600, stale socket removed only if nobody answers), `PeerCred` + process chain captured right after `accept`, different uid dropped, handshake, one reader task per connection and one task per request (so `wait` requests and login prompts do not block the connection) |
+| `handler` | request dispatch per role (agent / approver / pairing), role enforcement via `Request::is_approver_only` |
+| `access` | resolve `ItemRefInput` (default account, personal scope first, then all scopes), `Policy::evaluate`, serve values (`read_fields`, `*` expanded through the item descriptors), `apply_access`, audit, mirror job |
+| `broker` | pending requests (in memory), `Decide`, timeouts, pairing; waiters observe a `watch` channel per request |
+| `login` | `LoginStart` runs `login_and_unlock` with a channel-backed `LoginInteractor`; prompts are responses with the `LoginStart` request id on the approver connection, answered by `LoginInput` |
+| `mirror` | background task writing `agent_<name>_<uuid>` via `upsert_text_field`; backend watchers + 5 min check for the reverse direction |
+| `sweeper` | every 30 s: expire grants, report lapsed leases once, prune consumed grants (1 h after last use) and resolved approvals, requeue outstanding mirror writes |
+| `accounts` | `AccountManager` (one `Arc<dyn VaultBackend>` per account) and `BackendFactory`; `MockFactory` (feature `mock`); the SDK factory (feature `sdk`, P1.2) is a marked TODO |
+| `store` | SQLite `state_dir/sesa.db` (`schema_migrations`, `agents`, `grants`, `meta`); hashes and metadata only |
+| `audit` | append-only `state_dir/audit.jsonl` (0600) and `Event::Audit` broadcast; never values |
+| `approver` | `state_dir/approver.key` |
+| `hardening` | `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`, uid check |
+
+Rules worth knowing:
+
+- **One grant per agent and item** (matches the single mirror field). Approving more fields for an item with an active grant merges the mappings (falls back to the new mapping on a target clash) and takes the new duration.
+- **Approval after `LeaseExpired`**: when the lease lapsed the daemon looks behind it. If an existing grant would allow the request, the prompt is "renew lease" (approving only renews, no new grant); otherwise the prompt carries the real reason (`NoGrant`, `FieldsNotCovered`, ...) and approving creates the grant and renews the lease.
+- After approval the agent receives the values of the approved mapping (an approver may narrow the mapping, so the agent can receive fewer targets than requested). A decision is delivered once (first `Access{wait}`/`WaitDecision` wins).
+- `Renew` with a lapsed lease answers `access_denied` (there is no item-less prompt in the protocol); the next `Access` asks for approval.
+- **Reprompt items** (`reprompt = true`): `Decide` approve must carry `note = "reprompt-confirmed"` (the approver UI is responsible for actually re-prompting the master password).
+- **Mirror**: forward writes on grant create/change/revoke/expire/consume; `last_access`/`last_renew` updates are throttled by `mirror.throttle_secs` (default: the agent's renew interval). `Forbidden` marks the grant `not_mirrored` (+ audit `MirrorFailed`, grant stays valid), `Conflict` is retried (3x, 2 s), other errors leave the grant `pending` (retried by the sweeper). Reverse: only grants that were mirrored at least once are checked (`check_mirror`); `FieldMissing`/`StatusRevoked` revoke the grant with audit detail `source=vault` (no write back); `Unreadable` only logs.
+- **Config reload** (SIGHUP, `Daemon::reload_config`): re-read and validate; invalid keeps the old configuration. New accounts get a backend (locked / logged out). Removed accounts, and accounts whose definition or instance (URL, `sso`) changed, are locked and dropped (remove + add). Their grants stay in the store; access to a removed account answers `access_denied` "account is not configured" until it returns. Policy and mirror settings apply immediately; `[paths]` changes need a restart.
+- **Locking**: `op_lock` serializes policy evaluation and state changes, it is not held while waiting for approvals. SQLite calls are short synchronous queries under a mutex (no `.await` while locked).

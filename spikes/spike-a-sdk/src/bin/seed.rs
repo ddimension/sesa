@@ -1,0 +1,217 @@
+//! Seeding (idempotent). `seed` = alice@sso instance (items + org); `seed --instance nosso` = bob@no-SSO instance
+//! (item "Service API (test)" + TOTP 2FA, secret stored in .testenv/.env).
+use anyhow::{Result, bail};
+use bitwarden_api_api::models::CipherRequestModel;
+use bitwarden_crypto::{KeyEncryptable, SymmetricCryptoKey, UserKey};
+use bitwarden_encoding::B64;
+use bitwarden_vault::{CipherView, VaultClientExt};
+use rand::RngCore;
+use reqwest::Method;
+use serde_json::{Value, json};
+use spike_a_sdk::*;
+
+const EMAIL: &str = "alice@sesa.test";
+
+async fn register(h: &reqwest::Client, email: &str, pw: &str) -> Result<()> {
+    let sdk = sdk_client();
+    let kdf = bitwarden_crypto::Kdf::default_pbkdf2();
+    let email = email.to_string();
+    let k = sdk.auth().make_register_keys(email.clone(), pw.into(), kdf.clone())?;
+    let tok = h.post(format!("{}/identity/accounts/register/send-verification-email", base()))
+        .json(&json!({"email": email, "name": email.split('@').next().unwrap(), "receiveMarketingEmails": false}))
+        .send().await?.error_for_status()?.text().await?;
+    let tok = tok.trim().trim_matches('"').to_string();
+    let kj = kdf_json(&kdf);
+    let body = json!({
+        "email": email,
+        "emailVerificationToken": tok,
+        "masterPasswordAuthentication": {"kdf": kj, "salt": email, "masterPasswordAuthenticationHash": k.master_password_hash.to_string()},
+        "masterPasswordUnlock": {"kdf": kj, "salt": email, "masterKeyWrappedUserKey": k.encrypted_user_key.to_string()},
+        "userAsymmetricKeys": {"publicKey": k.keys.public.to_string(), "encryptedPrivateKey": k.keys.private.to_string()},
+    });
+    let r = h.post(format!("{}/identity/accounts/register/finish", base())).json(&body).send().await?;
+    let st = r.status();
+    if !st.is_success() { bail!("register/finish {st}: {}", r.text().await?); }
+    println!("  registered (endpoint /identity/accounts/register/finish, HTTP {st})");
+    Ok(())
+}
+
+fn view(name: &str, typ: u8, extra: Value) -> Value {
+    let mut v = json!({
+        "collectionIds": [], "name": name, "type": typ, "favorite": false, "reprompt": 0,
+        "organizationUseTotp": false, "edit": true, "viewPassword": true,
+        "creationDate": "2026-12-10T12:00:00Z", "revisionDate": "2026-12-10T12:00:00Z",
+    });
+    for (k, x) in extra.as_object().unwrap() { v[k] = x.clone(); }
+    v
+}
+
+async fn create(sdk: &bitwarden_core::Client, h: &reqwest::Client, tok: &str, v: Value, org_cols: Option<Vec<String>>) -> Result<Value> {
+    let cv: CipherView = serde_json::from_value(v)?;
+    let ctx = sdk.vault().ciphers().encrypt(cv).await?;
+    let req: CipherRequestModel = ctx.into();
+    let body = serde_json::to_value(&req)?;
+    match org_cols {
+        None => api_ok(h, tok, Method::POST, "/ciphers", Some(&body)).await,
+        Some(c) => api_ok(h, tok, Method::POST, "/ciphers/create", Some(&json!({"cipher": body, "collectionIds": c}))).await,
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let env = Env::load()?;
+    let inst = instance(&env, &arg_instance())?;
+    BASE.scope(inst.url.clone(), async {
+        if inst.name == "nosso" { seed_nosso(&env, &inst).await } else { seed_sso(&env).await }
+    }).await
+}
+
+const BOB_ITEM: &str = "Service API (test)";
+
+/// bob on the no-SSO instance: user, login item with Hidden field `token`, TOTP 2FA (authenticator).
+async fn seed_nosso(env: &Env, inst: &Inst) -> Result<()> {
+    let (email, pw) = (inst.email.as_str(), inst.pw.as_str());
+    let h = http(false)?;
+    let dev = "5b3f0000-0000-4000-8000-00000000b001";
+    println!("[1] User {email} @ {}", inst.url);
+    let secret = env.0.get("VW_BOB_TOTP_SECRET").cloned().unwrap_or_default();
+    let (mut st, mut tokj, mut kdf) = login_password_raw(&h, email, pw, dev, vec![]).await.unwrap_or((0, Value::Null, bitwarden_crypto::Kdf::default_pbkdf2()));
+    if st == 400 && tokj.get("TwoFactorProviders2").is_some() {
+        if secret.is_empty() { bail!("2FA already enabled but VW_BOB_TOTP_SECRET is empty in .env"); }
+        println!("  2FA already enabled, logging in with TOTP");
+        (st, tokj, kdf) = login_totp(&h, email, pw, dev, &secret, false).await?;
+    } else if st != 200 {
+        println!("  login failed (HTTP {st}), registering");
+        register(&h, email, pw).await?;
+        (st, tokj, kdf) = login_password_raw(&h, email, pw, dev, vec![]).await?;
+    } else { println!("  exists, no 2FA yet"); }
+    if st != 200 { bail!("login HTTP {st}: {}", mask(&tokj.to_string())); }
+    let tok = tokj["access_token"].as_str().unwrap().to_string();
+    let sdk = sdk_client();
+    let s = sync(&h, &tok).await?;
+    unlock(&sdk, &s, email, pw, &kdf).await?;
+
+    println!("[2] Item {BOB_ITEM}");
+    let mut have = false;
+    for c in s["ciphers"].as_array().unwrap() {
+        let cm: bitwarden_api_api::models::CipherDetailsResponseModel = serde_json::from_value(c.clone())?;
+        have |= sdk.vault().ciphers().decrypt(bitwarden_vault::Cipher::try_from(cm)?).await?.name == BOB_ITEM;
+    }
+    if have { println!("  exists"); } else {
+        let v = view(BOB_ITEM, 1, json!({
+            "login": {"username": "svc-api", "password": "bob-Dummy-pw-1", "uris": [{"uri": "https://api.service.test"}]},
+            "fields": [{"name": "token", "value": "hidden-dummy-token-1", "type": 1}],
+        }));
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  created: {}", r["id"]);
+    }
+
+    println!("[3] TOTP 2FA (authenticator)");
+    let mh = hash_password(pw, email, &kdf)?;
+    let g0 = api_ok(&h, &tok, Method::POST, "/two-factor/get-authenticator", Some(&json!({"masterPasswordHash": mh}))).await?;
+    // response is flat in some versions, nested under "authenticator" in others
+    let mut g = g0.get("authenticator").cloned().unwrap_or(g0.clone());
+    if g.get("userVerificationToken").is_none() { g["userVerificationToken"] = g0["userVerificationToken"].clone(); }
+    let g = g;
+    if g["enabled"].as_bool() == Some(true) {
+        println!("  already enabled");
+        if secret.is_empty() { bail!("2FA enabled but VW_BOB_TOTP_SECRET empty"); }
+    } else {
+        let key = g["key"].as_str().ok_or(anyhow::anyhow!("no key in {g}"))?.to_string();
+        let uvt = g["userVerificationToken"].as_str().ok_or(anyhow::anyhow!("no userVerificationToken"))?;
+        let r = api_ok(&h, &tok, Method::PUT, "/two-factor/authenticator", Some(&json!({"key": key, "token": totp_code(&key)?, "userVerificationToken": uvt}))).await?;
+        set_env_value("VW_BOB_TOTP_SECRET", &key)?;
+        println!("  enabled={} (secret stored in .env as VW_BOB_TOTP_SECRET)", r["enabled"]);
+    }
+    println!("done");
+    Ok(())
+}
+
+async fn seed_sso(env: &Env) -> Result<()> {
+    let pw = env.get("VW_ALICE_MASTER_PASSWORD")?;
+    let h = http(false)?;
+    let dev = "5b3f0000-0000-4000-8000-00000000a001";
+
+    println!("[1] User {EMAIL}");
+    let login = match login_password(&h, EMAIL, &pw, dev).await {
+        Ok(x) => { println!("  already exists, skipped"); x }
+        Err(e) => { println!("  login failed ({}), registering", e.to_string().chars().take(80).collect::<String>()); register(&h, EMAIL, &pw).await?; login_password(&h, EMAIL, &pw, dev).await? }
+    };
+    let (tokj, kdf) = login;
+    let tok = tokj["access_token"].as_str().unwrap().to_string();
+    let sdk = sdk_client();
+    let s = sync(&h, &tok).await?;
+    unlock(&sdk, &s, EMAIL, &pw, &kdf).await?;
+    println!("  SDK-Unlock ok");
+
+    // existing items (decrypted names)
+    let mut have: Vec<String> = vec![];
+    for c in s["ciphers"].as_array().unwrap() {
+        let cm: bitwarden_api_api::models::CipherDetailsResponseModel = serde_json::from_value(c.clone())?;
+        let cipher = bitwarden_vault::Cipher::try_from(cm)?;
+        have.push(sdk.vault().ciphers().decrypt(cipher).await?.name);
+    }
+    println!("  existing items: {have:?}");
+
+    println!("[2] Personal items");
+    if !have.iter().any(|n| n == "DB prod (test)") {
+        let v = view("DB prod (test)", 1, json!({
+            "notes": "Testnotiz am Login",
+            "login": {"username": "dbadmin", "password": "s3cret-Dummy-pw", "totp": "JBSWY3DPEHPK3PXP",
+                      "uris": [{"uri": "postgres://db.prod.test:5432/app"}]},
+            "fields": [
+                {"name": "api_secret", "value": "hidden-dummy-api-secret", "type": 1},
+                {"name": "region", "value": "eu-central-1", "type": 0}],
+        }));
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  login created: {} (key field: {})", r["id"], if r["key"].is_null() { "null" } else { "present" });
+    } else { println!("  DB prod (test) exists"); }
+    if !have.iter().any(|n| n == "Note (test)") {
+        let v = view("Note (test)", 2, json!({"notes": "Line 1\nLine 2 (dummy)", "secureNote": {"type": 0}}));
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  note created: {}", r["id"]);
+    } else { println!("  Note (test) exists"); }
+
+    println!("[3] Organization sesa-test-org");
+    let mut org_id = s["profile"]["organizations"].as_array().unwrap().iter()
+        .find(|o| o["name"] == "sesa-test-org").map(|o| o["id"].as_str().unwrap().to_string());
+    if org_id.is_none() {
+        let mut raw = [0u8; 64];
+        rand::thread_rng().fill_bytes(&mut raw);
+        let org_key = SymmetricCryptoKey::try_from(B64::from(raw.to_vec()))?;
+        let kp = UserKey::new(org_key.clone()).make_key_pair()?;
+        let keys = api_ok(&h, &tok, Method::GET, "/accounts/keys", None).await?;
+        let pub_der = B64::try_from(keys["publicKey"].as_str().unwrap().to_string())?;
+        let pk = bitwarden_crypto::PublicKey::from_der(&pub_der.as_bytes().to_vec().into())?;
+        #[allow(deprecated)]
+        let enc_key = bitwarden_crypto::UnsignedSharedKey::encapsulate_key_unsigned(&org_key, &pk)?;
+        let coll = "agents".encrypt_with_key(&org_key)?;
+        let o = api_ok(&h, &tok, Method::POST, "/organizations", Some(&json!({
+            "name": "sesa-test-org", "billingEmail": EMAIL, "planType": 0,
+            "key": enc_key.to_string(), "collectionName": coll.to_string(),
+            "keys": {"encryptedPrivateKey": kp.private.to_string(), "publicKey": kp.public.to_string()},
+        }))).await?;
+        org_id = Some(o["id"].as_str().unwrap().to_string());
+        println!("  org created: {}", o["id"]);
+    } else { println!("  org exists"); }
+    let org_id = org_id.unwrap();
+
+    // sync again (org key), unlock again including org
+    let s = sync(&h, &tok).await?;
+    let sdk = sdk_client();
+    unlock(&sdk, &s, EMAIL, &pw, &kdf).await?;
+    let col = s["collections"].as_array().unwrap().iter().find(|c| c["organizationId"] == org_id.as_str()).cloned();
+    let col_id = col.map(|c| c["id"].as_str().unwrap().to_string());
+    println!("  collection (encrypted) id: {col_id:?}");
+    let has_org_item = s["ciphers"].as_array().unwrap().iter().any(|c| c["organizationId"] == org_id.as_str());
+    if !has_org_item {
+        let v = view("Org-Login (test)", 1, json!({
+            "organizationId": org_id,
+            "login": {"username": "orguser", "password": "org-Dummy-pw", "uris": [{"uri": "https://org.test"}]},
+        }));
+        let r = create(&sdk, &h, &tok, v, Some(vec![col_id.unwrap()])).await?;
+        println!("  org item created: {}", r["id"]);
+    } else { println!("  org item exists"); }
+    println!("done");
+    Ok(())
+}

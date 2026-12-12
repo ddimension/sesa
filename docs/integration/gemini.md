@@ -1,0 +1,25 @@
+# Gemini CLI
+
+Status: MCP server implemented (P1.5); the configuration below is untested against a real Gemini CLI.
+
+```json
+// ~/.gemini/settings.json
+{
+  "mcpServers": {
+    "sesa": {
+      "command": "sesa",
+      "args": ["mcp", "--token-file", "/home/me/.config/sesa/gemini.token"]
+    }
+  }
+}
+```
+
+Pair first: `sesa pair --name gemini --token-file ~/.config/sesa/gemini.token`.
+
+## Hook points (sketches)
+
+
+- Hook `BeforeTool`: rewrite the command to `sesa run`.
+- Hook `AfterTool`: mask the output.
+
+See [generic.md](generic.md).

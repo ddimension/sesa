@@ -1,0 +1,865 @@
+//! Runs the built `sesa` binary against an in-process `sesad` (mock backend) and a fake
+//! Vaultwarden HTTP server.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use sesa_client::Client;
+use sesa_client::proto::ClientKind;
+use sesa_core::config::Config;
+use sesad::accounts::{MockFactory, secrets};
+use sesad::{Daemon, DaemonOptions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const CONFIG: &str = r#"
+[[instance]]
+id = "home"
+url = "https://vault.home.example"
+
+[[account]]
+id = "alice"
+instance = "home"
+email = "alice@home.example"
+auth = "password"
+default = true
+
+[policy]
+require_reason = true
+"#;
+
+struct Env {
+    daemon: Daemon,
+    dir: tempfile::TempDir,
+}
+
+impl Env {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = DaemonOptions::new(
+            Config::from_toml_str(CONFIG).unwrap(),
+            dir.path().join("state"),
+            dir.path().join("run/sesad.sock"),
+            Arc::new(MockFactory::new().unlocked()),
+        );
+        opts.pairing_min_interval = Duration::ZERO;
+        Self {
+            daemon: Daemon::start(opts).await.unwrap(),
+            dir,
+        }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        cmd_in(
+            self.dir.path(),
+            Some(self.daemon.socket_path()),
+            Some(self.daemon.state_dir()),
+            args,
+        )
+    }
+
+    async fn out(&self, args: &[&str]) -> Output {
+        let mut c = self.cmd(args);
+        tokio::task::spawn_blocking(move || c.output().unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn token(&self) -> PathBuf {
+        self.dir.path().join("agent.token")
+    }
+
+    async fn approver(&self) -> Client {
+        Client::connect_approver(
+            self.daemon.socket_path(),
+            self.daemon.state_dir(),
+            ClientKind::Cli,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Waits for a pending request and approves it through the CLI (`sesa decide`).
+    async fn approve_next(&self, extra: &[&str]) {
+        let c = self.approver().await;
+        for _ in 0..200 {
+            if let Some(p) = c.list_pending().await.unwrap().first() {
+                let id = p.id.to_string();
+                let mut args = vec!["decide", id.as_str(), "--approve"];
+                args.extend_from_slice(extra);
+                let o = self.out(&args).await;
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no pending request appeared");
+    }
+}
+
+fn cmd_in(home: &Path, sock: Option<&Path>, state: Option<&Path>, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sesa"));
+    c.env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .args(args)
+        .stdin(Stdio::null());
+    if let Some(s) = sock {
+        c.env("SESA_SOCKET", s);
+    } else {
+        c.env("SESA_SOCKET", home.join("none.sock"));
+    }
+    if let Some(s) = state {
+        c.env("SESA_STATE_DIR", s);
+    }
+    c
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pair_approve_run_masks_and_propagates_exit_code() {
+    let env = Env::start().await;
+    let token = env.token();
+    let t = token.to_str().unwrap().to_owned();
+
+    // pair: waits for approval
+    let mut pair: Child = env
+        .cmd(&["pair", "--name", "cli-test", "--token-file", &t])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.approve_next(&["--renew", "1h"]).await;
+    let st = tokio::task::spawn_blocking(move || pair.wait().unwrap())
+        .await
+        .unwrap();
+    assert!(st.success());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // run: needs approval, output of the child is masked
+    let mut c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--item",
+        "demo-login",
+        "--map",
+        "X=password",
+        "--reason",
+        "test",
+        "--",
+        "sh",
+        "-c",
+        "echo value=$X; echo err=$X >&2",
+    ]);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    env.approve_next(&["--duration", "1h"]).await;
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (so, se) = (text(&o.stdout), text(&o.stderr));
+    assert!(so.contains("value=<concealed by sesa>"), "{so}");
+    assert!(se.contains("err=<concealed by sesa>"), "{se}");
+    assert!(!so.contains(secrets::PASSWORD) && !se.contains(secrets::PASSWORD));
+
+    // covered by the grant now; exit code is propagated; token env is not inherited
+    let o = env
+        .out(&[
+            "run",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "X=password",
+            "--reason",
+            "t",
+            "--",
+            "sh",
+            "-c",
+            "test -z \"$SESA_TOKEN$SESA_TOKEN_FILE\" && exit 7",
+        ])
+        .await;
+    assert_eq!(o.status.code(), Some(7), "{}", text(&o.stderr));
+
+    // --no-mask shows the value
+    let o = env
+        .out(&[
+            "run",
+            "--no-mask",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "X=password",
+            "--reason",
+            "t",
+            "--",
+            "sh",
+            "-c",
+            "echo $X",
+        ])
+        .await;
+    assert!(text(&o.stdout).contains(secrets::PASSWORD));
+
+    // reveal is disabled by default policy
+    let o = env
+        .out(&[
+            "get",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "X=password",
+            "--reason",
+            "t",
+        ])
+        .await;
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o.stderr));
+    assert!(!text(&o.stdout).contains(secrets::PASSWORD));
+
+    // --no-wait without grant for another field: exit 6 and request id
+    let o = env
+        .out(&[
+            "run",
+            "--no-wait",
+            "--token-file",
+            &t,
+            "--item",
+            "demo-login",
+            "--map",
+            "K=field:api_key",
+            "--reason",
+            "t",
+            "--",
+            "true",
+        ])
+        .await;
+    assert_eq!(o.status.code(), Some(6), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("pending approval"));
+
+    // approver views (json)
+    let o = env.out(&["--json", "grants"]).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    let o = env.out(&["--json", "status"]).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["pending"], 1);
+    let o = env.out(&["my-grants", "--token-file", &t]).await;
+    assert!(text(&o.stdout).contains("active"), "{}", text(&o.stdout));
+    let o = env.out(&["renew", "--token-file", &t]).await;
+    assert!(o.status.success());
+
+    // unreachable daemon
+    let mut c = cmd_in(
+        env.dir.path(),
+        None,
+        Some(env.daemon.state_dir()),
+        &["status"],
+    );
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pick_auto_profiles_and_items() {
+    let env = Env::start().await;
+    let o = env
+        .out(&["pick", "--item", "demo-login", "--auto", "--prefix", "DB"])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let map = text(&o.stdout);
+    for want in ["DB_USER=username", "DB_PASS=password", "DB_TOTP=totp"] {
+        assert!(map.contains(want), "{map}");
+    }
+    let o = env
+        .out(&[
+            "pick",
+            "--item",
+            "demo-login",
+            "--auto",
+            "--format",
+            "run",
+            "--save",
+            "demo",
+        ])
+        .await;
+    let run = text(&o.stdout);
+    assert!(
+        run.starts_with("sesa run --item vw://home/alice/personal/"),
+        "{run}"
+    );
+    let o = env
+        .out(&[
+            "pick",
+            "--item",
+            "demo-login",
+            "--auto",
+            "--format",
+            "profile",
+        ])
+        .await;
+    assert!(text(&o.stdout).contains("map = "));
+    let o = env.out(&["profile", "list"]).await;
+    assert_eq!(text(&o.stdout).trim(), "demo");
+    let o = env.out(&["profile", "show", "demo"]).await;
+    assert!(text(&o.stdout).contains("item = "));
+    let o = env.out(&["items", "--search", "demo"]).await;
+    assert!(text(&o.stdout).contains("demo-login"));
+    assert!(!text(&o.stdout).contains(secrets::PASSWORD));
+    let o = env.out(&["pick", "--item", "nope", "--auto"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    let o = env.out(&["profile", "remove", "demo"]).await;
+    assert!(o.status.success());
+}
+
+/// Minimal HTTP responder: `/api/config`, `/api/alive`, `/identity/sso/prevalidate`.
+async fn fake_server(sso: bool) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let (status, body) = if path.starts_with("/api/config") {
+                    ("200 OK", r#"{"version":"2026.6.0","server":{"name":"Vaultwarden"},"object":"config"}"#.to_owned())
+                } else if path.starts_with("/api/alive") {
+                    ("200 OK", r#""2026-01-01T00:00:00Z""#.to_owned())
+                } else if path.starts_with("/identity/sso/prevalidate") {
+                    if sso {
+                        ("200 OK", r#"{"token":"abc"}"#.to_owned())
+                    } else {
+                        (
+                            "400 Bad Request",
+                            r#"{"message":"SSO sign-in is not available"}"#.to_owned(),
+                        )
+                    }
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_and_account_management_with_fake_vaultwarden() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: Vec<String>| {
+        let h = home.path().to_owned();
+        async move {
+            let mut c = cmd_in(
+                &h,
+                None,
+                None,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            tokio::task::spawn_blocking(move || c.output().unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let cfg_path = home.path().join("config/sesa/config.toml");
+    let sso_url = fake_server(true).await;
+    let plain_url = fake_server(false).await;
+
+    let o = run(vec![
+        "server".into(),
+        "add".into(),
+        "--id".into(),
+        "sso1".into(),
+        "--url".into(),
+        sso_url.clone(),
+    ])
+    .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("SSO enabled") && text(&o.stderr).contains("2026.6.0"),
+        "{}",
+        text(&o.stderr)
+    );
+    let o = run(vec![
+        "server".into(),
+        "add".into(),
+        "--url".into(),
+        plain_url.clone(),
+    ])
+    .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("SSO not enabled"));
+
+    let cfg = Config::load(&cfg_path).unwrap();
+    assert_eq!(cfg.instances.len(), 2);
+    assert!(cfg.instances[0].sso && !cfg.instances[1].sso);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // test + list
+    let o = run(vec![
+        "--json".into(),
+        "server".into(),
+        "test".into(),
+        "sso1".into(),
+    ])
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["probe"]["sso"], true);
+    assert_eq!(v["probe"]["version"], "2026.6.0");
+    assert_eq!(v["probe"]["reachable"], true);
+    assert!(text(&run(vec!["server".into(), "list".into()]).await.stdout).contains("sso1"));
+
+    // accounts: SSO account on non-SSO server is rejected, comments survive
+    let first = std::fs::read_to_string(&cfg_path).unwrap();
+    std::fs::write(&cfg_path, format!("# keep me\n{first}")).unwrap();
+    let id2 = cfg.instances[1].id.to_string();
+    let o = run(vec![
+        "account".into(),
+        "add".into(),
+        "--server".into(),
+        id2.clone(),
+        "--email".into(),
+        "a@x.example".into(),
+        "--auth".into(),
+        "sso".into(),
+    ])
+    .await;
+    assert!(!o.status.success());
+    let o = run(vec![
+        "account".into(),
+        "add".into(),
+        "--server".into(),
+        "sso1".into(),
+        "--email".into(),
+        "bob@x.example".into(),
+        "--auth".into(),
+        "sso".into(),
+        "--default".into(),
+    ])
+    .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let after = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(after.starts_with("# keep me"));
+    let cfg = Config::load(&cfg_path).unwrap();
+    assert_eq!(cfg.accounts[0].id.as_str(), "bob");
+    assert!(
+        text(&run(vec!["account".into(), "list".into()]).await.stdout).contains("bob@x.example")
+    );
+
+    // removal rules
+    assert!(
+        !run(vec!["server".into(), "remove".into(), "sso1".into()])
+            .await
+            .status
+            .success()
+    );
+    assert!(
+        run(vec!["account".into(), "remove".into(), "bob".into()])
+            .await
+            .status
+            .success()
+    );
+    assert!(
+        run(vec!["server".into(), "remove".into(), "sso1".into()])
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(Config::load(&cfg_path).unwrap().instances.len(), 1);
+
+    // unreachable server
+    let o = run(vec![
+        "server".into(),
+        "add".into(),
+        "--id".into(),
+        "dead".into(),
+        "--url".into(),
+        "http://127.0.0.1:1".into(),
+    ])
+    .await;
+    assert!(!o.status.success());
+    let o = run(vec![
+        "server".into(),
+        "add".into(),
+        "--id".into(),
+        "dead".into(),
+        "--url".into(),
+        "http://127.0.0.1:1".into(),
+        "--sso".into(),
+        "false".into(),
+        "--skip-test".into(),
+    ])
+    .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+// ---------------------------------------------------------------------------------------------
+// MCP server
+
+struct Mcp {
+    child: tokio::process::Child,
+    stdin: Option<tokio::process::ChildStdin>,
+    lines: tokio::sync::mpsc::UnboundedReceiver<String>,
+    raw_out: Arc<std::sync::Mutex<Vec<u8>>>,
+    raw_err: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl Mcp {
+    fn spawn(env: &Env, args: &[&str]) -> Self {
+        let mut c = tokio::process::Command::from(env.cmd(args));
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = c.spawn().unwrap();
+        let stdin = child.stdin.take();
+        let (tx, lines) = tokio::sync::mpsc::unbounded_channel();
+        let raw_out = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let raw_err = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (mut so, mut se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let ro = raw_out.clone();
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = so.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                ro.lock().unwrap().extend_from_slice(&chunk[..n]);
+                buf.extend_from_slice(&chunk[..n]);
+                while let Some(i) = buf.iter().position(|b| *b == b'\n') {
+                    let l: Vec<u8> = buf.drain(..=i).collect();
+                    let _ = tx.send(String::from_utf8_lossy(&l).trim().to_owned());
+                }
+            }
+        });
+        let re = raw_err.clone();
+        tokio::spawn(async move {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = se.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                re.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        });
+        Self {
+            child,
+            stdin,
+            lines,
+            raw_out,
+            raw_err,
+        }
+    }
+
+    async fn send(&mut self, v: serde_json::Value) {
+        let mut s = v.to_string();
+        s.push('\n');
+        let i = self.stdin.as_mut().unwrap();
+        i.write_all(s.as_bytes()).await.unwrap();
+        i.flush().await.unwrap();
+    }
+
+    async fn recv(&mut self) -> serde_json::Value {
+        let l = tokio::time::timeout(Duration::from_secs(20), self.lines.recv())
+            .await
+            .expect("mcp reply timeout")
+            .expect("mcp closed");
+        serde_json::from_str(&l).unwrap()
+    }
+
+    async fn call(&mut self, id: u64, tool: &str, args: serde_json::Value) {
+        self.send(
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":tool,"arguments":args}}),
+        )
+        .await;
+    }
+}
+
+/// Pairs an agent through the CLI and returns the token file.
+async fn paired(env: &Env) -> String {
+    let t = env.token().to_str().unwrap().to_owned();
+    let mut pair: Child = env
+        .cmd(&["pair", "--name", "mcp-test", "--token-file", &t])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.approve_next(&["--renew", "1h"]).await;
+    assert!(
+        tokio::task::spawn_blocking(move || pair.wait().unwrap())
+            .await
+            .unwrap()
+            .success()
+    );
+    t
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_server_never_leaks_values() {
+    use base64::Engine;
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+
+    // initialize: instructions + server info
+    m.send(
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["serverInfo"]["name"], "sesa");
+    assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+    let ins = r["result"]["instructions"].as_str().unwrap();
+    assert!(ins.contains("You never receive secret values") && ins.contains("run_with_secrets"));
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .await;
+
+    // tools/list: schemas with required reason
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .await;
+    let r = m.recv().await;
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["list_access", "request_access", "run_with_secrets"]);
+    for t in &tools[1..] {
+        assert!(
+            t["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&"reason".into())
+        );
+    }
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":99,"method":"nope"}))
+        .await;
+    assert_eq!(m.recv().await["error"]["code"], -32601);
+
+    // run_with_secrets: approved with masked output; value and its base64 never come back
+    m.call(
+        3,
+        "run_with_secrets",
+        serde_json::json!({
+        "item":"demo-login","mapping":"DB_PASS=password","reason":"mcp test",
+        "command":"echo $DB_PASS; echo $DB_PASS | base64; echo $SESA_TOKEN_FILE-end"}),
+    )
+    .await;
+    env.approve_next(&["--duration", "1h"]).await;
+    let r = m.recv().await;
+    let res = &r["result"];
+    assert_eq!(res["isError"], false, "{r}");
+    assert_eq!(res["structuredContent"]["exit_code"], 0, "{r}");
+    let txt = res["content"][0]["text"].as_str().unwrap();
+    assert!(txt.contains("<concealed by sesa>"), "{txt}");
+    assert!(txt.contains("Values were not stored"));
+    let b64 = base64::engine::general_purpose::STANDARD;
+    for s in secrets::ALL {
+        assert!(!r.to_string().contains(s), "result leaks a value");
+    }
+    for v in [
+        format!("{}\n", secrets::PASSWORD),
+        secrets::PASSWORD.to_owned(),
+    ] {
+        assert!(
+            !r.to_string().contains(&b64.encode(&v)),
+            "result leaks base64"
+        );
+    }
+    assert!(
+        txt.contains("-end"),
+        "token file env must be cleared, rest intact: {txt}"
+    );
+    assert!(!txt.contains(&t));
+
+    // list_access shows handles only
+    m.call(4, "list_access", serde_json::json!({})).await;
+    let r = m.recv().await;
+    let g = &r["result"]["structuredContent"]["grants"][0];
+    assert_eq!(g["item"], "demo-login");
+    assert_eq!(g["output_mode"], "masked");
+    let gid = g["grant_id"].as_str().unwrap().to_owned();
+
+    // grant_id form works without a prompt
+    m.call(
+        5,
+        "run_with_secrets",
+        serde_json::json!({
+        "grant_id": gid, "reason":"again", "command":"test -n \"$DB_PASS\" && echo set"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("set"),
+        "{r}"
+    );
+
+    // exit-code-only + command pattern on another item
+    m.call(
+        6,
+        "run_with_secrets",
+        serde_json::json!({
+        "item":"org-item","mapping":"O=password","reason":"bound","command":"echo $O; exit 4"}),
+    )
+    .await;
+    env.approve_next(&[
+        "--duration",
+        "1h",
+        "--output-mode",
+        "exit-code-only",
+        "--command-pattern",
+        "echo *",
+    ])
+    .await;
+    let r = m.recv().await;
+    let sc = &r["result"]["structuredContent"];
+    assert_eq!(sc["exit_code"], 4, "{r}");
+    assert_eq!(sc["output_mode"], "exit-code-only");
+    assert!(sc.get("stdout").is_none() && sc.get("stderr").is_none());
+    assert!(
+        !r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(secrets::ORG_PASSWORD)
+    );
+    // matching command: no prompt
+    m.call(
+        7,
+        "run_with_secrets",
+        serde_json::json!({
+        "item":"org-item","mapping":"O=password","reason":"bound","command":"echo again"}),
+    )
+    .await;
+    assert_eq!(
+        m.recv().await["result"]["structuredContent"]["exit_code"],
+        0
+    );
+    // not matching: approval needed again and the prompt shows the command; deny it
+    m.call(
+        8,
+        "run_with_secrets",
+        serde_json::json!({
+        "item":"org-item","mapping":"O=password","reason":"bound","command":"cat /etc/hostname"}),
+    )
+    .await;
+    let c = env.approver().await;
+    let mut shown = None;
+    for _ in 0..200 {
+        if let Some(p) = c.list_pending().await.unwrap().first() {
+            shown = Some(p.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let p = shown.expect("approval needed for a different command");
+    let sesa_client::proto::PendingKind::Access { command, why, .. } = &p.kind else {
+        panic!()
+    };
+    assert_eq!(command.as_deref(), Some("cat /etc/hostname"));
+    assert_eq!(*why, sesa_core::policy::ApprovalReason::CommandNotCovered);
+    let o = env.out(&["decide", &p.id.to_string(), "--deny"]).await;
+    assert!(o.status.success());
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true);
+    assert_eq!(r["result"]["structuredContent"]["status"], "denied");
+
+    // everything the server ever wrote
+    drop(m.stdin.take());
+    let _ = tokio::time::timeout(Duration::from_secs(5), m.child.wait()).await;
+    let out = m.raw_out.lock().unwrap().clone();
+    let err = m.raw_err.lock().unwrap().clone();
+    let tok = std::fs::read_to_string(&t).unwrap();
+    for (what, bytes) in [("stdout", out), ("stderr", err)] {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        for s in secrets::ALL.iter().copied().chain([tok.trim()]) {
+            assert!(!text.contains(s), "{what} leaks `{s}`");
+            assert!(
+                !text.contains(&b64.encode(s)),
+                "{what} leaks base64 of a value"
+            );
+        }
+        assert!(!text.contains(&b64.encode(format!("{}\n", secrets::PASSWORD))));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_without_token_tells_the_user_to_pair() {
+    let env = Env::start().await;
+    let missing = env.dir.path().join("none.token");
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", missing.to_str().unwrap()]);
+    m.call(1, "list_access", serde_json::json!({})).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sesa pair --name")
+    );
+    m.call(2, "run_with_secrets", serde_json::json!({"command": ""}))
+        .await;
+    assert_eq!(m.recv().await["result"]["isError"], true);
+    drop(m.stdin.take());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_request_access_is_a_dry_run_that_keeps_once_grants() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+    m.call(
+        1,
+        "request_access",
+        serde_json::json!({"item":"demo-login","mapping":"DB_PASS=password","reason":"mcp dry run"}),
+    )
+    .await;
+    env.approve_next(&["--duration", "once"]).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["status"], "granted", "{r}");
+    for s in secrets::ALL {
+        assert!(!r.to_string().contains(s));
+    }
+    // The once grant is still unused: run_with_secrets needs no second approval.
+    m.call(
+        2,
+        "run_with_secrets",
+        serde_json::json!({"item":"demo-login","mapping":"DB_PASS=password",
+        "reason":"use it","command":"test -n \"$DB_PASS\" && echo set"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(r["result"]["structuredContent"]["exit_code"], 0, "{r}");
+    drop(m.stdin.take());
+}

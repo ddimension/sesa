@@ -1,0 +1,630 @@
+//! Integration tests against the local test environment (`testenv/up.sh`, seeded with the
+//! spike-a `seed` binary). Ignored by default; run with `scripts/hostnet-test.sh` (sandbox) or
+//! `cargo test -p sesa-backend-sdk --test testenv -- --ignored --test-threads=1`.
+//!
+//! Config: `SESA_ENV_FILE` (default `.testenv/.env`); dummy credentials only.
+//! Few logins on purpose: Vaultwarden rate-limits `/identity/connect/token`.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use secrecy::{ExposeSecret, SecretString};
+use sesa_backend::{
+    BackendError, BackendEvent, BackendStatus, ItemSummary, LoginInteractor, Result, VaultBackend,
+};
+use sesa_backend_sdk::SdkBackend;
+use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig};
+use sesa_core::ids::AccountId;
+use sesa_core::item_ref::{ItemKey, ItemRef, VaultScope};
+use sesa_core::selector::FieldSelector;
+use uuid::Uuid;
+
+struct Env(HashMap<String, String>);
+
+impl Env {
+    fn load() -> Self {
+        let path = std::env::var("SESA_ENV_FILE")
+            .unwrap_or_else(|_| format!("{}/../../.testenv/.env", env!("CARGO_MANIFEST_DIR")));
+        let txt = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        Env(txt
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .collect())
+    }
+    fn get(&self, k: &str) -> String {
+        self.0
+            .get(k)
+            .cloned()
+            .unwrap_or_else(|| panic!("{k} missing in env file"))
+    }
+}
+
+fn alice_url() -> String {
+    std::env::var("SESA_VW_URL").unwrap_or_else(|_| "http://localhost:18080".into())
+}
+
+fn instance(url: &str, sso: bool) -> InstanceConfig {
+    InstanceConfig {
+        id: "test".into(),
+        url: url.into(),
+        sso,
+    }
+}
+
+fn account(id: &str, email: &str, auth: AuthMethod) -> AccountConfig {
+    AccountConfig {
+        id: id.into(),
+        instance: "test".into(),
+        email: email.into(),
+        auth: Some(auth),
+        default: false,
+    }
+}
+
+/// Interactor with canned answers; counts prompts.
+#[derive(Default)]
+struct Ui {
+    password: String,
+    totp_secret: Option<String>,
+    keycloak_password: Option<String>,
+    totp_prompts: AtomicUsize,
+    last_totp: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl LoginInteractor for Ui {
+    async fn master_password(&self, _: &AccountId) -> Result<SecretString> {
+        Ok(self.password.clone().into())
+    }
+    async fn totp_code(&self, _: &AccountId) -> Result<String> {
+        self.totp_prompts.fetch_add(1, Ordering::SeqCst);
+        let secret = self
+            .totp_secret
+            .clone()
+            .ok_or(BackendError::TwoFactorRequired)?;
+        loop {
+            let code = bitwarden_vault::generate_totp(secret.clone(), None)
+                .unwrap()
+                .code;
+            // Vaultwarden rejects a code of an already used 30 s step: like a user, wait for the next one.
+            if self.last_totp.lock().unwrap().as_deref() != Some(&code) {
+                *self.last_totp.lock().unwrap() = Some(code.clone());
+                return Ok(code);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    async fn open_browser(&self, url: &str) -> Result<()> {
+        let pw = self
+            .keycloak_password
+            .clone()
+            .ok_or(BackendError::Unsupported)?;
+        let url = url.to_owned();
+        tokio::spawn(async move {
+            if let Err(e) = drive_keycloak(&url, "alice@sesa.test", &pw).await {
+                eprintln!("keycloak driver failed: {e}");
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Plays the browser: follows redirects, submits the Keycloak login form, finally hits the loopback URL.
+async fn drive_keycloak(
+    authorize: &str,
+    user: &str,
+    password: &str,
+) -> std::result::Result<(), String> {
+    let h = reqwest::Client::builder()
+        .cookie_store(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let re = regex::Regex::new(r#"<form[^>]*id="kc-form-login"[^>]*action="([^"]+)""#).unwrap();
+    let re2 = regex::Regex::new(r#"<form[^>]*action="([^"]+)"[^>]*id="kc-form-login""#).unwrap();
+    let mut next = authorize.to_owned();
+    let mut posted = false;
+    for _ in 0..15 {
+        let r = h.get(&next).send().await.map_err(|e| e.to_string())?;
+        if r.status().is_redirection() {
+            let loc = r.headers()["location"].to_str().unwrap().to_owned();
+            let loc = url::Url::parse(&next)
+                .unwrap()
+                .join(&loc)
+                .unwrap()
+                .to_string();
+            if loc.starts_with("http://localhost:80") {
+                h.get(&loc).send().await.map_err(|e| e.to_string())?; // loopback listener of the backend
+                return Ok(());
+            }
+            next = loc;
+            continue;
+        }
+        let html = r.text().await.map_err(|e| e.to_string())?;
+        if posted || !html.contains("kc-form-login") {
+            return Err(format!("unexpected page at {next}"));
+        }
+        let action = re
+            .captures(&html)
+            .or_else(|| re2.captures(&html))
+            .ok_or("form action")?[1]
+            .replace("&amp;", "&");
+        let r = h
+            .post(&action)
+            .form(&[
+                ("username", user),
+                ("password", password),
+                ("credentialId", ""),
+            ])
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        posted = true;
+        next = r
+            .headers()
+            .get("location")
+            .ok_or("login rejected")?
+            .to_str()
+            .unwrap()
+            .to_owned();
+    }
+    Err("too many redirects".into())
+}
+
+fn name_ref(account: &str, scope: VaultScope, name: &str) -> ItemRef {
+    ItemRef {
+        instance: "test".into(),
+        account: account.into(),
+        scope,
+        item: ItemKey::Name(name.into()),
+    }
+}
+
+async fn find(b: &SdkBackend, acct: &str, name: &str) -> ItemSummary {
+    b.resolve(&name_ref(acct, VaultScope::Personal, name))
+        .await
+        .unwrap_or_else(|e| panic!("resolve {name}: {e}"))
+}
+
+async fn read(b: &SdkBackend, id: Uuid, s: FieldSelector) -> String {
+    b.read_fields(id, &[s])
+        .await
+        .unwrap()
+        .remove(0)
+        .1
+        .expose_secret()
+        .to_owned()
+}
+
+async fn expect_event(rx: &mut tokio::sync::broadcast::Receiver<BackendEvent>, want: BackendEvent) {
+    let r = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match rx.recv().await {
+                Ok(e) if e == want => return,
+                Ok(_) => {}
+                Err(e) => panic!("event channel: {e}"),
+            }
+        }
+    })
+    .await;
+    assert!(r.is_ok(), "event {want:?} not received");
+}
+
+#[tokio::test]
+async fn api_key_is_unsupported() {
+    let d = tempfile::tempdir().unwrap();
+    let b = SdkBackend::new(
+        &instance("http://localhost:1", false),
+        &account("k", "k@x.test", AuthMethod::ApiKey),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui::default();
+    assert!(matches!(
+        b.login_and_unlock(&ui).await,
+        Err(BackendError::Unsupported)
+    ));
+    assert_eq!(b.status().await, BackendStatus::LoggedOut);
+}
+
+/// Alice (SSO instance, password login): read, org item, write, conflict, websocket, lock.
+#[tokio::test]
+#[ignore = "needs the test environment"]
+async fn alice_password_read_write_watch() {
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let inst = instance(&alice_url(), true);
+    let acct = account("alice", "alice@sesa.test", AuthMethod::Password);
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+
+    // wrong master password: Auth, nothing unlocked
+    let bad = Ui {
+        password: "definitely-wrong".into(),
+        ..Default::default()
+    };
+    let a = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    assert_eq!(a.status().await, BackendStatus::LoggedOut);
+    // (one login only: use the correct password first, wrong password afterwards via the refresh token)
+    a.login_and_unlock(&ui).await.unwrap();
+    assert_eq!(a.status().await, BackendStatus::Unlocked);
+    let mut rx = a.subscribe();
+
+    // list / resolve / read
+    let items = a.list_items().await.unwrap();
+    assert!(items.len() >= 3, "{items:?}");
+    assert!(!format!("{items:?}").contains("agent_testagent"));
+    let db = find(&a, "alice", "DB prod (test)").await;
+    assert!(db.writable);
+    let ci = a
+        .resolve(&name_ref("alice", VaultScope::Personal, "db PROD (test)"))
+        .await
+        .unwrap();
+    assert_eq!(ci.id, db.id, "case-insensitive fallback");
+    assert!(matches!(
+        a.resolve(&name_ref("alice", VaultScope::Personal, "nope"))
+            .await,
+        Err(BackendError::NotFound)
+    ));
+    assert!(!read(&a, db.id, FieldSelector::Username).await.is_empty());
+    let totp = read(&a, db.id, FieldSelector::Totp).await;
+    assert!(
+        totp.len() >= 6 && totp.chars().all(|c| c.is_ascii_digit()),
+        "totp shape"
+    );
+    assert!(!read(&a, db.id, FieldSelector::Uri(0)).await.is_empty());
+    let all = a.read_fields(db.id, &[FieldSelector::All]).await.unwrap();
+    assert!(
+        all.iter()
+            .any(|(s, _)| *s == FieldSelector::Custom("api_secret".into()))
+    );
+    assert!(all.iter().all(|(s, _)| !s.touches_agent_field()));
+    assert!(matches!(
+        a.read_fields(db.id, &[FieldSelector::Custom("agent_x".into())])
+            .await,
+        Err(BackendError::Forbidden)
+    ));
+    assert!(matches!(
+        a.read_fields(db.id, &[FieldSelector::Custom("missing_field".into())])
+            .await,
+        Err(BackendError::NotFound)
+    ));
+
+    // org item (by org name scope)
+    let org_item = items
+        .iter()
+        .find(|i| i.name == "Org-Login (test)")
+        .expect("org item");
+    let VaultScope::Org { org, collection } = &org_item.scope else {
+        panic!("scope {:?}", org_item.scope)
+    };
+    assert_eq!(org, "sesa-test-org");
+    assert_eq!(collection.as_deref(), Some("agents"));
+    let r = a
+        .resolve(&name_ref(
+            "alice",
+            VaultScope::Org {
+                org: org.clone(),
+                collection: collection.clone(),
+            },
+            "Org-Login (test)",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(r.id, org_item.id);
+    assert!(!read(&a, r.id, FieldSelector::Password).await.is_empty());
+    assert!(
+        a.resolve(&name_ref("alice", VaultScope::Personal, "Org-Login (test)"))
+            .await
+            .is_err()
+    );
+
+    // writes: forbidden names, upsert, remove, password history untouched
+    assert!(matches!(
+        a.upsert_text_field(db.id, "region", "x").await,
+        Err(BackendError::Forbidden)
+    ));
+    assert!(matches!(
+        a.remove_field(db.id, "api_secret").await,
+        Err(BackendError::Forbidden)
+    ));
+    for (n, _) in a.agent_fields(db.id).await.unwrap() {
+        if n.starts_with("agent_it_") {
+            a.remove_field(db.id, &n).await.unwrap(); // leftovers of aborted runs
+        }
+    }
+    let hist0 = a.__password_history_len(db.id).await.unwrap();
+    let f1 = format!("agent_it_{}", Uuid::new_v4().simple());
+    a.upsert_text_field(db.id, &f1, "grant: one").await.unwrap();
+    a.upsert_text_field(db.id, &f1, "grant: two").await.unwrap();
+    assert_eq!(
+        a.agent_fields(db.id)
+            .await
+            .unwrap()
+            .iter()
+            .find(|(n, _)| *n == f1)
+            .unwrap()
+            .1,
+        "grant: two"
+    );
+    assert_eq!(
+        a.__password_history_len(db.id).await.unwrap(),
+        hist0,
+        "password history must not change"
+    );
+    assert!(
+        a.list_items()
+            .await
+            .unwrap()
+            .iter()
+            .all(|i| i.fields.iter().all(|f| f.label != f1))
+    );
+    assert!(matches!(
+        a.read_fields(db.id, &[FieldSelector::Custom(f1.clone())])
+            .await,
+        Err(BackendError::Forbidden)
+    ));
+
+    // websocket: a second backend (same account and device) writes, the first one gets the event
+    let b = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    b.login_and_unlock(&ui).await.unwrap();
+    let f2 = format!("agent_it_{}", Uuid::new_v4().simple());
+    tokio::time::sleep(Duration::from_secs(1)).await; // let the hub connection settle
+    while rx.try_recv().is_ok() {}
+    b.upsert_text_field(db.id, &f2, "from b").await.unwrap();
+    expect_event(&mut rx, BackendEvent::ItemChanged(db.id)).await;
+    assert!(
+        a.agent_fields(db.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|(n, v)| *n == f2 && v == "from b")
+    );
+
+    // stale cache: without watcher a's cached copy is outdated, the write must still keep b's field
+    // (Vaultwarden itself only detects staleness beyond ~1 s, hence a fresh copy is fetched before every write)
+    a.__stop_watcher();
+    // Vaultwarden compares `lastKnownRevisionDate` with second granularity: writes within the
+    // same second are not detected as conflicting.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let f3 = format!("agent_it_{}", Uuid::new_v4().simple());
+    let r2 = find(&a, "alice", "DB prod (test)").await.revision;
+    b.upsert_text_field(db.id, &f3, "b again").await.unwrap();
+    let r3 = find(&b, "alice", "DB prod (test)").await.revision;
+    eprintln!("revisions: a cached {r2}, after b write {r3}");
+    let f4 = format!("agent_it_{}", Uuid::new_v4().simple());
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    a.upsert_text_field(db.id, &f4, "from a after conflict")
+        .await
+        .unwrap();
+    let names: Vec<String> = a
+        .agent_fields(db.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|x| x.0)
+        .collect();
+    for f in [&f1, &f2, &f3, &f4] {
+        assert!(
+            names.contains(f),
+            "{f} missing after conflict retry; f1={f1} f2={f2} f3={f3} f4={f4} names={names:?}"
+        );
+    }
+    assert_eq!(a.__password_history_len(db.id).await.unwrap(), hist0);
+    for f in [&f1, &f2, &f3, &f4] {
+        a.remove_field(db.id, f).await.unwrap();
+    }
+    assert!(matches!(
+        a.remove_field(db.id, &f1).await,
+        Err(BackendError::NotFound)
+    ));
+    assert!(a.agent_fields(db.id).await.unwrap().is_empty());
+    b.lock().await.unwrap();
+
+    // lock clears everything; wrong master password after lock (refresh token path) -> Auth
+    a.lock().await.unwrap();
+    assert_eq!(a.status().await, BackendStatus::Locked);
+    assert!(matches!(
+        a.list_items().await,
+        Err(BackendError::NotUnlocked)
+    ));
+    assert!(matches!(
+        a.read_fields(db.id, &[FieldSelector::Password]).await,
+        Err(BackendError::NotUnlocked)
+    ));
+    assert!(matches!(
+        a.login_and_unlock(&bad).await,
+        Err(BackendError::Auth(_))
+    ));
+    assert_eq!(a.status().await, BackendStatus::Locked);
+    a.login_and_unlock(&ui).await.unwrap();
+    assert!(!a.list_items().await.unwrap().is_empty());
+    a.lock().await.unwrap();
+
+    // device state: stable id, private permissions
+    let dev = d.path().join("devices/alice.json");
+    assert!(dev.exists());
+    check_private(&dev);
+}
+
+fn check_private(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+/// Bob (no SSO, TOTP): prompt once, then the remember token skips TOTP; garbage token falls back.
+#[tokio::test]
+#[ignore = "needs the test environment"]
+async fn bob_totp_and_remember_token() {
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let url = env
+        .0
+        .get("VW2_URL")
+        .cloned()
+        .unwrap_or_else(|| "http://localhost:18082".into());
+    let inst = instance(&url, false);
+    let email = env
+        .0
+        .get("VW_BOB_EMAIL")
+        .cloned()
+        .unwrap_or_else(|| "bob@sesa.test".into());
+    let acct = account("bob", &email, AuthMethod::Password);
+    let pw = env.get("VW_BOB_MASTER_PASSWORD");
+    let ui = Ui {
+        password: pw.clone(),
+        totp_secret: Some(env.get("VW_BOB_TOTP_SECRET")),
+        ..Default::default()
+    };
+
+    let b1 = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    b1.login_and_unlock(&ui).await.unwrap();
+    assert_eq!(ui.totp_prompts.load(Ordering::SeqCst), 1);
+    let svc = find(&b1, "bob", "Service API (test)").await;
+    assert!(!read(&b1, svc.id, FieldSelector::Password).await.is_empty());
+    let dev = d.path().join("devices/bob.json");
+    assert!(
+        std::fs::read_to_string(&dev)
+            .unwrap()
+            .contains("remember_token")
+    );
+    check_private(&dev);
+    // lock + unlock reuses the refresh token: no new login, no TOTP
+    b1.lock().await.unwrap();
+    b1.login_and_unlock(&ui).await.unwrap();
+    assert_eq!(ui.totp_prompts.load(Ordering::SeqCst), 1);
+    let dev_id = b1.device_id().await;
+    drop(b1);
+
+    // new process-like instance: remember token (provider 5) instead of a prompt
+    let ui2 = Ui {
+        password: pw.clone(),
+        totp_secret: None,
+        ..Default::default()
+    };
+    let b2 = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    assert_eq!(b2.device_id().await, dev_id, "device id is stable");
+    b2.login_and_unlock(&ui2).await.unwrap();
+    assert_eq!(
+        ui2.totp_prompts.load(Ordering::SeqCst),
+        0,
+        "remember token must skip TOTP"
+    );
+    drop(b2);
+
+    // rejected remember token: falls back to the TOTP prompt (and stores a new token)
+    let txt = std::fs::read_to_string(&dev).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+    v["remember_token"] = "garbage".into();
+    std::fs::write(&dev, v.to_string()).unwrap();
+    let ui3 = Ui {
+        password: pw,
+        totp_secret: Some(env.get("VW_BOB_TOTP_SECRET")),
+        ..Default::default()
+    };
+    let b3 = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    b3.login_and_unlock(&ui3).await.unwrap();
+    // (a second prompt happens if the first code was already used in this 30 s step: replay protection)
+    assert!(ui3.totp_prompts.load(Ordering::SeqCst) >= 1);
+    assert!(
+        std::fs::read_to_string(&dev)
+            .unwrap()
+            .contains("remember_token")
+    );
+    b3.lock().await.unwrap();
+}
+
+/// Alice via SSO (headless Keycloak), then unlock with the master password.
+#[tokio::test]
+#[ignore = "needs the test environment"]
+async fn alice_sso_login() {
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let inst = instance(&alice_url(), true);
+    let acct = account("alice-sso", "alice@sesa.test", AuthMethod::Sso);
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        keycloak_password: Some(
+            env.0
+                .get("KC_ALICE_PASSWORD")
+                .cloned()
+                .unwrap_or_else(|| "sesa-test-only-alice".into()),
+        ),
+        ..Default::default()
+    };
+    let b = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    b.login_and_unlock(&ui).await.unwrap();
+    let db = find(&b, "alice-sso", "DB prod (test)").await;
+    assert!(!read(&b, db.id, FieldSelector::Password).await.is_empty());
+    b.lock().await.unwrap();
+}
+
+/// Used by `scripts/e2e-testenv.sh`: waits until the item `SESA_PROBE_ITEM` of alice carries an
+/// `agent_<SESA_PROBE_AGENT>_<uuid>` field whose text contains `status: <SESA_PROBE_STATUS>`.
+/// Prints field names and the status only. Timeout `SESA_PROBE_TIMEOUT` seconds (default 30).
+#[tokio::test]
+#[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
+async fn probe_grant_mirror() {
+    let env = Env::load();
+    let get = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+    let (item, agent, want) = (
+        get("SESA_PROBE_ITEM"),
+        get("SESA_PROBE_AGENT"),
+        get("SESA_PROBE_STATUS"),
+    );
+    let timeout: u64 = std::env::var("SESA_PROBE_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    let d = tempfile::tempdir().unwrap();
+    let a = SdkBackend::new(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+    a.login_and_unlock(&ui).await.unwrap();
+    let prefix = format!("agent_{agent}_");
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
+    loop {
+        a.sync().await.unwrap();
+        let id = a
+            .list_items()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|i| i.name == item)
+            .unwrap_or_else(|| panic!("item {item} not found"))
+            .id;
+        let hit = a
+            .agent_fields(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(n, v)| n.starts_with(&prefix) && v.contains(&format!("status: {want}")));
+        if let Some((n, _)) = hit {
+            println!("PROBE-OK field {n} has status {want}");
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no field {prefix}* with status {want} on `{item}`"
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}

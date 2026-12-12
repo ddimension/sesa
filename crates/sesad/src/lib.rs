@@ -1,0 +1,327 @@
+//! `sesad`: the sesa daemon (IPC server, roles, stores, approval broker, access flow, grant
+//! mirror, audit). Backends are plugged in through [`accounts::BackendFactory`].
+
+#![deny(unsafe_code)]
+
+pub mod access;
+pub mod accounts;
+pub mod approver;
+pub mod audit;
+pub mod broker;
+pub mod clock;
+pub mod error;
+pub mod handler;
+pub mod hardening;
+pub mod login;
+pub mod mirror;
+pub mod store;
+pub mod sweeper;
+pub mod transport;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use sesa_core::config::Config;
+use sesa_core::ids::{AgentId, GrantId};
+use sesa_core::model::{AuditEvent, AuditKind};
+use sesa_core::token::TokenHash;
+use sesa_ipc::proto::{ErrorCode, Event, Response};
+use tokio::sync::{broadcast, mpsc, watch};
+use uuid::Uuid;
+
+pub use accounts::{AccountManager, BackendFactory};
+pub use clock::{Clock, SystemClock, TestClock};
+pub use error::{Error, Result};
+
+use crate::audit::Audit;
+use crate::broker::Broker;
+use crate::mirror::MirrorJob;
+use crate::store::Store;
+
+pub(crate) fn err(code: ErrorCode, message: impl Into<String>) -> Response {
+    Response::Error {
+        code,
+        message: message.into(),
+    }
+}
+
+pub(crate) fn bad(message: impl Into<String>) -> Response {
+    err(ErrorCode::BadRequest, message)
+}
+
+pub(crate) fn internal(e: &dyn std::fmt::Display) -> Response {
+    tracing::error!("internal error: {e}");
+    err(ErrorCode::Internal, "internal error")
+}
+
+/// Startup options of the daemon.
+pub struct DaemonOptions {
+    pub config: Config,
+    /// File re-read by `reload_config` (SIGHUP). `None` disables reloading.
+    pub config_path: Option<PathBuf>,
+    pub state_dir: PathBuf,
+    pub socket: PathBuf,
+    pub clock: Arc<dyn Clock>,
+    pub factory: Arc<dyn BackendFactory>,
+    /// Minimum time between two new pairing requests of one uid.
+    pub pairing_min_interval: Duration,
+    /// How long a login prompt waits for the approver's input.
+    pub login_timeout: Duration,
+}
+
+impl DaemonOptions {
+    pub fn new(
+        config: Config,
+        state_dir: PathBuf,
+        socket: PathBuf,
+        factory: Arc<dyn BackendFactory>,
+    ) -> Self {
+        Self {
+            config,
+            config_path: None,
+            state_dir,
+            socket,
+            clock: Arc::new(SystemClock),
+            factory,
+            pairing_min_interval: Duration::from_secs(2),
+            login_timeout: Duration::from_secs(120),
+        }
+    }
+}
+
+pub(crate) struct Tunables {
+    pub pairing_min_interval: Duration,
+    pub login_timeout: Duration,
+}
+
+/// Shared daemon state; methods live in the feature modules.
+pub struct Inner {
+    pub(crate) clock: Arc<dyn Clock>,
+    config: RwLock<Arc<Config>>,
+    config_path: Option<PathBuf>,
+    pub(crate) state_dir: PathBuf,
+    pub(crate) store: Store,
+    pub(crate) audit: Audit,
+    pub(crate) accounts: AccountManager,
+    factory: Arc<dyn BackendFactory>,
+    pub(crate) broker: Broker,
+    pub(crate) events: broadcast::Sender<Event>,
+    pub(crate) mirror_tx: mpsc::UnboundedSender<MirrorJob>,
+    pub(crate) approver_hash: TokenHash,
+    pub(crate) opts: Tunables,
+    /// Serializes policy evaluation + state changes (never held while waiting for approvals).
+    pub(crate) op_lock: tokio::sync::Mutex<()>,
+    pub(crate) login_sessions: Mutex<HashMap<Uuid, mpsc::Sender<String>>>,
+    pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
+    pub(crate) lease_logged: Mutex<HashSet<AgentId>>,
+    pub(crate) hostname: Option<String>,
+    pub(crate) own_uid: u32,
+}
+
+impl Inner {
+    pub(crate) fn cfg(&self) -> Arc<Config> {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Audit event template stamped with the current time.
+    pub(crate) fn ev(&self, kind: AuditKind) -> AuditEvent {
+        AuditEvent::new(self.clock.now(), kind)
+    }
+}
+
+/// Outcome of a configuration reload.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReloadReport {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// A running daemon.
+pub struct Daemon {
+    inner: Arc<Inner>,
+    socket: PathBuf,
+    shutdown_tx: watch::Sender<bool>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl Daemon {
+    /// Prepares the state directory, opens stores, builds the accounts and starts serving.
+    pub async fn start(opts: DaemonOptions) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(&opts.state_dir)?;
+        std::fs::set_permissions(&opts.state_dir, std::fs::Permissions::from_mode(0o700))?;
+        let secret = approver::load_or_create(&opts.state_dir)?;
+        let store = Store::open(&opts.state_dir.join("sesa.db"))?;
+        let (events, _) = broadcast::channel(256);
+        let audit = Audit::open(&opts.state_dir.join("audit.jsonl"), events.clone())?;
+        let (mirror_tx, mirror_rx) = mpsc::unbounded_channel();
+        let listener = transport::bind(&opts.socket).await?;
+        let inner = Arc::new(Inner {
+            clock: opts.clock,
+            config: RwLock::new(Arc::new(Config::default())),
+            config_path: opts.config_path,
+            state_dir: opts.state_dir,
+            store,
+            audit,
+            accounts: AccountManager::default(),
+            factory: opts.factory,
+            broker: Broker::default(),
+            events,
+            mirror_tx,
+            approver_hash: TokenHash::of(&secret),
+            opts: Tunables {
+                pairing_min_interval: opts.pairing_min_interval,
+                login_timeout: opts.login_timeout,
+            },
+            op_lock: tokio::sync::Mutex::new(()),
+            login_sessions: Mutex::new(HashMap::new()),
+            pair_limiter: Mutex::new(HashMap::new()),
+            lease_logged: Mutex::new(HashSet::new()),
+            hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            own_uid: hardening::own_uid(),
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut tasks = vec![
+            tokio::spawn(transport::serve(inner.clone(), listener, shutdown_rx)),
+            mirror::spawn_mirror_task(inner.clone(), mirror_rx),
+        ];
+        let me = inner.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut sweep = tokio::time::interval(Duration::from_secs(30));
+            let mut reverse = tokio::time::interval(mirror::REVERSE_CHECK_INTERVAL);
+            loop {
+                tokio::select! {
+                    _ = sweep.tick() => me.sweep().await,
+                    _ = reverse.tick() => me.check_all().await,
+                }
+            }
+        }));
+        let d = Self {
+            inner,
+            socket: opts.socket,
+            shutdown_tx,
+            tasks: Mutex::new(tasks),
+        };
+        d.apply_config(opts.config).await;
+        Ok(d)
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        &self.inner.state_dir
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    pub fn accounts(&self) -> &AccountManager {
+        &self.inner.accounts
+    }
+
+    pub fn config(&self) -> Arc<Config> {
+        self.inner.cfg()
+    }
+
+    /// Mirror write state of a grant: `pending`, `mirrored` or `not_mirrored`.
+    pub fn mirror_state(&self, id: GrantId) -> Option<String> {
+        self.inner.store.mirror(id).ok().flatten().map(|m| m.state)
+    }
+
+    /// Re-reads and validates the configuration file (SIGHUP). Invalid: the old configuration
+    /// stays active and the error is returned and logged.
+    pub async fn reload_config(&self) -> Result<ReloadReport> {
+        let Some(path) = &self.inner.config_path else {
+            return Err(Error::Other("no configuration file to reload".into()));
+        };
+        match Config::load(path) {
+            Ok(cfg) => Ok(self.apply_config(cfg).await),
+            Err(e) => {
+                tracing::error!("configuration reload failed, keeping the old configuration: {e}");
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Installs `cfg` and reconciles the accounts: new ones are created (locked), removed or
+    /// changed ones are locked and dropped (their grants stay in the store).
+    async fn apply_config(&self, cfg: Config) -> ReloadReport {
+        let inner = &self.inner;
+        let cfg = Arc::new(cfg);
+        *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+        let rec = inner
+            .accounts
+            .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
+        let mut report = ReloadReport::default();
+        for (id, backend) in rec.removed {
+            inner.accounts.stop_watcher(&id);
+            if let Err(e) = backend.lock().await {
+                tracing::warn!(account = %id, "lock on removal failed: {e}");
+            }
+            let mut ev = inner.ev(AuditKind::Locked);
+            ev.detail = Some(format!("account={id} removed from configuration"));
+            inner.audit.record(ev);
+            report.removed.push(id.to_string());
+        }
+        for id in rec.added {
+            if let Some(e) = inner.accounts.get(&id) {
+                inner.spawn_watcher(id.clone(), e.backend);
+            }
+            tracing::info!(account = %id, "account added");
+            report.added.push(id.to_string());
+        }
+        for (id, msg) in rec.failed {
+            tracing::error!(account = %id, "cannot create backend: {msg}");
+            report.failed.push(id.to_string());
+        }
+        report
+    }
+
+    /// Runs one maintenance pass now (normally every 30 s).
+    pub async fn sweep_now(&self) {
+        self.inner.sweep().await;
+    }
+
+    /// Waits until all queued mirror jobs were processed.
+    pub async fn flush_mirror(&self) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.inner.mirror(MirrorJob::Flush(tx));
+        let _ = rx.await;
+    }
+
+    /// Runs the reverse mirror check (vault -> grants) for all accounts now.
+    pub async fn mirror_check_now(&self) {
+        self.inner.check_all().await;
+    }
+
+    /// Locks all accounts, stops serving and removes the socket.
+    pub async fn shutdown(&self) {
+        let _ = self.inner.lock_accounts(None).await;
+        let _ = self.shutdown_tx.send(true);
+        let tasks: Vec<_> =
+            std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        for t in tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+impl Daemon {
+    /// Last `n` audit events (oldest first).
+    pub fn audit_tail(&self, n: usize) -> Vec<AuditEvent> {
+        self.inner.audit.tail(n)
+    }
+}

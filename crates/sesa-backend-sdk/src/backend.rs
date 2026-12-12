@@ -1,0 +1,969 @@
+//! `SdkBackend`: `VaultBackend` for Vaultwarden on top of the Bitwarden SDK.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bitwarden_api_api::models::{
+    CipherDetailsResponseModel, CipherRequestModel, CollectionDetailsResponseModel,
+};
+use bitwarden_collections::collection::Collection;
+use bitwarden_collections::collection_client::CollectionsClient;
+use bitwarden_core::key_management::MasterPasswordUnlockData;
+use bitwarden_core::key_management::account_cryptographic_state::WrappedAccountCryptographicState;
+use bitwarden_core::key_management::crypto::{
+    InitOrgCryptoRequest, InitUserCryptoMethod, InitUserCryptoRequest,
+};
+use bitwarden_core::{Client, ClientSettings, DeviceType, FromClient};
+use bitwarden_crypto::{EncString, Kdf};
+use bitwarden_vault::{Cipher, CipherView, FieldType, FieldView, VaultClientExt};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::Method;
+use secrecy::{ExposeSecret, SecretString};
+use serde_json::Value;
+use sesa_backend::{
+    BackendError, BackendEvent, BackendStatus, Capabilities, ItemSummary, LoginInteractor, Result,
+    VaultBackend,
+};
+use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig};
+use sesa_core::ids::AccountId;
+use sesa_core::item_ref::{ItemKey, ItemRef};
+use sesa_core::selector::FieldSelector;
+use tokio::sync::{Mutex, broadcast};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+use crate::auth::{
+    self, PROVIDER_REMEMBER, PROVIDER_TOTP, TokenFailure, TokenResponse, TokenResult, Tokens,
+};
+use crate::device::DeviceState;
+use crate::http::{CLIENT_VERSION, Http, map_api_error};
+use crate::model::{CollInfo, Ctx, ItemData};
+use crate::sso;
+use crate::watch::{self, Action};
+
+/// Refresh the access token when it expires within this margin.
+const REFRESH_MARGIN: Duration = Duration::from_secs(60);
+/// Maximum attempts for a field write on revision conflicts.
+const MAX_WRITE_ATTEMPTS: usize = 3;
+/// Maximum number of two-factor code prompts per login.
+const MAX_TOTP_PROMPTS: usize = 3;
+const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn internal(e: impl std::fmt::Display) -> BackendError {
+    BackendError::Internal(e.to_string())
+}
+
+#[derive(Default)]
+struct Cache {
+    items: HashMap<Uuid, ItemData>,
+    ctx: Ctx,
+}
+
+struct Inner {
+    account: AccountId,
+    email: String,
+    auth: AuthMethod,
+    http: Http,
+    device: Mutex<DeviceState>,
+    tokens: Mutex<Option<Tokens>>,
+    sdk: RwLock<Option<Client>>,
+    cache: RwLock<Cache>,
+    events: broadcast::Sender<BackendEvent>,
+    watcher: StdMutex<Option<JoinHandle<()>>>,
+    login_lock: Mutex<()>,
+}
+
+/// Vaultwarden backend based on the Bitwarden SDK (see `docs/vaultwarden-backends.md`).
+pub struct SdkBackend {
+    inner: Arc<Inner>,
+}
+
+impl Drop for SdkBackend {
+    fn drop(&mut self) {
+        if let Some(h) = self.inner.watcher.lock().ok().and_then(|mut w| w.take()) {
+            h.abort();
+        }
+    }
+}
+
+impl SdkBackend {
+    /// Creates the backend for one account. `state_dir` holds `devices/<account>.json`.
+    pub fn new(
+        instance: &InstanceConfig,
+        account: &AccountConfig,
+        state_dir: &Path,
+    ) -> Result<Self> {
+        let auth = account.auth.unwrap_or(if instance.sso {
+            AuthMethod::Sso
+        } else {
+            AuthMethod::Password
+        });
+        let device = DeviceState::load_or_create(state_dir, account.id.as_str())?;
+        let (events, _) = broadcast::channel(256);
+        Ok(Self {
+            inner: Arc::new(Inner {
+                account: account.id.clone(),
+                email: account.email.trim().to_lowercase(),
+                auth,
+                http: Http::new(&instance.url, false)?,
+                device: Mutex::new(device),
+                tokens: Mutex::new(None),
+                sdk: RwLock::new(None),
+                cache: RwLock::new(Cache::default()),
+                events,
+                watcher: StdMutex::new(None),
+                login_lock: Mutex::new(()),
+            }),
+        })
+    }
+
+    /// Test support: length of the password history of an item (decrypts the cached cipher).
+    #[doc(hidden)]
+    pub async fn __password_history_len(&self, id: Uuid) -> Result<usize> {
+        let sdk = self.inner.sdk()?;
+        let raw = self.inner.with_item(id, |i| Ok(i.raw.clone()))?;
+        let model: CipherDetailsResponseModel = serde_json::from_value(raw).map_err(internal)?;
+        let cipher = Cipher::try_from(model).map_err(internal)?;
+        let view = sdk
+            .vault()
+            .ciphers()
+            .decrypt(cipher)
+            .await
+            .map_err(internal)?;
+        Ok(view.password_history.map_or(0, |h| h.len()))
+    }
+
+    /// Test support: stops the notification watcher without locking.
+    #[doc(hidden)]
+    pub fn __stop_watcher(&self) {
+        if let Some(h) = self.inner.watcher.lock().ok().and_then(|mut w| w.take()) {
+            h.abort();
+        }
+    }
+
+    /// Device id of this account (stable across restarts).
+    pub async fn device_id(&self) -> Uuid {
+        self.inner.device.lock().await.device_id()
+    }
+}
+
+impl Inner {
+    fn emit(&self, e: BackendEvent) {
+        let _ = self.events.send(e);
+    }
+
+    fn sdk(&self) -> Result<Client> {
+        self.sdk
+            .read()
+            .map_err(|_| internal("poisoned"))?
+            .clone()
+            .ok_or(BackendError::NotUnlocked)
+    }
+
+    fn new_sdk(&self) -> Client {
+        Client::new(Some(ClientSettings {
+            identity_url: self.http.identity(""),
+            api_url: self.http.api(""),
+            user_agent: "sesa".into(),
+            device_type: DeviceType::LinuxCLI,
+            device_identifier: None,
+            bitwarden_client_version: Some(CLIENT_VERSION.into()),
+            bitwarden_package_type: None,
+            ..Default::default()
+        }))
+    }
+
+    // ---- tokens ----
+
+    async fn store_tokens(&self, t: &TokenResponse) -> Result<()> {
+        *self.tokens.lock().await = Some(Tokens::from_response(t));
+        if let Some(rt) = &t.two_factor_token {
+            self.device
+                .lock()
+                .await
+                .set_remember_token(Some(rt.clone()))?;
+        }
+        Ok(())
+    }
+
+    /// Refreshes with the stored refresh token (tokens guard must be held by the caller).
+    async fn refresh_locked(&self, g: &mut Option<Tokens>) -> Result<()> {
+        let rt = g
+            .as_ref()
+            .and_then(|t| t.refresh.clone())
+            .ok_or_else(|| BackendError::Auth("session expired".into()))?;
+        match auth::refresh(&self.http, &rt).await {
+            Ok(r) => {
+                let mut t = Tokens::from_response(&r);
+                if t.refresh.is_none() {
+                    t.refresh = Some(rt);
+                }
+                *g = Some(t);
+                tracing::debug!(account = %self.account, "access token refreshed");
+                Ok(())
+            }
+            Err(BackendError::Auth(m)) => {
+                *g = None;
+                Err(BackendError::Auth(m))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn access_token(&self) -> Result<SecretString> {
+        let mut g = self.tokens.lock().await;
+        if g.is_none() {
+            return Err(BackendError::NotUnlocked);
+        }
+        if g.as_ref().is_some_and(|t| t.expires_within(REFRESH_MARGIN)) {
+            self.refresh_locked(&mut g).await?;
+        }
+        g.as_ref()
+            .map(|t| t.access.clone())
+            .ok_or(BackendError::NotUnlocked)
+    }
+
+    /// After a 401: refresh unless somebody else already did.
+    async fn refresh_after_401(&self, stale: &SecretString) -> Result<()> {
+        let mut g = self.tokens.lock().await;
+        if g.as_ref()
+            .is_some_and(|t| t.access.expose_secret() != stale.expose_secret())
+        {
+            return Ok(());
+        }
+        if let Err(e) = self.refresh_locked(&mut g).await {
+            drop(g);
+            if matches!(e, BackendError::Auth(_)) {
+                self.teardown(Some(BackendEvent::LoggedOut)).await;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Authenticated API call (`path` below `/api`). One retry after refreshing on 401.
+    async fn api(&self, method: Method, path: &str, body: Option<&Value>) -> Result<(u16, String)> {
+        let url = self.http.api(path);
+        for attempt in 0..2 {
+            let tok = self.access_token().await?;
+            let resp = self
+                .http
+                .send(|c| {
+                    let rb = c
+                        .request(method.clone(), &url)
+                        .bearer_auth(tok.expose_secret());
+                    match body {
+                        Some(b) => rb.json(b),
+                        None => rb,
+                    }
+                })
+                .await?;
+            let status = resp.status().as_u16();
+            if status == 401 && attempt == 0 {
+                self.refresh_after_401(&tok).await?;
+                continue;
+            }
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| BackendError::Network(e.without_url().to_string()))?;
+            return Ok((status, text));
+        }
+        Err(BackendError::Auth("unauthorized".into()))
+    }
+
+    async fn api_ok(&self, method: Method, path: &str, body: Option<&Value>) -> Result<String> {
+        let (st, text) = self.api(method, path, body).await?;
+        if (200..300).contains(&st) {
+            Ok(text)
+        } else {
+            Err(map_api_error(st, &text, None))
+        }
+    }
+
+    // ---- login ----
+
+    /// Token request with two-factor handling (remember token, then TOTP prompts).
+    async fn token_flow(
+        &self,
+        ui: &dyn LoginInteractor,
+        base: Vec<(&'static str, String)>,
+        two_factor: bool,
+    ) -> Result<()> {
+        let remember = if two_factor {
+            self.device.lock().await.remember_token().cloned()
+        } else {
+            None
+        };
+        let mut mode_remember = remember.is_some();
+        let mut prompts = 0;
+        let mut extra: Vec<(&'static str, String)> = match &remember {
+            Some(t) => vec![
+                ("two_factor_provider", PROVIDER_REMEMBER.into()),
+                ("two_factor_token", t.expose_secret().to_owned()),
+            ],
+            None => vec![],
+        };
+        loop {
+            let mut form = base.clone();
+            form.extend(extra.iter().cloned());
+            match auth::token_request(&self.http, form).await? {
+                TokenResult::Ok(t) => return self.store_tokens(&t).await,
+                TokenResult::Failed(
+                    f @ (TokenFailure::RateLimited | TokenFailure::InvalidCredentials),
+                ) => {
+                    return Err(f.into_error());
+                }
+                TokenResult::Failed(f) if !two_factor => return Err(f.into_error()),
+                TokenResult::Failed(f) => {
+                    if mode_remember {
+                        // Remember token rejected: forget it and ask the server again without it.
+                        tracing::info!(account = %self.account, "remember token rejected");
+                        self.device.lock().await.set_remember_token(None)?;
+                        mode_remember = false;
+                        extra.clear();
+                        continue;
+                    }
+                    match &f {
+                        TokenFailure::TwoFactorRequired(p)
+                            if !p.is_empty() && !p.iter().any(|x| x == PROVIDER_TOTP) =>
+                        {
+                            return Err(BackendError::Auth(
+                                "only TOTP two-factor authentication is supported".into(),
+                            ));
+                        }
+                        TokenFailure::TwoFactorRequired(_) | TokenFailure::InvalidTwoFactor => {}
+                        _ => return Err(f.into_error()),
+                    }
+                    if prompts >= MAX_TOTP_PROMPTS {
+                        return Err(BackendError::Auth(
+                            "two-factor authentication failed".into(),
+                        ));
+                    }
+                    prompts += 1;
+                    // A code of an already used 30 s step is rejected as invalid: prompt again.
+                    let code = ui.totp_code(&self.account).await?;
+                    extra = vec![
+                        ("two_factor_provider", PROVIDER_TOTP.into()),
+                        ("two_factor_token", code.trim().to_owned()),
+                        ("two_factor_remember", "1".into()),
+                    ];
+                }
+            }
+        }
+    }
+
+    async fn device_fields(&self) -> Vec<(&'static str, String)> {
+        auth::device_fields(self.device.lock().await.device_id())
+    }
+
+    async fn password_login(&self, ui: &dyn LoginInteractor, pw: &SecretString) -> Result<()> {
+        let kdf = auth::prelogin(&self.http, &self.email).await?;
+        let (p, e) = (pw.clone(), self.email.clone());
+        let hash = tokio::task::spawn_blocking(move || auth::server_password_hash(&p, &e, &kdf))
+            .await
+            .map_err(internal)??;
+        let mut base = vec![
+            ("grant_type", "password".to_owned()),
+            ("username", self.email.clone()),
+            ("password", hash.expose_secret().to_owned()),
+            ("scope", "api offline_access".to_owned()),
+            ("client_id", "cli".to_owned()),
+        ];
+        base.extend(self.device_fields().await);
+        self.token_flow(ui, base, true).await
+    }
+
+    async fn sso_login(&self, ui: &dyn LoginInteractor) -> Result<()> {
+        let lb = sso::Loopback::bind().await?;
+        let redirect = sso::redirect_uri(lb.port);
+        let pkce = sso::new_pkce();
+        let state = sso::new_state();
+        let url = sso::authorize_url(self.http.base(), &redirect, &state, &pkce.challenge)?;
+        ui.open_browser(&url).await?;
+        let code = lb.wait_for_code(&state, sso::TIMEOUT).await?;
+        drop(lb);
+        let mut form = vec![
+            ("grant_type", "authorization_code".to_owned()),
+            ("code", code.expose_secret().to_owned()),
+            ("code_verifier", pkce.verifier.expose_secret().to_owned()),
+            ("redirect_uri", redirect),
+            ("client_id", "cli".to_owned()),
+            ("scope", "api offline_access".to_owned()),
+        ];
+        form.extend(self.device_fields().await);
+        let http = Http::new(self.http.base(), true)?;
+        match auth::token_request(&http, form).await? {
+            TokenResult::Ok(t) => self.store_tokens(&t).await,
+            TokenResult::Failed(f) => Err(f.into_error()),
+        }
+    }
+
+    // ---- unlock / sync ----
+
+    async fn fetch_sync(&self) -> Result<Value> {
+        let text = self
+            .api_ok(Method::GET, "/sync?excludeDomains=true", None)
+            .await?;
+        serde_json::from_str(&text).map_err(|e| internal(format!("sync response: {e}")))
+    }
+
+    async fn unlock_crypto(&self, sdk: &Client, sync: &Value, pw: SecretString) -> Result<()> {
+        let kdf = auth::prelogin(&self.http, &self.email).await?;
+        let p = &sync["profile"];
+        let user_id =
+            serde_json::from_value(p["id"].clone()).map_err(|_| internal("sync: profile id"))?;
+        let enc = |k: &str| -> Result<EncString> {
+            p[k].as_str()
+                .ok_or_else(|| internal(format!("sync: profile.{k} missing")))?
+                .parse()
+                .map_err(|_| internal(format!("sync: profile.{k} malformed")))
+        };
+        let req = InitUserCryptoRequest {
+            user_id: Some(user_id),
+            kdf_params: kdf.clone(),
+            email: self.email.clone(),
+            account_cryptographic_state: WrappedAccountCryptographicState::V1 {
+                private_key: enc("privateKey")?,
+            },
+            method: InitUserCryptoMethod::MasterPasswordUnlock {
+                password: pw.expose_secret().to_owned(),
+                master_password_unlock: MasterPasswordUnlockData {
+                    kdf: kdf as Kdf,
+                    master_key_wrapped_user_key: enc("key")?,
+                    salt: self.email.clone(),
+                    contained_key_id: None,
+                },
+            },
+            upgrade_token: None,
+        };
+        sdk.crypto()
+            .initialize_user_crypto(req)
+            .await
+            .map_err(|_| BackendError::Auth("invalid master password".into()))?;
+        let mut keys = serde_json::Map::new();
+        for o in p["organizations"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(k)) = (o["id"].as_str(), o["key"].as_str()) {
+                keys.insert(id.into(), k.into());
+            }
+        }
+        if !keys.is_empty() {
+            let organization_keys =
+                serde_json::from_value(Value::Object(keys)).map_err(internal)?;
+            sdk.crypto()
+                .initialize_org_crypto(InitOrgCryptoRequest { organization_keys })
+                .await
+                .map_err(|e| internal(format!("org keys: {e}")))?;
+        }
+        Ok(())
+    }
+
+    fn build_ctx(sdk: &Client, sync: &Value) -> Ctx {
+        let mut ctx = Ctx::default();
+        for o in sync["profile"]["organizations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(name)) = (
+                o["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()),
+                o["name"].as_str(),
+            ) {
+                ctx.orgs.insert(id, name.to_owned());
+            }
+        }
+        let client = CollectionsClient::from_client(sdk);
+        for c in sync["collections"].as_array().into_iter().flatten() {
+            let Some(id) = c["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            let read_only = c["readOnly"].as_bool().unwrap_or(false);
+            let name = serde_json::from_value::<CollectionDetailsResponseModel>(c.clone())
+                .ok()
+                .and_then(|m| Collection::try_from(m).ok())
+                .and_then(|col| client.decrypt(col).ok())
+                .map(|v| v.name)
+                .unwrap_or_else(|| id.to_string());
+            ctx.collections.insert(id, CollInfo { name, read_only });
+        }
+        ctx
+    }
+
+    async fn decrypt_cipher(sdk: &Client, raw: &Value, ctx: &Ctx) -> Result<Option<ItemData>> {
+        if !raw["deletedDate"].is_null() {
+            return Ok(None);
+        }
+        let model: CipherDetailsResponseModel = serde_json::from_value(raw.clone())
+            .map_err(|e| internal(format!("cipher json: {e}")))?;
+        let cipher = Cipher::try_from(model).map_err(|e| internal(format!("cipher: {e}")))?;
+        let view = sdk
+            .vault()
+            .ciphers()
+            .decrypt(cipher)
+            .await
+            .map_err(|e| internal(format!("decrypt: {e}")))?;
+        Ok(ItemData::from_view(&view, raw.clone(), ctx))
+    }
+
+    async fn rebuild_cache(&self, sdk: &Client, sync: &Value) -> Result<()> {
+        let ctx = Self::build_ctx(sdk, sync);
+        let mut items = HashMap::new();
+        for raw in sync["ciphers"].as_array().into_iter().flatten() {
+            match Self::decrypt_cipher(sdk, raw, &ctx).await {
+                Ok(Some(i)) => {
+                    items.insert(i.id, i);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(id = raw["id"].as_str().unwrap_or("?"), error = %e, "skipping undecryptable item")
+                }
+            }
+        }
+        let n = items.len();
+        *self.cache.write().map_err(|_| internal("poisoned"))? = Cache { items, ctx };
+        tracing::debug!(account = %self.account, items = n, "cache rebuilt");
+        Ok(())
+    }
+
+    async fn resync(&self) -> Result<()> {
+        let sdk = self.sdk()?;
+        let sync = self.fetch_sync().await?;
+        self.rebuild_cache(&sdk, &sync).await
+    }
+
+    /// Re-fetches and re-decrypts one cipher into the cache. Returns the event to emit.
+    async fn refresh_cipher(&self, id: Uuid) -> Result<BackendEvent> {
+        let sdk = self.sdk()?;
+        let (st, text) = self
+            .api(Method::GET, &format!("/ciphers/{id}"), None)
+            .await?;
+        if st == 404 {
+            self.remove_item(id);
+            return Ok(BackendEvent::ItemDeleted(id));
+        }
+        if !(200..300).contains(&st) {
+            return Err(map_api_error(st, &text, None));
+        }
+        let raw: Value = serde_json::from_str(&text).map_err(internal)?;
+        let ctx = std::mem::take(&mut self.cache.write().map_err(|_| internal("poisoned"))?.ctx);
+        let res = Self::decrypt_cipher(&sdk, &raw, &ctx).await;
+        self.cache.write().map_err(|_| internal("poisoned"))?.ctx = ctx;
+        match res? {
+            Some(item) => {
+                self.cache
+                    .write()
+                    .map_err(|_| internal("poisoned"))?
+                    .items
+                    .insert(id, item);
+                Ok(BackendEvent::ItemChanged(id))
+            }
+            None => {
+                self.remove_item(id);
+                Ok(BackendEvent::ItemDeleted(id))
+            }
+        }
+    }
+
+    fn remove_item(&self, id: Uuid) {
+        if let Ok(mut c) = self.cache.write() {
+            c.items.remove(&id);
+        }
+    }
+
+    /// Drops keys, caches and (for logout) tokens; stops the watcher.
+    async fn teardown(&self, event: Option<BackendEvent>) {
+        if let Some(h) = self.watcher.lock().ok().and_then(|mut w| w.take()) {
+            h.abort();
+        }
+        if let Ok(mut s) = self.sdk.write() {
+            *s = None;
+        }
+        if let Ok(mut c) = self.cache.write() {
+            *c = Cache::default();
+        }
+        if matches!(event, Some(BackendEvent::LoggedOut)) {
+            *self.tokens.lock().await = None;
+        }
+        if let Some(e) = event {
+            self.emit(e);
+        }
+    }
+
+    // ---- items ----
+
+    fn with_item<T>(&self, id: Uuid, f: impl FnOnce(&ItemData) -> Result<T>) -> Result<T> {
+        self.sdk()?;
+        let c = self.cache.read().map_err(|_| internal("poisoned"))?;
+        f(c.items.get(&id).ok_or(BackendError::NotFound)?)
+    }
+
+    // ---- field writes ----
+
+    async fn mutate_agent_fields(
+        &self,
+        id: Uuid,
+        name: &str,
+        change: impl Fn(&mut Vec<FieldView>) -> Result<bool>,
+    ) -> Result<()> {
+        if !FieldSelector::is_agent_field(name) {
+            return Err(BackendError::Forbidden);
+        }
+        let sdk = self.sdk()?;
+        self.with_item(id, |i| {
+            if i.writable {
+                Ok(())
+            } else {
+                Err(BackendError::Forbidden)
+            }
+        })?;
+        // Always start from a fresh copy: Vaultwarden only rejects a stale `lastKnownRevisionDate`
+        // when the server copy is more than ~1 s newer, so a cached copy could silently overwrite
+        // a recent change of another client. The retry covers races between GET and PUT.
+        for attempt in 0..MAX_WRITE_ATTEMPTS {
+            let text = self
+                .api_ok(Method::GET, &format!("/ciphers/{id}"), None)
+                .await?;
+            let raw: Value = serde_json::from_str(&text).map_err(internal)?;
+            let model: CipherDetailsResponseModel =
+                serde_json::from_value(raw.clone()).map_err(internal)?;
+            let cipher = Cipher::try_from(model).map_err(internal)?;
+            let mut view: CipherView = sdk
+                .vault()
+                .ciphers()
+                .decrypt(cipher)
+                .await
+                .map_err(internal)?;
+            let rev = raw["revisionDate"].clone();
+            let mut fields = view.fields.take().unwrap_or_default();
+            if !change(&mut fields)? {
+                return Ok(());
+            }
+            view.fields = Some(fields);
+            let ctx = sdk
+                .vault()
+                .ciphers()
+                .encrypt(view)
+                .await
+                .map_err(internal)?;
+            let req: CipherRequestModel = ctx.into();
+            let mut body = serde_json::to_value(&req).map_err(internal)?;
+            body["lastKnownRevisionDate"] = rev;
+            match self
+                .api_ok(Method::PUT, &format!("/ciphers/{id}"), Some(&body))
+                .await
+            {
+                Ok(_) => {
+                    let ev = self.refresh_cipher(id).await?;
+                    self.emit(ev);
+                    return Ok(());
+                }
+                Err(BackendError::Conflict) => {
+                    tracing::debug!(%id, attempt, "stale revision, retrying with fresh copy");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(BackendError::Conflict)
+    }
+
+    // ---- watcher ----
+
+    async fn handle_action(&self, a: Action) -> bool {
+        match a {
+            Action::Changed(id) => match self.refresh_cipher(id).await {
+                Ok(ev) => self.emit(ev),
+                Err(e) => {
+                    tracing::warn!(error = %e, "cipher refresh failed, full sync");
+                    if self.resync().await.is_ok() {
+                        self.emit(BackendEvent::FullSyncRequired);
+                    }
+                }
+            },
+            Action::Deleted(id) => {
+                self.remove_item(id);
+                self.emit(BackendEvent::ItemDeleted(id));
+            }
+            Action::FullSync => match self.resync().await {
+                Ok(()) => self.emit(BackendEvent::FullSyncRequired),
+                Err(e) => tracing::warn!(error = %e, "full sync failed"),
+            },
+            Action::LoggedOut => {
+                self.teardown(Some(BackendEvent::LoggedOut)).await;
+                return false;
+            }
+            Action::Ignore => {}
+        }
+        true
+    }
+
+    /// One websocket session; `Ok(true)` = keep watching, `Ok(false)` = stop for good.
+    async fn watch_once(&self, reconnected: bool) -> Result<bool> {
+        let token = self.access_token().await?;
+        let url = self.http.ws_url(token.expose_secret())?;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+            .await
+            .map_err(|e| BackendError::Network(format!("websocket: {e}")))?;
+        let net = |e: tokio_tungstenite::tungstenite::Error| {
+            BackendError::Network(format!("websocket: {e}"))
+        };
+        ws.send(Message::text(watch::HANDSHAKE))
+            .await
+            .map_err(net)?;
+        tracing::debug!(account = %self.account, "notification hub connected");
+        if reconnected {
+            // Events may have been missed while disconnected.
+            self.resync().await?;
+            self.emit(BackendEvent::FullSyncRequired);
+        }
+        let mut ping = tokio::time::interval(WS_PING_INTERVAL);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                _ = ping.tick() => {
+                    ws.send(Message::binary(watch::PING.to_vec())).await.map_err(net)?;
+                }
+                msg = tokio::time::timeout(WS_IDLE_TIMEOUT, ws.next()) => {
+                    let Ok(msg) = msg else { return Ok(true) };
+                    match msg {
+                        None | Some(Ok(Message::Close(_))) => return Ok(true),
+                        Some(Err(e)) => return Err(net(e)),
+                        Some(Ok(Message::Binary(b))) => {
+                            for n in watch::decode_frame(&b) {
+                                if !self.handle_action(watch::action(&n)).await {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn watch_loop(inner: Arc<Inner>) {
+    let mut backoff = Duration::from_secs(1);
+    let mut reconnected = false;
+    loop {
+        let started = tokio::time::Instant::now();
+        match inner.watch_once(reconnected).await {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(BackendError::NotUnlocked) => return,
+            Err(e) => {
+                tracing::warn!(account = %inner.account, error = %e, "notification hub error")
+            }
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            backoff = Duration::from_secs(1);
+        }
+        reconnected = true;
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(60));
+    }
+}
+
+fn start_watcher(inner: &Arc<Inner>) {
+    let h = tokio::spawn(watch_loop(inner.clone()));
+    if let Some(old) = inner.watcher.lock().ok().and_then(|mut w| w.replace(h)) {
+        old.abort();
+    }
+}
+
+#[async_trait]
+impl VaultBackend for SdkBackend {
+    fn account(&self) -> &AccountId {
+        &self.inner.account
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            sso: true,
+            password: true,
+            api_key: false,
+            totp_2fa: true,
+            write_fields: true,
+            watch: true,
+        }
+    }
+
+    async fn status(&self) -> BackendStatus {
+        let i = &self.inner;
+        if i.sdk.read().map(|s| s.is_some()).unwrap_or(false) {
+            BackendStatus::Unlocked
+        } else if i.tokens.lock().await.is_some() {
+            BackendStatus::Locked
+        } else {
+            BackendStatus::LoggedOut
+        }
+    }
+
+    async fn login_and_unlock(&self, ui: &dyn LoginInteractor) -> Result<()> {
+        let i = &self.inner;
+        if i.auth == AuthMethod::ApiKey {
+            // Phase 4: the client secret needs secure storage first.
+            return Err(BackendError::Unsupported);
+        }
+        let _g = i.login_lock.lock().await;
+        if i.sdk().is_ok() {
+            return Ok(());
+        }
+        let mut password: Option<SecretString> = None;
+        // Reuse a refresh token kept across lock().
+        let mut have_session = {
+            let mut g = i.tokens.lock().await;
+            if g.as_ref().is_some_and(|t| t.refresh.is_some()) {
+                match i.refresh_locked(&mut g).await {
+                    Ok(()) => true,
+                    Err(BackendError::Auth(_)) => false,
+                    Err(e) => return Err(e),
+                }
+            } else {
+                false
+            }
+        };
+        if !have_session {
+            match i.auth {
+                AuthMethod::Password => {
+                    let pw = ui.master_password(&i.account).await?;
+                    i.password_login(ui, &pw).await?;
+                    password = Some(pw);
+                }
+                AuthMethod::Sso => i.sso_login(ui).await?,
+                AuthMethod::ApiKey => return Err(BackendError::Unsupported),
+            }
+            have_session = true;
+        }
+        debug_assert!(have_session);
+        let pw = match password {
+            Some(p) => p,
+            None => ui.master_password(&i.account).await?,
+        };
+        let sync = i.fetch_sync().await?;
+        let sdk = i.new_sdk();
+        i.unlock_crypto(&sdk, &sync, pw).await?;
+        i.rebuild_cache(&sdk, &sync).await?;
+        *i.sdk.write().map_err(|_| internal("poisoned"))? = Some(sdk);
+        start_watcher(i);
+        tracing::info!(account = %i.account, "unlocked");
+        Ok(())
+    }
+
+    async fn lock(&self) -> Result<()> {
+        self.inner.teardown(Some(BackendEvent::Locked)).await;
+        Ok(())
+    }
+
+    async fn sync(&self) -> Result<()> {
+        self.inner.resync().await
+    }
+
+    async fn list_items(&self) -> Result<Vec<ItemSummary>> {
+        self.inner.sdk()?;
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        let mut v: Vec<ItemSummary> = c.items.values().map(ItemData::summary).collect();
+        v.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.id.cmp(&b.id))
+        });
+        Ok(v)
+    }
+
+    async fn resolve(&self, r: &ItemRef) -> Result<ItemSummary> {
+        self.inner.sdk()?;
+        if r.account != self.inner.account {
+            return Err(BackendError::NotFound);
+        }
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        match &r.item {
+            ItemKey::Id(id) => c
+                .items
+                .get(id)
+                .map(ItemData::summary)
+                .ok_or(BackendError::NotFound),
+            ItemKey::Name(n) => {
+                let in_scope: Vec<&ItemData> =
+                    c.items.values().filter(|i| i.in_scope(&r.scope)).collect();
+                let mut hits: Vec<&ItemData> =
+                    in_scope.iter().copied().filter(|i| i.name == *n).collect();
+                if hits.is_empty() {
+                    hits = in_scope
+                        .iter()
+                        .copied()
+                        .filter(|i| i.name.to_lowercase() == n.to_lowercase())
+                        .collect();
+                }
+                match hits.len() {
+                    0 => Err(BackendError::NotFound),
+                    1 => Ok(hits[0].summary()),
+                    _ => {
+                        hits.sort_by_key(|i| i.id);
+                        Err(BackendError::Ambiguous(
+                            hits.into_iter().map(ItemData::summary).collect(),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read_fields(
+        &self,
+        item_id: Uuid,
+        sel: &[FieldSelector],
+    ) -> Result<Vec<(FieldSelector, SecretString)>> {
+        self.inner.with_item(item_id, |i| i.read_many(sel))
+    }
+
+    async fn agent_fields(&self, item_id: Uuid) -> Result<Vec<(String, String)>> {
+        self.inner.with_item(item_id, |i| Ok(i.agent.clone()))
+    }
+
+    async fn upsert_text_field(&self, item_id: Uuid, name: &str, value: &str) -> Result<()> {
+        self.inner
+            .mutate_agent_fields(item_id, name, |fields| {
+                if let Some(f) = fields.iter_mut().find(|f| f.name.as_deref() == Some(name)) {
+                    if f.r#type == FieldType::Text && f.value.as_deref() == Some(value) {
+                        return Ok(false);
+                    }
+                    f.value = Some(value.to_owned());
+                    f.r#type = FieldType::Text;
+                } else {
+                    fields.push(FieldView {
+                        name: Some(name.to_owned()),
+                        value: Some(value.to_owned()),
+                        r#type: FieldType::Text,
+                        linked_id: None,
+                    });
+                }
+                Ok(true)
+            })
+            .await
+    }
+
+    async fn remove_field(&self, item_id: Uuid, name: &str) -> Result<()> {
+        self.inner
+            .mutate_agent_fields(item_id, name, |fields| {
+                let before = fields.len();
+                fields.retain(|f| f.name.as_deref() != Some(name));
+                if fields.len() == before {
+                    Err(BackendError::NotFound)
+                } else {
+                    Ok(true)
+                }
+            })
+            .await
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<BackendEvent> {
+        self.inner.events.subscribe()
+    }
+}

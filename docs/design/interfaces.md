@@ -1,0 +1,148 @@
+# Interfaces (P1.1)
+
+Binding contracts that the daemon, CLI, MCP server, GUI and backends build on. Source of truth is the code; this page explains it.
+
+## Crate boundaries
+
+```
+sesa-core      pure logic: ids, ItemRef, selectors, mapping, model, policy, token, grant field, config
+sesa-backend   trait VaultBackend + LoginInteractor + mock (feature `mock`); depends on sesa-core
+sesa-ipc       wire protocol (proto), framing, peer identification; depends on sesa-core, sesa-backend
+sesad          daemon: AccountManager, approval broker, stores, GrantMirror (uses all of the above)
+sesa-cli / sesa-mcp / GUI / web   clients of sesa-ipc only
+```
+
+`sesa-core` has no networking and no async runtime. Secret values never appear in `sesa-core` types; they exist only as `secrecy::SecretString` in `sesa-backend` results and as `SecretValue` on the wire.
+
+## VaultBackend
+
+One instance per account; the daemon holds `Box<dyn VaultBackend>` (object safe via `async-trait`).
+
+| Method | Notes |
+|---|---|
+| `account()`, `capabilities()` | `Capabilities { sso, password, api_key, totp_2fa, write_fields, watch }` |
+| `status()` | `LoggedOut` / `Locked` / `Unlocked` |
+| `login_and_unlock(ui)` | interactive via `LoginInteractor` (`master_password`, `totp_code`, `open_browser`) |
+| `lock()`, `sync()` | |
+| `list_items()` | `ItemSummary` without values; `agent_*` fields never listed |
+| `resolve(&ItemRef)` | by id or name; `NotFound` or `Ambiguous(candidates)` |
+| `read_fields(id, selectors)` | values as `SecretString`; `All` expands to all non-`agent_*` fields; `agent_*` selector gives `Forbidden` |
+| `agent_fields(id)` | `(name, value)` of `agent_*` custom fields (for the mirror reverse direction) |
+| `upsert_text_field`, `remove_field` | only names starting with `agent_` (else `Forbidden`); read-only items give `Forbidden` |
+| `subscribe()` | `broadcast::Receiver<BackendEvent>`: `ItemChanged`, `ItemDeleted`, `FullSyncRequired`, `LoggedOut`, `Locked` |
+
+Errors: `NotUnlocked, NotFound, Ambiguous, Forbidden, Conflict, TwoFactorRequired, Auth, Network, RateLimited{retry_after}, Unsupported, Internal`.
+
+Clarifications from the real backend (`sesa-backend-sdk`, P1.2): `login_and_unlock` on an unlocked backend is a no-op; after `lock()` the status is `Locked` (refresh token kept in memory) and the next `login_and_unlock` only asks for the master password; `LoggedOut` event/state means the session is gone. `ApiKey` accounts return `Unsupported`. `remove_field` of a missing field gives `NotFound`; `upsert_text_field` with an unchanged value writes nothing. Trashed items are not listed. Own writes emit `ItemChanged` (and the server notification may emit it again). `ItemSummary.scope` is `Org{org name, first collection name}` for org items; `resolve` by name matches case-sensitively first, then case-insensitively inside the given scope (org and collection by name or id).
+
+The mock (`sesa_backend::mock`, feature `mock`) offers `MockBackend` with `MockItem`, a `ScriptedInteractor`, `fail_next`, a call log, `set_writable` and `external_set_field` (simulates a change in Vaultwarden, emits `ItemChanged`).
+
+## Protocol (sesa-ipc `proto`)
+
+Framing: `u32` big-endian length + JSON, maximum 1 MiB. `PROTOCOL_VERSION = 1`.
+Handshake: `ClientHello { version, client: cli|mcp|gui|web|relay, auth: agent_token{token} | approver{secret} | pairing{display_name} }` answered by `HelloReply: accepted{version, role} | rejected{code, message}`; role is `agent{agent_id}`, `approver` or `pairing`.
+After that: `RequestEnvelope { id, body }` from the client; the server sends `ServerMessage`: `response{id, body}` or `event{...}`.
+Secrets cross the wire as `SecretValue` (the only serializer of secret strings; `Debug` is redacted).
+
+| Request (`type`) | Role | Response |
+|---|---|---|
+| `access{item, mapping, reason, mode, wait, command?, dry_run?}` (`dry_run`, default false: full policy evaluation and approval, the grant is created/updated, but no value is read, no use counted, a `once` grant not consumed; answer `access_granted` with empty `values`; used by MCP `request_access`) | agent | `access_granted{grant_id, values[(target, secret)], lease_expires_at, output_mode}`, `access_pending{request_id}`, `access_denied{reason}` |
+| `wait_decision{request_id}` | agent | as `access` |
+| `renew` | agent | `renewed{lease_expires_at}` |
+| `list_grants` | agent | `grants{grants[GrantHandle]}` (no values; handle: `grant_id, item, item_name, targets, mapping, expires_at, once, status, output_mode, command_pattern, lease_expires_at`) |
+| `pair_start{display_name}` | pairing | `pair_pending{request_id, code}` |
+| `pair_wait{request_id}` | pairing | `paired{agent_id, token}` or `access_denied` |
+| `status` | approver | `status{accounts[{account, instance, status}]}` |
+| `login_start{account}`, `login_input{session, value}` | approver | `login_prompt{session, kind: master_password\|totp\|open_browser{url}\|done\|failed{message}}` |
+| `lock{account?}` | approver | `ok` |
+| `list_pending` | approver | `pending{requests[PendingApproval]}` |
+| `decide{request_id, approve, duration, renew_secs?, mapping?, bindings?, note?, output_mode?, command_pattern?}` | approver | `ok` |
+| `list_agents`, `remove_agent`, `set_renew_interval` | approver | `agents{...}` / `ok` |
+| `list_all_grants`, `revoke{grant_id}` | approver | `all_grants{...}` / `ok` |
+| `list_items{account?}` | approver | `items{items[{account, item: ItemSummary}]}` |
+| `audit_tail{n}` | approver | `audit{events}` |
+| `subscribe` | approver | `ok`, then pushed events |
+
+Any request may be answered with `error{code, message}`. Pushed events: `new_approval_request`, `approval_resolved{outcome}`, `grant_changed`, `lock_state_changed`, `audit`.
+`item` (string) is an `ItemRefInput`, `mapping` (string) follows the mapping grammar below; the server parses and validates.
+
+## Decision rules (`Policy::evaluate`)
+
+In order: locked -> `Deny(Locked)`; mode `reveal` and not `allow_reveal` -> `Deny(RevealDisabled)`; empty reason and `require_reason` -> `Deny(ReasonRequired)`; mapping touches an `agent_*` field -> `Deny(ForbiddenField)`; lease expired (`now >= lease_expires_at`) -> `NeedApproval(LeaseExpired)`.
+Then the agent's grants for the resolved item (same instance, account, item id; revoked and consumed are ignored): a live grant (Active, before `expires_at`) whose mapping covers the request and whose bindings (grant and agent) match -> `Allow{grant_id}`. Otherwise the reason is `BindingMismatch` (a live grant covers but bindings differ), else `FieldsNotCovered` (a live grant exists), else `GrantExpired`, else `NoGrant`.
+An unlimited grant with a lapsed lease still needs approval (`LeaseExpired`). `apply_access` extends the lease, counts the use and consumes `once` grants; `expire_sweep` marks timed-out grants `Expired`.
+
+## Grant and lease state machine
+
+```
+ approval granted              access (apply_access)
+ ───────────────► Active ─────────────────────────────┐ lease := now + renew_interval
+                    │  │                              │ uses += 1
+   expires_at passed│  │ revoke (approver, or field     ▼
+   (expire_sweep)   │  │ deleted / status: revoked)   [once?]──yes──► Consumed
+                    ▼  ▼
+                 Expired  Revoked                     Lease (per agent, independent of grants):
+                                                      valid ──now >= lease_expires_at──► lapsed
+                                                      lapsed ──approval "Renew?"/renew──► valid
+```
+
+## Selector and mapping grammar
+
+```
+mapping   = entry { "," entry } ;           (* whitespace around tokens is ignored *)
+entry     = [ target "=" ] selector ;       (* bare selector: target derived from a prefix *)
+target    = ( letter | "_" ) { letter | digit | "_" } ;
+selector  = "username" | "password" | "totp" | "notes"
+          | "uri" | "uri[" n "]"            (* "uri" = uri[0] *)
+          | "field:" name
+          | "ssh.private_key" | "ssh.public_key"
+          | "card.number" | "card.code" | "card.expiry" | "card.holder"
+          | "*" ;                           (* all fields except agent_* *)
+name      = plain | quoted ;
+plain     = { letter | digit | "_" | "." | "-" } ;
+quoted    = '"' { char | "\\" char } '"' ;  (* may contain "," and "=" *)
+```
+
+Auto targets (`prefix` = slugified item name: uppercase, non-alphanumerics to `_`): `_USER`, `_PASS`, `_TOTP`, `_NOTES`, `_URI` / `_URI_n`, `_<NAME>` for custom fields, `_SSH_PRIVATE_KEY`, `_SSH_PUBLIC_KEY`, `_CARD_NUMBER|CODE|EXPIRY|HOLDER`; `*` uses the prefix itself. Duplicate targets are an error; `suggest_mapping` appends `_2`, `_3`, ... instead. `Mapping::covers`: every selector of the request is present in the grant, or the grant has `*`; `agent_*` fields are never covered.
+
+## ItemRef URI
+
+```
+itemref  = "vw://" instance "/" account "/" scope "/" item ;
+scope    = "personal" | "org:" org [ "/col:" collection ] ;
+item     = uuid | name ;                    (* every segment percent-encoded *)
+input    = itemref | "vw://" instance "/" account "/" item | bare ;   (* partial forms, resolved later *)
+bare     = uuid | name ;
+```
+
+Segments are percent-encoded except `A-Za-z0-9-._~`. A name that looks like a UUID is stored with its first character escaped so it stays a name.
+
+## Config schema (`config.toml`)
+
+See `docs/examples/config.toml`. Unknown keys are rejected.
+
+| Section | Keys |
+|---|---|
+| `[[instance]]` | `id`, `url` (http/https), `sso` (default false) |
+| `[[account]]` | `id` (alias `alias`), `instance`, `email`, `auth` = `sso`\|`password`\|`api_key` (default from instance), `default` |
+| `[policy]` | `max_grant_secs`, `allow_unlimited`, `require_reason`, `default_renew_secs`, `max_renew_secs`, `approval_timeout_secs`, `allow_reveal` |
+| `[mirror]` | `enabled` (true), `on_revoke` = `status`\|`remove`, `throttle_secs` (default: agent renew interval) |
+| `[paths]` | `state_dir`, `socket` |
+
+Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/sesa/`, socket `$XDG_RUNTIME_DIR/sesa/sesad.sock` (fallback `<state>/run/sesad.sock`). Validation: unique ids, account to existing instance, `sso` auth needs `sso = true`, at most one default account, valid policy bounds.
+
+## Clarifications from P1.3 (sesad)
+
+- The daemon holds `Arc<dyn VaultBackend>` per account (created by a `BackendFactory`), not `Box`.
+- Handshake: agent token (hash compared in constant time), approver secret (`state_dir/approver.key`), pairing role (only `pair_start`/`pair_wait`; max 5 pending pairings, one new request per 2 s per uid, otherwise `error{rate_limited}`). Peers with a different uid are dropped before the handshake. A request not allowed for the role yields `error{forbidden}`.
+- `login_start` answers with a stream of `login_prompt` responses that all carry the `login_start` request id; the first one contains the `session`. `login_input{session, value}` answers `ok`. The stream ends with `done` or `failed{message}`.
+- **Output mode and command binding (P1.5).** `Grant.output_mode` (`masked` default, `exit_code_only`, `none`; wire form snake_case, CLI/mirror form `exit-code-only`) and `Grant.command_pattern` (glob over the whole command line, `*`/`?`) are set by the approver in `decide` and are `#[serde(default)]` everywhere (old stores and messages stay valid). `AccessRequest.command` is the command line the agent wants to run. `evaluate`: a grant with a pattern allows a request only if the request has a command that matches; otherwise `NeedApproval(CommandNotCovered)`. Reveal-mode requests never match a command-bound or output-restricted grant. Approving into an existing grant replaces its output mode and pattern with the approver's choice. `PendingKind::Access` carries the `command` for the prompt. The client enforces `output_mode` (`sesa_client::exec`); the daemon stays the authority and returns it with every `access_granted`.
+- **`sesa_client::exec`** (shared by `sesa run` and the MCP server): `run_with_secrets(client, ExecSpec) -> ExecResult::{Ran(ExecOutcome), Pending, Denied}`. `ExecSpec { item, mapping, reason, command: Argv|Shell, cwd, env_clear_tokens, timeout, capture, mask, wait, max_output }`; `ExecOutcome { exit_code, stdout, stderr, truncated, timed_out, output_mode, .. }`. `capture=false` streams masked output to the process's stdout/stderr and forwards signals (CLI); `capture=true` collects it (default cap 32 KiB per stream, truncated after masking). `exit-code-only` drops the output, `none` drops output and reduces the exit code to 0/1. A timeout kills the command's process group.
+- **MCP server (`sesa-mcp`, `sesa mcp`)**: hand-written JSON-RPC 2.0 over stdio, see [../integration/generic.md](../integration/generic.md#mcp-server-sesa-mcp). Tools `list_access`, `request_access`, `run_with_secrets`; `initialize.instructions` = `sesa_mcp::INSTRUCTIONS` (text in [../integration/agent-rules.md](../integration/agent-rules.md)). Connects as an `agent` with `ClientKind::Mcp`.
+- `access` / `wait_decision`: after an approval the response contains the values of the *approved* mapping. A decision is delivered once. `renew` with an expired lease answers `access_denied`.
+- `decide` for a pairing request: `renew_secs` is the agent's renew interval, `bindings` the agent's bindings; the token is delivered to `pair_wait` once. For an access request `duration` is ignored when the prompt only renews the lease (`why = lease_expired`).
+- Approvals for `reprompt` items require `note = "reprompt-confirmed"`.
+- Item references: with a partial `vw://` / bare name the default account is used (marked `default`, else the only account, else an error asking for a full reference); without a scope the personal vault is searched first, then all scopes.
+- `remove_agent` revokes (and mirrors) its grants, then deletes agent and grants.
+- Client crate: `sesa-client` (see [cli.md](../cli.md)).
+- Audit `detail` strings: `source=vault|approver|agent_removed` on `grant_revoked`; `grant expired` / `agent lease expired` on `lease_expired` (no dedicated grant-expired kind exists).

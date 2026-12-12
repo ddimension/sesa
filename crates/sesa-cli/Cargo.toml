@@ -1,0 +1,39 @@
+[package]
+name = "sesa-cli"
+description = "sesa command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sesa"
+path = "src/main.rs"
+
+[dependencies]
+sesa-core.workspace = true
+sesa-client = { path = "../sesa-client" }
+sesa-mcp = { path = "../sesa-mcp" }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+secrecy.workspace = true
+url.workspace = true
+reqwest.workspace = true
+clap = { version = "4", features = ["derive"] }
+dialoguer = { version = "0.12", features = ["fuzzy-select"] }
+console = "0.16"
+toml_edit = "0.23"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "signal", "io-util", "time", "io-std"] }
+
+[dev-dependencies]
+sesad = { path = "../sesad" }
+sesa-backend = { workspace = true, features = ["mock"] }
+tempfile = "3"
+base64.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

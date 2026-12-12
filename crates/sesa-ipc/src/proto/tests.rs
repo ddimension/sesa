@@ -1,0 +1,556 @@
+use chrono::TimeZone;
+use sesa_backend::{FieldDescriptor, ItemKind};
+use sesa_core::item_ref::VaultScope;
+use sesa_core::model::{AgentAuthKind, AuditKind, OutputMode, ResolvedItem};
+use sesa_core::selector::FieldSelector;
+use sesa_core::token::TokenHash;
+use tokio::io::duplex;
+
+use super::*;
+
+fn ts() -> DateTime<Utc> {
+    Utc.timestamp_opt(1_800_000_000, 0).unwrap()
+}
+
+fn caller() -> CallerContext {
+    CallerContext {
+        pid: 7,
+        uid: 1000,
+        exe: Some("/bin/sesa".into()),
+        cwd: Some("/tmp".into()),
+        anchor_exe: None,
+        anchor_label: Some("claude-code".into()),
+        host: Some("laptop".into()),
+        remote: true,
+    }
+}
+
+fn pending(kind: PendingKind) -> PendingApproval {
+    PendingApproval {
+        id: RequestId::new(),
+        agent_name: "a".into(),
+        caller: caller(),
+        created_at: ts(),
+        expires_at: ts(),
+        kind,
+    }
+}
+
+fn access_pending() -> PendingApproval {
+    pending(PendingKind::Access {
+        agent_id: AgentId::new(),
+        item: "vw://home/alice/github".parse().unwrap(),
+        item_display: Some("GitHub".into()),
+        mapping: "GH_PASS=password".parse().unwrap(),
+        reason: "deploy".into(),
+        mode: AccessMode::Exec,
+        why: ApprovalReason::NoGrant,
+        command: Some("npm test".into()),
+    })
+}
+
+fn summary() -> ItemSummary {
+    ItemSummary {
+        id: Uuid::new_v4(),
+        name: "GitHub".into(),
+        scope: VaultScope::Personal,
+        kind: ItemKind::Login,
+        fields: vec![FieldDescriptor {
+            selector: FieldSelector::Password,
+            label: "password".into(),
+            secret: true,
+        }],
+        reprompt: false,
+        writable: true,
+        revision: ts(),
+    }
+}
+
+fn grant() -> Grant {
+    Grant {
+        id: GrantId::new(),
+        agent_id: AgentId::new(),
+        item: ResolvedItem {
+            item_ref: "vw://home/alice/personal/7c1e0000-0000-4000-8000-000000000001"
+                .parse()
+                .unwrap(),
+            display_name: "GitHub".into(),
+        },
+        mapping: "A=password".parse().unwrap(),
+        reason: "r".into(),
+        granted_at: ts(),
+        granted_by: "me".into(),
+        expires_at: None,
+        once: false,
+        uses: 0,
+        last_access_at: None,
+        bindings: Bindings::default(),
+        status: GrantStatus::Active,
+        output_mode: OutputMode::ExitCodeOnly,
+        command_pattern: Some("npm *".into()),
+    }
+}
+
+fn requests() -> Vec<Request> {
+    vec![
+        Request::Access {
+            item: "github".into(),
+            mapping: "GH=password".into(),
+            reason: "x".into(),
+            mode: AccessMode::Exec,
+            wait: true,
+            command: Some("npm test".into()),
+            dry_run: false,
+        },
+        Request::WaitDecision {
+            request_id: RequestId::new(),
+        },
+        Request::Renew,
+        Request::ListGrants,
+        Request::PairStart {
+            display_name: "codex".into(),
+        },
+        Request::PairWait {
+            request_id: RequestId::new(),
+        },
+        Request::Status,
+        Request::LoginStart {
+            account: "alice".into(),
+        },
+        Request::LoginInput {
+            session: Uuid::new_v4(),
+            value: SecretValue::new("hunter2"),
+        },
+        Request::Lock { account: None },
+        Request::Lock {
+            account: Some("alice".into()),
+        },
+        Request::ListPending,
+        Request::Decide {
+            request_id: RequestId::new(),
+            approve: true,
+            duration: GrantDuration::For(3600),
+            renew_secs: Some(900),
+            mapping: Some("A=password".into()),
+            bindings: Some(Bindings {
+                cwd_prefix: Some("/x".into()),
+                anchor_exe: None,
+                host: Some("h".into()),
+            }),
+            note: Some("ok".into()),
+            output_mode: Some(OutputMode::None),
+            command_pattern: Some("npm *".into()),
+        },
+        Request::Decide {
+            request_id: RequestId::new(),
+            approve: false,
+            duration: GrantDuration::Once,
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: None,
+        },
+        Request::ListAgents,
+        Request::RemoveAgent {
+            agent_id: AgentId::new(),
+        },
+        Request::SetRenewInterval {
+            agent_id: AgentId::new(),
+            renew_secs: 600,
+        },
+        Request::ListAllGrants,
+        Request::Revoke {
+            grant_id: GrantId::new(),
+        },
+        Request::ListItems { account: None },
+        Request::AuditTail { n: 50 },
+        Request::Subscribe,
+    ]
+}
+
+fn responses() -> Vec<Response> {
+    vec![
+        Response::Ok,
+        Response::Error {
+            code: ErrorCode::Locked,
+            message: "locked".into(),
+        },
+        Response::AccessGranted {
+            grant_id: GrantId::new(),
+            values: vec![("GH".into(), SecretValue::new("tok"))],
+            lease_expires_at: ts(),
+            output_mode: OutputMode::ExitCodeOnly,
+        },
+        Response::AccessPending {
+            request_id: RequestId::new(),
+        },
+        Response::AccessDenied {
+            reason: "denied".into(),
+        },
+        Response::Renewed {
+            lease_expires_at: ts(),
+        },
+        Response::Grants {
+            grants: vec![GrantHandle {
+                grant_id: GrantId::new(),
+                item: "GitHub".into(),
+                item_name: "GitHub".into(),
+                targets: vec!["GH".into()],
+                mapping: "GH=password".into(),
+                expires_at: Some(ts()),
+                once: false,
+                status: GrantStatus::Active,
+                output_mode: OutputMode::None,
+                command_pattern: Some("npm *".into()),
+                lease_expires_at: Some(ts()),
+            }],
+        },
+        Response::PairPending {
+            request_id: RequestId::new(),
+            code: "K7M2QX".into(),
+        },
+        Response::Paired {
+            agent_id: AgentId::new(),
+            token: SecretValue::new("sesa_x"),
+        },
+        Response::Status {
+            accounts: vec![AccountStatus {
+                account: "alice".into(),
+                instance: "home".into(),
+                status: BackendStatus::Locked,
+            }],
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::MasterPassword,
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::Totp,
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::OpenBrowser {
+                url: "https://x".into(),
+            },
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::Done,
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::Failed {
+                message: "bad".into(),
+            },
+        },
+        Response::Pending {
+            requests: vec![
+                access_pending(),
+                pending(PendingKind::Pairing {
+                    code: "ABC234".into(),
+                }),
+            ],
+        },
+        Response::Agents {
+            agents: vec![AgentInfo {
+                id: AgentId::new(),
+                display_name: "a".into(),
+                renew_interval_secs: 3600,
+                lease_expires_at: ts(),
+                created_at: ts(),
+                bindings: Bindings::default(),
+            }],
+        },
+        Response::AllGrants {
+            grants: vec![grant()],
+        },
+        Response::Items {
+            items: vec![ListedItem {
+                account: "alice".into(),
+                item: summary(),
+            }],
+        },
+        Response::Audit {
+            events: vec![AuditEvent::new(ts(), AuditKind::AccessAllowed)],
+        },
+    ]
+}
+
+fn events() -> Vec<Event> {
+    vec![
+        Event::NewApprovalRequest {
+            pending: Box::new(access_pending()),
+        },
+        Event::ApprovalResolved {
+            request_id: RequestId::new(),
+            outcome: ApprovalOutcome::TimedOut,
+        },
+        Event::GrantChanged {
+            grant_id: GrantId::new(),
+            status: GrantStatus::Revoked,
+        },
+        Event::LockStateChanged {
+            account: "alice".into(),
+            status: BackendStatus::Unlocked,
+        },
+        Event::Audit {
+            event: AuditEvent::new(ts(), AuditKind::Locked),
+        },
+    ]
+}
+
+fn roundtrip<T: Serialize + serde::de::DeserializeOwned + PartialEq + fmt::Debug>(
+    v: &T,
+) -> serde_json::Value {
+    let j = serde_json::to_value(v).unwrap();
+    let back: T = serde_json::from_value(j.clone()).unwrap();
+    assert_eq!(&back, v);
+    j
+}
+
+#[test]
+fn every_request_roundtrips_with_matching_tag() {
+    let all = requests();
+    for r in &all {
+        let j = roundtrip(&RequestEnvelope {
+            id: 9,
+            body: r.clone(),
+        });
+        assert_eq!(j["body"]["type"], r.type_name());
+    }
+    let mut names: Vec<_> = all.iter().map(Request::type_name).collect();
+    names.dedup();
+    assert!(names.len() >= 20, "all 20 request variants covered");
+}
+
+#[test]
+fn every_response_roundtrips_with_matching_tag() {
+    let all = responses();
+    for r in &all {
+        let j = roundtrip(&ResponseEnvelope {
+            id: 3,
+            body: r.clone(),
+        });
+        assert_eq!(j["body"]["type"], r.type_name());
+        roundtrip(&ServerMessage::Response(ResponseEnvelope {
+            id: 3,
+            body: r.clone(),
+        }));
+    }
+    let mut names: Vec<_> = all.iter().map(Response::type_name).collect();
+    names.dedup();
+    assert!(names.len() >= 16, "all 16 response variants covered");
+}
+
+#[test]
+fn every_event_roundtrips_in_server_message() {
+    for e in events() {
+        let j = roundtrip(&ServerMessage::Event(e.clone()));
+        assert_eq!(j["kind"], "event");
+        assert_eq!(j["type"], e.type_name());
+        roundtrip(&e);
+    }
+}
+
+#[test]
+fn handshake_roundtrips() {
+    for auth in [
+        ClientAuth::AgentToken {
+            token: SecretValue::new("sesa_t"),
+        },
+        ClientAuth::Approver {
+            secret: SecretValue::new("s"),
+        },
+        ClientAuth::Pairing {
+            display_name: "codex".into(),
+        },
+    ] {
+        for client in [
+            ClientKind::Cli,
+            ClientKind::Mcp,
+            ClientKind::Gui,
+            ClientKind::Web,
+            ClientKind::Relay,
+        ] {
+            roundtrip(&ClientHello {
+                version: PROTOCOL_VERSION,
+                client,
+                auth: auth.clone(),
+            });
+        }
+    }
+    for role in [
+        Role::Agent {
+            agent_id: AgentId::new(),
+        },
+        Role::Approver,
+        Role::Pairing,
+    ] {
+        roundtrip(&HelloReply::Accepted(ServerHello {
+            version: PROTOCOL_VERSION,
+            role,
+        }));
+    }
+    roundtrip(&HelloReply::Rejected {
+        code: ErrorCode::VersionMismatch,
+        message: "v2".into(),
+    });
+    assert_eq!(PROTOCOL_VERSION, 1);
+}
+
+#[test]
+fn wire_shape_is_stable() {
+    let j = serde_json::to_value(RequestEnvelope {
+        id: 1,
+        body: Request::Renew,
+    })
+    .unwrap();
+    assert_eq!(j, serde_json::json!({"id": 1, "body": {"type": "renew"}}));
+    let j = serde_json::to_value(Request::Access {
+        item: "a".into(),
+        mapping: "X=password".into(),
+        reason: "r".into(),
+        mode: AccessMode::Reveal,
+        wait: false,
+        command: None,
+        dry_run: false,
+    })
+    .unwrap();
+    assert_eq!(j["mode"], "reveal");
+}
+
+#[test]
+fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
+    let r = Request::LoginInput {
+        session: Uuid::nil(),
+        value: SecretValue::new("hunter2"),
+    };
+    assert!(!format!("{r:?}").contains("hunter2"));
+    let resp = Response::AccessGranted {
+        grant_id: GrantId::new(),
+        values: vec![("A".into(), SecretValue::new("v4lue"))],
+        lease_expires_at: ts(),
+        output_mode: OutputMode::Masked,
+    };
+    assert!(!format!("{resp:?}").contains("v4lue"));
+    assert!(serde_json::to_string(&resp).unwrap().contains("v4lue"));
+    let hello = ClientHello {
+        version: 1,
+        client: ClientKind::Cli,
+        auth: ClientAuth::AgentToken {
+            token: SecretValue::new("sesa_tok"),
+        },
+    };
+    assert!(!format!("{hello:?}").contains("sesa_tok"));
+}
+
+#[test]
+fn approver_only_classification() {
+    for r in requests() {
+        let agent_side = matches!(
+            r.type_name(),
+            "access" | "wait_decision" | "renew" | "list_grants" | "pair_start" | "pair_wait"
+        );
+        assert_eq!(r.is_approver_only(), !agent_side, "{}", r.type_name());
+    }
+}
+
+#[test]
+fn agent_info_has_no_token_hash() {
+    let a = sesa_core::model::Agent {
+        id: AgentId::new(),
+        display_name: "a".into(),
+        renew_interval_secs: 60,
+        token_hash: TokenHash::of("x"),
+        lease_expires_at: ts(),
+        created_at: ts(),
+        bindings: Bindings::default(),
+        auth: AgentAuthKind::BearerToken,
+    };
+    let info = AgentInfo {
+        id: a.id,
+        display_name: a.display_name.clone(),
+        renew_interval_secs: a.renew_interval_secs,
+        lease_expires_at: a.lease_expires_at,
+        created_at: a.created_at,
+        bindings: a.bindings.clone(),
+    };
+    assert!(
+        !serde_json::to_string(&info)
+            .unwrap()
+            .contains(a.token_hash.as_hex())
+    );
+}
+
+#[tokio::test]
+async fn frames_carry_protocol_messages() {
+    let (mut c, mut s) = duplex(1 << 16);
+    let hello = ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Mcp,
+        auth: ClientAuth::AgentToken {
+            token: SecretValue::new("sesa_t"),
+        },
+    };
+    write_frame(&mut c, &hello).await.unwrap();
+    assert_eq!(read_frame::<_, ClientHello>(&mut s).await.unwrap(), hello);
+    for r in requests() {
+        write_frame(
+            &mut c,
+            &RequestEnvelope {
+                id: 1,
+                body: r.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_frame::<_, RequestEnvelope>(&mut s).await.unwrap().body,
+            r
+        );
+    }
+    drop(c);
+    assert!(matches!(
+        read_frame::<_, RequestEnvelope>(&mut s).await,
+        Err(FrameError::Closed)
+    ));
+}
+
+#[test]
+fn old_wire_forms_still_parse() {
+    // Messages from before output modes / command binding (fields absent).
+    let r: Request = serde_json::from_value(serde_json::json!({
+        "type": "access", "item": "a", "mapping": "X=password", "reason": "r",
+        "mode": "exec", "wait": true
+    }))
+    .unwrap();
+    assert!(matches!(r, Request::Access { command: None, .. }));
+    let r: Request = serde_json::from_value(serde_json::json!({
+        "type": "decide", "request_id": RequestId::new(), "approve": true,
+        "duration": "1h", "renew_secs": null, "mapping": null, "bindings": null, "note": null
+    }))
+    .unwrap();
+    assert!(matches!(
+        r,
+        Request::Decide {
+            output_mode: None,
+            command_pattern: None,
+            ..
+        }
+    ));
+    let r: Response = serde_json::from_value(serde_json::json!({
+        "type": "access_granted", "grant_id": GrantId::new(), "values": [],
+        "lease_expires_at": ts()
+    }))
+    .unwrap();
+    assert!(matches!(
+        r,
+        Response::AccessGranted {
+            output_mode: OutputMode::Masked,
+            ..
+        }
+    ));
+}

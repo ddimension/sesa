@@ -1,0 +1,534 @@
+//! Connection to `sesad`: handshake, request/response correlation by envelope id, multi-response
+//! streams, event broadcast and typed request methods.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chrono::{DateTime, Utc};
+use secrecy::{ExposeSecret, SecretString};
+use sesa_core::duration::GrantDuration;
+use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
+use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
+use sesa_ipc::peer::PeerCred;
+use sesa_ipc::proto::{
+    AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, Event, GrantHandle, HelloReply,
+    ListedItem, LoginPromptKind, PROTOCOL_VERSION, PendingApproval, Request, RequestEnvelope,
+    Response, Role, SecretValue, ServerMessage, read_frame, write_frame,
+};
+use tokio::net::UnixStream;
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::sync::{broadcast, mpsc};
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+
+type Pending = HashMap<u64, mpsc::UnboundedSender<Response>>;
+
+struct Shared {
+    wr: tokio::sync::Mutex<OwnedWriteHalf>,
+    next: AtomicU64,
+    pending: Mutex<Pending>,
+    events: broadcast::Sender<Event>,
+    closed: AtomicBool,
+}
+
+impl Shared {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Connection to the daemon. Cheap to clone; all clones share the connection and may issue
+/// requests concurrently.
+#[derive(Clone)]
+pub struct Client {
+    shared: Arc<Shared>,
+    role: Role,
+    daemon_pid: Option<u32>,
+}
+
+/// Responses of one request. Most requests have exactly one; `login_start` streams several.
+pub struct ResponseStream {
+    id: u64,
+    rx: mpsc::UnboundedReceiver<Response>,
+    shared: Arc<Shared>,
+}
+
+impl ResponseStream {
+    /// Next response of this request (raw, including `Response::Error`).
+    pub async fn next(&mut self) -> Result<Response> {
+        self.rx.recv().await.ok_or(Error::Closed)
+    }
+}
+
+impl Drop for ResponseStream {
+    fn drop(&mut self) {
+        self.shared.pending().remove(&self.id);
+    }
+}
+
+fn check(r: Response) -> Result<Response> {
+    match r {
+        Response::Error { code, message } => Err(Error::Server { code, message }),
+        other => Ok(other),
+    }
+}
+
+/// Parameters of an `access` request.
+#[derive(Debug, Clone)]
+pub struct AccessParams {
+    pub item: String,
+    pub mapping: String,
+    pub reason: String,
+    pub mode: AccessMode,
+    pub wait: bool,
+    /// Command line the agent intends to run (command-bound grants, approval prompt).
+    pub command: Option<String>,
+    /// Dry run: evaluate policy and obtain approval, but read no values and use up nothing.
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessOutcome {
+    Granted {
+        grant_id: GrantId,
+        /// `(target, value)` in mapping order.
+        values: Vec<(String, SecretValue)>,
+        lease_expires_at: DateTime<Utc>,
+        output_mode: OutputMode,
+    },
+    Pending {
+        request_id: RequestId,
+    },
+    Denied {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct DecideParams {
+    pub request_id: RequestId,
+    pub approve: bool,
+    pub duration: GrantDuration,
+    pub renew_secs: Option<u64>,
+    pub mapping: Option<String>,
+    pub bindings: Option<Bindings>,
+    pub note: Option<String>,
+    pub output_mode: Option<OutputMode>,
+    pub command_pattern: Option<String>,
+}
+
+impl DecideParams {
+    pub fn deny(request_id: RequestId) -> Self {
+        Self {
+            request_id,
+            approve: false,
+            duration: GrantDuration::Once,
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairOutcome {
+    Paired {
+        agent_id: AgentId,
+        token: SecretValue,
+    },
+    Denied {
+        reason: String,
+    },
+}
+
+/// Stream of login prompts of one `login_start`.
+pub struct LoginStream {
+    client: Client,
+    stream: ResponseStream,
+}
+
+impl LoginStream {
+    /// Next prompt `(session, kind)`; ends after `Done` or `Failed`.
+    pub async fn next(&mut self) -> Result<(Uuid, LoginPromptKind)> {
+        match check(self.stream.next().await?)? {
+            Response::LoginPrompt { session, kind } => Ok((session, kind)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Answers a master password / TOTP prompt.
+    pub async fn input(&self, session: Uuid, value: SecretValue) -> Result<()> {
+        self.client.login_input(session, value).await
+    }
+}
+
+impl Client {
+    /// Connects and performs the handshake.
+    pub async fn connect(socket: &Path, hello: ClientHello) -> Result<Self> {
+        let stream = UnixStream::connect(socket)
+            .await
+            .map_err(|source| Error::Connect {
+                path: socket.display().to_string(),
+                source,
+            })?;
+        // Credentials of the daemon (the peer of our socket): its pid is needed for reloads.
+        let daemon_pid = PeerCred::from_socket(&stream).ok().map(|c| c.pid);
+        let (mut rd, mut wr) = stream.into_split();
+        write_frame(&mut wr, &hello).await?;
+        let reply: HelloReply = read_frame(&mut rd).await?;
+        let role = match reply {
+            HelloReply::Accepted(h) => h.role,
+            HelloReply::Rejected { code, message } => {
+                return Err(Error::Rejected { code, message });
+            }
+        };
+        let (events, _) = broadcast::channel(256);
+        let shared = Arc::new(Shared {
+            wr: tokio::sync::Mutex::new(wr),
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            events,
+            closed: AtomicBool::new(false),
+        });
+        let s = shared.clone();
+        tokio::spawn(async move {
+            while let Ok(m) = read_frame::<_, ServerMessage>(&mut rd).await {
+                match m {
+                    ServerMessage::Response(r) => {
+                        let mut p = s.pending();
+                        if let Some(tx) = p.get(&r.id)
+                            && tx.send(r.body).is_err()
+                        {
+                            p.remove(&r.id);
+                        }
+                    }
+                    ServerMessage::Event(e) => drop(s.events.send(e)),
+                }
+            }
+            let mut p = s.pending();
+            s.closed.store(true, Ordering::SeqCst);
+            p.clear();
+        });
+        Ok(Self {
+            shared,
+            role,
+            daemon_pid,
+        })
+    }
+
+    fn hello(kind: ClientKind, auth: ClientAuth) -> ClientHello {
+        ClientHello {
+            version: PROTOCOL_VERSION,
+            client: kind,
+            auth,
+        }
+    }
+
+    /// Connects as approver with the secret in `state_dir/approver.key`.
+    pub async fn connect_approver(
+        socket: &Path,
+        state_dir: &Path,
+        kind: ClientKind,
+    ) -> Result<Self> {
+        let secret = crate::paths::read_approver_secret(state_dir)?;
+        Self::connect(
+            socket,
+            Self::hello(
+                kind,
+                ClientAuth::Approver {
+                    secret: SecretValue::new(secret.expose_secret()),
+                },
+            ),
+        )
+        .await
+    }
+
+    /// Connects as a paired agent.
+    pub async fn connect_agent(
+        socket: &Path,
+        token: &SecretString,
+        kind: ClientKind,
+    ) -> Result<Self> {
+        Self::connect(
+            socket,
+            Self::hello(
+                kind,
+                ClientAuth::AgentToken {
+                    token: SecretValue::new(token.expose_secret()),
+                },
+            ),
+        )
+        .await
+    }
+
+    /// Connects as a not yet paired agent.
+    pub async fn connect_pairing(socket: &Path, name: &str, kind: ClientKind) -> Result<Self> {
+        Self::connect(
+            socket,
+            Self::hello(
+                kind,
+                ClientAuth::Pairing {
+                    display_name: name.to_owned(),
+                },
+            ),
+        )
+        .await
+    }
+
+    /// True once the connection to the daemon is gone.
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn role(&self) -> &Role {
+        &self.role
+    }
+
+    /// Pid of the daemon, from the peer credentials of this connection.
+    pub fn daemon_pid(&self) -> Option<u32> {
+        self.daemon_pid
+    }
+
+    /// Sends `SIGHUP` to the daemon (configuration reload).
+    pub fn reload_daemon(&self) -> Result<()> {
+        let pid = self
+            .daemon_pid
+            .ok_or_else(|| Error::Other("daemon pid unknown".into()))?;
+        crate::sys::reload_daemon(pid)?;
+        Ok(())
+    }
+
+    /// Receiver of pushed events (call [`Client::subscribe`] to make the daemon send them).
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.shared.events.subscribe()
+    }
+
+    /// Sends a request and returns the stream of its responses.
+    pub async fn call_stream(&self, body: Request) -> Result<ResponseStream> {
+        let id = self.shared.next.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::unbounded_channel();
+        {
+            let mut p = self.shared.pending();
+            if self.shared.closed.load(Ordering::SeqCst) {
+                return Err(Error::Closed);
+            }
+            p.insert(id, tx);
+        }
+        let stream = ResponseStream {
+            id,
+            rx,
+            shared: self.shared.clone(),
+        };
+        let mut wr = self.shared.wr.lock().await;
+        write_frame(&mut *wr, &RequestEnvelope { id, body }).await?;
+        drop(wr);
+        Ok(stream)
+    }
+
+    /// Sends a request and waits for its (first) response; `error` responses become [`Error::Server`].
+    pub async fn call(&self, body: Request) -> Result<Response> {
+        let mut s = self.call_stream(body).await?;
+        check(s.next().await?)
+    }
+
+    async fn call_ok(&self, body: Request) -> Result<()> {
+        match self.call(body).await? {
+            Response::Ok => Ok(()),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    fn access_outcome(r: Response) -> Result<AccessOutcome> {
+        match r {
+            Response::AccessGranted {
+                grant_id,
+                values,
+                lease_expires_at,
+                output_mode,
+            } => Ok(AccessOutcome::Granted {
+                grant_id,
+                values,
+                lease_expires_at,
+                output_mode,
+            }),
+            Response::AccessPending { request_id } => Ok(AccessOutcome::Pending { request_id }),
+            Response::AccessDenied { reason } => Ok(AccessOutcome::Denied { reason }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    // --- agent / pairing role ---
+
+    pub async fn access(&self, p: AccessParams) -> Result<AccessOutcome> {
+        let r = self
+            .call(Request::Access {
+                item: p.item,
+                mapping: p.mapping,
+                reason: p.reason,
+                mode: p.mode,
+                wait: p.wait,
+                command: p.command,
+                dry_run: p.dry_run,
+            })
+            .await?;
+        Self::access_outcome(r)
+    }
+
+    pub async fn wait_decision(&self, request_id: RequestId) -> Result<AccessOutcome> {
+        Self::access_outcome(self.call(Request::WaitDecision { request_id }).await?)
+    }
+
+    /// Requests and, if needed, waits for approval (loops over `wait_decision`).
+    pub async fn access_blocking(&self, mut p: AccessParams) -> Result<AccessOutcome> {
+        p.wait = true;
+        let mut out = self.access(p).await?;
+        while let AccessOutcome::Pending { request_id } = out {
+            out = self.wait_decision(request_id).await?;
+        }
+        Ok(out)
+    }
+
+    pub async fn renew(&self) -> Result<DateTime<Utc>> {
+        match self.call(Request::Renew).await? {
+            Response::Renewed { lease_expires_at } => Ok(lease_expires_at),
+            Response::AccessDenied { reason } => {
+                Err(Error::Other(format!("renew denied: {reason}")))
+            }
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn list_grants(&self) -> Result<Vec<GrantHandle>> {
+        match self.call(Request::ListGrants).await? {
+            Response::Grants { grants } => Ok(grants),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Returns `(request id, pairing code)`.
+    pub async fn pair_start(&self, display_name: &str) -> Result<(RequestId, String)> {
+        match self
+            .call(Request::PairStart {
+                display_name: display_name.to_owned(),
+            })
+            .await?
+        {
+            Response::PairPending { request_id, code } => Ok((request_id, code)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn pair_wait(&self, request_id: RequestId) -> Result<PairOutcome> {
+        match self.call(Request::PairWait { request_id }).await? {
+            Response::Paired { agent_id, token } => Ok(PairOutcome::Paired { agent_id, token }),
+            Response::AccessDenied { reason } => Ok(PairOutcome::Denied { reason }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    // --- approver role ---
+
+    pub async fn status(&self) -> Result<Vec<AccountStatus>> {
+        match self.call(Request::Status).await? {
+            Response::Status { accounts } => Ok(accounts),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Starts a login; prompts arrive on the returned stream (all with the request id).
+    pub async fn login_start(&self, account: AccountId) -> Result<LoginStream> {
+        let stream = self.call_stream(Request::LoginStart { account }).await?;
+        Ok(LoginStream {
+            client: self.clone(),
+            stream,
+        })
+    }
+
+    pub async fn login_input(&self, session: Uuid, value: SecretValue) -> Result<()> {
+        self.call_ok(Request::LoginInput { session, value }).await
+    }
+
+    pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
+        self.call_ok(Request::Lock { account }).await
+    }
+
+    pub async fn list_pending(&self) -> Result<Vec<PendingApproval>> {
+        match self.call(Request::ListPending).await? {
+            Response::Pending { requests } => Ok(requests),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn decide(&self, d: DecideParams) -> Result<()> {
+        self.call_ok(Request::Decide {
+            request_id: d.request_id,
+            approve: d.approve,
+            duration: d.duration,
+            renew_secs: d.renew_secs,
+            mapping: d.mapping,
+            bindings: d.bindings,
+            note: d.note,
+            output_mode: d.output_mode,
+            command_pattern: d.command_pattern,
+        })
+        .await
+    }
+
+    pub async fn list_agents(&self) -> Result<Vec<AgentInfo>> {
+        match self.call(Request::ListAgents).await? {
+            Response::Agents { agents } => Ok(agents),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn remove_agent(&self, agent_id: AgentId) -> Result<()> {
+        self.call_ok(Request::RemoveAgent { agent_id }).await
+    }
+
+    pub async fn set_renew_interval(&self, agent_id: AgentId, renew_secs: u64) -> Result<()> {
+        self.call_ok(Request::SetRenewInterval {
+            agent_id,
+            renew_secs,
+        })
+        .await
+    }
+
+    pub async fn list_all_grants(&self) -> Result<Vec<Grant>> {
+        match self.call(Request::ListAllGrants).await? {
+            Response::AllGrants { grants } => Ok(grants),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn revoke(&self, grant_id: GrantId) -> Result<()> {
+        self.call_ok(Request::Revoke { grant_id }).await
+    }
+
+    pub async fn list_items(&self, account: Option<AccountId>) -> Result<Vec<ListedItem>> {
+        match self.call(Request::ListItems { account }).await? {
+            Response::Items { items } => Ok(items),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn audit_tail(&self, n: usize) -> Result<Vec<AuditEvent>> {
+        match self.call(Request::AuditTail { n }).await? {
+            Response::Audit { events } => Ok(events),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Asks the daemon to push events and returns the receiver (created before the request, so
+    /// no event is missed).
+    pub async fn subscribe(&self) -> Result<broadcast::Receiver<Event>> {
+        let rx = self.events();
+        self.call_ok(Request::Subscribe).await?;
+        Ok(rx)
+    }
+}

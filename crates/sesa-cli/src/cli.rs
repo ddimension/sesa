@@ -1,0 +1,378 @@
+//! Command line definition (clap derive).
+
+use std::path::PathBuf;
+
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+
+const EXIT_CODES: &str = "\
+Exit codes:
+  0  success
+  1  error
+  2  usage error
+  3  access denied / request denied or timed out
+  4  daemon not reachable
+  5  account locked or not authorized
+  6  request pending (--no-wait)
+`sesa run` returns the exit code of the child once it has started.";
+
+#[derive(Parser, Debug)]
+#[command(name = "sesa", version, about = "Approval-based secret access for agents", after_help = EXIT_CODES)]
+pub struct Cli {
+    /// Daemon socket (default: $SESA_SOCKET, [paths].socket, $XDG_RUNTIME_DIR/sesa/sesad.sock)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+    /// Configuration file (default: $SESA_CONFIG or $XDG_CONFIG_HOME/sesa/config.toml)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+    /// Machine-readable JSON output and no interactive prompts
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    // ---- approver ----
+    /// Show accounts with their state and the number of pending requests
+    Status,
+    /// Log in to / unlock an account (prompts for master password, TOTP, browser)
+    Login(LoginArgs),
+    /// Lock one account or all accounts
+    Lock { account: Option<String> },
+    /// Interactive approver: decide pending and incoming requests on the terminal
+    Approve,
+    /// List pending requests
+    Pending,
+    /// Decide a pending request (headless)
+    Decide(DecideArgs),
+    /// List grants
+    Grants {
+        /// Only grants of this agent (id or name)
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Revoke a grant
+    Revoke { grant_id: String },
+    /// List, remove agents or change their renewal interval
+    #[command(args_conflicts_with_subcommands = true)]
+    Agents {
+        #[command(subcommand)]
+        cmd: Option<AgentsCmd>,
+    },
+    /// Show the audit log
+    Log {
+        /// Number of entries
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+        /// Keep printing new entries
+        #[arg(long)]
+        follow: bool,
+    },
+    /// List vault items (names and fields only, never values)
+    Items {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// Field picker: choose an item and fields, print mapping / command / profile
+    Pick(PickArgs),
+    /// Manage profiles (saved item + mapping)
+    #[command(subcommand)]
+    Profile(ProfileCmd),
+    /// Manage Vaultwarden servers in config.toml
+    #[command(subcommand)]
+    Server(ServerCmd),
+    /// Manage accounts in config.toml
+    #[command(subcommand)]
+    Account(AccountCmd),
+
+    // ---- agent ----
+    /// Pair this agent with the daemon (waits for approval)
+    Pair(PairArgs),
+    /// Run a command with secrets injected as environment variables (output is masked)
+    Run(RunArgs),
+    /// Print secret values (reveal; denied unless policy allow_reveal = true)
+    Get(GetArgs),
+    /// Extend the agent lease
+    Renew(TokenArg),
+    /// List the grants of this agent
+    MyGrants(TokenArg),
+    /// Run the stdio MCP server for AI agents (values never reach the model)
+    Mcp(TokenArg),
+}
+
+#[derive(Args, Debug)]
+pub struct LoginArgs {
+    pub account: String,
+    /// Read the master password from the first line of stdin instead of prompting (a TOTP code,
+    /// if the account needs one, is read from the second line; for automation)
+    #[arg(long)]
+    pub password_stdin: bool,
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("decision").required(true).args(["approve", "deny"])))]
+pub struct DecideArgs {
+    pub request_id: String,
+    #[arg(long)]
+    pub approve: bool,
+    #[arg(long)]
+    pub deny: bool,
+    /// once, 15m, 1h, 8h, 1d, 7d, 30d, unlimited (default 1h)
+    #[arg(long)]
+    pub duration: Option<String>,
+    /// Agent renewal interval (pairing / lease renewal), e.g. 1h
+    #[arg(long)]
+    pub renew: Option<String>,
+    /// Narrowed mapping replacing the requested one
+    #[arg(long = "mapping", visible_alias = "map")]
+    pub mapping: Option<String>,
+    /// Note; use `reprompt-confirmed` for items requiring a master password re-prompt
+    #[arg(long)]
+    pub note: Option<String>,
+    /// What the agent may see of command output: masked (default), exit-code-only, none
+    #[arg(long, value_name = "MODE")]
+    pub output_mode: Option<String>,
+    /// Bind the grant to commands matching this glob (`*`, `?`) over the whole command line
+    #[arg(long, value_name = "GLOB")]
+    pub command_pattern: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AgentsCmd {
+    /// List agents (default)
+    List,
+    /// Remove an agent and revoke its grants
+    Remove { id: String },
+    /// Change the renewal interval of an agent
+    RenewInterval { id: String, duration: String },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum PickFormat {
+    Mapping,
+    Run,
+    Profile,
+}
+
+#[derive(Args, Debug)]
+pub struct PickArgs {
+    /// Item reference (name, UUID or vw:// URI); interactive fuzzy search if omitted
+    #[arg(long)]
+    pub item: Option<String>,
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Assign target names by convention without prompting (headless)
+    #[arg(long)]
+    pub auto: bool,
+    /// Target name prefix (default: the item name)
+    #[arg(long)]
+    pub prefix: Option<String>,
+    #[arg(long, value_enum, default_value = "mapping")]
+    pub format: PickFormat,
+    /// Also save the result as profile NAME
+    #[arg(long, value_name = "NAME")]
+    pub save: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfileCmd {
+    /// Save a profile
+    Save {
+        name: String,
+        #[arg(long)]
+        item: String,
+        #[arg(long = "map")]
+        map: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    List,
+    Show {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum SsoMode {
+    Auto,
+    True,
+    False,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServerCmd {
+    /// Add a server (interactive wizard if arguments are missing)
+    Add {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, value_enum, default_value = "auto")]
+        sso: SsoMode,
+        /// Do not contact the server (requires --sso true|false)
+        #[arg(long)]
+        skip_test: bool,
+    },
+    List,
+    Remove {
+        id: String,
+    },
+    /// Test connectivity and detect SSO
+    Test {
+        id: String,
+    },
+    Edit {
+        id: String,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, value_enum)]
+        sso: Option<SsoMode>,
+    },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum AuthArg {
+    Sso,
+    Password,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AccountCmd {
+    /// Add an account (interactive wizard if arguments are missing)
+    Add {
+        /// Account id (default: derived from the email)
+        #[arg(long)]
+        id: Option<String>,
+        /// Server (instance) id
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        email: Option<String>,
+        #[arg(long, value_enum)]
+        auth: Option<AuthArg>,
+        /// Make this the default account
+        #[arg(long)]
+        default: bool,
+    },
+    List,
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct TokenArg {
+    /// Token file (default: $SESA_TOKEN_FILE, $SESA_TOKEN, then <config dir>/sesa/token)
+    #[arg(long)]
+    pub token_file: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("out").args(["token_file", "print_token"])))]
+pub struct PairArgs {
+    /// Display name of this agent
+    #[arg(long)]
+    pub name: String,
+    /// Where to store the token (mode 0600; default <config dir>/sesa/token)
+    #[arg(long)]
+    pub token_file: Option<PathBuf>,
+    /// Print the token to stdout instead of writing a file
+    #[arg(long)]
+    pub print_token: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct AccessArgs {
+    /// Item reference (name, UUID or vw:// URI)
+    #[arg(long)]
+    pub item: Option<String>,
+    /// Mapping, e.g. DB_USER=username,DB_PASS=password
+    #[arg(long = "map")]
+    pub map: Option<String>,
+    /// Profile (saved item + mapping); --item/--map override it
+    #[arg(long)]
+    pub profile: Option<String>,
+    /// Why the secret is needed (shown to the approver, audited)
+    #[arg(long, default_value = "")]
+    pub reason: String,
+    #[command(flatten)]
+    pub token: TokenArg,
+}
+
+#[derive(Args, Debug)]
+pub struct RunArgs {
+    #[command(flatten)]
+    pub access: AccessArgs,
+    /// Do not mask secret values in the output of the command
+    #[arg(long)]
+    pub no_mask: bool,
+    /// Do not wait for the approval; exit 6 with the request id if approval is needed
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Command and arguments (after `--`)
+    #[arg(last = true, required = true, value_name = "CMD")]
+    pub command: Vec<String>,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum GetFormat {
+    Env,
+    Dotenv,
+    Json,
+}
+
+#[derive(Args, Debug)]
+pub struct GetArgs {
+    #[command(flatten)]
+    pub access: AccessArgs,
+    #[arg(long, value_enum, default_value = "env")]
+    pub format: GetFormat,
+    /// Do not wait for the approval
+    #[arg(long)]
+    pub no_wait: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn run_requires_command() {
+        assert!(
+            Cli::try_parse_from(["sesa", "run", "--item", "x", "--map", "A=password"]).is_err()
+        );
+        let c = Cli::try_parse_from([
+            "sesa",
+            "run",
+            "--item",
+            "x",
+            "--map",
+            "A=password",
+            "--",
+            "echo",
+            "-n",
+        ])
+        .unwrap();
+        let Command::Run(r) = c.command else { panic!() };
+        assert_eq!(r.command, ["echo", "-n"]);
+    }
+
+    #[test]
+    fn decide_needs_decision() {
+        assert!(Cli::try_parse_from(["sesa", "decide", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["sesa", "decide", "abc", "--approve", "--deny"]).is_err());
+        assert!(Cli::try_parse_from(["sesa", "decide", "abc", "--deny"]).is_ok());
+    }
+}

@@ -1,0 +1,54 @@
+# Rules for agents (handling rules)
+
+Status: implemented (P1.5). Applies to `sesa mcp` and the documentation snippets of the individual agents.
+
+## Principle
+
+Instructions to the model are **hints, not a security boundary**. Everything that matters is enforced technically by sesa. The instructions make the agent behave appropriately (right tools, no workarounds, no remembering).
+
+| Rule | Communicated via | Technically enforced by |
+|---|---|---|
+| Do not remember, print, or write secret values to files/commits | MCP instructions, tool descriptions | Values are never delivered to the model by default (`run_with_secrets` injects only into the child process), output masking |
+| Remember only the access handle (grant ID / profile name / ItemRef) | MCP instructions | The model only gets to see handles |
+| Do not know/remember the token | - | The token lives in the MCP server process (env/file/keyring from the agent configuration), not in the model context |
+| Request anew on every use, cache nothing | MCP instructions, tool descriptions | Every access goes through `sesad`; no value permanently leaves the daemon; every access extends the lease (renewal) |
+| Provide a reason | Tool schema (`reason` required field) | Policy can reject requests without a reason |
+| On denial/expiry do not work around it (do not look for other sources, do not ask for the password) | MCP instructions | Audit log, display in the GUI |
+
+## Channels
+
+1. **MCP `initialize` → `instructions`**: On connection setup the server delivers server instructions, which clients such as Claude Code pass to the model as context.
+2. **Tool descriptions and schemas**: Every tool description briefly repeats the rule relevant to that tool. `reason` is a required field.
+3. **Responses**: Every tool response contains only handle, status, expiry and a short hint, e.g. `"hint": "Values were not stored; call run_with_secrets again when needed."`
+4. **Project snippets** (optional): text block for the `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` of the respective project, see below.
+
+## MCP server instructions (final)
+
+Delivered verbatim in `initialize` -> `instructions` (`sesa_mcp::INSTRUCTIONS`; a unit test checks that this block equals the served text).
+
+```
+sesa provides credentials from Vaultwarden after approval by the user. You never receive secret values.
+Rules:
+1. Use run_with_secrets to execute a command with secrets injected as environment variables. Never print, echo or log them (no echo, printenv, env, set -x, debug flags that dump configuration) and never write them to files, commits, tickets or replies.
+2. Remember only the access handle (grant_id or profile name), never values. Command output is masked (<concealed by sesa>); do not try to reconstruct, decode or work around masked output.
+3. Request through sesa anew whenever needed; cache nothing. Every use extends your access automatically.
+4. Always give a concrete reason; the user sees it and approves each access.
+5. If access is pending, denied or expired: tell the user and wait. Do not look for other sources of the secret (files, environment, other tools) and do not ask the user to paste it into the chat.
+6. Pass the exact command you intend to run. An approval may be bound to that command and may restrict the output you get (masked output, exit code only, or success/failure only). Do not change the command to obtain more output than approved.
+7. If sesa reports that no token is configured, tell the user to run `sesa pair --name <agent>`; do not look for a token yourself.
+```
+
+## Project snippet (CLAUDE.md / AGENTS.md)
+
+```
+## Credentials
+Use credentials only via the MCP server `sesa` (tool run_with_secrets).
+No secrets in files, logs, commits or chat. Remember only the access handle
+(e.g. profile `db-prod`) and request it anew whenever needed.
+```
+
+## Open points
+
+- Whether `instructions` are evaluated by all target clients (Codex, OpenCode, Gemini CLI) is untested; the tool descriptions repeat the relevant rules, so the rules reach the model either way. Findings go to `docs/integration/<client>.md`.
+- Approvals may restrict what the agent sees (`output_mode`) and which commands it may run (`command_pattern`); the instructions tell the agent not to work around this, the daemon and the client enforce it.
+- Optional PreToolUse hook that blocks obvious output (`echo $DB_PASS`, `printenv`) in `run_with_secrets` commands (additional protection only).

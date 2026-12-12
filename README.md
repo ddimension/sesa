@@ -1,0 +1,71 @@
+# sesa (secret-service)
+
+Approval-based access for AI agents to individual Vaultwarden items and fields, similar to an ssh-agent. Rust + Tauri v2, licensed GPL-3.0-or-later. Project name: `sesa`.
+
+## Status
+
+Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); GUI follows. For details on the phases see the plan in `docs/concept.md` and `docs/architecture.md`.
+
+## Quick start
+
+```bash
+scripts/build.sh            # release build to /vol/release/sesa/<version>/<platform>/
+scripts/build.sh --ci       # no colors, last line is JSON
+scripts/install.sh          # copies sesa and sesad to ~/bin
+scripts/clean.sh            # cleanup (incremental, old versions)
+```
+
+For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`). There is no `target/` in the project folder.
+
+## CLI quick start
+
+```bash
+sesad &                                   # real Vaultwarden backend (`--mock` for demo data)
+sesa server add --url https://vault.example.org && sesa account add --server example --email me@example.org
+sesa login <account>                      # unlock
+sesa approve                              # approver terminal
+sesa pair --name my-agent                 # agent side; approve the request
+sesa run --item "prod db" --map DB_PASS=password --reason "migrate" -- ./migrate.sh
+claude mcp add sesa -- sesa mcp --token-file ~/.config/sesa/my-agent.token   # MCP, see docs/integration/claude-code.md
+```
+
+Full walkthrough: [docs/operations.md](docs/operations.md#quickstart-from-zero-real-vaultwarden); end-to-end test against the local test environment: `scripts/e2e-testenv.sh`.
+
+All commands: [docs/cli.md](docs/cli.md).
+
+## Directory layout
+
+| Path | Contents |
+|---|---|
+| `crates/sesa-core` | Domain types, constants |
+| `crates/sesa-backend` | Trait `VaultBackend`, `BackendError` |
+| `crates/sesa-ipc` | IPC (empty) |
+| `crates/sesad` | Daemon (binary `sesad`) |
+| `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
+| `crates/sesa-cli` | CLI (binary `sesa`) |
+| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, request_access, run_with_secrets |
+| `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh` |
+| `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
+| `docs/` | Documentation |
+
+## Documentation
+
+- [Concept](docs/concept.md)
+- [Architecture](docs/architecture.md)
+- [Interfaces](docs/design/interfaces.md) (backend trait, IPC protocol, decision rules, grammars, config)
+- [Grant field format](docs/grant-field-format.md)
+- [Agent authentication](docs/agent-auth.md)
+- [Vaultwarden backends](docs/vaultwarden-backends.md)
+- [Local test environment](docs/test-environment.md) (Vaultwarden + Keycloak, `testenv/up.sh`)
+- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini)
+- [CLI reference](docs/cli.md)
+- [Operations](docs/operations.md)
+- [Threat model](docs/security/threat-model.md)
+- [ADRs](docs/adr/)
+- [Changelog](CHANGELOG.md), project rules: [CLAUDE.md](CLAUDE.md)
+
+## License
+
+Copyright (C) 2026 the sesa authors.
+
+sesa is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (SPDX: `GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.

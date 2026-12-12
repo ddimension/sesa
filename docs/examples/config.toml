@@ -1,0 +1,44 @@
+# Example sesa configuration: $XDG_CONFIG_HOME/sesa/config.toml
+# Two instances: one with SSO (Keycloak), one without (email + master password + TOTP).
+
+[[instance]]
+id = "work"
+url = "https://vault.work.example"
+sso = true
+
+[[instance]]
+id = "home"
+url = "https://vault.home.example"
+sso = false
+
+# SSO instance: browser login, then master password to unlock. `auth` defaults to "sso".
+[[account]]
+id = "work"
+instance = "work"
+email = "alice@work.example"
+default = true
+
+# Instance without SSO: `auth` defaults to "password" (2FA via TOTP prompt if enabled).
+[[account]]
+id = "home"
+instance = "home"
+email = "alice@home.example"
+auth = "password"
+
+[policy]
+# max_grant_secs = 2592000    # omit = no limit for finite grants
+allow_unlimited = true
+require_reason = true
+default_renew_secs = 3600     # 1 h
+max_renew_secs = 2592000      # 30 d
+approval_timeout_secs = 120
+allow_reveal = false
+
+[mirror]
+enabled = true
+on_revoke = "status"          # "status" | "remove"
+# throttle_secs = 3600        # default: the agent's renew interval
+
+# [paths]
+# state_dir = "/var/lib/sesa"
+# socket = "/run/user/1000/sesa/sesad.sock"

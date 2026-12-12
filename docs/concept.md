@@ -1,0 +1,81 @@
+# Concept
+
+## Goals
+
+- An ssh-agent-style tool: unlock once per start (log in to Vaultwarden with SSO plus master password, or without SSO with email, master password and, if enabled, 2FA).
+- AI agents (Claude Code, Codex, open-source agents, scripts) request individual items or fields with their own token.
+- Unknown requests trigger an approval prompt in the CLI, desktop GUI or web UI. There the user approves, chooses the duration (up to unlimited) and sees all read accesses.
+- Tokens must be renewed regularly (default 1 h, maximum 30 days), otherwise the user is asked again.
+- Grants are visible in the Vaultwarden item itself (see [Grant field format](grant-field-format.md)).
+- Multiple accounts, organizations and Vaultwarden instances.
+- Secrets do not enter the model context (injection per command, output masking).
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Agent | Registered caller: `uuid`, `display_name`, optional bindings (executable/signature, cwd or Git root, host). Registered on first contact with an approval prompt, or in advance with `sesa agents add`. |
+| Token | 256 random bits; only the hash is stored. Passed via environment variable, file or fd, never via argv. |
+| Lease | Validity of the token with the agent's renewal interval (default 1 h, up to 30 days). |
+| Grant | Approval (agent, ItemRef, FieldSelector/mapping, reason, duration, bindings). Duration: once / 15 min / 1 h / 8 h / 1 d / 7 d / 30 d / unlimited. |
+| Binding | Restriction of a grant/agent to an anchor process, working directory/Git root or host. |
+| Approver | Role that issues approvals (GUI, CLI/TTY, web UI). An agent cannot approve itself through it. |
+| Profile | Stored, reusable mapping (`profiles/*.toml`). |
+
+## Approval flow
+
+An access is allowed if the grant is valid **and** the lease is active **and** the binding matches **and** the account is unlocked. If no grant exists, an approval prompt is raised.
+
+The approval window shows:
+- Agent (name, UUID) and anchor process with icon and signature
+- direct caller, cwd and process chain
+- Item and fields (never values) and the reason submitted by the agent
+- Selection of the duration and the renewal interval
+
+Security behavior: the default action is "Deny", buttons become active only after about 1 s, and without a response the request is denied after a timeout. "Unlimited" requires an additional confirmation. For items with `reprompt=1`, the master password or OS authentication is also required.
+
+Approver channels: Tauri window, OS notification plus tray badge, `sesa approve` on the TTY, web UI. The approver role verifies the executable and signature of the GUI or CLI and requires its own approver secret.
+
+## Renewal semantics
+
+- Every token has a lease with the agent's renewal interval.
+- `sesa renew` or any successful request extends the lease.
+- Expired lease: token blocked, the next request triggers the "Renew?" approval prompt.
+
+## Field selection and field picker
+
+Selectors: `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `card.number`, etc.; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
+
+Field picker:
+- **GUI/web UI:** tree of instance, account, vault/org/collection, item, field, with search. Values hidden, only name and type. Click or drag and drop onto target names, suggestions (`username` to `*_USER`, `password` to `*_PASS`), preview of the mapping or the `sesa run` command, save as profile.
+- **Approval window:** the agent proposes a mapping, the user corrects and narrows it.
+- **TUI:** `sesa pick` with fuzzy search, multi-select, target names; output as mapping string, profile or ready-made command.
+- **Headless:** `--item/--map`, profile files or JSON via the API, e.g. `sesa pick --item ... --auto` (assignment by convention).
+
+## Multiple instances and accounts
+
+`config.toml`: `[[instance]] id, url, sso=true` and `[[account]] id, instance, email, auth=sso|password|api_key, default` (`alias` accepted for `id`). Full schema: [Interfaces](design/interfaces.md). `ItemRef`: `vw://<instance>/<account>/<scope>/<item>`; `scope` is `personal`, `org:<name|uuid>` or `org:<name>/col:<name>`; names are resolved to UUIDs. At startup all accounts are unlocked one after another (GUI: one dialog per account).
+
+SSO is **optional per instance**. Mixed instances are supported:
+
+| Instance type | Login | Unlock |
+|---|---|---|
+| with SSO (`sso=true`) | OIDC in the browser (authorization code + PKCE, `client_id=cli`) | Master password |
+| without SSO (`sso=false`) | Email + master password, then 2FA if enabled. **TOTP (authenticator) is the supported method with first priority in phase 1** (verified in Spike A, P0.6); email, YubiKey OTP, WebAuthn and Duo later on demand | Master password (from the same step) |
+| any, headless | Personal API key (`client_credentials`) | Master password |
+
+The login method is configurable per account (`auth=sso|password|api_key`); the default derives from the instance. The 2FA "remember device" token (`two_factor_remember`) is stored securely per account so that a 2FA code is not needed at every start (policy configurable). Verified with Vaultwarden 1.37.5 (P0.6): the first TOTP login with `two_factor_remember=1` returns `TwoFactorToken` in the token response; later logins use `two_factor_provider=5` + `two_factor_token=<TwoFactorToken>`. The token is bound to the device identifier (a different `device_identifier` is rejected) and is not renewed on use, so the daemon must keep a stable per-account device id. A TOTP code can be used only once per 30 s step (replay protection).
+
+## Remote and headless
+
+- **Remote via SSH:** `sesad --relay` without a vault on the server, forwarded via socket forward to the daemon on the laptop. Approval and secrets stay there. The approval window shows "remote: host".
+- **Headless/CI:** `sesad --hub` on a server with a vault; unlocking and approval via web UI or a connected approver. Long-lived grants with renewal up to 30 days for CI.
+
+## Non-goals
+
+- Not a replacement for a full Bitwarden client.
+- No plaintext returned to the model by default (no `reveal` without an explicit grant approval).
+- Process identity alone is not a security boundary (see [threat model](security/threat-model.md)).
+- No server-side service that could read secrets.
+
+Decided: project name `sesa`; revocation is configurable (`[mirror] on_revoke`), default `status: revoked`.

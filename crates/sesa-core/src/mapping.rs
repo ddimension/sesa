@@ -1,0 +1,413 @@
+//! Mappings from environment-style target names to field selectors.
+//!
+//! Grammar: see `docs/design/interfaces.md`.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::str::FromStr;
+
+use crate::selector::{FieldSelector, SelectorError};
+use crate::serde_via_str;
+
+/// Error building or parsing a mapping.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MappingError {
+    #[error("empty mapping")]
+    Empty,
+    #[error("empty mapping entry")]
+    EmptyEntry,
+    #[error("invalid target name `{0}` (expected [A-Za-z_][A-Za-z0-9_]*)")]
+    BadTarget(String),
+    #[error("duplicate target `{0}`")]
+    DuplicateTarget(String),
+    #[error("entry `{0}` has no target and no prefix was given")]
+    NeedsPrefix(String),
+    #[error(transparent)]
+    Selector(#[from] SelectorError),
+}
+
+/// Validated environment variable name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnvName(String);
+
+impl EnvName {
+    pub fn new(s: &str) -> Result<Self, MappingError> {
+        let mut c = s.chars();
+        let ok = c
+            .next()
+            .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+            && c.all(|x| x.is_ascii_alphanumeric() || x == '_');
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(MappingError::BadTarget(s.to_owned()))
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for EnvName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl FromStr for EnvName {
+    type Err = MappingError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
+serde_via_str!(EnvName);
+
+/// One `TARGET=selector` pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MappingEntry {
+    pub target: EnvName,
+    pub selector: FieldSelector,
+}
+
+/// Ordered list of entries with unique targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mapping(Vec<MappingEntry>);
+
+/// Slugifies for environment names: uppercase, non-alphanumerics become `_`, runs collapse,
+/// edges are trimmed, and a leading digit gets a `_` prefix. May return an empty string.
+pub fn env_slug(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_uppercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let t = out.trim_matches('_');
+    if t.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{t}")
+    } else {
+        t.to_owned()
+    }
+}
+
+fn suffix(sel: &FieldSelector) -> String {
+    match sel {
+        FieldSelector::Username => "USER".into(),
+        FieldSelector::Password => "PASS".into(),
+        FieldSelector::Totp => "TOTP".into(),
+        FieldSelector::Notes => "NOTES".into(),
+        FieldSelector::Uri(0) => "URI".into(),
+        FieldSelector::Uri(n) => format!("URI_{n}"),
+        FieldSelector::Custom(n) => env_slug(n),
+        FieldSelector::SshPrivateKey => "SSH_PRIVATE_KEY".into(),
+        FieldSelector::SshPublicKey => "SSH_PUBLIC_KEY".into(),
+        FieldSelector::CardNumber => "CARD_NUMBER".into(),
+        FieldSelector::CardCode => "CARD_CODE".into(),
+        FieldSelector::CardExpiry => "CARD_EXPIRY".into(),
+        FieldSelector::CardHolder => "CARD_HOLDER".into(),
+        FieldSelector::All => String::new(),
+    }
+}
+
+/// Derives the conventional target name for `selector` below `prefix`.
+/// For `All` the target is the prefix itself (the bundle name).
+pub fn auto_target(prefix: &str, selector: &FieldSelector) -> Result<EnvName, MappingError> {
+    let p = env_slug(prefix);
+    let s = suffix(selector);
+    let joined = match (p.is_empty(), s.is_empty()) {
+        (_, true) => p,
+        (true, false) => s,
+        (false, false) => format!("{p}_{s}"),
+    };
+    EnvName::new(&joined)
+}
+
+impl Mapping {
+    /// Builds a mapping, rejecting duplicate targets and empty input.
+    pub fn new(entries: Vec<MappingEntry>) -> Result<Self, MappingError> {
+        if entries.is_empty() {
+            return Err(MappingError::Empty);
+        }
+        let mut seen = HashSet::new();
+        for e in &entries {
+            if !seen.insert(e.target.as_str()) {
+                return Err(MappingError::DuplicateTarget(e.target.to_string()));
+            }
+        }
+        Ok(Self(entries))
+    }
+
+    pub fn entries(&self) -> &[MappingEntry] {
+        &self.0
+    }
+
+    pub fn selectors(&self) -> impl Iterator<Item = &FieldSelector> {
+        self.0.iter().map(|e| &e.selector)
+    }
+
+    /// True if any entry names a reserved `agent_*` field.
+    pub fn touches_agent_field(&self) -> bool {
+        self.selectors().any(FieldSelector::touches_agent_field)
+    }
+
+    /// Parses a mapping; bare selectors get targets derived from `prefix`.
+    pub fn parse_with_prefix(s: &str, prefix: Option<&str>) -> Result<Self, MappingError> {
+        if s.trim().is_empty() {
+            return Err(MappingError::Empty);
+        }
+        let mut entries = Vec::new();
+        for raw in split_commas(s) {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                return Err(MappingError::EmptyEntry);
+            }
+            let (target, sel) = match find_top_level(raw, '=') {
+                Some(i) => (Some(raw[..i].trim()), &raw[i + 1..]),
+                None => (None, raw),
+            };
+            let selector: FieldSelector = sel.parse()?;
+            let target = match target {
+                Some(t) => EnvName::new(t)?,
+                None => auto_target(
+                    prefix.ok_or_else(|| MappingError::NeedsPrefix(raw.to_owned()))?,
+                    &selector,
+                )?,
+            };
+            entries.push(MappingEntry { target, selector });
+        }
+        Self::new(entries)
+    }
+
+    /// True if every selector of `other` is granted by `self`. Targets are ignored.
+    /// `All` covers everything except `agent_*` fields, which are never covered.
+    pub fn covers(&self, other: &Mapping) -> bool {
+        let has_all = self.selectors().any(|s| *s == FieldSelector::All);
+        other.selectors().all(|want| {
+            !want.touches_agent_field() && (has_all || self.selectors().any(|h| h == want))
+        })
+    }
+}
+
+/// Position of the first `sep` outside double quotes (backslash escapes inside quotes).
+fn find_top_level(s: &str, sep: char) -> Option<usize> {
+    let (mut in_q, mut esc) = (false, false);
+    for (i, c) in s.char_indices() {
+        if in_q {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_q = false;
+            }
+        } else if c == '"' {
+            in_q = true;
+        } else if c == sep {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Splits at commas outside double quotes.
+fn split_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = find_top_level(rest, ',') {
+        out.push(&rest[..i]);
+        rest = &rest[i + 1..];
+    }
+    out.push(rest);
+    out
+}
+
+impl fmt::Display for Mapping {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, e) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}={}", e.target, e.selector)?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for Mapping {
+    type Err = MappingError;
+    /// Parses a mapping where every entry has an explicit target.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse_with_prefix(s, None)
+    }
+}
+serde_via_str!(Mapping);
+
+/// Suggests a mapping by convention for the field picker (`--auto`).
+/// `All` and `agent_*` fields are skipped; target collisions get a numeric suffix.
+/// Returns `None` if nothing remains.
+pub fn suggest_mapping(prefix: &str, available: &[FieldSelector]) -> Option<Mapping> {
+    let mut used = HashSet::new();
+    let mut entries = Vec::new();
+    for sel in available {
+        if *sel == FieldSelector::All || sel.touches_agent_field() {
+            continue;
+        }
+        let Ok(base) = auto_target(prefix, sel) else {
+            continue;
+        };
+        let mut name = base.as_str().to_owned();
+        let mut n = 2;
+        while !used.insert(name.clone()) {
+            name = format!("{}_{n}", base.as_str());
+            n += 1;
+        }
+        let Ok(target) = EnvName::new(&name) else {
+            continue;
+        };
+        entries.push(MappingEntry {
+            target,
+            selector: sel.clone(),
+        });
+    }
+    Mapping::new(entries).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use FieldSelector::*;
+
+    fn m(s: &str) -> Mapping {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn parse_explicit_and_whitespace() {
+        let x = m(" DB_USER = username ,DB_PASS=password,  K=field:\"a,b=c\" ");
+        assert_eq!(x.entries().len(), 3);
+        assert_eq!(x.entries()[2].selector, Custom("a,b=c".into()));
+        assert_eq!(m(&x.to_string()), x);
+    }
+
+    #[test]
+    fn parse_bare_uses_prefix() {
+        let x = Mapping::parse_with_prefix(
+            "username, password, uri[2], field:api key, X=totp",
+            Some("My DB"),
+        )
+        .unwrap();
+        let t: Vec<_> = x.entries().iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(
+            t,
+            [
+                "MY_DB_USER",
+                "MY_DB_PASS",
+                "MY_DB_URI_2",
+                "MY_DB_API_KEY",
+                "X"
+            ]
+        );
+        assert_eq!(
+            Mapping::parse_with_prefix("password", None).unwrap_err(),
+            MappingError::NeedsPrefix("password".into())
+        );
+        let all = Mapping::parse_with_prefix("*", Some("db")).unwrap();
+        assert_eq!(all.entries()[0].target.as_str(), "DB");
+    }
+
+    #[test]
+    fn parse_errors() {
+        for bad in [
+            "",
+            " ",
+            "A=password,",
+            ",A=password",
+            "A=password,A=username",
+            "1A=password",
+            "A-B=password",
+            "A=nope",
+            "A=",
+            "=password",
+        ] {
+            assert!(bad.parse::<Mapping>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn auto_target_table() {
+        for (p, s, want) in [
+            ("db", Username, "DB_USER"),
+            ("db", Password, "DB_PASS"),
+            ("db", Totp, "DB_TOTP"),
+            ("db", Notes, "DB_NOTES"),
+            ("db", Uri(0), "DB_URI"),
+            ("db", Uri(1), "DB_URI_1"),
+            ("db-prod", Custom("api.key".into()), "DB_PROD_API_KEY"),
+            ("db", SshPrivateKey, "DB_SSH_PRIVATE_KEY"),
+            ("db", SshPublicKey, "DB_SSH_PUBLIC_KEY"),
+            ("db", CardNumber, "DB_CARD_NUMBER"),
+            ("db", CardCode, "DB_CARD_CODE"),
+            ("db", CardExpiry, "DB_CARD_EXPIRY"),
+            ("db", CardHolder, "DB_CARD_HOLDER"),
+            ("1pw", Password, "_1PW_PASS"),
+            ("", Password, "PASS"),
+        ] {
+            assert_eq!(auto_target(p, &s).unwrap().as_str(), want);
+        }
+    }
+
+    #[test]
+    fn suggest_skips_and_dedupes() {
+        let s = suggest_mapping(
+            "gh",
+            &[
+                Username,
+                Password,
+                Custom("agent_x_1".into()),
+                All,
+                Custom("a b".into()),
+                Custom("a_b".into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            s.to_string(),
+            "GH_USER=username, GH_PASS=password, GH_A_B=field:\"a b\", GH_A_B_2=field:a_b"
+        );
+        assert!(suggest_mapping("x", &[All]).is_none());
+    }
+
+    #[test]
+    fn covers_table() {
+        for (have, want, expect) in [
+            ("A=password,B=username", "X=password", true),
+            ("A=password", "X=password,Y=username", false),
+            ("A=*", "X=password,Y=field:foo", true),
+            ("A=*", "X=field:agent_x_1", false),
+            ("A=field:agent_x_1", "X=field:agent_x_1", false),
+            ("A=password", "X=*", false),
+            ("A=*", "X=*", true),
+            ("A=uri", "X=uri[0]", true),
+            ("A=uri[1]", "X=uri", false),
+        ] {
+            assert_eq!(m(have).covers(&m(want)), expect, "{have} covers {want}");
+        }
+    }
+
+    #[test]
+    fn agent_field_detection() {
+        assert!(m("A=field:agent_x").touches_agent_field());
+        assert!(!m("A=password").touches_agent_field());
+    }
+
+    #[test]
+    fn serde_string() {
+        let x = m("A=password");
+        assert_eq!(serde_json::to_string(&x).unwrap(), "\"A=password\"");
+        assert_eq!(
+            serde_json::from_str::<Mapping>("\"A=password\"").unwrap(),
+            x
+        );
+    }
+}

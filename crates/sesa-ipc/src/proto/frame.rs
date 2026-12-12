@@ -1,0 +1,166 @@
+//! Length-prefixed JSON framing: `u32` big-endian length followed by a JSON document.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroize;
+
+/// Maximum frame payload (1 MiB).
+pub const MAX_FRAME_LEN: usize = 1 << 20;
+
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("frame of {0} bytes exceeds the {MAX_FRAME_LEN} byte limit")]
+    TooLarge(usize),
+    #[error("invalid JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The peer closed the connection cleanly between frames.
+    #[error("connection closed")]
+    Closed,
+}
+
+/// Serializes `msg` and writes one frame. Buffers holding (possibly secret) payloads are zeroized.
+pub async fn write_frame<W, T>(w: &mut W, msg: &T) -> Result<(), FrameError>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    let mut body = serde_json::to_vec(msg)?;
+    let res = write_body(w, &body).await;
+    body.zeroize();
+    res
+}
+
+async fn write_body<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<(), FrameError> {
+    if body.len() > MAX_FRAME_LEN {
+        return Err(FrameError::TooLarge(body.len()));
+    }
+    // Length fits: checked against MAX_FRAME_LEN (1 MiB) above.
+    let len = u32::try_from(body.len()).map_err(|_| FrameError::TooLarge(body.len()))?;
+    w.write_all(&len.to_be_bytes()).await?;
+    w.write_all(body).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+/// Reads one frame and deserializes it. Returns [`FrameError::Closed`] on a clean EOF
+/// before the first length byte.
+pub async fn read_frame<R, T>(r: &mut R) -> Result<T, FrameError>
+where
+    R: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    let mut len_buf = [0u8; 4];
+    match r.read_exact(&mut len_buf).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            // Distinguish "no bytes at all" from a truncated header is not possible with
+            // read_exact; both mean the peer is gone, treat as closed.
+            return Err(FrameError::Closed);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut body = vec![0u8; len];
+    let res = r.read_exact(&mut body).await;
+    let out = match res {
+        Ok(_) => serde_json::from_slice(&body).map_err(FrameError::from),
+        Err(e) => Err(e.into()),
+    };
+    body.zeroize();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+    use tokio::io::duplex;
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Msg {
+        a: u32,
+        b: String,
+    }
+
+    #[tokio::test]
+    async fn roundtrip_multiple_frames() {
+        let (mut a, mut b) = duplex(4096);
+        let m1 = Msg {
+            a: 1,
+            b: "x".into(),
+        };
+        let m2 = Msg {
+            a: 2,
+            b: "ü".repeat(100),
+        };
+        write_frame(&mut a, &m1).await.unwrap();
+        write_frame(&mut a, &m2).await.unwrap();
+        assert_eq!(read_frame::<_, Msg>(&mut b).await.unwrap(), m1);
+        assert_eq!(read_frame::<_, Msg>(&mut b).await.unwrap(), m2);
+    }
+
+    #[tokio::test]
+    async fn length_prefix_is_big_endian() {
+        let (mut a, mut b) = duplex(64);
+        write_frame(&mut a, &1u8).await.unwrap();
+        let mut buf = [0u8; 5];
+        b.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, [0, 0, 0, 1, b'1']);
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_write() {
+        let (mut a, _b) = duplex(64);
+        let big = "x".repeat(MAX_FRAME_LEN);
+        assert!(matches!(
+            write_frame(&mut a, &big).await,
+            Err(FrameError::TooLarge(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_read_before_allocating() {
+        let (mut a, mut b) = duplex(64);
+        a.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
+        assert!(matches!(
+            read_frame::<_, Msg>(&mut b).await,
+            Err(FrameError::TooLarge(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn clean_eof_is_closed_and_truncated_body_is_io() {
+        let (a, mut b) = duplex(64);
+        drop(a);
+        assert!(matches!(
+            read_frame::<_, Msg>(&mut b).await,
+            Err(FrameError::Closed)
+        ));
+
+        let (mut a, mut b) = duplex(64);
+        a.write_all(&10u32.to_be_bytes()).await.unwrap();
+        a.write_all(b"{}").await.unwrap();
+        drop(a);
+        assert!(matches!(
+            read_frame::<_, Msg>(&mut b).await,
+            Err(FrameError::Io(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn invalid_json_is_reported() {
+        let (mut a, mut b) = duplex(64);
+        a.write_all(&3u32.to_be_bytes()).await.unwrap();
+        a.write_all(b"xyz").await.unwrap();
+        assert!(matches!(
+            read_frame::<_, Msg>(&mut b).await,
+            Err(FrameError::Json(_))
+        ));
+    }
+}

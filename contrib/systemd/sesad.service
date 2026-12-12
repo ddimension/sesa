@@ -1,0 +1,19 @@
+[Unit]
+Description=sesa daemon (approval-based secret access for AI agents)
+
+[Service]
+Type=simple
+ExecStart=%h/bin/sesad --foreground
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+# Hardening (user instance)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%S/sesa %t/sesa
+ProtectHome=read-only
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

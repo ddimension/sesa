@@ -1,0 +1,535 @@
+//! Wire protocol between clients (CLI, MCP server, GUI, web, relay) and `sesad`.
+//!
+//! Transport: a stream (Unix socket) carrying frames, see [`frame`]. The connection starts with
+//! [`ClientHello`] / [`HelloReply`]; afterwards the client sends [`RequestEnvelope`]s and the
+//! server answers with [`ServerMessage`]s (responses correlated by `id`, plus pushed events).
+//! Which requests a connection may use depends on its [`Role`]; the server enforces it.
+
+pub mod frame;
+
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sesa_backend::{BackendStatus, ItemSummary};
+use sesa_core::duration::GrantDuration;
+use sesa_core::ids::{AccountId, AgentId, GrantId, InstanceId, RequestId};
+use sesa_core::item_ref::ItemRefInput;
+use sesa_core::mapping::Mapping;
+use sesa_core::model::{
+    AccessMode, AuditEvent, Bindings, CallerContext, Grant, GrantStatus, OutputMode,
+};
+use sesa_core::policy::ApprovalReason;
+use uuid::Uuid;
+
+pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
+
+/// Current protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A secret string on the wire.
+///
+/// `SecretString` deliberately does not implement `Serialize`. Secrets must cross the socket
+/// (token on pairing, values on access, master password during login), so this wrapper
+/// serializes via `expose_secret` and is the only place in the workspace that does so. `Debug`
+/// is redacted. Equality is not constant-time and exists for tests only.
+pub struct SecretValue(SecretString);
+
+impl SecretValue {
+    pub fn new(s: impl Into<String>) -> Self {
+        Self(SecretString::from(s.into()))
+    }
+    pub fn expose(&self) -> &str {
+        self.0.expose_secret()
+    }
+    pub fn into_inner(self) -> SecretString {
+        self.0
+    }
+}
+impl From<SecretString> for SecretValue {
+    fn from(s: SecretString) -> Self {
+        Self(s)
+    }
+}
+impl Clone for SecretValue {
+    fn clone(&self) -> Self {
+        Self::new(self.expose())
+    }
+}
+impl PartialEq for SecretValue {
+    fn eq(&self, o: &Self) -> bool {
+        self.expose() == o.expose()
+    }
+}
+impl Eq for SecretValue {}
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
+impl Serialize for SecretValue {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.expose())
+    }
+}
+impl<'de> Deserialize<'de> for SecretValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::new)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Handshake
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Cli,
+    Mcp,
+    Gui,
+    Web,
+    Relay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientAuth {
+    /// Agent bearer token (`sesa_...`).
+    AgentToken { token: SecretValue },
+    /// Approver secret (GUI, CLI on a TTY, web UI).
+    Approver { secret: SecretValue },
+    /// Unknown agent asking to be paired; may only use `PairStart`/`PairWait`.
+    Pairing { display_name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientHello {
+    pub version: u32,
+    pub client: ClientKind,
+    pub auth: ClientAuth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Role {
+    Agent { agent_id: AgentId },
+    Approver,
+    Pairing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerHello {
+    pub version: u32,
+    pub role: Role,
+}
+
+/// Server answer to [`ClientHello`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HelloReply {
+    Accepted(ServerHello),
+    Rejected { code: ErrorCode, message: String },
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared payload types
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    BadRequest,
+    VersionMismatch,
+    Unauthorized,
+    /// Request not allowed for this role.
+    Forbidden,
+    NotFound,
+    Ambiguous,
+    Locked,
+    Conflict,
+    RateLimited,
+    Unsupported,
+    Internal,
+}
+
+/// Handle of a grant as shown to an agent: no values, no internal ids beyond the grant id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantHandle {
+    pub grant_id: GrantId,
+    pub item: String,
+    /// Display name of the item.
+    #[serde(default)]
+    pub item_name: String,
+    /// Target names of the mapping.
+    pub targets: Vec<String>,
+    /// The mapping (`NAME=selector,...`); field selectors only, never values.
+    #[serde(default)]
+    pub mapping: String,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub once: bool,
+    pub status: GrantStatus,
+    #[serde(default)]
+    pub output_mode: OutputMode,
+    #[serde(default)]
+    pub command_pattern: Option<String>,
+    /// Lease expiry of the owning agent.
+    #[serde(default)]
+    pub lease_expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountStatus {
+    pub account: AccountId,
+    pub instance: InstanceId,
+    pub status: BackendStatus,
+}
+
+/// Registered agent as shown to approvers (never the token hash).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub id: AgentId,
+    pub display_name: String,
+    pub renew_interval_secs: u64,
+    pub lease_expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub bindings: Bindings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum PendingKind {
+    Access {
+        agent_id: AgentId,
+        item: ItemRefInput,
+        /// Display name of the resolved item, if resolution succeeded.
+        item_display: Option<String>,
+        mapping: Mapping,
+        reason: String,
+        mode: AccessMode,
+        why: ApprovalReason,
+        /// Command line the agent wants to run, if it said so.
+        #[serde(default)]
+        command: Option<String>,
+    },
+    Pairing {
+        /// Six-character code shown by the agent and by the approver.
+        code: String,
+    },
+}
+
+/// A request awaiting a decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingApproval {
+    pub id: RequestId,
+    pub agent_name: String,
+    pub caller: CallerContext,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub kind: PendingKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedItem {
+    pub account: AccountId,
+    pub item: ItemSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LoginPromptKind {
+    MasterPassword,
+    Totp,
+    OpenBrowser { url: String },
+    Done,
+    Failed { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    Approved,
+    Denied,
+    TimedOut,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests
+
+/// Client request. Agent requests first, then approver requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    // --- agent / pairing role ---
+    /// Ask for values. `item` is an item reference (full URI or bare name/UUID), `mapping`
+    /// the mapping grammar. With `wait`, the server holds the response until decided.
+    Access {
+        item: String,
+        mapping: String,
+        reason: String,
+        mode: AccessMode,
+        wait: bool,
+        /// Command line the agent intends to run (policy for command-bound grants).
+        #[serde(default)]
+        command: Option<String>,
+        /// Dry run: full policy evaluation and approval, creates/updates the grant, but reads no
+        /// values, counts no use and does not consume `once` grants (`values` stay empty).
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Wait for a pending access decision.
+    WaitDecision {
+        request_id: RequestId,
+    },
+    /// Extend the lease.
+    Renew,
+    /// Own grants (handles only).
+    ListGrants,
+    /// Pairing role: ask to be registered.
+    PairStart {
+        display_name: String,
+    },
+    /// Pairing role: wait for the approval of a pairing request.
+    PairWait {
+        request_id: RequestId,
+    },
+
+    // --- approver role ---
+    Status,
+    LoginStart {
+        account: AccountId,
+    },
+    LoginInput {
+        session: Uuid,
+        value: SecretValue,
+    },
+    Lock {
+        account: Option<AccountId>,
+    },
+    ListPending,
+    Decide {
+        request_id: RequestId,
+        approve: bool,
+        duration: GrantDuration,
+        renew_secs: Option<u64>,
+        /// Narrowed mapping replacing the requested one.
+        mapping: Option<String>,
+        bindings: Option<Bindings>,
+        note: Option<String>,
+        /// Output the agent may see (default masked).
+        #[serde(default)]
+        output_mode: Option<OutputMode>,
+        /// Glob over the whole command line; `None` = any command.
+        #[serde(default)]
+        command_pattern: Option<String>,
+    },
+    ListAgents,
+    RemoveAgent {
+        agent_id: AgentId,
+    },
+    SetRenewInterval {
+        agent_id: AgentId,
+        renew_secs: u64,
+    },
+    ListAllGrants,
+    Revoke {
+        grant_id: GrantId,
+    },
+    /// Items (metadata only) for the field picker.
+    ListItems {
+        account: Option<AccountId>,
+    },
+    AuditTail {
+        n: usize,
+    },
+    /// Receive pushed [`Event`]s on this connection.
+    Subscribe,
+}
+
+impl Request {
+    /// Wire name of the variant (safe for logs: no payload).
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Access { .. } => "access",
+            Self::WaitDecision { .. } => "wait_decision",
+            Self::Renew => "renew",
+            Self::ListGrants => "list_grants",
+            Self::PairStart { .. } => "pair_start",
+            Self::PairWait { .. } => "pair_wait",
+            Self::Status => "status",
+            Self::LoginStart { .. } => "login_start",
+            Self::LoginInput { .. } => "login_input",
+            Self::Lock { .. } => "lock",
+            Self::ListPending => "list_pending",
+            Self::Decide { .. } => "decide",
+            Self::ListAgents => "list_agents",
+            Self::RemoveAgent { .. } => "remove_agent",
+            Self::SetRenewInterval { .. } => "set_renew_interval",
+            Self::ListAllGrants => "list_all_grants",
+            Self::Revoke { .. } => "revoke",
+            Self::ListItems { .. } => "list_items",
+            Self::AuditTail { .. } => "audit_tail",
+            Self::Subscribe => "subscribe",
+        }
+    }
+
+    /// True for requests only approvers may send.
+    pub fn is_approver_only(&self) -> bool {
+        !matches!(
+            self,
+            Self::Access { .. }
+                | Self::WaitDecision { .. }
+                | Self::Renew
+                | Self::ListGrants
+                | Self::PairStart { .. }
+                | Self::PairWait { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestEnvelope {
+    pub id: u64,
+    pub body: Request,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Responses and events
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    /// Generic acknowledgement (Lock, RemoveAgent, Revoke, Subscribe, ...).
+    Ok,
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
+    /// `values` are `(target name, value)` pairs in mapping order.
+    AccessGranted {
+        grant_id: GrantId,
+        values: Vec<(String, SecretValue)>,
+        lease_expires_at: DateTime<Utc>,
+        /// Output the agent may show; clients must enforce it.
+        #[serde(default)]
+        output_mode: OutputMode,
+    },
+    AccessPending {
+        request_id: RequestId,
+    },
+    AccessDenied {
+        reason: String,
+    },
+    Renewed {
+        lease_expires_at: DateTime<Utc>,
+    },
+    Grants {
+        grants: Vec<GrantHandle>,
+    },
+    PairPending {
+        request_id: RequestId,
+        code: String,
+    },
+    Paired {
+        agent_id: AgentId,
+        token: SecretValue,
+    },
+    Status {
+        accounts: Vec<AccountStatus>,
+    },
+    LoginPrompt {
+        session: Uuid,
+        kind: LoginPromptKind,
+    },
+    Pending {
+        requests: Vec<PendingApproval>,
+    },
+    Agents {
+        agents: Vec<AgentInfo>,
+    },
+    AllGrants {
+        grants: Vec<Grant>,
+    },
+    Items {
+        items: Vec<ListedItem>,
+    },
+    Audit {
+        events: Vec<AuditEvent>,
+    },
+}
+
+impl Response {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error { .. } => "error",
+            Self::AccessGranted { .. } => "access_granted",
+            Self::AccessPending { .. } => "access_pending",
+            Self::AccessDenied { .. } => "access_denied",
+            Self::Renewed { .. } => "renewed",
+            Self::Grants { .. } => "grants",
+            Self::PairPending { .. } => "pair_pending",
+            Self::Paired { .. } => "paired",
+            Self::Status { .. } => "status",
+            Self::LoginPrompt { .. } => "login_prompt",
+            Self::Pending { .. } => "pending",
+            Self::Agents { .. } => "agents",
+            Self::AllGrants { .. } => "all_grants",
+            Self::Items { .. } => "items",
+            Self::Audit { .. } => "audit",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseEnvelope {
+    pub id: u64,
+    pub body: Response,
+}
+
+/// Server push to subscribed approvers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    NewApprovalRequest {
+        pending: Box<PendingApproval>,
+    },
+    ApprovalResolved {
+        request_id: RequestId,
+        outcome: ApprovalOutcome,
+    },
+    GrantChanged {
+        grant_id: GrantId,
+        status: GrantStatus,
+    },
+    LockStateChanged {
+        account: AccountId,
+        status: BackendStatus,
+    },
+    Audit {
+        event: AuditEvent,
+    },
+}
+
+impl Event {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::NewApprovalRequest { .. } => "new_approval_request",
+            Self::ApprovalResolved { .. } => "approval_resolved",
+            Self::GrantChanged { .. } => "grant_changed",
+            Self::LockStateChanged { .. } => "lock_state_changed",
+            Self::Audit { .. } => "audit",
+        }
+    }
+}
+
+/// Everything the server writes after the handshake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Response(ResponseEnvelope),
+    Event(Event),
+}
+
+#[cfg(test)]
+mod tests;

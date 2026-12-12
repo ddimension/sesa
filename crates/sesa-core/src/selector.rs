@@ -1,0 +1,230 @@
+//! Field selectors: which field of an item is requested.
+
+use std::fmt;
+use std::str::FromStr;
+
+use crate::{GRANT_FIELD_PREFIX, serde_via_str};
+
+/// Selection of one field (or all fields) of a vault item.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FieldSelector {
+    Username,
+    Password,
+    /// Current TOTP code.
+    Totp,
+    Notes,
+    /// URI by index; `uri` is `Uri(0)`.
+    Uri(usize),
+    /// Custom field by name (`field:<name>`).
+    Custom(String),
+    SshPrivateKey,
+    SshPublicKey,
+    CardNumber,
+    CardCode,
+    CardExpiry,
+    CardHolder,
+    /// `*`: everything except `agent_*` fields.
+    All,
+}
+
+/// Error parsing a selector.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelectorError {
+    #[error("unknown selector `{0}`")]
+    Unknown(String),
+    #[error("invalid uri index in `{0}`")]
+    BadIndex(String),
+    #[error("empty custom field name")]
+    EmptyName,
+    #[error("malformed quoted field name `{0}`")]
+    BadQuote(String),
+}
+
+impl FieldSelector {
+    /// True for custom field names reserved for grant mirror fields (`agent_*`).
+    /// Such fields are never served to agents. The check is case-insensitive.
+    pub fn is_agent_field(name: &str) -> bool {
+        name.len() >= GRANT_FIELD_PREFIX.len()
+            && name[..GRANT_FIELD_PREFIX.len()].eq_ignore_ascii_case(GRANT_FIELD_PREFIX)
+    }
+
+    /// True if this selector names a reserved `agent_*` field.
+    pub fn touches_agent_field(&self) -> bool {
+        matches!(self, Self::Custom(n) if Self::is_agent_field(n))
+    }
+}
+
+fn is_plain_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+impl fmt::Display for FieldSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Username => f.write_str("username"),
+            Self::Password => f.write_str("password"),
+            Self::Totp => f.write_str("totp"),
+            Self::Notes => f.write_str("notes"),
+            Self::Uri(0) => f.write_str("uri"),
+            Self::Uri(n) => write!(f, "uri[{n}]"),
+            Self::Custom(n) if is_plain_name(n) => write!(f, "field:{n}"),
+            Self::Custom(n) => {
+                f.write_str("field:\"")?;
+                for c in n.chars() {
+                    if matches!(c, '"' | '\\') {
+                        f.write_str("\\")?;
+                    }
+                    write!(f, "{c}")?;
+                }
+                f.write_str("\"")
+            }
+            Self::SshPrivateKey => f.write_str("ssh.private_key"),
+            Self::SshPublicKey => f.write_str("ssh.public_key"),
+            Self::CardNumber => f.write_str("card.number"),
+            Self::CardCode => f.write_str("card.code"),
+            Self::CardExpiry => f.write_str("card.expiry"),
+            Self::CardHolder => f.write_str("card.holder"),
+            Self::All => f.write_str("*"),
+        }
+    }
+}
+
+/// Parses a quoted string starting at `s` (which must start with `"`); returns the content.
+fn unquote(s: &str) -> Result<String, SelectorError> {
+    let bad = || SelectorError::BadQuote(s.to_owned());
+    let mut chars = s.strip_prefix('"').ok_or_else(bad)?.chars();
+    let mut out = String::new();
+    loop {
+        match chars.next().ok_or_else(bad)? {
+            '"' => {
+                return if chars.next().is_none() {
+                    Ok(out)
+                } else {
+                    Err(bad())
+                };
+            }
+            '\\' => out.push(chars.next().ok_or_else(bad)?),
+            c => out.push(c),
+        }
+    }
+}
+
+impl FromStr for FieldSelector {
+    type Err = SelectorError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        if let Some(rest) = s.strip_prefix("field:") {
+            let name = if rest.starts_with('"') {
+                unquote(rest)?
+            } else {
+                rest.to_owned()
+            };
+            return if name.is_empty() {
+                Err(SelectorError::EmptyName)
+            } else {
+                Ok(Self::Custom(name))
+            };
+        }
+        if let Some(rest) = s.strip_prefix("uri[") {
+            let idx = rest
+                .strip_suffix(']')
+                .ok_or_else(|| SelectorError::BadIndex(s.to_owned()))?;
+            let n = idx
+                .parse()
+                .map_err(|_| SelectorError::BadIndex(s.to_owned()))?;
+            return Ok(Self::Uri(n));
+        }
+        Ok(match s {
+            "username" => Self::Username,
+            "password" => Self::Password,
+            "totp" => Self::Totp,
+            "notes" => Self::Notes,
+            "uri" => Self::Uri(0),
+            "ssh.private_key" => Self::SshPrivateKey,
+            "ssh.public_key" => Self::SshPublicKey,
+            "card.number" => Self::CardNumber,
+            "card.code" => Self::CardCode,
+            "card.expiry" => Self::CardExpiry,
+            "card.holder" => Self::CardHolder,
+            "*" => Self::All,
+            other => return Err(SelectorError::Unknown(other.to_owned())),
+        })
+    }
+}
+
+serde_via_str!(FieldSelector);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use FieldSelector::*;
+
+    #[test]
+    fn roundtrip_table() {
+        let all = [
+            Username,
+            Password,
+            Totp,
+            Notes,
+            Uri(0),
+            Uri(3),
+            Custom("api_key".into()),
+            Custom("with space".into()),
+            Custom("a,b=c".into()),
+            Custom("q\"uote\\".into()),
+            SshPrivateKey,
+            SshPublicKey,
+            CardNumber,
+            CardCode,
+            CardExpiry,
+            CardHolder,
+            All,
+        ];
+        for s in all {
+            let text = s.to_string();
+            assert_eq!(text.parse::<FieldSelector>().unwrap(), s, "{text}");
+        }
+    }
+
+    #[test]
+    fn display_forms() {
+        assert_eq!(Uri(0).to_string(), "uri");
+        assert_eq!(Uri(2).to_string(), "uri[2]");
+        assert_eq!(Custom("x y".into()).to_string(), "field:\"x y\"");
+        assert_eq!("uri[0]".parse::<FieldSelector>().unwrap(), Uri(0));
+    }
+
+    #[test]
+    fn parse_errors() {
+        for bad in [
+            "",
+            "pass",
+            "uri[x]",
+            "uri[1",
+            "field:",
+            "field:\"\"",
+            "field:\"abc",
+            "field:\"a\"b",
+        ] {
+            assert!(bad.parse::<FieldSelector>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn agent_fields() {
+        assert!(FieldSelector::is_agent_field("agent_x_1"));
+        assert!(FieldSelector::is_agent_field("AGENT_x"));
+        assert!(!FieldSelector::is_agent_field("agent"));
+        assert!(!FieldSelector::is_agent_field("my_agent_x"));
+        assert!(Custom("agent_a".into()).touches_agent_field());
+        assert!(!Password.touches_agent_field());
+    }
+
+    #[test]
+    fn serde_string() {
+        assert_eq!(serde_json::to_string(&Uri(1)).unwrap(), "\"uri[1]\"");
+        assert_eq!(serde_json::from_str::<FieldSelector>("\"*\"").unwrap(), All);
+    }
+}

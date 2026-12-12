@@ -1,0 +1,258 @@
+//! Agent commands: `pair`, `run`, `get`, `renew`, `my-grants`.
+
+use sesa_client::exec::{self, ExecCommand, ExecError, ExecResult, ExecSpec};
+use sesa_client::proto::ClientKind;
+use sesa_client::{AccessOutcome, AccessParams, Client, PairOutcome, SecretValue};
+use sesa_core::model::AccessMode;
+use tokio::io::AsyncWriteExt;
+
+use super::print_json;
+use crate::cli::{AccessArgs, GetArgs, GetFormat, PairArgs, RunArgs, TokenArg};
+use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_PENDING, Res, write_private};
+use crate::fmt::{dotenv_quote, sh_quote, table, ts, ts_opt};
+use crate::profile;
+
+pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
+    let c = Client::connect_pairing(&ctx.paths.socket, &a.name, ClientKind::Cli).await?;
+    let (rid, code) = c.pair_start(&a.name).await?;
+    eprintln!(
+        "Pairing request {rid}\nCode: {code}\nWaiting for approval (`sesa approve`, or `sesa decide {rid} --approve`)..."
+    );
+    match c.pair_wait(rid).await? {
+        PairOutcome::Denied { reason } => Err(CliError::new(
+            EXIT_DENIED,
+            format!("pairing denied: {reason}"),
+        )),
+        PairOutcome::Paired { agent_id, token } => {
+            if a.print_token {
+                if ctx.json {
+                    return print_json(
+                        &serde_json::json!({"agent_id": agent_id, "token": token.expose()}),
+                    );
+                }
+                println!("{}", token.expose());
+            } else {
+                let path = a
+                    .token_file
+                    .clone()
+                    .unwrap_or_else(|| sesa_client::default_token_file(&ctx.paths.config_file));
+                write_private(&path, format!("{}\n", token.expose()).as_bytes())?;
+                if ctx.json {
+                    return print_json(
+                        &serde_json::json!({"agent_id": agent_id, "token_file": path}),
+                    );
+                }
+                println!(
+                    "paired as agent {agent_id}; token saved to {} (mode 0600)",
+                    path.display()
+                );
+                eprintln!(
+                    "Use it with: --token-file {} or SESA_TOKEN_FILE",
+                    path.display()
+                );
+            }
+            Ok(EXIT_OK)
+        }
+    }
+}
+
+struct Spec {
+    item: String,
+    map: String,
+    reason: String,
+}
+
+fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
+    let prof = a
+        .profile
+        .as_ref()
+        .map(|n| profile::load(&ctx.config_dir(), n))
+        .transpose()?;
+    let item = a
+        .item
+        .clone()
+        .or_else(|| prof.as_ref().map(|p| p.item.clone()))
+        .ok_or_else(|| CliError::err("--item (or --profile) is required"))?;
+    let map = a
+        .map
+        .clone()
+        .or_else(|| prof.as_ref().map(|p| p.map.clone()))
+        .ok_or_else(|| CliError::err("--map (or --profile) is required"))?;
+    let reason = if a.reason.is_empty() {
+        prof.and_then(|p| p.reason).unwrap_or_default()
+    } else {
+        a.reason.clone()
+    };
+    Ok(Spec { item, map, reason })
+}
+
+enum Obtained {
+    Values(Vec<(String, SecretValue)>),
+    Exit(u8),
+}
+
+async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> Res<Obtained> {
+    let s = spec(ctx, a)?;
+    let c = ctx.agent(a.token.token_file.as_deref()).await?;
+    eprintln!(
+        "sesa: requesting {} (waiting for approval if needed)",
+        s.item
+    );
+    let params = AccessParams {
+        item: s.item,
+        mapping: s.map,
+        reason: s.reason,
+        mode,
+        wait: !no_wait,
+        command: None,
+        dry_run: false,
+    };
+    let out = if no_wait {
+        c.access(params).await?
+    } else {
+        c.access_blocking(params).await?
+    };
+    match out {
+        AccessOutcome::Granted { values, .. } => Ok(Obtained::Values(values)),
+        AccessOutcome::Pending { request_id } => {
+            if ctx.json {
+                print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
+            } else {
+                println!("pending approval: request {request_id}");
+                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+            }
+            Ok(Obtained::Exit(EXIT_PENDING))
+        }
+        AccessOutcome::Denied { reason } => {
+            let mut e = CliError::new(EXIT_DENIED, format!("access denied: {reason}"));
+            if mode == AccessMode::Reveal && reason.to_lowercase().contains("reveal") {
+                e = e.hint("revealing values is disabled by policy (allow_reveal = false in config.toml); prefer `sesa run`");
+            }
+            Err(e)
+        }
+    }
+}
+
+pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
+    let s = spec(ctx, &a.access)?;
+    let c = ctx.agent(a.access.token.token_file.as_deref()).await?;
+    eprintln!(
+        "sesa: requesting {} (waiting for approval if needed)",
+        s.item
+    );
+    let mut es = ExecSpec::new(
+        s.item,
+        s.map,
+        s.reason,
+        ExecCommand::Argv(a.command.clone()),
+    );
+    es.mask = !a.no_mask;
+    es.wait = !a.no_wait;
+    let res = exec::run_with_secrets(&c, es).await.map_err(|e| match e {
+        ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
+        ExecError::Client(e) => e.into(),
+        ExecError::Io(e) => e.into(),
+    })?;
+    match res {
+        ExecResult::Ran(o) => {
+            if !a.no_mask && o.unmasked_short > 0 {
+                eprintln!(
+                    "sesa: warning: {} value(s) shorter than {} characters are not masked in the output",
+                    o.unmasked_short,
+                    sesa_client::masker::MIN_LEN
+                );
+            }
+            Ok(u8::try_from(o.exit_code & 0xff).unwrap_or(1))
+        }
+        ExecResult::Pending { request_id } => {
+            if ctx.json {
+                print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
+            } else {
+                println!("pending approval: request {request_id}");
+                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+            }
+            Ok(EXIT_PENDING)
+        }
+        ExecResult::Denied { reason } => Err(CliError::new(
+            EXIT_DENIED,
+            format!("access denied: {reason}"),
+        )),
+    }
+}
+
+pub fn render_values(values: &[(String, SecretValue)], format: GetFormat) -> Res<String> {
+    Ok(match format {
+        GetFormat::Env => values
+            .iter()
+            .map(|(k, v)| format!("{k}={}\n", sh_quote(v.expose())))
+            .collect(),
+        GetFormat::Dotenv => values
+            .iter()
+            .map(|(k, v)| format!("{k}={}\n", dotenv_quote(v.expose())))
+            .collect(),
+        GetFormat::Json => {
+            let m: serde_json::Map<String, serde_json::Value> = values
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.expose().to_owned())))
+                .collect();
+            format!("{}\n", serde_json::to_string_pretty(&m)?)
+        }
+    })
+}
+
+pub async fn get(ctx: &Ctx, a: GetArgs) -> Res<u8> {
+    let values = match obtain(ctx, &a.access, AccessMode::Reveal, a.no_wait).await? {
+        Obtained::Values(v) => v,
+        Obtained::Exit(c) => return Ok(c),
+    };
+    let format = if ctx.json { GetFormat::Json } else { a.format };
+    let out = render_values(&values, format)?;
+    let mut so = tokio::io::stdout();
+    so.write_all(out.as_bytes()).await?;
+    so.flush().await?;
+    Ok(EXIT_OK)
+}
+
+pub async fn renew(ctx: &Ctx, t: TokenArg) -> Res<u8> {
+    let c = ctx.agent(t.token_file.as_deref()).await?;
+    let until = c.renew().await?;
+    if ctx.json {
+        return print_json(&serde_json::json!({"lease_expires_at": until}));
+    }
+    println!("lease extended until {}", ts(until));
+    Ok(EXIT_OK)
+}
+
+pub async fn my_grants(ctx: &Ctx, t: TokenArg) -> Res<u8> {
+    let c = ctx.agent(t.token_file.as_deref()).await?;
+    let g = c.list_grants().await?;
+    if ctx.json {
+        return print_json(&g);
+    }
+    let mut rows = vec![vec![
+        "GRANT".into(),
+        "ITEM".into(),
+        "TARGETS".into(),
+        "STATUS".into(),
+        "EXPIRES".into(),
+        "OUTPUT".into(),
+        "COMMAND".into(),
+    ]];
+    for h in &g {
+        rows.push(vec![
+            h.grant_id.to_string(),
+            h.item.clone(),
+            h.targets.join(","),
+            h.status.to_string(),
+            if h.once {
+                "once".into()
+            } else {
+                ts_opt(h.expires_at)
+            },
+            h.output_mode.to_string(),
+            h.command_pattern.clone().unwrap_or_else(|| "-".into()),
+        ]);
+    }
+    print!("{}", table(&rows));
+    Ok(EXIT_OK)
+}

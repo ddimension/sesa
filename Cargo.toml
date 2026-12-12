@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+exclude = ["spikes/*"]
+members = [
+  "crates/sesa-core",
+  "crates/sesa-backend",
+  "crates/sesa-backend-sdk",
+  "crates/sesa-ipc",
+  "crates/sesa-client",
+  "crates/sesad",
+  "crates/sesa-cli",
+  "crates/sesa-mcp",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+secrecy = { version = "0.10", features = ["serde"] }
+zeroize = "1"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+async-trait = "0.1"
+sesa-core = { path = "crates/sesa-core" }
+sesa-backend = { path = "crates/sesa-backend" }
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "http2"] }
+url = "2"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+rmpv = "1"
+# Bitwarden SDK (internal API, unstable): pinned rev, see docs/vaultwarden-backends.md
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1", features = ["internal"] }
+bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }

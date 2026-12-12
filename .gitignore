@@ -1,0 +1,6 @@
+target/
+.testenv/
+*.swp
+node_modules/
+dist/
+.env

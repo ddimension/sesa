@@ -1,0 +1,125 @@
+//! `sesad [--config P] [--state-dir D] [--socket S] [--mock] [--foreground]`
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use sesa_core::config::{Config, Dirs};
+use sesad::accounts::BackendFactory;
+use sesad::{Daemon, DaemonOptions, hardening};
+use tokio::signal::unix::{SignalKind, signal};
+
+#[derive(Default)]
+struct Cli {
+    config: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+    socket: Option<PathBuf>,
+    mock: bool,
+}
+
+const USAGE: &str =
+    "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]";
+
+fn parse_args() -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let mut val = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--config" => cli.config = Some(val("--config")?.into()),
+            "--state-dir" => cli.state_dir = Some(val("--state-dir")?.into()),
+            "--socket" => cli.socket = Some(val("--socket")?.into()),
+            "--mock" => cli.mock = true,
+            "--foreground" => {} // the only mode in Phase 1
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    Ok(cli)
+}
+
+fn factory(mock: bool) -> Result<Arc<dyn BackendFactory>, String> {
+    if mock {
+        #[cfg(feature = "mock")]
+        return Ok(Arc::new(sesad::accounts::MockFactory::new()));
+        #[cfg(not(feature = "mock"))]
+        return Err("this build has no mock backend (feature `mock`)".into());
+    }
+    #[cfg(feature = "sdk")]
+    return Ok(Arc::new(sesad::accounts::SdkFactory));
+    #[cfg(not(feature = "sdk"))]
+    Err("this build has no real backend (feature `sdk`); run with --mock".into())
+}
+
+fn init_logging() {
+    let level = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|s| s.parse::<tracing::Level>().ok())
+        .unwrap_or(tracing::Level::INFO);
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_target(false)
+        .init();
+}
+
+#[tokio::main]
+async fn main() {
+    init_logging();
+    if let Err(e) = run().await {
+        eprintln!("sesad: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let cli = parse_args().map_err(|e| format!("{e}\n{USAGE}"))?;
+    hardening::apply();
+    let dirs = Dirs::from_env().map_err(|e| e.to_string())?;
+    let config_file = cli
+        .config
+        .clone()
+        .unwrap_or_else(|| dirs.config_file.clone());
+    let config = if config_file.exists() {
+        Config::load(&config_file).map_err(|e| e.to_string())?
+    } else if cli.mock {
+        tracing::warn!("no config file; using a built-in mock account");
+        Config::from_toml_str(
+            "[[instance]]\nid = \"mock\"\nurl = \"https://mock.invalid\"\n[[account]]\nid = \"mock\"\ninstance = \"mock\"\nemail = \"mock@example.invalid\"\nauth = \"password\"\ndefault = true\n",
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        tracing::warn!(
+            "config file {} not found; starting without accounts",
+            config_file.display()
+        );
+        Config::default()
+    };
+    let state_dir = cli
+        .state_dir
+        .clone()
+        .unwrap_or_else(|| config.state_dir(&dirs));
+    let socket = cli.socket.clone().unwrap_or_else(|| config.socket(&dirs));
+    let mut opts = DaemonOptions::new(config, state_dir, socket, factory(cli.mock)?);
+    opts.config_path = config_file.exists().then_some(config_file);
+    let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;
+    tracing::info!(socket = %daemon.socket_path().display(), "sesad started");
+
+    let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+    let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+    let mut hup = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
+    loop {
+        tokio::select! {
+            _ = term.recv() => break,
+            _ = int.recv() => break,
+            _ = hup.recv() => match daemon.reload_config().await {
+                Ok(r) => tracing::info!(added = ?r.added, removed = ?r.removed, "configuration reloaded"),
+                Err(e) => tracing::error!("reload failed: {e}"),
+            },
+        }
+    }
+    tracing::info!("shutting down: locking all accounts");
+    daemon.shutdown().await;
+    Ok(())
+}
