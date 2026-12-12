@@ -131,7 +131,18 @@ pub struct ReportedRoute {
     /// Client address of the ssh login (`SSH_CONNECTION` of the caller, reported by the client).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_addr: Option<String>,
+    /// Container the caller runs in, as far as the kernel tells (container id from
+    /// `/proc/<pid>/cgroup`, at most 64 hex characters; no docker socket access, ADR 0030).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// The relay socket the connection came in on: `jobs` for the CI jobs sockets (ADR 0030).
+    /// The daemon then accepts only OIDC hellos and OIDC-issued Vault tokens on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener: Option<String>,
 }
+
+/// `ReportedRoute::listener` of the jobs sockets.
+pub const LISTENER_JOBS: &str = "jobs";
 
 /// What the relay (a paired, signed peer) tells about the remote caller. The relay vouches
 /// for its own identity (key); the process data is only as trustworthy as the remote host.
@@ -166,6 +177,14 @@ impl RemoteCaller {
         self.trust == Some(RelayTrust::Shared)
     }
 
+    /// True if the connection came in on a CI jobs socket of the relay (ADR 0030).
+    pub fn is_jobs_listener(&self) -> bool {
+        self.route
+            .as_ref()
+            .and_then(|r| r.listener.as_deref())
+            .is_some_and(|l| l == LISTENER_JOBS)
+    }
+
     /// Short text for audit and approval: trust level plus the reported route details.
     pub fn detail(&self) -> String {
         let mut parts = vec![format!(
@@ -181,6 +200,9 @@ impl RemoteCaller {
             }
             if let Some(a) = &r.client_addr {
                 parts.push(format!("client={a}"));
+            }
+            if let Some(c) = &r.container {
+                parts.push(format!("container={c}"));
             }
         }
         parts.join(" ")

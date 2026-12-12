@@ -245,6 +245,17 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
                 route.sshd_pid.map_or_else(|| "none".to_owned(), |p| p.to_string()),
                 clean(route.client_addr.as_deref().unwrap_or("unknown")),
             ));
+            if let Some(c) = &route.container {
+                o.push_str(&format!(
+                    "Container: {} (cgroup of the caller, reported by relay, unverified){}\n",
+                    clean(c),
+                    if route.listener.as_deref() == Some("jobs") {
+                        "; came in on the jobs socket"
+                    } else {
+                        ""
+                    }
+                ));
+            }
         }
     }
     o.push_str("Caller:   reported by relay (unverified)\n");

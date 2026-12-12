@@ -1983,6 +1983,51 @@ pub enum IntegrateCmd {
     Docker(DockerSetupArgs),
     /// Same as `sesa git setup`
     Git(GitSetupArgs),
+    /// Prepare a GitLab runner host (docker executor): mount the jobs socket and the static
+    /// sesa binary into the job containers, print the `.gitlab-ci.yml` snippets
+    #[command(name = "gitlab-runner")]
+    GitlabRunner(GitlabRunnerArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GitlabRunnerArgs {
+    /// Runner configuration
+    #[arg(
+        long,
+        value_name = "FILE",
+        default_value = "/etc/gitlab-runner/config.toml"
+    )]
+    pub config: PathBuf,
+    /// Only this runner (`name` in `[[runners]]`); default: every docker-executor runner
+    #[arg(long, value_name = "NAME")]
+    pub runner: Option<String>,
+    /// Only print the job snippets, change nothing
+    #[arg(long)]
+    pub print: bool,
+    /// Apply without asking
+    #[arg(long)]
+    pub yes: bool,
+    /// Directory with the jobs sockets (default: the directory of `[relay] jobs_socket`)
+    #[arg(long, value_name = "DIR")]
+    pub jobs_dir: Option<PathBuf>,
+    /// File name of the jobs agent socket in that directory (default: from the relay configuration, else agent.sock)
+    #[arg(long, value_name = "NAME")]
+    pub jobs_socket_name: Option<String>,
+    /// File name of the jobs Vault API socket (default: from the relay configuration; none = pattern B is not offered)
+    #[arg(long, value_name = "NAME")]
+    pub jobs_vault_socket_name: Option<String>,
+    /// Group of the jobs sockets, name or numeric id (default: `[relay] jobs_socket_group`); the job containers get it with `group_add`
+    #[arg(long, value_name = "GROUP")]
+    pub jobs_group: Option<String>,
+    /// Static sesa binary on this host, mounted read-only into the job containers
+    #[arg(long, value_name = "FILE")]
+    pub sesa_bin: Option<PathBuf>,
+    /// `aud:` of the id_token in the job snippets (must be one of the issuer's audiences)
+    #[arg(long, value_name = "AUD", default_value = "sesa")]
+    pub audience: String,
+    /// Name of the `[[oidc.issuer]]` on the hub (the Vault role of pattern B)
+    #[arg(long, value_name = "NAME", default_value = "gitlab")]
+    pub issuer: String,
 }
 
 #[derive(Args, Debug)]

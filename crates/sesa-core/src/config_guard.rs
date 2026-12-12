@@ -87,6 +87,10 @@ pub const GUARDED_KEYS: &[&str] = &[
     "relay.forward_dir",
     "relay.ssh_agent",
     "relay.vault_api",
+    "relay.jobs_socket",
+    "relay.jobs_vault_socket",
+    "relay.jobs_socket_group",
+    "relay.jobs_socket_mode",
     "hub.gateway",
     "hub.approver",
     "hub.approver_group",
@@ -983,6 +987,38 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &mut rel.vault_api,
         cmp_permissive_on,
         show_bool,
+    );
+    hold(
+        out,
+        "relay.jobs_socket",
+        &a.relay.jobs_socket,
+        &mut rel.jobs_socket,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "relay.jobs_vault_socket",
+        &a.relay.jobs_vault_socket,
+        &mut rel.jobs_vault_socket,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "relay.jobs_socket_group",
+        &a.relay.jobs_socket_group,
+        &mut rel.jobs_socket_group,
+        cmp_changed,
+        show_opt,
+    );
+    hold(
+        out,
+        "relay.jobs_socket_mode",
+        &a.relay.jobs_socket_mode,
+        &mut rel.jobs_socket_mode,
+        cmp_changed,
+        show_opt,
     );
     if c.relay.is_some() || rel != RelayConfig::default() {
         c.relay = Some(rel);

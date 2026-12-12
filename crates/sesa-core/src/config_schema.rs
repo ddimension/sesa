@@ -375,6 +375,15 @@ fn k_presence_methods() -> SettingKind {
         ]),
     }
 }
+fn k_jobs_mode() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("0660", "owner and group"),
+            ("0600", "the relay user only"),
+            ("0666", "every local user"),
+        ]),
+    }
+}
 fn k_expose() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -834,6 +843,34 @@ const DEFS: &[Def] = &[
         k_bool,
         "Also serve the Vault-compatible API on this host and forward it to the desktop daemon.",
     )
+    .relay(),
+    def(
+        "relay.jobs_socket",
+        k_path,
+        "CI runner hosts: extra agent socket for job containers (only OIDC job tokens are accepted). Needs its own directory.",
+    )
+    .null("off")
+    .relay(),
+    def(
+        "relay.jobs_vault_socket",
+        k_path,
+        "CI runner hosts: extra Vault API socket for jobs and the GitLab runner (only tokens of an OIDC login work).",
+    )
+    .null("off")
+    .relay(),
+    def(
+        "relay.jobs_socket_group",
+        k_text,
+        "Group (name or numeric id) of the jobs sockets.",
+    )
+    .null("none (owner only)")
+    .relay(),
+    def(
+        "relay.jobs_socket_mode",
+        k_jobs_mode,
+        "Mode of the jobs sockets: with a group 0660 lets the group in, 0666 every local user (only OIDC job tokens work on them anyway).",
+    )
+    .null("0660")
     .relay(),
 ];
 

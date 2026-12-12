@@ -78,7 +78,16 @@ impl RelayHello {
                 o.as_deref()
                     .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
             };
-            if long(&r.forward) || long(&r.desktop_id) || long(&r.mapping) || long(&r.client_addr) {
+            let bad_container = r.container.as_deref().is_some_and(|c| {
+                c.is_empty() || c.len() > 64 || !c.chars().all(|ch| ch.is_ascii_hexdigit())
+            });
+            if long(&r.forward)
+                || long(&r.desktop_id)
+                || long(&r.mapping)
+                || long(&r.client_addr)
+                || long(&r.listener)
+                || bad_container
+            {
                 return Err("invalid reported route".into());
             }
         }

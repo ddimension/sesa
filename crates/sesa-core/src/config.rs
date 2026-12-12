@@ -48,6 +48,8 @@ pub enum ConfigError {
     BadVaultApi(String),
     #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
     BadSharedMaxGrant,
+    #[error("[relay] {0}")]
+    BadRelay(String),
     #[error("[hub] {0}")]
     BadHub(String),
     #[error("[oidc] {0}")]
@@ -730,6 +732,28 @@ pub struct RelayConfig {
     /// `vault.sock` next to the local socket) and forward it to the desktop daemon (ADR 0026).
     /// Opt-in, default off.
     pub vault_api: bool,
+    /// RELAY side (CI runner hosts, ADR 0030): an extra agent socket for job containers. Only
+    /// `ClientAuth::Oidc` hellos are accepted on it (no bearer token, no key, no approver).
+    /// It must live in its own directory (that directory is mounted into the job containers).
+    pub jobs_socket: Option<PathBuf>,
+    /// RELAY side (ADR 0030): an extra Vault API socket for jobs and for the GitLab runner
+    /// (`secrets: vault:`). Only tokens issued by an OIDC login work on it.
+    pub jobs_vault_socket: Option<PathBuf>,
+    /// RELAY side: group of the jobs sockets (name from `/etc/group` or a numeric id); with it the
+    /// sockets are group-accessible, `jobs_socket_mode` decides how.
+    pub jobs_socket_group: Option<String>,
+    /// RELAY side: octal mode of the jobs sockets, `0600`..`0666` (default `0660`).
+    pub jobs_socket_mode: Option<String>,
+}
+
+/// Default `[relay] jobs_socket_mode`.
+pub const DEFAULT_JOBS_SOCKET_MODE: u32 = 0o660;
+
+/// Group of a jobs socket: a numeric id or a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobsGroup {
+    Gid(u32),
+    Name(String),
 }
 
 /// Default of `[relay] shared_max_grant`.
@@ -738,6 +762,64 @@ pub const DEFAULT_SHARED_MAX_GRANT_SECS: u64 = 15 * 60;
 pub const MAX_SHARED_MAX_GRANT_SECS: u64 = 3600;
 
 impl RelayConfig {
+    /// `jobs_socket_group` as a numeric id or a name.
+    pub fn jobs_group(&self) -> Option<JobsGroup> {
+        let g = self.jobs_socket_group.as_deref()?;
+        Some(
+            g.parse::<u32>()
+                .map_or_else(|_| JobsGroup::Name(g.to_owned()), JobsGroup::Gid),
+        )
+    }
+
+    /// `jobs_socket_mode` (default 0660).
+    pub fn jobs_mode(&self) -> Result<u32, ConfigError> {
+        let bad = || {
+            ConfigError::BadRelay(
+                "jobs_socket_mode must be an octal mode between 0600 and 0666 (for example \"0660\")"
+                    .into(),
+            )
+        };
+        let Some(t) = self.jobs_socket_mode.as_deref() else {
+            return Ok(DEFAULT_JOBS_SOCKET_MODE);
+        };
+        let m = u32::from_str_radix(t.trim(), 8).map_err(|_| bad())?;
+        if m & 0o600 != 0o600 || m & !0o666 != 0 {
+            return Err(bad());
+        }
+        Ok(m)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        for (k, p) in [
+            ("jobs_socket", &self.jobs_socket),
+            ("jobs_vault_socket", &self.jobs_vault_socket),
+        ] {
+            if let Some(p) = p
+                && (!p.is_absolute() || p.file_name().is_none())
+            {
+                return Err(ConfigError::BadRelay(format!(
+                    "{k} must be an absolute path"
+                )));
+            }
+        }
+        if let (Some(a), Some(b)) = (&self.jobs_socket, &self.jobs_vault_socket)
+            && a == b
+        {
+            return Err(ConfigError::BadRelay(
+                "jobs_socket and jobs_vault_socket must be different files".into(),
+            ));
+        }
+        if let Some(g) = &self.jobs_socket_group
+            && !(g.parse::<u32>().is_ok() || crate::hub::valid_group_name(g))
+        {
+            return Err(ConfigError::BadRelay(format!(
+                "invalid jobs_socket_group `{g}`"
+            )));
+        }
+        self.jobs_mode()?;
+        Ok(())
+    }
+
     /// True if this section makes the host a relay: any section except one that sets only the
     /// laptop-side `shared_max_grant`.
     pub fn is_relay_mode(&self) -> bool {
@@ -1184,6 +1266,9 @@ impl Config {
         self.shared_max_grant_secs()?;
         self.vault_api.validate()?;
         self.oidc.validate()?;
+        if let Some(r) = &self.relay {
+            r.validate()?;
+        }
         if let Some(h) = &self.hub {
             h.validate()?;
         }
@@ -1472,6 +1557,41 @@ url = "http://b.example"
         // no relay section: no relay agent, whatever `[ssh_agent]` says
         let c = Config::from_toml_str("[ssh_agent]\nenabled = true\n").unwrap();
         assert_eq!(c.relay_ssh_socket(sock), None);
+    }
+
+    #[test]
+    fn relay_jobs_sockets() {
+        let c = Config::from_toml_str(
+            "[relay]\njobs_socket = \"/run/sesa-jobs/agent.sock\"\njobs_vault_socket = \"/run/sesa-jobs/vault.sock\"\njobs_socket_group = \"gitlab-jobs\"\njobs_socket_mode = \"0660\"\n",
+        )
+        .unwrap();
+        assert!(c.is_relay());
+        let r = c.relay.as_ref().unwrap();
+        assert_eq!(r.jobs_mode().unwrap(), 0o660);
+        assert_eq!(r.jobs_group(), Some(JobsGroup::Name("gitlab-jobs".into())));
+        let n = Config::from_toml_str("[relay]\njobs_socket_group = \"1234\"\n").unwrap();
+        assert_eq!(
+            n.relay.as_ref().unwrap().jobs_group(),
+            Some(JobsGroup::Gid(1234))
+        );
+        assert_eq!(
+            n.relay.as_ref().unwrap().jobs_mode().unwrap(),
+            DEFAULT_JOBS_SOCKET_MODE
+        );
+        for bad in [
+            "jobs_socket = \"agent.sock\"",
+            "jobs_socket = \"/a/s\"\njobs_vault_socket = \"/a/s\"",
+            "jobs_socket_mode = \"0777\"",
+            "jobs_socket_mode = \"rw\"",
+            "jobs_socket_group = \"a b\"",
+            "jobs_socket_group = \"-x\"",
+        ] {
+            assert!(
+                Config::from_toml_str(&format!("[relay]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Config::from_toml_str("[relay]\njobs_socket_mode = \"0666\"\n").is_ok());
     }
 
     #[test]

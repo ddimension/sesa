@@ -24,6 +24,11 @@ pub async fn run(ctx: &Ctx, cmd: VaultCmd) -> Res<u8> {
 
 /// `(enabled, socket, relay host)` from the configuration; works without a running daemon.
 pub fn endpoint(ctx: &Ctx) -> Res<(bool, PathBuf, bool)> {
+    // Job containers of a CI runner host have no configuration file: the runner sets the path of
+    // the jobs Vault API socket (ADR 0030).
+    if let Some(p) = std::env::var_os("SESA_VAULT_SOCKET").filter(|p| !p.is_empty()) {
+        return Ok((true, PathBuf::from(p), true));
+    }
     let cfg = ConfigFile::load(&ctx.paths.config_file)?.config()?;
     if cfg.is_relay() {
         let s = cfg.relay_vault_socket(&ctx.paths.socket);

@@ -1226,6 +1226,84 @@
       "guard_key": "relay.vault_api",
       "restart": false,
       "relay_only": true
+    },
+    {
+      "key": "relay.jobs_socket",
+      "section": "relay",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "off",
+      "unit": null,
+      "help": "CI runner hosts: extra agent socket for job containers (only OIDC job tokens are accepted). Needs its own directory.",
+      "guarded": true,
+      "guard_key": "relay.jobs_socket",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.jobs_vault_socket",
+      "section": "relay",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "off",
+      "unit": null,
+      "help": "CI runner hosts: extra Vault API socket for jobs and the GitLab runner (only tokens of an OIDC login work).",
+      "guarded": true,
+      "guard_key": "relay.jobs_vault_socket",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.jobs_socket_group",
+      "section": "relay",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "none (owner only)",
+      "unit": null,
+      "help": "Group (name or numeric id) of the jobs sockets.",
+      "guarded": true,
+      "guard_key": "relay.jobs_socket_group",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.jobs_socket_mode",
+      "section": "relay",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "0660",
+            "help": "owner and group"
+          },
+          {
+            "value": "0600",
+            "help": "the relay user only"
+          },
+          {
+            "value": "0666",
+            "help": "every local user"
+          }
+        ]
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "0660",
+      "unit": null,
+      "help": "Mode of the jobs sockets: with a group 0660 lets the group in, 0666 every local user (only OIDC job tokens work on them anyway).",
+      "guarded": true,
+      "guard_key": "relay.jobs_socket_mode",
+      "restart": false,
+      "relay_only": true
     }
   ]
 }

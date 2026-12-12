@@ -123,6 +123,12 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # upstream = "/run/user/1001/sesa/upstream.sock"   # legacy single forward / explicit choice
 # shared_max_grant = "15m"   # LAPTOP side: longest grant through a `shared` relay (once..1h, default 15m)
 # host = "build-1"                                  # name shown in approvals; default: system host name
+# GitLab runner host with the docker executor (H4b, ADR 0030, docs/integration/gitlab-runner.md): sockets for job
+# containers in their OWN directory; only OIDC job tokens work on them. Guarded. Then: `sesa integrate gitlab-runner`.
+# jobs_socket = "/run/sesa-jobs/agent.sock"         # agent socket (`sesa run --oidc-token-env`)
+# jobs_vault_socket = "/run/sesa-jobs/vault.sock"   # Vault API socket (Terraform in jobs, GitLab `secrets: vault:`)
+# jobs_socket_group = "sesa-jobs"                   # name or numeric gid; the relay user must be a member
+# jobs_socket_mode = "0660"                         # 0600 | 0660 (default) | 0666
 
 # Hub mode on a SERVER (ADR 0027, docs/integration/hub.md). Present = `sesad --hub`: headless, starts
 # locked, no inbound port; the hub opens an outbound `ssh -N -R` to every gateway (a host that runs

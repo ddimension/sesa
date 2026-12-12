@@ -269,6 +269,38 @@ async fn trust_text(up: &Path, key: &AgentKey, ident: &(String, String, String))
     }
 }
 
+/// What `sesa integrate gitlab-runner` checks about the relay of this host.
+pub(crate) struct Summary {
+    /// `sesad --relay` answers on its socket.
+    pub running: bool,
+    /// Forwards (hub tunnels) that are live.
+    pub live: usize,
+    /// Live forwards whose desktop this relay is paired with.
+    pub paired: usize,
+}
+
+pub(crate) async fn summary(ctx: &Ctx) -> Summary {
+    let cfg_dir = ctx.config_dir();
+    let mut s = Summary {
+        running: sesa_client::daemon::reachable(&ctx.paths.socket).await,
+        live: 0,
+        paired: 0,
+    };
+    for f in forwards(ctx) {
+        if !is_live(&f).await {
+            continue;
+        }
+        s.live += 1;
+        if let Some((id, _)) = desktop_of(&f).await
+            && let Some(kp) = forward::relay_key_path(&cfg_dir, &id).filter(|p| p.exists())
+            && key_info(&kp).1.is_some()
+        {
+            s.paired += 1;
+        }
+    }
+    s
+}
+
 async fn status(ctx: &Ctx) -> Res<u8> {
     let cfg_dir = ctx.config_dir();
     let ident = identity(ctx);

@@ -18,7 +18,7 @@ use rsa::traits::PublicKeyParts;
 use serde_json::{Value, json};
 use sesa_backend::mock::MockItem;
 use sesa_core::duration::GrantDuration;
-use sesa_core::ids::AccountId;
+use sesa_core::ids::{AccountId, AgentId};
 use sesa_core::model::{AuditKind, Bindings, RelayInfo, RelayTrust};
 use sesa_core::oidc::ClaimConstraint;
 use sesa_core::selector::FieldSelector;
@@ -897,21 +897,25 @@ async fn vault_jwt_login_returns_a_token_bound_to_the_workload() {
 
 // ----------------------------------------------------------------------------------- relay
 
-#[tokio::test]
-async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
-    let stub = Stub::start().await;
-    let (h, mut ap) = start(&stub, "").await;
-    let dir = tempfile::tempdir().unwrap();
+/// A relay paired with the desktop as `shared` (a runner host). `configure` adjusts the options
+/// before it starts.
+async fn shared_relay(
+    h: &H,
+    ap: &mut Client,
+    dir: &std::path::Path,
+    configure: impl FnOnce(&mut RelayOptions),
+) -> (Relay, AgentId) {
     let key = SigningKey::from_bytes(&[9u8; 32]);
     let mut opts = RelayOptions::new(
-        dir.path().join("run/sesad.sock"),
+        dir.join("run/sesad.sock"),
         h.daemon.socket_path().to_owned(),
-        dir.path().to_owned(),
+        dir.to_owned(),
         "runner-1".into(),
         "gitlab-runner".into(),
         "machine-9".into(),
     );
-    opts.forward_dir = dir.path().join("fwd");
+    opts.forward_dir = dir.join("fwd");
+    configure(&mut opts);
     let relay = Relay::start(opts).await.unwrap();
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
@@ -963,7 +967,7 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
     };
     {
         use std::os::unix::fs::PermissionsExt;
-        let path = dir.path().join("relay.key");
+        let path = dir.join("relay.key");
         std::fs::write(
             &path,
             format!("{}\nagent_id: {agent_id}\n", B64.encode(key.to_bytes())),
@@ -971,6 +975,15 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    (relay, agent_id)
+}
+
+#[tokio::test]
+async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
+    let stub = Stub::start().await;
+    let (h, mut ap) = start(&stub, "").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (relay, _) = shared_relay(&h, &mut ap, dir.path(), |_| {}).await;
     // a CI job connects to the relay socket with its token
     let now = now_ts(&h);
     let (mut c, pend) = pair_on(
@@ -1003,4 +1016,194 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
     assert!(granted(
         &c2.access("switch", "SW_PASS=password", false).await
     ));
+}
+
+// ------------------------------------------------------------------- jobs sockets (ADR 0030)
+
+#[tokio::test]
+async fn jobs_sockets_serve_oidc_job_tokens_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = Stub::start().await;
+    let (h, mut ap) = start(&stub, "").await;
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = dir.path().join("jobs");
+    let (j_agent, j_vault) = (jobs.join("agent.sock"), jobs.join("vault.sock"));
+    let (a, v) = (j_agent.clone(), j_vault.clone());
+    let (relay, agent_id) = shared_relay(&h, &mut ap, dir.path(), move |o| {
+        o.jobs_socket = Some(a);
+        o.jobs_vault_socket = Some(v);
+    })
+    .await;
+    assert_eq!(
+        relay.jobs_socket_paths(),
+        [j_agent.clone(), j_vault.clone()]
+    );
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&j_agent), 0o660);
+    assert_eq!(mode(&jobs), 0o750);
+    // the normal socket stays private (0600)
+    assert_eq!(mode(relay.socket_path()), 0o600);
+
+    // bearer token, approver secret, key and pairing hellos are refused on the jobs socket
+    for auth in [
+        ClientAuth::AgentToken {
+            token: SecretValue::new("sesa_dummy-token-never-valid"),
+        },
+        ClientAuth::Approver {
+            secret: SecretValue::new("dummy-approver-secret"),
+        },
+        ClientAuth::Ed25519 {
+            agent_id: AgentId::new(),
+        },
+        ClientAuth::Pairing {
+            display_name: "evil".into(),
+        },
+    ] {
+        let (_c, reply) = Client::connect(&j_agent, auth).await;
+        let HelloReply::Rejected { code, message } = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(code, ErrorCode::Unauthorized);
+        assert!(message.contains("CI job tokens only"), "{message}");
+    }
+    // an OIDC hello works, is marked as coming in on the jobs listener and reaches the approver
+    let now = now_ts(&h);
+    let (mut c, pend) = pair_on(&j_agent, &mut ap, Tok::new(&stub.base, now).build()).await;
+    let route = pend
+        .caller
+        .relay
+        .as_ref()
+        .and_then(|r| r.route.as_ref())
+        .expect("route");
+    assert_eq!(route.listener.as_deref(), Some("jobs"));
+    assert!(pend.caller.relay.as_ref().unwrap().is_jobs_listener());
+    let Response::AccessPending { request_id } =
+        c.access("switch", "SW_PASS=password", false).await
+    else {
+        panic!()
+    };
+    let p = next_access(&mut ap).await;
+    assert_eq!(
+        decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await,
+        Response::Ok
+    );
+    assert!(granted(&c.call(Request::WaitDecision { request_id }).await));
+
+    // the Vault API socket of the jobs: jwt login works and the token reads the lease
+    let login = json!({"role": "gitlab", "jwt": Tok::new(&stub.base, now).build()}).to_string();
+    let mut http = unix(&j_vault).await;
+    let (st, body) = http
+        .req("POST", "v1/auth/jwt/login", None, Some(&login))
+        .await;
+    assert_eq!(st, 200, "{body}");
+    let tok = body["auth"]["client_token"].as_str().unwrap().to_owned();
+    let (st, _) = http
+        .req("GET", "v1/auth/token/lookup-self", Some(&tok), None)
+        .await;
+    assert_eq!(st, 200);
+
+    // the daemon does not rely on the relay: a signed hello of the jobs listener followed by a
+    // bearer-token hello is refused by the daemon itself
+    let key = SigningKey::from_bytes(&[9u8; 32]);
+    let mut rh = RelayHello {
+        relay_host: "runner-1".into(),
+        relay_user: "gitlab-runner".into(),
+        relay_machine_id: "machine-9".into(),
+        relay_socket_inode: 1,
+        peer: RelayPeer {
+            pid: 4242,
+            uid: 1000,
+            exe: None,
+            cmdline: Vec::new(),
+            cwd: None,
+            chain: Vec::new(),
+            project: None,
+        },
+        route: Some(sesa_core::model::ReportedRoute {
+            listener: Some("jobs".into()),
+            ..Default::default()
+        }),
+    };
+    for (listener, want_refused) in [(Some("jobs"), true), (None, false)] {
+        rh.route.as_mut().unwrap().listener = listener.map(str::to_owned);
+        let s = UnixStream::connect(h.daemon.socket_path()).await.unwrap();
+        let (mut rd, mut wr) = s.into_split();
+        write_frame(
+            &mut wr,
+            &ClientHello {
+                version: PROTOCOL_VERSION,
+                client: ClientKind::Relay,
+                auth: ClientAuth::Relay {
+                    relay_id: agent_id,
+                    hello: rh.clone(),
+                },
+                hints: None,
+            },
+        )
+        .await
+        .unwrap();
+        let HelloReply::Challenge { challenge, .. } = read_frame(&mut rd).await.unwrap() else {
+            panic!("challenge")
+        };
+        let ch = B64.decode(challenge).unwrap();
+        use ed25519_dalek::Signer as _;
+        let signature = B64.encode(key.sign(&relay_message(&ch, &rh)).to_bytes());
+        write_frame(&mut wr, &ClientProof { signature })
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_frame::<_, HelloReply>(&mut rd).await.unwrap(),
+            HelloReply::Accepted(_)
+        ));
+        write_frame(
+            &mut wr,
+            &ClientHello {
+                version: PROTOCOL_VERSION,
+                client: ClientKind::Cli,
+                auth: ClientAuth::AgentToken {
+                    token: SecretValue::new("sesa_dummy-token-never-valid"),
+                },
+                hints: None,
+            },
+        )
+        .await
+        .unwrap();
+        let reply: HelloReply = read_frame(&mut rd).await.unwrap();
+        let HelloReply::Rejected { code, message } = reply else {
+            panic!("{reply:?}")
+        };
+        // on the jobs listener the daemon refuses the kind of hello; elsewhere the token is
+        // simply not a valid one
+        assert_eq!(
+            message.contains("accepts CI job tokens only"),
+            want_refused,
+            "{code:?} {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn jobs_socket_needs_its_own_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = RelayOptions::new(
+        dir.path().join("run/sesad.sock"),
+        dir.path().join("run/upstream.sock"),
+        dir.path().to_owned(),
+        "runner-1".into(),
+        "gitlab-runner".into(),
+        "machine-9".into(),
+    );
+    opts.forward_dir = dir.path().join("fwd");
+    // next to the normal socket: that directory would be mounted into the job containers
+    opts.jobs_socket = Some(dir.path().join("run/jobs.sock"));
+    // a group that does not exist: the sockets stay closed
+    opts.jobs_vault_socket = Some(dir.path().join("jobs/vault.sock"));
+    opts.jobs_group = Some(sesa_core::config::JobsGroup::Name(
+        "no-such-group-sesa-test".into(),
+    ));
+    let relay = Relay::start(opts).await.unwrap();
+    assert!(relay.jobs_socket_paths().is_empty());
+    assert!(!dir.path().join("run/jobs.sock").exists());
+    assert!(!dir.path().join("jobs/vault.sock").exists());
+    relay.shutdown().await;
 }

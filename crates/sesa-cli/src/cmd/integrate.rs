@@ -20,6 +20,7 @@ pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
             super::docker_cmd::run(ctx, DockerCmd::Setup(a)).await
         }
         (false, Some(IntegrateCmd::Git(a))) => super::git_cmd::run(ctx, GitCmd::Setup(a)),
+        (false, Some(IntegrateCmd::GitlabRunner(a))) => super::gitlab_runner::run(ctx, &a).await,
     }
 }
 
@@ -29,6 +30,9 @@ fn list_integrations() {
     );
     println!("docker      registry logins through docker-credential-sesa (= `sesa docker setup`)");
     println!("git         git credential helper (= `sesa git setup`)");
+    println!(
+        "gitlab-runner  runner host (docker executor): jobs socket and sesa binary in the job containers, .gitlab-ci.yml snippets"
+    );
 }
 
 /// The managed Terraform/OpenTofu file. It has no `address`: the provider takes `VAULT_ADDR`

@@ -27,7 +27,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer, SigningKey};
 use sesa_core::ids::AgentId;
-use sesa_core::model::{RelayTrust, ReportedRoute};
+use sesa_core::model::{LISTENER_JOBS, RelayTrust, ReportedRoute};
 use sesa_ipc::forward::{self, ProcEnv, RealProcEnv};
 use sesa_ipc::peer::{PeerCred, ProcessInfo, process_chain};
 use sesa_ipc::proto::{
@@ -72,6 +72,15 @@ pub struct RelayOptions {
     pub vault_socket: Option<PathBuf>,
     /// Opt-in loopback listener of the relay's Vault API.
     pub vault_tcp: Option<std::net::SocketAddr>,
+    /// Agent socket for CI job containers (ADR 0030): OIDC hellos only, any uid that the mode
+    /// and group of the socket let in.
+    pub jobs_socket: Option<PathBuf>,
+    /// Vault API socket for CI jobs and the GitLab runner (ADR 0030).
+    pub jobs_vault_socket: Option<PathBuf>,
+    /// Group of the jobs sockets (name or numeric id).
+    pub jobs_group: Option<sesa_core::config::JobsGroup>,
+    /// Mode of the jobs sockets.
+    pub jobs_mode: u32,
     /// `/proc` and socket access of the session mapping (replaced in tests).
     pub env: Arc<dyn ProcEnv + Send + Sync>,
 }
@@ -98,6 +107,10 @@ impl RelayOptions {
             ssh_socket: None,
             vault_socket: None,
             vault_tcp: None,
+            jobs_socket: None,
+            jobs_vault_socket: None,
+            jobs_group: None,
+            jobs_mode: sesa_core::config::DEFAULT_JOBS_SOCKET_MODE,
             env: Arc::new(RealProcEnv),
         }
     }
@@ -169,6 +182,9 @@ pub struct Relay {
     task: tokio::task::JoinHandle<()>,
     ssh_task: Option<tokio::task::JoinHandle<()>>,
     vault_tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Jobs sockets (ADR 0030) that are open, and their tasks.
+    jobs_sockets: Vec<PathBuf>,
+    jobs_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Relay {
@@ -205,6 +221,29 @@ impl Relay {
             },
             _ => None,
         };
+        // The jobs sockets (ADR 0030): an unusable one is reported and left out, the relay stays up.
+        let mut jobs_listeners: Vec<(PathBuf, UnixListener, bool)> = Vec::new();
+        let jobs_wanted = [(&opts.jobs_socket, false), (&opts.jobs_vault_socket, true)];
+        if jobs_wanted.iter().any(|(p, _)| p.is_some()) {
+            match jobs_gid(opts.jobs_group.as_ref()) {
+                Ok(gid) => {
+                    for (path, vault) in jobs_wanted {
+                        let Some(path) = path else { continue };
+                        match bind_jobs(path, &opts.socket, opts.jobs_mode, gid).await {
+                            Ok(l) => {
+                                tracing::info!(socket = %path.display(), vault, mode = format!("{:o}", opts.jobs_mode), "relay jobs socket open (OIDC job tokens only)");
+                                jobs_listeners.push((path.clone(), l, vault));
+                            }
+                            Err(e) => tracing::error!(
+                                "relay: cannot open the jobs socket {}: {e}",
+                                path.display()
+                            ),
+                        }
+                    }
+                }
+                Err(e) => tracing::error!("relay: jobs sockets stay closed: {e}"),
+            }
+        }
         let shared = Arc::new(Shared {
             opts,
             inode,
@@ -228,6 +267,17 @@ impl Relay {
                 shutdown_rx.clone(),
             )));
         }
+        let mut jobs_sockets = Vec::new();
+        let mut jobs_tasks = Vec::new();
+        for (path, l, vault) in jobs_listeners {
+            jobs_sockets.push(path);
+            jobs_tasks.push(tokio::spawn(serve_jobs(
+                shared.clone(),
+                l,
+                vault,
+                shutdown_rx.clone(),
+            )));
+        }
         let task = tokio::spawn(serve(shared, listener, shutdown_rx));
         Ok(Self {
             socket,
@@ -237,6 +287,8 @@ impl Relay {
             task,
             ssh_task,
             vault_tasks,
+            jobs_sockets,
+            jobs_tasks,
         })
     }
 
@@ -254,6 +306,11 @@ impl Relay {
         &self.socket
     }
 
+    /// Jobs sockets (agent, Vault API) that are open (ADR 0030).
+    pub fn jobs_socket_paths(&self) -> &[PathBuf] {
+        &self.jobs_sockets
+    }
+
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         self.task.abort();
@@ -268,6 +325,12 @@ impl Relay {
             t.abort();
         }
         if let Some(p) = &self.vault_socket {
+            let _ = std::fs::remove_file(p);
+        }
+        for t in &self.jobs_tasks {
+            t.abort();
+        }
+        for p in &self.jobs_sockets {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -733,6 +796,7 @@ async fn open_upstream(
     sel: &Selected,
     mut hello: RelayHello,
     client_addr: Option<String>,
+    listener: Option<&str>,
 ) -> std::result::Result<UnixStream, (ErrorCode, String)> {
     let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
     let Some((desktop_id, desktop_name)) = shared.desktop(&sel.path).await else {
@@ -744,6 +808,8 @@ async fn open_upstream(
         mapping: Some(sel.mapping.to_owned()),
         sshd_pid: sel.sshd_pid,
         client_addr,
+        container: container_of(hello.peer.pid),
+        listener: listener.map(str::to_owned),
     });
     let Some((key, legacy)) = shared.key_for(&desktop_id) else {
         return Err(unavailable(&format!(
@@ -778,6 +844,25 @@ fn client_addr(ssh_connection: Option<&str>) -> Option<String> {
 }
 
 async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
+    forward_conn(shared, agent, peer, false).await;
+}
+
+/// Why a connection to a jobs socket is refused, `None` if its first frame is an OIDC hello.
+fn jobs_refusal(first: &[u8]) -> Option<&'static str> {
+    match serde_json::from_slice::<ClientHello>(first) {
+        Ok(h) if matches!(h.auth, ClientAuth::Oidc { .. }) => None,
+        Ok(_) => Some(JOBS_ONLY_OIDC),
+        Err(_) => Some("not a sesa client hello"),
+    }
+}
+
+/// Answer to a hello of another kind on a jobs socket.
+pub const JOBS_ONLY_OIDC: &str = "this socket accepts CI job tokens only (`sesa run --oidc-token-env VAR`); bearer tokens, keys and the approver role are not available here";
+
+/// Forwards one agent connection. `jobs`: the connection came in on a jobs socket (ADR 0030):
+/// only an OIDC hello is accepted, hints (an explicit upstream) are ignored, and the daemon is
+/// told which listener it was.
+async fn forward_conn(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred, jobs: bool) {
     let mut agent = agent;
     // The agent's hello is read first: it may carry hints (SESA_UPSTREAM); it is forwarded
     // unchanged once the upstream accepted the relay.
@@ -790,7 +875,28 @@ async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
         Ok(Ok(f)) => f,
         _ => return,
     };
-    let hints: HelloHints = serde_json::from_slice(&first).unwrap_or_default();
+    if jobs && let Some(message) = jobs_refusal(&first) {
+        zeroize::Zeroize::zeroize(&mut first);
+        tracing::info!(
+            pid = peer.pid,
+            uid = peer.uid,
+            "relay jobs socket: {message}"
+        );
+        let (_rd, mut wr) = agent.split();
+        let _ = write_frame(
+            &mut wr,
+            &HelloReply::Rejected {
+                code: ErrorCode::Unauthorized,
+                message: message.to_owned(),
+            },
+        )
+        .await;
+        return;
+    }
+    let mut hints: HelloHints = serde_json::from_slice(&first).unwrap_or_default();
+    if jobs {
+        hints.hints = None;
+    }
     let pid = peer.pid;
     let chain = tokio::task::spawn_blocking(move || process_chain(pid))
         .await
@@ -804,7 +910,7 @@ async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
                 .as_ref()
                 .and_then(|h| h.ssh_connection.as_deref()),
         );
-        open_upstream(&shared, &sel, hello, addr).await
+        open_upstream(&shared, &sel, hello, addr, jobs.then_some(LISTENER_JOBS)).await
     }
     .await;
     match result {
@@ -864,7 +970,7 @@ async fn open_ssh_upstream(
     // single personal desktop decide (ADR 0018).
     let sel = shared.select(None, peer.pid).await?;
     let hello = shared.hello(Some(peer_info(peer.pid, peer.uid, chain)), None);
-    let mut up = open_upstream(shared, &sel, hello, None).await?;
+    let mut up = open_upstream(shared, &sel, hello, None, None).await?;
     let step = async {
         write_frame(
             &mut up,
@@ -940,7 +1046,7 @@ async fn serve_vault_unix(
                             let chain = tokio::task::spawn_blocking(move || process_chain(pid))
                                 .await
                                 .unwrap_or_default();
-                            forward_vault(shared, stream, peer.pid, peer.uid, chain).await;
+                            forward_vault(shared, stream, peer.pid, peer.uid, chain, false).await;
                         });
                     }
                     Ok(peer) => tracing::warn!(uid = peer.uid, "relay Vault API: rejecting a different uid"),
@@ -977,7 +1083,7 @@ async fn serve_vault_tcp(
                         cwd: None,
                         start_time_ticks: 0,
                     }];
-                    tokio::spawn(forward_vault(shared.clone(), stream, 0, hardening::own_uid(), chain));
+                    tokio::spawn(forward_vault(shared.clone(), stream, 0, hardening::own_uid(), chain, false));
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -995,13 +1101,14 @@ async fn open_vault_upstream(
     pid: u32,
     uid: u32,
     chain: &[ProcessInfo],
+    jobs: bool,
 ) -> std::result::Result<UnixStream, (ErrorCode, String)> {
     let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
     // An HTTP client cannot carry hints: session ancestry, the explicit upstream or the single
     // personal desktop decide (ADR 0018).
     let sel = shared.select(None, pid).await?;
     let hello = shared.hello(Some(peer_info(pid, uid, chain)), None);
-    let mut up = open_upstream(shared, &sel, hello, None).await?;
+    let mut up = open_upstream(shared, &sel, hello, None, jobs.then_some(LISTENER_JOBS)).await?;
     let step = async {
         write_frame(
             &mut up,
@@ -1036,11 +1143,12 @@ async fn forward_vault<S>(
     pid: u32,
     uid: u32,
     chain: Vec<ProcessInfo>,
+    jobs: bool,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     use crate::vault_api::http;
-    match open_vault_upstream(&shared, pid, uid, &chain).await {
+    match open_vault_upstream(&shared, pid, uid, &chain, jobs).await {
         Ok(mut up) => {
             // HTTP is passed on unchanged; the desktop parses it and enforces its limits.
             let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
@@ -1060,5 +1168,236 @@ async fn forward_vault<S>(
                 }
             }
         }
+    }
+}
+
+// -------------------------------------------------------------------- jobs sockets (ADR 0030)
+
+/// Numeric group id of the jobs sockets.
+fn jobs_gid(g: Option<&sesa_core::config::JobsGroup>) -> std::result::Result<Option<u32>, String> {
+    use sesa_core::config::JobsGroup;
+    match g {
+        None => Ok(None),
+        Some(JobsGroup::Gid(n)) => Ok(Some(*n)),
+        Some(JobsGroup::Name(n)) => crate::remote_approver::gid_of_group(n)
+            .map(Some)
+            .ok_or_else(|| format!("jobs_socket_group `{n}` does not exist in /etc/group")),
+    }
+}
+
+/// Directory mode that lets the same circle traverse that the socket mode lets connect.
+fn jobs_dir_mode(sock_mode: u32) -> u32 {
+    let mut m = 0o700;
+    if sock_mode & 0o060 != 0 {
+        m |= 0o050;
+    }
+    if sock_mode & 0o006 != 0 {
+        m |= 0o005;
+    }
+    m
+}
+
+/// Opens a jobs socket: its own directory (created with the matching mode), a stale socket is
+/// replaced only if nobody answers, then group and mode are applied. The socket directory is what
+/// the runner mounts into job containers, so it must not be the directory of the normal sockets.
+async fn bind_jobs(
+    path: &Path,
+    main_socket: &Path,
+    mode: u32,
+    gid: Option<u32>,
+) -> Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(dir) = path.parent() else {
+        return Err(Error::Other("the jobs socket has no directory".into()));
+    };
+    if Some(dir) == main_socket.parent() {
+        return Err(Error::Other(format!(
+            "the jobs socket must be in its own directory, not next to {}: that directory is mounted into job containers",
+            main_socket.display()
+        )));
+    }
+    if !dir.exists() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(jobs_dir_mode(mode)))?;
+        if let Some(g) = gid {
+            let _ = std::os::unix::fs::chown(dir, None, Some(g));
+        }
+    } else if let Ok(m) = std::fs::metadata(dir) {
+        let want = jobs_dir_mode(mode);
+        if m.permissions().mode() & want & 0o077 != want & 0o077 {
+            tracing::warn!(
+                "{} is not traversable by everyone the socket mode {:o} lets in (needs {:o})",
+                dir.display(),
+                mode,
+                want
+            );
+        }
+    }
+    if path.exists() {
+        if UnixStream::connect(path).await.is_ok() {
+            return Err(Error::Other(format!(
+                "something already answers on {}",
+                path.display()
+            )));
+        }
+        std::fs::remove_file(path)?;
+    }
+    let l = UnixListener::bind(path)?;
+    // Closed first; opened only after the group is in place.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    if let Some(g) = gid
+        && let Err(e) = std::os::unix::fs::chown(path, None, Some(g))
+    {
+        let _ = std::fs::remove_file(path);
+        return Err(Error::Other(format!(
+            "cannot give {} to group {g}: {e} (the relay user must be a member of it)",
+            path.display()
+        )));
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    Ok(l)
+}
+
+/// Accepts connections of a jobs socket. Every uid that the file mode lets connect is served:
+/// the protection is the OIDC token of the job, checked by the daemon, not the account.
+async fn serve_jobs(
+    shared: Arc<Shared>,
+    listener: UnixListener,
+    vault: bool,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            acc = listener.accept() => match acc {
+                Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+                    Ok(peer) => {
+                        let shared = shared.clone();
+                        if vault {
+                            tokio::spawn(async move {
+                                let pid = peer.pid;
+                                let chain = tokio::task::spawn_blocking(move || process_chain(pid))
+                                    .await
+                                    .unwrap_or_default();
+                                forward_vault(shared, stream, peer.pid, peer.uid, chain, true).await;
+                            });
+                        } else {
+                            tokio::spawn(forward_conn(shared, stream, peer, true));
+                        }
+                    }
+                    Err(e) => tracing::warn!("relay jobs socket: peer identification failed: {e}"),
+                },
+                Err(e) => {
+                    tracing::warn!("relay jobs socket: accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+}
+
+/// Container id (first 12 hex characters) from the text of `/proc/<pid>/cgroup`: the segment
+/// `docker-<id>.scope`, `/docker/<id>`, `cri-containerd-<id>.scope`, `crio-<id>.scope` or
+/// `libpod-<id>.scope`. Only what the kernel tells; no docker socket is involved.
+pub fn container_from_cgroup(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let path = line.splitn(3, ':').nth(2)?;
+        for seg in path.split('/') {
+            let seg = seg.strip_suffix(".scope").unwrap_or(seg);
+            let id = ["docker-", "cri-containerd-", "crio-", "libpod-"]
+                .iter()
+                .find_map(|p| seg.strip_prefix(p))
+                .unwrap_or(seg);
+            if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(id[..12].to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// Container the process runs in, if its cgroup path says so.
+fn container_of(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    container_from_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+}
+
+#[cfg(test)]
+mod jobs_tests {
+    use super::*;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn container_ids_from_cgroup_paths() {
+        for line in [
+            format!("0::/system.slice/docker-{ID}.scope"),
+            format!("12:cpu,cpuacct:/docker/{ID}"),
+            format!("0::/kubepods/burstable/pod1/cri-containerd-{ID}.scope"),
+            format!("0::/machine.slice/libpod-{ID}.scope/container"),
+            format!("0::/system.slice/crio-{ID}.scope"),
+        ] {
+            assert_eq!(
+                container_from_cgroup(&line).as_deref(),
+                Some("0123456789ab"),
+                "{line}"
+            );
+        }
+        for line in [
+            "0::/user.slice/user-1000.slice/session-3.scope",
+            "0::/system.slice/gitlab-runner.service",
+            "0::/",
+            "garbage",
+            "",
+        ] {
+            assert_eq!(container_from_cgroup(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn jobs_hello_must_be_oidc() {
+        use sesa_ipc::proto::SecretValue;
+        let hello = |auth| {
+            serde_json::to_vec(&ClientHello {
+                version: PROTOCOL_VERSION,
+                client: ClientKind::Cli,
+                auth,
+                hints: None,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            jobs_refusal(&hello(ClientAuth::Oidc {
+                jwt: SecretValue::new("a.b.c")
+            })),
+            None
+        );
+        for auth in [
+            ClientAuth::AgentToken {
+                token: SecretValue::new("sesa_x"),
+            },
+            ClientAuth::Approver {
+                secret: SecretValue::new("s"),
+            },
+            ClientAuth::Pairing {
+                display_name: "x".into(),
+            },
+            ClientAuth::Ed25519 {
+                agent_id: AgentId::new(),
+            },
+        ] {
+            assert_eq!(jobs_refusal(&hello(auth)), Some(JOBS_ONLY_OIDC));
+        }
+        assert!(jobs_refusal(b"{}").is_some());
+        assert!(jobs_refusal(b"not json").is_some());
+    }
+
+    #[test]
+    fn jobs_dir_modes() {
+        assert_eq!(jobs_dir_mode(0o660), 0o750);
+        assert_eq!(jobs_dir_mode(0o666), 0o755);
+        assert_eq!(jobs_dir_mode(0o600), 0o700);
     }
 }

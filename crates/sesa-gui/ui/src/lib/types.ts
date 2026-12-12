@@ -33,6 +33,8 @@ export interface ReportedRoute {
   mapping?: string | null;
   sshd_pid?: number | null;
   client_addr?: string | null;
+  container?: string | null;
+  listener?: string | null;
 }
 
 /** What a relay (`sesad --relay` on a remote host) tells about the caller; all of it is unverified. */

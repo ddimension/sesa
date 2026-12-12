@@ -368,7 +368,7 @@ impl Drop for LiveGuard {
 // The approver socket
 
 /// Numeric id of a group in `/etc/group`.
-fn gid_of_group(name: &str) -> Option<u32> {
+pub(crate) fn gid_of_group(name: &str) -> Option<u32> {
     std::fs::read_to_string("/etc/group")
         .ok()?
         .lines()

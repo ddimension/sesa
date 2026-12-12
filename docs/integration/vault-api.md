@@ -43,7 +43,7 @@ Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
 | Vault CLI (Go client) | documented (`VAULT_ADDR=unix:///path`), not run here (the Terraform provider's failure is in its own transport wrapper) |
 | OpenTofu 1.13.11 / Terraform `vault` provider (4.8, 5.0, 5.14) | does NOT work: `attempting to specify unix:// address with non-transport transport` (the provider wraps the HTTP transport). Use `sesa run --vault-tcp` (ephemeral loopback bridge, no daemon `tcp` needed); checked with OpenTofu + provider 5.14.0 against the real daemon, see [terraform](terraform.md). Terraform itself: not run |
 | Ansible `community.hashi_vault` (hvac / requests) | not supported: needs `tcp` |
-| GitLab runner `secrets: vault:` | the server side of the job is a GitLab server, needs a TCP-reachable URL; use the `jwt/login` of this API from the job instead ([GitLab CI](gitlab-ci.md)), H4b |
+| GitLab runner `secrets: vault:` | works with `VAULT_SERVER_URL=unix:///path/to/jobs-vault.sock`: the runner process on the host reads (openbao API client, accepts `unix://`; from the runner source, not run against a real runner), GitLab Premium/Ultimate; setup in [gitlab-runner.md](gitlab-runner.md) (H4b, [ADR 0030](../adr/0030-gitlab-runner-gateways.md)) |
 
 `tcp = "127.0.0.1:8200"` is an explicit opt-in: every local process can connect (the approval shows "tcp <peer> (process unknown)"), tokens still need approval. Never bind a non-loopback address (refused at load).
 
@@ -52,6 +52,9 @@ Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
 
 ## Remote hosts
 On a relay host set `[relay] vault_api = true` (and `[vault_api] enabled = true` on the desktop). The relay serves `vault.sock` next to its agent socket and forwards the HTTP bytes over the existing `ssh -R` upstream; approvals show the remote host, grants are bound to it (shared relays: once/short grants only). See [remote-ssh](remote-ssh.md). `sesa run --vault` and `sesa vault token` work on the relay host.
+
+## Jobs socket of a CI runner host (H4b)
+`[relay] jobs_vault_socket` makes a relay serve a second Vault API socket for CI jobs and the GitLab runner (own directory, group and mode from `jobs_socket_group` / `jobs_socket_mode`, [gitlab-runner.md](gitlab-runner.md)). On it only tokens that carry OIDC claims work (issued by `auth/jwt/login` or by a workload's `sesa vault token`/`sesa run --vault`); a token of a normal agent answers 403. `SESA_VAULT_SOCKET=<path>` tells `sesa run --vault` / `sesa vault token` (which otherwise read `[vault_api]` from `config.toml`) which socket to use, for job containers that have no configuration.
 
 ## Not supported
 Writes, KV v1, listing, dynamic secrets, namespaces, wrapping, child tokens, TLS.

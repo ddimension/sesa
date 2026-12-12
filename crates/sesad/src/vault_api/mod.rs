@@ -533,6 +533,16 @@ impl Inner {
         let Some((key, rec)) = self.vault_lookup(&token, conn.origin.as_deref()) else {
             return denied();
         };
+        // The jobs socket of a CI runner host (ADR 0030) serves tokens of an OIDC login only.
+        if rec.oidc.is_none()
+            && conn
+                .caller
+                .relay
+                .as_ref()
+                .is_some_and(|r| r.is_jobs_listener())
+        {
+            return denied();
+        }
         if let Some(rest) = path.strip_prefix("auth/") {
             return self.vault_auth_route(method, rest, &token, &key, &rec, req);
         }

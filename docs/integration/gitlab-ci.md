@@ -1,6 +1,6 @@
 # GitLab CI: secrets for jobs without a stored credential (H2)
 
-A GitLab job proves who it is with an OIDC token (`id_tokens:`), sesa validates it and asks a human to approve the first use. No secret is stored in GitLab or on the runner. Design: [ADR 0029](../adr/0029-oidc-workload-identity.md). The runner host is a gateway (`sesad --relay`), the hub holds the vault ([hub guide](hub.md)); H3 will turn the snippets below into a CI template.
+A GitLab job proves who it is with an OIDC token (`id_tokens:`), sesa validates it and asks a human to approve the first use. No secret is stored in GitLab or on the runner. Design: [ADR 0029](../adr/0029-oidc-workload-identity.md). The runner host is a gateway (`sesad --relay`), the hub holds the vault ([hub guide](hub.md)); H3 will turn the snippets below into a CI template. Runner host setup (jobs socket, mounts, `sesa integrate gitlab-runner`, `secrets: vault:`): [gitlab-runner.md](gitlab-runner.md).
 
 ## 1. Trust GitLab on the hub
 In `config.toml` of the hub (guarded: a new issuer is held until `sesa config accept`):
@@ -43,11 +43,11 @@ terraform:
     SESA_ID_TOKEN:
       aud: sesa
   variables:
-    VAULT_ADDR: "unix:///run/sesa/vault.sock"   # the gateway's Vault API socket; TCP-only tools: see vault-api.md
+    VAULT_ADDR: "unix:///run/sesa-jobs/vault.sock"   # the gateway's jobs Vault API socket (docker executor); TCP-only tools: `sesa run --vault-tcp`
     VAULT_CLIENT_TIMEOUT: "300"                 # the first login waits for the approval
   script:
     - |
-      export VAULT_TOKEN=$(curl -sS --unix-socket /run/sesa/vault.sock \
+      export VAULT_TOKEN=$(curl -sS --unix-socket /run/sesa-jobs/vault.sock \
         -H 'Content-Type: application/json' \
         -d "{\"role\":\"gitlab\",\"jwt\":\"$SESA_ID_TOKEN\"}" \
         http://sesa/v1/auth/jwt/login | jq -r .auth.client_token)
@@ -56,7 +56,9 @@ terraform:
 The token's TTL is at most `[vault_api] token_ttl` and at most the remaining validity of the id_token. Reading `sesa/data/...` is a normal access: the first read asks for an approval (or uses a grant whose claims match).
 
 ## 3. Docker executor
-The job runs in a container: the gateway's sockets must be visible in it. Mount the relay's Vault API or agent socket read-write into the job containers (runner `config.toml`: `volumes = ["/run/sesa:/run/sesa"]`) and set `SESA_SOCKET` / `VAULT_ADDR` accordingly; the sesa binary must be in the image (static build `linux-x86_64-musl`). Anything that can reach the socket can present a token, but only a valid token of a trusted issuer gets an identity. The tunnel between gateway and hub is the hub's job ([hub guide](hub.md)); the job needs no network access to the hub.
+The job runs in a container: a gateway socket must be visible in it. Do **not** mount the relay's normal sockets (they are private to the relay user and would give a job the identities of that account). The relay serves dedicated **jobs sockets** (`[relay] jobs_socket`, `jobs_vault_socket`, `jobs_socket_group`, `jobs_socket_mode`) that accept OIDC job tokens only; mount their directory **read-only**, add the socket group with `group_add`, set `SESA_SOCKET` (and `SESA_VAULT_SOCKET`) and mount the static `sesa` binary (`linux-x86_64-musl`). `sesa integrate gitlab-runner` proposes and applies exactly these changes to the runner's `config.toml` ([gitlab-runner.md](gitlab-runner.md), [ADR 0030](../adr/0030-gitlab-runner-gateways.md)). The tunnel between gateway and hub is the hub's job ([hub guide](hub.md)); the job needs no network access to the hub.
+
+GitLab's own `secrets: vault:` (Premium/Ultimate) is read by the **runner process on the host** and works over the jobs Vault socket with `VAULT_SERVER_URL=unix://...`; see [gitlab-runner.md](gitlab-runner.md#5-pattern-b-secrets-vault-gitlab-premiumultimate). The examples above (pattern A) work on every tier.
 
 ## 4. Approval and constraints
 The first token of an identity (`ci:gitlab:infra/switches`) opens a pairing approval on the hub (GUI of a remote approver, `sesa --hub NAME approve`) showing issuer, claims, gateway host and process chain. Afterwards each access asks as usual; the approval window proposes the constraints **`project_path`, `ref_protected`, `environment`** (those present in the token) pre-checked. Edit them (`*` and `?` globs, e.g. `ref=release/*`); grants can be changed later with `sesa grants edit ID --claim ref_protected=true`. A job whose claims do not match (for example a feature branch) does not get a silent denial but a new approval.

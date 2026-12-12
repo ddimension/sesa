@@ -502,6 +502,23 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             .await;
             return;
         }
+        // The jobs sockets of a CI runner host (ADR 0030) carry job identities only. The relay
+        // checks this itself; the daemon does not rely on it.
+        if caller.relay.as_ref().is_some_and(|r| r.is_jobs_listener())
+            && !matches!(hello.auth, ClientAuth::Oidc { .. } | ClientAuth::VaultApi)
+        {
+            tracing::warn!("jobs socket: refused a hello that is not an OIDC job token");
+            let _ = write_frame(
+                &mut wr,
+                &HelloReply::Rejected {
+                    code: ErrorCode::Forbidden,
+                    message: "the jobs socket of this gateway accepts CI job tokens only"
+                        .to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
     }
     if matches!(hello.auth, ClientAuth::SshAgent) {
         // Only behind a verified relay hello; the connection then speaks the ssh-agent protocol.

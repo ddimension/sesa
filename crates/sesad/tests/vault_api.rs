@@ -725,6 +725,8 @@ async fn relay_world(trust: RelayTrust) -> Remote {
     );
     opts.forward_dir = dir.path().join("fwd");
     opts.vault_socket = Some(dir.path().join("run/vault.sock"));
+    opts.jobs_vault_socket = Some(dir.path().join("jobs/vault.sock"));
+    opts.jobs_mode = 0o666;
     let relay = Relay::start(opts).await.unwrap();
     // pair the relay with the desktop
     let (mut p, _) = Client::connect(
@@ -838,6 +840,52 @@ async fn relay_forwards_the_vault_api_to_the_desktop() {
     let (st, v) = t.await.unwrap();
     assert_eq!(st, 200, "{v}");
     assert_eq!(data(&v)["password"], PW);
+}
+
+#[tokio::test]
+async fn jobs_vault_socket_refuses_tokens_that_do_not_come_from_an_oidc_login() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = relay_world(RelayTrust::Personal).await;
+    let jobs = r.relay.jobs_socket_paths().to_vec();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&jobs[0]), 0o666);
+    assert_eq!(mode(jobs[0].parent().unwrap()), 0o755);
+
+    // a token of a normal remote agent works on the normal relay socket ...
+    let (mut remote_agent, _) = Client::connect(
+        r.relay.socket_path(),
+        ClientAuth::AgentToken {
+            token: SecretValue::new(r.w.agent_token.clone()),
+        },
+    )
+    .await;
+    let (rtoken, _) = issue(&mut remote_agent, None).await;
+    let mut normal = unix(r.relay.vault_socket_path().unwrap()).await;
+    let (st, _) = normal
+        .req("GET", "v1/auth/token/lookup-self", Some(&rtoken), None)
+        .await;
+    assert_eq!(st, 200);
+    // ... and is refused on the jobs socket, which serves tokens of an OIDC login only
+    let mut http = unix(&jobs[0]).await;
+    let (st, v) = http
+        .req("GET", "v1/auth/token/lookup-self", Some(&rtoken), None)
+        .await;
+    assert_eq!(st, 403, "{v}");
+    let (st, _) = http.req("GET", ITEM_PATH, Some(&rtoken), None).await;
+    assert_eq!(st, 403);
+    // the unauthenticated endpoints and a (failing) login still answer
+    let (st, _) = http.req("GET", "v1/sys/health", None, None).await;
+    assert_eq!(st, 200);
+    let (st, _) = http
+        .req(
+            "POST",
+            "v1/auth/jwt/login",
+            None,
+            Some(r#"{"jwt":"a.b.c"}"#),
+        )
+        .await;
+    assert!(st == 400 || st == 403, "{st}");
 }
 
 #[tokio::test]

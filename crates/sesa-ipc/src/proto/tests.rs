@@ -1375,8 +1375,14 @@ fn relay_trust_and_route_additions_roundtrip_and_stay_compatible() {
         mapping: Some("session".into()),
         sshd_pid: Some(11),
         client_addr: Some("203.0.113.7".into()),
+        container: Some("0123456789ab".into()),
+        listener: Some("jobs".into()),
     });
     roundtrip(&routed);
+    assert!(routed.validate().is_ok());
+    let mut bad = routed.clone();
+    bad.route.as_mut().unwrap().container = Some("not hex".into());
+    assert!(bad.validate().is_err());
     assert_ne!(plain.canonical(), routed.canonical());
     assert!(
         !String::from_utf8(plain.canonical())

@@ -8,6 +8,7 @@ pub(crate) mod credhelper;
 mod daemon_cmd;
 mod docker_cmd;
 mod git_cmd;
+mod gitlab_runner;
 mod hub;
 mod inbox;
 mod inbox_bulk;

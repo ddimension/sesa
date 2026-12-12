@@ -458,7 +458,7 @@
         </section>
       {/if}
       {#if relay?.route}
-        <p class="muted note">Route (reported by relay, unverified): desktop {clean(relay.route.desktop_id ?? '?')}, mapping {clean(relay.route.mapping ?? '?')}{#if relay.route.sshd_pid}, sshd session {relay.route.sshd_pid}{/if}{#if relay.route.client_addr}, client {clean(relay.route.client_addr)}{/if}</p>
+        <p class="muted note">Route (reported by relay, unverified): desktop {clean(relay.route.desktop_id ?? '?')}, mapping {clean(relay.route.mapping ?? '?')}{#if relay.route.sshd_pid}, sshd session {relay.route.sshd_pid}{/if}{#if relay.route.client_addr}, client {clean(relay.route.client_addr)}{/if}{#if relay.route.container}, container {clean(relay.route.container)}{/if}{#if relay.route.listener === 'jobs'}, via the jobs socket{/if}</p>
       {/if}
       {#if relayPairing}
         <section class="card remotebox" aria-label="Relay pairing" role="note">

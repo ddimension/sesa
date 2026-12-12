@@ -30,6 +30,7 @@ for l in sys.stdin:
   # Relay test (P3.1): the Alpine sshd container is the "remote host". Our binaries are glibc, so
   # they are copied together with the host's loader and libraries and started through the loader.
   RELAY_ENV=()
+  JOBS_ENV=()
   if docker ps --format '{{.Names}}' | grep -qx sesa-testenv-sshd; then
     STAGE="$(mktemp -d "${TMPDIR:-/tmp}/sesa-relay-stage.XXXXXX")"
     mkdir -p "$STAGE/bin" "$STAGE/lib"
@@ -38,6 +39,24 @@ for l in sys.stdin:
     docker exec -u root sesa-testenv-sshd rm -rf /tmp/sesa-relay >/dev/null 2>&1
     if docker cp "$STAGE" sesa-testenv-sshd:/tmp/sesa-relay >/dev/null 2>&1 \
       && docker exec -u root sesa-testenv-sshd chown -R sesa:sesa /tmp/sesa-relay; then RELAY_ENV=(-e SESA_E2E_RELAY=1); fi
+    # CI runner host (H4b, ADR 0030): docker-in-docker is not available, so a "job container" is a process
+    # of another uid (sesajob) that has the jobs group as a SUPPLEMENTARY group (what `group_add` does) and
+    # its own copy of the sesa binary under /opt/sesa-job (world readable; the relay user's /tmp/sesa-relay
+    # is private). `sesa` may run commands as sesajob through sudo; no other privilege is added.
+    docker exec -u root sesa-testenv-sshd rm -rf /opt/sesa-job >/dev/null 2>&1
+    if [ -n "${RELAY_ENV[*]:-}" ] && docker cp "$STAGE" sesa-testenv-sshd:/opt/sesa-job >/dev/null 2>&1 \
+      && docker exec -u root sesa-testenv-sshd sh -c '
+           command -v sudo >/dev/null 2>&1 || apk add --no-cache sudo >/dev/null 2>&1
+           command -v sudo >/dev/null 2>&1 || exit 1
+           getent group sesa-jobs >/dev/null || addgroup -g 4300 sesa-jobs
+           id sesajob >/dev/null 2>&1 || adduser -D -u 4301 -s /bin/sh sesajob
+           addgroup sesajob sesa-jobs >/dev/null 2>&1 || true
+           addgroup sesa sesa-jobs >/dev/null 2>&1 || true
+           mkdir -p /etc/sudoers.d
+           echo "sesa ALL=(sesajob) NOPASSWD: ALL" > /etc/sudoers.d/sesa-e2e && chmod 440 /etc/sudoers.d/sesa-e2e
+           chmod -R a+rX /opt/sesa-job
+           printf "%s\n" "#!/bin/sh" "exec /opt/sesa-job/lib/ld-linux-x86-64.so.2 --library-path /opt/sesa-job/lib /opt/sesa-job/bin/sesa \"\$@\"" > /opt/sesa-job/run
+           chmod 755 /opt/sesa-job/run' >/dev/null 2>&1; then JOBS_ENV=(-e SESA_E2E_JOBS=1); fi
     rm -rf "$STAGE"
   fi
   # ssh client in the sshd container (R1c: the relay's ssh-agent test runs ssh/ssh-add/ssh-keygen there).
@@ -63,7 +82,7 @@ for l in sys.stdin:
     mkdir -p "$SESA_RELEASE_ROOT/cache/tofu-plugins"
     TOFU_ENV=(-v "$(command -v tofu):/usr/local/bin/tofu:ro" -v "$SESA_RELEASE_ROOT/cache/tofu-plugins:/tofu-plugins-ro:ro")
   fi
-  exec docker run --rm --network host "${RELAY_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" \
+  exec docker run --rm --network host "${RELAY_ENV[@]}" "${JOBS_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
@@ -874,6 +893,9 @@ TF
 HUB_PID=""
 e2e_hub() {
   local R=/tmp/sesa-relay H="$W/hub" D=/tmp/sesa-relay/hubsshd HS="$W/hubsesa"
+  # jobs sockets of the gateway's relay (H4b): only when the sshd container has the job user (see the outer part)
+  local JOBS_CFG=""
+  [ -n "${SESA_E2E_JOBS:-}" ] && JOBS_CFG='jobs_socket = "/tmp/sesa-jobs-e2e/agent.sock"\njobs_vault_socket = "/tmp/sesa-jobs-e2e/vault.sock"\njobs_socket_group = "sesa-jobs"\njobs_socket_mode = "0660"\n'
   mkdir -p "$H/config/sesa" "$H/state" "$H/run" "$H/home"; chmod 700 "$H" "$H/run"
   cat >"$HS" <<EOS
 #!/bin/bash
@@ -956,8 +978,8 @@ TOML
     setsid /usr/sbin/sshd -f $D/sshd_config -E $D/sshd.log </dev/null >/dev/null 2>&1; sleep 1" >/dev/null 2>&1
   local FP; FP="$(rssh "ssh-keygen -lf $D/hostkey.pub" 2>/dev/null | awk '{print $2}')"
   check "hub: the gateway sshd answers on 18023 (host key fingerprint known)" bash -c "case '$FP' in SHA256:*) true;; *) false;; esac"
-  rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; sleep 1; rm -rf $R/cfg/sesa/relays $R/cfg/sesa/agents $R/cfg/sesa/relay.key $R/state/sesa /tmp/sesa-sesa; mkdir -m 700 /tmp/sesa-sesa
-    printf '[relay]\nhost = \"e2e-hub-gw\"\nvault_api = true\n' > $R/cfg/sesa/config.toml
+  rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; sleep 1; rm -rf $R/cfg/sesa/relays $R/cfg/sesa/agents $R/cfg/sesa/relay.key $R/state/sesa /tmp/sesa-sesa /tmp/sesa-jobs-e2e; mkdir -m 700 /tmp/sesa-sesa
+    printf '[relay]\nhost = \"e2e-hub-gw\"\nvault_api = true\n$JOBS_CFG' > $R/cfg/sesa/config.toml
     . $R/env.sh; setsid nohup $R/lib/ld-linux-x86-64.so.2 --library-path $R/lib $R/bin/sesad \"--relay\" >$R/hub-relay.log 2>&1 </dev/null &" >/dev/null 2>&1
 
   # The hub key can only forward: no command, no TCP forward (OpenSSH permitlisten does not take Unix paths).
@@ -1137,8 +1159,104 @@ hub_oidc() {
   rssh "rm -f $R/ci.jwt" >/dev/null 2>&1
   check "oidc: the hub audit has oidc_login entries (ok and rejected), no token anywhere in log or audit" bash -c "grep -q 'oidc_login' '$H/state/sesa/audit.jsonl' && grep -q 'rejected' '$H/state/sesa/audit.jsonl' && ! grep -qF '$(printf %s "$T0" | cut -d. -f2)' '$H/state/sesa/audit.jsonl' '$W/hub.log' '$O/login1.json'"
   check "oidc: the desktop daemon of this run did not see the workload" bash -c "! '$SESA' agents | grep -q 'oidc'"
+  if [ -n "${SESA_E2E_JOBS:-}" ]; then hub_runner; else skip "runner jobs (the sshd container has no job user: sudo/adduser not available)"; fi
   pkill -P "$STUB2" -x nc 2>/dev/null; kill "$STUB2" 2>/dev/null; wait "$STUB2" 2>/dev/null
   rm -rf "$O"
+}
+# ---------------- GitLab runner host: jobs sockets (H4b, ADR 0030) ----------------
+# Called by hub_oidc (needs its locals: $O $AUD $ISS, mint, and $H $HS $R $DS, rssh, desk_decide). The gateway's relay
+# serves the jobs sockets (/tmp/sesa-jobs-e2e: agent socket and Vault API socket, group sesa-jobs, 0660). A "job
+# container" is emulated by the process of ANOTHER uid (sesajob, supplementary group sesa-jobs, set up by the outer part
+# of this script) with its own sesa binary: docker is not available inside this container and a real gitlab-runner
+# is not installed. The job gets a throwaway id_token (hub_oidc's key); approvals come from the remote approver.
+hub_runner() {
+  local J=/tmp/sesa-jobs-e2e JR=/opt/sesa-job/run JU="sudo -n -u sesajob" RO="$O/runner"
+  mkdir -p "$RO"
+  if ! rssh "$JU true" >/dev/null 2>&1; then skip "runner jobs: the job user is not usable through sudo"; return 0; fi
+  local VP="http://sesa/v1/sesa/data/vw-sso/alice/personal/testenv-ssh"
+  local want; want="$(printf %s "dbadmin" | sha256sum | cut -d' ' -f1)"
+  check "runner jobs: the relay serves the jobs sockets in their own directory (group sesa-jobs, sockets 0660, directory 0750)" rssh "[ \"\$(stat -c '%a %G' $J/agent.sock)\" = '660 sesa-jobs' ] && [ \"\$(stat -c '%a %G' $J/vault.sock)\" = '660 sesa-jobs' ] && [ \"\$(stat -c %a $J)\" = 750 ]"
+  check "runner jobs: the normal relay socket stays private (the job uid cannot use it)" bash -c "! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"$JU env SESA_SOCKET=$R/run/sesa/sesad.sock SESA_NO_AUTOSTART=1 $JR status\" >/dev/null 2>&1"
+  rssh "cat > /tmp/e2e-job-run.sh; chmod 755 /tmp/e2e-job-run.sh" >/dev/null 2>&1 <<'EOS'
+#!/bin/sh
+# emulated CI job: only what the runner gives the container
+CI_JOB_JWT=$(cat /tmp/e2e-job.jwt); export CI_JOB_JWT
+export SESA_SOCKET=/tmp/sesa-jobs-e2e/agent.sock SESA_VAULT_SOCKET=/tmp/sesa-jobs-e2e/vault.sock SESA_NO_AUTOSTART=1
+case "$1" in
+  run) exec /opt/sesa-job/run run --oidc-token-env CI_JOB_JWT --item "DB prod (test)" --map X=username --reason e2e-runner-job -- sh -c 'printf %s "$X" | sha256sum; test -z "${CI_JOB_JWT:-}" && echo jwt-not-in-child' ;;
+  vault) exec /opt/sesa-job/run run --oidc-token-env CI_JOB_JWT --vault -- sh -c 'printf "X-Vault-Token: %s\n" "$VAULT_TOKEN" | curl -s --unix-socket "${VAULT_ADDR#unix://}" -H @- http://sesa/v1/sesa/data/vw-sso/alice/personal/testenv-ssh' ;;
+  bearer) (umask 077; printf 'sesa_dummy-bearer-never-valid' > /tmp/e2e-job.bearer); exec /opt/sesa-job/run run --token-file /tmp/e2e-job.bearer --item testenv-ssh --map X=password -- true ;;
+esac
+EOS
+  local TJ; TJ="$(mint true main $AUD 1800)"
+  printf '%s' "$TJ" | rssh "$JU sh -c 'umask 077; cat > /tmp/e2e-job.jwt'" >/dev/null 2>&1
+  # 1. pattern A: sesa run with the id_token through the jobs socket, approved by the remote approver
+  rssh "$JU /tmp/e2e-job-run.sh run" >"$RO/run.out" 2>"$RO/run.err" &
+  local RJ=$!
+  rdiag() { echo "---- approval json ($2):" >&2; tr -d ' \n' <"$2" | head -c 1800 >&2; echo >&2; }
+  check "runner jobs: the job's request reaches the hub as a workload through the jobs socket (approval shows listener jobs, gateway host, claims)" bash -c "$(declare -f desk_decide); DS='$DS'; desk_decide 10m '$RO/run.json' && j=\$(tr -d ' \n' <'$RO/run.json') && echo \"\$j\" | grep -q '\"listener\":\"jobs\"' && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-hub-gw\"' && echo \"\$j\" | grep -q '\"ref_protected\":\"true\"'" || rdiag x "$RO/run.json"
+  wait $RJ; local rcj=$?
+  check "runner jobs: the job process (other uid) got the value; the token is not in the child's environment" bash -c "[ $rcj -eq 0 ] && grep -q '$want' '$RO/run.out' && grep -q 'jwt-not-in-child' '$RO/run.out'"
+  # 2. a bearer-token hello on the jobs socket is refused by the relay
+  rssh "$JU /tmp/e2e-job-run.sh bearer" >"$RO/bearer.out" 2>&1
+  check "runner jobs: a bearer token on the jobs socket is refused (CI job tokens only)" bash -c "grep -q 'CI job tokens only' '$RO/bearer.out'" || { echo "---- bearer output:" >&2; head -c 500 "$RO/bearer.out" >&2; }
+  # 3. Vault API through the jobs socket: `sesa run --vault` of the workload (token carries the claims)
+  rssh "$JU /tmp/e2e-job-run.sh vault" >"$RO/vault.out" 2>"$RO/vault.err" &
+  local VJ=$!
+  desk_decide 10m "$RO/vault.json" >/dev/null 2>&1 &
+  local VA=$!
+  wait $VJ; kill $VA 2>/dev/null; wait $VA 2>/dev/null
+  check "runner jobs: sesa run --oidc-token-env --vault in the job reads through the jobs Vault API socket (SESA_VAULT_SOCKET)" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$RO/vault.out'"
+  # 4. pattern B (emulated: the call sequence of the GitLab runner, jwt login then KV v2 read, as the job uid)
+  jwt_login_body_jobs() { printf '{"role":"gitlab","jwt":"%s"}' "$1" | rssh "$JU curl -s --max-time 150 --unix-socket $J/vault.sock -X POST -d @- http://sesa/v1/auth/jwt/login"; }
+  local TB; TB="$(mint true main $AUD 1800)"
+  jwt_login_body_jobs "$TB" >"$RO/login.json" 2>/dev/null
+  local BT; BT="$(vtoken "$RO/login.json")"
+  check "runner jobs: pattern B: jwt login on the jobs Vault API socket returns a token" bash -c "grep -q '\"client_token\"' '$RO/login.json' && ! grep -q '$TB' '$RO/login.json'"
+  printf 'X-Vault-Token: %s\n' "$BT" | rssh "$JU curl -s --max-time 150 --unix-socket $J/vault.sock -H @- $VP" >"$RO/read.json" 2>/dev/null &
+  local BR=$!
+  desk_decide 10m "$RO/read.decide.json" >/dev/null 2>&1 &
+  local BA=$!
+  wait $BR; kill $BA 2>/dev/null; wait $BA 2>/dev/null
+  check "runner jobs: pattern B: the KV v2 read through the jobs socket returns the dummy password" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$RO/read.json'"
+  # 5. a token of a normal remote agent works on the normal Vault API socket but not on the jobs socket
+  rssh ". $R/env.sh; sesa vault token --agent hub-agent" >"$RO/agent.tok" 2>/dev/null
+  chmod 600 "$RO/agent.tok"
+  check "runner jobs: a non-OIDC token is accepted on the normal Vault API socket (200)" bash -c "export SSHPASS='$SSH_PW'; printf 'X-Vault-Token: %s\n' \"\$(cat '$RO/agent.tok')\" | sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"curl -s -o /dev/null -w '%{http_code}' --unix-socket $R/run/sesa/vault.sock -H @- http://sesa/v1/auth/token/lookup-self\" | grep -q '^200\$'"
+  check "runner jobs: the same token is refused on the jobs Vault API socket (403)" bash -c "export SSHPASS='$SSH_PW'; printf 'X-Vault-Token: %s\n' \"\$(cat '$RO/agent.tok')\" | sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"$JU curl -s -o /dev/null -w '%{http_code}' --unix-socket $J/vault.sock -H @- http://sesa/v1/auth/token/lookup-self\" | grep -q '^403\$'"
+  # 6. sesa integrate gitlab-runner against a sample runner configuration (no real runner here)
+  cat >"$RO/runner.toml" <<'EOS'
+# sample runner configuration (dummy)
+concurrent = 2
+
+[[runners]]
+  name = "docker-1"   # keep this comment
+  url = "https://gitlab.example.invalid"
+  token = "dummy-runner-token"
+  executor = "docker"
+  [runners.docker]
+    image = "alpine:3"
+    volumes = ["/cache"]
+
+[[runners]]
+  name = "shell-1"
+  url = "https://gitlab.example.invalid"
+  token = "dummy-runner-token-2"
+  executor = "shell"
+EOS
+  local IG="--config $RO/runner.toml --jobs-dir $J --jobs-socket-name agent.sock --jobs-vault-socket-name vault.sock --jobs-group 4300 --sesa-bin /opt/sesa/bin/sesa"
+  check "runner integrate: --print shows the pattern A and B job snippets (id_tokens, oidc-token-env, secrets: vault)" bash -c "o=\$('$SESA' integrate gitlab-runner --print $IG) && echo \"\$o\" | grep -q 'id_tokens' && echo \"\$o\" | grep -q -- '--oidc-token-env SESA_ID_TOKEN' && echo \"\$o\" | grep -q 'VAULT_SERVER_URL = unix://$J/vault.sock' && echo \"\$o\" | grep -q 'secrets:'"
+  cp "$RO/runner.toml" "$RO/runner.before"
+  check "runner integrate: without --yes and without a terminal nothing is written" bash -c "! '$SESA' integrate gitlab-runner $IG >'$RO/int0.out' 2>&1 && cmp -s '$RO/runner.toml' '$RO/runner.before' && grep -q 'not applied' '$RO/int0.out'"
+  check "runner integrate: --yes shows a diff, adds the read-only volumes, group_add and SESA_SOCKET, keeps the comments, leaves the shell runner alone" bash -c "'$SESA' integrate gitlab-runner $IG --yes >'$RO/int1.out' 2>&1 && grep -q '^+' '$RO/int1.out' && grep -q '$J:$J:ro' '$RO/runner.toml' && grep -q '/opt/sesa/bin/sesa:/usr/local/bin/sesa:ro' '$RO/runner.toml' && grep -q 'group_add = \[\"4300\"\]' '$RO/runner.toml' && grep -q 'SESA_SOCKET=$J/agent.sock' '$RO/runner.toml' && grep -q 'keep this comment' '$RO/runner.toml' && grep -q 'sample runner configuration' '$RO/runner.toml' && grep -q 'shell-1: executor' '$RO/int1.out' && ! grep -A6 'shell-1' '$RO/runner.toml' | grep -q 'sesa'"
+  check "runner integrate: a backup of the previous file was kept; the runner is not restarted (the command is only printed)" bash -c "ls '$RO'/runner.toml.sesa-backup-* >/dev/null 2>&1 && cmp -s \$(ls '$RO'/runner.toml.sesa-backup-* | head -1) '$RO/runner.before' && grep -q 'sesa did not restart anything' '$RO/int1.out'"
+  check "runner integrate: a second run is idempotent (up to date, file unchanged)" bash -c "cp '$RO/runner.toml' '$RO/runner.after'; '$SESA' integrate gitlab-runner $IG --yes 2>&1 | grep -q 'up to date' && cmp -s '$RO/runner.toml' '$RO/runner.after'"
+  check "runner integrate: an unknown runner name is an error" bash -c "! '$SESA' integrate gitlab-runner $IG --runner nope --yes >/dev/null 2>&1"
+  check "runner integrate: sesa integrate --list names it" bash -c "'$SESA' integrate --list | grep -q gitlab-runner"
+  # 7. no token anywhere
+  check "runner jobs: the job token is in no log or audit of the hub, the relay or the job output" bash -c "! grep -qF '$(printf %s "$TJ" | cut -d. -f2)' '$H/state/sesa/audit.jsonl' '$W/hub.log' '$RO'/*.out '$RO'/*.err '$RO'/*.json 2>/dev/null && ! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"grep -F '$(printf %s "$TJ" | cut -d. -f2)' $R/hub-relay.log\" | grep -q ."
+  rssh "$JU rm -f /tmp/e2e-job.jwt /tmp/e2e-job.bearer; rm -f /tmp/e2e-job-run.sh; rm -rf $J" >/dev/null 2>&1
+  rm -rf "$RO"
 }
 # ---------------- remote approvers for the hub (H1b, ADR 0028) ----------------
 # Topology: the hub (`sesad --hub`, started by e2e_hub in this container) has its approver socket at
