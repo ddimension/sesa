@@ -392,6 +392,8 @@ impl Inner {
             agent_id,
             targets: pick_targets,
             hint: (!pick_hints.is_empty()).then(|| pick_hints.join("; ")),
+            uri: None,
+            candidates: Vec::new(),
             reason: a.reason.clone(),
             mode: a.mode,
             caller: caller.clone(),

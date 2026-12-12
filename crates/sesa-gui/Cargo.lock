@@ -3452,6 +3452,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psl"
+version = "2.1.276"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ba9e896b2b7fc423fa1a62cd6445ff72757bb8aae68aaa27f5ae93624a175a1"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
 name = "psl-types"
 version = "2.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4265,13 +4274,16 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "psl",
  "rand 0.9.5",
+ "regex",
  "secrecy",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
+ "url",
  "uuid",
  "zeroize",
 ]

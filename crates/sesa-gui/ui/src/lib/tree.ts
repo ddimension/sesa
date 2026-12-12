@@ -27,8 +27,13 @@ export function pickableFields(fields: FieldDescriptor[]): FieldDescriptor[] {
 
 /** Short type of a field for display (`secret` fields are marked, values are never shown). */
 export function fieldType(f: FieldDescriptor): string {
-  const base = f.selector.startsWith('field:') ? 'custom' : f.selector.replace(/\[\d+\]$/, '');
+  const base = f.linked_to ? `linked -> ${f.linked_to}` : f.selector.startsWith('field:') ? 'custom' : f.selector.replace(/\[\d+\]$/, '');
   return f.secret ? `${base}, secret` : base;
+}
+
+/** Human name of a field: card and identity fields carry a label (`Card number`), others show the selector. */
+export function fieldName(kind: string, f: FieldDescriptor): string {
+  return (kind === 'card' || kind === 'identity' || f.linked_to) && f.label ? f.label : f.selector;
 }
 
 function scopeKeys(s: VaultScope): { scope: string; collection: string | null } {
@@ -75,7 +80,7 @@ export function buildTree(items: ListedItem[], accounts: AccountStatus[]): TreeN
       children: pickableFields(li.item.fields).map((f) => ({
         id: `${parent.id}/n:${li.item.id}/f:${f.selector}`,
         kind: 'field' as const,
-        label: f.selector,
+        label: fieldName(li.item.kind, f),
         note: fieldType(f),
         field: f,
         item: li,

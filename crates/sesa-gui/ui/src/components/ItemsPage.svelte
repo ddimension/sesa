@@ -4,9 +4,10 @@
   import { addEmptyRow, addField, assign, emptyBuilder, isValid, problems, removeRow, rename, toEntries, type Builder } from '../lib/builder';
   import { onDaemonEvents } from '../lib/live';
   import { loadProfile, saveProfile, type Selection } from '../lib/pick';
-  import { pickableFields, fieldType } from '../lib/tree';
+  import { pickableFields, fieldType, fieldName } from '../lib/tree';
   import type { AccountStatus, ListedItem, MapEntry, PickOutput } from '../lib/types';
   import ItemPicker from './ItemPicker.svelte';
+  import KindPill from './KindPill.svelte';
   import LoginDialog from './LoginDialog.svelte';
 
   let { api }: { api: Api } = $props();
@@ -188,7 +189,7 @@
     {#if !current}
       <p class="muted">Select an item in the tree, then click fields (or drag them) to build the mapping. Only names and types are shown, never values.</p>
     {:else}
-      <h2>{current.item.name} <span class="muted">({current.account})</span></h2>
+      <h2>{current.item.name} <KindPill kind={current.item.kind} /> <span class="muted">({current.account})</span></h2>
       <div class="chips" aria-label="Available fields">
         {#each fields as f (f.selector)}
           <button
@@ -199,7 +200,7 @@
             ondragend={() => (dragSelector = null)}
             onclick={() => (builder = addField(builder, f.selector, suggested))}
             title="Click to add, or drag onto a target row"
-          >{f.selector} <span class="muted">{fieldType(f)}</span></button>
+          >{fieldName(current.item.kind, f)} <span class="muted">{fieldType(f)}</span></button>
         {/each}
         {#if fields.length === 0}<span class="muted">This item has no grantable fields.</span>{/if}
       </div>

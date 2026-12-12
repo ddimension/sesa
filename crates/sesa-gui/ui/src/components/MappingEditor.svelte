@@ -1,9 +1,14 @@
 <script lang="ts">
   import { assignTarget, problems, rename, toggle, type Row } from '../lib/mapping';
+  import { fieldName, fieldType } from '../lib/tree';
+  import type { FieldDescriptor } from '../lib/types';
 
   // `targets`: fixed target names (item-less requests): each field is assigned to one of them
   // (or to none) instead of typing a name.
-  let { rows = $bindable(), targets = undefined }: { rows: Row[]; targets?: string[] } = $props();
+  // `fields`/`kind`: descriptors of the item, to show human names and the type of each field
+  // (`linked -> password`, `secret`).
+  let { rows = $bindable(), targets = undefined, fields = undefined, kind = '' }: { rows: Row[]; targets?: string[]; fields?: FieldDescriptor[]; kind?: string } = $props();
+  const desc = (sel: string) => fields?.find((f) => f.selector === sel);
   const errs = $derived(problems(rows));
 </script>
 
@@ -22,7 +27,12 @@
             <input type="checkbox" checked={r.included} aria-label="Grant {r.selector}" onchange={() => (rows = toggle(rows, r.selector))} />
           {/if}
         </td>
-        <td class="mono">{r.selector}</td>
+        <td class="mono">
+          {#if desc(r.selector)}
+            {@const d = desc(r.selector)!}
+            {fieldName(kind, d)}{#if fieldType(d) !== fieldName(kind, d)}&nbsp; <span class="muted">{fieldType(d)}</span>{/if}
+          {:else}{r.selector}{/if}
+        </td>
         <td>
           {#if targets}
             <select

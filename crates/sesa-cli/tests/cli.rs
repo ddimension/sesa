@@ -3312,3 +3312,146 @@ async fn cli_run_capture_only_and_project_identity_autodetect() {
     assert_eq!(entries.len(), 1);
     assert_eq!(stored_value(&env, &entries[0]).await, "cli-capture-token-1");
 }
+
+/// URI references through the CLI and MCP (ADR 0013): resolution, masking, secret scan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn uri_reference_cli_and_mcp() {
+    use sesa_backend::mock::MockItem;
+    use sesa_core::secret::UriMatch;
+    const CARD: &str = "4111 1111 1111 1111";
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = DaemonOptions::new(
+        Config::from_toml_str(CONFIG).unwrap(),
+        dir.path().join("state"),
+        dir.path().join("run/sesad.sock"),
+        factory.clone(),
+    );
+    opts.pairing_min_interval = Duration::ZERO;
+    opts.session_source = None;
+    opts.quick_kdf = sesad::quick::KdfParams::light();
+    let env = Env {
+        daemon: Daemon::start(opts).await.unwrap(),
+        dir,
+    };
+    let _ = env.approver().await.status().await;
+    let b = factory
+        .backend(&sesa_core::ids::AccountId::from("alice"))
+        .expect("backend");
+    b.add_item(
+        MockItem::login("uri-one", "u-dummy", "uri-pw-dummy-55")
+            .with_uri("https://vault.uri-cli.test/login", None),
+    );
+    b.add_item(
+        MockItem::login("uri-two-a", "u", "uri-pw-dummy-56")
+            .with_uri("https://two.uri-cli2.test", Some(UriMatch::Host)),
+    );
+    b.add_item(
+        MockItem::login("uri-two-b", "u", "uri-pw-dummy-57")
+            .with_uri("https://two.uri-cli2.test", Some(UriMatch::Host)),
+    );
+    b.add_item(MockItem::card("uri-card", "A T", CARD, "987"));
+    let t = paired(&env).await;
+
+    // sesa run --item uri:...: single match, masked output
+    let mut c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--item",
+        "uri:https://sub.uri-cli.test/x",
+        "--map",
+        "X=password",
+        "--reason",
+        "uri test",
+        "--",
+        "sh",
+        "-c",
+        "echo value=$X",
+    ]);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    env.approve_next(&["--duration", "once"]).await;
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (so, se) = (text(&o.stdout), text(&o.stderr));
+    assert!(so.contains("value=<concealed by sesa>"), "{so}");
+    assert!(!so.contains("uri-pw-dummy") && !se.contains("uri-pw-dummy"));
+
+    // card number is masked in every spelling
+    let mut c = env.cmd(&[
+        "run",
+        "--token-file",
+        &t,
+        "--item",
+        "uri-card",
+        "--map",
+        "N=card.number",
+        "--reason",
+        "card test",
+        "--",
+        "sh",
+        "-c",
+        "echo a=$N; echo b=4111-1111-1111-1111; echo c=4111111111111111",
+    ]);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    env.approve_next(&["--duration", "once"]).await;
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let so = text(&o.stdout);
+    assert!(!so.contains("4111") && !so.contains("1111"), "{so}");
+
+    // MCP: no match is an error; list_items { uri } needs a scope
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+    m.call(
+        1,
+        "request_access",
+        serde_json::json!({"item": "uri:https://nothing.invalid", "mapping": "X=password", "reason": "t"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_ne!(r["result"]["structuredContent"]["status"], "granted", "{r}");
+    m.call(
+        2,
+        "list_items",
+        serde_json::json!({"uri": "https://two.uri-cli2.test"}),
+    )
+    .await;
+    assert_eq!(m.recv().await["result"]["isError"], true);
+    let o = env
+        .out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    m.call(
+        3,
+        "list_items",
+        serde_json::json!({"uri": "https://two.uri-cli2.test:443/a"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let names: Vec<&str> = r["result"]["structuredContent"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "{r}");
+    assert!(names.iter().all(|n| n.starts_with("uri-two")));
+    // metadata only: no value, no stored URI
+    let all = r.to_string();
+    for s in secrets::ALL
+        .iter()
+        .copied()
+        .chain(["uri-pw-dummy-56", "4111", "987"])
+    {
+        assert!(!all.contains(s), "leaked `{s}`");
+    }
+    assert!(!all.contains("two.uri-cli2.test"), "{all}");
+    drop(m.stdin.take());
+}

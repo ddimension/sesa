@@ -32,6 +32,9 @@ All variants implement the trait `VaultBackend` (see [Architecture](architecture
 | Other 2FA methods (email, WebAuthn, Duo) | not supported (error) |
 | Unlock (user + org keys), sync, in-memory decrypted cache (secrets as `SecretString`) | done |
 | `list_items`/`resolve`/`read_fields` incl. org items, TOTP, `uri[n]`, custom fields, ssh/card fields | done; trashed items are not listed |
+| Cards and identities (P2.10b): all card properties (`card.number|code|cardholder|brand|exp_month|exp_year|expiry`) and identity properties (`identity.*`, including title, address lines, ssn, passport, license) | done; `list_items` kinds `card`, `identity` |
+| Linked custom fields (type 3, `linkedId`: login 100/101, card 300-305, identity 400-418) | done: resolved to the target property, `FieldDescriptor.linked_to`; unknown link = missing field |
+| Per-URI match types (`uris[].match`: Domain, Host, Starts with, Exact, RegEx, Never; none = Domain) | done: read by `list_item_meta` (`UriSpec`) and used by `uri:` matching ([ADR 0013](adr/0013-uri-matching.md)); the account-wide "default URI match detection" is not part of `/api/sync` and not read |
 | `agent_fields`, `upsert_text_field`, `remove_field` (`PUT /api/ciphers/{id}`, field type Text, password history untouched) | done |
 | Websocket `/notifications/hub` (SignalR MessagePack), reconnect with backoff, full sync after a reconnect | done |
 | Token refresh before expiry and after HTTP 401 (one retry); HTTP 429 -> bounded backoff, then `RateLimited` | done |

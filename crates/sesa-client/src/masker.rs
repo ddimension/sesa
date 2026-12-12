@@ -120,6 +120,49 @@ pub fn encodings(v: &[u8]) -> Vec<Vec<u8>> {
     all
 }
 
+/// Other spellings of a payment card number: digits only, groups of four (also 4-6-5 for
+/// 15-digit numbers) separated by space or dash. Empty if `v` is not card-number shaped
+/// (12 to 19 digits, only digits, spaces and dashes).
+pub fn card_number_forms(v: &str) -> Vec<String> {
+    let v = v.trim();
+    if !v
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+    {
+        return Vec::new();
+    }
+    let digits: String = v.chars().filter(char::is_ascii_digit).collect();
+    if !(12..=19).contains(&digits.len()) {
+        return Vec::new();
+    }
+    let group = |sizes: &[usize], sep: &str| {
+        let mut parts = Vec::new();
+        let mut rest = digits.as_str();
+        for &n in sizes {
+            let (a, b) = rest.split_at(n.min(rest.len()));
+            parts.push(a);
+            rest = b;
+        }
+        while !rest.is_empty() {
+            let (a, b) = rest.split_at(4.min(rest.len()));
+            parts.push(a);
+            rest = b;
+        }
+        parts.join(sep)
+    };
+    let mut out = vec![digits.clone()];
+    for sep in [" ", "-"] {
+        out.push(group(&[4, 4, 4, 4], sep));
+        if digits.len() == 15 {
+            out.push(group(&[4, 6, 5], sep));
+        }
+    }
+    out.retain(|o| o != v);
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub struct Masker {
     /// Sorted, deduplicated patterns (for the prefix check).
     patterns: Vec<Vec<u8>>,
@@ -140,7 +183,11 @@ impl Masker {
         let mut skipped_short = 0;
         for v in values {
             let mut short = false;
-            for cand in [v, v.trim()] {
+            let forms = card_number_forms(v);
+            for cand in [v, v.trim()]
+                .into_iter()
+                .chain(forms.iter().map(String::as_str))
+            {
                 if cand.is_empty() {
                     continue;
                 }
@@ -318,6 +365,33 @@ mod tests {
         }
         out.extend(m.finish());
         out
+    }
+
+    #[test]
+    fn card_number_variants() {
+        for shown in [
+            "4111111111111111",
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+        ] {
+            for stored in [
+                "4111111111111111",
+                "4111 1111 1111 1111",
+                "4111-1111-1111-1111",
+            ] {
+                let mut m = Masker::new([stored]);
+                let out =
+                    String::from_utf8(run(&mut m, &[format!("n={shown}!").as_bytes()])).unwrap();
+                assert_eq!(out, format!("n={MARKER}!"), "{stored} / {shown}");
+            }
+        }
+        let mut m = Masker::new(["378282246310005"]);
+        let out =
+            String::from_utf8(run(&mut m, &[b"3782 822463 10005 and 3782-8224-6310-005"])).unwrap();
+        assert_eq!(out, format!("{MARKER} and {MARKER}"));
+        // not card shaped: no extra forms
+        assert!(card_number_forms("12-34").is_empty());
+        assert!(card_number_forms("abcd 1111 1111 1111").is_empty());
     }
 
     #[test]

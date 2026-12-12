@@ -3,6 +3,7 @@
   // and the approval window / grant dialog. Only names and types are shown, never values.
   import { buildTree, filterTree, type TreeNode } from '../lib/tree';
   import type { AccountStatus, ListedItem } from '../lib/types';
+  import KindPill from './KindPill.svelte';
 
   let {
     items,
@@ -10,6 +11,7 @@
     query = $bindable(''),
     selected = null,
     showFields = true,
+    expandAll = false,
     onselect,
     onfield,
     onlogin,
@@ -21,6 +23,8 @@
     selected?: { account: string; itemId: string } | null;
     /** Show (and make clickable) the fields below each item. */
     showFields?: boolean;
+    /** Open every level (short lists, e.g. the matches of a `uri:` request). */
+    expandAll?: boolean;
     onselect: (li: ListedItem) => void;
     onfield?: (li: ListedItem, selector: string) => void;
     onlogin?: (account: string) => void;
@@ -38,7 +42,7 @@
     else n.add(id);
     open = n;
   }
-  const isOpen = (id: string) => searching || open.has(id);
+  const isOpen = (id: string) => searching || expandAll || open.has(id);
   const kids = (n: TreeNode) => (showFields ? n.children : n.children.filter((c) => c.kind !== 'field'));
 </script>
 
@@ -69,6 +73,7 @@
               class:active={selected?.itemId === n.item.item.id && selected?.account === n.item.account}
               onclick={() => n.item && onselect(n.item)}
             >{n.label}</button>
+            <KindPill kind={n.item.item.kind} />
             {#if n.item.item.reprompt}<span class="pill warn" title="Master password re-prompt required">re-prompt</span>{/if}
           {:else}
             <span class:muted={n.kind !== 'account'}>{n.label}</span>

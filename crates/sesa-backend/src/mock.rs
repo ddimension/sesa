@@ -9,7 +9,7 @@ use secrecy::{ExposeSecret, SecretString};
 use sesa_core::config::UnlockMethod;
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemKey, ItemRef, VaultScope};
-use sesa_core::selector::FieldSelector;
+use sesa_core::selector::{FieldSelector, IdentityField};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -55,6 +55,10 @@ pub struct MockItem {
     pub history: Vec<String>,
     /// Attachment names and sizes.
     pub attachments: Vec<(String, Option<u64>)>,
+    /// Match types of the `Uri(n)` values (index = n); missing = default.
+    pub uri_match: Vec<(usize, sesa_core::secret::UriMatch)>,
+    /// Linked custom fields: `(field name, property it points to)`.
+    pub linked: Vec<(String, FieldSelector)>,
 }
 
 impl MockItem {
@@ -76,7 +80,48 @@ impl MockItem {
             collection_ids: Vec::new(),
             history: Vec::new(),
             attachments: Vec::new(),
+            uri_match: Vec::new(),
+            linked: Vec::new(),
         }
+    }
+    /// A card item (cipher type 3).
+    pub fn card(name: &str, holder: &str, number: &str, code: &str) -> Self {
+        let mut i = Self::login(name, "", "");
+        i.kind = ItemKind::Card;
+        i.values = vec![
+            (FieldSelector::CardHolder, holder.to_owned()),
+            (FieldSelector::CardNumber, number.to_owned()),
+            (FieldSelector::CardCode, code.to_owned()),
+        ];
+        i
+    }
+    /// An identity item (cipher type 4) with the given properties.
+    pub fn identity(name: &str, fields: &[(sesa_core::selector::IdentityField, &str)]) -> Self {
+        let mut i = Self::login(name, "", "");
+        i.kind = ItemKind::Identity;
+        i.values = fields
+            .iter()
+            .map(|(f, v)| (FieldSelector::Identity(*f), (*v).to_owned()))
+            .collect();
+        i
+    }
+    /// A login URI (appended as `uri[n]`) with an optional match type.
+    pub fn with_uri(mut self, uri: &str, mt: Option<sesa_core::secret::UriMatch>) -> Self {
+        let n = self
+            .values
+            .iter()
+            .filter(|(k, _)| matches!(k, FieldSelector::Uri(_)))
+            .count();
+        self.values.push((FieldSelector::Uri(n), uri.to_owned()));
+        if let Some(m) = mt {
+            self.uri_match.push((n, m));
+        }
+        self
+    }
+    /// A linked custom field pointing at a property of the item (`password`, `card.number`, ...).
+    pub fn with_linked(mut self, name: &str, target: FieldSelector) -> Self {
+        self.linked.push((name.to_owned(), target));
+        self
     }
     /// An SSH-key item (cipher type 5): OpenSSH private key text and public key line.
     pub fn ssh_key(name: &str, private_openssh: &str, public_openssh: &str) -> Self {
@@ -186,6 +231,9 @@ fn secret_selector(s: &FieldSelector) -> bool {
             | FieldSelector::SshPrivateKey
             | FieldSelector::CardNumber
             | FieldSelector::CardCode
+            | FieldSelector::Identity(
+                IdentityField::Ssn | IdentityField::PassportNumber | IdentityField::LicenseNumber,
+            )
     )
 }
 
@@ -203,6 +251,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
             selector: s.clone(),
             label: s.to_string(),
             secret: secret_selector(s),
+            linked_to: None,
         })
         .collect();
     fields.extend(
@@ -213,8 +262,18 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
                 selector: FieldSelector::Custom(c.name.clone()),
                 label: c.name.clone(),
                 secret: c.hidden,
+                linked_to: None,
             }),
     );
+    fields.extend(item.linked.iter().filter_map(|(n, t)| {
+        let v = item.values.iter().find(|(k, _)| k == t)?;
+        (!v.1.is_empty() && !hidden_name(n)).then(|| FieldDescriptor {
+            selector: FieldSelector::Custom(n.clone()),
+            label: n.clone(),
+            secret: secret_selector(t),
+            linked_to: Some(t.to_string()),
+        })
+    }));
     ItemSummary {
         id: item.id,
         name: item.name.clone(),
@@ -625,7 +684,14 @@ impl VaultBackend for MockBackend {
                     .custom
                     .iter()
                     .find(|c| &c.name == n)
-                    .map(|c| c.value.clone()),
+                    .map(|c| c.value.clone())
+                    .or_else(|| {
+                        let (_, t) = item.linked.iter().find(|(l, _)| l == n)?;
+                        item.values
+                            .iter()
+                            .find(|(k, _)| k == t)
+                            .map(|(_, v)| v.clone())
+                    }),
                 other => item
                     .values
                     .iter()
@@ -794,8 +860,19 @@ impl VaultBackend for MockBackend {
                     uris: i
                         .values
                         .iter()
-                        .filter(|(sel, v)| matches!(sel, FieldSelector::Uri(_)) && !v.is_empty())
-                        .map(|(_, v)| v.clone())
+                        .filter_map(|(sel, v)| match sel {
+                            FieldSelector::Uri(n) if !v.is_empty() => {
+                                Some(sesa_core::secret::UriSpec {
+                                    uri: v.clone(),
+                                    match_type: i
+                                        .uri_match
+                                        .iter()
+                                        .find(|(k, _)| k == n)
+                                        .map(|(_, m)| *m),
+                                })
+                            }
+                            _ => None,
+                        })
                         .collect(),
                     attachments: i
                         .attachments

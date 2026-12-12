@@ -333,6 +333,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             query,
             kind,
             path,
+            uri,
             limit,
             cursor,
         } => {
@@ -347,6 +348,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         query,
                         kind,
                         path,
+                        uri,
                         limit,
                         cursor,
                     },

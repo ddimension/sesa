@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describe as describeMap, initRows, isEdited, problems, rename, toEntries, toggle, validTarget } from './mapping';
+import { autoTarget, normalizeCardIdentitySelector, describe as describeMap, initRows, isEdited, problems, rename, toEntries, toggle, validTarget } from './mapping';
 
 const selectors = ['username', 'password', 'totp'];
 const requested = [{ target: 'DB_PASS', selector: 'password' }];
@@ -72,5 +72,36 @@ describe('assignTarget', () => {
     const moved = assignTarget(rows, 'password', 'U');
     expect(moved.map((r) => [r.selector, r.included, r.target])).toEqual([['username', false, 'U'], ['password', true, 'U']]);
     expect(assignTarget(moved, 'password', '')[1].included).toBe(false);
+  });
+});
+
+describe('card and identity selectors', () => {
+  it('suggests environment names', () => {
+    expect(autoTarget('bank', 'card.number')).toBe('BANK_CARD_NUMBER');
+    expect(autoTarget('bank', 'card.cardholder')).toBe('BANK_CARD_HOLDER');
+    expect(autoTarget('bank', 'card.holder')).toBe('BANK_CARD_HOLDER');
+    for (const [sel, want] of [
+      ['card.brand', 'CARD_BRAND'],
+      ['card.exp_month', 'CARD_EXP_MONTH'],
+      ['card.exp_year', 'CARD_EXP_YEAR'],
+      ['card.code', 'CARD_CODE'],
+      ['card.expiry', 'CARD_EXPIRY'],
+    ]) {
+      expect(autoTarget('b', sel)).toBe(`B_${want}`);
+    }
+    expect(autoTarget('me', 'identity.first_name')).toBe('ME_IDENTITY_FIRST_NAME');
+    expect(autoTarget('me', 'identity.passport_number')).toBe('ME_IDENTITY_PASSPORT_NUMBER');
+    expect(autoTarget('db', 'password')).toBe('DB_PASS');
+    expect(autoTarget('db-prod', 'field:api key')).toBe('DB_PROD_API_KEY');
+  });
+
+  it('accepts exactly the known selectors', () => {
+    for (const f of ['cardholder', 'brand', 'number', 'exp_month', 'exp_year', 'code', 'expiry']) {
+      expect(normalizeCardIdentitySelector(`card.${f}`)).toBe(`card.${f}`);
+    }
+    expect(normalizeCardIdentitySelector('card.holder')).toBe('card.cardholder');
+    expect(normalizeCardIdentitySelector('identity.ssn')).toBe('identity.ssn');
+    expect(normalizeCardIdentitySelector('identity.bogus')).toBeNull();
+    expect(normalizeCardIdentitySelector('card.pin')).toBeNull();
   });
 });

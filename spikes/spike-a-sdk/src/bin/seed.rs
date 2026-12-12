@@ -207,6 +207,41 @@ async fn seed_sso(env: &Env) -> Result<()> {
         println!("  note created: {}", r["id"]);
     } else { println!("  Note (test) exists"); }
 
+    // P2.10b: card, identity and URI-match items (dummy data). Each registrable domain is used by one
+    // item only (for unknown TLDs like `.test` the public suffix rule `*` makes `<label>.test` the base domain).
+    let extra: Vec<(&str, u8, Value)> = vec![
+        ("Visa (test)", 3, json!({"card": {"cardholderName": "Alice Tester", "brand": "Visa",
+            "number": "4111111111111111", "expMonth": "12", "expYear": "2031", "code": "123"}})),
+        ("Identity (test)", 4, json!({"identity": {"title": "Dr", "firstName": "Alice", "middleName": "Q",
+            "lastName": "Tester", "email": "alice@sesa.test", "phone": "+49 30 1234567",
+            "address1": "1 Test Street", "city": "Testville", "postalCode": "12345", "country": "DE",
+            "ssn": "000-00-0000"}})),
+        ("uri-domain (test)", 1, json!({
+            "login": {"username": "uri-domain-user", "password": "uri-domain-pw-Dummy-1",
+                      "uris": [{"uri": "https://app.netbox-uri.test"}]},
+            "fields": [{"name": "login password", "type": 3, "linkedId": 101},
+                       {"name": "login user", "type": 3, "linkedId": 100}]})),
+        ("uri-host (test)", 1, json!({"login": {"username": "uri-host-user", "password": "uri-host-pw-Dummy-1",
+            "uris": [{"uri": "https://host.hostonly-uri.test:8443", "match": 1}]}})),
+        ("uri-never (test)", 1, json!({"login": {"username": "uri-never-user", "password": "uri-never-pw-Dummy-1",
+            "uris": [{"uri": "https://app.never-uri.test", "match": 5}]}})),
+        ("uri-multi-a (test)", 1, json!({"login": {"username": "uri-multi-a-user", "password": "uri-multi-a-pw-Dummy-1",
+            "uris": [{"uri": "https://multi-uri.test/a"}]}})),
+        ("uri-multi-b (test)", 1, json!({"login": {"username": "uri-multi-b-user", "password": "uri-multi-b-pw-Dummy-1",
+            "uris": [{"uri": "https://www.multi-uri.test/b"}]}})),
+        ("uri-exact (test)", 1, json!({"login": {"username": "uri-exact-user", "password": "uri-exact-pw-Dummy-1",
+            "uris": [{"uri": "https://exact-uri.test/login", "match": 3}]}})),
+        ("uri-regex (test)", 1, json!({"login": {"username": "uri-regex-user", "password": "uri-regex-pw-Dummy-1",
+            "uris": [{"uri": "^https://[a-z]+\\.regex-uri\\.test/", "match": 4}]}})),
+        ("uri-starts (test)", 1, json!({"login": {"username": "uri-starts-user", "password": "uri-starts-pw-Dummy-1",
+            "uris": [{"uri": "https://starts-uri.test/admin", "match": 2}]}})),
+    ];
+    for (name, typ, body) in extra {
+        if have.iter().any(|n| n == name) { println!("  {name} exists"); continue; }
+        let r = create(&sdk, &h, &tok, view(name, typ, body), None).await?;
+        println!("  {name} created: {}", r["id"]);
+    }
+
     println!("[3] Organization sesa-test-org");
     let mut org_id = s["profile"]["organizations"].as_array().unwrap().iter()
         .find(|o| o["name"] == "sesa-test-org").map(|o| o["id"].as_str().unwrap().to_string());

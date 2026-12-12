@@ -5,6 +5,7 @@
 // Query parameters: `view=approval|dashboard`, `kind=access|pairing|capture|reveal|mismatch|notcovered|
 // renew|reprompt|pick|multi|extend|login` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
 import type { AccountInput, Api, Unsubscribe } from './api';
+import { autoTarget } from './mapping';
 import { previewScope } from './scope';
 import type {
   AccountStatus,
@@ -18,6 +19,7 @@ import type {
   AuditEvent,
   AuditKind,
   CallerContext,
+  FieldDescriptor,
   ConnState,
   DaemonEvent,
   CreateGrantInput,
@@ -42,7 +44,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -115,6 +117,21 @@ function pending(kind: MockKind): PendingApproval {
     created_at: '2026-12-10T09:00:00Z',
     expires_at: '2026-12-10T09:05:00Z',
   };
+  if (kind === 'pickuri') {
+    const k: PendingKind = {
+      type: 'pick_item',
+      agent_id: AGENT_ID,
+      targets: [{ target: 'NETBOX_USER' }, { target: 'NETBOX_PASSWORD', selector: 'password' }],
+      hint: null,
+      reason: 'Log in to NetBox to sync the device inventory',
+      mode: 'exec',
+      command: 'netboxctl sync --all',
+      needs_item_pick: true,
+      uri: 'https://netbox.example.org',
+      candidates: URI_CANDIDATES.map((c) => `vw://vault.example.invalid/${c.account}/${c.id}`),
+    };
+    return { ...base, kind: k };
+  }
   if (kind === 'pick') {
     const k: PendingKind = {
       type: 'pick_item',
@@ -222,12 +239,47 @@ const ITEM: ListedItem = {
   },
 };
 
+const fld = (selector: string, label = selector, secret = false, linked_to?: string): FieldDescriptor => ({ selector, label, secret, ...(linked_to ? { linked_to } : {}) });
+const mkItem = (id: string, name: string, kind: string, fields: FieldDescriptor[], account = ITEM.account): ListedItem => ({ account, item: { ...ITEM.item, id, name, kind, fields } });
+// Items offered by the `uri:` pick request (3 candidates) and one that must NOT be offered.
+const NB_PROD = mkItem('nb-1', 'NetBox (production)', 'login', [fld('username'), fld('password', 'password', true), fld('field:token', 'token', true), fld('field:base_url')]);
+NB_PROD.item.scope = { org: { org: 'Infra Team', collection: 'Switches' } };
+const NB_STAGING = mkItem('nb-2', 'NetBox (staging)', 'login', [fld('username'), fld('password', 'password', true)]);
+const NB_LINKED = mkItem('lk-1', 'NetBox admin (linked fields, several URIs)', 'login', [
+  fld('username'),
+  fld('password', 'password', true),
+  fld('field:api_login', 'api_login', false, 'username'),
+  fld('field:api_secret', 'api_secret', true, 'password'),
+  fld('uri', 'uri'),
+  fld('uri[1]', 'uri[1]'),
+]);
+const NOT_A_CANDIDATE = mkItem('sw-1', 'Core switch', 'login', [fld('username'), fld('password', 'password', true)], 'work');
+const URI_CANDIDATES = [NB_PROD, NB_STAGING, NB_LINKED].map((x) => ({ account: x.account, id: x.item.id }));
+const CARD = mkItem('card-1', 'Company card (corporate)', 'card', [
+  fld('card.cardholder', 'Cardholder name'),
+  fld('card.brand', 'Brand'),
+  fld('card.number', 'Number', true),
+  fld('card.exp_month', 'Expiration month'),
+  fld('card.exp_year', 'Expiration year'),
+  fld('card.code', 'Security code', true),
+  fld('card.expiry', 'Expiry (MM/YYYY)'),
+]);
+const IDENTITY = mkItem('id-1', 'Alex Example (identity)', 'identity', [
+  fld('identity.first_name', 'First name'),
+  fld('identity.last_name', 'Last name'),
+  fld('identity.email', 'Email'),
+  fld('identity.postal_code', 'ZIP / postal code'),
+  fld('identity.ssn', 'Social Security number', true),
+  fld('identity.passport_number', 'Passport number', true),
+]);
+const NOTE = mkItem('note-1', 'Recovery codes', 'secure_note', [fld('notes', 'notes', true)]);
+
 function context(kind: MockKind): ApprovalContext {
   if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd') {
     const item: ListedItem = { account: 'personal-account-with-long-id', item: { id: SSH_ITEM_ID, name: 'Deploy key for the production database cluster', scope: 'personal', kind: 'ssh_key', reprompt: false, writable: true, revision: '1', fields: [] } };
     return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, reprompt: false };
   }
-  if (kind === 'pick' || kind === 'multi') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
+  if (kind === 'pick' || kind === 'multi' || kind === 'pickuri') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
   const requested = [
     { target: 'PGUSER', selector: 'username' },
     { target: 'PGPASSWORD', selector: 'password' },
@@ -581,16 +633,12 @@ export class MockApi implements Api {
       account: i < ids.length ? ITEM.account : SERVERS.accounts[i % 2].id,
       item: { ...ITEM.item, id: i < ids.length ? ids[i] : `item-${i}`, name: i % 3 === 0 ? LONG_NAME : `Item number ${i}` },
     }));
-    const f = (selector: string, secret = false) => ({ selector, label: selector, secret });
-    out.push(
-      { account: ITEM.account, item: { ...ITEM.item, id: 'nb-1', name: 'NetBox (production)', scope: { org: { org: 'Infra Team', collection: 'Switches' } }, fields: [f('username'), f('password', true), f('field:token', true), f('field:base_url')] } },
-      { account: 'work', item: { ...ITEM.item, id: 'sw-1', name: 'Core switch', fields: [f('username'), f('password', true)] } },
-    );
+    out.push(NB_PROD, NB_STAGING, NB_LINKED, NOT_A_CANDIDATE, CARD, IDENTITY, NOTE);
     return out;
   };
   lock = async (): Promise<void> => {};
   mappingBuild = async (entries: { target: string; selector: string }[]): Promise<string> => entries.map((e) => `${e.target}=${e.selector}`).join(',');
-  mappingSuggest = async (_p: string, selectors: string[]) => selectors.map((s) => ({ target: s.replace(/\W+/g, '_').toUpperCase(), selector: s }));
+  mappingSuggest = async (p: string, selectors: string[]) => selectors.map((s) => ({ target: autoTarget(p, s), selector: s }));
   listGrants = async (): Promise<Grant[]> => GRANTS;
   revoke = async (): Promise<void> => {};
   // Applies the changes to the mock grant. Simulates the server-side mapping validation: the

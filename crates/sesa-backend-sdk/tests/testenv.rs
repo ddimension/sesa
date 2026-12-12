@@ -847,6 +847,151 @@ async fn alice_placement_options_collections_writable() {
     }
 }
 
+/// P2.10b: card, identity, linked custom fields and URI match types of the seeded items, read
+/// through the real SDK types (verifies the numeric `linkedId` / match-type mapping end to end).
+/// One login only.
+#[tokio::test]
+#[ignore = "needs the test environment (seeded P2.10b items)"]
+async fn alice_card_identity_linked_uri_items() {
+    use sesa_core::secret::UriMatch;
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let a = sdkb(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+    probe_login(&a, &ui).await;
+    let sel = |s: &str| s.parse::<FieldSelector>().unwrap();
+
+    // card
+    let card = find(&a, "alice", "Visa (test)").await;
+    assert_eq!(card.kind, sesa_backend::ItemKind::Card);
+    assert_eq!(
+        read(&a, card.id, sel("card.number")).await,
+        "4111111111111111"
+    );
+    assert_eq!(
+        read(&a, card.id, sel("card.cardholder")).await,
+        "Alice Tester"
+    );
+    assert_eq!(read(&a, card.id, sel("card.holder")).await, "Alice Tester");
+    assert_eq!(read(&a, card.id, sel("card.brand")).await, "Visa");
+    assert_eq!(read(&a, card.id, sel("card.exp_month")).await, "12");
+    assert_eq!(read(&a, card.id, sel("card.exp_year")).await, "2031");
+    assert_eq!(read(&a, card.id, sel("card.code")).await, "123");
+    assert_eq!(read(&a, card.id, sel("card.expiry")).await, "12/2031");
+    let number = card
+        .fields
+        .iter()
+        .find(|f| f.selector == FieldSelector::CardNumber)
+        .expect("card.number descriptor");
+    assert!(number.secret);
+
+    // identity
+    let id = find(&a, "alice", "Identity (test)").await;
+    assert_eq!(id.kind, sesa_backend::ItemKind::Identity);
+    assert_eq!(read(&a, id.id, sel("identity.first_name")).await, "Alice");
+    assert_eq!(read(&a, id.id, sel("identity.middle_name")).await, "Q");
+    assert_eq!(read(&a, id.id, sel("identity.last_name")).await, "Tester");
+    assert_eq!(read(&a, id.id, sel("identity.title")).await, "Dr");
+    assert_eq!(
+        read(&a, id.id, sel("identity.email")).await,
+        "alice@sesa.test"
+    );
+    assert_eq!(read(&a, id.id, sel("identity.ssn")).await, "000-00-0000");
+    let ssn = id
+        .fields
+        .iter()
+        .find(|f| f.selector == sel("identity.ssn"))
+        .expect("identity.ssn descriptor");
+    assert!(ssn.secret);
+
+    // linked custom fields (type 3, linkedId 101 = password, 100 = username)
+    let login = find(&a, "alice", "uri-domain (test)").await;
+    let pw = "uri-domain-pw-Dummy-1";
+    assert_eq!(read(&a, login.id, FieldSelector::Password).await, pw);
+    assert_eq!(
+        read(&a, login.id, FieldSelector::Custom("login password".into())).await,
+        pw
+    );
+    assert_eq!(
+        read(&a, login.id, FieldSelector::Custom("login user".into())).await,
+        "uri-domain-user"
+    );
+    let lp = login
+        .fields
+        .iter()
+        .find(|f| f.selector == FieldSelector::Custom("login password".into()))
+        .expect("linked field descriptor");
+    assert_eq!(lp.linked_to.as_deref(), Some("password"));
+    assert!(lp.secret, "secret flag follows the target");
+    let lu = login
+        .fields
+        .iter()
+        .find(|f| f.selector == FieldSelector::Custom("login user".into()))
+        .expect("linked user descriptor");
+    assert_eq!(lu.linked_to.as_deref(), Some("username"));
+    let all = a
+        .read_fields(login.id, &[FieldSelector::All])
+        .await
+        .unwrap();
+    assert!(
+        all.iter()
+            .all(|(s, _)| !matches!(s, FieldSelector::Custom(n) if n.starts_with("login "))),
+        "linked fields are not part of `*`"
+    );
+
+    // URIs with match types
+    let metas = a.list_item_meta().await.unwrap();
+    let uris = |name: &str| {
+        metas
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("meta of {name}"))
+            .uris
+            .iter()
+            .map(|u| (u.uri.clone(), u.match_type))
+            .collect::<Vec<_>>()
+    };
+    let one = |name: &str, uri: &str, mt: Option<UriMatch>| {
+        assert_eq!(uris(name), vec![(uri.to_owned(), mt)], "{name}");
+    };
+    one("uri-domain (test)", "https://app.netbox-uri.test", None);
+    one(
+        "uri-host (test)",
+        "https://host.hostonly-uri.test:8443",
+        Some(UriMatch::Host),
+    );
+    one(
+        "uri-never (test)",
+        "https://app.never-uri.test",
+        Some(UriMatch::Never),
+    );
+    one(
+        "uri-exact (test)",
+        "https://exact-uri.test/login",
+        Some(UriMatch::Exact),
+    );
+    one(
+        "uri-regex (test)",
+        "^https://[a-z]+\\.regex-uri\\.test/",
+        Some(UriMatch::Regex),
+    );
+    one(
+        "uri-starts (test)",
+        "https://starts-uri.test/admin",
+        Some(UriMatch::StartsWith),
+    );
+    one("uri-multi-a (test)", "https://multi-uri.test/a", None);
+    one("uri-multi-b (test)", "https://www.multi-uri.test/b", None);
+}
+
 /// P2.7a: agent-created secrets on the real backend: generate, create in the "sesa inbox"
 /// folder, meta fields, share into the org with two collections, overwrite with password
 /// history, folder moves, permanent delete. One login only (Vaultwarden rate-limits logins).

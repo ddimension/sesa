@@ -140,6 +140,10 @@ export interface PickItemKind {
   needs_item_pick: true;
   /** Template names of the files the command renders (`--render`); names only. */
   renders?: string[];
+  /** `uri:` request: the URL as given (control characters removed). */
+  uri?: string;
+  /** `uri:` request: the matching items (`vw://<instance>/<account>/<uuid>`); only these are offered. */
+  candidates?: string[];
 }
 
 /** One part of a combined request (`MultiKind.parts`). */
@@ -191,12 +195,15 @@ export interface FieldDescriptor {
   selector: string;
   label: string;
   secret: boolean;
+  /** Linked custom field: selector of the property it points at (`password`, `card.number`, ...). */
+  linked_to?: string;
 }
 
 export interface ItemSummary {
   id: Id;
   name: string;
   scope: VaultScope;
+  /** `login`, `secure_note`, `card`, `identity`, `ssh_key` or `other`. */
   kind: string;
   fields: FieldDescriptor[];
   reprompt: boolean;

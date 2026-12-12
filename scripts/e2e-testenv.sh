@@ -290,6 +290,73 @@ e2e_pty() {
   fi
 }
 
+# uri: item references, linked fields, cards and identities (P2.10b). Needs the seeded items
+# `uri-*`, `Visa (test)` and `Identity (test)` of alice (run seed). No secret value is printed:
+# only lengths, a hash of the dummy value and the masking marker are checked.
+e2e_uri_items() {
+  local want_pw="uri-domain-pw-Dummy-1" want_h rc ap
+  want_h="$(printf %s "$want_pw" | sha256sum | cut -c1-16)"
+  # (a) Domain match: a subdomain URL with a path resolves to "uri-domain (test)" (the only match)
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'uri:https://sub.netbox-uri.test/login' --map X=password --reason e2e-uri \
+    -- sh -c 'echo len=${#X}; echo pw=$X' >"$W/uri1.out" 2>"$W/uri1.err"
+  rc=$?; wait $ap
+  check "uri: subdomain URL resolves to uri-domain (test): exit 0, 21 chars" bash -c "[ $rc -eq 0 ] && grep -q '^len=21' '$W/uri1.out'"
+  check "uri: output masked" bash -c "grep -q 'concealed by sesa' '$W/uri1.out' && ! grep -qF '$want_pw' '$W/uri1.out' '$W/uri1.err'"
+  # (b) linked custom field (linkedId 101 = password) delivers the password of the item
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'uri:https://other.netbox-uri.test' --map 'X=field:login password' --reason e2e-uri \
+    -- sh -c 'echo len=${#X}; echo h=$(printf %s "$X" | sha256sum | cut -c1-16); echo pw=$X' >"$W/uri2.out" 2>"$W/uri2.err"
+  rc=$?; wait $ap
+  check "uri: linked field 'login password' delivers the password (length and hash)" bash -c "[ $rc -eq 0 ] && grep -q '^len=21' '$W/uri2.out' && grep -q '^h=$want_h' '$W/uri2.out'"
+  check "uri: linked field output masked" bash -c "grep -q 'concealed by sesa' '$W/uri2.out' && ! grep -qF '$want_pw' '$W/uri2.out' '$W/uri2.err'"
+  # (c) match type Never and non-matching Exact: error, no approval request
+  timeout 30 "$SESA" run --item 'uri:https://never-uri.test' --map X=password --reason e2e-uri -- true >"$W/uri3.out" 2>"$W/uri3.err"
+  rc=$?
+  check "uri: match type Never -> error 'no item matches the URI'" bash -c "[ $rc -ne 0 ] && grep -q 'no item matches the URI' '$W/uri3.err'"
+  timeout 30 "$SESA" run --item 'uri:https://exact-uri.test/other' --map X=password --reason e2e-uri -- true >"$W/uri3b.out" 2>"$W/uri3b.err"
+  rc=$?
+  check "uri: Exact does not match a different path -> no match" bash -c "[ $rc -ne 0 ] && grep -q 'no item matches the URI' '$W/uri3b.err'"
+  # (d) two matches: PickItem approval offering only the candidates
+  "$SESA" run --item 'uri:https://x.multi-uri.test' --map X=password --reason e2e-uri \
+    -- sh -c 'echo len=${#X}; echo pw=$X' >"$W/uri4.out" 2>"$W/uri4.err" &
+  local rp=$! i id="" j="" cands c1 c2
+  for ((i = 0; i < 300; i++)); do
+    j="$(pending_json)"
+    id="$(printf '%s' "$j" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+    [ -n "$id" ] && break
+    sleep 0.1
+  done
+  cands="$(printf '%s' "$j" | grep -o '"candidates":\[[^]]*\]' | grep -o 'vw://[^"]*')"
+  c1="$(printf '%s\n' "$cands" | sed -n 1p)"; c2="$(printf '%s\n' "$cands" | sed -n 2p)"
+  check "uri: several matches -> pick request with exactly 2 candidates" bash -c "[ -n '$id' ] && [ -n '$c1' ] && [ -n '$c2' ] && [ \$(printf '%s\n' '$cands' | wc -l) -eq 2 ]"
+  "$SESA" decide "$id" --approve --duration 1h --renew 1h --item 'DB prod (test)' --map X=password >"$W/uri4d.out" 2>&1
+  rc=$?
+  check "uri: a pick outside the candidates is rejected" bash -c "[ $rc -ne 0 ] && grep -q 'does not match the requested URI' '$W/uri4d.out'"
+  check "uri: the request is still pending after the rejected pick" bash -c "'$SESA' pending --json 2>/dev/null | grep -q '$id'"
+  "$SESA" decide "$id" --approve --duration 1h --renew 1h --item "$c1" --map X=password >/dev/null 2>&1
+  wait "$rp"; rc=$?
+  check "uri: picking a candidate: run exit 0, value delivered (20+ chars), masked" bash -c "[ $rc -eq 0 ] && grep -q '^len=2[0-9]' '$W/uri4.out' && grep -q 'concealed by sesa' '$W/uri4.out' && ! grep -q 'uri-multi-[ab]-pw' '$W/uri4.out' '$W/uri4.err'"
+  # (e) card: the number is masked in all spellings (digits, spaces, dashes)
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'Visa (test)' --map N=card.number --reason e2e-card \
+    -- sh -c 'echo len=${#N}; echo plain=$N; echo "spaced=4111 1111 1111 1111"; echo "dashed=4111-1111-1111-1111"' >"$W/card.out" 2>"$W/card.err"
+  rc=$?; wait $ap
+  check "card: card.number delivered (16 chars)" bash -c "[ $rc -eq 0 ] && grep -q '^len=16' '$W/card.out'"
+  check "card: number masked plain, with spaces and with dashes" bash -c "grep -q 'concealed by sesa' '$W/card.out' && ! grep -q '4111' '$W/card.out' '$W/card.err'"
+  # (f) identity properties
+  approve_maybe &
+  ap=$!
+  "$SESA" run --item 'Identity (test)' --map F=identity.first_name,S=identity.ssn --reason e2e-identity \
+    -- sh -c 'echo f=${#F}; echo s=${#S}; echo ssn=$S' >"$W/ident.out" 2>"$W/ident.err"
+  rc=$?; wait $ap
+  check "identity: identity.first_name (5 chars) and identity.ssn (11 chars) delivered" bash -c "[ $rc -eq 0 ] && grep -q '^f=5' '$W/ident.out' && grep -q '^s=11' '$W/ident.out'"
+  check "identity: ssn masked" bash -c "! grep -qF '000-00-0000' '$W/ident.out' '$W/ident.err'"
+}
+
 # ssh-agent (P2.10): the sesa agent socket serves the vault's SSH key; `ssh` logs in to the test sshd
 # (public key auth, authorized_keys written by `seed`); every signature needs an approval.
 pending_json() { "$SESA" pending --json 2>/dev/null | tr -d ' \n'; }
@@ -389,6 +456,7 @@ fi
 e2e_multi_items
 e2e_render
 e2e_pty
+e2e_uri_items
 if have_sshpass; then e2e_ssh_agent; else skip "ssh-agent section (openssh-client not installable in the container)"; fi
 
 SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"

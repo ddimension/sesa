@@ -23,6 +23,7 @@ The token file has mode 0600. Give the agent process `SESA_TOKEN_FILE=<path>` (p
 ## `sesa run` (recommended)
 
 ```bash
+sesa run --item uri:https://netbox.example.org --map NETBOX_TOKEN=password -- ./sync.sh   # item found by URL; several matches: the user picks
 sesa run --item "prod db" --map DB_USER=username,DB_PASS=password \
          --reason "run migrations" -- ./migrate.sh
 ```
@@ -90,8 +91,8 @@ Tools (no reveal tool):
 | Tool | Arguments | Result |
 |---|---|---|
 | `list_access` | - | own grants as handles: `grant_id`, item name, target names, status, expiry, lease expiry, `output_mode`, `command_pattern`; with `--agent auto` also the grant ids remembered in `.sesa/agent.toml` (`project`, with status) |
-| `list_items` | `query?`, `type?` (`login`, `secure_note`, `card`, `identity`, `ssh_key`), `path?` (folder/collection prefix), `limit?` (default 50, max 200), `cursor?` | items inside the agent's search scope, **metadata only**: `item_ref`, `name`, `type`, `path`, `fields` (names of non-empty fields), `attachments` (name, size), `uri_hosts` (only if enabled by the user), `total`, `next_cursor`. Error "no search scope assigned; ask the user to assign one, or request access without an item so the user picks it" when the user has not assigned a scope. Use the `item_ref` with `request_access` / `run_with_secrets` |
-| `request_access` | `grant` (alias `grant_id`) or `item`+`mapping` or `profile` or (no item) `targets`+`hint?`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied / grant_rejected, `grant_id`, `item`, `output_mode`, hint ("remember only the grant id"). A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
+| `list_items` | `query?`, `type?` (`login`, `secure_note`, `card`, `identity`, `ssh_key`), `path?` (folder/collection prefix), `uri?` (URL or host: only items with a matching login URI, per-URI match type, default Domain), `limit?` (default 50, max 200), `cursor?` | items inside the agent's search scope, **metadata only**: `item_ref`, `name`, `type`, `path`, `fields` (names of non-empty fields), `attachments` (name, size), `uri_hosts` (only if enabled by the user), `total`, `next_cursor`. Error "no search scope assigned; ask the user to assign one, or request access without an item so the user picks it" when the user has not assigned a scope. Use the `item_ref` with `request_access` / `run_with_secrets` |
+| `request_access` | `grant` (alias `grant_id`) or `item` (name, `item_ref`, `secret:<id>` or `uri:<url>`)+`mapping` or `profile` or (no item) `targets`+`hint?`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied / grant_rejected, `grant_id`, `item`, `output_mode`, hint ("remember only the grant id"). A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
 | `create_secret` | `name` (+ `item_type`, `username`, `uris: [{uri, match?}]`, `notes`, `fields: [{name, value, type: text\|boolean}]`, `placement: {account?, org?, collections?, folder?}` hints, `field` (default `password`; `username`, `totp`, `notes`, `field:<name>`)) or `existing: {item, field}`, `generate: {kind: password\|passphrase\|hex\|base64\|uuid, preset?, length?, lowercase?, uppercase?, digits?, symbols?, avoid_ambiguous?, require_each_class?, min_lowercase?, min_uppercase?, min_digits?, min_symbols?, words?, separator?, capitalize?, include_number?, bytes?}` (default: password with preset `strong_shell_safe`, see below), `value?` (agent-supplied: allowed, flagged, discouraged), `value_file?` (path relative to the project root, confined; `trim: newline\|none`, `remove_source: true` deletes the file after it was stored; origin `imported-file`), `purpose` (required) | `secret_id`, `grant_id`, `field`, `item`, `placement` (`inbox`), `origin`; never a value. No approval; the entry waits in the user's inbox and is usable at once |
 | `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, optionally `grants: [..]`, `items: [{item, mapping}, ..]` (several secrets, one call, one approval), `files: [{template, target?}]` (rendered config files, `{{file:NAME}}` in the command), `secret` (a `secret_id`; `mapping` is then the variable name, default `SECRET`; also in `items[]` and `request_access`), `capture: [{name.../existing, field?, purpose, extract: "stdout"\|"first_line"\|{regex}}]` (store the command's stdout as a new secret; see below), `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
 
@@ -103,6 +104,10 @@ Examples (MCP):
 // -> {"items": [{"item_ref": "vw://home/alice/org:Ops/<uuid>", "name": "core-sw1", "type": "login",
 //     "path": "home › alice › Ops › Infra/Switches/Core", "fields": ["Username", "Password"], "attachments": []}], "total": 1}
 {"tool": "request_access", "arguments": {"item": "vw://home/alice/org:Ops/<uuid>", "mapping": "SW_PASS=password", "reason": "change the NTP server"}}
+
+// Find or request an item by URL (several matches: the user picks among exactly those)
+{"tool": "list_items", "arguments": {"uri": "https://netbox.example.org"}}
+{"tool": "request_access", "arguments": {"item": "uri:https://netbox.example.org", "mapping": "NETBOX_TOKEN=password", "reason": "sync the inventory"}}
 
 // Generate a switch admin password: the agent never sees it
 {"tool": "create_secret", "arguments": {"name": "sw1 admin", "username": "admin", "uris": [{"uri": "https://sw1.lab", "match": "host"}],

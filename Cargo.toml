@@ -41,6 +41,8 @@ sesa-backend = { path = "crates/sesa-backend" }
 tracing = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "http2"] }
 url = "2"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "perf"] }
+psl = "2"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 rmpv = "1"

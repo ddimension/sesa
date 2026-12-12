@@ -44,10 +44,16 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd pickuri)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
-CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000)
+# Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
+# ~7 MB scoped_dir* profile per invocation in ~/.cache/google-chrome-headless.
+CHROME_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sesa-shots-chrome.XXXXXX")"
+trap 'kill $SERVER 2>/dev/null || true; rm -rf "$CHROME_TMP"' EXIT
+export XDG_CACHE_HOME="$CHROME_TMP/cache" XDG_CONFIG_HOME="$CHROME_TMP/config"
+CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000
+  --user-data-dir="$CHROME_TMP/profile" --disk-cache-dir="$CHROME_TMP/cache" --no-first-run --no-default-browser-check)
 
 # shot NAME W H QUERY
 shot() {
@@ -72,6 +78,11 @@ for theme in light dark; do
     for k in "${KINDS[@]}"; do
       shot "approval-$k-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=$k&theme=$theme"
     done
+    # P2.10b: item-less request with a chosen item: card, identity, login with linked fields; uri request with an item chosen
+    for c in card-1 id-1 lk-1; do
+      shot "approval-pickchoose-$c-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=pick&choose=$c&theme=$theme"
+    done
+    shot "approval-pickuri-choose-lk-1-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=pickuri&choose=lk-1&theme=$theme"
   done
   for size in 1040x720 720x480; do
     for p in "${PAGES[@]}"; do

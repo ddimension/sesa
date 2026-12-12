@@ -107,6 +107,10 @@ fn suffix(sel: &FieldSelector) -> String {
         FieldSelector::CardCode => "CARD_CODE".into(),
         FieldSelector::CardExpiry => "CARD_EXPIRY".into(),
         FieldSelector::CardHolder => "CARD_HOLDER".into(),
+        FieldSelector::CardBrand => "CARD_BRAND".into(),
+        FieldSelector::CardExpMonth => "CARD_EXP_MONTH".into(),
+        FieldSelector::CardExpYear => "CARD_EXP_YEAR".into(),
+        FieldSelector::Identity(i) => format!("IDENTITY_{}", i.name().to_ascii_uppercase()),
         FieldSelector::All => String::new(),
     }
 }
@@ -338,6 +342,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::selector::IdentityField;
     use FieldSelector::*;
 
     fn m(s: &str) -> Mapping {
@@ -412,6 +417,12 @@ mod tests {
             ("db", CardCode, "DB_CARD_CODE"),
             ("db", CardExpiry, "DB_CARD_EXPIRY"),
             ("db", CardHolder, "DB_CARD_HOLDER"),
+            ("db", CardExpMonth, "DB_CARD_EXP_MONTH"),
+            (
+                "db",
+                Identity(IdentityField::FirstName),
+                "DB_IDENTITY_FIRST_NAME",
+            ),
             ("1pw", Password, "_1PW_PASS"),
             ("", Password, "PASS"),
         ] {

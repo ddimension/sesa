@@ -121,6 +121,7 @@ impl World {
                 query: q.map(str::to_owned),
                 kind: None,
                 path: None,
+                uri: None,
                 limit: None,
                 cursor: None,
             })
@@ -200,6 +201,7 @@ async fn scoped_listing_is_metadata_only() {
             query: None,
             kind: Some("login".into()),
             path: Some("Infra/Switches".into()),
+            uri: None,
             limit: None,
             cursor: None,
         })
@@ -224,6 +226,7 @@ async fn folder_and_vault_entries_and_paging() {
             query: None,
             kind: None,
             path: None,
+            uri: None,
             limit: Some(3),
             cursor: None,
         })
@@ -245,6 +248,7 @@ async fn folder_and_vault_entries_and_paging() {
             query: None,
             kind: None,
             path: None,
+            uri: None,
             limit: Some(200),
             cursor: Some(c),
         })

@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
-use sesa_core::item_ref::ItemRef;
+use sesa_core::item_ref::{ItemRef, encode_segment};
 use sesa_core::mapping::{Mapping, TargetSpec, env_slug};
 use sesa_core::model::{
     AccessMode, AccessRequest, Agent, AgentAuthKind, AuditKind, Bindings, CallerContext, Grant,
@@ -89,6 +89,9 @@ pub struct PickCtx {
     pub agent_id: AgentId,
     pub targets: Vec<TargetSpec>,
     pub hint: Option<String>,
+    /// `uri:` request with several matches: the URI and the items the approver may pick.
+    pub uri: Option<String>,
+    pub candidates: Vec<(AccountId, Uuid)>,
     pub reason: String,
     pub mode: AccessMode,
     pub caller: CallerContext,
@@ -519,6 +522,23 @@ impl Inner {
                     })
                     .collect(),
                 hint: ctx.hint.clone(),
+                uri: ctx.uri.clone(),
+                candidates: ctx
+                    .candidates
+                    .iter()
+                    .map(|(a, i)| {
+                        let inst = self
+                            .accounts
+                            .get(a)
+                            .map(|e| e.instance.id.to_string())
+                            .unwrap_or_default();
+                        format!(
+                            "vw://{}/{}/{i}",
+                            encode_segment(&inst),
+                            encode_segment(a.as_str())
+                        )
+                    })
+                    .collect(),
                 reason: ctx.reason.clone(),
                 mode: ctx.mode,
                 command: ctx.command.clone(),
@@ -530,7 +550,15 @@ impl Inner {
         ev.agent_id = Some(ctx.agent_id);
         ev.caller = Some(ctx.caller.summary());
         ev.detail = Some(format!(
-            "item-less request, targets={}{}",
+            "{}, targets={}{}",
+            ctx.uri.as_deref().map_or_else(
+                || "item-less request".to_owned(),
+                |u| format!(
+                    "uri request (host {}, {} matches)",
+                    sesa_core::uri_match::host_only(u).unwrap_or_default(),
+                    ctx.candidates.len()
+                )
+            ),
             ctx.targets
                 .iter()
                 .map(|t| t.target.as_str())
@@ -1402,6 +1430,17 @@ impl Inner {
                 .await
             {
                 return Err(bad(why));
+            }
+            if !p.candidates.is_empty()
+                && !p
+                    .candidates
+                    .iter()
+                    .any(|(a, i)| *a == account && *i == summary.id)
+            {
+                return Err(bad(format!(
+                    "the item does not match the requested URI; pick one of the {} matching items",
+                    p.candidates.len()
+                )));
             }
             let m = Mapping::parse_with_prefix(mapping, Some(&env_slug(&summary.name)))
                 .map_err(|e| bad(format!("invalid mapping: {e}")))?;

@@ -311,6 +311,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         PendingKind::PickItem {
             targets,
             hint,
+            uri,
+            candidates,
             reason,
             mode,
             command,
@@ -318,7 +320,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             ..
         } => {
             o.push_str(&renders_line(renders));
-            o.push_str("Request:  item-less: the agent does not know the item; you pick it\n");
+            match uri {
+                Some(u) => o.push_str(&format!(
+                    "Request:  URI {}: {} matching items; you pick one of them\n",
+                    clean(u),
+                    candidates.len()
+                )),
+                None => o.push_str(
+                    "Request:  item-less: the agent does not know the item; you pick it\n",
+                ),
+            }
             o.push_str(&format!(
                 "Targets:  {}\n",
                 targets
@@ -791,10 +802,14 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             .map(|a| a.id),
         _ => None,
     };
-    let items = c
+    let mut items = c
         .list_items_scoped(None, scope_of)
         .await
         .unwrap_or_default();
+    // A `uri:` request with several matches: only the matching items can be picked.
+    if let PendingKind::PickItem { candidates, .. } = &p.kind {
+        crate::picker::restrict_to_candidates(&mut items, candidates);
+    }
     let item = find_item(&items, &p).cloned();
     let renewing = matches!(
         &p.kind,
@@ -1328,6 +1343,8 @@ mod tests {
                 },
             ],
             hint: Some("netbox".into()),
+            uri: None,
+            candidates: vec![],
             reason: "migrate".into(),
             mode: AccessMode::Exec,
             command: Some("curl x".into()),

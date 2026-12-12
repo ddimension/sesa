@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sesa_backend::{BackendError, BackendStatus, ItemSummary, VaultBackend};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::RequestId;
-use sesa_core::ids::{AccountId, AgentId, GrantId};
+use sesa_core::ids::{AccountId, AgentId, GrantId, InstanceId};
 use sesa_core::item_ref::{ItemKey, ItemRef, ItemRefInput, VaultScope};
 use sesa_core::mapping::{Mapping, auto_target, env_slug};
 use sesa_core::model::{
@@ -14,6 +14,7 @@ use sesa_core::model::{
 };
 use sesa_core::policy::{ApprovalReason, Decision, DenyReason, GrantRejection, HandleDecision};
 use sesa_core::selector::FieldSelector;
+use sesa_core::uri_match::{UriQuery, parse_uri_ref};
 use sesa_ipc::proto::{ErrorCode, Event, GrantChanges, Response, SecretValue};
 
 use crate::broker::{AccessCtx, MAX_COMMAND_PATTERN, PickCtx, REPROMPT_NOTE};
@@ -186,7 +187,84 @@ pub(crate) struct Prepared {
     pub(crate) unlocked: bool,
 }
 
+/// Result of resolving a `uri:` reference (ADR 0013).
+pub(crate) enum UriResolution {
+    /// Exactly one item matches.
+    One(ItemRefInput),
+    /// Several items match: `(account, item id)` of each.
+    Many(Vec<(AccountId, uuid::Uuid)>),
+}
+
 impl Inner {
+    /// Items of the unlocked accounts with a login URI that matches `q`. With
+    /// `restrict_requests_to_scope` only items inside the agent's search scope count. A
+    /// missing match is an error response.
+    pub(crate) async fn resolve_uri(
+        &self,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        q: &UriQuery,
+    ) -> Result<UriResolution, Response> {
+        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+            return Err(err(ErrorCode::Unauthorized, "agent no longer registered"));
+        };
+        if agent.scope.restrict_requests_to_scope && agent.scope.is_empty() {
+            let reason =
+                "restrict requests to scope is on and the agent has no search scope".to_owned();
+            self.audit_denied(agent_id, caller, None, &reason);
+            return Err(Response::AccessDenied { reason });
+        }
+        let snaps = self.snapshots(None).await;
+        if snaps.is_empty() {
+            return Err(err(ErrorCode::Locked, "no account is unlocked"));
+        }
+        let mut hits: Vec<(AccountId, InstanceId, uuid::Uuid)> = Vec::new();
+        if agent.scope.restrict_requests_to_scope {
+            for (s, m) in Self::covered(&agent.scope, &snaps) {
+                if m.uris.iter().any(|u| q.matches(&u.uri, u.match_type)) {
+                    hits.push((s.account.clone(), s.instance.clone(), m.id));
+                }
+            }
+        } else {
+            for s in &snaps {
+                for m in &s.items {
+                    if m.uris.iter().any(|u| q.matches(&u.uri, u.match_type)) {
+                        hits.push((s.account.clone(), s.instance.clone(), m.id));
+                    }
+                }
+            }
+        }
+        hits.sort();
+        hits.dedup();
+        let host = sesa_core::uri_match::host_only(q.as_str()).unwrap_or_default();
+        match hits.len() {
+            0 => {
+                let reason = format!(
+                    "no item matches the URI (host {host}){}",
+                    if agent.scope.restrict_requests_to_scope {
+                        " inside this agent's search scope"
+                    } else {
+                        ""
+                    }
+                );
+                self.audit_denied(agent_id, caller, None, &reason);
+                Err(err(ErrorCode::NotFound, reason))
+            }
+            1 => {
+                let (account, instance, id) = hits.remove(0);
+                Ok(UriResolution::One(ItemRefInput {
+                    instance: Some(instance),
+                    account: Some(account),
+                    scope: None,
+                    item: ItemKey::Id(id),
+                }))
+            }
+            _ => Ok(UriResolution::Many(
+                hits.into_iter().map(|(a, _, i)| (a, i)).collect(),
+            )),
+        }
+    }
+
     /// Resolves `input` to a backend item. Partial references use the default account and
     /// search the personal vault first, then all scopes.
     pub(crate) async fn resolve_item(
@@ -270,9 +348,24 @@ impl Inner {
                 input
             }
             Some(Err(e)) => return Err(bad(e.0)),
-            None => item
-                .parse()
-                .map_err(|e| bad(format!("invalid item reference: {e}")))?,
+            None => match parse_uri_ref(item) {
+                // `uri:<url>`: resolved by URI matching; several matches need the approver's
+                // pick, which only a single (non multi-part) request can offer.
+                Some(Ok(q)) => match self.resolve_uri(agent_id, caller, &q).await? {
+                    UriResolution::One(i) => i,
+                    UriResolution::Many(c) => {
+                        return Err(bad(format!(
+                            "the URI matches {} items; use a more specific URI or request the \
+                             item by its item_ref",
+                            c.len()
+                        )));
+                    }
+                },
+                Some(Err(e)) => return Err(bad(format!("invalid URI reference: {}", e.0))),
+                None => item
+                    .parse()
+                    .map_err(|e| bad(format!("invalid item reference: {e}")))?,
+            },
         };
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
         if let Some(reason) = self.scope_denial_for(agent_id, &account, summary.id).await {
@@ -325,9 +418,21 @@ impl Inner {
             return self.access_by_handle(agent_id, caller, gid, a).await;
         }
         a.renders = renders.clone();
-        let Some(item) = a.item.clone() else {
+        let Some(mut item) = a.item.clone() else {
             return self.access_itemless(agent_id, caller, a).await;
         };
+        // `uri:<url>`: several matches go to the approver (pick among the matches).
+        match parse_uri_ref(&item) {
+            Some(Err(e)) => return bad(format!("invalid URI reference: {}", e.0)),
+            Some(Ok(q)) => match self.resolve_uri(agent_id, caller, &q).await {
+                Err(r) => return r,
+                Ok(UriResolution::One(i)) => item = i.to_string(),
+                Ok(UriResolution::Many(c)) => {
+                    return self.access_uri_pick(agent_id, caller, a, &q, c).await;
+                }
+            },
+            None => {}
+        }
         let wait = a.wait;
         let dry_run = a.dry_run;
         let p = match self.prepare(agent_id, caller, a, &item).await {
@@ -729,6 +834,62 @@ impl Inner {
         Ok((targets, hint))
     }
 
+    /// A `uri:` request with several matches: the approver picks one of them
+    /// (the item-less flow, restricted to the candidates).
+    async fn access_uri_pick(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        a: AccessArgs,
+        q: &UriQuery,
+        candidates: Vec<(AccountId, uuid::Uuid)>,
+    ) -> Response {
+        if a.mapping.trim().is_empty() {
+            return bad(format!(
+                "the URI matches {} items; the request needs a mapping (NAME=selector) so that \
+                 the user can pick the item",
+                candidates.len()
+            ));
+        }
+        let (targets, hint) = match self
+            .itemless_checks(agent_id, caller, &a.mapping, None, a.mode, &a.reason)
+            .await
+        {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+            return err(ErrorCode::Unauthorized, "agent no longer registered");
+        };
+        let ctx = PickCtx {
+            id: RequestId::new(),
+            agent_id,
+            targets,
+            hint,
+            uri: Some(
+                q.as_str()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(300)
+                    .collect(),
+            ),
+            candidates,
+            reason: a.reason,
+            mode: a.mode,
+            caller: caller.clone(),
+            command: a.command,
+            dry_run: a.dry_run,
+            created_at: self.clock.now(),
+            renders: a.renders,
+        };
+        let id = self.submit_pick(ctx, &agent.display_name);
+        if a.wait {
+            self.finish_access(agent_id, id).await
+        } else {
+            Response::AccessPending { request_id: id }
+        }
+    }
+
     /// Item-less request: the approver picks item and fields.
     async fn access_itemless(
         self: &Arc<Self>,
@@ -758,6 +919,8 @@ impl Inner {
             agent_id,
             targets,
             hint,
+            uri: None,
+            candidates: Vec::new(),
             reason: a.reason,
             mode: a.mode,
             caller: caller.clone(),

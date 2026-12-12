@@ -117,14 +117,19 @@ selector  = "username" | "password" | "totp" | "notes"
           | "field:" name
           | "ssh.private_key" | "ssh.public_key"
           | "ssh.sign"                      (* signing through the ssh-agent, never a value *)
-          | "card.number" | "card.code" | "card.expiry" | "card.holder"
+          | "card.number" | "card.code" | "card.cardholder" | "card.brand"
+          | "card.exp_month" | "card.exp_year" | "card.expiry"   (* "card.holder" is an alias, normalized to card.cardholder *)
+          | "identity." idfield             (* FieldSelector::Identity(IdentityField), P2.10b *)
           | "*" ;                           (* all fields except agent_* *)
+idfield   = "title" | "first_name" | "middle_name" | "last_name" | "address1" | "address2" | "address3"
+          | "city" | "state" | "postal_code" | "country" | "company" | "email" | "phone"
+          | "ssn" | "username" | "passport_number" | "license_number" ;
 name      = plain | quoted ;
 plain     = { letter | digit | "_" | "." | "-" } ;
 quoted    = '"' { char | "\\" char } '"' ;  (* may contain "," and "=" *)
 ```
 
-Auto targets (`prefix` = slugified item name: uppercase, non-alphanumerics to `_`): `_USER`, `_PASS`, `_TOTP`, `_NOTES`, `_URI` / `_URI_n`, `_<NAME>` for custom fields, `_SSH_PRIVATE_KEY`, `_SSH_PUBLIC_KEY`, `_SSH_SIGN`, `_CARD_NUMBER|CODE|EXPIRY|HOLDER`; `*` uses the prefix itself. Duplicate targets are an error; `suggest_mapping` appends `_2`, `_3`, ... instead. `Mapping::covers`: every selector of the request is present in the grant, or the grant has `*`; `agent_*` fields are never covered. Exception (P2.10): a grant holding `ssh.private_key` also covers `ssh.sign`. `ssh.sign` (`FieldSelector::SshSign`) is a capability of SSH-key items, not a readable field: it is valid only on SSH-key items (`check_fields`) and normal `access` requests for it are refused (`access_denied`: "ssh.sign is only used through the ssh-agent socket, it cannot be requested").
+Auto targets (`prefix` = slugified item name: uppercase, non-alphanumerics to `_`): `_USER`, `_PASS`, `_TOTP`, `_NOTES`, `_URI` / `_URI_n`, `_<NAME>` for custom fields, `_SSH_PRIVATE_KEY`, `_SSH_PUBLIC_KEY`, `_SSH_SIGN`, `_CARD_NUMBER|CODE|EXPIRY|HOLDER|BRAND|EXP_MONTH|EXP_YEAR` (`card.cardholder` -> `_CARD_HOLDER`), `_IDENTITY_<FIELD>` (e.g. `_IDENTITY_FIRST_NAME`); `*` uses the prefix itself. Duplicate targets are an error; `suggest_mapping` appends `_2`, `_3`, ... instead. `Mapping::covers`: every selector of the request is present in the grant, or the grant has `*`; `agent_*` fields are never covered. Exception (P2.10): a grant holding `ssh.private_key` also covers `ssh.sign`. `ssh.sign` (`FieldSelector::SshSign`) is a capability of SSH-key items, not a readable field: it is valid only on SSH-key items (`check_fields`) and normal `access` requests for it are refused (`access_denied`: "ssh.sign is only used through the ssh-agent socket, it cannot be requested").
 
 ## ItemRef URI
 
@@ -137,6 +142,8 @@ bare     = uuid | name ;
 ```
 
 Segments are percent-encoded except `A-Za-z0-9-._~`. A name that looks like a UUID is stored with its first character escaped so it stays a name.
+
+Reference forms accepted wherever an agent names an item (`access.item`, parts, `run_with_secrets`, `request_access`): `vw://...` / UUID / name (above), `secret:<id>` (P2.7a) and `uri:<url-or-host>` (P2.10b). `uri:` is parsed by `sesa_core::uri_match::parse_uri_ref` / `UriQuery::parse`: trimmed, at most 2048 characters, a missing scheme means `https`, `host`, `host:port`, `//host/path` and full URLs work, IDN hosts become punycode; empty or unparsable input is an error "invalid URI reference".
 
 ## Config schema (`config.toml`)
 
@@ -200,7 +207,17 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - Approver requests: `ScopeCatalog` -> `ScopeCatalog { accounts: [CatalogAccount { account, instance, unlocked, folders, orgs, collections, items: [CatalogItem { id, name, kind, folder, org, collections }] }] }` (picker data, metadata only); `ScopePreview { entries, limit? }` -> `ScopePreview { total, items: [{ account, id, name, path }] }`; `ScopeResolve { spec, this_level_only }` -> `ScopeResolved { entry: ScopeEntryInfo { entry, display, stale } }`; `SetAgentScope { agent_id, entries?, show_uri_hosts?, restrict_requests? }` (audit `scope_changed`). `ListItems.scope_of: agent` limits the picker list to the agent's scope. `AgentInfo` gains `scope: [ScopeEntryInfo]`, `show_uri_hosts`, `restrict_requests`.
 - Pairing: `PairStart.scope: [string]` (entry syntax, validated; at most 50), `PendingKind::Pairing.proposed_scope` / `proposed_unresolved`, `Decide.scope: Option<[ScopeEntry]>` (`None` = apply the proposal, `Some` = exactly these, empty = none).
 - `restrict_requests_to_scope`: checked in `prepare` (item and `secret:` references), for grant handles (single and multi-part), when the approver picks an item for an item-less request (`bad_request`), and at once for item-less requests of an agent with an empty scope.
-- Decision: [ADR 0011](../adr/0011-agent-search-scope.md). MCP tool `list_items`: [generic.md](../integration/generic.md#mcp-server-sesa-mcp).
+- P2.10b: `SearchItems` gains `uri: Option<String>` (see below). Decision: [ADR 0011](../adr/0011-agent-search-scope.md). MCP tool `list_items`: [generic.md](../integration/generic.md#mcp-server-sesa-mcp).
+
+## URI matching, cards, identities, linked fields (P2.10b, additive, protocol stays v2)
+
+- `sesa_core::uri_match`: `UriQuery::parse`, `UriQuery::matches(stored_uri, match_type)`; the match type is Bitwarden's per-URI setting (`UriSpec { uri, match_type }`; `ItemMeta.uris` now carries the types, internal to the daemon/backend). Semantics: [concept.md](../concept.md#uri-matching-p210b-adr-0013), decision [ADR 0013](../adr/0013-uri-matching.md).
+- `SearchItems.uri: Option<String>` (`#[serde(default)]`): keeps only in-scope items with a login URI that matches; still needs a search scope. Invalid value: error "invalid uri filter". Audit detail of `items_listed` gets ` uri_host=<host>` (host only). `uri_hosts` in `SearchHit` stays tied to `show_uri_hosts`.
+- `item = "uri:<url>"` is resolved by `sesad::access::resolve_uri` over the items of ALL unlocked accounts (inside the agent's scope when `restrict_requests_to_scope` is on; an empty scope denies at once). Exactly one match: rewritten to that item (like `secret:`), the request goes on as usual and a grant binds to the item id (`ItemKey::Id`), never to the URI. Several matches: `PendingKind::PickItem` with the additive fields `uri: Option<String>` (as given, control characters removed, at most 300 characters) and `candidates: Vec<String>` (item refs `vw://<instance>/<account>/<uuid>`); approver UIs offer only the candidates and `Decide` naming another item is rejected ("the item does not match the requested URI"). It needs a non-empty mapping (`NAME=selector`). No match: `not_found` "no item matches the URI (host <host>)" (+ " inside this agent's search scope" with the switch on). In multi-part requests a `uri:` part must match exactly one item, otherwise the request fails and asks for a more specific URI or the `item_ref`.
+- Audit: the PickItem approval detail is `uri request (host H, N matches)`; only the host is ever written.
+- `FieldDescriptor.linked_to: Option<String>` (omitted when null): for Bitwarden linked custom fields (type 3) the target selector (`password`, `card.number`, `identity.full_name`). `field:<name>` on a linked field returns the target property (`identity.full_name` = first, middle, last joined by spaces); `secret` follows the target. Linked fields are not part of `*`.
+- Card and identity items: `ItemSummary.fields` / `SearchHit.fields` list selector names (`card.number`, `identity.first_name`) so that agents can map them; `*` expands to all non-empty properties. Secret selectors: `card.number`, `card.code`, `identity.ssn`, `identity.passport_number`, `identity.license_number`.
+- `sesa_client::masker::card_number_forms`: card numbers (12-19 digits, only digits/spaces/dashes) are masked in every spelling (digits only, groups of four with spaces or dashes, 4-6-5 for 15 digits) in addition to the usual encodings.
 
 ## ssh-agent (P2.10, additive, protocol stays v2)
 

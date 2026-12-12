@@ -9,6 +9,7 @@
   import { pickComplete, pickDecision, repromptNames, splitParts, type ChosenGroup } from '../lib/pickGroups';
   import { describe } from '../lib/mapping';
   import PickPanel from './PickPanel.svelte';
+  import { filterCandidates } from '../lib/itemKind';
   import { DEFAULT_DURATION, DURATIONS, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
@@ -147,7 +148,7 @@
           const restricted = ag.find((x) => x.id === aid)?.restrict_requests === true;
           const i = await api.listItems(undefined, restricted ? aid : undefined);
           if (current?.id !== p.id) return;
-          items = i;
+          items = filterCandidates(i, p.kind.type === 'pick_item' ? p.kind.candidates : undefined);
           accounts = a;
           restrictedPick = restricted;
         })
@@ -466,7 +467,7 @@
         {#if restrictedPick}
           <p class="note muted" role="note">This agent is restricted to its search scope: only items inside it are offered.</p>
         {/if}
-        <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups />
+        <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
       {/if}
 
       {#if access && !ssh && !renewing && existing.length > 0}

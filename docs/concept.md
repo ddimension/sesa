@@ -46,7 +46,25 @@ An agent normally names the item it needs or lets the user pick one (item-less r
 - Per-agent switch "restrict requests to scope": requests for items outside the scope are denied at once (including the approver's picks, which only offer in-scope items).
 - Set on pairing (the agent may propose a scope with `sesa pair --scope`, the approver accepts or edits it), later on the Agents page or with `sesa agents scope ...`. Every `list_items` call is audited (query and count).
 
-## Agent-created secrets and the inbox
+## URI matching (P2.10b, ADR 0013)
+
+Besides name and `item_ref`, an agent can name an item by URL: `request_access { item: "uri:https://netbox.example.org" }`, `sesa run --item uri:...`, or filter `list_items { uri }` inside its search scope. sesa uses the per-URI **match type** of the stored login URIs, as the Bitwarden clients do:
+
+| Match type | Matches when |
+|---|---|
+| Domain (default) | same registrable domain (public suffix list incl. private section, so `a.github.io` and `b.github.io` differ); subdomains and ports ignored; IP addresses, `localhost` and other single-label hosts compare as whole hosts |
+| Host | host and explicit non-default port are equal (scheme ignored) |
+| Starts with | the query URL starts with the stored URI (path case-sensitive, host/scheme normalized) |
+| Exact | normalized URLs are equal (a trailing slash on a bare host is irrelevant) |
+| Regular expression | the stored string, as case-insensitive regex, matches the query (size-limited; invalid or oversized patterns never match) |
+| Never | never |
+
+- A URI without a match type uses **Domain**. The account's "default URI match detection" setting is not read: Bitwarden clients keep it client-side and it is not part of the sync data.
+- `uri:` requests search the items of all unlocked accounts. With the per-agent switch "restrict requests to scope" on, only in-scope items are candidates (empty scope: denied at once); with it off the scope does not limit `uri:` requests and the approval stays the control.
+- One match: ordinary request for that item. Several: the approver picks one of the candidates only. None: error. A grant created this way binds to the **item id**, never to the URI; a later request with the same URI is resolved again.
+- Matching happens inside the daemon; agents never receive stored URIs (hosts only with "show URI hosts").
+
+ and the inbox
 
 Agents can create credentials without seeing them (ADR [0009](adr/0009-agent-created-secrets-and-inbox.md)). The agent asks sesa to generate a value (password, passphrase, hex, base64, uuid; Bitwarden SDK generator) or to capture a command's output (masked from the agent), and names a NEW item (proposal incl. placement hints) or an EXISTING item and field. No approval is needed to create. The secret first lands in the **inbox**, the folder `sesa inbox` in the personal vault of the inbox account (`[inbox] account`): a real, durable Vaultwarden cipher; an existing target is not modified until an approver places it.
 
@@ -66,7 +84,7 @@ An approver places an entry (`sesa inbox place`): account, vault (personal or or
 
 ## Field selection and field picker
 
-Selectors: `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `ssh.sign` (signing through the ssh-agent only, never a value), `card.number`, etc.; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
+Selectors: `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `ssh.sign` (signing through the ssh-agent only, never a value), `card.number`, `card.cardholder`, `card.exp_month`, `identity.first_name`, `identity.ssn`, etc. (cards and identities, P2.10b); `field:<name>` also resolves Bitwarden linked fields; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
 
 Field picker:
 - **GUI/web UI:** tree of instance, account, vault/org/collection, item, field, with search. Values hidden, only name and type. Click or drag and drop onto target names, suggestions (`username` to `*_USER`, `password` to `*_PASS`), preview of the mapping or the `sesa run` command, save as profile.

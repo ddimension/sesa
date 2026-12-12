@@ -38,6 +38,38 @@ pub fn auto_mapping(item: &ItemSummary, prefix: Option<&str>) -> Res<Mapping> {
         .ok_or_else(|| CliError::err(format!("item `{}` has no selectable fields", item.name)))
 }
 
+/// Short type label of an item kind (`login`, `card`, ...).
+pub fn kind_label(k: sesa_client::ItemKind) -> &'static str {
+    use sesa_client::ItemKind::*;
+    match k {
+        Login => "login",
+        SecureNote => "note",
+        Card => "card",
+        Identity => "identity",
+        SshKey => "ssh key",
+        Other => "other",
+    }
+}
+
+/// Keeps only the items named by `candidates` (`vw://<instance>/<account>/<uuid>`), the matches
+/// of a `uri:` request; an empty list keeps everything.
+pub fn restrict_to_candidates(items: &mut Vec<ListedItem>, candidates: &[String]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let keep: Vec<(Option<sesa_core::ids::AccountId>, ItemKey)> = candidates
+        .iter()
+        .filter_map(|c| c.parse::<ItemRefInput>().ok())
+        .map(|r| (r.account, r.item))
+        .collect();
+    items.retain(|li| {
+        keep.iter().any(|(a, k)| {
+            a.as_ref().is_none_or(|a| *a == li.account)
+                && matches!(k, ItemKey::Id(u) if *u == li.item.id)
+        })
+    });
+}
+
 /// Finds an item by name, UUID or `vw://` reference.
 pub fn find_item<'a>(
     items: &'a [ListedItem],
@@ -98,8 +130,9 @@ pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
         .iter()
         .map(|li| {
             format!(
-                "{} [{}/{}]",
+                "{} ({}) [{}/{}]",
                 li.item.name,
+                kind_label(li.item.kind),
                 li.account,
                 scope_label(&li.item.scope)
             )
@@ -208,6 +241,7 @@ mod tests {
             selector,
             label: label.into(),
             secret,
+            linked_to: None,
         };
         ListedItem {
             account: AccountId::new(account),

@@ -702,6 +702,34 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_cover_card_and_identity() {
+        let s = mapping_suggest(
+            "bank",
+            &[
+                "card.number".into(),
+                "card.holder".into(),
+                "card.exp_month".into(),
+                "identity.first_name".into(),
+            ],
+        )
+        .unwrap();
+        let t: Vec<_> = s
+            .iter()
+            .map(|e| (e.target.as_str(), e.selector.as_str()))
+            .collect();
+        assert_eq!(
+            t,
+            [
+                ("BANK_CARD_NUMBER", "card.number"),
+                ("BANK_CARD_HOLDER", "card.cardholder"),
+                ("BANK_CARD_EXP_MONTH", "card.exp_month"),
+                ("BANK_IDENTITY_FIRST_NAME", "identity.first_name"),
+            ]
+        );
+        assert!(mapping_suggest("x", &["identity.bogus".into()]).is_err());
+    }
+
+    #[test]
     fn reprompt_requires_exact_name() {
         use sesa_client::ItemSummary;
         use sesa_core::item_ref::VaultScope;

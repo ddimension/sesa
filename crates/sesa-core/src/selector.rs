@@ -23,10 +23,120 @@ pub enum FieldSelector {
     SshSign,
     CardNumber,
     CardCode,
+    /// `MM/YYYY` (combination of month and year).
     CardExpiry,
+    /// Name on the card (`card.cardholder`; `card.holder` is accepted as an alias).
     CardHolder,
+    CardBrand,
+    CardExpMonth,
+    CardExpYear,
+    /// Property of an identity item (`identity.<name>`).
+    Identity(IdentityField),
     /// `*`: everything except `agent_*` fields.
     All,
+}
+
+/// Properties of an identity item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdentityField {
+    Title,
+    FirstName,
+    MiddleName,
+    LastName,
+    Address1,
+    Address2,
+    Address3,
+    City,
+    State,
+    PostalCode,
+    Country,
+    Company,
+    Email,
+    Phone,
+    Ssn,
+    Username,
+    PassportNumber,
+    LicenseNumber,
+}
+
+impl IdentityField {
+    pub const ALL: [Self; 18] = [
+        Self::Title,
+        Self::FirstName,
+        Self::MiddleName,
+        Self::LastName,
+        Self::Address1,
+        Self::Address2,
+        Self::Address3,
+        Self::City,
+        Self::State,
+        Self::PostalCode,
+        Self::Country,
+        Self::Company,
+        Self::Email,
+        Self::Phone,
+        Self::Ssn,
+        Self::Username,
+        Self::PassportNumber,
+        Self::LicenseNumber,
+    ];
+
+    /// Name after `identity.`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::FirstName => "first_name",
+            Self::MiddleName => "middle_name",
+            Self::LastName => "last_name",
+            Self::Address1 => "address1",
+            Self::Address2 => "address2",
+            Self::Address3 => "address3",
+            Self::City => "city",
+            Self::State => "state",
+            Self::PostalCode => "postal_code",
+            Self::Country => "country",
+            Self::Company => "company",
+            Self::Email => "email",
+            Self::Phone => "phone",
+            Self::Ssn => "ssn",
+            Self::Username => "username",
+            Self::PassportNumber => "passport_number",
+            Self::LicenseNumber => "license_number",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == s)
+    }
+
+    /// Human label for pickers.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::FirstName => "First name",
+            Self::MiddleName => "Middle name",
+            Self::LastName => "Last name",
+            Self::Address1 => "Address 1",
+            Self::Address2 => "Address 2",
+            Self::Address3 => "Address 3",
+            Self::City => "City",
+            Self::State => "State / province",
+            Self::PostalCode => "ZIP / postal code",
+            Self::Country => "Country",
+            Self::Company => "Company",
+            Self::Email => "Email",
+            Self::Phone => "Phone",
+            Self::Ssn => "Social security number",
+            Self::Username => "Username",
+            Self::PassportNumber => "Passport number",
+            Self::LicenseNumber => "License number",
+        }
+    }
+
+    /// Values that are sensitive (hidden in pickers by default).
+    pub fn is_secret(self) -> bool {
+        matches!(self, Self::Ssn | Self::PassportNumber | Self::LicenseNumber)
+    }
 }
 
 /// Error parsing a selector.
@@ -88,7 +198,11 @@ impl fmt::Display for FieldSelector {
             Self::CardNumber => f.write_str("card.number"),
             Self::CardCode => f.write_str("card.code"),
             Self::CardExpiry => f.write_str("card.expiry"),
-            Self::CardHolder => f.write_str("card.holder"),
+            Self::CardHolder => f.write_str("card.cardholder"),
+            Self::CardBrand => f.write_str("card.brand"),
+            Self::CardExpMonth => f.write_str("card.exp_month"),
+            Self::CardExpYear => f.write_str("card.exp_year"),
+            Self::Identity(i) => write!(f, "identity.{}", i.name()),
             Self::All => f.write_str("*"),
         }
     }
@@ -139,6 +253,11 @@ impl FromStr for FieldSelector {
                 .map_err(|_| SelectorError::BadIndex(s.to_owned()))?;
             return Ok(Self::Uri(n));
         }
+        if let Some(i) = s.strip_prefix("identity.") {
+            return IdentityField::parse(i)
+                .map(Self::Identity)
+                .ok_or_else(|| SelectorError::Unknown(s.to_owned()));
+        }
         Ok(match s {
             "username" => Self::Username,
             "password" => Self::Password,
@@ -151,7 +270,10 @@ impl FromStr for FieldSelector {
             "card.number" => Self::CardNumber,
             "card.code" => Self::CardCode,
             "card.expiry" => Self::CardExpiry,
-            "card.holder" => Self::CardHolder,
+            "card.cardholder" | "card.holder" => Self::CardHolder,
+            "card.brand" => Self::CardBrand,
+            "card.exp_month" => Self::CardExpMonth,
+            "card.exp_year" => Self::CardExpYear,
             "*" => Self::All,
             other => return Err(SelectorError::Unknown(other.to_owned())),
         })
@@ -164,6 +286,22 @@ serde_via_str!(FieldSelector);
 mod tests {
     use super::*;
     use FieldSelector::*;
+
+    #[test]
+    fn card_and_identity_forms() {
+        assert_eq!("card.holder".parse::<FieldSelector>().unwrap(), CardHolder);
+        assert_eq!(CardHolder.to_string(), "card.cardholder");
+        for f in IdentityField::ALL {
+            let t = format!("identity.{}", f.name());
+            assert_eq!(t.parse::<FieldSelector>().unwrap(), Identity(f), "{t}");
+        }
+        assert!("identity.shoe_size".parse::<FieldSelector>().is_err());
+        assert!("identity.".parse::<FieldSelector>().is_err());
+        assert_eq!(
+            "card.exp_month".parse::<FieldSelector>().unwrap(),
+            CardExpMonth
+        );
+    }
 
     #[test]
     fn roundtrip_table() {
@@ -185,6 +323,11 @@ mod tests {
             CardCode,
             CardExpiry,
             CardHolder,
+            CardBrand,
+            CardExpMonth,
+            CardExpYear,
+            Identity(IdentityField::FirstName),
+            Identity(IdentityField::PassportNumber),
             All,
         ];
         for s in all {

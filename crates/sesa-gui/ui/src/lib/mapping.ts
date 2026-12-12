@@ -83,3 +83,47 @@ export function isEdited(rows: Row[], requested: MapEntry[]): boolean {
 export function describe(entries: MapEntry[]): string {
   return entries.map((e) => `${e.target} ← ${e.selector}`).join(', ');
 }
+
+// --- selector knowledge (mirror of `sesa_core::selector` / `mapping::auto_target`; used by the mock API and tests) ---
+
+export const CARD_FIELDS = ['cardholder', 'brand', 'number', 'exp_month', 'exp_year', 'code', 'expiry'] as const;
+export const IDENTITY_FIELDS = [
+  'title', 'first_name', 'middle_name', 'last_name', 'address1', 'address2', 'address3', 'city', 'state', 'postal_code',
+  'country', 'company', 'email', 'phone', 'ssn', 'username', 'passport_number', 'license_number',
+] as const;
+
+/** Normalizes a card/identity selector (`card.holder` -> `card.cardholder`); `null` if it is not a known one. */
+export function normalizeCardIdentitySelector(sel: string): string | null {
+  const s = sel.trim().toLowerCase();
+  if (s === 'card.holder') return 'card.cardholder';
+  if (s.startsWith('card.') && (CARD_FIELDS as readonly string[]).includes(s.slice(5))) return s;
+  if (s.startsWith('identity.') && (IDENTITY_FIELDS as readonly string[]).includes(s.slice(9))) return s;
+  return null;
+}
+
+/** Uppercase environment-name slug (`db-prod` -> `DB_PROD`). */
+export function envSlug(s: string): string {
+  const out = s.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase().replace(/^_+|_+$/g, '');
+  return /^[0-9]/.test(out) ? `_${out}` : out;
+}
+
+/** Conventional target-name suffix of a selector (`password` -> `PASS`, `card.number` -> `CARD_NUMBER`). */
+export function selectorSuffix(sel: string): string {
+  const card = normalizeCardIdentitySelector(sel);
+  if (card?.startsWith('card.')) {
+    const f = card.slice(5);
+    return `CARD_${f === 'cardholder' ? 'HOLDER' : f.toUpperCase()}`;
+  }
+  if (card) return `IDENTITY_${card.slice(9).toUpperCase()}`;
+  const fixed: Record<string, string> = { username: 'USER', password: 'PASS', totp: 'TOTP', notes: 'NOTES', 'ssh.private_key': 'SSH_PRIVATE_KEY', 'ssh.public_key': 'SSH_PUBLIC_KEY', 'ssh.sign': 'SSH_SIGN' };
+  if (fixed[sel]) return fixed[sel];
+  const uri = /^uri(?:\[(\d+)\])?$/.exec(sel);
+  if (uri) return !uri[1] || uri[1] === '0' ? 'URI' : `URI_${uri[1]}`;
+  if (sel.startsWith('field:')) return envSlug(sel.slice(6).replace(/^"|"$/g, ''));
+  return envSlug(sel);
+}
+
+/** Suggested target for `selector` below `prefix` (`netbox`, `card.number` -> `NETBOX_CARD_NUMBER`). */
+export function autoTarget(prefix: string, selector: string): string {
+  return [envSlug(prefix), selectorSuffix(selector)].filter((x) => x !== '').join('_');
+}

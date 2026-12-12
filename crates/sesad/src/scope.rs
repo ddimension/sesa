@@ -12,6 +12,7 @@ use sesa_core::scope::{
     CatalogCollection, ItemPlacement, NamedId, ResolvedScope, ScopeEntry, ScopeRef, ScopeTarget,
     SearchScope, VaultCatalog, name_in_tree,
 };
+use sesa_core::uri_match::UriQuery;
 use sesa_ipc::proto::{
     CatalogAccount, CatalogItem, ErrorCode, Response, ScopeEntryInfo, ScopePreviewItem, SearchHit,
 };
@@ -145,7 +146,7 @@ pub fn uri_host(uri: &str) -> Option<String> {
 }
 
 fn hosts_of(m: &ItemMeta) -> Vec<String> {
-    let mut v: Vec<String> = m.uris.iter().filter_map(|u| uri_host(u)).collect();
+    let mut v: Vec<String> = m.uris.iter().filter_map(|u| uri_host(&u.uri)).collect();
     v.sort();
     v.dedup();
     v
@@ -189,6 +190,8 @@ pub(crate) struct SearchArgs {
     pub query: Option<String>,
     pub kind: Option<String>,
     pub path: Option<String>,
+    /// URL or host: only items with a matching login URI (ADR 0013).
+    pub uri: Option<String>,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
 }
@@ -218,7 +221,7 @@ impl Inner {
     }
 
     /// Items of the unlocked accounts that `scope` covers.
-    fn covered<'a>(
+    pub(crate) fn covered<'a>(
         scope: &SearchScope,
         snaps: &'a [Snapshot],
     ) -> Vec<(&'a Snapshot, &'a ItemMeta)> {
@@ -614,6 +617,13 @@ impl Inner {
             .as_deref()
             .map(|p| clean(p, 300).trim().trim_matches('/').to_lowercase())
             .filter(|p| !p.is_empty());
+        let uri_q = match a.uri.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) => match UriQuery::parse(u) {
+                Ok(q) => Some(q),
+                Err(e) => return bad(format!("invalid uri filter: {}", e.0)),
+            },
+            None => None,
+        };
         let show_hosts = agent.scope.show_uri_hosts;
         let mut ranked: Vec<(u8, &Snapshot, &ItemMeta, Vec<String>)> = Vec::new();
         for (s, m) in Self::covered(&agent.scope, &snaps) {
@@ -625,6 +635,11 @@ impl Inner {
                     .tree_names(m)
                     .iter()
                     .any(|n| name_in_tree(p, &n.to_lowercase(), false))
+            {
+                continue;
+            }
+            if let Some(q) = &uri_q
+                && !m.uris.iter().any(|u| q.matches(&u.uri, u.match_type))
             {
                 continue;
             }
@@ -659,13 +674,17 @@ impl Inner {
         ev.agent_id = Some(agent_id);
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
-            "query=\"{}\"{}{} count={} total={total}",
+            "query=\"{}\"{}{}{} count={} total={total}",
             clean(&query, 100),
             a.kind
                 .as_deref()
                 .map_or(String::new(), |k| format!(" type={}", clean(k, 20))),
             path.as_deref()
                 .map_or(String::new(), |p| format!(" path=\"{}\"", clean(p, 100))),
+            uri_q.as_ref().map_or(String::new(), |q| format!(
+                " uri_host={}",
+                sesa_core::uri_match::host_only(q.as_str()).unwrap_or_default()
+            )),
             items.len()
         ));
         self.audit.record(ev);

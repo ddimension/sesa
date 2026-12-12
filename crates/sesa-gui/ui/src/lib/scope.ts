@@ -12,6 +12,8 @@ export interface ScopeNode {
   /** Absent for pure path labels (a `Infra/Switches` level that has no folder of its own). */
   target?: ScopeTarget;
   note?: string;
+  /** Item nodes: the item kind (`login`, `card`, ...). */
+  itemKind?: string;
   children: ScopeNode[];
 }
 
@@ -108,7 +110,7 @@ function addPath(host: TrieHost, name: string, idPrefix: string, make: (label: s
 }
 
 function itemNode(a: CatalogAccount, i: CatalogItem, parentId: string): ScopeNode {
-  return { id: `${parentId}/item:${i.id}`, kind: 'item', label: i.name, note: i.kind.replace('_', ' '), target: { type: 'item', account: a.account, item: i.id }, children: [] };
+  return { id: `${parentId}/item:${i.id}`, kind: 'item', label: i.name, note: i.kind.replace('_', ' '), itemKind: i.kind, target: { type: 'item', account: a.account, item: i.id }, children: [] };
 }
 
 function sortTree(n: ScopeNode) {

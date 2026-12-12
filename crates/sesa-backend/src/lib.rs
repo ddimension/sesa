@@ -159,6 +159,10 @@ pub struct FieldDescriptor {
     pub label: String,
     /// Value is sensitive (hidden in pickers by default).
     pub secret: bool,
+    /// Set for a linked custom field (`field:<name>` resolves to this property of the item,
+    /// shown as `linked -> password`): the selector of the property, e.g. `password`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_to: Option<String>,
 }
 
 /// Item metadata without any values. `agent_*` fields are never listed.
@@ -198,8 +202,9 @@ pub struct ItemMeta {
     pub collections: Vec<Uuid>,
     /// Labels of the non-empty fields (`Username`, `Password`, custom field names, ...).
     pub fields: Vec<String>,
-    /// Raw URIs; callers must reduce them to hosts before showing them to an agent.
-    pub uris: Vec<String>,
+    /// Raw URIs with their match types; callers must reduce them to hosts before showing
+    /// them to an agent. Matching on them happens in the daemon (ADR 0013).
+    pub uris: Vec<UriSpec>,
     pub attachments: Vec<AttachmentMeta>,
 }
 

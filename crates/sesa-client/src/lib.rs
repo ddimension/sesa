@@ -31,7 +31,7 @@ pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resol
 pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};
 
 // Re-exports so dependents need only this crate for the wire types.
-pub use sesa_backend::{BackendStatus, CollectionInfo, FolderInfo, ItemSummary, OrgInfo};
+pub use sesa_backend::{BackendStatus, CollectionInfo, FolderInfo, ItemKind, ItemSummary, OrgInfo};
 pub use sesa_ipc::proto::{
     self, AccessPart, Event, GrantedPart, PickGroup, Request, Response, Role, SecretValue,
 };

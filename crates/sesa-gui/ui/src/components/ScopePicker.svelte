@@ -20,6 +20,7 @@
     type Cover,
     type ScopeNode,
   } from '../lib/scope';
+  import KindPill from './KindPill.svelte';
   import type { CatalogAccount, ScopeEntry, ScopePreview, ScopeTarget } from '../lib/types';
 
   let {
@@ -152,7 +153,7 @@
         {/if}
         {#if n.kind !== 'label' && n.kind !== 'item'}<span class="pill kind">{KIND_LABEL[n.kind]}</span>{/if}
         {#if n.note}<span class="pill warn">{n.note}</span>{/if}
-        {#if n.kind === 'item' && n.note}<span class="muted small-note">{n.note}</span>{/if}
+        {#if n.kind === 'item' && n.itemKind}<KindPill kind={n.itemKind} />{/if}
         {#if own && isTree(own)}
           <span class="pill ok" title={own.this_level_only ? 'Only this level' : 'Includes every sub-level (names starting with this name and a slash), also new ones'}>{own.this_level_only ? 'this level only' : 'recursive ⟲'}</span>
           <label class="lvl"><input type="checkbox" checked={!!own.this_level_only} onchange={(ev) => (entries = setLevelOnly(entries, n.target!, ev.currentTarget.checked))} /> this level only</label>

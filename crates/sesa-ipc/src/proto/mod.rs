@@ -462,6 +462,14 @@ pub enum PendingKind {
         /// Free-text search hint for the item (`netbox`, `prod db`, ...).
         #[serde(default)]
         hint: Option<String>,
+        /// The URL or host of a `uri:` request that matched several items (ADR 0013); the
+        /// picker offers only `candidates`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uri: Option<String>,
+        /// Item references (`vw://<instance>/<account>/<uuid>`) the approver may pick from
+        /// when `uri` is set; empty = any item.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        candidates: Vec<String>,
         reason: String,
         mode: AccessMode,
         #[serde(default)]
@@ -869,6 +877,10 @@ pub enum Request {
         /// Folder/collection path prefix.
         #[serde(default)]
         path: Option<String>,
+        /// Only items with a login URI that matches this URL or host (Bitwarden match types,
+        /// ADR 0013).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uri: Option<String>,
         #[serde(default)]
         limit: Option<usize>,
         #[serde(default)]

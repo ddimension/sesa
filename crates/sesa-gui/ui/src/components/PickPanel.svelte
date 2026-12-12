@@ -10,6 +10,7 @@
   import { pickableFields } from '../lib/tree';
   import type { AccountStatus, ListedItem } from '../lib/types';
   import ItemPicker from './ItemPicker.svelte';
+  import KindPill from './KindPill.svelte';
   import MappingEditor from './MappingEditor.svelte';
 
   let {
@@ -19,11 +20,30 @@
     items,
     accounts,
     groups = $bindable(),
-  }: { api: Api; targets: PickTarget[]; hint: string | null | undefined; items: ListedItem[]; accounts: AccountStatus[]; groups: ChosenGroup[] } = $props();
+    uri = undefined,
+    matches = undefined,
+  }: {
+    api: Api;
+    targets: PickTarget[];
+    hint: string | null | undefined;
+    items: ListedItem[];
+    accounts: AccountStatus[];
+    groups: ChosenGroup[];
+    /** `uri:` request: the requested URL and the number of matching items (the offered items are the matches). */
+    uri?: string;
+    matches?: number;
+  } = $props();
 
   let query = $state(untrack(() => clean(hint ?? '')));
   let cur = $state<ListedItem | null>(null);
   let rows = $state<Row[]>([]);
+
+  // Screenshot harness (mock only): `&choose=<item id>` selects an item right away.
+  const mockChoose = new URLSearchParams(location.search).has('mock') ? new URLSearchParams(location.search).get('choose') : null;
+  $effect(() => {
+    const li = mockChoose && !cur ? items.find((x) => x.item.id === mockChoose) : null;
+    if (li) untrack(() => void choose(li));
+  });
 
   const open = $derived(unmappedTargets(targets, groups));
   const errs = $derived(problems(rows));
@@ -58,6 +78,12 @@
 
 <section class="card pick" aria-label="Choose items for the targets">
   <h2>Choose the item for each target</h2>
+  {#if uri}
+    <p class="note uri" role="note">
+      <span class="muted">URI</span> <span class="mono">{clean(uri)}</span> - {matches ?? items.length} matching item{(matches ?? items.length) === 1 ? '' : 's'}
+      <span class="muted">(only these are offered)</span>
+    </p>
+  {/if}
   <p class="muted note">The agent did not name an item. Pick one and map the targets to its fields; targets may come from different items.</p>
   <ul class="targets">
     {#each targets as t (t.target)}
@@ -86,14 +112,14 @@
     {#if !cur}
       <p class="lbl">Open: <span class="mono">{open.map((t) => clean(t.target)).join(', ')}</span></p>
       <div class="treebox">
-        <ItemPicker {items} {accounts} bind:query showFields={false} selected={null} onselect={(li) => void choose(li)} />
+        <ItemPicker {items} {accounts} bind:query showFields={false} expandAll={!!uri} selected={null} onselect={(li) => void choose(li)} />
       </div>
     {:else}
-      <p class="lbl">Fields of <strong>{clean(cur.item.name)}</strong> <span class="muted">[{cur.account}]</span></p>
+      <p class="lbl">Fields of <strong>{clean(cur.item.name)}</strong> <KindPill kind={cur.item.kind} /> <span class="muted">[{cur.account}]</span></p>
       {#if rows.length === 0}
         <p class="muted">This item has no non-empty fields.</p>
       {:else}
-        <MappingEditor bind:rows targets={open.map((t) => t.target)} />
+        <MappingEditor bind:rows targets={open.map((t) => t.target)} fields={cur.item.fields} kind={cur.item.kind} />
       {/if}
       <div class="actions">
         <button type="button" class="small" onclick={() => (cur = null)}>Other item</button>
@@ -107,6 +133,7 @@
   .pick { display: grid; gap: .35rem; min-width: 0; }
   h2 { margin: 0; font-size: 1rem; }
   .note { margin: 0; font-size: .85rem; }
+  .uri { overflow-wrap: anywhere; }
   ul { list-style: none; margin: 0; padding: 0; }
   .targets li, .groups li { display: flex; flex-wrap: wrap; gap: .4rem; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
   .lbl { margin: .25rem 0 0; }

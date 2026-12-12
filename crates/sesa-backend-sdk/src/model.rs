@@ -10,7 +10,7 @@ use sesa_backend::{
     BackendError, FieldDescriptor, FieldUnavailableReason, ItemKind, ItemSummary, Result,
 };
 use sesa_core::item_ref::VaultScope;
-use sesa_core::selector::FieldSelector;
+use sesa_core::selector::{FieldSelector, IdentityField};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,10 +21,68 @@ pub enum FieldKind {
     Linked,
 }
 
+/// Property of the item a linked custom field points to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedTarget {
+    Selector(FieldSelector),
+    /// Identity full name: first, middle and last name joined by spaces.
+    FullName,
+}
+
+impl LinkedTarget {
+    /// Maps the Bitwarden `linkedId` (100/101 login, 3xx card, 4xx identity) to a property
+    /// (`None` for ids this version does not know).
+    pub fn from_linked_id(id: u64) -> Option<Self> {
+        use FieldSelector as F;
+        use IdentityField as I;
+        let sel = match id {
+            100 => F::Username,
+            101 => F::Password,
+            300 => F::CardHolder,
+            301 => F::CardExpMonth,
+            302 => F::CardExpYear,
+            303 => F::CardCode,
+            304 => F::CardBrand,
+            305 => F::CardNumber,
+            400 => F::Identity(I::Title),
+            401 => F::Identity(I::MiddleName),
+            402 => F::Identity(I::Address1),
+            403 => F::Identity(I::Address2),
+            404 => F::Identity(I::Address3),
+            405 => F::Identity(I::City),
+            406 => F::Identity(I::State),
+            407 => F::Identity(I::PostalCode),
+            408 => F::Identity(I::Country),
+            409 => F::Identity(I::Company),
+            410 => F::Identity(I::Email),
+            411 => F::Identity(I::Phone),
+            412 => F::Identity(I::Ssn),
+            413 => F::Identity(I::Username),
+            414 => F::Identity(I::PassportNumber),
+            415 => F::Identity(I::LicenseNumber),
+            416 => F::Identity(I::FirstName),
+            417 => F::Identity(I::LastName),
+            418 => return Some(Self::FullName),
+            _ => return None,
+        };
+        Some(Self::Selector(sel))
+    }
+
+    /// Display form (`password`, `card.number`, `identity.full_name`).
+    pub fn label(&self) -> String {
+        match self {
+            Self::Selector(s) => s.to_string(),
+            Self::FullName => "identity.full_name".to_owned(),
+        }
+    }
+}
+
 pub struct CustomField {
     pub name: String,
     pub value: SecretString,
     pub kind: FieldKind,
+    /// For `FieldKind::Linked`: the property it points to (`None` = unknown link).
+    pub linked: Option<LinkedTarget>,
 }
 
 /// Collection metadata from `/api/sync` (name decrypted).
@@ -68,6 +126,8 @@ pub struct ItemData {
     pub totp: Option<SecretString>,
     pub notes: Option<SecretString>,
     pub uris: Vec<String>,
+    /// Match type of each URI (parallel to `uris`; `None` = default).
+    pub uri_match: Vec<Option<sesa_core::secret::UriMatch>>,
     /// Attachment names and sizes (never content).
     pub attachments: Vec<(String, Option<u64>)>,
     pub ssh_private: Option<SecretString>,
@@ -76,6 +136,11 @@ pub struct ItemData {
     pub card_code: Option<SecretString>,
     pub card_expiry: Option<String>,
     pub card_holder: Option<String>,
+    pub card_brand: Option<String>,
+    pub card_exp_month: Option<String>,
+    pub card_exp_year: Option<String>,
+    /// Non-empty identity properties.
+    pub identity: Vec<(IdentityField, SecretString)>,
     /// Custom fields except `agent_*`.
     pub custom: Vec<CustomField>,
     /// `agent_*` Text fields (grant mirror), name and value.
@@ -90,6 +155,19 @@ impl std::fmt::Debug for ItemData {
             .field("id", &self.id)
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+fn uri_match_of(m: bitwarden_vault::UriMatchType) -> sesa_core::secret::UriMatch {
+    use bitwarden_vault::UriMatchType as T;
+    use sesa_core::secret::UriMatch as U;
+    match m {
+        T::Domain => U::Domain,
+        T::Host => U::Host,
+        T::StartsWith => U::StartsWith,
+        T::Exact => U::Exact,
+        T::RegularExpression => U::Regex,
+        T::Never => U::Never,
     }
 }
 
@@ -163,13 +241,54 @@ impl ItemData {
                 FieldType::Boolean => FieldKind::Boolean,
                 _ => FieldKind::Linked,
             };
+            let linked = if kind == FieldKind::Linked {
+                serde_json::to_value(f.linked_id)
+                    .ok()
+                    .and_then(|v| v.as_u64())
+                    .and_then(LinkedTarget::from_linked_id)
+            } else {
+                None
+            };
             custom.push(CustomField {
                 name,
                 value: value.into(),
                 kind,
+                linked,
             });
         }
         let login = v.login.as_ref();
+        let login_uris: &[bitwarden_vault::LoginUriView] =
+            login.and_then(|l| l.uris.as_deref()).unwrap_or_default();
+        let identity: Vec<(IdentityField, SecretString)> = v
+            .identity
+            .as_ref()
+            .map(|i| {
+                let pick = |f: IdentityField| match f {
+                    IdentityField::Title => &i.title,
+                    IdentityField::FirstName => &i.first_name,
+                    IdentityField::MiddleName => &i.middle_name,
+                    IdentityField::LastName => &i.last_name,
+                    IdentityField::Address1 => &i.address1,
+                    IdentityField::Address2 => &i.address2,
+                    IdentityField::Address3 => &i.address3,
+                    IdentityField::City => &i.city,
+                    IdentityField::State => &i.state,
+                    IdentityField::PostalCode => &i.postal_code,
+                    IdentityField::Country => &i.country,
+                    IdentityField::Company => &i.company,
+                    IdentityField::Email => &i.email,
+                    IdentityField::Phone => &i.phone,
+                    IdentityField::Ssn => &i.ssn,
+                    IdentityField::Username => &i.username,
+                    IdentityField::PassportNumber => &i.passport_number,
+                    IdentityField::LicenseNumber => &i.license_number,
+                };
+                IdentityField::ALL
+                    .into_iter()
+                    .filter_map(|f| Some((f, secret(pick(f))?)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let card = v.card.as_ref();
         let expiry = card.and_then(|c| match (plain(&c.exp_month), plain(&c.exp_year)) {
             (Some(m), Some(y)) => Some(format!("{m}/{y}")),
@@ -195,10 +314,12 @@ impl ItemData {
             password: login.and_then(|l| secret(&l.password)),
             totp: login.and_then(|l| secret(&l.totp)),
             notes: secret(&v.notes),
-            uris: login
-                .and_then(|l| l.uris.as_ref())
-                .map(|u| u.iter().filter_map(|x| plain(&x.uri)).collect())
-                .unwrap_or_default(),
+            uris: login_uris.iter().filter_map(|x| plain(&x.uri)).collect(),
+            uri_match: login_uris
+                .iter()
+                .filter(|x| plain(&x.uri).is_some())
+                .map(|x| x.r#match.map(uri_match_of))
+                .collect(),
             attachments: v
                 .attachments
                 .iter()
@@ -222,6 +343,10 @@ impl ItemData {
             card_code: card.and_then(|c| secret(&c.code)),
             card_expiry: expiry,
             card_holder: card.and_then(|c| plain(&c.cardholder_name)),
+            card_brand: card.and_then(|c| plain(&c.brand)),
+            card_exp_month: card.and_then(|c| plain(&c.exp_month)),
+            card_exp_year: card.and_then(|c| plain(&c.exp_year)),
+            identity,
             custom,
             agent,
             raw,
@@ -288,8 +413,17 @@ impl ItemData {
             (sec(&self.card_code), FieldSelector::CardCode),
             (txt(&self.card_expiry), FieldSelector::CardExpiry),
             (txt(&self.card_holder), FieldSelector::CardHolder),
+            (txt(&self.card_brand), FieldSelector::CardBrand),
+            (txt(&self.card_exp_month), FieldSelector::CardExpMonth),
+            (txt(&self.card_exp_year), FieldSelector::CardExpYear),
         ];
         v.extend(tail.into_iter().filter(|(p, _)| *p).map(|(_, s)| s));
+        v.extend(
+            self.identity
+                .iter()
+                .filter(|(_, x)| !x.expose_secret().is_empty())
+                .map(|(f, _)| FieldSelector::Identity(*f)),
+        );
         for c in self
             .custom
             .iter()
@@ -328,12 +462,36 @@ impl ItemData {
                 if sesa_core::secret::is_reserved_field_name(name) {
                     return Err(BackendError::Forbidden);
                 }
-                check(
-                    self.custom
-                        .iter()
-                        .find(|c| c.name == *name && c.kind != FieldKind::Linked)
-                        .map(|c| c.value.expose_secret()),
-                )
+                let field = self.custom.iter().find(|c| c.name == *name);
+                match field {
+                    // A linked field reads the property it points to.
+                    Some(c) if c.kind == FieldKind::Linked => match &c.linked {
+                        Some(LinkedTarget::Selector(t)) => self.read(t).map_err(|e| match e {
+                            BackendError::FieldUnavailable { reason, .. } => unavailable(reason),
+                            other => other,
+                        }),
+                        Some(LinkedTarget::FullName) => {
+                            let part = |f: IdentityField| {
+                                self.identity
+                                    .iter()
+                                    .find(|(k, _)| *k == f)
+                                    .map(|(_, v)| v.expose_secret().to_owned())
+                            };
+                            let name: Vec<String> = [
+                                IdentityField::FirstName,
+                                IdentityField::MiddleName,
+                                IdentityField::LastName,
+                            ]
+                            .into_iter()
+                            .filter_map(part)
+                            .filter(|p| !p.is_empty())
+                            .collect();
+                            check((!name.is_empty()).then(|| name.join(" ")).as_deref())
+                        }
+                        None => Err(unavailable(FieldUnavailableReason::Missing)),
+                    },
+                    other => check(other.map(|c| c.value.expose_secret())),
+                }
             }
             FieldSelector::SshPrivateKey => clone(&self.ssh_private),
             FieldSelector::SshPublicKey => clone(&self.ssh_public),
@@ -343,6 +501,15 @@ impl ItemData {
             FieldSelector::CardCode => clone(&self.card_code),
             FieldSelector::CardExpiry => from_str(&self.card_expiry),
             FieldSelector::CardHolder => from_str(&self.card_holder),
+            FieldSelector::CardBrand => from_str(&self.card_brand),
+            FieldSelector::CardExpMonth => from_str(&self.card_exp_month),
+            FieldSelector::CardExpYear => from_str(&self.card_exp_year),
+            FieldSelector::Identity(f) => check(
+                self.identity
+                    .iter()
+                    .find(|(k, _)| k == f)
+                    .map(|(_, v)| v.expose_secret()),
+            ),
             FieldSelector::All => Err(BackendError::Internal("unexpanded selector".into())),
         }
     }
@@ -384,9 +551,34 @@ impl ItemData {
                 .fields
                 .into_iter()
                 .filter(|f| !matches!(f.selector, FieldSelector::Uri(_)))
-                .map(|f| f.label)
+                .map(|f| match f.selector {
+                    // Card and identity properties are listed by selector name so that an
+                    // agent can use them in a mapping.
+                    FieldSelector::Identity(_)
+                    | FieldSelector::CardNumber
+                    | FieldSelector::CardCode
+                    | FieldSelector::CardExpiry
+                    | FieldSelector::CardHolder
+                    | FieldSelector::CardBrand
+                    | FieldSelector::CardExpMonth
+                    | FieldSelector::CardExpYear => f.selector.to_string(),
+                    _ => f.label,
+                })
                 .collect(),
-            uris: self.uris.clone(),
+            uris: self
+                .uris
+                .iter()
+                .zip(
+                    self.uri_match
+                        .iter()
+                        .copied()
+                        .chain(std::iter::repeat(None)),
+                )
+                .map(|(u, m)| sesa_core::secret::UriSpec {
+                    uri: u.clone(),
+                    match_type: m,
+                })
+                .collect(),
             attachments: self
                 .attachments
                 .iter()
@@ -419,13 +611,40 @@ impl ItemData {
                 FieldSelector::CardNumber => ("Card number".into(), true),
                 FieldSelector::CardCode => ("Card security code".into(), true),
                 FieldSelector::CardExpiry => ("Card expiry".into(), false),
-                FieldSelector::CardHolder => ("Card holder".into(), false),
+                FieldSelector::CardHolder => ("Cardholder name".into(), false),
+                FieldSelector::CardBrand => ("Card brand".into(), false),
+                FieldSelector::CardExpMonth => ("Card expiry month".into(), false),
+                FieldSelector::CardExpYear => ("Card expiry year".into(), false),
+                FieldSelector::Identity(f) => (f.label().to_owned(), f.is_secret()),
                 FieldSelector::All | FieldSelector::SshSign => continue,
             };
             fields.push(FieldDescriptor {
                 selector: s,
                 label,
                 secret,
+                linked_to: None,
+            });
+        }
+        // Linked custom fields resolve to the property they point to (not part of `*`).
+        for c in self.custom.iter().filter(|c| c.kind == FieldKind::Linked) {
+            let sel = FieldSelector::Custom(c.name.clone());
+            let Ok(v) = self.read(&sel) else { continue };
+            let _ = v;
+            let secret = match &c.linked {
+                Some(LinkedTarget::Selector(t)) => match t {
+                    FieldSelector::Password
+                    | FieldSelector::CardNumber
+                    | FieldSelector::CardCode => true,
+                    FieldSelector::Identity(f) => f.is_secret(),
+                    _ => false,
+                },
+                _ => false,
+            };
+            fields.push(FieldDescriptor {
+                selector: sel,
+                label: c.name.clone(),
+                secret,
+                linked_to: c.linked.as_ref().map(LinkedTarget::label),
             });
         }
         ItemSummary {
@@ -830,16 +1049,23 @@ pub(crate) fn test_item(name: &str) -> ItemData {
         card_code: None,
         card_expiry: None,
         card_holder: None,
+        card_brand: None,
+        card_exp_month: None,
+        card_exp_year: None,
+        identity: Vec::new(),
+        uri_match: vec![None, Some(sesa_core::secret::UriMatch::Host)],
         custom: vec![
             CustomField {
                 name: "region".into(),
                 value: "eu".to_owned().into(),
                 kind: FieldKind::Text,
+                linked: None,
             },
             CustomField {
                 name: "api_secret".into(),
                 value: "s3".to_owned().into(),
                 kind: FieldKind::Hidden,
+                linked: None,
             },
         ],
         agent: vec![("agent_x".into(), "grant: 1".into())],
@@ -880,6 +1106,122 @@ mod tests {
         let code = r(FieldSelector::Totp).unwrap();
         assert_eq!(code.len(), 6);
         assert!(code.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn linked_fields_resolve_to_their_property() {
+        let mut i = test_item("DB");
+        i.custom.push(CustomField {
+            name: "pw link".into(),
+            value: String::new().into(),
+            kind: FieldKind::Linked,
+            linked: LinkedTarget::from_linked_id(101),
+        });
+        i.custom.push(CustomField {
+            name: "dangling".into(),
+            value: String::new().into(),
+            kind: FieldKind::Linked,
+            linked: LinkedTarget::from_linked_id(999),
+        });
+        i.custom.push(CustomField {
+            name: "no notes".into(),
+            value: String::new().into(),
+            kind: FieldKind::Linked,
+            linked: LinkedTarget::from_linked_id(100),
+        });
+        i.username = None;
+        let r = |n: &str| {
+            i.read(&FieldSelector::Custom(n.into()))
+                .map(|v| v.expose_secret().to_owned())
+        };
+        assert_eq!(r("pw link").unwrap(), "hunter2");
+        assert!(matches!(
+            r("dangling"),
+            Err(BackendError::FieldUnavailable { .. })
+        ));
+        assert!(matches!(
+            r("no notes"),
+            Err(BackendError::FieldUnavailable {
+                reason: FieldUnavailableReason::Missing,
+                ..
+            })
+        ));
+        // `*` does not duplicate the property under the linked name
+        assert!(
+            !i.expand_all()
+                .contains(&FieldSelector::Custom("pw link".into()))
+        );
+        let sum = i.summary();
+        let d = sum
+            .fields
+            .iter()
+            .find(|f| f.label == "pw link")
+            .expect("descriptor");
+        assert_eq!(d.linked_to.as_deref(), Some("password"));
+        assert!(d.secret);
+        assert!(sum.fields.iter().all(|f| f.label != "dangling"));
+        assert!(i.meta().fields.iter().any(|f| f == "pw link"));
+    }
+
+    #[test]
+    fn linked_ids_and_full_name() {
+        for id in [100, 101, 300, 301, 302, 303, 304, 305] {
+            assert!(LinkedTarget::from_linked_id(id).is_some(), "{id}");
+        }
+        for id in 400..=418 {
+            assert!(LinkedTarget::from_linked_id(id).is_some(), "{id}");
+        }
+        assert!(LinkedTarget::from_linked_id(0).is_none());
+        assert!(LinkedTarget::from_linked_id(306).is_none());
+        let mut i = test_item("Person");
+        i.kind = ItemKind::Identity;
+        i.identity = vec![
+            (IdentityField::FirstName, "Ada".to_owned().into()),
+            (IdentityField::LastName, "Lovelace".to_owned().into()),
+            (IdentityField::Ssn, "000-00-0000".to_owned().into()),
+        ];
+        i.custom.push(CustomField {
+            name: "who".into(),
+            value: String::new().into(),
+            kind: FieldKind::Linked,
+            linked: LinkedTarget::from_linked_id(418),
+        });
+        let r = |s: FieldSelector| i.read(&s).map(|v| v.expose_secret().to_owned());
+        assert_eq!(
+            r(FieldSelector::Custom("who".into())).unwrap(),
+            "Ada Lovelace"
+        );
+        assert_eq!(
+            r(FieldSelector::Identity(IdentityField::FirstName)).unwrap(),
+            "Ada"
+        );
+        assert!(r(FieldSelector::Identity(IdentityField::City)).is_err());
+        let sum = i.summary();
+        let ssn = sum
+            .fields
+            .iter()
+            .find(|f| f.selector == FieldSelector::Identity(IdentityField::Ssn))
+            .unwrap();
+        assert!(ssn.secret);
+        assert!(i.meta().fields.iter().any(|f| f == "identity.first_name"));
+    }
+
+    #[test]
+    fn card_selectors() {
+        let mut i = test_item("Visa");
+        i.kind = ItemKind::Card;
+        i.card_number = Some("4111 1111 1111 1111".to_owned().into());
+        i.card_brand = Some("Visa".into());
+        i.card_exp_month = Some("07".into());
+        i.card_exp_year = Some("2031".into());
+        i.card_holder = Some("A Tester".into());
+        let r = |s: FieldSelector| i.read(&s).map(|v| v.expose_secret().to_owned());
+        assert_eq!(r(FieldSelector::CardBrand).unwrap(), "Visa");
+        assert_eq!(r(FieldSelector::CardExpMonth).unwrap(), "07");
+        assert_eq!(r(FieldSelector::CardExpYear).unwrap(), "2031");
+        assert_eq!(r(FieldSelector::CardHolder).unwrap(), "A Tester");
+        assert!(r(FieldSelector::CardCode).is_err());
+        assert!(i.meta().fields.iter().any(|f| f == "card.number"));
     }
 
     #[test]

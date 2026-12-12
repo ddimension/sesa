@@ -120,7 +120,7 @@ Grants for signing use the normal commands: `sesa grants add --agent "ssh client
 
 ### Interactive approver (`sesa approve`)
 
-Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). Keys are ignored for 1 s after a request is displayed. For ssh signature requests (P2.10) it shows an ssh block (key, host and host key, a `Forwarded: YES` warning for `ssh -A`, what is signed, the process chain, the host pattern a remembered grant would carry, e.g. `ssh-sign *.example.org *`); editing the fields (`e`) is refused, the other keys work as usual. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
+Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For a `uri:` request with several matches the header reads `URI <uri>: N matching items; you pick one of them` and `p` offers only the candidates; the item chooser shows the item type (`(login)`, `(card)`, ...). For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). Keys are ignored for 1 s after a request is displayed. For ssh signature requests (P2.10) it shows an ssh block (key, host and host key, a `Forwarded: YES` warning for `ssh -A`, what is signed, the process chain, the host pattern a remembered grant would carry, e.g. `ssh-sign *.example.org *`); editing the fields (`e`) is refused, the other keys work as usual. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
 
 ## Field picker and profiles
 
@@ -160,6 +160,7 @@ sesa run  --grant G1 --grant G2 -- CMD                           # several appro
 sesa run  --item A --map NETBOX_TOKEN=password --item B --map SWITCH_PASS=password --reason R -- CMD
 sesa run  --pty ... -- CMD                                      # command on a pseudo terminal
 sesa run  --render app.conf.tpl[:app.conf] ... -- CMD --config '{{file:app.conf.tpl}}'
+sesa run  --item uri:https://netbox.example.org --map NETBOX_TOKEN=password -- CMD   # find the item by URL (P2.10b)
 sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
 sesa renew | sesa my-grants
 sesa secret new --name "switch admin" --username admin --uri https://sw1=host --purpose "switch admin password"   # sesa GENERATES the value
@@ -176,6 +177,27 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 **Agent identity.** Agent-role commands (`run`, `secret`, `get`, `list`, `my-grants`, ...) without `--agent`, `--key-file`, `--token-file`, `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN` use the project paired through `.sesa/agent.toml` (git root of the working directory, or `SESA_PROJECT`) and its key file, the same detection as `sesa mcp --agent auto`; otherwise the usual "no agent credentials" error. `SESA_VERBOSE=1` prints the identity used to stderr.
 
 `sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
+
+#### Items by URI, cards and identities (P2.10b, [ADR 0013](adr/0013-uri-matching.md))
+
+`--item uri:<url-or-host>` (also `sesa access`, `--item` inside multi-part calls, MCP `item`) names an item by the login URI stored in it. A missing scheme means `https`; `host`, `host:port` and full URLs work. The daemon searches the items of all unlocked accounts and uses each stored URI's Bitwarden match type (default Domain: same registrable domain, subdomains and ports ignored; Host, Starts with, Exact, Regular expression, Never as set in the vault; the account-wide "default URI match detection" setting is not read).
+
+- **One match:** the request continues as an ordinary request for that item; a resulting grant binds to the item, not to the URI.
+- **Several matches:** the request becomes a pick request. `sesa approve` shows `URI <uri>: N matching items; you pick one of them` and offers only those candidates; naming another item is refused. The mapping must be given as `NAME=selector`.
+- **No match:** error `not_found` "no item matches the URI (host <host>)".
+- **Restrict switch:** with `agents set --restrict-requests on` only items inside the agent's search scope are candidates (an empty scope denies at once, the error then ends with "inside this agent's search scope"); with the switch off the scope does not limit `uri:` requests, the approval stays the control.
+- **Several parts:** a `uri:` part in a multi-part call must match exactly one item, otherwise the call fails and asks for a more specific URI or the `item_ref`.
+
+Selectors for the other item types (use them in `--map`, `NAME=selector`; `*` expands to all non-empty properties):
+
+| Item type | Selectors |
+|---|---|
+| login | `username`, `password`, `totp`, `notes`, `uri[n]`, `field:<name>` |
+| card | `card.number`, `card.code`, `card.cardholder` (alias `card.holder`), `card.brand`, `card.exp_month`, `card.exp_year`, `card.expiry` (`MM/YYYY`) |
+| identity | `identity.title`, `first_name`, `middle_name`, `last_name`, `address1`, `address2`, `address3`, `city`, `state`, `postal_code`, `country`, `company`, `email`, `phone`, `ssn`, `username`, `passport_number`, `license_number` (each prefixed `identity.`) |
+| secure note | `notes` |
+
+`field:<name>` on a Bitwarden linked custom field returns the property it links to (pickers show `linked -> password`); linked fields are not part of `*`. Suggested environment names: `card.number` -> `<PREFIX>_CARD_NUMBER`, `card.cardholder` -> `_CARD_HOLDER`, `identity.first_name` -> `<PREFIX>_IDENTITY_FIRST_NAME`, and so on. Card numbers are masked in all usual spellings (digits only, groups of four with spaces or dashes, 4-6-5 for 15 digits).
 
 #### Several grants or items in one call
 

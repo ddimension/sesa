@@ -110,6 +110,7 @@ pub fn tool_definitions() -> Value {
                     "query": {"type": "string", "description": "Fuzzy / substring search over the item name (and URI host when enabled)."},
                     "type": {"type": "string", "enum": ["login", "secure_note", "card", "identity", "ssh_key"], "description": "Only items of this type."},
                     "path": {"type": "string", "description": "Only items in this folder or collection path (including sub-levels), e.g. \"Infra/Switches\"."},
+                    "uri": {"type": "string", "description": "A URL or host name (e.g. \"https://netbox.example.org\"): only items with a login URI that matches it (Bitwarden match types: base domain by default, host, starts with, exact, regular expression; never = excluded). Matching happens on the user's machine; you never see the stored URIs."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size (default 50, max 200)."},
                     "cursor": {"type": "string", "description": "next_cursor of the previous page."}
                 },
@@ -124,7 +125,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference (or secret:<secret_id>). Not needed with `profile`, `grant` or `targets`."},
+                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference, `uri:<url-or-host>` (the item whose login URI matches; several matches: the user picks among them; none: error) or secret:<secret_id>. Not needed with `profile`, `grant` or `targets`."},
                     "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` is then the environment variable name."},
                     "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_USER=username,DB_PASS=password (selectors: username, password, totp, uri, notes, field:<name>). Not needed with `profile`, `grant` or `targets`."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
@@ -180,7 +181,7 @@ pub fn tool_definitions() -> Value {
                     "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference."}, "secret": {"type": "string", "description": "A secret_id instead of `item`."}, "mapping": {"type": "string", "description": "Environment mapping, e.g. NETBOX_TOKEN=password (variable name for a secret)."}}, "required": ["mapping"], "additionalProperties": false}, "description": "Several items for ONE command, each with its own mapping (one combined approval)."},
                     "files": {"type": "array", "items": {"type": "object", "properties": {"template": {"type": "string", "description": "Path of a template file; `{{ NAME }}` (NAME = a mapped environment variable) is replaced by the value, optional filter `{{ NAME | json }}` (json, yaml, shell, url); `{{{{` and `}}}}` are literal braces."}, "target": {"type": "string", "description": "Optional path where a symlink to the rendered file is created for the command (an existing regular file is never overwritten)."}}, "required": ["template"], "additionalProperties": false}, "description": "Config files to render from templates; the command refers to them as `{{file:NAME}}` (NAME = template file name, or the target's file name). Removed after the command ended."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
-                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference (or secret:<secret_id>)."},
+                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference, `uri:<url-or-host>` or secret:<secret_id>."},
                     "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` then names the environment variable (default SECRET)."},
                     "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_PASS=password; for `secret` just the variable name."},
                     "capture": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "Name of the new item (for a new item target)."},
@@ -214,6 +215,7 @@ struct ListItemsArgs {
     #[serde(rename = "type")]
     kind: Option<String>,
     path: Option<String>,
+    uri: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
 }
@@ -1003,6 +1005,7 @@ impl State {
                 query: a.query,
                 kind: a.kind,
                 path: a.path,
+                uri: a.uri,
                 limit: a.limit,
                 cursor: a.cursor,
             })

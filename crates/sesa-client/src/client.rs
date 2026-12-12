@@ -218,6 +218,8 @@ pub struct SearchParams {
     pub query: Option<String>,
     pub kind: Option<String>,
     pub path: Option<String>,
+    /// Only items with a login URI matching this URL or host (ADR 0013).
+    pub uri: Option<String>,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
 }
@@ -886,6 +888,7 @@ impl Client {
                 query: p.query,
                 kind: p.kind,
                 path: p.path,
+                uri: p.uri,
                 limit: p.limit,
                 cursor: p.cursor,
             })

@@ -14,6 +14,7 @@ pub mod scope;
 pub mod secret;
 pub mod selector;
 pub mod token;
+pub mod uri_match;
 pub mod version;
 
 /// Default renewal interval of the token lease in seconds (1 h).
