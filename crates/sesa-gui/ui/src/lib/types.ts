@@ -1065,3 +1065,91 @@ export interface RemoteAddOutcome {
   already_paired?: boolean;
   steps: RemoteStep[];
 }
+
+// --- G1: settings editor (ADR 0025); mirrors sesa_core::config_schema and sesa_client::config_edit ---
+
+export interface EnumOption {
+  value: string;
+  help: string;
+}
+
+export interface TableField {
+  key: string;
+  label: string;
+  required: boolean;
+  help: string;
+}
+
+export type SettingKind =
+  | { type: 'bool' }
+  | { type: 'int'; min: number; max: number }
+  | { type: 'secs'; min: number; max: number; zero?: string }
+  | { type: 'duration'; min: number; max: number; allow_once: boolean }
+  | { type: 'enum'; options: EnumOption[] }
+  | { type: 'enum_list'; options: EnumOption[] }
+  | { type: 'path' }
+  | { type: 'text' }
+  | { type: 'string_list' }
+  | { type: 'path_list' }
+  | { type: 'tables'; fields: TableField[] };
+
+export interface SettingSchema {
+  /** `config.toml` path, e.g. `policy.allow_reveal`. */
+  key: string;
+  section: string;
+  kind: SettingKind;
+  /** `null` = unset (see `null_label`). */
+  default: unknown;
+  nullable: boolean;
+  null_label: string | null;
+  unit: string | null;
+  help: string;
+  guarded: boolean;
+  guard_key: string | null;
+  restart: boolean;
+  relay_only: boolean;
+}
+
+export interface SettingsSection {
+  id: string;
+  title: string;
+  help: string;
+}
+
+export interface SettingsSchema {
+  sections: SettingsSection[];
+  settings: SettingSchema[];
+}
+
+export interface SettingsSnapshot {
+  file: string;
+  config_error: string | null;
+  /** Effective values by key (file or default). */
+  values: Record<string, unknown>;
+  /** Keys that the file sets explicitly. */
+  set: string[];
+  /** SHA-256 (hex) of the file bytes. */
+  hash: string;
+  /** This host runs as a relay. */
+  relay_mode: boolean;
+}
+
+/** `value: null` removes the key (the default applies again). */
+export interface SettingChange {
+  key: string;
+  value: unknown | null;
+}
+
+/** `key` is empty for a problem of the file as a whole. */
+export interface FieldError {
+  key: string;
+  message: string;
+}
+
+export interface ApplyOutcome {
+  errors: FieldError[];
+  hash: string | null;
+  note: string | null;
+  /** The change just written, held by the daemon because it weakens guarded settings. */
+  pending: PendingConfig | null;
+}

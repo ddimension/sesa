@@ -7,7 +7,14 @@
 import type { AccountInput, Api, Unsubscribe } from './api';
 import { autoTarget } from './mapping';
 import { previewScope } from './scope';
+import { formatSecs } from './duration';
+import { checkValue, deepEqual } from './settingsForm';
+import schemaJson from './settings-schema.json';
 import type {
+  ApplyOutcome,
+  SettingChange,
+  SettingsSchema,
+  SettingsSnapshot,
   RemoteAddOutcome,
   RemotesList,
   RemoteView,
@@ -614,6 +621,8 @@ const SERVERS: ServersView = {
   ],
 };
 
+const show = (v: unknown, secs = false): string => (secs && typeof v === 'number' ? formatSecs(v) : typeof v === 'string' ? v : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ') : String(v));
+
 const SETTINGS: SettingsView = {
   config_file: SERVERS.config_file,
   config_error: null,
@@ -628,6 +637,25 @@ const SETTINGS: SettingsView = {
   sesad_version: '0.0.0-mock',
   protocol_version: 1,
 };
+
+// --- settings editor (G1): values of the mock file, derived from the schema -------------------
+const MOCK_SCHEMA = schemaJson as unknown as SettingsSchema;
+const MOCK_SET_OVERRIDES: Record<string, unknown> = {
+  'policy.max_grant_secs': SETTINGS.policy.max_grant_secs,
+  'policy.allow_unlimited': SETTINGS.policy.allow_unlimited,
+  'policy.default_renew_secs': SETTINGS.policy.default_renew_secs,
+  'policy.max_renew_secs': SETTINGS.policy.max_renew_secs,
+  'policy.approval_timeout_secs': SETTINGS.policy.approval_timeout_secs,
+  'policy.allow_reveal': SETTINGS.policy.allow_reveal,
+  'lock.idle_lock_secs': SETTINGS.lock.idle_lock_secs,
+  'quick_unlock.enabled': SETTINGS.quick_unlock.enabled,
+  'ssh_agent.enabled': SETTINGS.ssh_agent.enabled,
+  'approver.methods': ['pin', 'password'],
+  'ssh_forward.ssh_clients': ['ssh', 'mosh'],
+  'credential_helpers.docker': [{ server: 'registry.gitlab.example.invalid', item: 'registry login', username: 'username', secret: 'password' }],
+  'credential_helpers.git': [{ host: 'git.example.invalid', path_prefix: 'group/', item: 'git token' }],
+};
+const mockValues = (): Record<string, unknown> => Object.fromEntries(MOCK_SCHEMA.settings.map((x) => [x.key, x.key in MOCK_SET_OVERRIDES ? MOCK_SET_OVERRIDES[x.key] : x.default]));
 
 // --- inbox (P2.7b): all variants, placement options with a read-only collection ---------------
 const SW_ACCOUNT = 'personal-account-with-long-id';
@@ -1039,6 +1067,52 @@ export class MockApi implements Api {
   loginCancel = async (): Promise<void> => {};
   openUrl = async (): Promise<void> => {};
   settingsInfo = async (): Promise<SettingsView> => SETTINGS;
+  // Settings editor: `?weaken` makes every guarded change away from the initial values a held (weakening) change.
+  private mockCfg = mockValues();
+  private mockCfgInitial = mockValues();
+  private mockSet = new Set(Object.keys(MOCK_SET_OVERRIDES));
+  private mockHash = 1;
+  settingsSchema = async (): Promise<SettingsSchema> => MOCK_SCHEMA;
+  settingsGet = async (): Promise<SettingsSnapshot> => ({
+    file: SERVERS.config_file,
+    config_error: this.q.has('badconfig') ? 'invalid TOML: expected newline at line 12' : null,
+    values: { ...this.mockCfg },
+    set: [...this.mockSet],
+    hash: `mock-hash-${this.mockHash}`,
+    relay_mode: this.q.has('relaymode'),
+  });
+  settingsApply = async (changes: SettingChange[]): Promise<ApplyOutcome> => {
+    const errors: ApplyOutcome['errors'] = [];
+    for (const c of changes) {
+      const sp = MOCK_SCHEMA.settings.find((x) => x.key === c.key);
+      if (!sp) errors.push({ key: c.key, message: 'unknown setting' });
+      else {
+        const m = checkValue(sp, c.value);
+        if (m) errors.push({ key: c.key, message: m });
+      }
+    }
+    const val = (k: string) => changes.find((c) => c.key === k)?.value ?? this.mockCfg[k];
+    const renew = Number(val('policy.default_renew_secs'));
+    const maxRenew = Number(val('policy.max_renew_secs'));
+    if (errors.length === 0 && renew > maxRenew) errors.push({ key: 'policy.default_renew_secs', message: `renewal interval exceeds the policy maximum of ${maxRenew}s` });
+    if (errors.length > 0) return { errors, hash: null, note: null, pending: null };
+    const weak: PendingConfig['weakenings'] = [];
+    for (const c of changes) {
+      const sp = MOCK_SCHEMA.settings.find((x) => x.key === c.key)!;
+      const next = c.value === null || c.value === undefined ? sp.default : c.value;
+      if (sp.guarded && this.q.has('weaken') && !deepEqual(next, this.mockCfgInitial[c.key]))
+        weak.push({ key: sp.guard_key ?? sp.key, accepted: show(this.mockCfgInitial[c.key], sp.kind.type === 'secs'), requested: show(next, sp.kind.type === 'secs') });
+      this.mockCfg[c.key] = next;
+      if (c.value === null || c.value === undefined) this.mockSet.delete(c.key);
+      else this.mockSet.add(c.key);
+      if (c.key === 'ssh_agent.enabled') SETTINGS.ssh_agent.enabled = next === true;
+    }
+    this.mockHash += 1;
+    const hash = `mock-hash-${this.mockHash}`;
+    const pending = weak.length > 0 ? { hash, weakenings: weak, requested_at: new Date().toISOString() } : null;
+    if (pending) this.heldConfig = pending;
+    return { errors: [], hash, note: 'sent SIGHUP to sesad (pid 4242); it reloads the configuration', pending };
+  };
   autostartSet = async (): Promise<void> => {};
   sshAgentSetEnabled = async (enabled: boolean): Promise<string> => {
     SETTINGS.ssh_agent.enabled = enabled;

@@ -42,7 +42,7 @@ export function runLayoutCheck(view: 'approval' | 'dashboard'): CheckResult {
       document.querySelectorAll('.modal .actions button').forEach((b) => inside(b, `modal button "${b.textContent?.trim()}"`));
     }
     // nothing in the main content may be wider than the window
-    document.querySelectorAll('main > .page, nav').forEach((el) => inside(el, el.tagName.toLowerCase() + (el.className ? '.' + el.className : '')));
+    document.querySelectorAll('main > .page, nav, .savebar, .savebar button').forEach((el) => inside(el, el.tagName.toLowerCase() + (el.className ? '.' + el.className : '')));
   }
   return { ok: problems.length === 0, problems };
 }

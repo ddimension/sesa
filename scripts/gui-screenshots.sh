@@ -148,6 +148,12 @@ for theme in light dark; do
     # ssh-agent (P2.10, ADR 0012): ssh signing grant dialog, "unlock needed" banner
     shot "dash-grants-ssh-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-7&theme=$theme"
     shot "dash-settings-ssh-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&scroll=ssh&theme=$theme"
+    # settings editor (G1): section scrolled into view, unsaved changes (save bar), weakening confirm dialog, field errors from the backend, restore offer after cancel
+    shot "dash-settings-section-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&section=credential_helpers&theme=$theme"
+    shot "dash-settings-dirty-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&edit=lock.idle_lock_secs=30m,policy.require_reason=false&theme=$theme"
+    shot "dash-settings-weaken-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&weaken&edit=policy.allow_reveal=false,policy.max_grant_secs=7d,approver.cli_session=20m&autosave&theme=$theme"
+    shot "dash-settings-error-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&edit=policy.verify_max_per_hour=500,policy.default_renew_secs=2d&autosave&theme=$theme"
+    shot "dash-settings-search-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&search=reveal&theme=$theme"
     shot "dash-unlock-needed-$size-$theme" "${size%x*}" "${size#*x}" "page=approvals&unlock&theme=$theme"
     # new grant dialog (empty, and with an item chosen) and duplicate dialog
     shot "dash-grants-exec-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-6&theme=$theme"

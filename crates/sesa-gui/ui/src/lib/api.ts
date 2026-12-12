@@ -14,6 +14,10 @@ import type {
   ProfileView,
   ServersView,
   SettingsView,
+  SettingsSchema,
+  SettingsSnapshot,
+  SettingChange,
+  ApplyOutcome,
   SshAgentStatus,
   StatusReport,
   StatusWindow,
@@ -129,6 +133,12 @@ export interface Api {
   setQuickUnlock(account: string, enable: boolean, method?: QuickMethod, pin?: string, lifetimeSecs?: number): Promise<void>;
   openUrl(url: string): Promise<void>;
   settingsInfo(): Promise<SettingsView>;
+  /** Schema of config.toml (sections, types, defaults, help, guarded flags). */
+  settingsSchema(): Promise<SettingsSchema>;
+  /** Effective values, explicitly set keys and the file hash. */
+  settingsGet(): Promise<SettingsSnapshot>;
+  /** Validates and writes setting changes, reloads the daemon and reports a held (weakening) change. */
+  settingsApply(changes: SettingChange[]): Promise<ApplyOutcome>;
   autostartSet(enabled: boolean): Promise<void>;
   /** Enables/disables the ssh-agent in the config file and reloads the daemon (ADR 0012); resolves with a note. */
   sshAgentSetEnabled(enabled: boolean): Promise<string>;

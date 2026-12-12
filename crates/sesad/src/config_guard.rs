@@ -16,7 +16,7 @@ use sesa_ipc::proto::{ConfigGuardReport, ErrorCode, Event, PendingConfigInfo, Re
 use crate::{Error, Inner, ReloadReport, Result, err};
 
 /// File name of the accepted snapshot in the state directory.
-pub const SNAPSHOT_FILE: &str = "config-accepted.toml";
+pub use sesa_core::config_guard::SNAPSHOT_FILE;
 
 /// Who decided a held change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

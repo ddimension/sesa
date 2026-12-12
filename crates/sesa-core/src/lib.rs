@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod config_guard;
+pub mod config_schema;
 pub mod credential;
 pub mod duration;
 pub mod grant_field;

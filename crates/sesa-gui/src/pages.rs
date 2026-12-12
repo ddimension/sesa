@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
-use sesa_client::config_edit::{ConfigFile, reload_daemon};
+use sesa_client::config_edit::{
+    ConfigFile, FieldError, SettingChange, SettingsSnapshot, predict_held, reload_daemon,
+};
 use sesa_client::conntest::{self, Probe};
 use sesa_client::profile::{self, Profile};
 use sesa_client::proto::{
@@ -669,6 +671,93 @@ pub struct SshAgentView {
 #[tauri::command]
 pub async fn ssh_agent_set_enabled(core: Ctx<'_>, enabled: bool) -> Res<String> {
     edit_config(&core, |cf| cf.set_ssh_agent_enabled(enabled)).await
+}
+
+/// The schema of `config.toml` (sections and settings) the settings page renders (ADR 0025).
+#[tauri::command]
+pub fn settings_schema() -> sesa_core::config_schema::Schema {
+    sesa_core::config_schema::schema()
+}
+
+/// Effective values, explicitly set keys and the file hash for the settings page.
+#[tauri::command]
+pub fn settings_get(core: Ctx) -> Res<SettingsSnapshot> {
+    Ok(ConfigFile::load(&core.paths.config_file)
+        .map_err(err)?
+        .get_settings())
+}
+
+/// Result of [`settings_apply`].
+#[derive(Debug, Serialize)]
+pub struct ApplyOutcome {
+    /// Field level problems; when not empty nothing was written.
+    pub errors: Vec<FieldError>,
+    /// Hash of the file bytes that were written.
+    pub hash: Option<String>,
+    /// What happened to the daemon reload.
+    pub note: Option<String>,
+    /// The change the daemon holds for a confirmation because it weakens guarded settings
+    /// (ADR 0024), if it is the one just written.
+    pub pending: Option<sesa_client::proto::PendingConfigInfo>,
+}
+
+/// How long to wait for the daemon to announce a held change after the reload (ms).
+fn hold_wait_ms(
+    predicted: Option<&[sesa_core::config_guard::Weakening]>,
+    guarded_changed: bool,
+) -> u64 {
+    match predicted {
+        Some(w) if !w.is_empty() => 3000,
+        Some(_) => 0,
+        None if guarded_changed => 1500,
+        None => 0,
+    }
+}
+
+/// Writes setting changes (validated, comments kept), reloads the daemon and reports a change
+/// that the daemon holds as weakening (the caller confirms it with `config_decide`).
+#[tauri::command]
+pub async fn settings_apply(core: Ctx<'_>, changes: Vec<SettingChange>) -> Res<ApplyOutcome> {
+    let mut cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
+    let hash = match cf.apply_settings(&changes) {
+        Ok(h) => h,
+        Err(errors) => {
+            return Ok(ApplyOutcome {
+                errors,
+                hash: None,
+                note: None,
+                pending: None,
+            });
+        }
+    };
+    let note = reload_daemon(&core.paths.socket).await;
+    let guarded_changed = changes
+        .iter()
+        .any(|c| sesa_core::config_guard::guard_key_of(&c.key).is_some());
+    let predicted = cf
+        .config()
+        .ok()
+        .and_then(|c| predict_held(&core.paths.state_dir, &c));
+    let wait = hold_wait_ms(predicted.as_deref(), guarded_changed);
+    let mut pending = None;
+    let mut waited = 0;
+    while waited < wait {
+        if let Ok(client) = core.client()
+            && let Ok(Some(p)) = client.config_pending().await
+            && p.hash == hash
+        {
+            pending = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waited += 100;
+    }
+    Ok(ApplyOutcome {
+        errors: Vec::new(),
+        hash: Some(hash),
+        note: Some(note),
+        pending,
+    })
 }
 
 #[derive(Debug, Serialize)]

@@ -12,6 +12,7 @@
   import ItemsPage from './ItemsPage.svelte';
   import ServersPage from './ServersPage.svelte';
   import SettingsPage from './SettingsPage.svelte';
+  import ConfirmDialog from './ConfirmDialog.svelte';
 
   let { api, store }: { api: Api; store: Store } = $props();
 
@@ -34,9 +35,15 @@
   // harness can preset it with `?filter=denied`.
   // svelte-ignore state_referenced_locally
   let activityFilter = $state<string | null>(q.has('mock') ? q.get('filter') : null);
+  // Leaving the settings page with unsaved edits asks first (G1).
+  let leaveTo = $state<string | null>(null);
+  function go(id: string) {
+    if (page === 'settings' && id !== 'settings' && store.settingsDirty) leaveTo = id;
+    else page = id;
+  }
   function openActivity(filter: string | null) {
     activityFilter = filter;
-    page = 'activity';
+    go('activity');
   }
   let startError = $state<string | null>(null);
 
@@ -71,7 +78,7 @@
     <ul>
       {#each pages as p (p.id)}
         <li>
-          <button class="nav" class:active={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={() => (page = p.id)}>
+          <button class="nav" class:active={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={() => go(p.id)}>
             {p.label}
             {#if p.id === 'approvals' && store.pending.length > 0}
               <span class="badge" aria-label="{store.pending.length} pending">{store.pending.length}</span>
@@ -106,14 +113,14 @@
       <div class="banner warn" role="alert">
         <strong>Configuration change waiting for confirmation.</strong>
         {bannerText(store.configPending)}
-        <button class="small" onclick={() => (page = 'status')}>Review</button>
+        <button class="small" onclick={() => go('status')}>Review</button>
       </div>
     {/if}
     {#if store.unlockNeeded}
       <div class="banner warn" role="status">
         <strong>Unlock needed.</strong>
         An ssh client asked for a key of account {clean(store.unlockNeeded.account)}. Unlock it on the Servers &amp; Accounts page.
-        <button class="small" onclick={() => (page = 'servers')}>Open</button>
+        <button class="small" onclick={() => go('servers')}>Open</button>
         <button class="small" onclick={() => (store.unlockNeeded = null)}>Dismiss</button>
       </div>
     {/if}
@@ -135,11 +142,24 @@
     {:else if page === 'servers'}
       <ServersPage {api} />
     {:else if page === 'settings'}
-      <SettingsPage {api} />
+      <SettingsPage {api} {store} onNavigate={go} />
     {/if}
     </div>
   </main>
 </div>
+{#if leaveTo}
+  <ConfirmDialog
+    title="Discard unsaved settings?"
+    message="The settings page has changes that are not saved. Leaving the page discards them."
+    confirmLabel="Discard and leave"
+    onconfirm={() => {
+      store.settingsDirty = false;
+      page = leaveTo ?? page;
+      leaveTo = null;
+    }}
+    oncancel={() => (leaveTo = null)}
+  />
+{/if}
 
 <style>
   .layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); height: 100%; overflow: hidden; }

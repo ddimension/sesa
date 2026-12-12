@@ -1,0 +1,1119 @@
+{
+  "sections": [
+    {
+      "id": "general",
+      "title": "General",
+      "help": "Daemon start and login with device."
+    },
+    {
+      "id": "policy",
+      "title": "Policy",
+      "help": "Limits for grants and approvals."
+    },
+    {
+      "id": "approver",
+      "title": "Approver outside the GUI",
+      "help": "How approvals from a terminal prove that a user is present. The sesa GUI itself needs no check."
+    },
+    {
+      "id": "quick_unlock",
+      "title": "Quick unlock",
+      "help": "Unlock a locked account with a PIN, polkit or fingerprint. Per-account switches are below."
+    },
+    {
+      "id": "lock",
+      "title": "Locking",
+      "help": "When all accounts lock automatically."
+    },
+    {
+      "id": "mirror",
+      "title": "Grant mirror",
+      "help": "Write grants into the vault items as custom fields."
+    },
+    {
+      "id": "inbox",
+      "title": "Inbox",
+      "help": "Agent-created secrets wait in a vault folder until you place them."
+    },
+    {
+      "id": "gui",
+      "title": "GUI",
+      "help": "Integration of the sesa GUI with the daemon."
+    },
+    {
+      "id": "send",
+      "title": "Sharing (Bitwarden Send)",
+      "help": "Share a secret with a third party through a Send. Every share needs an approval."
+    },
+    {
+      "id": "limits",
+      "title": "Limits",
+      "help": "Size limits."
+    },
+    {
+      "id": "ssh_agent",
+      "title": "SSH agent",
+      "help": "The ssh-agent served by the daemon. Every signature needs an approval."
+    },
+    {
+      "id": "ssh_forward",
+      "title": "SSH forwarding",
+      "help": "Hardening of connections forwarded to a remote host."
+    },
+    {
+      "id": "credential_helpers",
+      "title": "Credential helpers",
+      "help": "docker-credential-sesa and git-credential-sesa."
+    },
+    {
+      "id": "paths",
+      "title": "Paths",
+      "help": "Overrides of the default locations. A change needs a daemon restart."
+    },
+    {
+      "id": "relay",
+      "title": "Relay",
+      "help": "Relay mode belongs to remote hosts that run `sesad --relay`. Only the grant limit for shared relays is a setting of this desktop."
+    }
+  ],
+  "settings": [
+    {
+      "key": "autostart_daemon",
+      "section": "general",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Start sesad automatically when sesa, sesa mcp, sesa run or the GUI need it (SESA_NO_AUTOSTART=1 also disables it).",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "device_login_timeout_secs",
+      "section": "general",
+      "kind": {
+        "type": "secs",
+        "min": 1,
+        "max": 86400
+      },
+      "default": 300,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "How long \"login with device\" waits for the approval on the other device.",
+      "guarded": true,
+      "guard_key": "device_login_timeout",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.max_grant_secs",
+      "section": "policy",
+      "kind": {
+        "type": "secs",
+        "min": 1,
+        "max": 315360000
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "no limit",
+      "unit": null,
+      "help": "Longest finite grant an approver may choose.",
+      "guarded": true,
+      "guard_key": "policy.max_grant",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.allow_unlimited",
+      "section": "policy",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Allow grants without an expiry.",
+      "guarded": true,
+      "guard_key": "policy.allow_unlimited",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.require_reason",
+      "section": "policy",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Agents must give a reason with every request.",
+      "guarded": true,
+      "guard_key": "policy.require_reason",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.default_renew_secs",
+      "section": "policy",
+      "kind": {
+        "type": "secs",
+        "min": 60,
+        "max": 2592000
+      },
+      "default": 3600,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Renew interval (token lease) preselected for new grants.",
+      "guarded": true,
+      "guard_key": "policy.default_renew",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.max_renew_secs",
+      "section": "policy",
+      "kind": {
+        "type": "secs",
+        "min": 60,
+        "max": 2592000
+      },
+      "default": 2592000,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Longest renew interval an approver may choose.",
+      "guarded": true,
+      "guard_key": "policy.max_renew",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.approval_timeout_secs",
+      "section": "policy",
+      "kind": {
+        "type": "secs",
+        "min": 1,
+        "max": 86400
+      },
+      "default": 120,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Pending approvals are denied after this time.",
+      "guarded": true,
+      "guard_key": "policy.approval_timeout",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.allow_reveal",
+      "section": "policy",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Allow agents to read secret values themselves (reveal) instead of only using them in commands.",
+      "guarded": true,
+      "guard_key": "policy.allow_reveal",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "policy.verify_max_per_hour",
+      "section": "policy",
+      "kind": {
+        "type": "int",
+        "min": 1,
+        "max": 100
+      },
+      "default": 10,
+      "nullable": false,
+      "null_label": null,
+      "unit": "per hour",
+      "help": "Compares per agent, item and field and hour before a fresh approval with a warning is needed.",
+      "guarded": true,
+      "guard_key": "policy.verify_max_per_hour",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.cli",
+      "section": "approver",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Allow approving from a terminal (sesa decide, approve, ...). Off: only the GUI approves.",
+      "guarded": true,
+      "guard_key": "approver.cli",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.cli_presence",
+      "section": "approver",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "required",
+            "help": "every CLI approver needs a presence session"
+          },
+          {
+            "value": "off",
+            "help": "no check (test mode, reported loudly)"
+          }
+        ]
+      },
+      "default": "required",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Presence check of CLI approvers. Off is a test and automation mode.",
+      "guarded": true,
+      "guard_key": "approver.cli_presence",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.cli_session",
+      "section": "approver",
+      "kind": {
+        "type": "duration",
+        "min": 60,
+        "max": 28800,
+        "allow_once": false
+      },
+      "default": "10m",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Lifetime of a CLI approver session (1m to 8h).",
+      "guarded": true,
+      "guard_key": "approver.cli_session",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.cli_session_idle",
+      "section": "approver",
+      "kind": {
+        "type": "duration",
+        "min": 30,
+        "max": 28800,
+        "allow_once": false
+      },
+      "default": "5m",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "A session ends after this long without a request (30s to 8h).",
+      "guarded": true,
+      "guard_key": "approver.cli_session_idle",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.methods",
+      "section": "approver",
+      "kind": {
+        "type": "enum_list",
+        "options": [
+          {
+            "value": "pin",
+            "help": "quick-unlock PIN"
+          },
+          {
+            "value": "password",
+            "help": "master password of an unlocked account"
+          },
+          {
+            "value": "polkit",
+            "help": "polkit authentication"
+          },
+          {
+            "value": "fprint",
+            "help": "fingerprint"
+          }
+        ]
+      },
+      "default": [
+        "pin",
+        "password",
+        "polkit",
+        "fprint"
+      ],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Presence methods in the order offered (restricted to what is available).",
+      "guarded": true,
+      "guard_key": "approver.methods",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.gui_path",
+      "section": "approver",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "sesa-gui next to sesad",
+      "unit": null,
+      "help": "Installed sesa-gui binary the daemon recognizes as approver.",
+      "guarded": true,
+      "guard_key": "approver.gui_path",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "approver.gui_allow_ld_env",
+      "section": "approver",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Accept the GUI although LD_PRELOAD, LD_AUDIT or LD_LIBRARY_PATH was set in its environment.",
+      "guarded": true,
+      "guard_key": "approver.gui_allow_ld_env",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "quick_unlock.enabled",
+      "section": "quick_unlock",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Default for all accounts (an account can override it).",
+      "guarded": true,
+      "guard_key": "quick_unlock.enabled",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "quick_unlock.method",
+      "section": "quick_unlock",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "pin",
+            "help": "a short PIN"
+          },
+          {
+            "value": "polkit",
+            "help": "polkit authentication"
+          },
+          {
+            "value": "fprint",
+            "help": "fingerprint reader"
+          }
+        ]
+      },
+      "default": "pin",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "What releases a quick unlock.",
+      "guarded": true,
+      "guard_key": "quick_unlock.method",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "quick_unlock.lifetime_secs",
+      "section": "quick_unlock",
+      "kind": {
+        "type": "secs",
+        "min": 1,
+        "max": 315360000
+      },
+      "default": 86400,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Maximum age of a quick unlock since the last full unlock.",
+      "guarded": true,
+      "guard_key": "quick_unlock.lifetime",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "quick_unlock.max_pin_attempts",
+      "section": "quick_unlock",
+      "kind": {
+        "type": "int",
+        "min": 1,
+        "max": 100
+      },
+      "default": 5,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Wrong PINs before the wrapped key is wiped (a full unlock is needed then).",
+      "guarded": true,
+      "guard_key": "quick_unlock.max_pin_attempts",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "lock.on_screen_lock",
+      "section": "lock",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Lock all accounts when the session or screen locks (Linux).",
+      "guarded": true,
+      "guard_key": "lock.on_screen_lock",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "lock.on_sleep",
+      "section": "lock",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Lock all accounts before the system suspends (Linux).",
+      "guarded": true,
+      "guard_key": "lock.on_sleep",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "lock.idle_lock_secs",
+      "section": "lock",
+      "kind": {
+        "type": "secs",
+        "min": 0,
+        "max": 315360000,
+        "zero": "off"
+      },
+      "default": 0,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Lock after this long without any access; 0 disables the idle lock.",
+      "guarded": true,
+      "guard_key": "lock.idle_lock",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "mirror.enabled",
+      "section": "mirror",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Write grants into the vault items.",
+      "guarded": true,
+      "guard_key": "mirror.enabled",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "mirror.on_revoke",
+      "section": "mirror",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "status",
+            "help": "keep the field and set its status to revoked"
+          },
+          {
+            "value": "remove",
+            "help": "remove the field"
+          }
+        ]
+      },
+      "default": "status",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "What happens to the mirrored field when a grant is revoked.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "mirror.throttle_secs",
+      "section": "mirror",
+      "kind": {
+        "type": "secs",
+        "min": 1,
+        "max": 315360000
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "agent renew interval",
+      "unit": null,
+      "help": "Minimum time between last_access / last_renew writes.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "inbox.account",
+      "section": "inbox",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "default account",
+      "unit": null,
+      "help": "Account whose personal vault holds the folder \"sesa inbox\".",
+      "guarded": true,
+      "guard_key": "inbox.account",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "inbox.max_open_per_agent",
+      "section": "inbox",
+      "kind": {
+        "type": "int",
+        "min": 1,
+        "max": 10000
+      },
+      "default": 20,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Open (not yet placed) inbox entries per agent.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "gui.autostart_on_approval",
+      "section": "gui",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "The daemon starts sesa-gui when an approval is pending and no approver is connected.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "send.allowed",
+      "section": "send",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Allow sharing secrets through Bitwarden Sends (sesa share, share_via_send).",
+      "guarded": true,
+      "guard_key": "send.allowed",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "send.max_expiry",
+      "section": "send",
+      "kind": {
+        "type": "duration",
+        "min": 60,
+        "max": 2592000,
+        "allow_once": false
+      },
+      "default": "7d",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Longest validity of a Send (1m to 30d); longer requests are clamped.",
+      "guarded": true,
+      "guard_key": "send.max_expiry",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "send.max_access_count",
+      "section": "send",
+      "kind": {
+        "type": "int",
+        "min": 1,
+        "max": 100
+      },
+      "default": 10,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Largest access count an agent or approver may set (1 to 100).",
+      "guarded": true,
+      "guard_key": "send.max_access_count",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "send.url_to_agent",
+      "section": "send",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "The agent receives the Send URL (default: only the approver sees it).",
+      "guarded": true,
+      "guard_key": "send.url_to_agent",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "limits.attachment_max_bytes",
+      "section": "limits",
+      "kind": {
+        "type": "int",
+        "min": 1,
+        "max": 16777216
+      },
+      "default": 10485760,
+      "nullable": false,
+      "null_label": null,
+      "unit": "bytes",
+      "help": "Largest attachment delivered to a command or uploaded for an agent-created secret (up to 16 MiB).",
+      "guarded": true,
+      "guard_key": "limits.attachment_max_bytes",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "ssh_agent.enabled",
+      "section": "ssh_agent",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Serve an ssh-agent on a separate socket.",
+      "guarded": true,
+      "guard_key": "ssh_agent.enabled",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "ssh_agent.socket",
+      "section": "ssh_agent",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "ssh-agent.sock next to the daemon socket",
+      "unit": null,
+      "help": "Socket path of the ssh-agent.",
+      "guarded": true,
+      "guard_key": "ssh_agent.socket",
+      "restart": true,
+      "relay_only": false
+    },
+    {
+      "key": "ssh_agent.expose",
+      "section": "ssh_agent",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "granted",
+            "help": "keys with an ssh signing grant"
+          },
+          {
+            "value": "all_in_scope",
+            "help": "every SSH key of the unlocked accounts (inside the agent scope)"
+          },
+          {
+            "value": "list",
+            "help": "exactly the items named in keys"
+          }
+        ]
+      },
+      "default": "granted",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Which SSH keys the agent lists.",
+      "guarded": true,
+      "guard_key": "ssh_agent.expose",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "ssh_agent.keys",
+      "section": "ssh_agent",
+      "kind": {
+        "type": "string_list"
+      },
+      "default": [],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Item references (name, UUID, sesa://...) listed with expose = list.",
+      "guarded": true,
+      "guard_key": "ssh_agent.keys",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "ssh_agent.known_hosts",
+      "section": "ssh_agent",
+      "kind": {
+        "type": "path_list"
+      },
+      "default": [],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "known_hosts files used to name the destination host of a signature request (read only).",
+      "guarded": true,
+      "guard_key": "ssh_agent.known_hosts",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "ssh_forward.ssh_clients",
+      "section": "ssh_forward",
+      "kind": {
+        "type": "string_list"
+      },
+      "default": [
+        "ssh"
+      ],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Base names of executables treated as ssh clients: their connections must open with a signed relay hello.",
+      "guarded": true,
+      "guard_key": "ssh_forward.ssh_clients",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "credential_helpers.store",
+      "section": "credential_helpers",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "inbox",
+            "help": "create an inbox entry"
+          },
+          {
+            "value": "refuse",
+            "help": "refuse (store fails)"
+          }
+        ]
+      },
+      "default": "inbox",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "What a store request of a credential helper does with a new credential.",
+      "guarded": true,
+      "guard_key": "credential_helpers.store",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "credential_helpers.list",
+      "section": "credential_helpers",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "empty",
+            "help": "list nothing"
+          },
+          {
+            "value": "granted",
+            "help": "registries with a live grant"
+          }
+        ]
+      },
+      "default": "empty",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "What docker-credential-sesa list returns.",
+      "guarded": true,
+      "guard_key": "credential_helpers.list",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "credential_helpers.allow_http",
+      "section": "credential_helpers",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Serve git credentials for protocol=http as well (default: https only).",
+      "guarded": true,
+      "guard_key": "credential_helpers.allow_http",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "credential_helpers.docker",
+      "section": "credential_helpers",
+      "kind": {
+        "type": "tables",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Registry",
+            "required": true,
+            "help": "host[:port]; *.example.org matches subdomains"
+          },
+          {
+            "key": "item",
+            "label": "Item",
+            "required": true,
+            "help": "item name, UUID or vw://... reference"
+          },
+          {
+            "key": "username",
+            "label": "Username field",
+            "required": false,
+            "help": "field selector, literal:<value> or <token>; default username"
+          },
+          {
+            "key": "secret",
+            "label": "Secret field",
+            "required": false,
+            "help": "field selector; default password"
+          }
+        ]
+      },
+      "default": [],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Explicit items for Docker registries.",
+      "guarded": true,
+      "guard_key": "credential_helpers.docker",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "credential_helpers.git",
+      "section": "credential_helpers",
+      "kind": {
+        "type": "tables",
+        "fields": [
+          {
+            "key": "host",
+            "label": "Host",
+            "required": true,
+            "help": "host[:port]; *.example.org matches subdomains"
+          },
+          {
+            "key": "path_prefix",
+            "label": "Path prefix",
+            "required": false,
+            "help": "only repositories below this path"
+          },
+          {
+            "key": "item",
+            "label": "Item",
+            "required": true,
+            "help": "item name, UUID or vw://... reference"
+          },
+          {
+            "key": "username",
+            "label": "Username field",
+            "required": false,
+            "help": "field selector or literal:<value>; default username"
+          },
+          {
+            "key": "secret",
+            "label": "Secret field",
+            "required": false,
+            "help": "field selector; default password"
+          }
+        ]
+      },
+      "default": [],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Explicit items for git hosts.",
+      "guarded": true,
+      "guard_key": "credential_helpers.git",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "paths.state_dir",
+      "section": "paths",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "XDG state directory",
+      "unit": null,
+      "help": "State directory (database, audit log, snapshots).",
+      "guarded": true,
+      "guard_key": "paths.state_dir",
+      "restart": true,
+      "relay_only": false
+    },
+    {
+      "key": "paths.socket",
+      "section": "paths",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "XDG runtime directory",
+      "unit": null,
+      "help": "Daemon socket path.",
+      "guarded": true,
+      "guard_key": "paths.socket",
+      "restart": true,
+      "relay_only": false
+    },
+    {
+      "key": "relay.shared_max_grant",
+      "section": "relay",
+      "kind": {
+        "type": "duration",
+        "min": 1,
+        "max": 3600,
+        "allow_once": true
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": null,
+      "unit": null,
+      "help": "This desktop: longest validity of a grant that a shared relay may use (once or up to 1h).",
+      "guarded": true,
+      "guard_key": "relay.shared_max_grant",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "relay.upstream",
+      "section": "relay",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "forwards in forward_dir",
+      "unit": null,
+      "help": "Explicit forward used for every connection (legacy single forward).",
+      "guarded": true,
+      "guard_key": "relay.upstream",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.host",
+      "section": "relay",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "system host name",
+      "unit": null,
+      "help": "Host name shown to the approver.",
+      "guarded": true,
+      "guard_key": "relay.host",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.forward_dir",
+      "section": "relay",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "/tmp/sesa-<user>",
+      "unit": null,
+      "help": "Directory with the forwards of the desktops (upstream-*.sock).",
+      "guarded": true,
+      "guard_key": "relay.forward_dir",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.ssh_agent",
+      "section": "relay",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Also serve an ssh-agent socket whose requests go to the desktop's ssh-agent.",
+      "guarded": true,
+      "guard_key": "relay.ssh_agent",
+      "restart": false,
+      "relay_only": true
+    }
+  ]
+}

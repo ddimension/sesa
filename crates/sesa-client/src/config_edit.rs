@@ -1,15 +1,56 @@
 //! Comment-preserving editing of `config.toml` (toml_edit), validated with `sesa-core`.
 //!
-//! Shared by `sesa server/account` and the GUI. Every change is validated before the file is
-//! written atomically (tmp file + rename, mode 0600).
+//! Shared by `sesa server/account/config` and the GUI. Every change is validated before the
+//! file is written atomically (tmp file + rename; an existing file keeps its mode, a new one
+//! gets 0600).
+//!
+//! Besides the dedicated server/account operations there is a generic settings editor driven by
+//! the schema of `sesa_core::config_schema`: [`ConfigFile::get_settings`] and
+//! [`ConfigFile::apply_settings`] (ADR 0025).
 
 use std::path::{Path, PathBuf};
 
-use sesa_core::config::{AuthMethod, Config};
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sesa_core::config::{AuthMethod, Config, ConfigError};
+use sesa_core::config_guard::{GuardedSettings, SNAPSHOT_FILE, Weakening, guard, hash_bytes};
+use sesa_core::config_schema::{self as schema, SettingKind, SettingSchema};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
 use crate::error::{Error, Result as Res};
-use crate::fsutil::write_private;
+use crate::fsutil::write_keep_mode;
+
+/// One change of a setting: `value = None` removes the key (the default applies again).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingChange {
+    /// `config.toml` path, e.g. `policy.allow_reveal`.
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+
+/// A rejected change. `key` is empty for a problem of the file as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldError {
+    pub key: String,
+    pub message: String,
+}
+
+/// The settings of the file as the editors show them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsSnapshot {
+    pub file: String,
+    /// Why the file is not valid (the values then fall back to the defaults).
+    pub config_error: Option<String>,
+    /// Effective values (file or default) by key.
+    pub values: Map<String, Value>,
+    /// Keys that the file sets explicitly.
+    pub set: Vec<String>,
+    /// Hash of the file bytes (`sesa_core::config_guard::hash_bytes`).
+    pub hash: String,
+    /// This host runs as a relay (`[relay]` section with relay keys).
+    pub relay_mode: bool,
+}
 
 /// An editable `config.toml` document.
 pub struct ConfigFile {
@@ -188,12 +229,300 @@ impl ConfigFile {
         Ok(())
     }
 
-    /// Validates, then atomically writes the file (mode 0600).
-    pub fn save(&self) -> Res<()> {
-        self.config()?;
-        write_private(&self.path, self.text().as_bytes())?;
+    /// Hash of the current document text (equals the hash of the file once it is written).
+    pub fn hash(&self) -> String {
+        hash_bytes(self.text().as_bytes())
+    }
+
+    /// Effective values, explicit keys and file hash for the settings editors.
+    pub fn get_settings(&self) -> SettingsSnapshot {
+        let (cfg, config_error) = match self.config() {
+            Ok(c) => (c, None),
+            Err(e) => (self.config_lenient(), Some(e.to_string())),
+        };
+        let set = schema::schema()
+            .settings
+            .into_iter()
+            .filter(|s| item_at(self.doc.as_table(), &s.key).is_some())
+            .map(|s| s.key)
+            .collect();
+        SettingsSnapshot {
+            file: self.path.display().to_string(),
+            config_error,
+            values: schema::effective_values(&cfg),
+            set,
+            hash: self.hash(),
+            relay_mode: cfg.is_relay(),
+        }
+    }
+
+    /// Applies setting changes to the document only (nothing is written): every value is
+    /// checked against the schema, then the whole result against the `Config` rules. On error
+    /// the document stays as it was and the errors name the keys.
+    pub fn apply_changes(&mut self, changes: &[SettingChange]) -> Result<(), Vec<FieldError>> {
+        let mut doc = self.doc.clone();
+        let mut errors = Vec::new();
+        let mut changed = Vec::new();
+        for ch in changes {
+            let Some(spec) = schema::setting(&ch.key) else {
+                errors.push(FieldError {
+                    key: ch.key.clone(),
+                    message: "unknown setting".into(),
+                });
+                continue;
+            };
+            let v = ch.value.clone().filter(|v| !v.is_null());
+            if let Some(v) = &v
+                && let Err(message) = schema::validate_value(&spec, v)
+            {
+                errors.push(FieldError {
+                    key: ch.key.clone(),
+                    message,
+                });
+                continue;
+            }
+            if let Err(message) = set_key(&mut doc, &spec, v.as_ref()) {
+                errors.push(FieldError {
+                    key: ch.key.clone(),
+                    message,
+                });
+                continue;
+            }
+            changed.push(ch.key.as_str());
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        if let Err(e) = Config::from_toml_str(&doc.to_string()) {
+            return Err(attribute(&e, &changed));
+        }
+        self.doc = doc;
         Ok(())
     }
+
+    /// [`Self::apply_changes`], then writes the file atomically. Returns the hash of the bytes
+    /// written. Nothing is written on error.
+    pub fn apply_settings(&mut self, changes: &[SettingChange]) -> Result<String, Vec<FieldError>> {
+        self.apply_changes(changes)?;
+        self.save().map_err(|e| {
+            vec![FieldError {
+                key: String::new(),
+                message: e.to_string(),
+            }]
+        })?;
+        Ok(self.hash())
+    }
+
+    /// Validates, then atomically writes the file (an existing file keeps its mode, a new one gets 0600).
+    pub fn save(&self) -> Res<()> {
+        self.config()?;
+        write_keep_mode(&self.path, self.text().as_bytes())?;
+        Ok(())
+    }
+}
+
+/// The item at a dotted key if the file sets it.
+fn item_at<'a>(root: &'a Table, key: &str) -> Option<&'a Item> {
+    let mut parts = key.split('.').peekable();
+    let mut cur: &dyn TableLike = root;
+    loop {
+        let part = parts.next()?;
+        let item = cur.get(part)?;
+        if parts.peek().is_none() {
+            return (!item.is_none()).then_some(item);
+        }
+        cur = item.as_table_like()?;
+    }
+}
+
+/// The table of a key's section (`policy` for `policy.allow_reveal`), created when `create`.
+fn section_of<'a>(
+    doc: &'a mut DocumentMut,
+    section: &str,
+    create: bool,
+) -> Result<Option<&'a mut dyn TableLike>, String> {
+    let root = doc.as_table_mut();
+    if !root.contains_key(section) {
+        if !create {
+            return Ok(None);
+        }
+        let mut t = Table::new();
+        t.set_implicit(false);
+        root.insert(section, Item::Table(t));
+    }
+    root.get_mut(section)
+        .and_then(Item::as_table_like_mut)
+        .map(Some)
+        .ok_or_else(|| format!("`{section}` in the config file is not a table"))
+}
+
+fn str_array(v: &Value) -> Array {
+    let mut a = Array::new();
+    for t in v.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        a.push(t);
+    }
+    a
+}
+
+/// The TOML item for a validated JSON value.
+fn to_item(kind: &SettingKind, v: &Value) -> Item {
+    match kind {
+        SettingKind::Bool => value(v.as_bool().unwrap_or(false)),
+        SettingKind::Int { .. } | SettingKind::Secs { .. } => {
+            value(i64::try_from(v.as_u64().unwrap_or(0)).unwrap_or(i64::MAX))
+        }
+        SettingKind::Duration { .. }
+        | SettingKind::Enum { .. }
+        | SettingKind::Path
+        | SettingKind::Text => value(v.as_str().unwrap_or_default().trim()),
+        SettingKind::StringList | SettingKind::PathList | SettingKind::EnumList { .. } => {
+            value(str_array(v))
+        }
+        SettingKind::Tables { fields } => {
+            let mut aot = ArrayOfTables::new();
+            for row in v.as_array().into_iter().flatten() {
+                let mut t = Table::new();
+                for f in fields {
+                    if let Some(x) = row.get(f.key).and_then(Value::as_str)
+                        && !x.trim().is_empty()
+                    {
+                        t[f.key] = value(x.trim());
+                    }
+                }
+                aot.push(t);
+            }
+            Item::ArrayOfTables(aot)
+        }
+    }
+}
+
+/// Sets (`Some`) or removes (`None`) one setting in the document, keeping comments, key order
+/// and the layout of the neighbours.
+fn set_key(doc: &mut DocumentMut, spec: &SettingSchema, v: Option<&Value>) -> Result<(), String> {
+    let (section, name) = spec
+        .key
+        .split_once('.')
+        .map_or((None, spec.key.as_str()), |(s, n)| (Some(s), n));
+    let is_empty_list = matches!(spec.kind, SettingKind::Tables { .. })
+        && v.and_then(Value::as_array).is_some_and(Vec::is_empty);
+    let v = v.filter(|_| !is_empty_list);
+    let Some(v) = v else {
+        // remove
+        match section {
+            None => {
+                doc.as_table_mut().remove(name);
+            }
+            Some(sec) => {
+                if let Some(t) = section_of(doc, sec, false)? {
+                    // `[relay]` without other keys than `shared_max_grant` is the laptop side
+                    // form; an empty `[relay]` makes the host a relay, so a relay section that
+                    // had relay keys stays when they are removed
+                    let relay_keys = t.iter().any(|(k, _)| k != "shared_max_grant");
+                    t.remove(name);
+                    let empty = t.is_empty();
+                    let keep = sec == "relay" && relay_keys;
+                    if empty && !keep && !has_comment(doc.as_table().get(sec)) {
+                        doc.as_table_mut().remove(sec);
+                    }
+                }
+            }
+        }
+        return Ok(());
+    };
+    let mut item = to_item(&spec.kind, v);
+    let table: &mut dyn TableLike = match section {
+        None => doc.as_table_mut(),
+        Some(sec) => section_of(doc, sec, true)?.ok_or("cannot create the section")?,
+    };
+    match table.get_mut(name) {
+        Some(old) => {
+            // keep the comment after the old value
+            if let (Some(o), Some(n)) = (old.as_value(), item.as_value_mut()) {
+                *n.decor_mut() = o.decor().clone();
+            }
+            *old = item;
+        }
+        None => {
+            table.insert(name, item);
+        }
+    }
+    Ok(())
+}
+
+fn has_comment(t: Option<&Item>) -> bool {
+    t.and_then(Item::as_table).is_some_and(|t| {
+        t.decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .is_some_and(|p| p.contains('#'))
+    })
+}
+
+/// Names the keys a validation error belongs to; falls back to a file level error.
+fn attribute(e: &ConfigError, changed: &[&str]) -> Vec<FieldError> {
+    use sesa_core::policy::PolicyError;
+    let m = e.to_string();
+    let candidates: Vec<&str> = match e {
+        ConfigError::BadQuickUnlock => {
+            vec![
+                "quick_unlock.max_pin_attempts",
+                "quick_unlock.lifetime_secs",
+            ]
+        }
+        ConfigError::BadApprover(msg) => {
+            if msg.contains("cli_session_idle") {
+                vec!["approver.cli_session_idle"]
+            } else if msg.contains("cli_session") {
+                vec!["approver.cli_session"]
+            } else if msg.contains("methods") {
+                vec!["approver.methods"]
+            } else {
+                vec![]
+            }
+        }
+        ConfigError::BadLimits => vec!["limits.attachment_max_bytes"],
+        ConfigError::BadSend => vec!["send.max_expiry"],
+        ConfigError::BadSendAccess => vec!["send.max_access_count"],
+        ConfigError::BadSharedMaxGrant => vec!["relay.shared_max_grant"],
+        ConfigError::BadCredentialHelper(msg) => {
+            if msg.contains("docker") {
+                vec!["credential_helpers.docker"]
+            } else if msg.contains("git") {
+                vec!["credential_helpers.git"]
+            } else {
+                vec!["credential_helpers.docker", "credential_helpers.git"]
+            }
+        }
+        ConfigError::Policy(PolicyError::VerifyRate) => vec!["policy.verify_max_per_hour"],
+        ConfigError::Policy(_) => vec!["policy.default_renew_secs", "policy.max_renew_secs"],
+        ConfigError::UnknownInboxAccount(_) => vec!["inbox.account"],
+        _ => vec![],
+    };
+    let hit: Vec<FieldError> = candidates
+        .into_iter()
+        .filter(|k| changed.contains(k))
+        .map(|k| FieldError {
+            key: k.to_owned(),
+            message: m.clone(),
+        })
+        .collect();
+    if hit.is_empty() {
+        vec![FieldError {
+            key: String::new(),
+            message: m,
+        }]
+    } else {
+        hit
+    }
+}
+
+/// The weakenings that the daemon will hold for `cfg`, computed from the snapshot of the accepted
+/// values in `state_dir` (what the daemon would do on the next reload). `None` if there is no
+/// readable snapshot (then the daemon accepts the file at its first start).
+pub fn predict_held(state_dir: &Path, cfg: &Config) -> Option<Vec<Weakening>> {
+    let text = std::fs::read_to_string(state_dir.join(SNAPSHOT_FILE)).ok()?;
+    let accepted = GuardedSettings::from_toml(&text).ok()?;
+    Some(guard(&accepted, cfg).1)
 }
 
 fn check_id(id: &str) -> Res<()> {
@@ -264,8 +593,9 @@ mod tests {
     }
 
     #[test]
-    fn preserves_comments_and_writes_0600() {
+    fn preserves_comments_and_mode() {
         let (_d, mut c) = file(SAMPLE);
+        std::fs::set_permissions(&c.path, std::fs::Permissions::from_mode(0o640)).unwrap();
         c.add_account(
             "alice",
             "home",
@@ -287,8 +617,9 @@ mod tests {
         let cfg = Config::from_toml_str(&out).unwrap();
         assert_eq!(cfg.accounts.len(), 1);
         assert!(cfg.accounts[0].default);
+        // an existing file keeps its mode
         let mode = std::fs::metadata(&c.path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        assert_eq!(mode, 0o640);
         // no leftover temp files
         let n = std::fs::read_dir(c.path.parent().unwrap()).unwrap().count();
         assert_eq!(n, 1);
@@ -337,5 +668,315 @@ mod tests {
         c.add_instance("x", "http://localhost:1", false).unwrap();
         c.save().unwrap();
         assert!(d.path().join("new/config.toml").exists());
+        // a new file is private
+        let mode = std::fs::metadata(&c.path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // ---- generic settings editor ----
+
+    use serde_json::json;
+
+    const WITH_ACCOUNT: &str = "# my vaults\n[[instance]]\nid = \"home\" # main\nurl = \"https://vw.example\"\n\n[[account]]\nid = \"example\"\ninstance = \"home\"\nemail = \"a@x.example\"\n\n[policy]\n# be strict\nallow_unlimited = false\nmax_renew_secs = 86400   # one day\n";
+
+    const BASE: &str = "# my vaults\n[[instance]]\nid = \"home\" # main\nurl = \"https://vw.example\"\n\n[[account]]\nid = \"example\"\ninstance = \"home\"\nemail = \"a@x.example\"\n";
+
+    fn set(key: &str, v: Value) -> SettingChange {
+        SettingChange {
+            key: key.into(),
+            value: Some(v),
+        }
+    }
+
+    fn unset(key: &str) -> SettingChange {
+        SettingChange {
+            key: key.into(),
+            value: None,
+        }
+    }
+
+    #[test]
+    fn settings_edit_keeps_comments_and_neighbours() {
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        let hash = c
+            .apply_settings(&[
+                set("policy.max_renew_secs", json!(7200)),
+                set("policy.allow_reveal", json!(true)),
+                set("autostart_daemon", json!(false)),
+                set("lock.idle_lock_secs", json!(900)),
+            ])
+            .unwrap();
+        let out = std::fs::read_to_string(&c.path).unwrap();
+        assert_eq!(hash, hash_bytes(out.as_bytes()));
+        for keep in [
+            "# my vaults",
+            "# main",
+            "# be strict",
+            "allow_unlimited = false",
+            "# one day",
+            "max_renew_secs = 7200",
+            "allow_reveal = true",
+            "autostart_daemon = false",
+            "[lock]",
+            "idle_lock_secs = 900",
+        ] {
+            assert!(out.contains(keep), "lost `{keep}` in\n{out}");
+        }
+        // the new top-level key is not swallowed by a table
+        let cfg = Config::from_toml_str(&out).unwrap();
+        assert!(!cfg.autostart_daemon && cfg.policy.allow_reveal);
+        assert_eq!(cfg.lock.idle_lock_secs, 900);
+        assert_eq!(cfg.policy.max_renew_secs, 7200);
+        assert_eq!(cfg.accounts.len(), 1);
+    }
+
+    #[test]
+    fn removal_returns_to_the_default() {
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        c.apply_settings(&[
+            set("lock.idle_lock_secs", json!(900)),
+            set("mirror.on_revoke", json!("remove")),
+        ])
+        .unwrap();
+        let snap = c.get_settings();
+        assert!(snap.set.contains(&"lock.idle_lock_secs".to_owned()));
+        assert_eq!(snap.values["lock.idle_lock_secs"], json!(900));
+        c.apply_settings(&[
+            unset("lock.idle_lock_secs"),
+            unset("mirror.on_revoke"),
+            unset("policy.max_renew_secs"),
+        ])
+        .unwrap();
+        let out = std::fs::read_to_string(&c.path).unwrap();
+        // emptied sections disappear, sections with content and comments stay
+        assert!(
+            !out.contains("[lock]") && !out.contains("[mirror]"),
+            "{out}"
+        );
+        assert!(out.contains("[policy]") && out.contains("# be strict"));
+        assert!(!out.contains("max_renew_secs"));
+        let snap = ConfigFile::load(&c.path).unwrap().get_settings();
+        assert!(!snap.set.contains(&"lock.idle_lock_secs".to_owned()));
+        assert_eq!(snap.values["lock.idle_lock_secs"], json!(0));
+        assert_eq!(snap.values["policy.max_renew_secs"], json!(2_592_000));
+        // removing a key that is not there is fine
+        c.apply_settings(&[unset("send.allowed")]).unwrap();
+    }
+
+    #[test]
+    fn relay_section_stays_when_emptied() {
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        c.apply_settings(&[set("relay.host", json!("build-1"))])
+            .unwrap();
+        assert!(c.get_settings().relay_mode);
+        c.apply_settings(&[unset("relay.host")]).unwrap();
+        assert!(c.text().contains("[relay]"));
+        // the laptop side key alone is not relay mode
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        c.apply_settings(&[set("relay.shared_max_grant", json!("30m"))])
+            .unwrap();
+        assert!(!c.get_settings().relay_mode);
+    }
+
+    #[test]
+    fn lists_and_nested_tables() {
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        c.apply_settings(&[
+            set("approver.methods", json!(["password", "pin"])),
+            set("ssh_agent.expose", json!("list")),
+            set("ssh_agent.keys", json!(["deploy key", "uuid-1"])),
+            set("ssh_agent.known_hosts", json!(["/home/x/.ssh/known_hosts"])),
+            set("ssh_forward.ssh_clients", json!(["ssh", "mosh"])),
+            set(
+                "credential_helpers.docker",
+                json!([{"server": "registry.example.org", "item": "registry login", "username": "literal:bot", "secret": ""}]),
+            ),
+            set(
+                "credential_helpers.git",
+                json!([{"host": "git.example.org", "path_prefix": "group/", "item": "git token"},
+                       {"host": "*.example.net", "item": "other"}]),
+            ),
+        ])
+        .unwrap();
+        let cfg = ConfigFile::load(&c.path).unwrap().config().unwrap();
+        assert_eq!(cfg.approver.methods.len(), 2);
+        assert_eq!(cfg.ssh_agent.keys, ["deploy key", "uuid-1"]);
+        assert_eq!(cfg.ssh_forward.ssh_clients, ["ssh", "mosh"]);
+        assert_eq!(cfg.credential_helpers.docker.len(), 1);
+        assert_eq!(
+            cfg.credential_helpers.docker[0].username.as_deref(),
+            Some("literal:bot")
+        );
+        assert_eq!(cfg.credential_helpers.docker[0].secret, None);
+        assert_eq!(cfg.credential_helpers.git.len(), 2);
+        assert_eq!(
+            cfg.credential_helpers.git[0].path_prefix.as_deref(),
+            Some("group/")
+        );
+        let out = c.text();
+        assert!(
+            out.contains("[[credential_helpers.docker]]")
+                && out.contains("[[credential_helpers.git]]")
+        );
+        // replace one list, empty the other
+        c.apply_settings(&[
+            set(
+                "credential_helpers.git",
+                json!([{"host": "h.example", "item": "i"}]),
+            ),
+            set("credential_helpers.docker", json!([])),
+            set("ssh_agent.keys", json!([])),
+        ])
+        .unwrap();
+        let cfg = ConfigFile::load(&c.path).unwrap().config().unwrap();
+        assert_eq!(cfg.credential_helpers.git.len(), 1);
+        assert!(cfg.credential_helpers.docker.is_empty());
+        assert!(cfg.ssh_agent.keys.is_empty());
+        assert!(c.text().contains("# be strict"));
+        // an unreadable list element is rejected with the key
+        let e = c
+            .apply_settings(&[set(
+                "credential_helpers.docker",
+                json!([{"server": "bad host", "item": "x"}]),
+            )])
+            .unwrap_err();
+        assert_eq!(e[0].key, "credential_helpers.docker", "{e:?}");
+    }
+
+    #[test]
+    fn invalid_changes_write_nothing_and_name_the_field() {
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        let before = std::fs::read_to_string(&c.path).unwrap();
+        let e = c
+            .apply_settings(&[
+                set("policy.verify_max_per_hour", json!(0)),
+                set("approver.cli_session", json!("9h")),
+                set("policy.allow_reveal", json!("yes")),
+                set("nonsense.key", json!(1)),
+                set("policy.require_reason", json!(false)),
+            ])
+            .unwrap_err();
+        let keys: Vec<&str> = e.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "policy.verify_max_per_hour",
+                "approver.cli_session",
+                "policy.allow_reveal",
+                "nonsense.key"
+            ]
+        );
+        assert!(e.iter().all(|f| !f.message.is_empty()));
+        assert_eq!(std::fs::read_to_string(&c.path).unwrap(), before);
+        assert_eq!(c.text(), before);
+        // instances and accounts are not settings
+        assert!(c.apply_settings(&[set("instance", json!([]))]).is_err());
+        // cross field rules are attributed to the changed keys
+        let e = c
+            .apply_settings(&[set("policy.default_renew_secs", json!(172_800))])
+            .unwrap_err();
+        assert_eq!(e[0].key, "policy.default_renew_secs", "{e:?}");
+        let e = c
+            .apply_settings(&[set("inbox.account", json!("nobody"))])
+            .unwrap_err();
+        assert_eq!(e[0].key, "inbox.account", "{e:?}");
+        assert_eq!(std::fs::read_to_string(&c.path).unwrap(), before);
+        // a pre-existing problem of the file is reported without a key
+        let (_d2, mut c2) = file("[[instance]]\nid = \"a\"\nurl = \"ftp://x\"\n");
+        let e = c2
+            .apply_settings(&[set("policy.allow_reveal", json!(true))])
+            .unwrap_err();
+        assert_eq!(e[0].key, "");
+    }
+
+    #[test]
+    fn every_schema_key_round_trips() {
+        let sch = schema::schema();
+        for spec in &sch.settings {
+            let (_d, mut c) = file(BASE);
+            let example = schema::example_value(spec);
+            c.apply_settings(&[set(&spec.key, example.clone())])
+                .unwrap_or_else(|e| panic!("{}: {e:?}", spec.key));
+            let cfg = Config::load(&c.path).unwrap_or_else(|e| panic!("{}: {e}", spec.key));
+            let snap = ConfigFile::load(&c.path).unwrap().get_settings();
+            assert!(snap.config_error.is_none(), "{}", spec.key);
+            assert!(
+                snap.set.contains(&spec.key),
+                "{} not reported as set",
+                spec.key
+            );
+            let got = &snap.values[&spec.key];
+            match &spec.kind {
+                SettingKind::Tables { fields } => {
+                    // compare the required columns
+                    let rows = got.as_array().unwrap();
+                    assert_eq!(
+                        rows.len(),
+                        example.as_array().unwrap().len(),
+                        "{}",
+                        spec.key
+                    );
+                    for f in fields.iter().filter(|f| f.required) {
+                        assert_eq!(rows[0][f.key], example[0][f.key], "{}.{}", spec.key, f.key);
+                    }
+                }
+                _ => assert_eq!(got, &example, "{}", spec.key),
+            }
+            drop(cfg);
+            // and back to the default
+            c.apply_settings(&[unset(&spec.key)]).unwrap();
+            let snap = ConfigFile::load(&c.path).unwrap().get_settings();
+            assert!(!snap.set.contains(&spec.key), "{} still set", spec.key);
+            assert_eq!(&snap.values[&spec.key], &spec.default, "{}", spec.key);
+            // a relay section that had relay keys stays (an empty `[relay]` = relay mode)
+            let rest = if spec.relay_only {
+                format!("{BASE}\n[relay]\n")
+            } else {
+                BASE.to_owned()
+            };
+            assert_eq!(c.text(), rest, "{} left traces", spec.key);
+        }
+    }
+
+    #[test]
+    fn missing_file_and_snapshot_hash() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = ConfigFile::load(&d.path().join("sesa/config.toml")).unwrap();
+        assert_eq!(c.get_settings().hash, hash_bytes(b""));
+        let h = c
+            .apply_settings(&[set("policy.allow_reveal", json!(true))])
+            .unwrap();
+        assert_eq!(h, hash_bytes(&std::fs::read(&c.path).unwrap()));
+        assert_eq!(c.get_settings().hash, h);
+    }
+
+    #[test]
+    fn predicts_held_weakenings_from_the_snapshot() {
+        let d = tempfile::tempdir().unwrap();
+        // no snapshot yet: no prediction
+        let cfg = Config::default();
+        assert!(predict_held(d.path(), &cfg).is_none());
+        let snap = GuardedSettings::from_config(&cfg).to_toml().unwrap();
+        std::fs::write(d.path().join(SNAPSHOT_FILE), snap).unwrap();
+        let (_d, mut c) = file(WITH_ACCOUNT);
+        c.apply_changes(&[
+            set("policy.allow_reveal", json!(true)),
+            set("lock.on_sleep", json!(false)),
+        ])
+        .unwrap();
+        let held = predict_held(d.path(), &c.config().unwrap()).unwrap();
+        let keys: Vec<&str> = held.iter().map(|w| w.key.as_str()).collect();
+        assert!(
+            keys.contains(&"policy.allow_reveal") && keys.contains(&"lock.on_sleep"),
+            "{keys:?}"
+        );
+        // stricter values are not held
+        c.apply_changes(&[
+            set("policy.allow_reveal", json!(false)),
+            set("policy.require_reason", json!(true)),
+        ])
+        .unwrap();
+        let held = predict_held(d.path(), &c.config().unwrap()).unwrap();
+        assert!(!held.iter().any(|w| w.key == "policy.allow_reveal"));
     }
 }

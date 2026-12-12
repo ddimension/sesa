@@ -1,0 +1,1361 @@
+//! Schema of the settings of `config.toml`: the single description that the settings editors
+//! (GUI forms, `sesa config get|set|unset`) render and validate from (ADR 0025).
+//!
+//! Every setting of [`Config`] (except the `[[instance]]` / `[[account]]` lists, which have their
+//! own pages and commands) has exactly one entry in [`DEFS`]; a test walks the serialized
+//! default configuration and fails when a field has no entry or an entry has no field. The
+//! defaults come from `Config::default()`, the `guarded` flag from the guard of ADR 0024
+//! ([`crate::config_guard::GUARDED_KEYS`]), so neither is written down twice.
+//!
+//! Values travel as JSON: `bool`, integers (seconds for [`SettingKind::Secs`]), strings
+//! (durations like `10m` for [`SettingKind::Duration`]), arrays of strings and arrays of objects
+//! (credential helper entries). `null` means "not set in the file" (the default applies).
+
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::config::Config;
+use crate::config_guard::guard_key_of;
+use crate::duration::{format_secs, parse_secs};
+
+/// One option of an enumeration.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnumOption {
+    pub value: &'static str,
+    pub help: &'static str,
+}
+
+/// A column of a table list.
+#[derive(Debug, Clone, Serialize)]
+pub struct TableField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub required: bool,
+    pub help: &'static str,
+}
+
+/// Type of a setting (and with it the input control and the validation).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SettingKind {
+    Bool,
+    /// Plain integer.
+    Int {
+        min: u64,
+        max: u64,
+    },
+    /// Integer number of seconds in the file, entered as `<n>[smhd]` or a plain number.
+    /// `zero` names the value 0 when it has a special meaning (e.g. `off`).
+    Secs {
+        min: u64,
+        max: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zero: Option<&'static str>,
+    },
+    /// String `<n>[smhd]` in the file, bounded in seconds; `once` allowed for `allow_once`.
+    Duration {
+        min: u64,
+        max: u64,
+        allow_once: bool,
+    },
+    Enum {
+        options: Vec<EnumOption>,
+    },
+    /// Ordered list of enumeration values without duplicates.
+    EnumList {
+        options: Vec<EnumOption>,
+    },
+    /// Absolute file system path.
+    Path,
+    /// Free text (identifier, host name).
+    Text,
+    StringList,
+    PathList,
+    /// List of tables (`[[credential_helpers.docker]]`).
+    Tables {
+        fields: Vec<TableField>,
+    },
+}
+
+/// A section of the file with its title and an introduction for the UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct SectionInfo {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub help: &'static str,
+}
+
+/// Description of one setting.
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingSchema {
+    /// Path in `config.toml`, e.g. `policy.allow_reveal`; top-level keys have no dot.
+    pub key: String,
+    /// Section id (see [`SECTIONS`]); `general` for the top-level keys.
+    pub section: &'static str,
+    pub kind: SettingKind,
+    /// Built-in default (`null` = unset, see `null_label`).
+    pub default: Value,
+    /// The value can be removed (`null`) with a meaning of its own, named by `null_label`.
+    pub nullable: bool,
+    pub null_label: Option<&'static str>,
+    pub unit: Option<&'static str>,
+    pub help: &'static str,
+    /// Weakening this setting waits for a confirmation (ADR 0024).
+    pub guarded: bool,
+    /// Key under which the guard reports the setting (`policy.max_grant` for
+    /// `policy.max_grant_secs`).
+    pub guard_key: Option<&'static str>,
+    /// The daemon applies a change only after a restart.
+    pub restart: bool,
+    /// Belongs to `sesad --relay` hosts: shown read-only unless this host runs as a relay.
+    pub relay_only: bool,
+}
+
+/// The schema of the whole file, served to the UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct Schema {
+    pub sections: Vec<SectionInfo>,
+    pub settings: Vec<SettingSchema>,
+}
+
+/// Sections in display order.
+pub const SECTIONS: &[SectionInfo] = &[
+    SectionInfo {
+        id: "general",
+        title: "General",
+        help: "Daemon start and login with device.",
+    },
+    SectionInfo {
+        id: "policy",
+        title: "Policy",
+        help: "Limits for grants and approvals.",
+    },
+    SectionInfo {
+        id: "approver",
+        title: "Approver outside the GUI",
+        help: "How approvals from a terminal prove that a user is present. The sesa GUI itself needs no check.",
+    },
+    SectionInfo {
+        id: "quick_unlock",
+        title: "Quick unlock",
+        help: "Unlock a locked account with a PIN, polkit or fingerprint. Per-account switches are below.",
+    },
+    SectionInfo {
+        id: "lock",
+        title: "Locking",
+        help: "When all accounts lock automatically.",
+    },
+    SectionInfo {
+        id: "mirror",
+        title: "Grant mirror",
+        help: "Write grants into the vault items as custom fields.",
+    },
+    SectionInfo {
+        id: "inbox",
+        title: "Inbox",
+        help: "Agent-created secrets wait in a vault folder until you place them.",
+    },
+    SectionInfo {
+        id: "gui",
+        title: "GUI",
+        help: "Integration of the sesa GUI with the daemon.",
+    },
+    SectionInfo {
+        id: "send",
+        title: "Sharing (Bitwarden Send)",
+        help: "Share a secret with a third party through a Send. Every share needs an approval.",
+    },
+    SectionInfo {
+        id: "limits",
+        title: "Limits",
+        help: "Size limits.",
+    },
+    SectionInfo {
+        id: "ssh_agent",
+        title: "SSH agent",
+        help: "The ssh-agent served by the daemon. Every signature needs an approval.",
+    },
+    SectionInfo {
+        id: "ssh_forward",
+        title: "SSH forwarding",
+        help: "Hardening of connections forwarded to a remote host.",
+    },
+    SectionInfo {
+        id: "credential_helpers",
+        title: "Credential helpers",
+        help: "docker-credential-sesa and git-credential-sesa.",
+    },
+    SectionInfo {
+        id: "paths",
+        title: "Paths",
+        help: "Overrides of the default locations. A change needs a daemon restart.",
+    },
+    SectionInfo {
+        id: "relay",
+        title: "Relay",
+        help: "Relay mode belongs to remote hosts that run `sesad --relay`. Only the grant limit for shared relays is a setting of this desktop.",
+    },
+];
+
+/// Static part of a setting.
+struct Def {
+    key: &'static str,
+    kind: fn() -> SettingKind,
+    unit: Option<&'static str>,
+    null_label: Option<&'static str>,
+    help: &'static str,
+    restart: bool,
+    relay_only: bool,
+}
+
+const fn def(key: &'static str, kind: fn() -> SettingKind, help: &'static str) -> Def {
+    Def {
+        key,
+        kind,
+        unit: None,
+        null_label: None,
+        help,
+        restart: false,
+        relay_only: false,
+    }
+}
+
+impl Def {
+    const fn unit(mut self, u: &'static str) -> Self {
+        self.unit = Some(u);
+        self
+    }
+    const fn null(mut self, l: &'static str) -> Self {
+        self.null_label = Some(l);
+        self
+    }
+    const fn restart(mut self) -> Self {
+        self.restart = true;
+        self
+    }
+    const fn relay(mut self) -> Self {
+        self.relay_only = true;
+        self
+    }
+}
+
+const TEN_YEARS: u64 = 10 * 365 * 86_400;
+
+fn opts(list: &[(&'static str, &'static str)]) -> Vec<EnumOption> {
+    list.iter()
+        .map(|(value, help)| EnumOption { value, help })
+        .collect()
+}
+
+fn k_bool() -> SettingKind {
+    SettingKind::Bool
+}
+fn k_renew() -> SettingKind {
+    SettingKind::Secs {
+        min: crate::MIN_RENEW_SECS,
+        max: crate::MAX_RENEW_SECS,
+        zero: None,
+    }
+}
+fn k_secs() -> SettingKind {
+    SettingKind::Secs {
+        min: 1,
+        max: TEN_YEARS,
+        zero: None,
+    }
+}
+fn k_secs_day() -> SettingKind {
+    SettingKind::Secs {
+        min: 1,
+        max: 86_400,
+        zero: None,
+    }
+}
+fn k_secs_off() -> SettingKind {
+    SettingKind::Secs {
+        min: 0,
+        max: TEN_YEARS,
+        zero: Some("off"),
+    }
+}
+fn k_pin_attempts() -> SettingKind {
+    SettingKind::Int { min: 1, max: 100 }
+}
+fn k_verify() -> SettingKind {
+    SettingKind::Int {
+        min: 1,
+        max: u64::from(crate::policy::MAX_VERIFY_MAX_PER_HOUR),
+    }
+}
+fn k_inbox_open() -> SettingKind {
+    SettingKind::Int {
+        min: 1,
+        max: 10_000,
+    }
+}
+fn k_attachment() -> SettingKind {
+    SettingKind::Int {
+        min: 1,
+        max: crate::config::MAX_ATTACHMENT_BYTES_CAP,
+    }
+}
+fn k_access_count() -> SettingKind {
+    SettingKind::Int { min: 1, max: 100 }
+}
+fn k_cli_session() -> SettingKind {
+    SettingKind::Duration {
+        min: *crate::config::CLI_SESSION_BOUNDS.start(),
+        max: *crate::config::CLI_SESSION_BOUNDS.end(),
+        allow_once: false,
+    }
+}
+fn k_cli_idle() -> SettingKind {
+    SettingKind::Duration {
+        min: *crate::config::CLI_SESSION_IDLE_BOUNDS.start(),
+        max: *crate::config::CLI_SESSION_IDLE_BOUNDS.end(),
+        allow_once: false,
+    }
+}
+fn k_send_expiry() -> SettingKind {
+    SettingKind::Duration {
+        min: 60,
+        max: crate::config::MAX_SEND_EXPIRY_SECS,
+        allow_once: false,
+    }
+}
+fn k_shared_grant() -> SettingKind {
+    SettingKind::Duration {
+        min: 1,
+        max: crate::config::MAX_SHARED_MAX_GRANT_SECS,
+        allow_once: true,
+    }
+}
+fn k_on_revoke() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("status", "keep the field and set its status to revoked"),
+            ("remove", "remove the field"),
+        ]),
+    }
+}
+fn k_quick_method() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("pin", "a short PIN"),
+            ("polkit", "polkit authentication"),
+            ("fprint", "fingerprint reader"),
+        ]),
+    }
+}
+fn k_cli_presence() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("required", "every CLI approver needs a presence session"),
+            ("off", "no check (test mode, reported loudly)"),
+        ]),
+    }
+}
+fn k_presence_methods() -> SettingKind {
+    SettingKind::EnumList {
+        options: opts(&[
+            ("pin", "quick-unlock PIN"),
+            ("password", "master password of an unlocked account"),
+            ("polkit", "polkit authentication"),
+            ("fprint", "fingerprint"),
+        ]),
+    }
+}
+fn k_expose() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("granted", "keys with an ssh signing grant"),
+            (
+                "all_in_scope",
+                "every SSH key of the unlocked accounts (inside the agent scope)",
+            ),
+            ("list", "exactly the items named in keys"),
+        ]),
+    }
+}
+fn k_helper_store() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("inbox", "create an inbox entry"),
+            ("refuse", "refuse (store fails)"),
+        ]),
+    }
+}
+fn k_helper_list() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("empty", "list nothing"),
+            ("granted", "registries with a live grant"),
+        ]),
+    }
+}
+fn k_path() -> SettingKind {
+    SettingKind::Path
+}
+fn k_text() -> SettingKind {
+    SettingKind::Text
+}
+fn k_strings() -> SettingKind {
+    SettingKind::StringList
+}
+fn k_paths() -> SettingKind {
+    SettingKind::PathList
+}
+fn k_docker() -> SettingKind {
+    SettingKind::Tables {
+        fields: vec![
+            TableField {
+                key: "server",
+                label: "Registry",
+                required: true,
+                help: "host[:port]; *.example.org matches subdomains",
+            },
+            TableField {
+                key: "item",
+                label: "Item",
+                required: true,
+                help: "item name, UUID or vw://... reference",
+            },
+            TableField {
+                key: "username",
+                label: "Username field",
+                required: false,
+                help: "field selector, literal:<value> or <token>; default username",
+            },
+            TableField {
+                key: "secret",
+                label: "Secret field",
+                required: false,
+                help: "field selector; default password",
+            },
+        ],
+    }
+}
+fn k_git() -> SettingKind {
+    SettingKind::Tables {
+        fields: vec![
+            TableField {
+                key: "host",
+                label: "Host",
+                required: true,
+                help: "host[:port]; *.example.org matches subdomains",
+            },
+            TableField {
+                key: "path_prefix",
+                label: "Path prefix",
+                required: false,
+                help: "only repositories below this path",
+            },
+            TableField {
+                key: "item",
+                label: "Item",
+                required: true,
+                help: "item name, UUID or vw://... reference",
+            },
+            TableField {
+                key: "username",
+                label: "Username field",
+                required: false,
+                help: "field selector or literal:<value>; default username",
+            },
+            TableField {
+                key: "secret",
+                label: "Secret field",
+                required: false,
+                help: "field selector; default password",
+            },
+        ],
+    }
+}
+
+/// All settings in display order (grouped by section; see [`SECTIONS`] for the order of the
+/// groups). Keys are the `config.toml` paths.
+const DEFS: &[Def] = &[
+    // general
+    def(
+        "autostart_daemon",
+        k_bool,
+        "Start sesad automatically when sesa, sesa mcp, sesa run or the GUI need it (SESA_NO_AUTOSTART=1 also disables it).",
+    ),
+    def(
+        "device_login_timeout_secs",
+        k_secs_day,
+        "How long \"login with device\" waits for the approval on the other device.",
+    ),
+    // policy
+    def(
+        "policy.max_grant_secs",
+        k_secs,
+        "Longest finite grant an approver may choose.",
+    )
+    .null("no limit"),
+    def(
+        "policy.allow_unlimited",
+        k_bool,
+        "Allow grants without an expiry.",
+    ),
+    def(
+        "policy.require_reason",
+        k_bool,
+        "Agents must give a reason with every request.",
+    ),
+    def(
+        "policy.default_renew_secs",
+        k_renew,
+        "Renew interval (token lease) preselected for new grants.",
+    ),
+    def(
+        "policy.max_renew_secs",
+        k_renew,
+        "Longest renew interval an approver may choose.",
+    ),
+    def(
+        "policy.approval_timeout_secs",
+        k_secs_day,
+        "Pending approvals are denied after this time.",
+    ),
+    def(
+        "policy.allow_reveal",
+        k_bool,
+        "Allow agents to read secret values themselves (reveal) instead of only using them in commands.",
+    ),
+    def(
+        "policy.verify_max_per_hour",
+        k_verify,
+        "Compares per agent, item and field and hour before a fresh approval with a warning is needed.",
+    )
+    .unit("per hour"),
+    // approver
+    def(
+        "approver.cli",
+        k_bool,
+        "Allow approving from a terminal (sesa decide, approve, ...). Off: only the GUI approves.",
+    ),
+    def(
+        "approver.cli_presence",
+        k_cli_presence,
+        "Presence check of CLI approvers. Off is a test and automation mode.",
+    ),
+    def(
+        "approver.cli_session",
+        k_cli_session,
+        "Lifetime of a CLI approver session (1m to 8h).",
+    ),
+    def(
+        "approver.cli_session_idle",
+        k_cli_idle,
+        "A session ends after this long without a request (30s to 8h).",
+    ),
+    def(
+        "approver.methods",
+        k_presence_methods,
+        "Presence methods in the order offered (restricted to what is available).",
+    ),
+    def(
+        "approver.gui_path",
+        k_path,
+        "Installed sesa-gui binary the daemon recognizes as approver.",
+    )
+    .null("sesa-gui next to sesad"),
+    def(
+        "approver.gui_allow_ld_env",
+        k_bool,
+        "Accept the GUI although LD_PRELOAD, LD_AUDIT or LD_LIBRARY_PATH was set in its environment.",
+    ),
+    // quick unlock
+    def(
+        "quick_unlock.enabled",
+        k_bool,
+        "Default for all accounts (an account can override it).",
+    ),
+    def(
+        "quick_unlock.method",
+        k_quick_method,
+        "What releases a quick unlock.",
+    ),
+    def(
+        "quick_unlock.lifetime_secs",
+        k_secs,
+        "Maximum age of a quick unlock since the last full unlock.",
+    ),
+    def(
+        "quick_unlock.max_pin_attempts",
+        k_pin_attempts,
+        "Wrong PINs before the wrapped key is wiped (a full unlock is needed then).",
+    ),
+    // lock
+    def(
+        "lock.on_screen_lock",
+        k_bool,
+        "Lock all accounts when the session or screen locks (Linux).",
+    ),
+    def(
+        "lock.on_sleep",
+        k_bool,
+        "Lock all accounts before the system suspends (Linux).",
+    ),
+    def(
+        "lock.idle_lock_secs",
+        k_secs_off,
+        "Lock after this long without any access; 0 disables the idle lock.",
+    ),
+    // mirror
+    def(
+        "mirror.enabled",
+        k_bool,
+        "Write grants into the vault items.",
+    ),
+    def(
+        "mirror.on_revoke",
+        k_on_revoke,
+        "What happens to the mirrored field when a grant is revoked.",
+    ),
+    def(
+        "mirror.throttle_secs",
+        k_secs,
+        "Minimum time between last_access / last_renew writes.",
+    )
+    .null("agent renew interval"),
+    // inbox
+    def(
+        "inbox.account",
+        k_text,
+        "Account whose personal vault holds the folder \"sesa inbox\".",
+    )
+    .null("default account"),
+    def(
+        "inbox.max_open_per_agent",
+        k_inbox_open,
+        "Open (not yet placed) inbox entries per agent.",
+    ),
+    // gui
+    def(
+        "gui.autostart_on_approval",
+        k_bool,
+        "The daemon starts sesa-gui when an approval is pending and no approver is connected.",
+    ),
+    // send
+    def(
+        "send.allowed",
+        k_bool,
+        "Allow sharing secrets through Bitwarden Sends (sesa share, share_via_send).",
+    ),
+    def(
+        "send.max_expiry",
+        k_send_expiry,
+        "Longest validity of a Send (1m to 30d); longer requests are clamped.",
+    ),
+    def(
+        "send.max_access_count",
+        k_access_count,
+        "Largest access count an agent or approver may set (1 to 100).",
+    ),
+    def(
+        "send.url_to_agent",
+        k_bool,
+        "The agent receives the Send URL (default: only the approver sees it).",
+    ),
+    // limits
+    def(
+        "limits.attachment_max_bytes",
+        k_attachment,
+        "Largest attachment delivered to a command or uploaded for an agent-created secret (up to 16 MiB).",
+    )
+    .unit("bytes"),
+    // ssh agent
+    def(
+        "ssh_agent.enabled",
+        k_bool,
+        "Serve an ssh-agent on a separate socket.",
+    ),
+    def(
+        "ssh_agent.socket",
+        k_path,
+        "Socket path of the ssh-agent.",
+    )
+    .null("ssh-agent.sock next to the daemon socket")
+    .restart(),
+    def(
+        "ssh_agent.expose",
+        k_expose,
+        "Which SSH keys the agent lists.",
+    ),
+    def(
+        "ssh_agent.keys",
+        k_strings,
+        "Item references (name, UUID, sesa://...) listed with expose = list.",
+    ),
+    def(
+        "ssh_agent.known_hosts",
+        k_paths,
+        "known_hosts files used to name the destination host of a signature request (read only).",
+    ),
+    // ssh forward
+    def(
+        "ssh_forward.ssh_clients",
+        k_strings,
+        "Base names of executables treated as ssh clients: their connections must open with a signed relay hello.",
+    ),
+    // credential helpers
+    def(
+        "credential_helpers.store",
+        k_helper_store,
+        "What a store request of a credential helper does with a new credential.",
+    ),
+    def(
+        "credential_helpers.list",
+        k_helper_list,
+        "What docker-credential-sesa list returns.",
+    ),
+    def(
+        "credential_helpers.allow_http",
+        k_bool,
+        "Serve git credentials for protocol=http as well (default: https only).",
+    ),
+    def(
+        "credential_helpers.docker",
+        k_docker,
+        "Explicit items for Docker registries.",
+    ),
+    def(
+        "credential_helpers.git",
+        k_git,
+        "Explicit items for git hosts.",
+    ),
+    // paths
+    def(
+        "paths.state_dir",
+        k_path,
+        "State directory (database, audit log, snapshots).",
+    )
+    .null("XDG state directory")
+    .restart(),
+    def(
+        "paths.socket",
+        k_path,
+        "Daemon socket path.",
+    )
+    .null("XDG runtime directory")
+    .restart(),
+    // relay
+    def(
+        "relay.shared_max_grant",
+        k_shared_grant,
+        "This desktop: longest validity of a grant that a shared relay may use (once or up to 1h).",
+    ),
+    def(
+        "relay.upstream",
+        k_path,
+        "Explicit forward used for every connection (legacy single forward).",
+    )
+    .null("forwards in forward_dir")
+    .relay(),
+    def(
+        "relay.host",
+        k_text,
+        "Host name shown to the approver.",
+    )
+    .null("system host name")
+    .relay(),
+    def(
+        "relay.forward_dir",
+        k_path,
+        "Directory with the forwards of the desktops (upstream-*.sock).",
+    )
+    .null("/tmp/sesa-<user>")
+    .relay(),
+    def(
+        "relay.ssh_agent",
+        k_bool,
+        "Also serve an ssh-agent socket whose requests go to the desktop's ssh-agent.",
+    )
+    .relay(),
+];
+
+/// Top-level keys of `Config` that are not settings of this schema.
+pub const NOT_SETTINGS: &[&str] = &["instance", "account"];
+
+/// The defaults as a JSON tree: `Config::default()` with the `[relay]` section expanded.
+fn default_tree() -> Value {
+    let mut v = serde_json::to_value(Config::default()).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.insert(
+            "relay".to_owned(),
+            serde_json::to_value(crate::config::RelayConfig::default()).unwrap_or(Value::Null),
+        );
+    }
+    v
+}
+
+/// Value at a `config.toml` path of a JSON tree (`null` if absent).
+pub fn lookup(tree: &Value, key: &str) -> Value {
+    let mut cur = tree;
+    for part in key.split('.') {
+        match cur.get(part) {
+            Some(v) => cur = v,
+            None => return Value::Null,
+        }
+    }
+    cur.clone()
+}
+
+/// The effective values of a configuration, keyed by `config.toml` path (relay values from the
+/// defaults when the section is absent).
+pub fn effective_values(cfg: &Config) -> Map<String, Value> {
+    let mut tree = serde_json::to_value(cfg).unwrap_or(Value::Null);
+    if cfg.relay.is_none()
+        && let Some(o) = tree.as_object_mut()
+    {
+        o.insert(
+            "relay".to_owned(),
+            serde_json::to_value(crate::config::RelayConfig::default()).unwrap_or(Value::Null),
+        );
+    }
+    DEFS.iter()
+        .map(|d| (d.key.to_owned(), lookup(&tree, d.key)))
+        .collect()
+}
+
+/// The full schema.
+pub fn schema() -> Schema {
+    let defaults = default_tree();
+    let settings = DEFS
+        .iter()
+        .map(|d| {
+            let kind = (d.kind)();
+            let guard_key = guard_key_of(d.key);
+            let default = lookup(&defaults, d.key);
+            SettingSchema {
+                key: d.key.to_owned(),
+                section: d.key.split_once('.').map_or("general", |(s, _)| s),
+                nullable: default.is_null(),
+                kind,
+                default,
+                null_label: d.null_label,
+                unit: d.unit,
+                help: d.help,
+                guarded: guard_key.is_some(),
+                guard_key,
+                restart: d.restart,
+                relay_only: d.relay_only,
+            }
+        })
+        .collect();
+    Schema {
+        sections: SECTIONS.to_vec(),
+        settings,
+    }
+}
+
+/// The entry of a key.
+pub fn setting(key: &str) -> Option<SettingSchema> {
+    schema().settings.into_iter().find(|s| s.key == key)
+}
+
+/// The entry that the guard key (`policy.max_grant`) of a held change belongs to.
+pub fn setting_for_guard_key(guard_key: &str) -> Option<SettingSchema> {
+    schema()
+        .settings
+        .into_iter()
+        .find(|s| s.guard_key == Some(guard_key))
+}
+
+fn is_strings(v: &Value) -> bool {
+    v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+}
+
+fn str_list(v: &Value) -> Vec<&str> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn dur_text(min: u64, max: u64, once: bool) -> String {
+    format!(
+        "{}{} to {}",
+        if once { "once or " } else { "" },
+        format_secs(min),
+        format_secs(max)
+    )
+}
+
+/// Checks a JSON value against the type and bounds of a setting (`null` is always accepted by
+/// this function: it removes the key). Cross-field rules are left to `Config` validation.
+pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let bad_type = |what: &str| Err(format!("expected {what}"));
+    match &s.kind {
+        SettingKind::Bool => {
+            if !v.is_boolean() {
+                return bad_type("true or false");
+            }
+        }
+        SettingKind::Int { min, max } | SettingKind::Secs { min, max, .. } => {
+            let Some(n) = v.as_u64() else {
+                return bad_type("a whole number");
+            };
+            if n < *min || n > *max {
+                return Err(match &s.kind {
+                    SettingKind::Secs { .. } => format!(
+                        "must be between {} and {}",
+                        format_secs(*min),
+                        format_secs(*max)
+                    ),
+                    _ => format!("must be between {min} and {max}"),
+                });
+            }
+        }
+        SettingKind::Duration {
+            min,
+            max,
+            allow_once,
+        } => {
+            let Some(t) = v.as_str() else {
+                return bad_type("a duration like 10m");
+            };
+            if *allow_once && t.trim() == "once" {
+                return Ok(());
+            }
+            match parse_secs(t) {
+                Ok(n) if (*min..=*max).contains(&n) => {}
+                Ok(_) => return Err(format!("must be {}", dur_text(*min, *max, *allow_once))),
+                Err(_) => {
+                    return Err(format!(
+                        "not a duration (use <n>[smhd], {})",
+                        dur_text(*min, *max, *allow_once)
+                    ));
+                }
+            }
+        }
+        SettingKind::Enum { options } => {
+            let Some(t) = v.as_str() else {
+                return bad_type("text");
+            };
+            if !options.iter().any(|o| o.value == t) {
+                return Err(format!(
+                    "must be one of: {}",
+                    options
+                        .iter()
+                        .map(|o| o.value)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+        SettingKind::EnumList { options } => {
+            if !is_strings(v) {
+                return bad_type("a list of names");
+            }
+            let list = str_list(v);
+            for t in &list {
+                if !options.iter().any(|o| o.value == *t) {
+                    return Err(format!(
+                        "`{t}` is not one of: {}",
+                        options
+                            .iter()
+                            .map(|o| o.value)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            }
+        }
+        SettingKind::Path | SettingKind::Text => {
+            let Some(t) = v.as_str() else {
+                return bad_type("text");
+            };
+            if t.trim().is_empty() {
+                return Err("must not be empty (remove the setting instead)".into());
+            }
+            if matches!(s.kind, SettingKind::Path) && !t.starts_with('/') {
+                return Err("must be an absolute path".into());
+            }
+        }
+        SettingKind::StringList => {
+            if !is_strings(v) {
+                return bad_type("a list of text values");
+            }
+            if str_list(v).iter().any(|t| t.trim().is_empty()) {
+                return Err("entries must not be empty".into());
+            }
+        }
+        SettingKind::PathList => {
+            if !is_strings(v) {
+                return bad_type("a list of paths");
+            }
+            if str_list(v).iter().any(|t| !t.starts_with('/')) {
+                return Err("every path must be absolute".into());
+            }
+        }
+        SettingKind::Tables { fields } => {
+            let Some(rows) = v.as_array() else {
+                return bad_type("a list of entries");
+            };
+            for (i, row) in rows.iter().enumerate() {
+                let Some(o) = row.as_object() else {
+                    return Err(format!("entry {} is not a table", i + 1));
+                };
+                if let Some(extra) = o
+                    .keys()
+                    .find(|k| !fields.iter().any(|f| f.key == k.as_str()))
+                {
+                    return Err(format!("entry {}: unknown field `{extra}`", i + 1));
+                }
+                for f in fields {
+                    match o.get(f.key) {
+                        None | Some(Value::Null) if f.required => {
+                            return Err(format!("entry {}: `{}` is required", i + 1, f.key));
+                        }
+                        None | Some(Value::Null) => {}
+                        Some(Value::String(t)) if f.required && t.trim().is_empty() => {
+                            return Err(format!("entry {}: `{}` is required", i + 1, f.key));
+                        }
+                        Some(Value::String(_)) => {}
+                        Some(_) => {
+                            return Err(format!("entry {}: `{}` must be text", i + 1, f.key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Parses command line text into the JSON value of a setting (`sesa config set KEY VALUE`).
+/// Lists are comma separated (or a JSON array), table lists must be JSON.
+pub fn parse_cli_value(s: &SettingSchema, text: &str) -> Result<Value, String> {
+    let t = text.trim();
+    let list = |t: &str| -> Result<Value, String> {
+        if t.starts_with('[') {
+            return serde_json::from_str::<Value>(t).map_err(|e| format!("invalid JSON list: {e}"));
+        }
+        Ok(Value::Array(
+            t.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(|x| Value::String(x.to_owned()))
+                .collect(),
+        ))
+    };
+    match &s.kind {
+        SettingKind::Bool => match t.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "1" => Ok(json!(true)),
+            "false" | "no" | "off" | "0" => Ok(json!(false)),
+            _ => Err("expected true or false".into()),
+        },
+        SettingKind::Int { .. } => t
+            .parse::<u64>()
+            .map(Value::from)
+            .map_err(|_| "expected a whole number".to_owned()),
+        SettingKind::Secs { zero, .. } => {
+            if t.parse::<u64>().is_ok() {
+                return Ok(Value::from(t.parse::<u64>().unwrap_or(0)));
+            }
+            if zero.is_some_and(|z| z == t) {
+                return Ok(json!(0));
+            }
+            parse_secs(t)
+                .map(Value::from)
+                .map_err(|_| "expected seconds or a duration like 10m".to_owned())
+        }
+        SettingKind::Duration { .. }
+        | SettingKind::Enum { .. }
+        | SettingKind::Path
+        | SettingKind::Text => Ok(Value::String(t.to_owned())),
+        SettingKind::EnumList { .. } | SettingKind::StringList | SettingKind::PathList => list(t),
+        SettingKind::Tables { .. } => {
+            serde_json::from_str::<Value>(t).map_err(|e| {
+                format!("this setting takes a JSON list of entries, e.g. [{{\"server\":\"...\",\"item\":\"...\"}}]: {e}")
+            })
+        }
+    }
+}
+
+/// A valid example value that differs from the default (tests and help texts).
+pub fn example_value(s: &SettingSchema) -> Value {
+    match &s.kind {
+        SettingKind::Bool => Value::Bool(!s.default.as_bool().unwrap_or(false)),
+        SettingKind::Int { min, max } => {
+            let d = s.default.as_u64();
+            let pick = [*min, *min + 1, *max]
+                .into_iter()
+                .find(|n| Some(*n) != d && n <= max);
+            Value::from(pick.unwrap_or(*min))
+        }
+        SettingKind::Secs { min, max, .. } => {
+            // half the default (a multiple of a minute), else an hour
+            let lo = (*min).max(60).min(*max);
+            let n = match s.default.as_u64() {
+                Some(d) if d / 2 / 60 * 60 >= lo => d / 2 / 60 * 60,
+                Some(d) if d > 0 && d * 2 <= *max => d * 2,
+                _ => 3600.clamp(lo, *max),
+            };
+            Value::from(n)
+        }
+        SettingKind::Duration { min, max, .. } => {
+            let d = s.default.as_str().and_then(|t| parse_secs(t).ok());
+            let mut n = (*min).max(60).min(*max);
+            if d == Some(n) {
+                n = (n * 2).min(*max);
+            }
+            Value::String(format_secs(n))
+        }
+        SettingKind::Enum { options } => {
+            let d = s.default.as_str();
+            Value::String(
+                options
+                    .iter()
+                    .find(|o| Some(o.value) != d)
+                    .map_or("", |o| o.value)
+                    .to_owned(),
+            )
+        }
+        SettingKind::EnumList { options } => Value::Array(
+            options
+                .iter()
+                .rev()
+                .map(|o| Value::String(o.value.to_owned()))
+                .collect(),
+        ),
+        SettingKind::Path => {
+            Value::String(format!("/tmp/sesa-example/{}", s.key.replace('.', "-")))
+        }
+        SettingKind::Text => Value::String("example".to_owned()),
+        SettingKind::StringList => json!(["alpha", "beta"]),
+        SettingKind::PathList => json!(["/tmp/sesa-example/one", "/tmp/sesa-example/two"]),
+        SettingKind::Tables { fields } => {
+            let mut row = Map::new();
+            for f in fields.iter().filter(|f| f.required) {
+                row.insert(
+                    f.key.to_owned(),
+                    Value::String(match f.key {
+                        "server" | "host" => "registry.example.org".to_owned(),
+                        _ => "example item".to_owned(),
+                    }),
+                );
+            }
+            Value::Array(vec![Value::Object(row)])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Leaf paths of the serialized default configuration.
+    fn leaves(prefix: &str, v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(o) => {
+                for (k, x) in o {
+                    if prefix.is_empty() && NOT_SETTINGS.contains(&k.as_str()) {
+                        continue;
+                    }
+                    let p = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    leaves(&p, x, out);
+                }
+            }
+            _ => out.push(prefix.to_owned()),
+        }
+    }
+
+    #[test]
+    fn every_config_field_has_a_schema_entry() {
+        let mut fields = Vec::new();
+        leaves("", &default_tree(), &mut fields);
+        fields.sort();
+        let mut keys: Vec<String> = schema().settings.into_iter().map(|s| s.key).collect();
+        keys.sort();
+        let missing: Vec<_> = fields.iter().filter(|f| !keys.contains(f)).collect();
+        let stale: Vec<_> = keys.iter().filter(|k| !fields.contains(k)).collect();
+        assert!(
+            missing.is_empty(),
+            "Config fields without an entry in config_schema::DEFS: {missing:?}"
+        );
+        assert!(
+            stale.is_empty(),
+            "schema entries without a Config field: {stale:?}"
+        );
+        // keys are unique
+        let mut u = keys.clone();
+        u.dedup();
+        assert_eq!(u.len(), keys.len());
+    }
+
+    #[test]
+    fn sections_are_known_and_complete() {
+        let sch = schema();
+        for s in &sch.settings {
+            assert!(
+                SECTIONS.iter().any(|x| x.id == s.section),
+                "unknown section of {}",
+                s.key
+            );
+        }
+        for sec in SECTIONS {
+            assert!(
+                sch.settings.iter().any(|s| s.section == sec.id),
+                "empty section {}",
+                sec.id
+            );
+        }
+    }
+
+    #[test]
+    fn guarded_flags_come_from_the_guard() {
+        let sch = schema();
+        let guarded: Vec<_> = sch.settings.iter().filter(|s| s.guarded).collect();
+        // every guarded key of the guard belongs to exactly one setting
+        for g in crate::config_guard::GUARDED_KEYS {
+            let n = guarded.iter().filter(|s| s.guard_key == Some(*g)).count();
+            assert_eq!(n, 1, "guard key {g}");
+        }
+        let get = |k: &str| sch.settings.iter().find(|s| s.key == k).unwrap();
+        assert!(get("policy.max_grant_secs").guarded);
+        assert_eq!(
+            get("policy.max_grant_secs").guard_key,
+            Some("policy.max_grant")
+        );
+        assert!(!get("autostart_daemon").guarded);
+        assert!(!get("gui.autostart_on_approval").guarded);
+        assert!(!get("mirror.on_revoke").guarded);
+        assert!(setting_for_guard_key("policy.allow_reveal").is_some());
+    }
+
+    #[test]
+    fn defaults_validate_and_examples_differ() {
+        for s in schema().settings {
+            assert!(
+                validate_value(&s, &s.default).is_ok(),
+                "default of {}",
+                s.key
+            );
+            let ex = example_value(&s);
+            assert!(
+                validate_value(&s, &ex).is_ok(),
+                "example of {}: {ex}",
+                s.key
+            );
+            assert_ne!(ex, s.default, "example of {} equals the default", s.key);
+        }
+    }
+
+    #[test]
+    fn validation_bounds_and_types() {
+        let s = |k: &str| setting(k).unwrap();
+        assert!(validate_value(&s("policy.allow_reveal"), &json!("yes")).is_err());
+        assert!(validate_value(&s("policy.verify_max_per_hour"), &json!(0)).is_err());
+        assert!(validate_value(&s("policy.verify_max_per_hour"), &json!(100)).is_ok());
+        assert!(validate_value(&s("policy.verify_max_per_hour"), &json!(101)).is_err());
+        assert!(validate_value(&s("policy.default_renew_secs"), &json!(59)).is_err());
+        assert!(validate_value(&s("policy.default_renew_secs"), &json!(60)).is_ok());
+        assert!(validate_value(&s("approver.cli_session"), &json!("9h")).is_err());
+        assert!(validate_value(&s("approver.cli_session"), &json!("8h")).is_ok());
+        assert!(validate_value(&s("approver.cli_session"), &json!("soon")).is_err());
+        assert!(validate_value(&s("approver.cli_presence"), &json!("maybe")).is_err());
+        assert!(validate_value(&s("approver.methods"), &json!(["pin", "face"])).is_err());
+        assert!(validate_value(&s("relay.shared_max_grant"), &json!("once")).is_ok());
+        assert!(validate_value(&s("approver.cli_session"), &json!("once")).is_err());
+        assert!(validate_value(&s("ssh_agent.socket"), &json!("relative/x")).is_err());
+        assert!(validate_value(&s("ssh_agent.keys"), &json!([""])).is_err());
+        assert!(
+            validate_value(&s("credential_helpers.docker"), &json!([{"server": "x"}])).is_err()
+        );
+        assert!(
+            validate_value(
+                &s("credential_helpers.docker"),
+                &json!([{"server": "x", "item": "y", "bogus": "z"}])
+            )
+            .is_err()
+        );
+        assert!(
+            validate_value(
+                &s("credential_helpers.git"),
+                &json!([{"host": "x", "item": "y", "path_prefix": ""}])
+            )
+            .is_ok()
+        );
+        // null removes
+        assert!(validate_value(&s("policy.allow_reveal"), &Value::Null).is_ok());
+    }
+
+    #[test]
+    fn cli_values_parse() {
+        let s = |k: &str| setting(k).unwrap();
+        assert_eq!(
+            parse_cli_value(&s("policy.allow_reveal"), "Yes"),
+            Ok(json!(true))
+        );
+        assert!(parse_cli_value(&s("policy.allow_reveal"), "maybe").is_err());
+        assert_eq!(
+            parse_cli_value(&s("policy.max_grant_secs"), "8h"),
+            Ok(json!(28_800))
+        );
+        assert_eq!(
+            parse_cli_value(&s("policy.max_grant_secs"), "90"),
+            Ok(json!(90))
+        );
+        assert_eq!(
+            parse_cli_value(&s("lock.idle_lock_secs"), "off"),
+            Ok(json!(0))
+        );
+        assert_eq!(
+            parse_cli_value(&s("approver.cli_session"), "20m"),
+            Ok(json!("20m"))
+        );
+        assert_eq!(
+            parse_cli_value(&s("approver.methods"), "pin, password"),
+            Ok(json!(["pin", "password"]))
+        );
+        assert_eq!(
+            parse_cli_value(&s("ssh_forward.ssh_clients"), "[\"ssh\",\"mosh\"]"),
+            Ok(json!(["ssh", "mosh"]))
+        );
+        assert_eq!(parse_cli_value(&s("ssh_agent.keys"), ""), Ok(json!([])));
+        assert!(parse_cli_value(&s("credential_helpers.git"), "gitlab").is_err());
+        assert!(parse_cli_value(&s("limits.attachment_max_bytes"), "10M").is_err());
+    }
+
+    /// The GUI tests and the mock API render from a copy of the schema checked in at
+    /// `crates/sesa-gui/ui/src/lib/settings-schema.json`; this test keeps it equal to the Rust
+    /// schema. Regenerate with `SESA_UPDATE_FIXTURES=1 cargo test -p sesa-core config_schema`.
+    #[test]
+    fn ui_fixture_matches_the_schema() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sesa-gui/ui/src/lib/settings-schema.json");
+        let want = serde_json::to_string_pretty(&schema()).unwrap() + "\n";
+        if std::env::var_os("SESA_UPDATE_FIXTURES").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have == want,
+            "{} is out of date: run `SESA_UPDATE_FIXTURES=1 cargo test -p sesa-core config_schema`",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn effective_values_follow_the_config() {
+        let cfg =
+            Config::from_toml_str("[policy]\nallow_reveal = true\n[send]\nmax_expiry = \"2d\"\n")
+                .unwrap();
+        let v = effective_values(&cfg);
+        assert_eq!(v["policy.allow_reveal"], json!(true));
+        assert_eq!(v["send.max_expiry"], json!("2d"));
+        assert_eq!(v["policy.max_grant_secs"], Value::Null);
+        assert_eq!(v["relay.ssh_agent"], json!(false));
+        assert_eq!(v.len(), schema().settings.len());
+    }
+}

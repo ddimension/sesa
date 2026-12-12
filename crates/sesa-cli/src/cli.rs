@@ -160,8 +160,8 @@ pub enum Command {
     #[command(subcommand)]
     Daemon(DaemonCmd),
 
-    /// Configuration changes that weaken a guarded setting wait for a confirmation (approver):
-    /// pending, accept, reject
+    /// Read and change settings of config.toml (get, set, unset) and decide on held changes that
+    /// weaken a guarded setting (pending, accept, reject)
     #[command(subcommand)]
     Config(ConfigCmd),
 
@@ -1099,6 +1099,26 @@ pub enum DaemonCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
+    /// Show a setting (value only; --json adds default, source and help) or, without a key, all
+    /// settings with their value and source
+    Get {
+        /// Setting such as `policy.allow_reveal` (omit to list all)
+        key: Option<String>,
+    },
+    /// Set a setting in config.toml (validated, comments kept) and reload the daemon; a change
+    /// that weakens a guarded setting is held until confirmed (`sesa config pending`)
+    Set {
+        /// Setting such as `policy.require_reason`
+        key: String,
+        /// New value: true/false, a number, a duration like 10m, a name, a path, a comma
+        /// separated list, or JSON for lists of tables (credential helpers)
+        value: String,
+    },
+    /// Remove a setting from config.toml: the default applies again
+    Unset {
+        /// Setting such as `policy.max_grant_secs`
+        key: String,
+    },
     /// Show the held configuration change: key, accepted value, requested value
     Pending,
     /// Apply the held change (prints it first; asks unless --yes)

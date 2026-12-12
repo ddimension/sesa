@@ -14,6 +14,8 @@ export class Store {
   /** Configuration change held by the daemon until an approver confirms it (ADR 0024). */
   configPending = $state<PendingConfig | null>(null);
   error = $state<string | null>(null);
+  /** The settings form has unsaved edits: leaving the page asks first (G1). */
+  settingsDirty = $state(false);
   /** An ssh client asked for a key of a locked account (ADR 0012); shown as a dismissible banner. */
   unlockNeeded = $state<{ account: string } | null>(null);
   private unlockTimer: ReturnType<typeof setTimeout> | undefined;

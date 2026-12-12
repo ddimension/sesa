@@ -30,3 +30,17 @@ pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()>
     }
     res
 }
+
+/// Like [`write_private`], but an existing file keeps its permission bits (a new file gets
+/// 0600). For files the user may have loosened on purpose, e.g. `config.toml`.
+pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o7777);
+    write_private(path, data)?;
+    if let Some(m) = mode.filter(|m| *m != 0o600) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(m))?;
+    }
+    Ok(())
+}

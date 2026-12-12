@@ -193,6 +193,18 @@ check "guard: sesa config reject discards it" bash -c "'$SESA' config reject >/d
 sed -i '/^\[policy\]$/,$d' "$E2E_CFG"; kill -HUP "$SESAD_PID"; sleep 1.5
 check "guard: back to the accepted file: nothing pending" bash -c "'$SESA' config pending | grep -q 'no configuration change'"
 
+# Settings editor (G1, ADR 0025): `sesa config get|set|unset` validate, keep comments, reload the daemon
+# and report held (weakening) changes.
+printf '# e2e: keep this comment\n' >>"$E2E_CFG"
+check "config get: the default value" bash -c "[ \"\$('$SESA' config get policy.require_reason)\" = true ]"
+check "config set: a weakening (require_reason=false) is reported as held and listed by 'config pending'" bash -c "'$SESA' config set policy.require_reason false | grep -q 'held' && sleep 1.5 && '$SESA' config pending | grep -q 'policy.require_reason'"
+check "config set: the held change is rejected, unset puts the file back" bash -c "'$SESA' config reject >/dev/null && '$SESA' config unset policy.require_reason >/dev/null && ! grep -q require_reason '$E2E_CFG' && sleep 1.5 && '$SESA' config pending | grep -q 'no configuration change'"
+check "config set: a stricter value (lock.idle_lock_secs 15m) applies at once" bash -c "'$SESA' config set lock.idle_lock_secs 15m >/dev/null && [ \"\$('$SESA' config get lock.idle_lock_secs)\" = '900 (15m)' ] && sleep 1.5 && '$SESA' config pending | grep -q 'no configuration change'"
+check "config set: comments of the file are preserved" grep -q '# e2e: keep this comment' "$E2E_CFG"
+check "config set: an invalid value is refused and nothing is written" bash -c "cp '$E2E_CFG' '$W/cfg.before' && ! '$SESA' config set policy.verify_max_per_hour 500 >/dev/null 2>&1 && cmp -s '$E2E_CFG' '$W/cfg.before'"
+check "config unset: the default applies again" bash -c "'$SESA' config unset lock.idle_lock_secs >/dev/null && [ \"\$('$SESA' config get lock.idle_lock_secs)\" = off ]"
+sleep 1.5
+
 check "daemon status reports the running daemon" bash -c "'$SESA' daemon status | grep -q 'sesad is running'"
 
 # 2. logins

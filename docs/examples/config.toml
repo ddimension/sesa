@@ -1,5 +1,7 @@
 # Example sesa configuration: $XDG_CONFIG_HOME/sesa/config.toml
 # Two instances: one with SSO (Keycloak), one without (email + master password + TOTP).
+# Every setting below can also be changed in the GUI (Settings page) or with `sesa config get|set|unset KEY [VALUE]`
+# (comments in this file are kept).
 
 [[instance]]
 id = "work"

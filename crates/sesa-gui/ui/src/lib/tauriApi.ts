@@ -71,6 +71,9 @@ export class TauriApi implements Api {
     invoke<void>('set_quick_unlock', { account, enable, method: method ?? null, pin: pin ?? null, lifetimeSecs: lifetimeSecs ?? null });
   openUrl = (url: string) => invoke<void>('open_url', { url });
   settingsInfo = () => invoke<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
+  settingsSchema = () => invoke<Awaited<ReturnType<Api['settingsSchema']>>>('settings_schema');
+  settingsGet = () => invoke<Awaited<ReturnType<Api['settingsGet']>>>('settings_get');
+  settingsApply = (changes: Parameters<Api['settingsApply']>[0]) => invoke<Awaited<ReturnType<Api['settingsApply']>>>('settings_apply', { changes });
   autostartSet = (enabled: boolean) => invoke<void>('autostart_set', { enabled });
   sshAgentSetEnabled = (enabled: boolean) => invoke<string>('ssh_agent_set_enabled', { enabled });
   sshAgentInfo = () => invoke<Awaited<ReturnType<Api['sshAgentInfo']>>>('ssh_agent_info');

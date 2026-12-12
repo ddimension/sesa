@@ -23,8 +23,80 @@ use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
 use crate::policy::Policy;
 
+/// File name of the snapshot of the accepted values in the state directory.
+pub const SNAPSHOT_FILE: &str = "config-accepted.toml";
+
 /// Version line of the snapshot file.
 pub const SNAPSHOT_VERSION: u32 = 1;
+
+/// Keys of the guarded settings of the global sections, as reported in [`Weakening::key`]
+/// (the `*_secs` suffix of the `config.toml` key is dropped, e.g. `policy.max_grant` for
+/// `policy.max_grant_secs`). Per instance and account keys (`instance.<id>.url`,
+/// `account.<id>.email`, ...) are not listed. A test keeps this list equal to the keys that
+/// [`guard`] checks; settings editors use it (see [`guard_key_of`]).
+pub const GUARDED_KEYS: &[&str] = &[
+    "policy.max_grant",
+    "policy.allow_unlimited",
+    "policy.require_reason",
+    "policy.default_renew",
+    "policy.max_renew",
+    "policy.approval_timeout",
+    "policy.allow_reveal",
+    "policy.verify_max_per_hour",
+    "approver.cli",
+    "approver.cli_presence",
+    "approver.cli_session",
+    "approver.cli_session_idle",
+    "approver.methods",
+    "approver.gui_path",
+    "approver.gui_allow_ld_env",
+    "quick_unlock.enabled",
+    "quick_unlock.method",
+    "quick_unlock.lifetime",
+    "quick_unlock.max_pin_attempts",
+    "lock.on_screen_lock",
+    "lock.on_sleep",
+    "lock.idle_lock",
+    "mirror.enabled",
+    "send.allowed",
+    "send.max_expiry",
+    "send.max_access_count",
+    "send.url_to_agent",
+    "ssh_agent.enabled",
+    "ssh_agent.socket",
+    "ssh_agent.expose",
+    "ssh_agent.keys",
+    "ssh_agent.known_hosts",
+    "credential_helpers.store",
+    "credential_helpers.list",
+    "credential_helpers.allow_http",
+    "credential_helpers.docker",
+    "credential_helpers.git",
+    "limits.attachment_max_bytes",
+    "relay.shared_max_grant",
+    "relay.upstream",
+    "relay.host",
+    "relay.forward_dir",
+    "relay.ssh_agent",
+    "ssh_forward.ssh_clients",
+    "device_login_timeout",
+    "inbox.account",
+    "paths.state_dir",
+    "paths.socket",
+];
+
+/// The guard key (`Weakening::key`) of a `config.toml` key such as `policy.max_grant_secs`, or
+/// `None` if the setting is not guarded.
+pub fn guard_key_of(toml_key: &str) -> Option<&'static str> {
+    let (head, last) = toml_key.rsplit_once('.').unwrap_or(("", toml_key));
+    let last = last.strip_suffix("_secs").unwrap_or(last);
+    let k = if head.is_empty() {
+        last.to_owned()
+    } else {
+        format!("{head}.{last}")
+    };
+    GUARDED_KEYS.iter().copied().find(|g| *g == k)
+}
 
 /// A guarded value that the new configuration makes weaker than the accepted one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -939,6 +1011,48 @@ mod tests {
         assert!(!cmp_loses(&["ssh"], &["ssh", "autossh"]));
         assert!(cmp_changed(&1, &2));
         assert!(!cmp_changed(&1, &1));
+    }
+
+    /// `GUARDED_KEYS` lists exactly the global keys that `guard` checks (the `hold(out, "key", ...)`
+    /// calls of this file), so a new guarded setting cannot be forgotten in the settings editors.
+    #[test]
+    fn guarded_keys_match_the_guard() {
+        let src = include_str!("config_guard.rs");
+        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        let mut used: Vec<&str> = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            if *l == "out," {
+                let next = lines[i + 1];
+                if let Some(k) = next.strip_prefix('"').and_then(|r| r.strip_suffix("\",")) {
+                    used.push(k);
+                }
+            }
+        }
+        // instance and account keys are built with `format!` and not listed
+        used.sort_unstable();
+        let mut listed: Vec<&str> = GUARDED_KEYS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(used, listed);
+        assert_eq!(
+            guard_key_of("policy.max_grant_secs"),
+            Some("policy.max_grant")
+        );
+        assert_eq!(
+            guard_key_of("policy.allow_reveal"),
+            Some("policy.allow_reveal")
+        );
+        assert_eq!(
+            guard_key_of("device_login_timeout_secs"),
+            Some("device_login_timeout")
+        );
+        assert_eq!(guard_key_of("lock.idle_lock_secs"), Some("lock.idle_lock"));
+        assert_eq!(
+            guard_key_of("quick_unlock.lifetime_secs"),
+            Some("quick_unlock.lifetime")
+        );
+        assert_eq!(guard_key_of("mirror.throttle_secs"), None);
+        assert_eq!(guard_key_of("mirror.on_revoke"), None);
+        assert_eq!(guard_key_of("autostart_daemon"), None);
     }
 
     #[test]

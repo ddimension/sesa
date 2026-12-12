@@ -350,6 +350,9 @@ pub fn run(background: bool) {
             pages::autostart_get,
             pages::autostart_set,
             pages::settings_info,
+            pages::settings_schema,
+            pages::settings_get,
+            pages::settings_apply,
             pages::ssh_agent_set_enabled,
         ])
         .setup(move |app| {
