@@ -211,6 +211,9 @@ impl Inner {
         let mut out = Vec::new();
         for it in items {
             let doc = SecretFieldDoc::parse(it.secret_ids.as_deref().unwrap_or(""));
+            if doc.unsupported {
+                tracing::warn!(item = %it.id, "sesa_secret_id has an unknown format version; ignored");
+            }
             let meta = it.inbox.as_deref().and_then(InboxMeta::parse);
             for line in doc.lines {
                 out.push(SecretEntry {
@@ -528,6 +531,7 @@ impl Inner {
             target_field: None,
             target_account: None,
             field: sel.to_string(),
+            extra: Vec::new(),
         };
         let folder = match Self::ensure_inbox_folder(&backend).await {
             Ok(f) => f,
@@ -1215,6 +1219,12 @@ impl Inner {
             if it.id == t_id {
                 doc = SecretFieldDoc::parse(it.secret_ids.as_deref().unwrap_or(""));
             }
+        }
+        if doc.unsupported {
+            return Err(bad(
+                "the target item's sesa_secret_id field has an unknown format version; \
+                 not modified",
+            ));
         }
         tb.write_secret_field(t_id, &sel, value)
             .await

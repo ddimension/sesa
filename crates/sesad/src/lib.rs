@@ -17,6 +17,7 @@ pub mod login;
 pub mod mirror;
 pub mod multi;
 pub mod quick;
+pub mod scope;
 pub mod secrets;
 pub mod session_watch;
 pub mod store;

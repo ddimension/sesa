@@ -419,6 +419,13 @@ pub struct DecideArgs {
     /// Bind the grant to commands matching this glob (`*`, `?`) over the whole command line
     #[arg(long, value_name = "GLOB")]
     pub command_pattern: Option<String>,
+    /// Pairing only: search scope entry for the new agent (repeatable, entry syntax of
+    /// `sesa agents scope add`); replaces the agent's proposal
+    #[arg(long, value_name = "ENTRY")]
+    pub scope: Vec<String>,
+    /// Pairing only: give the new agent no search scope (ignores the agent's proposal)
+    #[arg(long, conflicts_with = "scope")]
+    pub no_scope: bool,
 }
 
 #[derive(Args, Debug)]
@@ -450,6 +457,12 @@ pub struct ApproveArgs {
     /// Bind the grant to commands matching this glob
     #[arg(long, value_name = "GLOB", requires = "request_id")]
     pub command_pattern: Option<String>,
+    /// Pairing only: search scope entry for the new agent (repeatable); replaces the proposal
+    #[arg(long, value_name = "ENTRY", requires = "request_id")]
+    pub scope: Vec<String>,
+    /// Pairing only: give the new agent no search scope
+    #[arg(long, requires = "request_id", conflicts_with = "scope")]
+    pub no_scope: bool,
     /// Note; `reprompt-confirmed` for re-prompt items
     #[arg(long, requires = "request_id")]
     pub note: Option<String>,
@@ -578,6 +591,54 @@ pub enum AgentsCmd {
     Remove { id: String },
     /// Change the renewal interval of an agent
     RenewInterval { id: String, duration: String },
+    /// Show or edit the search scope of an agent (what `list_items` may show it)
+    Scope {
+        #[command(subcommand)]
+        cmd: ScopeCmd,
+    },
+    /// Change the search scope options of an agent
+    Set(AgentSetArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ScopeCmd {
+    /// List the scope entries of an agent
+    List { agent: String },
+    /// Add an entry. ENTRY is one of: instance:<id>, account:<id>, vault:<account>/personal,
+    /// org:<account>/<org name|uuid>, collection:<account>/<org>/<collection path>,
+    /// folder:<account>/<folder path>, item:<item ref>. Folders and collections include their
+    /// sub-levels (names below `<name>/`) unless --this-level-only is given
+    Add {
+        agent: String,
+        entry: String,
+        /// Folders/collections only: do not include sub-folders / sub-collections
+        #[arg(long)]
+        this_level_only: bool,
+    },
+    /// Remove an entry (same syntax as `add`)
+    Remove { agent: String, entry: String },
+    /// Remove all entries (the agent can no longer search)
+    Clear { agent: String },
+}
+
+#[derive(Args, Debug)]
+pub struct AgentSetArgs {
+    /// Agent id or name
+    pub agent: String,
+    /// `list_items` shows the host of item URIs (never full URIs)
+    #[arg(long, value_name = "on|off", value_parser = parse_on_off)]
+    pub show_uri_hosts: Option<bool>,
+    /// Deny access requests for items outside the search scope
+    #[arg(long, value_name = "on|off", value_parser = parse_on_off)]
+    pub restrict_requests: Option<bool>,
+}
+
+fn parse_on_off(s: &str) -> Result<bool, String> {
+    match s {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        _ => Err("expected on or off".into()),
+    }
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
@@ -746,6 +807,10 @@ pub struct PairArgs {
     /// Display name of this agent (also the key file name: agents/NAME.key)
     #[arg(long)]
     pub name: String,
+    /// Propose a search scope entry (repeatable, entry syntax of `sesa agents scope add`); the
+    /// approver can accept or edit it
+    #[arg(long, value_name = "ENTRY")]
+    pub scope: Vec<String>,
     /// Pair with a bearer token instead of an Ed25519 key (old behavior)
     #[arg(long)]
     pub bearer: bool,

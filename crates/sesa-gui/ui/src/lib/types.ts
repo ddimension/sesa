@@ -61,7 +61,16 @@ export type PendingKind =
   | PickItemKind
   | MultiKind
   | CaptureCommandKind
-  | { type: 'pairing'; code: string; project?: string | null; agent_type?: string | null };
+  | {
+      type: 'pairing';
+      code: string;
+      project?: string | null;
+      agent_type?: string | null;
+      /** Search scope proposed by the agent (`sesa pair --scope`), resolved where possible. */
+      proposed_scope?: ScopeEntryInfo[];
+      /** Proposed entries that could not be resolved (as typed). */
+      proposed_unresolved?: string[];
+    };
 
 /** Handle of a grant as shown to an agent / in an approval (no values). */
 export interface GrantHandle {
@@ -236,6 +245,8 @@ export interface DecideInput {
   groups?: PickGroup[];
   /** Names of the re-prompt items typed by the user (item-less and multi-part requests). */
   reprompt_names?: string[];
+  /** Pairing requests: search scope of the new agent (the GUI always sends it). */
+  scope?: ScopeEntry[];
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */
@@ -340,6 +351,12 @@ export interface AgentInfo {
   /** Project root of a project pairing (`sesa mcp --agent auto`). */
   project?: string | null;
   agent_type?: string | null;
+  /** Search scope entries (ids with resolved names), ADR 0011. */
+  scope?: ScopeEntryInfo[];
+  /** `list_items` may show URI hosts. */
+  show_uri_hosts?: boolean;
+  /** Access requests outside the scope are denied. */
+  restrict_requests?: boolean;
 }
 
 export type VaultScope = 'personal' | { org: { org: string; collection: string | null } };
@@ -541,4 +558,59 @@ export interface DaemonVersionStatus {
   daemon_version: string | null;
   gui_version: string;
   mismatch: boolean;
+}
+
+// ---- agent search scope (ADR 0011) ----
+
+/** What a scope entry points at (ids only); mirrors `sesa_core::scope::ScopeEntry`. */
+export type ScopeTarget =
+  | { type: 'instance'; instance: string }
+  | { type: 'account'; account: string }
+  | { type: 'vault'; account: string }
+  | { type: 'org'; account: string; org: Id }
+  | { type: 'collection'; account: string; org: Id; collection: Id }
+  | { type: 'folder'; account: string; folder: Id }
+  | { type: 'item'; account: string; item: Id };
+
+/** One entry; `this_level_only` applies to folders and collections (default: recursive). */
+export type ScopeEntry = ScopeTarget & { this_level_only?: boolean };
+
+export interface ScopeEntryInfo {
+  entry: ScopeEntry;
+  /** Entry syntax with current names (`collection:alice/Org/Infra`). */
+  display: string;
+  stale?: boolean;
+}
+
+export interface CatalogItem {
+  id: Id;
+  name: string;
+  kind: string;
+  folder: Id | null;
+  org: Id | null;
+  collections: Id[];
+}
+
+/** Names and placement of one account (scope picker data; metadata only). */
+export interface CatalogAccount {
+  account: string;
+  instance: string;
+  unlocked: boolean;
+  folders: FolderInfo[];
+  orgs: OrgInfo[];
+  collections: CollectionInfo[];
+  items: CatalogItem[];
+}
+
+export interface ScopePreviewItem {
+  account: string;
+  id: Id;
+  name: string;
+  /** `instance > account > vault/org > collection(s) or folder`. */
+  path: string;
+}
+
+export interface ScopePreview {
+  total: number;
+  items: ScopePreviewItem[];
 }

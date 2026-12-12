@@ -154,7 +154,16 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             public_key,
             project,
             agent_type,
+            scope,
         } => {
+            if scope.len() > 50 || scope.iter().any(|s| s.len() > 400) {
+                return bad("too many or too long scope entries");
+            }
+            for s in &scope {
+                if let Err(e) = sesa_core::scope::ScopeRef::parse(s) {
+                    return bad(e.0);
+                }
+            }
             if let Some(p) = &project
                 && (!p.is_absolute() || p.to_string_lossy().chars().any(char::is_control))
             {
@@ -193,8 +202,23 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 }
                 lim.insert(conn.caller.uid, Instant::now());
             }
-            let (request_id, code) =
-                inner.submit_pairing(name, public_key, project, agent_type, conn.caller.clone());
+            let mut resolved = Vec::new();
+            let mut unresolved = Vec::new();
+            for s in scope {
+                match inner.resolve_scope_ref(&s, false).await {
+                    Ok(e) => resolved.push(e),
+                    Err(_) => unresolved.push(s),
+                }
+            }
+            let infos = inner.entry_infos(&resolved).await;
+            let (request_id, code) = inner.submit_pairing(
+                name,
+                public_key,
+                project,
+                agent_type,
+                (infos, unresolved),
+                conn.caller.clone(),
+            );
             Response::PairPending { request_id, code }
         }
         Request::PairWait { request_id } => inner.pair_wait(request_id).await,
@@ -259,6 +283,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             extend_grant,
             item,
             groups,
+            scope,
         } => {
             inner
                 .decide(
@@ -275,15 +300,17 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         extend_grant,
                         item,
                         groups,
+                        scope,
                     },
                 )
                 .await
         }
         Request::ListAgents => match inner.store.agents() {
-            Ok(a) => Response::Agents {
-                agents: a
-                    .into_iter()
-                    .map(|a| AgentInfo {
+            Ok(a) => {
+                let mut agents = Vec::new();
+                for a in a {
+                    let scope = inner.entry_infos(&a.scope.entries).await;
+                    agents.push(AgentInfo {
                         id: a.id,
                         display_name: a.display_name,
                         renew_interval_secs: a.renew_interval_secs,
@@ -293,11 +320,55 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         auth: a.auth.label().to_owned(),
                         project: a.project,
                         agent_type: a.agent_type,
-                    })
-                    .collect(),
-            },
+                        scope,
+                        show_uri_hosts: a.scope.show_uri_hosts,
+                        restrict_requests: a.scope.restrict_requests_to_scope,
+                    });
+                }
+                Response::Agents { agents }
+            }
             Err(e) => internal(&e),
         },
+        Request::SearchItems {
+            query,
+            kind,
+            path,
+            limit,
+            cursor,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .search_items(
+                    agent_id,
+                    &conn.caller,
+                    crate::scope::SearchArgs {
+                        query,
+                        kind,
+                        path,
+                        limit,
+                        cursor,
+                    },
+                )
+                .await
+        }
+        Request::ScopeCatalog => inner.scope_catalog().await,
+        Request::ScopePreview { entries, limit } => inner.scope_preview(entries, limit).await,
+        Request::ScopeResolve {
+            spec,
+            this_level_only,
+        } => inner.scope_resolve(spec, this_level_only).await,
+        Request::SetAgentScope {
+            agent_id,
+            entries,
+            show_uri_hosts,
+            restrict_requests,
+        } => {
+            inner
+                .set_agent_scope(agent_id, entries, show_uri_hosts, restrict_requests)
+                .await
+        }
         Request::RemoveAgent { agent_id } => remove_agent(inner, agent_id).await,
         Request::SetRenewInterval {
             agent_id,
@@ -357,8 +428,16 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 })
                 .await
         }
-        Request::ListItems { account } => {
+        Request::ListItems { account, scope_of } => {
             let mut items = Vec::new();
+            let scoped = match scope_of {
+                Some(a) => match inner.store.agent(a) {
+                    Ok(Some(a)) => Some(a),
+                    Ok(None) => return err(ErrorCode::NotFound, "no such agent"),
+                    Err(e) => return internal(&e),
+                },
+                None => None,
+            };
             for (id, e) in inner.accounts.all() {
                 if account.as_ref().is_some_and(|a| *a != id) {
                     continue;
@@ -369,11 +448,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     }
                     continue;
                 }
+                let allowed = match &scoped {
+                    Some(a) => Some(inner.scope_allowed_ids(a, &id).await),
+                    None => None,
+                };
                 match e.backend.list_items().await {
-                    Ok(v) => items.extend(v.into_iter().map(|item| ListedItem {
-                        account: id.clone(),
-                        item,
-                    })),
+                    Ok(v) => items.extend(
+                        v.into_iter()
+                            .filter(|i| allowed.as_ref().is_none_or(|s| s.contains(&i.id)))
+                            .map(|item| ListedItem {
+                                account: id.clone(),
+                                item,
+                            }),
+                    ),
                     Err(er) => return backend_err(&er),
                 }
             }

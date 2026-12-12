@@ -96,6 +96,9 @@ for theme in light dark; do
     shot "dash-login-choose-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=shared&ls=choose&theme=$theme"
     shot "dash-login-device-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=shared&ls=device&theme=$theme"
     shot "dash-login-device-failed-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=shared&ls=failed&theme=$theme"
+    # agent search scope editor (P2.13): nested collections/folders, recursive indicator, preview
+    shot "dash-agents-scope-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&scope=0&theme=$theme"
+    shot "dash-agents-scope-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&scope=3&theme=$theme"
     # new grant dialog (empty, and with an item chosen) and duplicate dialog
     shot "dash-grants-exec-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-6&theme=$theme"
     shot "dash-grants-new-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&theme=$theme"

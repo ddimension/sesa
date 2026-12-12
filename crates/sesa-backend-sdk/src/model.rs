@@ -68,6 +68,8 @@ pub struct ItemData {
     pub totp: Option<SecretString>,
     pub notes: Option<SecretString>,
     pub uris: Vec<String>,
+    /// Attachment names and sizes (never content).
+    pub attachments: Vec<(String, Option<u64>)>,
     pub ssh_private: Option<SecretString>,
     pub ssh_public: Option<SecretString>,
     pub card_number: Option<SecretString>,
@@ -197,6 +199,17 @@ impl ItemData {
                 .and_then(|l| l.uris.as_ref())
                 .map(|u| u.iter().filter_map(|x| plain(&x.uri)).collect())
                 .unwrap_or_default(),
+            attachments: v
+                .attachments
+                .iter()
+                .flatten()
+                .filter_map(|a| {
+                    Some((
+                        a.file_name.clone().filter(|n| !n.is_empty())?,
+                        a.size.as_deref().and_then(|s| s.parse().ok()),
+                    ))
+                })
+                .collect(),
             ssh_private: v
                 .ssh_key
                 .as_ref()
@@ -353,6 +366,34 @@ impl ItemData {
             }
         }
         Ok(out)
+    }
+
+    /// Metadata for the agent search scope; no values.
+    pub fn meta(&self) -> sesa_backend::ItemMeta {
+        sesa_backend::ItemMeta {
+            id: self.id,
+            name: self.name.clone(),
+            kind: self.kind,
+            folder: self.folder_id,
+            org: self.org_id,
+            collections: self.collection_ids.clone(),
+            fields: self
+                .summary()
+                .fields
+                .into_iter()
+                .filter(|f| !matches!(f.selector, FieldSelector::Uri(_)))
+                .map(|f| f.label)
+                .collect(),
+            uris: self.uris.clone(),
+            attachments: self
+                .attachments
+                .iter()
+                .map(|(name, size)| sesa_backend::AttachmentMeta {
+                    name: name.clone(),
+                    size: *size,
+                })
+                .collect(),
+        }
     }
 
     pub fn summary(&self) -> ItemSummary {
@@ -780,6 +821,7 @@ pub(crate) fn test_item(name: &str) -> ItemData {
         totp: Some("JBSWY3DPEHPK3PXP".to_owned().into()),
         notes: None,
         uris: vec!["https://a.example".into(), "https://b.example".into()],
+        attachments: Vec::new(),
         ssh_private: None,
         ssh_public: None,
         card_number: None,

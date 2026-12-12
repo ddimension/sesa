@@ -1352,6 +1352,53 @@ impl VaultBackend for SdkBackend {
             .await
     }
 
+    async fn write_agent_fields(
+        &self,
+        item_id: Uuid,
+        upserts: &[(String, String)],
+        removes: &[String],
+    ) -> Result<()> {
+        if upserts
+            .iter()
+            .map(|(n, _)| n)
+            .chain(removes)
+            .any(|n| !FieldSelector::is_agent_field(n))
+        {
+            return Err(BackendError::Forbidden);
+        }
+        self.inner
+            .mutate_fields(item_id, |fields| {
+                let mut changed = false;
+                for n in removes {
+                    let before = fields.len();
+                    fields.retain(|f| f.name.as_deref() != Some(n.as_str()));
+                    changed |= fields.len() != before;
+                }
+                for (name, value) in upserts {
+                    if let Some(f) = fields
+                        .iter_mut()
+                        .find(|f| f.name.as_deref() == Some(name.as_str()))
+                    {
+                        if f.r#type == FieldType::Text && f.value.as_deref() == Some(value) {
+                            continue;
+                        }
+                        f.value = Some(value.clone());
+                        f.r#type = FieldType::Text;
+                    } else {
+                        fields.push(FieldView {
+                            name: Some(name.clone()),
+                            value: Some(value.clone()),
+                            r#type: FieldType::Text,
+                            linked_id: None,
+                        });
+                    }
+                    changed = true;
+                }
+                Ok(changed)
+            })
+            .await
+    }
+
     async fn remove_field(&self, item_id: Uuid, name: &str) -> Result<()> {
         self.inner
             .mutate_agent_fields(item_id, name, |fields| {
@@ -1387,6 +1434,19 @@ impl VaultBackend for SdkBackend {
             })
             .collect();
         v.sort_by_key(|m| m.id);
+        Ok(v)
+    }
+
+    async fn list_item_meta(&self) -> Result<Vec<sesa_backend::ItemMeta>> {
+        self.inner.sdk()?;
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        let mut v: Vec<sesa_backend::ItemMeta> = c.items.values().map(ItemData::meta).collect();
+        v.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.id.cmp(&b.id))
+        });
         Ok(v)
     }
 

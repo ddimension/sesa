@@ -601,7 +601,19 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
     let duration: GrantDuration = a.duration.as_deref().unwrap_or("1h").parse()?;
     let renew_secs = a.renew.as_deref().map(parse_renew).transpose()?;
     let extend_grant: Option<GrantId> = a.extend.as_deref().map(str::parse).transpose()?;
+    let scope = if a.no_scope {
+        Some(Vec::new())
+    } else if a.scope.is_empty() {
+        None
+    } else {
+        let mut v = Vec::new();
+        for s in &a.scope {
+            v.push(c.scope_resolve(s, false).await?.entry);
+        }
+        Some(v)
+    };
     c.decide(sesa_client::DecideParams {
+        scope,
         request_id,
         approve: a.approve,
         duration,
@@ -659,6 +671,8 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             note: a.note,
             output_mode: a.output_mode,
             command_pattern: a.command_pattern,
+            scope: a.scope,
+            no_scope: a.no_scope,
         },
     )
     .await
@@ -1022,6 +1036,7 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
         "LEASE UNTIL".into(),
         "PAIRED".into(),
         "PROJECT".into(),
+        "SCOPE".into(),
     ]];
     for a in &list {
         rows.push(vec![
@@ -1034,9 +1049,125 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
                 .as_ref()
                 .map(|p| clean(&p.display().to_string()))
                 .unwrap_or_default(),
+            if a.scope.is_empty() {
+                "-".into()
+            } else {
+                format!("{} entries", a.scope.len())
+            },
         ]);
     }
     print!("{}", table(&rows));
+    Ok(EXIT_OK)
+}
+
+/// `sesa agents scope list|add|remove|clear`.
+pub async fn agent_scope(ctx: &Ctx, cmd: crate::cli::ScopeCmd) -> Res<u8> {
+    use crate::cli::ScopeCmd;
+    let c = ctx.approver().await?;
+    let who = match &cmd {
+        ScopeCmd::List { agent }
+        | ScopeCmd::Add { agent, .. }
+        | ScopeCmd::Remove { agent, .. }
+        | ScopeCmd::Clear { agent } => agent.clone(),
+    };
+    let id = resolve_agent(&c, &who).await?;
+    let info = c
+        .list_agents()
+        .await?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CliError::err("no such agent"))?;
+    let mut entries: Vec<sesa_core::scope::ScopeEntry> =
+        info.scope.iter().map(|e| e.entry.clone()).collect();
+    match cmd {
+        ScopeCmd::List { .. } => {
+            if ctx.json {
+                return print_json(&serde_json::json!({
+                    "agent": id,
+                    "entries": info.scope,
+                    "show_uri_hosts": info.show_uri_hosts,
+                    "restrict_requests": info.restrict_requests,
+                }));
+            }
+            if info.scope.is_empty() {
+                println!("no search scope (the agent cannot use list_items)");
+            }
+            for e in &info.scope {
+                println!(
+                    "{}{}{}",
+                    clean(&e.display),
+                    if e.entry.this_level_only {
+                        "  (this level only)"
+                    } else if e.entry.target.is_tree() {
+                        "  (recursive)"
+                    } else {
+                        ""
+                    },
+                    if e.stale { "  [not found]" } else { "" }
+                );
+            }
+            println!(
+                "show_uri_hosts: {}   restrict_requests: {}",
+                on_off(info.show_uri_hosts),
+                on_off(info.restrict_requests)
+            );
+            return Ok(EXIT_OK);
+        }
+        ScopeCmd::Add {
+            entry,
+            this_level_only,
+            ..
+        } => {
+            let e = c.scope_resolve(&entry, this_level_only).await?;
+            if !entries.iter().any(|x| x.target == e.entry.target) {
+                entries.push(e.entry);
+            } else {
+                // Same target: update the level option.
+                for x in &mut entries {
+                    if x.target == e.entry.target {
+                        x.this_level_only = e.entry.this_level_only;
+                    }
+                }
+            }
+        }
+        ScopeCmd::Remove { entry, .. } => {
+            let e = c.scope_resolve(&entry, false).await?;
+            let before = entries.len();
+            entries.retain(|x| x.target != e.entry.target);
+            if entries.len() == before {
+                return Err(CliError::err("that entry is not part of the scope"));
+            }
+        }
+        ScopeCmd::Clear { .. } => entries.clear(),
+    }
+    let n = entries.len();
+    c.set_agent_scope(id, Some(entries), None, None).await?;
+    if ctx.json {
+        return print_json(&serde_json::json!({"agent": id, "entries": n}));
+    }
+    println!("scope of {id} now has {n} entries");
+    Ok(EXIT_OK)
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
+/// `sesa agents set <agent> --show-uri-hosts on|off --restrict-requests on|off`.
+pub async fn agent_set(ctx: &Ctx, a: crate::cli::AgentSetArgs) -> Res<u8> {
+    if a.show_uri_hosts.is_none() && a.restrict_requests.is_none() {
+        return Err(CliError::err(
+            "nothing to change (use --show-uri-hosts and/or --restrict-requests)",
+        ));
+    }
+    let c = ctx.approver().await?;
+    let id = resolve_agent(&c, &a.agent).await?;
+    c.set_agent_scope(id, None, a.show_uri_hosts, a.restrict_requests)
+        .await?;
+    if ctx.json {
+        return print_json(&serde_json::json!({"agent": id}));
+    }
+    println!("updated {id}");
     Ok(EXIT_OK)
 }
 

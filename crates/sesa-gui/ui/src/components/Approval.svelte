@@ -2,7 +2,8 @@
   import { onDestroy, untrack } from 'svelte';
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
-  import type { AccountStatus, AgentInfo, ApprovalContext, ListedItem, PendingApproval } from '../lib/types';
+  import type { AccountStatus, AgentInfo, ApprovalContext, ListedItem, PendingApproval, ScopeEntry } from '../lib/types';
+  import ScopePicker from './ScopePicker.svelte';
   import { handleText } from '../lib/grants';
   import { parseMapping } from '../lib/grantEdit';
   import { pickComplete, pickDecision, repromptNames, splitParts, type ChosenGroup } from '../lib/pickGroups';
@@ -42,6 +43,9 @@
   // extend an existing grant instead of creating a new one
   let extendMode = $state<'new' | 'extend'>('new');
   let extendId = $state('');
+  // pairing: optional search scope of the new agent (prefilled with the agent's proposal)
+  let scopeEntries = $state<ScopeEntry[]>([]);
+  let restrictedPick = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
   let shownAt = $state(Date.now());
@@ -58,6 +62,7 @@
   const pick = $derived(current?.kind.type === 'pick_item' ? current.kind : null);
   const multi = $derived(current?.kind.type === 'multi' ? current.kind : null);
   const capture = $derived(current?.kind.type === 'capture_command' ? current.kind : null);
+  const pairing = $derived(current?.kind.type === 'pairing' ? current.kind : null);
   const req = $derived(access ?? pick ?? multi);
   // The agent's project root (capture requests only; from the agent list).
   let agentInfo = $state<AgentInfo | null>(null);
@@ -106,7 +111,9 @@
     items = [];
     extendMode = 'new';
     extendId = '';
+    restrictedPick = false;
     rows = [];
+    scopeEntries = p?.kind.type === 'pairing' ? (p.kind.proposed_scope ?? []).map((i) => ({ ...i.entry })) : [];
     if (!p) return;
     if (p.kind.type === 'access' && (p.kind.existing_grants?.length ?? 0) > 0 && p.kind.why !== 'lease_expired') {
       // A handle whose command is not covered: extending that grant is preselected.
@@ -125,11 +132,16 @@
         .catch(() => {});
     }
     if (p.kind.type === 'pick_item' || p.kind.type === 'multi') {
-      void Promise.all([api.listItems(), api.status()])
-        .then(([i, a]) => {
+      // An agent with "restrict requests to scope" may only be given in-scope items.
+      const aid = p.kind.agent_id;
+      void Promise.all([api.listAgents(), api.status()])
+        .then(async ([ag, a]) => {
+          const restricted = ag.find((x) => x.id === aid)?.restrict_requests === true;
+          const i = await api.listItems(undefined, restricted ? aid : undefined);
           if (current?.id !== p.id) return;
           items = i;
           accounts = a;
+          restrictedPick = restricted;
         })
         .catch((e) => (error = String(e)));
     }
@@ -221,7 +233,9 @@
               // exact = no pattern: the daemon remembers the exact command line
               command_pattern: remembering && patternChoice !== 'exact' ? resolvePattern(patternChoice, capture.command, customPattern) : undefined,
             }
-          : {}),
+          : pairing
+            ? { scope: $state.snapshot(scopeEntries) as ScopeEntry[] }
+            : {}),
     };
     busy = true;
     error = null;
@@ -393,7 +407,26 @@
         </section>
       {/if}
 
+      {#if pairing}
+        <details class="card scopecard" open={(pairing.proposed_scope?.length ?? 0) > 0 || (pairing.proposed_unresolved?.length ?? 0) > 0}>
+          <summary>
+            <span class="sum">Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
+          </summary>
+          <p class="muted note">Items the agent may find with <code>list_items</code> (metadata only). It can be changed later on the Agents page.</p>
+          {#if (pairing.proposed_unresolved?.length ?? 0) > 0}
+            <p class="note" role="note">
+              <strong>Proposed by the agent but not resolved</strong> (unknown name or account locked; not applied):
+              <span class="mono">{pairing.proposed_unresolved!.map(clean).join(', ')}</span>
+            </p>
+          {/if}
+          <ScopePicker {api} bind:entries={scopeEntries} compact />
+        </details>
+      {/if}
+
       {#if (pick || multi) && pickTargets.length > 0}
+        {#if restrictedPick}
+          <p class="note muted" role="note">This agent is restricted to its search scope: only items inside it are offered.</p>
+        {/if}
         <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups />
       {/if}
 

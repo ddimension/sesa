@@ -166,12 +166,14 @@ fn requests() -> Vec<Request> {
             public_key: Some("AAAA".into()),
             project: None,
             agent_type: None,
+            scope: Vec::new(),
         },
         Request::PairStart {
             display_name: "codex".into(),
             public_key: None,
             project: None,
             agent_type: None,
+            scope: vec!["collection:alice/Org/Infra".into()],
         },
         Request::PairWait {
             request_id: RequestId::new(),
@@ -223,6 +225,11 @@ fn requests() -> Vec<Request> {
                 item: "vw://home/alice/other".into(),
                 mapping: "X=password".into(),
             }],
+            scope: Some(vec![sesa_core::scope::ScopeEntry::new(
+                sesa_core::scope::ScopeTarget::Account {
+                    account: "alice".into(),
+                },
+            )]),
         },
         Request::Decide {
             request_id: RequestId::new(),
@@ -237,6 +244,7 @@ fn requests() -> Vec<Request> {
             extend_grant: None,
             item: None,
             groups: vec![],
+            scope: None,
         },
         Request::ListAgents,
         Request::RemoveAgent {
@@ -272,7 +280,32 @@ fn requests() -> Vec<Request> {
             cwd_prefix: Some("/x".into()),
             note: None,
         },
-        Request::ListItems { account: None },
+        Request::ListItems {
+            account: None,
+            scope_of: Some(AgentId::new()),
+        },
+        Request::SearchItems {
+            query: Some("net".into()),
+            kind: Some("login".into()),
+            path: Some("Infra/Switches".into()),
+            limit: Some(10),
+            cursor: None,
+        },
+        Request::ScopeCatalog,
+        Request::ScopePreview {
+            entries: Vec::new(),
+            limit: Some(100),
+        },
+        Request::ScopeResolve {
+            spec: "folder:alice/Infra".into(),
+            this_level_only: true,
+        },
+        Request::SetAgentScope {
+            agent_id: AgentId::new(),
+            entries: Some(Vec::new()),
+            show_uri_hosts: Some(true),
+            restrict_requests: None,
+        },
         Request::AuditTail { n: 50 },
         Request::Subscribe,
         Request::CreateSecret {
@@ -452,6 +485,8 @@ fn responses() -> Vec<Response> {
                     code: "ABC234".into(),
                     project: Some("/p".into()),
                     agent_type: Some("codex".into()),
+                    proposed_scope: Vec::new(),
+                    proposed_unresolved: vec!["folder:alice/x".into()],
                 }),
             ],
         },
@@ -466,6 +501,9 @@ fn responses() -> Vec<Response> {
                 created_at: ts(),
                 bindings: Bindings::default(),
                 auth: "bearer".into(),
+                scope: Vec::new(),
+                show_uri_hosts: false,
+                restrict_requests: false,
             }],
         },
         Response::GrantUpdated {
@@ -707,6 +745,7 @@ fn approver_only_classification() {
                 | "create_secret"
                 | "capture_command"
                 | "list_secrets"
+                | "search_items"
         );
         assert_eq!(r.is_approver_only(), !agent_side, "{}", r.type_name());
     }
@@ -725,6 +764,7 @@ fn agent_info_has_no_token_hash() {
         auth: AgentAuthKind::BearerToken,
         project: None,
         agent_type: None,
+        scope: Default::default(),
     };
     let info = AgentInfo {
         id: a.id,
@@ -736,6 +776,9 @@ fn agent_info_has_no_token_hash() {
         auth: a.auth.label().to_owned(),
         project: a.project.clone(),
         agent_type: a.agent_type.clone(),
+        scope: Vec::new(),
+        show_uri_hosts: false,
+        restrict_requests: false,
     };
     assert!(
         !serde_json::to_string(&info)

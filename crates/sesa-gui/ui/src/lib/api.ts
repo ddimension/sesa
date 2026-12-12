@@ -26,6 +26,9 @@ import type {
   DaemonEvent,
   DecideInput,
   ListedItem,
+  CatalogAccount,
+  ScopeEntry,
+  ScopePreview,
   MapEntry,
   PendingApproval,
 } from './types';
@@ -47,7 +50,14 @@ export interface Api {
   approvalContext(requestId: string): Promise<ApprovalContext>;
   decide(input: DecideInput, confirmReveal?: boolean): Promise<void>;
   auditTail(n: number): Promise<AuditEvent[]>;
-  listItems(account?: string): Promise<ListedItem[]>;
+  /** `scopeOf`: only items inside that agent's search scope (picker for restricted agents). */
+  listItems(account?: string, scopeOf?: string): Promise<ListedItem[]>;
+  /** Names and placement of all items per account, for the scope picker. */
+  scopeCatalog(): Promise<CatalogAccount[]>;
+  /** Items the entries cover now (count and the first `limit` names). */
+  scopePreview(entries: ScopeEntry[], limit?: number): Promise<ScopePreview>;
+  /** Sets the search scope and/or its options of an agent (undefined = unchanged). */
+  agentSetScope(agentId: string, entries?: ScopeEntry[], showUriHosts?: boolean, restrictRequests?: boolean): Promise<void>;
   lock(account?: string): Promise<void>;
   mappingBuild(entries: MapEntry[]): Promise<string>;
   mappingSuggest(prefix: string, selectors: string[]): Promise<MapEntry[]>;

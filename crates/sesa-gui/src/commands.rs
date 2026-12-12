@@ -227,8 +227,58 @@ pub async fn audit_tail(core: Ctx<'_>, n: usize) -> Res<Vec<AuditEvent>> {
 
 /// Items with field descriptors (names and types), never values.
 #[tauri::command]
-pub async fn list_items(core: Ctx<'_>, account: Option<AccountId>) -> Res<Vec<ListedItem>> {
-    core.client()?.list_items(account).await.map_err(err)
+pub async fn list_items(
+    core: Ctx<'_>,
+    account: Option<AccountId>,
+    scope_of: Option<sesa_core::ids::AgentId>,
+) -> Res<Vec<ListedItem>> {
+    core.client()?
+        .list_items_scoped(account, scope_of)
+        .await
+        .map_err(err)
+}
+
+/// Names and placement of all items per account (search scope picker; metadata only).
+#[tauri::command]
+pub async fn scope_catalog(core: Ctx<'_>) -> Res<Vec<sesa_client::proto::CatalogAccount>> {
+    core.client()?.scope_catalog().await.map_err(err)
+}
+
+/// Result of `scope_preview`.
+#[derive(Debug, Serialize)]
+pub struct ScopePreviewOut {
+    pub total: usize,
+    pub items: Vec<sesa_client::proto::ScopePreviewItem>,
+}
+
+/// Items an entry list covers right now (count and the first `limit` names).
+#[tauri::command]
+pub async fn scope_preview(
+    core: Ctx<'_>,
+    entries: Vec<sesa_core::scope::ScopeEntry>,
+    limit: Option<usize>,
+) -> Res<ScopePreviewOut> {
+    let (total, items) = core
+        .client()?
+        .scope_preview(entries, limit)
+        .await
+        .map_err(err)?;
+    Ok(ScopePreviewOut { total, items })
+}
+
+/// Sets the search scope and/or its options of an agent (`None` = unchanged).
+#[tauri::command]
+pub async fn agent_set_scope(
+    core: Ctx<'_>,
+    agent_id: sesa_core::ids::AgentId,
+    entries: Option<Vec<sesa_core::scope::ScopeEntry>>,
+    show_uri_hosts: Option<bool>,
+    restrict_requests: Option<bool>,
+) -> Res<()> {
+    core.client()?
+        .set_agent_scope(agent_id, entries, show_uri_hosts, restrict_requests)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

@@ -1,4 +1,4 @@
-//! Grant mirror: writes `agent_<name>_<uuid>` fields into vault items (forward direction) and
+//! Grant mirror: writes one `agent_<name>_<grant uuid>` field per grant into vault items (forward direction) and
 //! detects revocations made in Vaultwarden (reverse direction).
 
 use std::sync::Arc;
@@ -8,7 +8,9 @@ use chrono::Offset;
 use sesa_backend::{BackendError, BackendEvent, BackendStatus, VaultBackend};
 use sesa_core::config::RevokeMode;
 use sesa_core::grant_field::{
-    GrantFieldDoc, MirrorCheck, MirrorInput, check_mirror, field_name, parse_field_name,
+    FieldClass, GrantFieldDoc, GrantFieldValue, MAX_VALUE_CHARS, MirrorCheck, MirrorInput,
+    check_mirror, classify_field, finished_to_prune, grant_field_name, parse_field_suffix,
+    split_legacy,
 };
 use sesa_core::ids::{AccountId, GrantId};
 use sesa_core::item_ref::ItemKey;
@@ -214,49 +216,96 @@ impl Inner {
         on_revoke: RevokeMode,
     ) -> Result<(), BackendError> {
         let fields = backend.agent_fields(item_id).await?;
-        let existing = fields
+        // The grant's own field (`agent_<name>_<grant id>`); a legacy per-agent field
+        // (`agent_<name>_<agent id>`, possibly several blocks) is migrated on this write.
+        let own = fields
             .iter()
-            .find(|(n, _)| parse_field_name(n).is_some_and(|(_, id)| id == agent.id));
-        let name = existing
-            .map(|(n, _)| n.clone())
-            .unwrap_or_else(|| field_name(&agent.display_name, agent.id));
-        // The field holds one block per grant of this agent on the item.
-        let mut doc = existing
-            .and_then(|(_, v)| GrantFieldDoc::parse(v).ok())
-            .unwrap_or_default();
-        if grant.status == GrantStatus::Revoked && on_revoke == RevokeMode::Remove {
-            doc.remove_block(grant.id);
-            return if doc.is_empty() {
-                match backend.remove_field(item_id, &name).await {
-                    Ok(()) | Err(BackendError::NotFound) => Ok(()),
-                    Err(e) => Err(e),
+            .find(|(n, _)| parse_field_suffix(n).is_some_and(|(_, u)| u == grant.id.as_uuid()));
+        if let Some((n, v)) = own
+            && !matches!(classify_field(n, v), FieldClass::PerGrant { .. })
+        {
+            tracing::warn!(grant = %grant.id, "mirror field has an unknown format; not modified");
+            return Ok(());
+        }
+        let legacy = fields.iter().find(|(n, v)| {
+            matches!(classify_field(n, v), FieldClass::Legacy { agent: a } if a == agent.id)
+        });
+        let mut upserts: Vec<(String, String)> = Vec::new();
+        let mut removes: Vec<String> = Vec::new();
+        let mut legacy_parts: Vec<(GrantId, GrantFieldValue)> = Vec::new();
+        if let Some((ln, lv)) = legacy {
+            match GrantFieldDoc::parse(lv) {
+                Ok(doc) => {
+                    legacy_parts = split_legacy(&doc, agent);
+                    removes.push(ln.clone());
                 }
-            } else {
-                backend
-                    .upsert_text_field(item_id, &name, &doc.to_string())
-                    .await
+                Err(_) => {
+                    tracing::warn!(grant = %grant.id, "legacy mirror field is unreadable; not migrated");
+                }
+            }
+        }
+        // Blocks of the other grants move into fields of their own, content preserved.
+        for (gid, v) in &legacy_parts {
+            let exists = fields
+                .iter()
+                .any(|(n, _)| parse_field_suffix(n).is_some_and(|(_, u)| u == gid.as_uuid()));
+            if *gid != grant.id && !exists {
+                upserts.push((grant_field_name(&agent.display_name, *gid), v.to_string()));
+            }
+        }
+        let name = own.map_or_else(
+            || grant_field_name(&agent.display_name, grant.id),
+            |(n, _)| n.clone(),
+        );
+        if grant.status == GrantStatus::Revoked && on_revoke == RevokeMode::Remove {
+            if own.is_some() {
+                removes.push(name);
+            }
+        } else {
+            let mut value = match own {
+                Some((_, v)) => GrantFieldDoc::parse(v)
+                    .ok()
+                    .and_then(|d| d.blocks().first().cloned())
+                    .unwrap_or_default(),
+                None => legacy_parts
+                    .iter()
+                    .find(|(g, _)| *g == grant.id)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default(),
             };
+            let input = MirrorInput {
+                grant,
+                agent,
+                host: self.hostname.as_deref(),
+                offset: chrono::Local::now().offset().fix(),
+                last_renew: if cause == Cause::Access {
+                    grant.last_access_at
+                } else {
+                    None
+                },
+                last_access_ctx: ctx.filter(|_| cause != Cause::Updated),
+            };
+            value.apply(&input);
+            if cause == Cause::Updated {
+                value.set_updated(self.clock.now(), ctx.unwrap_or("approver"), input.offset);
+                value.normalize();
+                value.fit(MAX_VALUE_CHARS);
+            }
+            upserts.push((name, value.to_string()));
         }
-        let input = MirrorInput {
-            grant,
-            agent,
-            host: self.hostname.as_deref(),
-            offset: chrono::Local::now().offset().fix(),
-            last_renew: if cause == Cause::Access {
-                grant.last_access_at
-            } else {
-                None
-            },
-            last_access_ctx: ctx.filter(|_| cause != Cause::Updated),
-        };
-        let block = doc.block_mut(grant.id);
-        block.apply(&input);
-        if cause == Cause::Updated {
-            block.set_updated(self.clock.now(), ctx.unwrap_or("approver"), input.offset);
+        // Keep only the newest finished grant fields of this agent on the item.
+        let mut after: Vec<(String, String)> = fields
+            .iter()
+            .filter(|(n, _)| !removes.contains(n) && !upserts.iter().any(|(u, _)| u == n))
+            .cloned()
+            .collect();
+        after.extend(upserts.iter().cloned());
+        removes.extend(finished_to_prune(&after, agent.id, grant.id));
+        if upserts.is_empty() && removes.is_empty() {
+            return Ok(());
         }
-        doc.prune_finished(grant.id);
         backend
-            .upsert_text_field(item_id, &name, &doc.to_string())
+            .write_agent_fields(item_id, &upserts, &removes)
             .await
     }
 

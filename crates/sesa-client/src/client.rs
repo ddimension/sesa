@@ -188,6 +188,8 @@ pub struct DecideParams {
     pub item: Option<String>,
     /// Item-less requests with several targets: one item per group of targets.
     pub groups: Vec<PickGroup>,
+    /// Pairing: scope for the new agent (`None` = the agent's proposal).
+    pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
 }
 
 impl DecideParams {
@@ -205,8 +207,27 @@ impl DecideParams {
             extend_grant: None,
             item: None,
             groups: Vec::new(),
+            scope: None,
         }
     }
+}
+
+/// Parameters of [`Client::search_items`].
+#[derive(Debug, Clone, Default)]
+pub struct SearchParams {
+    pub query: Option<String>,
+    pub kind: Option<String>,
+    pub path: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// One page of search results.
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    pub items: Vec<sesa_ipc::proto::SearchHit>,
+    pub total: usize,
+    pub next_cursor: Option<String>,
 }
 
 /// Parameters of an approver-created grant (`sesa grants add`).
@@ -655,12 +676,27 @@ impl Client {
         project: Option<std::path::PathBuf>,
         agent_type: Option<String>,
     ) -> Result<(RequestId, String)> {
+        self.pair_start_scoped(display_name, public_key, project, agent_type, Vec::new())
+            .await
+    }
+
+    /// Like [`Client::pair_start_project`], additionally proposing a search scope (entry
+    /// syntax, see `sesa pair --scope`).
+    pub async fn pair_start_scoped(
+        &self,
+        display_name: &str,
+        public_key: Option<String>,
+        project: Option<std::path::PathBuf>,
+        agent_type: Option<String>,
+        scope: Vec<String>,
+    ) -> Result<(RequestId, String)> {
         match self
             .call(Request::PairStart {
                 display_name: display_name.to_owned(),
                 public_key,
                 project,
                 agent_type,
+                scope,
             })
             .await?
         {
@@ -760,6 +796,7 @@ impl Client {
             extend_grant: d.extend_grant,
             item: d.item,
             groups: d.groups,
+            scope: d.scope,
         })
         .await
     }
@@ -827,10 +864,97 @@ impl Client {
     }
 
     pub async fn list_items(&self, account: Option<AccountId>) -> Result<Vec<ListedItem>> {
-        match self.call(Request::ListItems { account }).await? {
+        self.list_items_scoped(account, None).await
+    }
+
+    /// Like [`Client::list_items`]; with `scope_of` only items inside that agent's search scope.
+    pub async fn list_items_scoped(
+        &self,
+        account: Option<AccountId>,
+        scope_of: Option<AgentId>,
+    ) -> Result<Vec<ListedItem>> {
+        match self.call(Request::ListItems { account, scope_of }).await? {
             Response::Items { items } => Ok(items),
             r => Err(Error::Unexpected(r.type_name())),
         }
+    }
+
+    /// Agent role: search the items inside the agent's search scope (metadata only).
+    pub async fn search_items(&self, p: SearchParams) -> Result<SearchPage> {
+        match self
+            .call(Request::SearchItems {
+                query: p.query,
+                kind: p.kind,
+                path: p.path,
+                limit: p.limit,
+                cursor: p.cursor,
+            })
+            .await?
+        {
+            Response::SearchResults {
+                items,
+                total,
+                next_cursor,
+            } => Ok(SearchPage {
+                items,
+                total,
+                next_cursor,
+            }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn scope_catalog(&self) -> Result<Vec<sesa_ipc::proto::CatalogAccount>> {
+        match self.call(Request::ScopeCatalog).await? {
+            Response::ScopeCatalog { accounts } => Ok(accounts),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn scope_preview(
+        &self,
+        entries: Vec<sesa_core::scope::ScopeEntry>,
+        limit: Option<usize>,
+    ) -> Result<(usize, Vec<sesa_ipc::proto::ScopePreviewItem>)> {
+        match self.call(Request::ScopePreview { entries, limit }).await? {
+            Response::ScopePreview { total, items } => Ok((total, items)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Resolves an entry in the entry syntax (`collection:alice/Org/Infra`) to ids.
+    pub async fn scope_resolve(
+        &self,
+        spec: &str,
+        this_level_only: bool,
+    ) -> Result<sesa_ipc::proto::ScopeEntryInfo> {
+        match self
+            .call(Request::ScopeResolve {
+                spec: spec.to_owned(),
+                this_level_only,
+            })
+            .await?
+        {
+            Response::ScopeResolved { entry } => Ok(entry),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Sets the scope entries and/or options of an agent (`None` = unchanged).
+    pub async fn set_agent_scope(
+        &self,
+        agent_id: AgentId,
+        entries: Option<Vec<sesa_core::scope::ScopeEntry>>,
+        show_uri_hosts: Option<bool>,
+        restrict_requests: Option<bool>,
+    ) -> Result<()> {
+        self.call_ok(Request::SetAgentScope {
+            agent_id,
+            entries,
+            show_uri_hosts,
+            restrict_requests,
+        })
+        .await
     }
 
     pub async fn audit_tail(&self, n: usize) -> Result<Vec<AuditEvent>> {

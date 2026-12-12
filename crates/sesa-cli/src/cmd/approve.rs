@@ -105,6 +105,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             code,
             project,
             agent_type,
+            proposed_scope,
+            proposed_unresolved,
         } => {
             if let Some(pr) = project {
                 o.push_str(&format!(
@@ -118,6 +120,18 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 "Request:  pair a new agent, code {code} (must match the agent's output)\n"
             ));
             o.push_str(&format!("Renew interval: {}\n", format_secs(st.renew)));
+            if !proposed_scope.is_empty() || !proposed_unresolved.is_empty() {
+                o.push_str("Proposed search scope (applied when approved; edit later with `sesa agents scope`, or approve headless with --scope / --no-scope):\n");
+                for e in proposed_scope {
+                    o.push_str(&format!("  {}\n", clean(&e.display)));
+                }
+                for u in proposed_unresolved {
+                    o.push_str(&format!(
+                        "  {} (could not be resolved, ignored)\n",
+                        clean(u)
+                    ));
+                }
+            }
             o.push_str("\n[a] approve   [d] deny (default)   [r] renew interval   [q] quit\n");
         }
         PendingKind::CaptureCommand {
@@ -712,7 +726,21 @@ fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Re
 }
 
 async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
-    let items = c.list_items(None).await.unwrap_or_default();
+    // Item-less picks of an agent with `restrict_requests` only offer in-scope items.
+    let scope_of = match &p.kind {
+        PendingKind::PickItem { agent_id, .. } | PendingKind::Multi { agent_id, .. } => c
+            .list_agents()
+            .await
+            .ok()
+            .and_then(|a| a.into_iter().find(|x| x.id == *agent_id))
+            .filter(|a| a.restrict_requests)
+            .map(|a| a.id),
+        _ => None,
+    };
+    let items = c
+        .list_items_scoped(None, scope_of)
+        .await
+        .unwrap_or_default();
     let item = find_item(&items, &p).cloned();
     let renewing = matches!(
         &p.kind,
@@ -1368,6 +1396,8 @@ mod tests {
             code: "ABC234".into(),
             project: Some("/work/web".into()),
             agent_type: Some("codex".into()),
+            proposed_scope: Vec::new(),
+            proposed_unresolved: Vec::new(),
         };
         let s = render_request(&p, &st, None);
         assert!(

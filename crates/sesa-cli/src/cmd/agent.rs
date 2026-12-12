@@ -30,7 +30,13 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
     };
     let c = ctx.pairing_started(&a.name).await?;
     let (rid, code) = c
-        .pair_start_with_key(&a.name, key.as_ref().map(|(k, _)| k.public_key_b64()))
+        .pair_start_scoped(
+            &a.name,
+            key.as_ref().map(|(k, _)| k.public_key_b64()),
+            None,
+            None,
+            a.scope.clone(),
+        )
         .await?;
     eprintln!(
         "Pairing request {rid}\nCode: {code}\nWaiting for approval (`sesa approve`, or `sesa decide {rid} --approve`)..."

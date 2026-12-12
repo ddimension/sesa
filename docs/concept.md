@@ -36,6 +36,16 @@ Security behavior: the default action is "Deny", buttons become active only afte
 
 Approver channels: Tauri window, OS notification plus tray badge, `sesa approve` on the TTY, web UI. The approver role verifies the executable and signature of the GUI or CLI and requires its own approver secret.
 
+## Search scope and `list_items` (P2.13, ADR 0011)
+
+An agent normally names the item it needs or lets the user pick one (item-less request). To let it *find* items itself without seeing the whole vault, the user can assign it a **search scope**: a list of entries, freely mixed from instance (all its accounts), account, personal vault, organization, collection, folder and single item. The scope is stored locally in the daemon (not in Vaultwarden) with ids; names are resolved when shown.
+
+- Folders and collections are flat in Vaultwarden, nesting is by name with `/`. A folder/collection entry is **recursive** by default: it covers itself and every folder/collection of the same account/organization whose current name starts with `<name>/` (evaluated on every query, so new sub-levels and renames are followed). Per entry option "this level only".
+- MCP tool `list_items` returns **metadata only** (name, type, path, names of non-empty fields, attachment names and sizes, an `item_ref`; URI hosts only if the per-agent option "show URI hosts" is on; never notes, never values) and the agent then calls `request_access` with the `item_ref`. The approval flow is unchanged: the scope never grants access.
+- **No scope, no search**: `list_items` returns a clear error and the agent falls back to the item-less request where the user picks the item.
+- Per-agent switch "restrict requests to scope": requests for items outside the scope are denied at once (including the approver's picks, which only offer in-scope items).
+- Set on pairing (the agent may propose a scope with `sesa pair --scope`, the approver accepts or edits it), later on the Agents page or with `sesa agents scope ...`. Every `list_items` call is audited (query and count).
+
 ## Agent-created secrets and the inbox
 
 Agents can create credentials without seeing them (ADR [0009](adr/0009-agent-created-secrets-and-inbox.md)). The agent asks sesa to generate a value (password, passphrase, hex, base64, uuid; Bitwarden SDK generator) or to capture a command's output (masked from the agent), and names a NEW item (proposal incl. placement hints) or an EXISTING item and field. No approval is needed to create. The secret first lands in the **inbox**, the folder `sesa inbox` in the personal vault of the inbox account (`[inbox] account`): a real, durable Vaultwarden cipher; an existing target is not modified until an approver places it.

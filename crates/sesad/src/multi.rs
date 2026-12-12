@@ -98,6 +98,13 @@ impl Inner {
                         Ok(s) => s,
                         Err(e) => return backend_err(&e),
                     };
+                    if let Some(reason) = self
+                        .scope_denial_for(agent_id, &grant.item.item_ref.account, summary.id)
+                        .await
+                    {
+                        self.audit_denied(agent_id, caller, Some(&summary.name), &reason);
+                        return Response::AccessDenied { reason };
+                    }
                     resolved.push(Resolved::Handle {
                         grant: Box::new(grant),
                         backend: entry.backend,

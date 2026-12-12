@@ -541,6 +541,12 @@ impl SecretLine {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretFieldDoc {
     pub lines: Vec<SecretLine>,
+    /// Unknown `key: value` lines before the first block (e.g. a human `note: ...` below the
+    /// format line), preserved in order.
+    pub header_extra: Vec<(String, String)>,
+    /// The text carries a `format:` line with a major version this build does not know. Such
+    /// a field is never indexed or rewritten.
+    pub unsupported: bool,
 }
 
 fn one_line(s: &str) -> String {
@@ -554,7 +560,16 @@ fn one_line(s: &str) -> String {
 impl SecretFieldDoc {
     /// Lenient parser: blocks without a valid `<uuid>: <selector>` first line are skipped.
     pub fn parse(text: &str) -> Self {
+        if let crate::grant_field::TextFormat::Unsupported(_) =
+            crate::grant_field::text_format(text)
+        {
+            return Self {
+                unsupported: true,
+                ..Self::default()
+            };
+        }
         let mut lines: Vec<SecretLine> = Vec::new();
+        let mut header_extra: Vec<(String, String)> = Vec::new();
         let mut cur: Option<SecretLine> = None;
         for raw in text.lines() {
             let l = raw.trim();
@@ -575,7 +590,12 @@ impl SecretFieldDoc {
                 cur = Some(SecretLine::new(id, v));
                 continue;
             }
-            let Some(c) = cur.as_mut() else { continue };
+            let Some(c) = cur.as_mut() else {
+                if lines.is_empty() && k != "format" {
+                    header_extra.push((k.to_owned(), v.to_owned()));
+                }
+                continue;
+            };
             match k {
                 "created" => c.created = Some(v.to_owned()),
                 "purpose" => c.purpose = Some(v.to_owned()),
@@ -589,11 +609,23 @@ impl SecretFieldDoc {
         if let Some(c) = cur.take() {
             lines.push(c);
         }
-        Self { lines }
+        Self {
+            lines,
+            header_extra,
+            unsupported: false,
+        }
     }
 
+    /// Renders the field text: the format line, unknown header lines, then one block per secret.
     pub fn render(&self) -> String {
         let mut out = Vec::new();
+        let mut head = vec![crate::grant_field::FORMAT_LINE.to_owned()];
+        head.extend(
+            self.header_extra
+                .iter()
+                .map(|(k, v)| format!("{}: {}", one_line(k), one_line(v))),
+        );
+        out.push(head.join("\n"));
         for l in &self.lines {
             let mut b = vec![format!("{}: {}", l.id, one_line(&l.selector))];
             if let Some(c) = &l.created {
@@ -677,11 +709,30 @@ pub struct InboxMeta {
     pub target_account: Option<String>,
     /// Selector of the staged/new field (for kind `new`: `password`, `field:x`, ...).
     pub field: String,
+    /// Unknown `key: value` lines (e.g. added by a human), preserved in order.
+    pub extra: Vec<(String, String)>,
 }
+
+const INBOX_KEYS: [&str; 13] = [
+    "format",
+    "kind",
+    "secret",
+    "agent",
+    "agent_name",
+    "field",
+    "target_account",
+    "target_item",
+    "target_field",
+    "hint_account",
+    "hint_org",
+    "hint_collections",
+    "hint_folder",
+];
 
 impl InboxMeta {
     pub fn render(&self) -> String {
         let mut v: Vec<(String, String)> = vec![
+            ("format".into(), crate::grant_field::FORMAT_VALUE.into()),
             (
                 "kind".into(),
                 match self.kind {
@@ -721,14 +772,27 @@ impl InboxMeta {
         if let Some(x) = &self.hints.folder {
             v.push(("hint_folder".into(), x.clone()));
         }
+        v.extend(self.extra.iter().cloned());
         v.into_iter()
-            .map(|(k, x)| format!("{k}: {}", one_line(&x)))
+            .map(|(k, x)| format!("{}: {}", one_line(&k), one_line(&x)))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
     /// Parses the field; `None` if mandatory keys are missing.
     pub fn parse(text: &str) -> Option<Self> {
+        if matches!(
+            crate::grant_field::text_format(text),
+            crate::grant_field::TextFormat::Unsupported(_)
+        ) {
+            return None;
+        }
+        let extra: Vec<(String, String)> = text
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .filter(|(k, _)| !INBOX_KEYS.contains(&k.as_str()))
+            .collect();
         let map: std::collections::HashMap<&str, &str> = text
             .lines()
             .filter_map(|l| l.split_once(':'))
@@ -761,6 +825,7 @@ impl InboxMeta {
             target_field: get("target_field"),
             target_account: get("target_account"),
             field: get("field").unwrap_or_else(|| "password".into()),
+            extra,
         })
     }
 }
@@ -965,8 +1030,40 @@ mod tests {
             target_field: Some("password".into()),
             target_account: Some("alice".into()),
             field: "field:value".into(),
+            extra: vec![("note".into(), "added by a human".into())],
         };
-        assert_eq!(InboxMeta::parse(&m.render()).unwrap(), m);
+        let text = m.render();
+        assert!(text.starts_with("format: sesa/1\nkind: existing"), "{text}");
+        assert!(text.ends_with("note: added by a human"));
+        assert_eq!(InboxMeta::parse(&text).unwrap(), m);
         assert!(InboxMeta::parse("kind: new").is_none());
+        // Legacy v0 (no format line) is accepted; an unknown major version is not.
+        let legacy = text.replace("format: sesa/1\n", "");
+        assert_eq!(InboxMeta::parse(&legacy).unwrap(), m);
+        assert!(InboxMeta::parse(&text.replace("sesa/1", "sesa/2")).is_none());
+    }
+
+    #[test]
+    fn secret_field_format_line_and_unknown_keys() {
+        let id = SecretId::new();
+        let mut d = SecretFieldDoc::default();
+        d.header_extra.push(("note".into(), "keep me".into()));
+        let mut l = SecretLine::new(id, "password");
+        l.extra.push(("custom".into(), "x".into()));
+        d.upsert(l);
+        let text = d.render();
+        assert!(
+            text.starts_with("format: sesa/1\nnote: keep me\n\n"),
+            "{text}"
+        );
+        let p = SecretFieldDoc::parse(&text);
+        assert_eq!(p, d);
+        assert_eq!(p.render(), text);
+        // Legacy (no format line) parses; unknown major is flagged and yields no lines.
+        let legacy = SecretFieldDoc::parse(&format!("{id}: password"));
+        assert_eq!(legacy.lines.len(), 1);
+        assert!(legacy.render().starts_with("format: sesa/1"));
+        let newer = SecretFieldDoc::parse(&text.replace("sesa/1", "sesa/2"));
+        assert!(newer.unsupported && newer.is_empty());
     }
 }

@@ -73,7 +73,7 @@ Notes: Vaultwarden rate-limits token requests (burst 10, refill 1 per minute); o
 2. `sesa login alice --password-stdin`; `sesa login bob --password-stdin` (master password on line 1, the TOTP code on line 2; the script computes the code from `VW_BOB_TOTP_SECRET` with coreutils only); `sesa status`.
 3. `sesa pair` (default: Ed25519 key, key file 0600) + headless approval (`pending --json`/`decide`); later steps authenticate with `SESA_AGENT` / `sesa mcp --agent`. The mirror probe matches the exact agent id (`SESA_PROBE_AGENT_ID`), so leftover fields of earlier runs cannot produce a false pass.
 4. `sesa run` on alice's `DB prod (test)` and on bob's `Service API (test)` (full reference `vw://vw-plain/bob/...`) with approval; output masked, exit 0.
-5. Grant mirror: the ignored test `probe_grant_mirror` (`crates/sesa-backend-sdk/tests/testenv.rs`) waits until `agent_e2e-agent_<uuid>` on `DB prod (test)` shows `status: active`, after `sesa revoke` `status: revoked`.
+5. Grant mirror: the ignored test `probe_grant_mirror` (`crates/sesa-backend-sdk/tests/testenv.rs`) waits until a per-grant field `agent_e2e-agent_<grant uuid>` (first line `format: sesa/1`, `agent: <agent id>`) on `DB prod (test)` shows `status: active`, after `sesa revoke` `status: revoked`.
 6. MCP: `sesa mcp` via a FIFO, `initialize` + `tools/call run_with_secrets` (approved with `decide`); the reply contains no secret value.
 7. `sesa lock`, daemon stopped, log scanned for secrets.
 

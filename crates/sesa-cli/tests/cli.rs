@@ -718,6 +718,7 @@ async fn mcp_server_never_leaks_values() {
         [
             "pair_project",
             "list_access",
+            "list_items",
             "request_access",
             "create_secret",
             "run_with_secrets"
@@ -907,6 +908,146 @@ async fn mcp_without_token_tells_the_user_to_pair() {
         .await;
     assert_eq!(m.recv().await["result"]["isError"], true);
     drop(m.stdin.take());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_scope_cli_and_mcp_list_items() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+
+    // No scope: a clear error, no results.
+    m.call(1, "list_items", serde_json::json!({"query": "demo"}))
+        .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let txt = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt.contains("no search scope assigned"), "{txt}");
+
+    // CLI: add, list, options, remove, clear.
+    let o = env
+        .out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = env.out(&["agents", "scope", "list", "mcp-test"]).await;
+    let l = text(&o.stdout);
+    assert!(l.contains("vault:alice/personal"), "{l}");
+    assert!(l.contains("show_uri_hosts: off") && l.contains("restrict_requests: off"));
+    let o = env
+        .out(&[
+            "agents",
+            "set",
+            "mcp-test",
+            "--show-uri-hosts",
+            "on",
+            "--restrict-requests",
+            "on",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let l = text(
+        &env.out(&["agents", "scope", "list", "mcp-test"])
+            .await
+            .stdout,
+    );
+    assert!(
+        l.contains("show_uri_hosts: on") && l.contains("restrict_requests: on"),
+        "{l}"
+    );
+    let o = env
+        .out(&["agents", "scope", "add", "mcp-test", "folder:alice/Nope"])
+        .await;
+    assert!(!o.status.success());
+
+    // MCP: metadata only, ref usable in request_access.
+    m.call(2, "list_items", serde_json::json!({"query": "demo"}))
+        .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    for s in secrets::ALL {
+        assert!(!r.to_string().contains(s), "leaked a value");
+    }
+    let items = r["result"]["structuredContent"]["items"]
+        .as_array()
+        .unwrap();
+    let demo = items
+        .iter()
+        .find(|i| i["name"] == "demo-login")
+        .expect("demo-login");
+    assert!(demo["path"].as_str().unwrap().contains("Personal vault"));
+    let iref = demo["item_ref"].as_str().unwrap().to_owned();
+    m.call(
+        3,
+        "request_access",
+        serde_json::json!({"item": iref, "mapping": "DB_PASS=password", "reason": "scope test"}),
+    )
+    .await;
+    env.approve_next(&["--duration", "once"]).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["status"], "granted", "{r}");
+
+    // restrict_requests: an item outside the scope is refused at once.
+    m.call(
+        4,
+        "request_access",
+        serde_json::json!({"item": "vw://home/alice/org/some-org-item", "mapping": "X=password", "reason": "outside"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_ne!(r["result"]["structuredContent"]["status"], "granted", "{r}");
+
+    let o = env
+        .out(&[
+            "agents",
+            "scope",
+            "remove",
+            "mcp-test",
+            "vault:alice/personal",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = env.out(&["agents", "scope", "clear", "mcp-test"]).await;
+    assert!(o.status.success());
+    m.call(5, "list_items", serde_json::json!({})).await;
+    assert_eq!(m.recv().await["result"]["isError"], true);
+    drop(m.stdin.take());
+
+    // `sesa pair --scope` proposes, `sesa approve` accepts the proposal (or --no-scope drops it).
+    let t2 = env.dir.path().join("p2.token");
+    let mut pair = env
+        .cmd(&[
+            "pair",
+            "--name",
+            "scoped",
+            "--bearer",
+            "--token-file",
+            t2.to_str().unwrap(),
+            "--scope",
+            "vault:alice/personal",
+        ])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let c = env.approver().await;
+    let pend = loop {
+        if let Some(p) = c.list_pending().await.unwrap().first() {
+            break p.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let sesa_client::proto::PendingKind::Pairing { proposed_scope, .. } = &pend.kind else {
+        panic!()
+    };
+    assert_eq!(proposed_scope.len(), 1);
+    let o = env
+        .out(&["decide", &pend.id.to_string(), "--approve"])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    tokio::task::spawn_blocking(move || pair.wait().unwrap())
+        .await
+        .unwrap();
+    let l = text(&env.out(&["agents", "scope", "list", "scoped"]).await.stdout);
+    assert!(l.contains("vault:alice/personal"), "{l}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

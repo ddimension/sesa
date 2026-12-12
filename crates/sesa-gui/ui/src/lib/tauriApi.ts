@@ -16,7 +16,13 @@ export class TauriApi implements Api {
   decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
     invoke<void>('decide', { input, confirmReveal });
   auditTail = (n: number) => invoke<Awaited<ReturnType<Api['auditTail']>>>('audit_tail', { n });
-  listItems = (account?: string) => invoke<Awaited<ReturnType<Api['listItems']>>>('list_items', { account: account ?? null });
+  listItems = (account?: string, scopeOf?: string) =>
+    invoke<Awaited<ReturnType<Api['listItems']>>>('list_items', { account: account ?? null, scopeOf: scopeOf ?? null });
+  scopeCatalog = () => invoke<Awaited<ReturnType<Api['scopeCatalog']>>>('scope_catalog');
+  scopePreview = (entries: Parameters<Api['scopePreview']>[0], limit?: number) =>
+    invoke<Awaited<ReturnType<Api['scopePreview']>>>('scope_preview', { entries, limit: limit ?? null });
+  agentSetScope = (agentId: string, entries?: Parameters<Api['agentSetScope']>[1], showUriHosts?: boolean, restrictRequests?: boolean) =>
+    invoke<void>('agent_set_scope', { agentId, entries: entries ?? null, showUriHosts: showUriHosts ?? null, restrictRequests: restrictRequests ?? null });
   lock = (account?: string) => invoke<void>('lock', { account: account ?? null });
   mappingBuild = (entries: Parameters<Api['mappingBuild']>[0]) => invoke<string>('mapping_build', { entries });
   mappingSuggest = (prefix: string, selectors: string[]) =>

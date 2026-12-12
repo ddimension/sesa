@@ -55,6 +55,7 @@ async fn pair_request(d: &Daemon) {
             public_key: None,
             project: None,
             agent_type: None,
+            scope: Vec::new(),
         })
         .await;
     assert!(matches!(r, Response::PairPending { .. }), "{r:?}");

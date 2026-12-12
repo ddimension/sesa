@@ -664,8 +664,9 @@ async fn alice_sso_login() {
 }
 
 /// Used by `scripts/e2e-testenv.sh`: waits until the item `SESA_PROBE_ITEM` of alice carries an
-/// `agent_<SESA_PROBE_AGENT>_<uuid>` field whose text contains `status: <SESA_PROBE_STATUS>`.
-/// Prints field names and the status only. Timeout `SESA_PROBE_TIMEOUT` seconds (default 30).
+/// per-grant field `agent_<SESA_PROBE_AGENT>_<grant uuid>` whose text starts with
+/// `format: sesa/1`, names the agent (`agent: <SESA_PROBE_AGENT_ID>`, when set) and contains
+/// `status: <SESA_PROBE_STATUS>`. Prints field names and the status only. Timeout `SESA_PROBE_TIMEOUT` seconds (default 30).
 #[tokio::test]
 #[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
 async fn probe_grant_mirror() {
@@ -692,11 +693,13 @@ async fn probe_grant_mirror() {
         ..Default::default()
     };
     probe_login(&a, &ui).await;
-    // With SESA_PROBE_AGENT_ID only this agent's field matches (ignores leftovers of earlier runs).
-    let prefix = match std::env::var("SESA_PROBE_AGENT_ID") {
-        Ok(id) if !id.is_empty() => format!("agent_{agent}_{id}"),
-        _ => format!("agent_{agent}_"),
-    };
+    // With SESA_PROBE_AGENT_ID only this agent's fields match (ignores leftovers of earlier
+    // runs): the value carries an `agent: <uuid>` line.
+    let prefix = format!("agent_{agent}_");
+    let agent_line = std::env::var("SESA_PROBE_AGENT_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("agent: {id}"));
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
     loop {
         a.sync().await.unwrap();
@@ -713,7 +716,14 @@ async fn probe_grant_mirror() {
             .await
             .unwrap()
             .into_iter()
-            .find(|(n, v)| n.starts_with(&prefix) && v.contains(&format!("status: {want}")));
+            .find(|(n, v)| {
+                n.starts_with(&prefix)
+                    && v.starts_with("format: sesa/1\n")
+                    && agent_line
+                        .as_ref()
+                        .is_none_or(|l| v.lines().any(|x| x == l))
+                    && v.lines().any(|x| x == format!("status: {want}"))
+            });
         if let Some((n, _)) = hit {
             println!("PROBE-OK field {n} has status {want}");
             return;

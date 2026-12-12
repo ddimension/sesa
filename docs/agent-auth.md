@@ -21,6 +21,10 @@ Modular via the trait `AgentAuthenticator`. Several methods can be combined (e.g
 3. Phase 3: SSH signature.
 4. Phase 4: OIDC workload identity, mTLS/SPIFFE, MCP OAuth, delegation.
 
+## Search scope per agent (P2.13, ADR 0011)
+
+Besides its identity (token or key) and bindings, an agent record carries a **search scope** (entries + options `show_uri_hosts`, `restrict_requests_to_scope`). It decides what `list_items` may show and, with `restrict_requests_to_scope`, which items can be requested at all. It is stored in the daemon database only and can be changed by approvers only (`SetAgentScope`); an agent cannot widen its own scope. Pairing: `sesa pair --scope ENTRY` (repeatable) sends the proposal with `PairStart.scope`; the pairing approval shows it (resolved names, unresolvable entries listed separately) and the approver accepts it (default for `sesa decide`/`approve` of a pairing), replaces it (`--scope`, GUI picker) or drops it (`--no-scope`). Entry syntax and behavior: [cli.md](cli.md#search-scope-of-agents) and [ADR 0011](adr/0011-agent-search-scope.md).
+
 ## Ed25519 proof-of-possession (implemented, P2.3a)
 
 `sesa pair --name N` creates a key pair by default (`--bearer` keeps the old bearer token). The daemon stores only the **public key** in the agent record (`auth = ed25519`); no bearer secret exists for such an agent (the hash column holds the hash of a random token that was never handed out).

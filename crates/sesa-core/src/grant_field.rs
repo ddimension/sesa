@@ -1,4 +1,7 @@
-//! Grant mirror field in Vaultwarden items (`agent_<name>_<uuid>`); see
+//! Grant mirror fields in Vaultwarden items: one text field per grant, named
+//! `agent_<name>_<grant uuid>`, whose value starts with `format: sesa/1` (older versions wrote
+//! one field per agent and item, `agent_<name>_<agent uuid>`, with one block per grant, and no
+//! format line: *legacy v0*, still read and migrated on the next write). See
 //! `docs/grant-field-format.md`.
 
 use std::fmt;
@@ -9,10 +12,77 @@ use crate::GRANT_FIELD_PREFIX;
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AgentId, GrantId};
 use crate::model::{Agent, Grant, GrantStatus};
+use uuid::Uuid;
 
 /// Maximum length of the normalized display name in the field name.
 pub const MAX_NAME_LEN: usize = 32;
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M%:z";
+
+/// First line of every field written by sesa (`format: sesa/1`).
+pub const FORMAT_LINE: &str = "format: sesa/1";
+/// Value of the `format` key.
+pub const FORMAT_VALUE: &str = "sesa/1";
+/// Highest format major version this build reads and writes.
+pub const SUPPORTED_MAJOR: u32 = 1;
+/// Longest field value (characters) the mirror writes; Bitwarden limits custom field values
+/// to about 5,000 encrypted characters. Long `reason` texts are truncated with an ellipsis.
+pub const MAX_VALUE_CHARS: usize = 4_400;
+
+/// Format version of a sesa-written text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextFormat {
+    /// No `format:` line: written by an older version (v0), accepted.
+    Legacy,
+    /// `format: sesa/1`.
+    Current,
+    /// A major version this build does not know (the raw value). Never treated as a
+    /// revocation, never rewritten.
+    Unsupported(String),
+}
+
+/// Reads the format line (the first non-blank line) of a field text.
+pub fn text_format(text: &str) -> TextFormat {
+    let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return TextFormat::Legacy;
+    };
+    let Some((k, v)) = first.split_once(':') else {
+        return TextFormat::Legacy;
+    };
+    if k.trim() != "format" {
+        return TextFormat::Legacy;
+    }
+    let v = v.trim();
+    let major = v
+        .strip_prefix("sesa/")
+        .and_then(|r| r.split('.').next())
+        .and_then(|m| m.parse::<u32>().ok());
+    match major {
+        Some(SUPPORTED_MAJOR) => TextFormat::Current,
+        _ => TextFormat::Unsupported(v.to_owned()),
+    }
+}
+
+/// Keys written by sesa in this order; every other key is preserved after them.
+const KNOWN_KEYS: [&str; 18] = [
+    "format",
+    "grant",
+    "agent",
+    "agent_name",
+    "reason",
+    "fields",
+    "granted",
+    "expires",
+    "renew",
+    "auth",
+    "output",
+    "command",
+    "last_renew",
+    "last_access",
+    "project",
+    "updated",
+    "host",
+    "status",
+];
 
 /// Error parsing a mirror field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -49,12 +119,76 @@ pub fn normalize_name(display_name: &str) -> String {
     }
 }
 
-/// Field name for an agent: `agent_<name>_<uuid>`.
+/// Legacy (v0) field name of an agent: `agent_<name>_<agent uuid>`.
 pub fn field_name(display_name: &str, agent_id: AgentId) -> String {
     format!(
         "{GRANT_FIELD_PREFIX}{}_{agent_id}",
         normalize_name(display_name)
     )
+}
+
+/// Field name of a grant: `agent_<name>_<grant uuid>`.
+pub fn grant_field_name(display_name: &str, grant_id: GrantId) -> String {
+    format!(
+        "{GRANT_FIELD_PREFIX}{}_{grant_id}",
+        normalize_name(display_name)
+    )
+}
+
+/// Splits `agent_<name>_<uuid>` into the name and the UUID suffix (a grant id in the current
+/// format, an agent id in the legacy one; the content tells which, see [`classify_field`]).
+pub fn parse_field_suffix(field: &str) -> Option<(String, Uuid)> {
+    let rest = field.strip_prefix(GRANT_FIELD_PREFIX)?;
+    let (name, id) = rest.rsplit_once('_')?;
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_owned(), Uuid::parse_str(id).ok()?))
+}
+
+/// What an `agent_*` field of an item is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldClass {
+    /// Current format: exactly one grant whose id is the name suffix.
+    PerGrant {
+        grant: GrantId,
+        agent: Option<AgentId>,
+    },
+    /// Legacy v0: one field per agent (suffix = agent id), possibly several blocks.
+    Legacy { agent: AgentId },
+    /// Unknown format version or malformed; never a revocation, never rewritten.
+    Unreadable,
+    /// Not a sesa grant field name.
+    Foreign,
+}
+
+/// Classifies a field by name and content.
+pub fn classify_field(name: &str, value: &str) -> FieldClass {
+    let Some((_, suffix)) = parse_field_suffix(name) else {
+        return FieldClass::Foreign;
+    };
+    match text_format(value) {
+        TextFormat::Unsupported(_) => FieldClass::Unreadable,
+        TextFormat::Legacy => FieldClass::Legacy {
+            agent: AgentId::from_uuid(suffix),
+        },
+        TextFormat::Current => {
+            let Ok(doc) = GrantFieldDoc::parse(value) else {
+                return FieldClass::Unreadable;
+            };
+            match doc.blocks() {
+                [b] if b.get("grant").and_then(|g| g.parse::<GrantId>().ok())
+                    == Some(GrantId::from_uuid(suffix)) =>
+                {
+                    FieldClass::PerGrant {
+                        grant: GrantId::from_uuid(suffix),
+                        agent: b.get("agent").and_then(|a| a.parse().ok()),
+                    }
+                }
+                _ => FieldClass::Unreadable,
+            }
+        }
+    }
 }
 
 /// Splits a field name into the normalized name and the agent id.
@@ -110,6 +244,48 @@ impl GrantFieldValue {
 
     pub fn remove(&mut self, key: &str) {
         self.lines.retain(|(k, _)| k != key);
+    }
+
+    /// Sets the `format`, `agent` and `agent_name` lines (identity of the owning agent).
+    pub fn stamp(&mut self, agent: &Agent) {
+        self.set("format", FORMAT_VALUE);
+        self.set("agent", &agent.id.to_string());
+        self.set("agent_name", &agent.display_name);
+    }
+
+    /// Known keys first in canonical order, then all other keys in their original order.
+    pub fn normalize(&mut self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        let mut out = Vec::with_capacity(lines.len());
+        for k in KNOWN_KEYS {
+            if let Some(i) = lines.iter().position(|(x, _)| x == k) {
+                out.push(lines.remove(i));
+            }
+        }
+        out.extend(lines);
+        self.lines = out;
+    }
+
+    /// Shortens long values (`reason` first, then `command`, `project`, `fields`) with an
+    /// ellipsis until the rendered text has at most `max` characters. The local database keeps
+    /// the full texts.
+    pub fn fit(&mut self, max: usize) {
+        for key in ["reason", "command", "project", "fields"] {
+            let len = self.to_string().chars().count();
+            if len <= max {
+                return;
+            }
+            let excess = len - max;
+            if let Some((_, v)) = self.lines.iter_mut().find(|(k, _)| k == key) {
+                let vl = v.chars().count();
+                let keep = vl.saturating_sub(excess + 1);
+                if keep == 0 {
+                    *v = String::new();
+                } else {
+                    *v = v.chars().take(keep).collect::<String>() + "…";
+                }
+            }
+        }
     }
 
     pub fn lines(&self) -> &[(String, String)] {
@@ -169,6 +345,9 @@ impl GrantFieldValue {
             self.set("host", h);
         }
         self.set("status", &g.status.to_string());
+        self.stamp(a);
+        self.normalize();
+        self.fit(MAX_VALUE_CHARS);
     }
 
     /// Records an approver edit: `updated: <time> by <who>`.
@@ -248,7 +427,8 @@ impl GrantFieldDoc {
                 .split_once(':')
                 .ok_or_else(|| GrantFieldError::MalformedLine(l.to_owned()))?;
             let (k, v) = (k.trim(), v.trim());
-            if k == "grant" || blocks.is_empty() {
+            let has_grant = |b: &GrantFieldValue| b.lines.iter().any(|(x, _)| x == "grant");
+            if blocks.is_empty() || (k == "grant" && blocks.last().is_some_and(has_grant)) {
                 blocks.push(GrantFieldValue::default());
             }
             if let Some(b) = blocks.last_mut() {
@@ -266,7 +446,7 @@ impl GrantFieldDoc {
         self.blocks.is_empty()
     }
 
-    fn id_of(b: &GrantFieldValue) -> Option<GrantId> {
+    pub(crate) fn id_of(b: &GrantFieldValue) -> Option<GrantId> {
         b.get("grant").and_then(|g| g.parse().ok())
     }
 
@@ -370,15 +550,17 @@ pub struct MirrorView {
 /// Outcome of comparing a grant with the agent fields currently in the vault item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorCheck {
-    /// Block present and not revoked.
+    /// Field/block present and not revoked.
     Intact,
-    /// The whole field of the agent was deleted (a revocation of all its grants on the item).
+    /// The field of the grant was deleted (a revocation of this grant). For a legacy field:
+    /// the whole per-agent field was deleted (a revocation of all grants in it).
     FieldMissing,
-    /// The block of this grant was deleted from the field (a revocation of this grant).
+    /// Legacy only: the block of this grant was deleted from the per-agent field.
     BlockMissing,
-    /// `status: revoked` was set in the block (a revocation).
+    /// `status: revoked` was set (a revocation).
     StatusRevoked,
-    /// The field could not be parsed; do not revoke, surface a warning.
+    /// The field could not be parsed or has an unknown format version; do not revoke,
+    /// surface a warning.
     Unreadable,
 }
 
@@ -392,16 +574,44 @@ impl MirrorCheck {
     }
 }
 
+fn status_check(block: &GrantFieldValue) -> MirrorCheck {
+    match block.view() {
+        Err(_) => MirrorCheck::Unreadable,
+        Ok(v) if v.status == MirrorStatus::Revoked => MirrorCheck::StatusRevoked,
+        Ok(_) => MirrorCheck::Intact,
+    }
+}
+
 /// Detects reverse-direction revocation of `grant` from the item's `agent_*` fields
 /// (`(name, value)` pairs as returned by the backend).
+///
+/// The grant's own field (`agent_<name>_<grant id>`) wins; otherwise a legacy per-agent field
+/// (`agent_<name>_<agent id>`, no format line) is searched for the grant's block. The stored
+/// name may carry an older display name; only the UUID suffix and the content are authoritative.
 pub fn check_mirror(grant: &Grant, agent: &Agent, fields: &[(String, String)]) -> MirrorCheck {
-    // The stored name may carry an older display name; the agent id is authoritative.
-    let found = fields
-        .iter()
-        .find(|(n, _)| parse_field_name(n).is_some_and(|(_, id)| id == agent.id));
-    let Some((_, value)) = found else {
+    let with_suffix = |u: Uuid| {
+        fields
+            .iter()
+            .find(|(n, _)| parse_field_suffix(n).is_some_and(|(_, s)| s == u))
+    };
+    if let Some((n, v)) = with_suffix(grant.id.as_uuid()) {
+        return match classify_field(n, v) {
+            FieldClass::PerGrant { .. } => match GrantFieldDoc::parse(v) {
+                Ok(doc) => doc
+                    .blocks()
+                    .first()
+                    .map_or(MirrorCheck::Unreadable, status_check),
+                Err(_) => MirrorCheck::Unreadable,
+            },
+            _ => MirrorCheck::Unreadable,
+        };
+    }
+    let Some((n, value)) = with_suffix(agent.id.as_uuid()) else {
         return MirrorCheck::FieldMissing;
     };
+    if !matches!(classify_field(n, value), FieldClass::Legacy { .. }) {
+        return MirrorCheck::Unreadable;
+    }
     let Ok(doc) = GrantFieldDoc::parse(value) else {
         return MirrorCheck::Unreadable;
     };
@@ -414,11 +624,56 @@ pub fn check_mirror(grant: &Grant, agent: &Agent, fields: &[(String, String)]) -
             MirrorCheck::Unreadable
         };
     };
-    match block.view() {
-        Err(_) => MirrorCheck::Unreadable,
-        Ok(v) if v.status == MirrorStatus::Revoked => MirrorCheck::StatusRevoked,
-        Ok(_) => MirrorCheck::Intact,
+    status_check(block)
+}
+
+/// The blocks of a legacy per-agent field as ready-to-write per-grant values (identity lines
+/// added, unknown keys kept). Blocks without a readable `grant:` id are dropped.
+pub fn split_legacy(doc: &GrantFieldDoc, agent: &Agent) -> Vec<(GrantId, GrantFieldValue)> {
+    doc.blocks()
+        .iter()
+        .filter_map(|b| {
+            let id = GrantFieldDoc::id_of(b)?;
+            let mut v = b.clone();
+            v.stamp(agent);
+            v.normalize();
+            Some((id, v))
+        })
+        .collect()
+}
+
+/// Names of finished (revoked, expired, consumed) current-format grant fields of `agent` beyond
+/// the [`MAX_FINISHED_BLOCKS`] newest (by `granted`); `keep` is never listed.
+pub fn finished_to_prune(
+    fields: &[(String, String)],
+    agent: AgentId,
+    keep: GrantId,
+) -> Vec<String> {
+    let mut finished: Vec<(Option<DateTime<Utc>>, String)> = Vec::new();
+    for (n, v) in fields {
+        let FieldClass::PerGrant { grant, agent: a } = classify_field(n, v) else {
+            continue;
+        };
+        if grant == keep || a != Some(agent) {
+            continue;
+        }
+        let Ok(doc) = GrantFieldDoc::parse(v) else {
+            continue;
+        };
+        let Some(b) = doc.blocks().first() else {
+            continue;
+        };
+        if matches!(b.get("status"), Some("revoked" | "expired" | "consumed")) {
+            let at = b
+                .get("granted")
+                .and_then(|g| g.split(" by ").next())
+                .and_then(parse_time);
+            finished.push((at, n.clone()));
+        }
     }
+    finished.sort();
+    let drop = finished.len().saturating_sub(MAX_FINISHED_BLOCKS);
+    finished.into_iter().take(drop).map(|(_, n)| n).collect()
 }
 
 impl From<GrantStatus> for MirrorStatus {
@@ -643,11 +898,20 @@ mod tests {
         })
     }
 
+    /// A block as an old version (v0) wrote it: no format and identity lines.
+    fn legacy_block(a: &Agent, g: &Grant, off: FixedOffset) -> GrantFieldValue {
+        let mut v = block_text(a, g, off);
+        for k in ["format", "agent", "agent_name"] {
+            v.remove(k);
+        }
+        v
+    }
+
     #[test]
     fn revocation_detection() {
         let (a, g, off) = fixture();
         let name = field_name(&a.display_name, a.id);
-        let mk = |g: &Grant| block_text(&a, g, off).to_string();
+        let mk = |g: &Grant| legacy_block(&a, g, off).to_string();
         let ok = vec![(name.clone(), mk(&g))];
         assert_eq!(check_mirror(&g, &a, &ok), MirrorCheck::Intact);
         assert_eq!(check_mirror(&g, &a, &[]), MirrorCheck::FieldMissing);
@@ -683,14 +947,8 @@ mod tests {
         g3.id = GrantId::new();
         let mut doc = GrantFieldDoc::default();
         for g in [&g1, &g2, &g3] {
-            doc.block_mut(g.id).apply(&MirrorInput {
-                grant: g,
-                agent: &a,
-                host: Some("h"),
-                offset: off,
-                last_renew: None,
-                last_access_ctx: None,
-            });
+            let b = doc.block_mut(g.id);
+            *b = legacy_block(&a, g, off);
         }
         let text = doc.to_string();
         // blocks are separated by a blank line and each starts with its grant line
@@ -764,5 +1022,250 @@ mod tests {
         assert!(doc.block(g.id).is_some());
         assert!(doc.block(ids[0]).is_none());
         assert!(doc.block(*ids.last().unwrap()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    use crate::model::testutil::*;
+
+    fn off() -> FixedOffset {
+        FixedOffset::east_opt(3600).unwrap()
+    }
+
+    fn value(a: &Agent, g: &Grant) -> GrantFieldValue {
+        GrantFieldValue::from_grant(&MirrorInput {
+            grant: g,
+            agent: a,
+            host: Some("h"),
+            offset: off(),
+            last_renew: None,
+            last_access_ctx: None,
+        })
+    }
+
+    #[test]
+    fn grant_field_name_uses_grant_id_and_roundtrips() {
+        let a = agent(5);
+        let g = grant(&a, "A=password");
+        let n = grant_field_name(&a.display_name, g.id);
+        assert_eq!(n, format!("agent_claude-code_{}", g.id));
+        assert_eq!(
+            parse_field_suffix(&n),
+            Some(("claude-code".into(), g.id.as_uuid()))
+        );
+        let v = value(&a, &g).to_string();
+        assert!(v.starts_with("format: sesa/1\ngrant: "), "{v}");
+        assert!(v.contains(&format!("\nagent: {}\n", a.id)));
+        assert!(v.contains("\nagent_name: Claude Code\n"));
+        assert_eq!(
+            classify_field(&n, &v),
+            FieldClass::PerGrant {
+                grant: g.id,
+                agent: Some(a.id)
+            }
+        );
+        // roundtrip through parse
+        assert_eq!(GrantFieldValue::parse(&v).unwrap().to_string(), v);
+    }
+
+    #[test]
+    fn classify_legacy_and_ambiguous_names() {
+        let a = agent(5);
+        let g = grant(&a, "A=password");
+        let legacy_name = field_name(&a.display_name, a.id);
+        let mut lv = value(&a, &g);
+        for k in ["format", "agent", "agent_name"] {
+            lv.remove(k);
+        }
+        assert_eq!(
+            classify_field(&legacy_name, &lv.to_string()),
+            FieldClass::Legacy { agent: a.id }
+        );
+        // same name shape, but the content says per-grant -> the suffix must match the grant
+        let wrong = value(&a, &g).to_string();
+        assert_eq!(classify_field(&legacy_name, &wrong), FieldClass::Unreadable);
+        assert_eq!(classify_field("api_key", "x"), FieldClass::Foreign);
+    }
+
+    #[test]
+    fn per_grant_revoke_is_exact() {
+        let a = agent(5);
+        let g1 = grant(&a, "A=password");
+        let mut g2 = g1.clone();
+        g2.id = GrantId::new();
+        let f = |g: &Grant| {
+            (
+                grant_field_name(&a.display_name, g.id),
+                value(&a, g).to_string(),
+            )
+        };
+        let (f1, f2) = (f(&g1), f(&g2));
+        let both = vec![f1.clone(), f2.clone()];
+        assert_eq!(check_mirror(&g1, &a, &both), MirrorCheck::Intact);
+        assert_eq!(check_mirror(&g2, &a, &both), MirrorCheck::Intact);
+        // deleting the field of g1 revokes only g1
+        let only2 = vec![f2.clone()];
+        assert_eq!(check_mirror(&g1, &a, &only2), MirrorCheck::FieldMissing);
+        assert_eq!(check_mirror(&g2, &a, &only2), MirrorCheck::Intact);
+        // status: revoked in one field
+        let mut r = GrantFieldValue::parse(&f1.1).unwrap();
+        r.set("status", "revoked");
+        let edited = vec![(f1.0.clone(), r.to_string()), f2];
+        assert_eq!(check_mirror(&g1, &a, &edited), MirrorCheck::StatusRevoked);
+        assert_eq!(check_mirror(&g2, &a, &edited), MirrorCheck::Intact);
+        // a renamed field (older display name) still matches by suffix
+        let renamed = vec![(format!("agent_old-name_{}", g1.id), f1.1)];
+        assert_eq!(check_mirror(&g1, &a, &renamed), MirrorCheck::Intact);
+    }
+
+    #[test]
+    fn legacy_multi_block_is_read_and_split() {
+        let a = agent(5);
+        let g1 = grant(&a, "A=password");
+        let mut g2 = g1.clone();
+        g2.id = GrantId::new();
+        let mut doc = GrantFieldDoc::default();
+        for g in [&g1, &g2] {
+            let mut v = value(&a, g);
+            for k in ["format", "agent", "agent_name"] {
+                v.remove(k);
+            }
+            v.set("note", "human added");
+            *doc.block_mut(g.id) = v;
+        }
+        let name = field_name(&a.display_name, a.id);
+        let fields = vec![(name.clone(), doc.to_string())];
+        assert_eq!(check_mirror(&g1, &a, &fields), MirrorCheck::Intact);
+        assert_eq!(check_mirror(&g2, &a, &fields), MirrorCheck::Intact);
+        // deleting the legacy field revokes all grants in it
+        assert_eq!(check_mirror(&g1, &a, &[]), MirrorCheck::FieldMissing);
+        let parts = split_legacy(&GrantFieldDoc::parse(&doc.to_string()).unwrap(), &a);
+        assert_eq!(parts.len(), 2);
+        for (id, v) in &parts {
+            let t = v.to_string();
+            assert!(t.starts_with("format: sesa/1\ngrant: "), "{t}");
+            assert!(t.contains(&format!("\nagent: {}\n", a.id)));
+            // the unknown key survives, after the known keys
+            assert!(t.ends_with("note: human added"), "{t}");
+            let n = grant_field_name(&a.display_name, *id);
+            assert!(matches!(
+                classify_field(&n, &t),
+                FieldClass::PerGrant { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn unknown_keys_survive_rewrite_in_order() {
+        let a = agent(5);
+        let mut g = grant(&a, "A=password");
+        let mut v = value(&a, &g);
+        v.set("zeta", "1");
+        v.set("alpha", "2");
+        let mut text = v.to_string();
+        // a human puts a key in the middle
+        text = text.replace("status: active", "note: hello\nstatus: active");
+        let mut parsed = GrantFieldValue::parse(&text).unwrap();
+        g.status = GrantStatus::Revoked;
+        parsed.apply(&MirrorInput {
+            grant: &g,
+            agent: &a,
+            host: Some("h"),
+            offset: off(),
+            last_renew: None,
+            last_access_ctx: None,
+        });
+        let out = parsed.to_string();
+        assert!(out.contains("status: revoked"));
+        let tail: Vec<&str> = out.lines().rev().take(3).collect();
+        assert_eq!(tail, ["alpha: 2", "zeta: 1", "note: hello"]);
+        // known keys come first
+        assert!(out.find("status:").unwrap() < out.find("note:").unwrap());
+    }
+
+    #[test]
+    fn size_cap_truncates_reason_only_in_the_mirror() {
+        let a = agent(5);
+        let mut g = grant(&a, "A=password");
+        g.reason = "x".repeat(20_000);
+        let v = value(&a, &g);
+        let t = v.to_string();
+        assert!(
+            t.chars().count() <= MAX_VALUE_CHARS,
+            "{}",
+            t.chars().count()
+        );
+        const { assert!(MAX_VALUE_CHARS < 4_500) };
+        assert!(v.get("reason").unwrap().ends_with('…'));
+        assert_eq!(g.reason.len(), 20_000, "the grant keeps the full reason");
+        // still readable
+        assert!(GrantFieldValue::parse(&t).unwrap().view().is_ok());
+        // a short reason is untouched
+        g.reason = "short".into();
+        assert_eq!(value(&a, &g).get("reason"), Some("short"));
+    }
+
+    #[test]
+    fn format_versions() {
+        assert_eq!(text_format("grant: x"), TextFormat::Legacy);
+        assert_eq!(text_format(""), TextFormat::Legacy);
+        assert_eq!(text_format("format: sesa/1\ngrant: x"), TextFormat::Current);
+        assert_eq!(
+            text_format("format: sesa/1.4\ngrant: x"),
+            TextFormat::Current
+        );
+        assert!(matches!(
+            text_format("format: sesa/2\ngrant: x"),
+            TextFormat::Unsupported(_)
+        ));
+        assert!(matches!(
+            text_format("format: other\n"),
+            TextFormat::Unsupported(_)
+        ));
+        // an unknown major version is never a revocation
+        let a = agent(5);
+        let g = grant(&a, "A=password");
+        let n = grant_field_name(&a.display_name, g.id);
+        let newer = value(&a, &g).to_string().replace("sesa/1", "sesa/2");
+        assert_eq!(
+            check_mirror(&g, &a, &[(n.clone(), newer.clone())]),
+            MirrorCheck::Unreadable
+        );
+        assert_eq!(classify_field(&n, &newer), FieldClass::Unreadable);
+        let ln = field_name(&a.display_name, a.id);
+        assert_eq!(
+            check_mirror(&g, &a, &[(ln, newer)]),
+            MirrorCheck::Unreadable
+        );
+    }
+
+    #[test]
+    fn finished_fields_beyond_five_are_listed_for_pruning() {
+        let a = agent(5);
+        let keep = grant(&a, "A=password");
+        let mut fields = Vec::new();
+        let mut oldest = None;
+        for i in 0..(MAX_FINISHED_BLOCKS + 2) {
+            let mut x = keep.clone();
+            x.id = GrantId::new();
+            x.status = GrantStatus::Revoked;
+            x.granted_at = t(i64::try_from(i).unwrap());
+            let n = grant_field_name(&a.display_name, x.id);
+            if i == 0 {
+                oldest = Some(n.clone());
+            }
+            fields.push((n, value(&a, &x).to_string()));
+        }
+        let mut active = keep.clone();
+        active.id = GrantId::new();
+        fields.push((
+            grant_field_name(&a.display_name, active.id),
+            value(&a, &active).to_string(),
+        ));
+        let drop = finished_to_prune(&fields, a.id, keep.id);
+        assert_eq!(drop.len(), 2);
+        assert!(drop.contains(&oldest.unwrap()));
     }
 }

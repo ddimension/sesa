@@ -265,6 +265,9 @@ impl Inner {
                 .map_err(|e| bad(format!("invalid item reference: {e}")))?,
         };
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
+        if let Some(reason) = self.scope_denial_for(agent_id, &account, summary.id).await {
+            return Err(Response::AccessDenied { reason });
+        }
         let mapping = Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
             .map_err(|e| bad(format!("invalid mapping: {e}")))?;
         // Fail early (before any approval prompt) if a requested field is not usable on the item.
@@ -492,6 +495,14 @@ impl Inner {
                 return rejected(code);
             }
         };
+        if let ItemKey::Id(item_id) = &grant.item.item_ref.item
+            && let Some(reason) = self
+                .scope_denial_for(agent_id, &grant.item.item_ref.account, *item_id)
+                .await
+        {
+            self.audit_denied(agent_id, caller, Some(&grant.item.display_name), &reason);
+            return Response::AccessDenied { reason };
+        }
         let entry = self.accounts.get(&grant.item.item_ref.account);
         let unlocked = match &entry {
             Some(e) => e.backend.status().await == BackendStatus::Unlocked,
@@ -673,6 +684,15 @@ impl Inner {
         }
         if cfg.policy.require_reason && reason.trim().is_empty() {
             return Err(deny(DenyReason::ReasonRequired));
+        }
+        if let Some(agent) = self.store.agent(agent_id).ok().flatten()
+            && agent.scope.restrict_requests_to_scope
+            && agent.scope.is_empty()
+        {
+            let reason =
+                "restrict requests to scope is on and the agent has no search scope".to_owned();
+            self.audit_denied(agent_id, caller, None, &reason);
+            return Err(Response::AccessDenied { reason });
         }
         // The approver can only pick from unlocked accounts.
         let mut any_unlocked = false;

@@ -23,7 +23,8 @@ pub mod valuefile;
 pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds};
 pub use client::{
     AccessOutcome, AccessParams, CaptureApproval, Client, CreateGrantParams, CreateSecretParams,
-    CreatedSecret, DecideParams, LoginStream, PairOutcome, ResponseStream,
+    CreatedSecret, DecideParams, LoginStream, PairOutcome, ResponseStream, SearchPage,
+    SearchParams,
 };
 pub use error::{Error, Result};
 pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};

@@ -312,7 +312,9 @@ async fn existing_item_untouched_until_place() {
     );
     assert_eq!(stored(&b, target, &FieldSelector::Password), staged);
     assert_eq!(b.password_history_len(target), 1);
-    let doc = SecretFieldDoc::parse(&b.custom_value(target, "sesa_secret_id").unwrap());
+    let text = b.custom_value(target, "sesa_secret_id").unwrap();
+    assert!(text.starts_with("format: sesa/1\n"), "{text}");
+    let doc = SecretFieldDoc::parse(&text);
     assert_eq!(doc.get(sid).unwrap().selector, "password");
     // staging cipher is gone for good
     assert_eq!(
@@ -912,6 +914,7 @@ async fn capture_command_once_denied_and_remembered() {
             extend_grant: None,
             item: None,
             groups: Default::default(),
+            scope: None,
         })
         .await;
     assert_eq!(r, Response::Ok);
@@ -1038,6 +1041,7 @@ async fn capture_command_needs_a_wildcard_free_command_or_a_pattern() {
         extend_grant: None,
         item: None,
         groups: Default::default(),
+        scope: None,
     };
     assert!(is_error(&ap.call(d.clone()).await, ErrorCode::BadRequest));
     if let Request::Decide {

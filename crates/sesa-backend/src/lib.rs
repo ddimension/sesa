@@ -176,6 +176,33 @@ pub struct ItemSummary {
     pub revision: DateTime<Utc>,
 }
 
+/// An attachment of an item (name and size only, never content).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentMeta {
+    pub name: String,
+    pub size: Option<u64>,
+}
+
+/// Metadata of an item for the agent search scope (ADR 0011): placement, names of non-empty
+/// fields, URIs (the daemon reduces them to hosts) and attachments. No values, no notes.
+/// `agent_*` / `sesa_*` fields are never listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemMeta {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: ItemKind,
+    /// Personal folder.
+    pub folder: Option<Uuid>,
+    /// Organization of an organization item.
+    pub org: Option<Uuid>,
+    pub collections: Vec<Uuid>,
+    /// Labels of the non-empty fields (`Username`, `Password`, custom field names, ...).
+    pub fields: Vec<String>,
+    /// Raw URIs; callers must reduce them to hosts before showing them to an agent.
+    pub uris: Vec<String>,
+    pub attachments: Vec<AttachmentMeta>,
+}
+
 /// Change notification of a backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
@@ -295,12 +322,37 @@ pub trait VaultBackend: Send + Sync {
     async fn upsert_text_field(&self, item_id: Uuid, name: &str, value: &str) -> Result<()>;
     /// Removes a custom field named `agent_*`.
     async fn remove_field(&self, item_id: Uuid, name: &str) -> Result<()>;
+    /// Applies several `agent_*` field changes (removals first, then upserts) in one cipher
+    /// update where the backend can (the grant mirror migration replaces one legacy field by
+    /// several per-grant fields). Missing fields to remove are ignored. The default applies
+    /// them one by one.
+    async fn write_agent_fields(
+        &self,
+        item_id: Uuid,
+        upserts: &[(String, String)],
+        removes: &[String],
+    ) -> Result<()> {
+        for n in removes {
+            match self.remove_field(item_id, n).await {
+                Ok(()) | Err(BackendError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for (n, v) in upserts {
+            self.upsert_text_field(item_id, n, v).await?;
+        }
+        Ok(())
+    }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent>;
 
     // ---- agent-created secrets and inbox (P2.7a); defaults: `Unsupported` ----
 
     /// All items with a `sesa_secret_id` or `sesa_inbox` field (from the decrypted cache).
     async fn meta_items(&self) -> Result<Vec<MetaItem>> {
+        Err(BackendError::Unsupported)
+    }
+    /// Metadata of all items for the agent search scope (no values). Default: `Unsupported`.
+    async fn list_item_meta(&self) -> Result<Vec<ItemMeta>> {
         Err(BackendError::Unsupported)
     }
     async fn list_folders(&self) -> Result<Vec<FolderInfo>> {

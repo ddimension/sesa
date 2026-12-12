@@ -145,6 +145,7 @@ impl H {
                 public_key: None,
                 project: None,
                 agent_type: None,
+                scope: Vec::new(),
             })
             .await
         else {
@@ -319,6 +320,7 @@ impl Client {
             extend_grant: None,
             item: None,
             groups: Default::default(),
+            scope: None,
         })
         .await
     }
@@ -344,6 +346,7 @@ impl Client {
                 extend_grant: None,
                 item: None,
                 groups: Default::default(),
+                scope: None,
             })
             .await;
         assert_eq!(r, Response::Ok);
@@ -467,6 +470,7 @@ impl Client {
             extend_grant: extend,
             item: item.map(str::to_owned),
             groups: Default::default(),
+            scope: None,
         })
         .await
     }

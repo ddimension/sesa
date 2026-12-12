@@ -14,7 +14,7 @@
  │                          ├─ backend-bwcli (fallback)   │
  │                          ├─ backend-native (optional)  │
  │                          └─ backend-mock (tests)       │
- │ GrantMirror: writes the field agent_<name>_<uuid>      │
+ │ GrantMirror: one field agent_<name>_<grant id> each    │
  └───────────────────────────────────────────────────────┘
 ```
 
@@ -75,7 +75,7 @@ Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-p
 | `access` | resolve `ItemRefInput` (default account, personal scope first, then all scopes), `Policy::evaluate`, serve values (`read_fields`, `*` expanded through the item descriptors), `apply_access`, audit, mirror job |
 | `broker` | pending requests (in memory), `Decide`, timeouts, pairing; waiters observe a `watch` channel per request |
 | `login` | `LoginStart` runs `login_and_unlock` with a channel-backed `LoginInteractor`; prompts are responses with the `LoginStart` request id on the approver connection, answered by `LoginInput` |
-| `mirror` | background task writing `agent_<name>_<uuid>` via `upsert_text_field`; backend watchers + 5 min check for the reverse direction |
+| `mirror` | background task writing one `agent_<name>_<grant id>` field per grant (`format: sesa/1`, migration of legacy per-agent fields) via `write_agent_fields`; backend watchers + 5 min check for the reverse direction |
 | `sweeper` | every 30 s: expire grants, report lapsed leases once, prune consumed grants (1 h after last use) and resolved approvals, requeue outstanding mirror writes |
 | `accounts` | `AccountManager` (one `Arc<dyn VaultBackend>` per account) and `BackendFactory`; `MockFactory` (feature `mock`); the SDK factory (feature `sdk`, P1.2) is a marked TODO |
 | `store` | SQLite `state_dir/sesa.db` (`schema_migrations`, `agents`, `grants`, `meta`); hashes and metadata only |

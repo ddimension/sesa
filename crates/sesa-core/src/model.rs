@@ -129,6 +129,9 @@ pub struct Agent {
     /// Agent type from the anchor process (`claude-code`, `codex`, ...).
     #[serde(default)]
     pub agent_type: Option<String>,
+    /// Search scope and its options (ADR 0011); absent in old records = no scope.
+    #[serde(default)]
+    pub scope: crate::scope::SearchScope,
 }
 
 /// Grant lifecycle state.
@@ -366,6 +369,10 @@ pub enum AuditKind {
     SecretPlaced,
     /// An approver discarded an inbox entry.
     SecretDiscarded,
+    /// An agent listed items inside its search scope (detail: query and count, no names).
+    ItemsListed,
+    /// An approver changed the search scope or its options of an agent.
+    ScopeChanged,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -432,6 +439,7 @@ pub(crate) mod testutil {
             auth: AgentAuthKind::BearerToken,
             project: None,
             agent_type: None,
+            scope: Default::default(),
         }
     }
 

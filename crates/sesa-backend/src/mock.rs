@@ -53,6 +53,8 @@ pub struct MockItem {
     pub collection_ids: Vec<Uuid>,
     /// Replaced password / hidden field values (password history).
     pub history: Vec<String>,
+    /// Attachment names and sizes.
+    pub attachments: Vec<(String, Option<u64>)>,
 }
 
 impl MockItem {
@@ -73,7 +75,28 @@ impl MockItem {
             org_id: None,
             collection_ids: Vec::new(),
             history: Vec::new(),
+            attachments: Vec::new(),
         }
+    }
+    /// Puts the item into a personal folder.
+    pub fn in_folder(mut self, folder: Uuid) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+    /// Puts the item into an organization (by id and name) and its collections; also sets the
+    /// matching `VaultScope`.
+    pub fn in_org(mut self, org: Uuid, org_name: &str, collections: &[Uuid]) -> Self {
+        self.scope = VaultScope::Org {
+            org: org_name.to_owned(),
+            collection: None,
+        };
+        self.org_id = Some(org);
+        self.collection_ids = collections.to_vec();
+        self
+    }
+    pub fn with_attachment(mut self, name: &str, size: u64) -> Self {
+        self.attachments.push((name.to_owned(), Some(size)));
+        self
     }
     pub fn in_scope(mut self, scope: VaultScope) -> Self {
         self.scope = scope;
@@ -726,6 +749,53 @@ impl VaultBackend for MockBackend {
                     secret_ids,
                     inbox,
                 })
+            })
+            .collect())
+    }
+
+    async fn list_item_meta(&self) -> Result<Vec<crate::ItemMeta>> {
+        let s = self.begin(Call::ListItems)?;
+        Ok(s.items
+            .iter()
+            .map(|(i, rev)| {
+                let sum = summarize(i, *rev);
+                // Organization by id, or by name from the item's scope.
+                let org = i.org_id.or_else(|| match &i.scope {
+                    VaultScope::Org { org, .. } => s
+                        .orgs
+                        .iter()
+                        .find(|o| o.name == *org || o.id.to_string() == *org)
+                        .map(|o| o.id),
+                    VaultScope::Personal => None,
+                });
+                crate::ItemMeta {
+                    id: i.id,
+                    name: i.name.clone(),
+                    kind: i.kind,
+                    folder: i.folder,
+                    org,
+                    collections: i.collection_ids.clone(),
+                    fields: sum
+                        .fields
+                        .iter()
+                        .filter(|f| !matches!(f.selector, FieldSelector::Uri(_)))
+                        .map(|f| f.label.clone())
+                        .collect(),
+                    uris: i
+                        .values
+                        .iter()
+                        .filter(|(sel, v)| matches!(sel, FieldSelector::Uri(_)) && !v.is_empty())
+                        .map(|(_, v)| v.clone())
+                        .collect(),
+                    attachments: i
+                        .attachments
+                        .iter()
+                        .map(|(name, size)| crate::AttachmentMeta {
+                            name: name.clone(),
+                            size: *size,
+                        })
+                        .collect(),
+                }
             })
             .collect())
     }

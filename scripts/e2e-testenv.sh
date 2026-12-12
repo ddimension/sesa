@@ -172,7 +172,7 @@ probe() {
     "$SESA_PROBE_EXE" --ignored --exact probe_grant_mirror --nocapture >"$W/probe.out" 2>&1
   grep -q 'PROBE-OK' "$W/probe.out" || { grep -E -A4 "panicked|PROBE-" "$W/probe.out" | cut -c1-300; return 1; }
 }
-check "mirror field agent_e2e-agent_<uuid> status: active" probe active
+check "mirror field agent_e2e-agent_<grant uuid> (format sesa/1) status: active" probe active
 
 
 # ---------------- sshpass / multi-item / render / pty (P2.6c) ----------------
@@ -349,6 +349,18 @@ S4="$(uuid_after 'secret_id:' <"$W/d.out")"
 check "discard an inbox entry" "$SESA" inbox discard "$S4" --yes
 check "discarded entry is gone from the vault (SDK read-back)" sprobe gone "$N3" "$S4"
 check "mcp output has no generated value" bash -c "! grep -qE '\"text\":\"[^\"]*pw=[A-Za-z0-9]{24}' '$W/mcp.out'"
+
+# 7d. agent search scope (P2.13): without a scope list_items fails; with a collection scope
+# (recursive) it lists the item placed above (metadata only, no values).
+mcp_send '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_items","arguments":{"query":"'"$N1"'"}}}'
+check "mcp list_items without scope: error naming the missing scope" bash -c "$(declare -f mcp_wait); W='$W'; mcp_wait 20 && grep '\"id\":20[,}]' '$W/mcp.out' | grep -q 'no search scope assigned'"
+check "agents scope add collection:alice/sesa-test-org/agents" "$SESA" agents scope add e2e-agent collection:alice/sesa-test-org/agents
+check "agents scope list shows the entry" bash -c "'$SESA' agents scope list e2e-agent | grep -q 'collection:alice/sesa-test-org/agents'"
+mcp_send '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"list_items","arguments":{"query":"'"$N1"'"}}}'
+check "mcp list_items with scope: item found with item_ref, no error" bash -c "$(declare -f mcp_wait mcp_result_ok); W='$W'; mcp_wait 21 && mcp_result_ok 21 && grep '\"id\":21[,}]' '$W/mcp.out' | grep -q 'item_ref' && grep '\"id\":21[,}]' '$W/mcp.out' | grep -q '$N1'"
+check "mcp list_items result: no values, no notes" bash -c "! grep '\"id\":21[,}]' '$W/mcp.out' | grep -qE 'pw=|hidden-dummy-token-1|bob-Dummy-pw-1|s3cret-Dummy-pw'"
+check "audit log has the items_listed entries" bash -c "'$SESA' log -n 50 | grep -q items_listed"
+check "agents scope clear" "$SESA" agents scope clear e2e-agent
 exec 3>&-
 
 # 8. revoke -> mirror shows revoked

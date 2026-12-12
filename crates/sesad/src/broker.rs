@@ -59,6 +59,8 @@ pub struct ApproverGrantOpts {
     pub item: Option<String>,
     /// Items chosen for an item-less request with several targets (one per group).
     pub groups: Vec<sesa_ipc::proto::PickGroup>,
+    /// Pairing: scope chosen by the approver (`None` = the agent's proposal).
+    pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
 }
 
 /// What the broker remembers about an access request.
@@ -144,6 +146,8 @@ pub enum EntryKind {
         public_key: Option<String>,
         project: Option<std::path::PathBuf>,
         agent_type: Option<String>,
+        /// Resolved scope proposal of the agent.
+        proposed_scope: Vec<sesa_core::scope::ScopeEntry>,
     },
 }
 
@@ -625,8 +629,10 @@ impl Inner {
         public_key: Option<String>,
         project: Option<std::path::PathBuf>,
         agent_type: Option<String>,
+        proposed: (Vec<sesa_ipc::proto::ScopeEntryInfo>, Vec<String>),
         caller: sesa_core::model::CallerContext,
     ) -> (RequestId, String) {
+        let (proposed_info, proposed_unresolved) = proposed;
         let now = self.clock.now();
         let id = RequestId::new();
         let code = pairing_code();
@@ -644,6 +650,8 @@ impl Inner {
                 code: code.clone(),
                 project: project.clone(),
                 agent_type: agent_type.clone(),
+                proposed_scope: proposed_info.clone(),
+                proposed_unresolved,
             },
         };
         self.broker.insert(
@@ -653,6 +661,7 @@ impl Inner {
                 public_key,
                 project,
                 agent_type,
+                proposed_scope: proposed_info.into_iter().map(|i| i.entry).collect(),
             },
         );
         let _ = self.events.send(Event::NewApprovalRequest {
@@ -754,6 +763,7 @@ impl Inner {
                 public_key,
                 project,
                 agent_type,
+                proposed_scope,
             } => {
                 let secs = renew_secs.unwrap_or(cfg.policy.default_renew_secs);
                 // Key pairing: the bearer hash belongs to a token that is generated and dropped,
@@ -778,6 +788,10 @@ impl Inner {
                     },
                     project: project.clone(),
                     agent_type: agent_type.clone(),
+                    scope: sesa_core::scope::SearchScope {
+                        entries: opts.scope.clone().unwrap_or_else(|| proposed_scope.clone()),
+                        ..Default::default()
+                    },
                     auth: match public_key {
                         Some(k) => AgentAuthKind::Ed25519 {
                             public_key: k.clone(),
@@ -791,9 +805,10 @@ impl Inner {
                 let mut ev = self.ev(AuditKind::AgentPaired);
                 ev.agent_id = Some(agent.id);
                 ev.detail = Some(format!(
-                    "name={} auth={}{}",
+                    "name={} auth={} scope_entries={}{}",
                     agent.display_name,
                     agent.auth.label(),
+                    agent.scope.entries.len(),
                     agent
                         .project
                         .as_ref()
@@ -1365,6 +1380,12 @@ impl Inner {
                 }
                 Err(r) => return Err(r),
             };
+            if let Some(why) = self
+                .scope_denial_for(p.agent_id, &account, summary.id)
+                .await
+            {
+                return Err(bad(why));
+            }
             let m = Mapping::parse_with_prefix(mapping, Some(&env_slug(&summary.name)))
                 .map_err(|e| bad(format!("invalid mapping: {e}")))?;
             if m.touches_agent_field() {

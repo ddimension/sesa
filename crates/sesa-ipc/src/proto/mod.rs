@@ -23,6 +23,7 @@ use sesa_core::model::{
     AccessMode, AuditEvent, Bindings, CallerContext, Grant, GrantKind, GrantStatus, OutputMode,
 };
 use sesa_core::policy::{ApprovalReason, GrantRejection};
+use sesa_core::scope::ScopeEntry;
 use sesa_core::secret::{
     CustomFieldSpec, GenSpec, InboxKind, NewItemSpec, PlacementHints, SecretOrigin, SecretSource,
     SecretTarget, UriSpec,
@@ -298,6 +299,77 @@ pub struct AgentInfo {
     pub project: Option<PathBuf>,
     #[serde(default)]
     pub agent_type: Option<String>,
+    /// Search scope entries (ids with resolved display names).
+    #[serde(default)]
+    pub scope: Vec<ScopeEntryInfo>,
+    /// `list_items` may show URI hosts.
+    #[serde(default)]
+    pub show_uri_hosts: bool,
+    /// Access requests outside the scope are denied.
+    #[serde(default)]
+    pub restrict_requests: bool,
+}
+
+/// A scope entry with the names it resolves to now (ADR 0011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeEntryInfo {
+    pub entry: ScopeEntry,
+    /// Human readable form in the entry syntax (`collection:alice/Org/Infra`), resolved with the
+    /// current names; falls back to ids when the target is unknown or its account locked.
+    pub display: String,
+    /// The target does not exist (any more) or could not be resolved.
+    #[serde(default)]
+    pub stale: bool,
+}
+
+/// One account of the scope catalog (picker data; metadata only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogAccount {
+    pub account: AccountId,
+    pub instance: InstanceId,
+    /// Locked accounts have no folders, collections and items.
+    pub unlocked: bool,
+    pub folders: Vec<sesa_backend::FolderInfo>,
+    pub orgs: Vec<sesa_backend::OrgInfo>,
+    pub collections: Vec<sesa_backend::CollectionInfo>,
+    pub items: Vec<CatalogItem>,
+}
+
+/// Item of the scope catalog: name and placement only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogItem {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: sesa_backend::ItemKind,
+    pub folder: Option<Uuid>,
+    pub org: Option<Uuid>,
+    pub collections: Vec<Uuid>,
+}
+
+/// One item of a scope preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopePreviewItem {
+    pub account: AccountId,
+    pub id: Uuid,
+    pub name: String,
+    /// `instance > account > vault/org > collection(s) or folder`.
+    pub path: String,
+}
+
+/// One hit of an agent's `search_items` (metadata only, see ADR 0011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// Reference to use in `request_access`.
+    pub item_ref: String,
+    pub name: String,
+    pub kind: sesa_backend::ItemKind,
+    pub path: String,
+    /// Names of the non-empty fields (never values).
+    pub fields: Vec<String>,
+    pub attachments: Vec<sesa_backend::AttachmentMeta>,
+    /// URI hosts; only when the agent's `show_uri_hosts` option is on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uri_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +464,12 @@ pub enum PendingKind {
         /// Agent type derived from the anchor process (`claude-code`, `codex`, ...).
         #[serde(default)]
         agent_type: Option<String>,
+        /// Search scope proposed by the agent (`sesa pair --scope`), resolved where possible.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proposed_scope: Vec<ScopeEntryInfo>,
+        /// Proposed entries that could not be resolved (shown as typed).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proposed_unresolved: Vec<String>,
     },
 }
 
@@ -681,6 +759,10 @@ pub enum Request {
         /// Agent type (`claude-code`, `codex`, `opencode`, `gemini`, `agent`).
         #[serde(default)]
         agent_type: Option<String>,
+        /// Proposed search scope entries (entry syntax, additive). The approver can accept or
+        /// edit them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scope: Vec<String>,
     },
     /// Pairing role: wait for the approval of a pairing request.
     PairWait {
@@ -722,6 +804,22 @@ pub enum Request {
     },
     /// The agent's own secrets (metadata only).
     ListSecrets,
+    /// Search the items inside the agent's search scope (metadata only, ADR 0011). Answered
+    /// with [`Response::SearchResults`]; an agent without a scope gets an error.
+    SearchItems {
+        #[serde(default)]
+        query: Option<String>,
+        /// Item type filter (`login`, `secure_note`, `card`, `identity`, `ssh_key`).
+        #[serde(default)]
+        kind: Option<String>,
+        /// Folder/collection path prefix.
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        cursor: Option<String>,
+    },
 
     // --- approver role ---
     InboxList,
@@ -801,8 +899,36 @@ pub enum Request {
         /// precedence over `item`/`mapping` when not empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<PickGroup>,
+        /// Pairing requests: the search scope for the new agent. `None` = apply the proposal
+        /// of the pairing request; `Some` = exactly these entries (empty = no scope).
+        #[serde(default)]
+        scope: Option<Vec<ScopeEntry>>,
     },
     ListAgents,
+    /// Names and placement of all items per unlocked account, for the scope picker.
+    ScopeCatalog,
+    /// Items covered by the given entries (count and the first `limit` names).
+    ScopePreview {
+        entries: Vec<ScopeEntry>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    /// Resolves an entry in the entry syntax to ids.
+    ScopeResolve {
+        spec: String,
+        #[serde(default)]
+        this_level_only: bool,
+    },
+    /// Sets the scope and/or its options of an agent (`None` = unchanged).
+    SetAgentScope {
+        agent_id: AgentId,
+        #[serde(default)]
+        entries: Option<Vec<ScopeEntry>>,
+        #[serde(default)]
+        show_uri_hosts: Option<bool>,
+        #[serde(default)]
+        restrict_requests: Option<bool>,
+    },
     RemoveAgent {
         agent_id: AgentId,
     },
@@ -843,6 +969,9 @@ pub enum Request {
     /// Items (metadata only) for the field picker.
     ListItems {
         account: Option<AccountId>,
+        /// Only items inside this agent's search scope (picker for `restrict_requests`).
+        #[serde(default)]
+        scope_of: Option<AgentId>,
     },
     AuditTail {
         n: usize,
@@ -864,6 +993,11 @@ impl Request {
             Self::CreateSecret { .. } => "create_secret",
             Self::CaptureCommand { .. } => "capture_command",
             Self::ListSecrets => "list_secrets",
+            Self::SearchItems { .. } => "search_items",
+            Self::ScopeCatalog => "scope_catalog",
+            Self::ScopePreview { .. } => "scope_preview",
+            Self::ScopeResolve { .. } => "scope_resolve",
+            Self::SetAgentScope { .. } => "set_agent_scope",
             Self::InboxList => "inbox_list",
             Self::InboxPlace { .. } => "inbox_place",
             Self::InboxDiscard { .. } => "inbox_discard",
@@ -901,6 +1035,7 @@ impl Request {
                 | Self::CreateSecret { .. }
                 | Self::CaptureCommand { .. }
                 | Self::ListSecrets
+                | Self::SearchItems { .. }
                 | Self::PairStart { .. }
                 | Self::PairWait { .. }
         )
@@ -1072,6 +1207,24 @@ pub enum Response {
     Placements {
         accounts: Vec<AccountPlacements>,
     },
+    /// Answer of `search_items`.
+    SearchResults {
+        items: Vec<SearchHit>,
+        /// Number of matches before paging.
+        total: usize,
+        #[serde(default)]
+        next_cursor: Option<String>,
+    },
+    ScopeCatalog {
+        accounts: Vec<CatalogAccount>,
+    },
+    ScopePreview {
+        total: usize,
+        items: Vec<ScopePreviewItem>,
+    },
+    ScopeResolved {
+        entry: ScopeEntryInfo,
+    },
 }
 
 impl Response {
@@ -1102,6 +1255,10 @@ impl Response {
             Self::Inbox { .. } => "inbox",
             Self::Placed { .. } => "placed",
             Self::Placements { .. } => "placements",
+            Self::SearchResults { .. } => "search_results",
+            Self::ScopeCatalog { .. } => "scope_catalog",
+            Self::ScopePreview { .. } => "scope_preview",
+            Self::ScopeResolved { .. } => "scope_resolved",
         }
     }
 }

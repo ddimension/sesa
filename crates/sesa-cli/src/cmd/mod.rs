@@ -38,6 +38,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
             AgentsCmd::RenewInterval { id, duration } => {
                 approver::agent_renew_interval(&ctx, &id, &duration).await
             }
+            AgentsCmd::Scope { cmd } => approver::agent_scope(&ctx, cmd).await,
+            AgentsCmd::Set(a) => approver::agent_set(&ctx, a).await,
         },
         Command::Log { n, follow } => approver::log(&ctx, n, follow).await,
         Command::Items { account, search } => approver::items(&ctx, account, search).await,

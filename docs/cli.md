@@ -54,7 +54,9 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `grants duplicate <grant-id> [--agent --item --map --reason --expires --output --command-pattern --cwd-prefix]` | create a copy of a grant with the given changes (independent grant, the original stays) |
 | `approve <request-id> --item REF --map M [--duration D ...]` | headless approval of an item-less request (`pick_item`): the approver names item and mapping; `decide <id> --approve --item REF --map M [--extend GRANT-ID]` does the same. `--extend` extends an existing grant instead of creating a new one |
 | `grants edit <grant-id> [--expires DUR\|once\|unlimited] [--map M] [--reason R] [--output masked\|exit-code-only\|none] [--command-pattern P \| --clear-command-pattern] [--cwd-prefix DIR \| --clear-cwd-prefix]` | edit an active grant (approver); prints the updated grant. Without flags on a terminal every attribute is prompted with the current value as default. `--expires` counts from now; a new expiry reactivates a grant whose time limit has passed; revoked/consumed grants cannot be edited. The mapping is validated against the item like an access request (empty/missing fields and `agent_*` are rejected). `unlimited` asks for the typed confirmation on a terminal and is subject to `allow_unlimited`/`max_grant` of the policy |
-| `agents`, `agents remove <id\|name>`, `agents renew-interval <id\|name> <dur>` | manage agents |
+| `agents`, `agents remove <id\|name>`, `agents renew-interval <id\|name> <dur>` | manage agents (the list shows the number of scope entries) |
+| `agents scope list\|add\|remove\|clear <agent> [ENTRY] [--this-level-only]`, `agents set <agent> [--show-uri-hosts on\|off] [--restrict-requests on\|off]` | search scope of an agent, see [below](#search-scope-of-agents) |
+| `pair --scope ENTRY` (repeatable), `decide`/`approve <id> --scope ENTRY` (repeatable) / `--no-scope` | propose a scope when pairing; the approver replaces or drops it (pairing requests only; without either flag the proposal is applied) |
 | `log [-n N] [--follow]` | audit log |
 | `items [--account A] [--search S]` | items with their fields (never values) |
 | `pick ...`, `profile ...` | field picker and profiles |
@@ -62,6 +64,29 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `inbox list`, `inbox show <secret-id>` | inbox of agent-created secrets: entries with agent, what, origin (`generated`, `captured`, `agent-supplied (seen by model)`), purpose, proposal (name, username, URIs, custom fields) and placement hints; never values |
 | `inbox place <secret-id> [--account A] [--org O] [--collection C]... [--folder F [--create-folder]] [--personal] [--name N] [--username U] [--notes T] [--uri URL[=MATCH]]... [--field NAME=VALUE]...` | place an entry: new item into a vault (`--personal`, or an organization with at least one collection you can write to), optional folder, edits of the proposal; an entry for an existing item writes the field into that item (the old password goes to the password history) and needs no flags. Without any flag on a terminal an interactive picker (account, vault, collections, folder, name; prefilled from the agent's hints) is used; without a terminal and without flags the command fails and prints the proposal and hints |
 | `inbox discard <secret-id> [--yes]` | permanently delete the inbox cipher and revoke its grants (asks for confirmation unless `--yes`; without a terminal `--yes` is required) |
+
+### Search scope of agents
+
+The scope decides what the MCP tool `list_items` shows an agent (metadata only) and, with `--restrict-requests on`, which items it can request ([ADR 0011](adr/0011-agent-search-scope.md)). Without any entry the agent cannot search. `<agent>` is the agent id or name; the account of an entry must be unlocked so that names can be resolved to ids.
+
+Entry syntax (one argument):
+
+| Entry | Covers |
+|---|---|
+| `instance:home` | all accounts of the instance |
+| `account:alice` | everything the account sees |
+| `vault:alice/personal` | the personal vault of the account |
+| `org:alice/<org name or uuid>` | all items of the organization |
+| `collection:alice/<org>/<collection path>` | the collection and, by default, every collection of that organization named `<path>/...` |
+| `folder:alice/<folder path>` | the folder and, by default, every folder named `<path>/...` |
+| `item:<item ref>` | one item (`vw://...` reference, or `<account>/<item uuid>`) |
+
+`--this-level-only` (folders and collections) excludes the sub-levels. `sesa agents scope list <agent>` prints the entries with their resolved names (`[not found]` marks entries whose target is gone), `add` resolves the entry to ids and appends it, `remove` takes the same syntax, `clear` removes all entries. Example:
+
+```
+sesa agents scope add switches-agent 'collection:alice/Ops/Infra/Switches'
+sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
+```
 
 ### Interactive approver (`sesa approve`)
 

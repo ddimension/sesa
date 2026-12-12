@@ -5,8 +5,9 @@
   import { grantCounts } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
-  import type { AgentInfo } from '../lib/types';
+  import type { AgentInfo, ScopeEntry } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import ScopePicker from './ScopePicker.svelte';
 
   let { api }: { api: Api } = $props();
 
@@ -18,6 +19,39 @@
   let renewText = $state('');
   let toRemove = $state<AgentInfo | null>(null);
   const renewSecs = $derived(parseRenew(renewText));
+  // search scope editor (ADR 0011)
+  let scopeFor = $state<AgentInfo | null>(null);
+  let scopeEntries = $state<ScopeEntry[]>([]);
+  let showHosts = $state(false);
+  let restrict = $state(false);
+  let scopeBusy = $state(false);
+  let scopeError = $state<string | null>(null);
+
+  function editScope(a: AgentInfo) {
+    scopeFor = a;
+    scopeEntries = (a.scope ?? []).map((i) => ({ ...i.entry }));
+    showHosts = a.show_uri_hosts ?? false;
+    restrict = a.restrict_requests ?? false;
+    scopeError = null;
+  }
+  async function saveScope() {
+    if (!scopeFor || scopeBusy) return;
+    scopeBusy = true;
+    scopeError = null;
+    try {
+      await api.agentSetScope(scopeFor.id, $state.snapshot(scopeEntries) as ScopeEntry[], showHosts, restrict);
+      scopeFor = null;
+      await load();
+    } catch (e) {
+      scopeError = String(e);
+    } finally {
+      scopeBusy = false;
+    }
+  }
+  const scopeText = (a: AgentInfo) => {
+    const n = a.scope?.length ?? 0;
+    return n === 0 ? 'none' : `${n} entr${n === 1 ? 'y' : 'ies'}${a.restrict_requests ? ', restricts requests' : ''}`;
+  };
 
   async function load() {
     try {
@@ -30,6 +64,11 @@
     }
   }
   void load();
+  // Screenshot harness: `?mock&scope=<agent index>` opens the scope editor directly.
+  if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('scope')) {
+    const idx = Number(new URLSearchParams(location.search).get('scope')) || 0;
+    void load().then(() => agents[idx] && editScope(agents[idx]));
+  }
   onMount(() => {
     let off: (() => void) | undefined;
     void onDaemonEvents(api, ['grant_changed', 'approval_resolved'], load).then((u) => (off = u));
@@ -73,13 +112,13 @@
   <p class="muted">No agents paired yet.</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed" style="min-width: 62rem">
+  <table class="data fixed" style="min-width: 72rem">
     <colgroup>
       <col style="width: 12rem" /><col style="width: 5.5rem" /><col style="width: 5rem" /><col /><col style="width: 6rem" />
-      <col style="width: 9rem" /><col style="width: 4rem" /><col style="width: 3.5rem" /><col style="width: 11rem" />
+      <col style="width: 9rem" /><col style="width: 4rem" /><col style="width: 3.5rem" /><col style="width: 8rem" /><col style="width: 16rem" />
     </colgroup>
     <thead>
-      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th class="act"></th></tr>
+      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th>Search scope</th><th class="act"></th></tr>
     </thead>
     <tbody>
       {#each agents as a (a.id)}
@@ -92,7 +131,9 @@
           <td class="cut">{ts(a.lease_expires_at)}</td>
           <td class="muted" title="The daemon does not record when an agent was last seen; the lease renews on every contact.">n/a</td>
           <td>{counts.get(a.id) ?? 0}</td>
+          <td class="cut" title={scopeText(a)}>{scopeText(a)}</td>
           <td class="act">
+            <button class="small" onclick={() => editScope(a)}>Search scope</button>
             <button class="small" onclick={() => edit(a)}>Renew interval</button>
             <button class="small danger" onclick={() => (toRemove = a)}>Remove</button>
           </td>
@@ -124,6 +165,27 @@
     </div>
   </div>
 {/if}
+{#if scopeFor}
+  <div class="overlay" role="presentation">
+    <div class="modal wide" role="dialog" aria-modal="true" aria-label="Search scope" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (scopeFor = null)}>
+      <h2>Search scope of {clean(scopeFor.display_name)}</h2>
+      <p class="muted">
+        What the agent may find with <code>list_items</code> (names, types, field names; never values or notes). Folders and collections include their sub-levels
+        (names starting with <code>name/</code>) unless “this level only” is set. Without any entry the agent cannot search; it can still request access without an item.
+      </p>
+      <ScopePicker {api} bind:entries={scopeEntries} />
+      <div class="switches">
+        <label class="check"><input type="checkbox" bind:checked={showHosts} /> Show URI hosts in search results <span class="muted">(host only, never full URIs)</span></label>
+        <label class="check"><input type="checkbox" bind:checked={restrict} /> Restrict access requests to this scope <span class="muted">(requests for other items are denied, the approval picker offers only in-scope items)</span></label>
+      </div>
+      {#if scopeError}<p class="banner error" role="alert">{scopeError}</p>{/if}
+      <div class="actions">
+        <button onclick={() => (scopeFor = null)}>Cancel</button>
+        <button class="primary" disabled={scopeBusy} onclick={saveScope}>Save</button>
+      </div>
+    </div>
+  </div>
+{/if}
 {#if toRemove}
   <ConfirmDialog
     title="Remove agent"
@@ -133,3 +195,9 @@
     oncancel={() => (toRemove = null)}
   />
 {/if}
+
+<style>
+  .modal.wide { width: min(46rem, 95vw); }
+  .switches { display: grid; gap: .3rem; margin-top: .6rem; }
+  .check { display: flex; gap: .5rem; align-items: baseline; }
+</style>

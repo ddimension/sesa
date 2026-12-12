@@ -8,7 +8,7 @@ Approvals must be visible in the vault and revocable there.
 
 ## Decision
 
-One custom field of type text `agent_<display_name>_<uuid>` per agent and item (one `key: value` per line). The local grant DB remains authoritative; the field is a mirror and a revocation channel. Type text instead of hidden, to avoid filling the password history.
+One custom field of type text `agent_<display_name>_<uuid>` per agent and item (since P2.13 one field per grant, see the addendum in [ADR 0007](0007-multiple-grants-and-grant-handles.md)) (one `key: value` per line). The local grant DB remains authoritative; the field is a mirror and a revocation channel. Type text instead of hidden, to avoid filling the password history.
 
 ## Consequences
 

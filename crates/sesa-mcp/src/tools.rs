@@ -101,6 +101,23 @@ pub fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
         {
+            "name": "list_items",
+            "title": "Find vault items in your search scope",
+            "description": "Search the Vaultwarden items inside the search scope the user assigned to you. Returns METADATA only: name, type, path (instance > account > vault or organization > collection/folder), the names of the non-empty fields, attachment names and sizes, optional URI hosts (only if the user enabled it) and an item_ref. Never values, notes or full URIs. Use the item_ref in request_access / run_with_secrets. Without an assigned scope this tool fails; then request access without `item` so that the user picks it. Results are paged: pass next_cursor back as `cursor`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Fuzzy / substring search over the item name (and URI host when enabled)."},
+                    "type": {"type": "string", "enum": ["login", "secure_note", "card", "identity", "ssh_key"], "description": "Only items of this type."},
+                    "path": {"type": "string", "description": "Only items in this folder or collection path (including sub-levels), e.g. \"Infra/Switches\"."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size (default 50, max 200)."},
+                    "cursor": {"type": "string", "description": "next_cursor of the previous page."}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "request_access",
             "title": "Request access to secrets",
             "description": "Ask the user to approve access to fields of a Vaultwarden item and wait for the decision (up to the daemon's approval timeout). Returns the status (granted/pending/denied) and a grant_id, never values. Remember only the grant_id and reuse it with run_with_secrets { grant, command } while it is valid. You never receive secret values. This is a dry run: it does not read values, count a use or consume 'once' approvals. Always give a concrete reason. If you do not know the item, omit `item` and give `targets` (environment variable names, optionally NAME=field) and a `hint` (what the item is about, e.g. \"netbox\"): the user picks the item and the fields, and the result names the item. With `grant` it re-checks an existing grant (and may ask the user to extend it). If denied or expired, tell the user; do not look for other sources.",
@@ -189,6 +206,16 @@ pub fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
         }
     ])
+}
+
+#[derive(Deserialize, Default)]
+struct ListItemsArgs {
+    query: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    path: Option<String>,
+    limit: Option<usize>,
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -806,7 +833,11 @@ impl State {
         if self.auto
             && matches!(
                 name,
-                "list_access" | "request_access" | "run_with_secrets" | "create_secret"
+                "list_access"
+                    | "list_items"
+                    | "request_access"
+                    | "run_with_secrets"
+                    | "create_secret"
             )
         {
             // Unpaired projects get guidance instead of an error flood.
@@ -820,6 +851,10 @@ impl State {
                     .await
             }
             "list_access" => self.list_access().await,
+            "list_items" => match serde_json::from_value::<ListItemsArgs>(args) {
+                Ok(a) => self.list_items(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
             "request_access" => match serde_json::from_value::<RequestArgs>(args) {
                 Ok(a) => self.request_access(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
@@ -955,6 +990,58 @@ impl State {
                 project.len()
             ),
             json!({"grants": items, "project": project, "secrets": secrets, "hint": HANDLE_HINT}),
+        )
+    }
+
+    async fn list_items(&self, a: ListItemsArgs) -> ToolOut {
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let page = match c
+            .search_items(sesa_client::SearchParams {
+                query: a.query,
+                kind: a.kind,
+                path: a.path,
+                limit: a.limit,
+                cursor: a.cursor,
+            })
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => return self.cerr(e),
+        };
+        let items: Vec<Value> = page
+            .items
+            .iter()
+            .map(|h| {
+                let mut v = json!({
+                    "item_ref": h.item_ref,
+                    "name": h.name,
+                    "type": h.kind,
+                    "path": h.path,
+                    "fields": h.fields,
+                    "attachments": h.attachments.iter().map(|x| json!({"name": x.name, "size": x.size})).collect::<Vec<_>>(),
+                });
+                if !h.uri_hosts.is_empty() {
+                    v["uri_hosts"] = json!(h.uri_hosts);
+                }
+                v
+            })
+            .collect();
+        let mut text = format!("{} of {} item(s).", items.len(), page.total);
+        if page.next_cursor.is_some() {
+            text.push_str(" More results: pass next_cursor as cursor.");
+        }
+        text.push_str(" Metadata only; use item_ref with request_access. No values are shown.");
+        ToolOut::ok(
+            text,
+            json!({
+                "items": items,
+                "total": page.total,
+                "next_cursor": page.next_cursor,
+                "hint": "Use item_ref in request_access { item, mapping, reason }. Values are never shown.",
+            }),
         )
     }
 

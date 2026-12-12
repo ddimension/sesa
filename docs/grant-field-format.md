@@ -1,20 +1,34 @@
 # Grant field format (GrantMirror)
 
-For each agent and item there is a custom field in the Vaultwarden item. The local grant DB remains authoritative; Vaultwarden is a mirror and a revocation channel.
+For each grant there is a custom field in the Vaultwarden item. The local grant DB remains authoritative; Vaultwarden is a mirror and a revocation channel.
+
+## Format version (`format: sesa/1`)
+
+Every field written by sesa (grant fields, `sesa_secret_id`, `sesa_inbox`) starts with the line `format: sesa/1`. Parser rules:
+
+- No format line: legacy v0 (written before P2.13), accepted.
+- Known major version (`sesa/1`, `sesa/1.x`): read normally.
+- Unknown major version (`sesa/2`, anything else): unreadable. It is never treated as a revocation, never rewritten and a warning is logged.
+- Unknown keys (for example a human-added `note: ...`) are preserved verbatim when sesa rewrites the field: known keys come first in a fixed order, unknown keys follow in their original order.
 
 ## Field name and type
 
-- Name: `agent_<display_name>_<uuid>`.
+- Name: `agent_<display_name>_<grant id>` (full grant UUID): one field per grant. Deleting the field revokes exactly that grant.
 - Type **text**, not hidden: a hidden field would write every change into the password history.
-- `display_name` (decided): lowercased, every character outside `[a-z0-9-]` becomes `-`, runs of `-` collapse, leading/trailing `-` are trimmed, maximum length 32; an empty result becomes `agent`. The agent id (UUID) after the last `_` identifies the agent; the name part is cosmetic.
+- `display_name` (decided): lowercased, every character outside `[a-z0-9-]` becomes `-`, runs of `-` collapse, leading/trailing `-` are trimmed, maximum length 32; an empty result becomes `agent`. The name part is cosmetic; the UUID after the last `_` and the content identify the grant.
+- The agent is named in the value (`agent: <agent uuid>`, `agent_name: <display name>`).
 - Fields with the prefix `agent_` are never delivered to agents.
+- Legacy name `agent_<display_name>_<agent uuid>` (one field per agent and item, one block per grant, no format line): both names end in a UUID, so the CONTENT decides. A new-format field starts with `format: sesa/1` and contains exactly one `grant:` line equal to the name suffix. A field without a format line is legacy and its suffix is the agent UUID.
 
 ## Line format
 
-One `key: value` per line; the first colon separates key and value. The field holds **one block per grant** of this agent on this item (P2.6b). Blocks are separated by a blank line and each starts with its `grant:` line. Content with a single block (older versions) is read as before.
+One `key: value` per line; the first colon separates key and value. The first line is `format: sesa/1`, followed by the keys below (canonical order, as in the example).
 
 ```
-grant: 7c1e…
+format: sesa/1
+grant: 7c1e5b0a-4d0f-7c3e-9d4a-2f6e8b1c0a11
+agent: 6f1d2c0e-0a7b-4c55-8d0e-1a2b3c4d5e6f
+agent_name: Claude Code
 reason: Migrate the prod DB to Postgres 17
 fields: DB_USER=username, DB_PASS=password
 granted: 2026-12-10 14:03 by andre@laptop-av
@@ -29,7 +43,7 @@ host: laptop-av
 status: active
 ```
 
-Two grants in one field:
+A legacy field holds one block per grant (blocks separated by a blank line, each starting with its `grant:` line):
 
 ```
 grant: 7c1e…
@@ -45,7 +59,10 @@ status: active
 
 | Key | Meaning | Required | Example |
 |---|---|---|---|
-| `grant` | Grant ID | yes | `7c1e…` |
+| `format` | Format version, always the first line | yes | `sesa/1` |
+| `grant` | Grant ID (equals the field name suffix) | yes | `7c1e…` |
+| `agent` | Agent UUID | written always (absent in legacy) | `6f1d2c0e-…` |
+| `agent_name` | Display name of the agent | written always (absent in legacy) | `Claude Code` |
 | `reason` | Reason given by the agent | no (policy can enforce it) | `Migrate the prod DB to Postgres 17` |
 | `fields` | Mapping target=selector | yes | `DB_USER=username, DB_PASS=password` |
 | `granted` | Time and approver | yes | `2026-12-10 14:03 by andre@laptop-av` |
@@ -67,16 +84,19 @@ Value details (decided):
 - Values are single-line; newlines in `reason` are replaced by spaces. Unknown keys are preserved in order when the field is rewritten.
 - `expires`: `unlimited`, `once` (single-use grant, not yet used) or a time.
 - `status`: `active`, `revoked`, `expired` or `consumed` (written by the daemon; only `revoked` is also honored when set by a human).
-- There is one field per agent and item with one block per grant. Grants are independent (several may be active at once, e.g. with different command patterns or output modes). Finished blocks (`revoked`, `expired`, `consumed`) are kept for history; only the 5 newest finished blocks are retained when the field is rewritten.
+- Grants are independent (several may be active at once, e.g. with different command patterns or output modes), each in its own field. Finished fields (`revoked`, `expired`, `consumed`) are kept for history; only the 5 newest finished fields (by `granted`) of an agent on an item are retained (older ones are removed in the same cipher update).
+- Size cap: each field value stays below 4,500 characters (the writer caps at 4,400; Bitwarden limits custom field values to about 5,000 encrypted characters). A long `reason` is truncated with an ellipsis (`…`) in the mirror only; the local database keeps the full text. If it is still too long, `command`, `project` and `fields` are shortened the same way.
 
 ## Write behavior
 
-- Written on creation, change, approver edit (sets the `updated` line) and revocation. Revocation sets `status: revoked` in that grant's block or removes that block (the field itself is removed when its last block goes) (`[mirror] on_revoke = "status"|"remove"`, default `status`).
+- Written on creation, change, approver edit (sets the `updated` line) and revocation. Revocation sets `status: revoked` in that grant's field or removes the field (`[mirror] on_revoke = "status"|"remove"`, default `status`).
 - `last_access` and `last_renew` are written throttled: at most once per renewal interval, to avoid creating a revision per request.
+- Migration: when sesa writes for a grant of an agent that still has a legacy field on the item, it writes one new-format field per block of that legacy field (content and unknown keys preserved, `format`, `agent` and `agent_name` added) and removes the legacy field in the same cipher update. Blocks without a readable `grant:` id are dropped.
+- A field with an unknown format version is left untouched.
 
 ## Reverse direction
 
-Per block: if someone sets `status: revoked` in a block or deletes the block, the daemon revokes exactly that grant. Deleting the whole field revokes all grants of that agent on the item. Other blocks are unaffected. Detection via websocket or sync. A field without any readable block is not treated as a revocation (warning only). Implemented in `sesa_core::grant_field::check_mirror`.
+Per grant field: if someone sets `status: revoked` or deletes the field, the daemon revokes exactly that grant. Other grants are unaffected. A legacy field is still honored: `status: revoked` in a block or deleting a block revokes that grant, deleting the whole legacy field revokes all grants of that agent on the item. A missing field or block revokes only after a fresh server read confirms it (stale-cache guard, per field). Detection via websocket or sync. A field that is unreadable (garbage or unknown format version) is not treated as a revocation (warning only). Implemented in `sesa_core::grant_field::check_mirror`.
 
 ## Conflicts
 
@@ -84,9 +104,11 @@ Before writing, `revisionDate` is checked; if the item has changed, re-read and 
 
 ## Secret field `sesa_secret_id` (P2.7a)
 
-Items that hold agent-created secrets carry ONE text (not hidden) custom field named `sesa_secret_id` ([ADR 0009](adr/0009-agent-created-secrets-and-inbox.md)). It holds one block per secret, separated by a blank line; the first line of a block is `<secret_id>: <selector>`, followed by `key: value` lines. It never contains values and is never delivered to agents (`read_fields`, `*` and the selector `field:sesa_secret_id` skip/refuse it, like `agent_*`).
+Items that hold agent-created secrets carry ONE text (not hidden) custom field named `sesa_secret_id` ([ADR 0009](adr/0009-agent-created-secrets-and-inbox.md)). It starts with the line `format: sesa/1` (see above; unknown `key: value` lines between it and the first block are preserved) and holds one block per secret, separated by a blank line; the first line of a block is `<secret_id>: <selector>`, followed by `key: value` lines. It never contains values and is never delivered to agents (`read_fields`, `*` and the selector `field:sesa_secret_id` skip/refuse it, like `agent_*`).
 
 ```
+format: sesa/1
+
 019b3c52-7a10-7c3e-9d4a-2f6e8b1c0a11: password
 created: 2026-12-10 14:03+01:00 by claude-code
 purpose: switch sw1 admin password
@@ -112,6 +134,7 @@ Parse rules: lenient. Blocks whose first line is not `<uuid>: <selector>` are ig
 Inbox ciphers (folder `sesa inbox` in the personal vault of the inbox account) carry the text field `sesa_inbox` with provenance and proposal; no values. Lines `key: value`:
 
 ```
+format: sesa/1
 kind: new
 secret: 019b3c52-7a10-7c3e-9d4a-2f6e8b1c0a11
 agent: 6f1d2c0e-0a7b-4c55-8d0e-1a2b3c4d5e6f
@@ -122,7 +145,7 @@ hint_collections: Switches | Lab
 hint_folder: infra
 ```
 
-For `kind: existing` the cipher is a secure note whose hidden field `value` holds the staged value, and the lines `target_account`, `target_item` (item reference) and `target_field` (selector) name the field that is overwritten when an approver places the entry; the `sesa_secret_id` selector of the staged secret is `field:value` until then. Keys: `kind` (`new`|`existing`), `secret`, `agent`, `agent_name`, `field`, `target_account`, `target_item`, `target_field`, `hint_account`, `hint_org`, `hint_collections` (names separated by ` | `), `hint_folder`. Parsing requires `kind` and `secret`; otherwise the cipher is not an inbox entry. Placing removes the field (new item) or deletes the cipher (existing target); the entry status is `inbox` while the field exists.
+For `kind: existing` the cipher is a secure note whose hidden field `value` holds the staged value, and the lines `target_account`, `target_item` (item reference) and `target_field` (selector) name the field that is overwritten when an approver places the entry; the `sesa_secret_id` selector of the staged secret is `field:value` until then. Keys: `kind` (`new`|`existing`), `secret`, `agent`, `agent_name`, `field`, `target_account`, `target_item`, `target_field`, `hint_account`, `hint_org`, `hint_collections` (names separated by ` | `), `hint_folder`. Unknown keys are preserved when the field is rewritten; an unknown format major version makes the field unreadable (not an inbox entry). Parsing requires `kind` and `secret`; otherwise the cipher is not an inbox entry. Placing removes the field (new item) or deletes the cipher (existing target); the entry status is `inbox` while the field exists.
 
 Limits (`sesa_core::secret`): value 16 KiB, name/username/URI/field name 256 bytes, custom field value 4 KiB, notes 8 KiB, 10 URIs, 20 custom fields, 50 secret blocks per field, 32 KiB of proposed data per item. TOTP seeds: base32 (A-Z, 2-7, spaces and padding ignored, at least 16 characters) or `otpauth://totp/...?secret=<base32>`.
 

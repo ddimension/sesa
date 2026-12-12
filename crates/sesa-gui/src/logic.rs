@@ -58,6 +58,10 @@ pub struct DecideInput {
     /// where several items may be involved).
     #[serde(default)]
     pub reprompt_names: Vec<String>,
+    /// Pairing requests: the search scope for the new agent (the GUI always sends it; `None`
+    /// would apply the agent's own proposal).
+    #[serde(default)]
+    pub scope: Option<Vec<sesa_core::scope::ScopeEntry>>,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -92,6 +96,7 @@ impl DecideInput {
             Some(m) => Some(Mapping::from_str(m).map_err(|e| e.to_string())?.to_string()),
         };
         d.extend_grant = self.extend_grant;
+        d.scope = self.scope;
         d.item = self
             .item
             .map(|i| i.trim().to_owned())
@@ -493,7 +498,21 @@ mod tests {
             groups: vec![],
             item: None,
             reprompt_names: vec![],
+            scope: None,
         }
+    }
+
+    #[test]
+    fn decide_input_carries_the_pairing_scope() {
+        use sesa_core::scope::{ScopeEntry, ScopeTarget};
+        let mut i = input(true);
+        i.scope = Some(vec![ScopeEntry::new(ScopeTarget::Account {
+            account: "alice".into(),
+        })]);
+        assert_eq!(i.clone().into_params().unwrap().scope.unwrap().len(), 1);
+        // A denial ignores the scope.
+        i.approve = false;
+        assert!(i.into_params().unwrap().scope.is_none());
     }
 
     #[test]

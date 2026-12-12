@@ -5,6 +5,7 @@
 // Query parameters: `view=approval|dashboard`, `kind=access|pairing|capture|reveal|mismatch|notcovered|
 // renew|reprompt|pick|multi|extend|login` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
 import type { AccountInput, Api, Unsubscribe } from './api';
+import { previewScope } from './scope';
 import type {
   AccountStatus,
   AgentInfo,
@@ -23,6 +24,11 @@ import type {
   GrantChanges,
   GrantHandle,
   ListedItem,
+  CatalogAccount,
+  CatalogItem,
+  ScopeEntry,
+  ScopeEntryInfo,
+  ScopePreview,
   LoginEvent,
   PendingApproval,
   PendingKind,
@@ -124,7 +130,17 @@ function pending(kind: MockKind): PendingApproval {
     return { ...base, kind: k };
   }
   if (kind === 'pairing') {
-    const k: PendingKind = { type: 'pairing', code: 'WOLF-LAMP-93', project: PROJECT, agent_type: 'claude-code' };
+    const k: PendingKind = {
+      type: 'pairing',
+      code: 'WOLF-LAMP-93',
+      project: PROJECT,
+      agent_type: 'claude-code',
+      proposed_scope: [
+        scopeInfo({ type: 'collection', account: MOCK_ACCOUNT, org: 'o-infra', collection: 'c-infra' }),
+        scopeInfo({ type: 'folder', account: MOCK_ACCOUNT, folder: 'f-sw', this_level_only: true }),
+      ],
+      proposed_unresolved: ['collection:work/Ops Org/Runbooks', 'folder:alice/Legacy/Old servers'],
+    };
     return { ...base, kind: k };
   }
   const why = kind === 'extend' ? 'command_not_covered' : kind === 'mismatch' ? 'binding_mismatch' : kind === 'notcovered' ? 'command_not_covered' : kind === 'renew' ? 'lease_expired' : 'no_grant';
@@ -181,6 +197,61 @@ function context(kind: MockKind): ApprovalContext {
   };
 }
 
+// Search scope catalog (ADR 0011): nested folders and collections, one big folder (more than 100
+// items in a scope), a locked account.
+const MOCK_ACCOUNT = 'personal-account-with-long-id';
+const catItem = (id: string, name: string, p: Partial<CatalogItem>): CatalogItem => ({ id, name, kind: 'login', folder: null, org: null, collections: [], ...p });
+const CATALOG: CatalogAccount[] = [
+  {
+    account: MOCK_ACCOUNT,
+    instance: 'home',
+    unlocked: true,
+    folders: [
+      { id: 'f-infra', name: 'Infra' },
+      { id: 'f-sw', name: 'Infra/Switches' },
+      { id: 'f-core', name: 'Infra/Switches/Core' },
+      { id: 'f-infra2', name: 'Infrastructure' },
+      { id: 'f-deep', name: 'Customers/Analytics/Warehouse/Production database credentials for the customer-analytics-warehouse cluster' },
+      { id: 'f-arch', name: 'Archive' },
+    ],
+    orgs: [{ id: 'o-infra', name: 'Infra Team' }, { id: 'o-fin', name: 'Finance' }],
+    collections: [
+      { id: 'c-infra', org_id: 'o-infra', name: 'Infra', writable: true },
+      { id: 'c-sw', org_id: 'o-infra', name: 'Infra/Switches', writable: true },
+      { id: 'c-core', org_id: 'o-infra', name: 'Infra/Switches/Core', writable: true },
+      { id: 'c-mon', org_id: 'o-infra', name: 'Services/Monitoring', writable: false },
+      { id: 'c-fin', org_id: 'o-fin', name: 'Banking', writable: true },
+    ],
+    items: [
+      catItem('m-1', 'Mail account', {}),
+      catItem('m-2', LONG_NAME, { folder: 'f-deep' }),
+      catItem('m-3', 'Lab router', { folder: 'f-infra' }),
+      catItem('m-4', 'Access switch 1', { folder: 'f-sw' }),
+      catItem('m-5', 'Core switch', { folder: 'f-core', kind: 'ssh_key' }),
+      catItem('m-6', 'Infrastructure wiki', { folder: 'f-infra2' }),
+      catItem('o-1', 'NetBox (production)', { org: 'o-infra', collections: ['c-infra'] }),
+      catItem('o-2', 'Switch management', { org: 'o-infra', collections: ['c-sw', 'c-core'] }),
+      catItem('o-3', 'Core switch admin', { org: 'o-infra', collections: ['c-core'] }),
+      catItem('o-4', 'Grafana', { org: 'o-infra', collections: ['c-mon'] }),
+      catItem('o-5', 'Bank portal', { org: 'o-fin', collections: ['c-fin'], kind: 'card' }),
+      ...Array.from({ length: 130 }, (_, i) => catItem(`a-${i}`, `Archived login ${String(i).padStart(3, '0')}`, { folder: 'f-arch' })),
+    ],
+  },
+  { account: 'work', instance: 'work', unlocked: false, folders: [], orgs: [], collections: [], items: [] },
+];
+function scopeInfo(e: ScopeEntry): ScopeEntryInfo {
+  const a = CATALOG.find((c) => 'account' in e && c.account === e.account);
+  let display: string = e.type;
+  if (e.type === 'collection') display = `collection:${e.account}/${a?.orgs.find((o) => o.id === e.org)?.name}/${a?.collections.find((c) => c.id === e.collection)?.name}`;
+  else if (e.type === 'folder') display = `folder:${e.account}/${a?.folders.find((f) => f.id === e.folder)?.name}`;
+  else if (e.type === 'item') display = `item:${e.account}/${a?.items.find((i) => i.id === e.item)?.name}`;
+  else if (e.type === 'org') display = `org:${e.account}/${a?.orgs.find((o) => o.id === e.org)?.name}`;
+  else if (e.type === 'vault') display = `vault:${e.account}/personal`;
+  else if (e.type === 'account') display = `account:${e.account}`;
+  else display = `instance:${e.instance}`;
+  return { entry: e, display };
+}
+
 const AGENTS: AgentInfo[] = Array.from({ length: 5 }, (_, i) => ({
   id: `0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b1${i}`,
   display_name: i === 0 ? 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name' : `agent-${i}`,
@@ -191,6 +262,18 @@ const AGENTS: AgentInfo[] = Array.from({ length: 5 }, (_, i) => ({
   auth: i % 2 ? 'bearer' : 'ed25519',
   project: i % 2 ? null : PROJECT,
   agent_type: 'claude-code',
+  scope:
+    i === 0
+      ? [
+          scopeInfo({ type: 'collection', account: MOCK_ACCOUNT, org: 'o-infra', collection: 'c-infra' }),
+          scopeInfo({ type: 'folder', account: MOCK_ACCOUNT, folder: 'f-sw', this_level_only: true }),
+          scopeInfo({ type: 'item', account: MOCK_ACCOUNT, item: 'm-1' }),
+        ]
+      : i === 1
+        ? [scopeInfo({ type: 'vault', account: MOCK_ACCOUNT })]
+        : [],
+  show_uri_hosts: i === 0,
+  restrict_requests: i === 1,
 }));
 
 // Grants 0-3 are variants of one agent and item (different command patterns / output modes),
@@ -388,7 +471,21 @@ export class MockApi implements Api {
   decide = async (): Promise<void> => {};
   auditTail = async (_n: number): Promise<AuditEvent[]> => AUDIT.slice().reverse();
   // The first items match the grants' item ids (so the edit dialog can offer their fields).
-  listItems = async (): Promise<ListedItem[]> => {
+  scopeCatalog = async (): Promise<CatalogAccount[]> => CATALOG;
+  scopePreview = async (entries: ScopeEntry[], limit = 100): Promise<ScopePreview> => previewScope(CATALOG, entries, limit);
+  agentSetScope = async (agentId: string, entries?: ScopeEntry[], showUriHosts?: boolean, restrictRequests?: boolean): Promise<void> => {
+    const a = AGENTS.find((x) => x.id === agentId);
+    if (!a) throw new Error('no such agent');
+    if (entries) a.scope = entries.map(scopeInfo);
+    if (showUriHosts !== undefined) a.show_uri_hosts = showUriHosts;
+    if (restrictRequests !== undefined) a.restrict_requests = restrictRequests;
+  };
+  listItems = async (_account?: string, scopeOf?: string): Promise<ListedItem[]> => {
+    if (scopeOf) {
+      // Restricted agent: only the items its scope covers (mock: a few of the regular items).
+      const all = await this.listItems();
+      return all.slice(0, 3).concat(all.filter((x) => x.item.id === 'nb-1'));
+    }
     const ids = [...new Set(GRANTS.map((g) => g.item.item_ref.split('/').pop()!))];
     const out: ListedItem[] = Array.from({ length: 14 }, (_, i) => ({
       account: i < ids.length ? ITEM.account : SERVERS.accounts[i % 2].id,
