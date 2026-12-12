@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { AccountInput, Api, Unsubscribe } from './api';
-import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult } from './types';
+import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -20,6 +20,8 @@ export class TauriApi implements Api {
   decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
     invoke<void>('decide', { input, confirmReveal });
   statusReport = (window?: Parameters<Api['statusReport']>[0]) => invoke<Awaited<ReturnType<Api['statusReport']>>>('status_report', { window: window ?? null });
+  configPending = () => invoke<PendingConfig | null>('config_pending');
+  configDecide = (hash: string, accept: boolean) => invoke<PendingConfig | null>('config_decide', { hash, accept });
   remotesList = () => invoke<Awaited<ReturnType<Api['remotesList']>>>('remotes_list');
   remoteAddPlan = (host: string, name?: string) => invoke<Awaited<ReturnType<Api['remoteAddPlan']>>>('remote_add_plan', { host, name: name ?? null });
   remoteAdd = (host: string, name?: string) => invoke<Awaited<ReturnType<Api['remoteAdd']>>>('remote_add', { host, name: name ?? null });

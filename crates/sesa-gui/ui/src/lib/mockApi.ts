@@ -37,6 +37,7 @@ import type {
   ScopePreview,
   LoginEvent,
   PendingApproval,
+  PendingConfig,
   PendingKind,
   ServersView,
   QuickMethod,
@@ -790,7 +791,7 @@ function remoteViews(): RemoteView[] {
 }
 
 /** Status page data (G2): nasty dummy values (long names, every state); `?emptystatus` has no relays and agents. */
-function statusReport(win: StatusWindow, empty: boolean): StatusReport {
+function statusReport(win: StatusWindow, empty: boolean, held = false): StatusReport {
   const now = Date.now();
   const ago = (s: number) => new Date(now - s * 1000).toISOString();
   const scale = win === '1h' ? 1 : win === '24h' ? 14 : 70;
@@ -820,6 +821,7 @@ function statusReport(win: StatusWindow, empty: boolean): StatusReport {
       problems: empty ? { denied: 0, timed_out: 0, errors: 0, relay_bypass_rejected: 0, mirror_failed: 0, rate_limited: 0 } : { denied: 3 * scale, timed_out: 1, errors: scale > 1 ? 2 : 0, relay_bypass_rejected: scale > 14 ? 4 : 0, mirror_failed: 0, rate_limited: 1 },
     },
     endpoints: { ssh_agent: { enabled: true, running: true, socket: `${LONG_PATH}/run/sesa/ssh-agent.sock`, identities: 2 }, docker_entries: 2, git_entries: 1, pending_approvals: 3, inbox: 5 },
+    config: { pending: held ? MOCK_PENDING_CONFIG.weakenings.length : 0, pending_keys: held ? MOCK_PENDING_CONFIG.weakenings.map((w) => w.key) : [], accept_flag: empty },
     approver: {
       cli_enabled: true,
       presence_off: empty,
@@ -827,6 +829,18 @@ function statusReport(win: StatusWindow, empty: boolean): StatusReport {
     },
   };
 }
+
+/** Held configuration change shown with `?mock&configpending` (ADR 0024). */
+export const MOCK_PENDING_CONFIG: PendingConfig = {
+  hash: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  requested_at: new Date(Date.now() - 90_000).toISOString(),
+  weakenings: [
+    { key: 'policy.allow_reveal', accepted: 'false', requested: 'true' },
+    { key: 'approver.cli_presence', accepted: 'required', requested: 'off' },
+    { key: 'instance.work-instance-with-a-rather-long-name.url', accepted: 'https://passwords.very-long-company-name-for-layout-tests.example.invalid:8443', requested: 'https://passwords.evil.example.invalid' },
+    { key: 'policy.max_grant', accepted: '8h', requested: 'unlimited' },
+  ],
+};
 
 export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; page: string | null; theme: string | null } {
   const q = new URLSearchParams(location.search);
@@ -897,7 +911,14 @@ export class MockApi implements Api {
   remoteRemove = async (name: string): Promise<void> => {
     this.remotes = this.remotes.filter((x) => x.name !== name);
   };
-  statusReport = async (window: StatusWindow = '24h'): Promise<StatusReport> => statusReport(window, this.q.has('emptystatus'));
+  private heldConfig: PendingConfig | null = this.q.has('configpending') ? { ...MOCK_PENDING_CONFIG } : null;
+  configPending = async (): Promise<PendingConfig | null> => this.heldConfig;
+  configDecide = async (hash: string, _accept: boolean): Promise<PendingConfig | null> => {
+    if (this.q.has('decidefail')) throw new Error('conflict: the configuration file changed since the pending change was recorded; reload sesad (SIGHUP) and decide again');
+    if (this.heldConfig?.hash === hash) this.heldConfig = null;
+    return this.heldConfig;
+  };
+  statusReport = async (window: StatusWindow = '24h'): Promise<StatusReport> => statusReport(window, this.q.has('emptystatus'), this.heldConfig !== null);
   auditTail = async (_n: number): Promise<AuditEvent[]> => (this.q.has('remotelist') ? AUDIT.filter((_, i) => i < 12) : AUDIT.slice().reverse());
   // The first items match the grants' item ids (so the edit dialog can offer their fields).
   scopeCatalog = async (): Promise<CatalogAccount[]> => CATALOG;

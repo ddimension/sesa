@@ -2,6 +2,7 @@
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
   import { clean } from '../lib/format';
+  import { bannerText } from '../lib/configGuard';
   import ApprovalsPage from './ApprovalsPage.svelte';
   import ActivityPage from './ActivityPage.svelte';
   import StatusPage from './StatusPage.svelte';
@@ -99,6 +100,13 @@
         <button onclick={restartDaemon} disabled={restarting}>{restarting ? 'Restarting…' : 'Restart daemon'}</button>
         {#if restartError}<span role="alert">{restartError}</span>{/if}
         <div class="muted">Restarting locks all accounts: unlock them again afterwards (Servers &amp; Accounts).</div>
+      </div>
+    {/if}
+    {#if store.configPending}
+      <div class="banner warn" role="alert">
+        <strong>Configuration change waiting for confirmation.</strong>
+        {bannerText(store.configPending)}
+        <button class="small" onclick={() => (page = 'status')}>Review</button>
       </div>
     {/if}
     {#if store.unlockNeeded}

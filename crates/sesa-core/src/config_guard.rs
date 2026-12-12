@@ -1,0 +1,1351 @@
+//! Guard for configuration changes that weaken the security posture (ADR 0024).
+//!
+//! Any process of the user can edit `config.toml` and send SIGHUP. The daemon therefore keeps
+//! the last *accepted* values of the guarded settings ([`GuardedSettings`]) and runs every new
+//! configuration through [`guard`]: stricter or equal values apply at once, weaker values are
+//! replaced by the accepted ones and reported as [`Weakening`]s until an approver confirms them.
+//!
+//! The module is pure (no I/O). None of the guarded fields is a secret; [`Weakening`] contains
+//! human-readable renderings of the values only.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::config::{
+    ApproverConfig, AuthMethod, CliPresence, Config, CredentialHelpersConfig, HelperList,
+    HelperStore, LimitsConfig, LockConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig,
+    SshAgentConfig, SshExpose, SshForwardConfig,
+};
+use crate::duration::{format_secs, parse_secs};
+use crate::ids::{AccountId, InstanceId};
+use crate::policy::Policy;
+
+/// Version line of the snapshot file.
+pub const SNAPSHOT_VERSION: u32 = 1;
+
+/// A guarded value that the new configuration makes weaker than the accepted one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Weakening {
+    /// Configuration key, e.g. `policy.allow_reveal` or `instance.home.url`.
+    pub key: String,
+    /// Accepted value (still in effect), human readable.
+    pub accepted: String,
+    /// Requested value (held), human readable.
+    pub requested: String,
+}
+
+/// Instance facts a login depends on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceGuard {
+    pub url: String,
+    pub sso: bool,
+}
+
+/// Account facts that decide where and how a login goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountGuard {
+    pub instance: InstanceId,
+    pub email: String,
+    /// Effective auth method.
+    pub auth: AuthMethod,
+    pub unlock: Vec<crate::config::UnlockMethod>,
+    /// Per account override of `[quick_unlock] enabled`.
+    pub quick_unlock: Option<bool>,
+}
+
+/// Normalized projection of every guarded setting (the content of `config-accepted.toml`).
+///
+/// Instances and accounts that were accepted once stay in the maps when they are removed from
+/// the configuration: removing an instance and re-adding it with another URL must not bypass
+/// the check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardedSettings {
+    pub version: u32,
+    pub policy: Policy,
+    pub approver: ApproverConfig,
+    pub quick_unlock: QuickUnlockConfig,
+    pub lock: LockConfig,
+    pub mirror_enabled: bool,
+    pub send: SendConfig,
+    pub ssh_agent: SshAgentConfig,
+    pub credential_helpers: CredentialHelpersConfig,
+    pub limits: LimitsConfig,
+    /// `[relay]`, `None` normalized to the default section.
+    pub relay: RelayConfig,
+    pub ssh_forward: SshForwardConfig,
+    pub device_login_timeout_secs: u64,
+    pub inbox_account: Option<AccountId>,
+    pub paths: Paths,
+    pub instances: BTreeMap<String, InstanceGuard>,
+    pub accounts: BTreeMap<String, AccountGuard>,
+}
+
+impl Default for GuardedSettings {
+    fn default() -> Self {
+        Self::from_config(&Config::default())
+    }
+}
+
+impl GuardedSettings {
+    /// Projection of a configuration.
+    pub fn from_config(c: &Config) -> Self {
+        Self {
+            version: SNAPSHOT_VERSION,
+            policy: c.policy.clone(),
+            approver: c.approver.clone(),
+            quick_unlock: c.quick_unlock.clone(),
+            lock: c.lock.clone(),
+            mirror_enabled: c.mirror.enabled,
+            send: c.send.clone(),
+            ssh_agent: c.ssh_agent.clone(),
+            credential_helpers: c.credential_helpers.clone(),
+            limits: c.limits.clone(),
+            relay: c.relay.clone().unwrap_or_default(),
+            ssh_forward: c.ssh_forward.clone(),
+            device_login_timeout_secs: c.device_login_timeout_secs,
+            inbox_account: c.inbox.account.clone(),
+            paths: c.paths.clone(),
+            instances: c
+                .instances
+                .iter()
+                .map(|i| {
+                    (
+                        i.id.to_string(),
+                        InstanceGuard {
+                            url: i.url.clone(),
+                            sso: i.sso,
+                        },
+                    )
+                })
+                .collect(),
+            accounts: c
+                .accounts
+                .iter()
+                .map(|a| {
+                    (
+                        a.id.to_string(),
+                        AccountGuard {
+                            instance: a.instance.clone(),
+                            email: a.email.clone(),
+                            auth: c.auth_of(a),
+                            unlock: a.unlock.clone(),
+                            quick_unlock: a.quick_unlock,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// The snapshot after accepting `newer`: its values, plus the instances and accounts of
+    /// `self` that `newer` does not mention (they stay known).
+    #[must_use]
+    pub fn merged_with(&self, newer: &Self) -> Self {
+        let mut out = newer.clone();
+        for (k, v) in &self.instances {
+            out.instances.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &self.accounts {
+            out.accounts.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        out
+    }
+
+    /// The snapshot file content.
+    pub fn to_toml(&self) -> Result<String, String> {
+        toml::to_string(self).map_err(|e| e.to_string())
+    }
+
+    /// Parses a snapshot file.
+    pub fn from_toml(s: &str) -> Result<Self, String> {
+        let g: Self = toml::from_str(s).map_err(|e| e.to_string())?;
+        if g.version == 0 || g.version > SNAPSHOT_VERSION {
+            return Err(format!("unsupported snapshot version {}", g.version));
+        }
+        Ok(g)
+    }
+}
+
+/// Hex SHA-256 of the configuration file bytes: identifies the content a pending change
+/// belongs to. Clients compute it the same way over the file they wrote.
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+// ---- rendering ----
+
+fn show_bool(v: &bool) -> String {
+    v.to_string()
+}
+
+fn show_secs(v: &u64) -> String {
+    format_secs(*v)
+}
+
+fn show_num<T: ToString>(v: &T) -> String {
+    v.to_string()
+}
+
+fn show_opt_secs(v: &Option<u64>) -> String {
+    v.map_or_else(|| "unlimited".to_owned(), format_secs)
+}
+
+fn show_idle(v: &u64) -> String {
+    if *v == 0 {
+        "disabled".to_owned()
+    } else {
+        format_secs(*v)
+    }
+}
+
+#[allow(clippy::ptr_arg)] // used as `Fn(&String)` by `hold::<String>`
+fn show_str(v: &String) -> String {
+    v.clone()
+}
+
+fn show_list<T: std::fmt::Display>(v: &[T]) -> String {
+    if v.is_empty() {
+        "(none)".to_owned()
+    } else {
+        v.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn show_path(v: &Option<PathBuf>) -> String {
+    v.as_ref()
+        .map_or_else(|| "(default)".to_owned(), |p| p.display().to_string())
+}
+
+fn show_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
+    v.as_ref()
+        .map_or_else(|| "(default)".to_owned(), ToString::to_string)
+}
+
+// ---- comparators (weaker = true) ----
+
+/// `a` → `b` turns a protective switch off (`true` = protective).
+pub fn cmp_protective_off(acc: &bool, req: &bool) -> bool {
+    *acc && !*req
+}
+
+/// `a` → `b` turns a permissive switch on (`true` = permissive).
+pub fn cmp_permissive_on(acc: &bool, req: &bool) -> bool {
+    !*acc && *req
+}
+
+/// A larger value is weaker (limits, timeouts, lifetimes).
+pub fn cmp_higher<T: PartialOrd>(acc: &T, req: &T) -> bool {
+    req > acc
+}
+
+/// `None` = no limit; a larger limit or no limit is weaker.
+pub fn cmp_opt_higher(acc: &Option<u64>, req: &Option<u64>) -> bool {
+    match (acc, req) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(a), Some(r)) => r > a,
+    }
+}
+
+/// `0` = disabled (an idle lock that is off is the weakest).
+pub fn cmp_idle_longer(acc: &u64, req: &u64) -> bool {
+    match (*acc, *req) {
+        (0, _) => false,
+        (_, 0) => true,
+        (a, r) => r > a,
+    }
+}
+
+/// Any change.
+pub fn cmp_changed<T: PartialEq>(acc: &T, req: &T) -> bool {
+    acc != req
+}
+
+/// The requested list has an entry the accepted one lacks (it grants more).
+pub fn cmp_gains<T: PartialEq>(acc: &[T], req: &[T]) -> bool {
+    req.iter().any(|r| !acc.contains(r))
+}
+
+/// The requested list lacks an entry of the accepted one (it restricts less).
+pub fn cmp_loses<T: PartialEq>(acc: &[T], req: &[T]) -> bool {
+    acc.iter().any(|a| !req.contains(a))
+}
+
+fn expose_rank(e: SshExpose) -> u8 {
+    match e {
+        SshExpose::Granted => 0,
+        SshExpose::List => 1,
+        SshExpose::AllInScope => 2,
+    }
+}
+
+fn list_rank(e: HelperList) -> u8 {
+    match e {
+        HelperList::Empty => 0,
+        HelperList::Granted => 1,
+    }
+}
+
+/// Seconds of a validated duration string; an unparsable value counts as unlimited.
+fn dur_secs(s: &str) -> u64 {
+    parse_secs(s).unwrap_or(u64::MAX)
+}
+
+/// `[relay] shared_max_grant` in seconds (`once` = 0, unset = default, invalid = unlimited).
+fn grant_secs(v: &Option<String>) -> u64 {
+    match v.as_deref().map(str::trim) {
+        None => crate::config::DEFAULT_SHARED_MAX_GRANT_SECS,
+        Some("once") => 0,
+        Some(t) => dur_secs(t),
+    }
+}
+
+/// Keeps `acc` in `req` and records a weakening if `weaker(acc, req)`.
+fn hold<T: Clone>(
+    out: &mut Vec<Weakening>,
+    key: &str,
+    acc: &T,
+    req: &mut T,
+    weaker: impl Fn(&T, &T) -> bool,
+    show: impl Fn(&T) -> String,
+) {
+    if weaker(acc, req) {
+        out.push(Weakening {
+            key: key.to_owned(),
+            accepted: show(acc),
+            requested: show(req),
+        });
+        *req = acc.clone();
+    }
+}
+
+/// Runs `new` through the accepted settings: returns the configuration to install (weaker
+/// guarded values replaced by the accepted ones) and the held changes (empty = nothing held).
+pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening>) {
+    let mut c = new.clone();
+    let a = accepted;
+    let mut w = Vec::new();
+    let out = &mut w;
+
+    // policy
+    let p = &mut c.policy;
+    hold(
+        out,
+        "policy.max_grant",
+        &a.policy.max_grant_secs,
+        &mut p.max_grant_secs,
+        cmp_opt_higher,
+        show_opt_secs,
+    );
+    hold(
+        out,
+        "policy.allow_unlimited",
+        &a.policy.allow_unlimited,
+        &mut p.allow_unlimited,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "policy.require_reason",
+        &a.policy.require_reason,
+        &mut p.require_reason,
+        cmp_protective_off,
+        show_bool,
+    );
+    hold(
+        out,
+        "policy.default_renew",
+        &a.policy.default_renew_secs,
+        &mut p.default_renew_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "policy.max_renew",
+        &a.policy.max_renew_secs,
+        &mut p.max_renew_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "policy.approval_timeout",
+        &a.policy.approval_timeout_secs,
+        &mut p.approval_timeout_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "policy.allow_reveal",
+        &a.policy.allow_reveal,
+        &mut p.allow_reveal,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "policy.verify_max_per_hour",
+        &a.policy.verify_max_per_hour,
+        &mut p.verify_max_per_hour,
+        cmp_higher,
+        show_num,
+    );
+
+    // approver
+    let ap = &mut c.approver;
+    hold(
+        out,
+        "approver.cli",
+        &a.approver.cli,
+        &mut ap.cli,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "approver.cli_presence",
+        &a.approver.cli_presence,
+        &mut ap.cli_presence,
+        |a, r| *a == CliPresence::Required && *r == CliPresence::Off,
+        |v| match v {
+            CliPresence::Required => "required".to_owned(),
+            CliPresence::Off => "off".to_owned(),
+        },
+    );
+    hold(
+        out,
+        "approver.cli_session",
+        &a.approver.cli_session,
+        &mut ap.cli_session,
+        |a, r| dur_secs(r) > dur_secs(a),
+        show_str,
+    );
+    hold(
+        out,
+        "approver.cli_session_idle",
+        &a.approver.cli_session_idle,
+        &mut ap.cli_session_idle,
+        |a, r| dur_secs(r) > dur_secs(a),
+        show_str,
+    );
+    hold(
+        out,
+        "approver.methods",
+        &a.approver.methods,
+        &mut ap.methods,
+        |a, r| cmp_gains(a, r),
+        |v| show_list(&v.iter().map(|m| m.as_str()).collect::<Vec<_>>()),
+    );
+    hold(
+        out,
+        "approver.gui_path",
+        &a.approver.gui_path,
+        &mut ap.gui_path,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "approver.gui_allow_ld_env",
+        &a.approver.gui_allow_ld_env,
+        &mut ap.gui_allow_ld_env,
+        cmp_permissive_on,
+        show_bool,
+    );
+
+    // quick unlock
+    let q = &mut c.quick_unlock;
+    hold(
+        out,
+        "quick_unlock.enabled",
+        &a.quick_unlock.enabled,
+        &mut q.enabled,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "quick_unlock.method",
+        &a.quick_unlock.method,
+        &mut q.method,
+        cmp_changed,
+        |m| m.as_str().to_owned(),
+    );
+    hold(
+        out,
+        "quick_unlock.lifetime",
+        &a.quick_unlock.lifetime_secs,
+        &mut q.lifetime_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "quick_unlock.max_pin_attempts",
+        &a.quick_unlock.max_pin_attempts,
+        &mut q.max_pin_attempts,
+        cmp_higher,
+        show_num,
+    );
+
+    // lock
+    let l = &mut c.lock;
+    hold(
+        out,
+        "lock.on_screen_lock",
+        &a.lock.on_screen_lock,
+        &mut l.on_screen_lock,
+        cmp_protective_off,
+        show_bool,
+    );
+    hold(
+        out,
+        "lock.on_sleep",
+        &a.lock.on_sleep,
+        &mut l.on_sleep,
+        cmp_protective_off,
+        show_bool,
+    );
+    hold(
+        out,
+        "lock.idle_lock",
+        &a.lock.idle_lock_secs,
+        &mut l.idle_lock_secs,
+        cmp_idle_longer,
+        show_idle,
+    );
+
+    // mirror
+    hold(
+        out,
+        "mirror.enabled",
+        &a.mirror_enabled,
+        &mut c.mirror.enabled,
+        cmp_protective_off,
+        show_bool,
+    );
+
+    // send
+    let s = &mut c.send;
+    hold(
+        out,
+        "send.allowed",
+        &a.send.allowed,
+        &mut s.allowed,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "send.max_expiry",
+        &a.send.max_expiry_secs,
+        &mut s.max_expiry_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "send.max_access_count",
+        &a.send.max_access_count,
+        &mut s.max_access_count,
+        cmp_higher,
+        show_num,
+    );
+    hold(
+        out,
+        "send.url_to_agent",
+        &a.send.url_to_agent,
+        &mut s.url_to_agent,
+        cmp_permissive_on,
+        show_bool,
+    );
+
+    // ssh-agent
+    let sa = &mut c.ssh_agent;
+    hold(
+        out,
+        "ssh_agent.enabled",
+        &a.ssh_agent.enabled,
+        &mut sa.enabled,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "ssh_agent.socket",
+        &a.ssh_agent.socket,
+        &mut sa.socket,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "ssh_agent.expose",
+        &a.ssh_agent.expose,
+        &mut sa.expose,
+        |a, r| expose_rank(*r) > expose_rank(*a),
+        |e| e.as_str().to_owned(),
+    );
+    hold(
+        out,
+        "ssh_agent.keys",
+        &a.ssh_agent.keys,
+        &mut sa.keys,
+        |a, r| cmp_gains(a, r),
+        |v| show_list(v),
+    );
+    hold(
+        out,
+        "ssh_agent.known_hosts",
+        &a.ssh_agent.known_hosts,
+        &mut sa.known_hosts,
+        |a, r| cmp_gains(a, r),
+        |v| {
+            show_list(
+                &v.iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>(),
+            )
+        },
+    );
+
+    // credential helpers
+    let ch = &mut c.credential_helpers;
+    let ach = &a.credential_helpers;
+    hold(
+        out,
+        "credential_helpers.store",
+        &ach.store,
+        &mut ch.store,
+        |a, r| *a == HelperStore::Refuse && *r == HelperStore::Inbox,
+        |v| format!("{v:?}").to_lowercase(),
+    );
+    hold(
+        out,
+        "credential_helpers.list",
+        &ach.list,
+        &mut ch.list,
+        |a, r| list_rank(*r) > list_rank(*a),
+        |v| format!("{v:?}").to_lowercase(),
+    );
+    hold(
+        out,
+        "credential_helpers.allow_http",
+        &ach.allow_http,
+        &mut ch.allow_http,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "credential_helpers.docker",
+        &ach.docker,
+        &mut ch.docker,
+        |a, r| cmp_gains(a, r),
+        |v| show_list(&v.iter().map(|e| e.server.clone()).collect::<Vec<_>>()),
+    );
+    hold(
+        out,
+        "credential_helpers.git",
+        &ach.git,
+        &mut ch.git,
+        |a, r| cmp_gains(a, r),
+        |v| show_list(&v.iter().map(|e| e.host.clone()).collect::<Vec<_>>()),
+    );
+
+    // limits
+    hold(
+        out,
+        "limits.attachment_max_bytes",
+        &a.limits.attachment_max_bytes,
+        &mut c.limits.attachment_max_bytes,
+        cmp_higher,
+        show_num,
+    );
+
+    // relay (normalized: no section = default section)
+    let mut rel = c.relay.clone().unwrap_or_default();
+    hold(
+        out,
+        "relay.shared_max_grant",
+        &a.relay.shared_max_grant,
+        &mut rel.shared_max_grant,
+        |a, r| grant_secs(r) > grant_secs(a),
+        |v| match grant_secs(v) {
+            0 => "once".to_owned(),
+            s => format_secs(s),
+        },
+    );
+    hold(
+        out,
+        "relay.upstream",
+        &a.relay.upstream,
+        &mut rel.upstream,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "relay.host",
+        &a.relay.host,
+        &mut rel.host,
+        cmp_changed,
+        show_opt,
+    );
+    hold(
+        out,
+        "relay.forward_dir",
+        &a.relay.forward_dir,
+        &mut rel.forward_dir,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "relay.ssh_agent",
+        &a.relay.ssh_agent,
+        &mut rel.ssh_agent,
+        cmp_permissive_on,
+        show_bool,
+    );
+    if c.relay.is_some() || rel != RelayConfig::default() {
+        c.relay = Some(rel);
+    }
+
+    // ssh forward: fewer ssh clients = fewer connections need the relay hello
+    hold(
+        out,
+        "ssh_forward.ssh_clients",
+        &a.ssh_forward.ssh_clients,
+        &mut c.ssh_forward.ssh_clients,
+        |a, r| cmp_loses(a, r),
+        |v| show_list(v),
+    );
+
+    hold(
+        out,
+        "device_login_timeout",
+        &a.device_login_timeout_secs,
+        &mut c.device_login_timeout_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "inbox.account",
+        &a.inbox_account,
+        &mut c.inbox.account,
+        cmp_changed,
+        show_opt,
+    );
+    hold(
+        out,
+        "paths.state_dir",
+        &a.paths.state_dir,
+        &mut c.paths.state_dir,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "paths.socket",
+        &a.paths.socket,
+        &mut c.paths.socket,
+        cmp_changed,
+        show_path,
+    );
+
+    guard_instances(a, &mut c, out);
+    guard_accounts(a, &mut c, out);
+    (c, w)
+}
+
+fn guard_instances(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>) {
+    for i in &mut c.instances {
+        let Some(acc) = a.instances.get(i.id.as_str()) else {
+            continue;
+        };
+        let id = i.id.to_string();
+        hold(
+            out,
+            &format!("instance.{id}.url"),
+            &acc.url,
+            &mut i.url,
+            cmp_changed,
+            show_str,
+        );
+        hold(
+            out,
+            &format!("instance.{id}.sso"),
+            &acc.sso,
+            &mut i.sso,
+            cmp_changed,
+            show_bool,
+        );
+    }
+}
+
+fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>) {
+    // Resolve the effective auth before anything changes (needs the instances as requested).
+    let resolved: Vec<AuthMethod> = c.accounts.iter().map(|x| c.auth_of(x)).collect();
+    let global_quick = c.quick_unlock.enabled;
+    let acc_global_quick = a.quick_unlock.enabled;
+    let mut unusable = Vec::new();
+    for (acct, requested_auth) in c.accounts.iter_mut().zip(resolved) {
+        let Some(acc) = a.accounts.get(acct.id.as_str()) else {
+            continue;
+        };
+        let id = acct.id.to_string();
+        hold(
+            out,
+            &format!("account.{id}.instance"),
+            &acc.instance,
+            &mut acct.instance,
+            cmp_changed,
+            |v| v.to_string(),
+        );
+        hold(
+            out,
+            &format!("account.{id}.email"),
+            &acc.email,
+            &mut acct.email,
+            cmp_changed,
+            show_str,
+        );
+        let mut auth = requested_auth;
+        let before = auth;
+        hold(
+            out,
+            &format!("account.{id}.auth"),
+            &acc.auth,
+            &mut auth,
+            cmp_changed,
+            |v| auth_name(*v).to_owned(),
+        );
+        if auth != before {
+            acct.auth = Some(auth);
+        }
+        hold(
+            out,
+            &format!("account.{id}.unlock"),
+            &acc.unlock,
+            &mut acct.unlock,
+            |a, r| cmp_gains(a, r),
+            |v| {
+                show_list(
+                    &v.iter()
+                        .map(|m| format!("{m:?}").to_lowercase())
+                        .collect::<Vec<_>>(),
+                )
+            },
+        );
+        let req_q = acct.quick_unlock.unwrap_or(global_quick);
+        let acc_q = acc.quick_unlock.unwrap_or(acc_global_quick);
+        if req_q && !acc_q {
+            out.push(Weakening {
+                key: format!("account.{id}.quick_unlock"),
+                accepted: "false".to_owned(),
+                requested: "true".to_owned(),
+            });
+            acct.quick_unlock = Some(false);
+        }
+    }
+    // An account whose accepted instance is gone or whose auth no longer fits its instance
+    // cannot be installed; it stays unavailable until the change is confirmed.
+    for acct in &c.accounts {
+        let Some(inst) = c.instance(&acct.instance) else {
+            unusable.push(acct.id.clone());
+            continue;
+        };
+        if c.auth_of(acct) == AuthMethod::Sso && !inst.sso {
+            unusable.push(acct.id.clone());
+        }
+    }
+    c.accounts.retain(|x| !unusable.contains(&x.id));
+    if let Some(ia) = &c.inbox.account
+        && !c.accounts.iter().any(|x| &x.id == ia)
+    {
+        c.inbox.account = None;
+    }
+}
+
+fn auth_name(a: AuthMethod) -> &'static str {
+    match a {
+        AuthMethod::Sso => "sso",
+        AuthMethod::Password => "password",
+        AuthMethod::ApiKey => "api_key",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(s: &str) -> Config {
+        Config::from_toml_str(s).unwrap()
+    }
+
+    fn keys(w: &[Weakening]) -> Vec<&str> {
+        w.iter().map(|x| x.key.as_str()).collect()
+    }
+
+    fn acc(s: &str) -> GuardedSettings {
+        GuardedSettings::from_config(&cfg(s))
+    }
+
+    #[test]
+    fn comparators() {
+        assert!(cmp_permissive_on(&false, &true));
+        assert!(!cmp_permissive_on(&true, &true));
+        assert!(!cmp_permissive_on(&true, &false));
+        assert!(cmp_protective_off(&true, &false));
+        assert!(!cmp_protective_off(&false, &true));
+        assert!(!cmp_protective_off(&true, &true));
+        assert!(cmp_higher(&5, &6));
+        assert!(!cmp_higher(&5, &5));
+        assert!(!cmp_higher(&5, &4));
+        assert!(cmp_opt_higher(&Some(10), &None));
+        assert!(cmp_opt_higher(&Some(10), &Some(11)));
+        assert!(!cmp_opt_higher(&Some(10), &Some(10)));
+        assert!(!cmp_opt_higher(&Some(10), &Some(9)));
+        assert!(!cmp_opt_higher(&None, &Some(9)));
+        assert!(!cmp_opt_higher(&None, &None));
+        // idle lock: 0 = disabled = weakest
+        assert!(cmp_idle_longer(&60, &0));
+        assert!(cmp_idle_longer(&60, &61));
+        assert!(!cmp_idle_longer(&60, &60));
+        assert!(!cmp_idle_longer(&60, &30));
+        assert!(!cmp_idle_longer(&0, &30));
+        assert!(!cmp_idle_longer(&0, &0));
+        assert!(cmp_gains(&[1, 2], &[1, 3]));
+        assert!(!cmp_gains(&[1, 2], &[1]));
+        assert!(!cmp_gains(&[1, 2], &[2, 1]));
+        assert!(cmp_loses(&["ssh"], &[]));
+        assert!(!cmp_loses(&["ssh"], &["ssh", "autossh"]));
+        assert!(cmp_changed(&1, &2));
+        assert!(!cmp_changed(&1, &1));
+    }
+
+    #[test]
+    fn equal_config_holds_nothing() {
+        let c = cfg("[policy]\nallow_reveal = true\nmax_grant_secs = 3600\n");
+        let (e, w) = guard(&GuardedSettings::from_config(&c), &c);
+        assert!(w.is_empty());
+        assert_eq!(e, c);
+    }
+
+    #[test]
+    fn policy_weakening_is_held_and_reverted() {
+        let a = acc(
+            "[policy]\nmax_grant_secs = 3600\nallow_unlimited = false\nrequire_reason = true\nmax_renew_secs = 86400\napproval_timeout_secs = 60\nverify_max_per_hour = 5\n",
+        );
+        let new = cfg(
+            "[policy]\nmax_grant_secs = 7200\nallow_unlimited = true\nrequire_reason = false\nmax_renew_secs = 172800\napproval_timeout_secs = 600\nallow_reveal = true\nverify_max_per_hour = 50\n",
+        );
+        let (e, w) = guard(&a, &new);
+        let k = keys(&w);
+        for key in [
+            "policy.max_grant",
+            "policy.allow_unlimited",
+            "policy.require_reason",
+            "policy.max_renew",
+            "policy.approval_timeout",
+            "policy.allow_reveal",
+            "policy.verify_max_per_hour",
+        ] {
+            assert!(k.contains(&key), "{key} not held: {k:?}");
+        }
+        assert_eq!(e.policy.max_grant_secs, Some(3600));
+        assert!(!e.policy.allow_unlimited);
+        assert!(e.policy.require_reason);
+        assert!(!e.policy.allow_reveal);
+        assert_eq!(e.policy.verify_max_per_hour, 5);
+        assert_eq!(e.policy.approval_timeout_secs, 60);
+    }
+
+    #[test]
+    fn max_grant_none_is_weakest() {
+        let a = acc("[policy]\nmax_grant_secs = 3600\n");
+        let (e, w) = guard(&a, &cfg(""));
+        assert_eq!(keys(&w), ["policy.max_grant"]);
+        assert_eq!(w[0].requested, "unlimited");
+        assert_eq!(w[0].accepted, "1h");
+        assert_eq!(e.policy.max_grant_secs, Some(3600));
+    }
+
+    #[test]
+    fn stricter_applies_immediately() {
+        let a = acc(
+            "[policy]\nallow_reveal = true\nmax_grant_secs = 7200\n[approver]\ncli_presence = \"off\"\n[lock]\non_sleep = false\n",
+        );
+        let new = cfg("[policy]\nallow_reveal = false\nmax_grant_secs = 600\n");
+        let (e, w) = guard(&a, &new);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(e, new);
+    }
+
+    #[test]
+    fn approver_fields() {
+        let a = GuardedSettings::default();
+        let new = cfg(
+            "[approver]\ncli_presence = \"off\"\ncli_session = \"1h\"\ncli_session_idle = \"30m\"\ngui_path = \"/tmp/x\"\ngui_allow_ld_env = true\nmethods = [\"pin\", \"password\", \"polkit\", \"fprint\"]\n",
+        );
+        let (e, w) = guard(&a, &new);
+        assert_eq!(
+            keys(&w),
+            [
+                "approver.cli_presence",
+                "approver.cli_session",
+                "approver.cli_session_idle",
+                "approver.gui_path",
+                "approver.gui_allow_ld_env"
+            ]
+        );
+        assert_eq!(e.approver, ApproverConfig::default());
+        // fewer methods = stricter; `cli = false` = stricter
+        let (e, w) = guard(&a, &cfg("[approver]\ncli = false\nmethods = [\"pin\"]\n"));
+        assert!(w.is_empty());
+        assert!(!e.approver.cli);
+        // a method that was not accepted
+        let a2 = acc("[approver]\nmethods = [\"pin\"]\n");
+        let (e, w) = guard(&a2, &cfg("[approver]\nmethods = [\"pin\", \"password\"]\n"));
+        assert_eq!(keys(&w), ["approver.methods"]);
+        assert_eq!(e.approver.methods.len(), 1);
+        // cli false -> true
+        let a3 = acc("[approver]\ncli = false\n");
+        let (_, w) = guard(&a3, &cfg(""));
+        assert_eq!(keys(&w), ["approver.cli"]);
+    }
+
+    #[test]
+    fn quick_unlock_fields() {
+        let a =
+            acc("[quick_unlock]\nenabled = false\nlifetime_secs = 3600\nmax_pin_attempts = 3\n");
+        let (e, w) = guard(
+            &a,
+            &cfg(
+                "[quick_unlock]\nenabled = true\nlifetime_secs = 7200\nmax_pin_attempts = 9\nmethod = \"polkit\"\n",
+            ),
+        );
+        assert_eq!(
+            keys(&w),
+            [
+                "quick_unlock.enabled",
+                "quick_unlock.method",
+                "quick_unlock.lifetime",
+                "quick_unlock.max_pin_attempts"
+            ]
+        );
+        assert_eq!(e.quick_unlock, a.quick_unlock);
+        let (_, w) = guard(
+            &a,
+            &cfg("[quick_unlock]\nlifetime_secs = 60\nmax_pin_attempts = 1\n"),
+        );
+        assert!(w.is_empty());
+    }
+
+    const ACC: &str = "[[instance]]\nid = \"home\"\nurl = \"https://vw.example\"\n[[account]]\nid = \"alice\"\ninstance = \"home\"\nemail = \"a@x\"\nauth = \"password\"\n";
+
+    #[test]
+    fn per_account_quick_unlock_and_unlock_methods() {
+        let a = acc(ACC);
+        let new = cfg(&format!(
+            "{ACC}quick_unlock = true\nunlock = [\"password\", \"device\"]\n"
+        ));
+        let (e, w) = guard(&a, &new);
+        assert_eq!(
+            keys(&w),
+            ["account.alice.unlock", "account.alice.quick_unlock"]
+        );
+        assert_eq!(e.accounts[0].quick_unlock, Some(false));
+        assert_eq!(e.accounts[0].unlock.len(), 1);
+        // global switch enabling quick unlock is held and the account keeps following it
+        let (e, w) = guard(
+            &a,
+            &cfg(&format!("{ACC}\n[quick_unlock]\nenabled = true\n")),
+        );
+        assert_eq!(keys(&w), ["quick_unlock.enabled"]);
+        assert!(!e.quick_unlock.enabled);
+        // disabling per account is stricter
+        let a = acc(&format!("{ACC}quick_unlock = true\n"));
+        let (_, w) = guard(&a, &cfg(&format!("{ACC}quick_unlock = false\n")));
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn lock_and_mirror() {
+        let a = acc("[lock]\nidle_lock_secs = 600\n");
+        let (e, w) = guard(
+            &a,
+            &cfg(
+                "[lock]\non_screen_lock = false\non_sleep = false\nidle_lock_secs = 0\n[mirror]\nenabled = false\n",
+            ),
+        );
+        assert_eq!(
+            keys(&w),
+            [
+                "lock.on_screen_lock",
+                "lock.on_sleep",
+                "lock.idle_lock",
+                "mirror.enabled"
+            ]
+        );
+        assert_eq!(w[2].requested, "disabled");
+        assert!(e.lock.on_screen_lock && e.mirror.enabled && e.lock.idle_lock_secs == 600);
+        let (_, w) = guard(&a, &cfg("[lock]\nidle_lock_secs = 300\n"));
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn send_ssh_agent_and_helpers() {
+        let a = GuardedSettings::default();
+        let new = cfg(
+            "[send]\nallowed = true\nmax_expiry = \"30d\"\nmax_access_count = 50\nurl_to_agent = true\n[ssh_agent]\nenabled = true\nexpose = \"all_in_scope\"\nkeys = [\"k1\"]\nsocket = \"/tmp/s\"\nknown_hosts = [\"/tmp/kh\"]\n[credential_helpers]\nlist = \"granted\"\nallow_http = true\n[[credential_helpers.docker]]\nserver = \"reg.example\"\nitem = \"reg\"\n[[credential_helpers.git]]\nhost = \"git.example\"\nitem = \"g\"\n[limits]\nattachment_max_bytes = 16777216\n",
+        );
+        let (e, w) = guard(&a, &new);
+        let k = keys(&w);
+        for key in [
+            "send.allowed",
+            "send.max_expiry",
+            "send.max_access_count",
+            "send.url_to_agent",
+            "ssh_agent.enabled",
+            "ssh_agent.expose",
+            "ssh_agent.keys",
+            "ssh_agent.socket",
+            "ssh_agent.known_hosts",
+            "credential_helpers.list",
+            "credential_helpers.allow_http",
+            "credential_helpers.docker",
+            "credential_helpers.git",
+            "limits.attachment_max_bytes",
+        ] {
+            assert!(k.contains(&key), "{key} not held: {k:?}");
+        }
+        assert_eq!(
+            GuardedSettings::from_config(&e).send,
+            GuardedSettings::default().send
+        );
+        assert!(e.credential_helpers.docker.is_empty());
+        // expose ranks
+        let a = acc("[ssh_agent]\nenabled = true\nexpose = \"list\"\nkeys = [\"k1\", \"k2\"]\n");
+        let (_, w) = guard(
+            &a,
+            &cfg("[ssh_agent]\nenabled = true\nexpose = \"granted\"\nkeys = [\"k1\"]\n"),
+        );
+        assert!(w.is_empty());
+        let (_, w) = guard(
+            &a,
+            &cfg(
+                "[ssh_agent]\nenabled = true\nexpose = \"all_in_scope\"\nkeys = [\"k1\", \"k2\"]\n",
+            ),
+        );
+        assert_eq!(keys(&w), ["ssh_agent.expose"]);
+    }
+
+    #[test]
+    fn credential_helper_store_refuse_to_inbox() {
+        let a = acc("[credential_helpers]\nstore = \"refuse\"\n");
+        let (e, w) = guard(&a, &cfg(""));
+        assert_eq!(keys(&w), ["credential_helpers.store"]);
+        assert_eq!(e.credential_helpers.store, HelperStore::Refuse);
+        let (_, w) = guard(
+            &GuardedSettings::default(),
+            &cfg("[credential_helpers]\nstore = \"refuse\"\n"),
+        );
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn relay_and_ssh_forward() {
+        let a = acc("[relay]\nshared_max_grant = \"5m\"\n");
+        let (e, w) = guard(
+            &a,
+            &cfg(
+                "[relay]\nshared_max_grant = \"30m\"\nupstream = \"/tmp/u\"\nhost = \"h\"\nforward_dir = \"/tmp/f\"\nssh_agent = true\n",
+            ),
+        );
+        assert_eq!(
+            keys(&w),
+            [
+                "relay.shared_max_grant",
+                "relay.upstream",
+                "relay.host",
+                "relay.forward_dir",
+                "relay.ssh_agent"
+            ]
+        );
+        let r = e.relay.unwrap();
+        assert_eq!(r.shared_max_grant.as_deref(), Some("5m"));
+        assert!(r.upstream.is_none() && r.host.is_none() && !r.ssh_agent);
+        // once is stricter than 5m
+        let (_, w) = guard(&a, &cfg("[relay]\nshared_max_grant = \"once\"\n"));
+        assert!(w.is_empty());
+        // no [relay] equals the default section
+        let (e, w) = guard(&GuardedSettings::default(), &cfg(""));
+        assert!(w.is_empty() && e.relay.is_none());
+        // the ssh clients list may only grow
+        let (e, w) = guard(
+            &GuardedSettings::default(),
+            &cfg("[ssh_forward]\nssh_clients = []\n"),
+        );
+        assert_eq!(keys(&w), ["ssh_forward.ssh_clients"]);
+        assert_eq!(e.ssh_forward.ssh_clients, ["ssh"]);
+        let (_, w) = guard(
+            &GuardedSettings::default(),
+            &cfg("[ssh_forward]\nssh_clients = [\"ssh\", \"autossh\"]\n"),
+        );
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn instance_url_and_account_changes_are_held() {
+        let a = acc(ACC);
+        let new = cfg(&ACC
+            .replace("vw.example", "evil.example")
+            .replace("a@x", "b@x"));
+        let (e, w) = guard(&a, &new);
+        assert_eq!(keys(&w), ["instance.home.url", "account.alice.email"]);
+        assert_eq!(e.instances[0].url, "https://vw.example");
+        assert_eq!(e.accounts[0].email, "a@x");
+        // sso flag change
+        let sso = ACC.replace(
+            "url = \"https://vw.example\"",
+            "url = \"https://vw.example\"\nsso = true",
+        );
+        let (e2, w) = guard(&a, &cfg(&sso));
+        assert_eq!(keys(&w), ["instance.home.sso"]);
+        assert!(!e2.instances[0].sso);
+        // new instances and accounts are not weakening
+        let more = format!(
+            "{ACC}[[instance]]\nid = \"b\"\nurl = \"https://b.example\"\n[[account]]\nid = \"bob\"\ninstance = \"b\"\nemail = \"b@x\"\n"
+        );
+        let (e, w) = guard(&a, &cfg(&more));
+        assert!(w.is_empty());
+        assert_eq!(e.accounts.len(), 2);
+    }
+
+    #[test]
+    fn account_instance_and_auth_change() {
+        let two = format!("{ACC}[[instance]]\nid = \"b\"\nurl = \"https://b.example\"\n");
+        let a = acc(&two);
+        let moved = two.replace("instance = \"home\"", "instance = \"b\"");
+        let (e, w) = guard(&a, &cfg(&moved));
+        assert_eq!(keys(&w), ["account.alice.instance"]);
+        assert_eq!(e.accounts[0].instance.as_str(), "home");
+        let api = two.replace("auth = \"password\"", "auth = \"api_key\"");
+        let (e, w) = guard(&a, &cfg(&api));
+        assert_eq!(keys(&w), ["account.alice.auth"]);
+        assert_eq!(e.auth_of(&e.accounts[0]), AuthMethod::Password);
+    }
+
+    #[test]
+    fn removed_instance_stays_known() {
+        let a = acc(ACC);
+        // remove everything, accept (merge), then re-add with another URL: still held
+        let empty = GuardedSettings::from_config(&cfg(""));
+        let kept = a.merged_with(&empty);
+        assert!(kept.instances.contains_key("home") && kept.accounts.contains_key("alice"));
+        let (e, w) = guard(&kept, &cfg(&ACC.replace("vw.example", "evil.example")));
+        assert_eq!(keys(&w), ["instance.home.url"]);
+        assert_eq!(e.instances[0].url, "https://vw.example");
+        // an accepted change replaces the old entry
+        let moved = GuardedSettings::from_config(&cfg(&ACC.replace("vw.example", "new.example")));
+        let kept = a.merged_with(&moved);
+        assert_eq!(kept.instances["home"].url, "https://new.example");
+    }
+
+    #[test]
+    fn paths_and_misc() {
+        let a = GuardedSettings::default();
+        let (e, w) = guard(
+            &a,
+            &cfg(
+                "device_login_timeout_secs = 900\n[paths]\nsocket = \"/tmp/s.sock\"\nstate_dir = \"/tmp/st\"\n",
+            ),
+        );
+        assert_eq!(
+            keys(&w),
+            ["device_login_timeout", "paths.state_dir", "paths.socket"]
+        );
+        assert_eq!(e.paths, Paths::default());
+        assert_eq!(e.device_login_timeout_secs, 300);
+    }
+
+    #[test]
+    fn effective_config_stays_valid() {
+        let a = acc(ACC);
+        let sso = ACC
+            .replace(
+                "url = \"https://vw.example\"",
+                "url = \"https://vw.example\"\nsso = true",
+            )
+            .replace("auth = \"password\"", "auth = \"sso\"");
+        let (e, w) = guard(&a, &cfg(&sso));
+        assert!(!w.is_empty());
+        e.validate().unwrap();
+    }
+
+    #[test]
+    fn snapshot_round_trip() {
+        let c = cfg(&format!(
+            "{ACC}\n[policy]\nmax_grant_secs = 3600\nallow_reveal = true\n[send]\nallowed = true\nmax_expiry = \"2d\"\n[ssh_agent]\nenabled = true\nexpose = \"list\"\nkeys = [\"a\"]\n[relay]\nshared_max_grant = \"once\"\n[[credential_helpers.docker]]\nserver = \"r.example\"\nitem = \"x\"\n[approver]\ncli_presence = \"off\"\ngui_path = \"/opt/sesa-gui\"\n"
+        ));
+        let g = GuardedSettings::from_config(&c);
+        let text = g.to_toml().unwrap();
+        assert!(text.contains("version = 1"));
+        assert_eq!(GuardedSettings::from_toml(&text).unwrap(), g);
+        let d = GuardedSettings::default();
+        assert_eq!(
+            GuardedSettings::from_toml(&d.to_toml().unwrap()).unwrap(),
+            d
+        );
+        assert!(GuardedSettings::from_toml("version = 99\n").is_err());
+        assert!(GuardedSettings::from_toml("not toml [").is_err());
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let g = GuardedSettings::from_toml("version = 1\n[policy]\nallow_reveal = true\n").unwrap();
+        assert!(g.policy.allow_reveal);
+        assert_eq!(g.approver, ApproverConfig::default());
+    }
+
+    #[test]
+    fn weakening_strings_are_plain() {
+        let a = GuardedSettings::default();
+        let (_, w) = guard(&a, &cfg("[policy]\nallow_reveal = true\n"));
+        assert_eq!(
+            w,
+            [Weakening {
+                key: "policy.allow_reveal".into(),
+                accepted: "false".into(),
+                requested: "true".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn hash_is_stable_hex() {
+        let h = hash_bytes(b"abc");
+        assert_eq!(
+            h,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

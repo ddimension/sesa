@@ -2,6 +2,7 @@
 //! format and configuration. Pure logic: no networking, no I/O besides reading the config file.
 
 pub mod config;
+pub mod config_guard;
 pub mod credential;
 pub mod duration;
 pub mod grant_field;

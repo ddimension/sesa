@@ -202,6 +202,18 @@ Guide: [integration/remote-ssh.md](../integration/remote-ssh.md).
 - **Confirmation is not a new grant.** A confirmed use cannot extend or widen anything (mapping, duration and output are fixed by the grant); denial refuses only that use. Fatigue risk: items with the policy produce one prompt per use; the prompt is compact on purpose and shows item, fields, command, agent and process chain.
 - **Creating containers.** Folders and collections are created only by an approver at place time; agents can only propose names (hints). Collection creation relies on the account's own Vaultwarden rights; sesa checks them first and shows the reason, the server stays authoritative. Names never contain secrets; audit has names only.
 
+## Guarded configuration (S1b, [ADR 0024](../adr/0024-guarded-configuration-changes.md))
+
+Every process of the user can edit `config.toml` and send SIGHUP. Without a guard an agent could switch off its own limits (`allow_reveal`, `cli_presence = "off"`, longer or unlimited grants, an instance URL that redirects the next login to another server, the ssh-agent, sends, ...).
+
+- **Mechanism.** The daemon keeps the last accepted values of every guarded setting (snapshot `state_dir/config-accepted.toml`, 0600) and holds each change that makes one of them weaker: the previous value stays in effect, the change shows up as a banner and status card in the GUI (also an OS notification and tray badge), in `sesa status` and `sesa config pending`, is audited (`config_change_held`) and applies only after an approver accepts it (GUI, or CLI approver with a presence session; audit `config_change_accepted`/`config_change_rejected` with the actor). Stricter changes and non-guarded settings apply at once. The list of comparators is in the ADR.
+- **Residual risks.**
+  - `sesad --accept-config` accepts the file unchecked at start (tests, emergencies). A process that can restart the daemon as the user (it can kill it) can use it; the daemon logs a warning, writes `config_accepted reason=start_flag`, and the status report and GUI show it. Not prevented, only visible.
+  - `config-accepted.toml` is protected by file permissions only (0600 in the 0700 state directory), not signed. A same-user process that rewrites it and restarts the daemon (or deletes it together with the grant database and the approver key, which looks like a first start and is trusted once) bypasses the guard. Deleting only the snapshot makes the defaults the baseline (stricter).
+  - Bootstrap trust: on the first start the file is accepted as it is.
+  - The guard applies to a running daemon and to restarts with a snapshot; the relay mode (`sesad --relay`) has no guard and no vault.
+  - A change that a user confirms without reading it (the GUI shows the keys, accepted and requested values) is accepted; the confirmation is the control.
+
 ## Approver presence (S1a, [ADR 0023](../adr/0023-approver-presence.md))
 
 The approver role used to depend on `approver.key` only; any process of the user (an AI agent in its shell, or one that talks to the socket directly) could read it and approve its own requests, create grants or list the vault. Now the daemon enforces who is an approver.
@@ -213,6 +225,6 @@ The approver role used to depend on `approver.key` only; any process of the user
   - A process in the very same terminal session (same session id and tty, for example an agent started from the user's interactive shell that did not call `setsid`) can use an open session until it expires or is locked. It cannot answer the PIN/password prompt itself. Keep `cli_session` short and `sesa approver lock` after use; prefer the GUI.
   - A same-uid process can start `sesa-gui` (the real binary) with a different environment or arguments, or inject code into a running GUI when `kernel.yama.ptrace_scope = 0`. The `LD_*` check closes the obvious variant only; the recommended setting is `ptrace_scope >= 1` (default on most distributions). With `ptrace_scope = 0` the GUI exe check is weak against a determined local attacker.
   - The master password/PIN typed on a terminal can be read by a process that can read that terminal (keylogger, `TIOCSTI`, `ptrace` of the shell); polkit/fingerprint depend on the system's authentication agents (not verified on a headless host).
-  - `cli_presence = "off"` removes the check completely (test mode). It is reported in the daemon log, the audit log (`approver_presence_off`), `sesa status` and the GUI status page; S1b will add a confirmation for weakening this setting.
+  - `cli_presence = "off"` removes the check completely (test mode). It is reported in the daemon log, the audit log (`approver_presence_off`), `sesa status` and the GUI status page. Since S1b an agent can no longer switch it on by editing `config.toml` (see "Guarded configuration" below); the residuals of that mechanism apply.
   - Root, the kernel and the user's own keyboard are out of scope, as before.
 - **Disabling the CLI approver:** `[approver] cli = false` refuses every non-GUI approver connection (the daemon can then only be controlled through the GUI and the config file).

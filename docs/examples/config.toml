@@ -58,6 +58,14 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # lifetime_secs = 86400         # maximum age since the last FULL unlock (24 h)
 # max_pin_attempts = 5          # wrong PINs before the wrapped key is wiped
 
+# Guarded settings (ADR 0024): sesad keeps the last accepted values. A change of config.toml that
+# makes one of the settings below WEAKER (marked "guarded") is held on reload until an approver
+# confirms it in the GUI or with `sesa config accept`; stricter values apply at once. The first
+# start accepts the file as it is. Guarded: all keys of [policy], [approver], [quick_unlock],
+# [lock], [send], [ssh_agent], [credential_helpers], [limits], [ssh_forward], [relay], [paths],
+# `[mirror] enabled`, `device_login_timeout_secs`, `[inbox] account`, and the url/sso of existing
+# [[instance]] and the instance/email/auth/unlock/quick_unlock of existing [[account]] entries.
+#
 # Approver outside the GUI (ADR 0023). The sesa GUI is recognized by its executable and needs no
 # check; every other approver (sesa decide/approve/grants/..., scripts, agents that know
 # approver.key) needs a presence check on a terminal (PIN, master password, polkit, fingerprint)

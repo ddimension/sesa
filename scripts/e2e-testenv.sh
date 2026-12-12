@@ -170,9 +170,28 @@ presence_mode required
 check "presence required: non-TTY 'sesa pending' is refused" bash -c "! '$SESA' pending >/dev/null 2>&1 && '$SESA' pending 2>&1 | grep -qi 'presence required'"
 check "presence required: non-TTY 'sesa decide' is refused" bash -c "! '$SESA' decide 00000000-0000-0000-0000-000000000000 --deny >/dev/null 2>&1 && '$SESA' decide 00000000-0000-0000-0000-000000000000 --deny 2>&1 | grep -qi 'presence required'"
 check "presence required: 'sesa items' without an agent identity is refused" bash -c "'$SESA' items 2>&1 | grep -q 'only available in the sesa GUI'"
-presence_mode off
-check "presence off: 'sesa pending' works again" "$SESA" pending
+# Guarded configuration (ADR 0024): required -> off WEAKENS the check, so SIGHUP only holds it; the
+# strict value stays in effect. (Stricter changes, like off -> required above, apply at once.)
+sed -i 's/^cli_presence = .*/cli_presence = "off"/' "$E2E_CFG"; kill -HUP "$SESAD_PID"; sleep 1.5
+check "guard: required -> off via SIGHUP is held (non-TTY approver still refused)" bash -c "! '$SESA' pending >/dev/null 2>&1 && '$SESA' pending 2>&1 | grep -qi 'presence required'"
+check "guard: the daemon log reports the held change" grep -q 'weakens guarded settings' "$W/sesad.log"
+check "guard: audit has config_change_held" grep -q config_change_held "$XDG_STATE_HOME/sesa/audit.jsonl"
+check "guard: the snapshot exists with mode 600" bash -c "[ \"\$(stat -c %a '$XDG_STATE_HOME/sesa/config-accepted.toml')\" = 600 ]"
+# Emergency/test path: restart with --accept-config (loud in the log, audited, shown in the status).
+kill "$SESAD_PID" 2>/dev/null; wait "$SESAD_PID" 2>/dev/null
+"$SESAD" --foreground --socket "$SESA_SOCKET" --accept-config >>"$W/sesad.log" 2>&1 &
+SESAD_PID=$!
+check "guard: sesad restarts with --accept-config" up
+check "guard: --accept-config applied the file (presence off: 'sesa pending' works)" "$SESA" pending
+check "guard: --accept-config is logged, audited and shown" bash -c "grep -q 'started with --accept-config' '$W/sesad.log' && grep -q 'reason=start_flag' '$XDG_STATE_HOME/sesa/audit.jsonl' && '$SESA' status --verbose | grep -q 'accept-config'"
 check "presence off: 'sesa status --verbose' warns" bash -c "'$SESA' status --verbose | grep -q 'presence check is OFF'"
+# allow_reveal = true via SIGHUP is held; `sesa config pending|reject` (presence is off in this run).
+printf '\n[policy]\nallow_reveal = true\n' >>"$E2E_CFG"; kill -HUP "$SESAD_PID"; sleep 1.5
+check "guard: allow_reveal = true via SIGHUP is held (sesa config pending lists it)" bash -c "'$SESA' config pending | grep -q 'policy.allow_reveal'"
+check "guard: sesa status warns about the held change" bash -c "'$SESA' status 2>&1 | grep -qi 'held'"
+check "guard: sesa config reject discards it" bash -c "'$SESA' config reject >/dev/null && '$SESA' config pending | grep -q 'no configuration change'"
+sed -i '/^\[policy\]$/,$d' "$E2E_CFG"; kill -HUP "$SESAD_PID"; sleep 1.5
+check "guard: back to the accepted file: nothing pending" bash -c "'$SESA' config pending | grep -q 'no configuration change'"
 
 check "daemon status reports the running daemon" bash -c "'$SESA' daemon status | grep -q 'sesad is running'"
 

@@ -14,7 +14,9 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::commands;
 use crate::core::{ConnState, Core, UiSink};
-use crate::logic::{notification_text, pending_label, tooltip, unlock_needed_text};
+use crate::logic::{
+    config_pending_text, notification_text, pending_label, tooltip, unlock_needed_text,
+};
 use crate::pages::{self, Logins};
 use crate::windows;
 
@@ -33,8 +35,11 @@ struct TauriSink {
     tray: Mutex<Option<TrayParts>>,
     connected: AtomicBool,
     pending: AtomicUsize,
-    /// (pending, connected, inbox entries) last applied to the tray; updates only on changes.
-    shown: Mutex<Option<(usize, bool, usize)>>,
+    /// (pending, connected, inbox entries, config change held) last applied to the tray;
+    /// updates only on changes.
+    shown: Mutex<Option<(usize, bool, usize, bool)>>,
+    /// A configuration change waits for a confirmation (ADR 0024).
+    config_pending: AtomicBool,
     /// Open inbox entries (mentioned in the tray tooltip).
     inbox_total: AtomicUsize,
     /// Secret ids of the inbox entries already seen (`None` until the first fetch).
@@ -52,24 +57,34 @@ impl TauriSink {
         let n = self.pending.load(Ordering::SeqCst);
         let connected = self.connected.load(Ordering::SeqCst);
         let inbox = self.inbox_total.load(Ordering::SeqCst);
+        let config = self.config_pending.load(Ordering::SeqCst);
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
-        if *shown == Some((n, connected, inbox)) {
+        if *shown == Some((n, connected, inbox, config)) {
             return;
         }
-        *shown = Some((n, connected, inbox));
+        *shown = Some((n, connected, inbox, config));
         drop(shown);
         let mut tip = tooltip(n, connected);
         if inbox > 0 {
             tip = format!("{tip} - {inbox} in inbox");
         }
+        if config {
+            tip = format!("{tip} - configuration change waiting for confirmation");
+        }
         let _ = t.tray.set_tooltip(Some(tip));
         let _ = t.pending_item.set_text(pending_label(n));
         let _ = t.reopen_item.set_enabled(n > 0);
         // Linux AppIndicator shows no tooltip; the title is the visible count.
-        let _ = t
-            .tray
-            .set_title(if n > 0 { Some(n.to_string()) } else { None });
-        let icon = if n > 0 { ICON_PENDING } else { ICON_IDLE };
+        let _ = t.tray.set_title(match (n, config) {
+            (0, false) => None,
+            (0, true) => Some("!".to_owned()),
+            (n, _) => Some(n.to_string()),
+        });
+        let icon = if n > 0 || config {
+            ICON_PENDING
+        } else {
+            ICON_IDLE
+        };
         if let Ok(img) = Image::from_bytes(icon) {
             let _ = t.tray.set_icon(Some(img));
         }
@@ -115,6 +130,25 @@ impl TauriSink {
         });
     }
 
+    /// Reads whether the daemon holds a configuration change (after connecting).
+    fn check_config(&self) {
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(core) = app.try_state::<Arc<Core>>() else {
+                return;
+            };
+            let Ok(client) = core.client() else { return };
+            let Ok(p) = client.config_pending().await else {
+                return;
+            };
+            let Some(sink) = app.try_state::<Arc<TauriSink>>() else {
+                return;
+            };
+            sink.config_pending.store(p.is_some(), Ordering::SeqCst);
+            sink.refresh_tray();
+        });
+    }
+
     fn on_main<F: FnOnce(&AppHandle) + Send + 'static>(&self, f: F) {
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || f(&app));
@@ -127,6 +161,7 @@ impl UiSink for TauriSink {
             ConnState::Connected => {
                 log("connected to sesad");
                 self.check_inbox(false);
+                self.check_config();
             }
             ConnState::Disconnected { error, .. } => log(&format!("sesad unavailable: {error}")),
             ConnState::Connecting => {}
@@ -168,6 +203,21 @@ impl UiSink for TauriSink {
         let _ = self.app.emit("sesa://event", ev);
         if matches!(ev, Event::InboxChanged) {
             self.check_inbox(true);
+        }
+        if let Event::ConfigPendingChanged { pending } = ev {
+            self.config_pending
+                .store(pending.is_some(), Ordering::SeqCst);
+            self.refresh_tray();
+            if let Some(p) = pending {
+                let (title, body) = config_pending_text(p.weakenings.len());
+                let _ = self
+                    .app
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(body)
+                    .show();
+            }
         }
         if let Event::UnlockNeeded { account, .. } = ev {
             // Best effort, like the other notifications.
@@ -238,6 +288,8 @@ pub fn run(background: bool) {
             commands::decide,
             commands::ssh_agent_info,
             commands::status_report,
+            commands::config_pending,
+            commands::config_decide,
             commands::remotes_list,
             commands::remote_add_plan,
             commands::remote_add,
@@ -308,6 +360,7 @@ pub fn run(background: bool) {
                 connected: AtomicBool::new(false),
                 pending: AtomicUsize::new(0),
                 shown: Mutex::new(None),
+                config_pending: AtomicBool::new(false),
                 inbox_total: AtomicUsize::new(0),
                 inbox_known: Mutex::new(None),
             });

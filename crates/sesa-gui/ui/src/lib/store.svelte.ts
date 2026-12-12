@@ -1,6 +1,6 @@
 // Reactive state shared by the windows (Svelte 5 runes), fed by the API layer.
 import type { Api, Unsubscribe } from './api';
-import type { AuditEvent, ConnState, DaemonVersionStatus, InboxEntry, PendingApproval } from './types';
+import type { AuditEvent, ConnState, DaemonVersionStatus, InboxEntry, PendingApproval, PendingConfig } from './types';
 
 export class Store {
   conn = $state<ConnState>({ state: 'connecting' });
@@ -11,6 +11,8 @@ export class Store {
   /** Last error of loading the inbox (e.g. the inbox account is still locked). */
   inboxError = $state<string | null>(null);
   version = $state<DaemonVersionStatus | null>(null);
+  /** Configuration change held by the daemon until an approver confirms it (ADR 0024). */
+  configPending = $state<PendingConfig | null>(null);
   error = $state<string | null>(null);
   /** An ssh client asked for a key of a locked account (ADR 0012); shown as a dismissible banner. */
   unlockNeeded = $state<{ account: string } | null>(null);
@@ -27,12 +29,14 @@ export class Store {
           void this.loadAudit();
           void this.loadInbox();
           void this.loadVersion();
+          void this.loadConfigPending();
         }
       }),
       await this.api.onPending((l) => (this.pending = l)),
       await this.api.onEvent((ev) => {
         if (ev.type === 'audit') this.audit = [ev.event, ...this.audit].slice(0, 500);
         if (ev.type === 'inbox_changed') void this.loadInbox();
+        if (ev.type === 'config_pending_changed') this.configPending = ev.pending;
         if (ev.type === 'unlock_needed') this.showUnlockNeeded(ev.account);
         if (ev.type === 'lock_state_changed' && ev.status === 'unlocked' && this.unlockNeeded?.account === ev.account) this.unlockNeeded = null;
         // The inbox lives in a vault: it can only be listed once the inbox account is unlocked.
@@ -45,6 +49,7 @@ export class Store {
       await this.loadAudit();
       await this.loadInbox();
       await this.loadVersion();
+      await this.loadConfigPending();
     }
   }
 
@@ -61,6 +66,14 @@ export class Store {
       this.inboxError = null;
     } catch (e) {
       this.inboxError = String(e);
+    }
+  }
+
+  async loadConfigPending(): Promise<void> {
+    try {
+      this.configPending = await this.api.configPending();
+    } catch {
+      this.configPending = null;
     }
   }
 

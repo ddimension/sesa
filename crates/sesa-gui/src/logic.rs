@@ -539,6 +539,19 @@ pub fn unlock_needed_text(account: &str) -> (String, String) {
     )
 }
 
+/// Notification text for `Event::ConfigPendingChanged` (a configuration change that weakens
+/// guarded settings waits for a confirmation, ADR 0024). Settings are not named: the keys come
+/// from the configuration file.
+pub fn config_pending_text(count: usize) -> (String, String) {
+    (
+        "sesa: configuration change waiting".into(),
+        format!(
+            "The configuration file weakens {count} guarded setting{}; confirm or reject it in the sesa dashboard (Status).",
+            plural(count)
+        ),
+    )
+}
+
 /// Replaces control characters in agent-supplied strings.
 pub fn clean(s: &str) -> String {
     s.chars()
@@ -933,6 +946,10 @@ mod tests {
 
     #[test]
     fn texts_and_queue() {
+        assert_eq!(
+            config_pending_text(2).1,
+            "The configuration file weakens 2 guarded settings; confirm or reject it in the sesa dashboard (Status)."
+        );
         assert_eq!(tooltip(0, false), "sesa: daemon not running");
         assert_eq!(tooltip(0, true), "sesa: no pending approvals");
         assert_eq!(tooltip(1, true), "sesa: 1 pending approval");

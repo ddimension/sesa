@@ -156,9 +156,14 @@ pub enum Command {
     #[command(subcommand)]
     Account(AccountCmd),
 
-    /// Control the daemon: status, start, stop, restart
+    /// Control the daemon: status, start, stop, restart, reload
     #[command(subcommand)]
     Daemon(DaemonCmd),
+
+    /// Configuration changes that weaken a guarded setting wait for a confirmation (approver):
+    /// pending, accept, reject
+    #[command(subcommand)]
+    Config(ConfigCmd),
 
     /// Relay mode on a remote host: pair with the laptop daemon, show the relay state
     #[command(subcommand)]
@@ -1087,6 +1092,24 @@ pub enum DaemonCmd {
     Stop,
     /// Stop sesad (if running) and start the installed version (approver)
     Restart,
+    /// Make sesad re-read config.toml (SIGHUP). Changes that weaken guarded settings are held
+    /// until confirmed (`sesa config pending`)
+    Reload,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConfigCmd {
+    /// Show the held configuration change: key, accepted value, requested value
+    Pending,
+    /// Apply the held change (prints it first; asks unless --yes)
+    Accept {
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Discard the held change (the file stays as it is; it is not announced again until it
+    /// changes)
+    Reject,
 }
 
 #[derive(Subcommand, Debug)]

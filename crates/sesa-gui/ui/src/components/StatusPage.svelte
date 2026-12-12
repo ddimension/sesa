@@ -5,6 +5,7 @@
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { StatusReport, StatusWindow } from '../lib/types';
+  import { bannerText, shortHash } from '../lib/configGuard';
   import RemotesSection from './RemotesSection.svelte';
   import {
     PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, trustLabel,
@@ -23,6 +24,31 @@
   // Relays that belong to a remote set up with `sesa remote add` (listed in the section above).
   let recorded = $state<string[]>([]);
   const otherRelays = $derived(report ? report.relays.filter((r) => !recorded.includes(r.id)) : []);
+
+  // Held configuration change (ADR 0024): accepting needs a second click.
+  let confirming = $state(false);
+  let deciding = $state(false);
+  let decideError = $state<string | null>(null);
+  async function decide(accept: boolean) {
+    const p = store.configPending;
+    if (!p) return;
+    deciding = true;
+    decideError = null;
+    try {
+      store.configPending = await api.configDecide(p.hash, accept);
+      confirming = false;
+    } catch (e) {
+      decideError = String(e);
+      await store.loadConfigPending();
+    } finally {
+      deciding = false;
+      void load();
+    }
+  }
+  // layout harness: `?mock&scroll=approver` brings the CLI approver card into view
+  $effect(() => {
+    if (report && new URLSearchParams(location.search).get('scroll') === 'approver') document.getElementById('cli-approver')?.scrollIntoView();
+  });
 
   async function load() {
     loading = true;
@@ -50,7 +76,7 @@
     let off: (() => void) | undefined;
     void onDaemonEvents(
       api,
-      ['audit', 'lock_state_changed', 'new_approval_request', 'approval_resolved', 'grant_changed', 'inbox_changed'],
+      ['audit', 'lock_state_changed', 'new_approval_request', 'approval_resolved', 'grant_changed', 'inbox_changed', 'config_pending_changed'],
       load,
       400,
     ).then((u) => (off = u));
@@ -82,6 +108,40 @@
   {#if !error}<p class="muted">Loading…</p>{/if}
 {:else}
   <div class="scroll body">
+    {#if store.configPending}
+      {@const p = store.configPending}
+      <section class="card held" role="alert" aria-label="Configuration change waiting for confirmation">
+        <h2>Configuration change waiting for confirmation</h2>
+        <p>{bannerText(p)} Requested {ts(p.requested_at)} <span class="muted">(file hash {shortHash(p.hash)})</span></p>
+        <div class="xscroll tbl"><table class="data fixed" style="min-width: 28rem">
+          <colgroup><col style="width: 38%" /><col /><col /></colgroup>
+          <thead><tr><th>Setting</th><th>In effect</th><th>Requested</th></tr></thead>
+          <tbody>
+            {#each p.weakenings as w (w.key)}
+              <tr>
+                <td class="cut mono" title={clean(w.key)}>{clean(w.key)}</td>
+                <td class="cut" title={clean(w.accepted)}>{clean(w.accepted)}</td>
+                <td class="cut req" title={clean(w.requested)}>{clean(w.requested)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table></div>
+        {#if decideError}<p class="banner error" role="alert">{clean(decideError)}</p>{/if}
+        <div class="actions">
+          {#if confirming}
+            <span class="warnline">Apply these weaker settings?</span>
+            <button class="danger" onclick={() => decide(true)} disabled={deciding}>Yes, apply</button>
+            <button onclick={() => (confirming = false)} disabled={deciding}>Cancel</button>
+          {:else}
+            <button class="primary" onclick={() => (confirming = true)} disabled={deciding}>Accept…</button>
+            <button onclick={() => decide(false)} disabled={deciding}>Reject</button>
+          {/if}
+        </div>
+      </section>
+    {/if}
+    {#if report.config?.accept_flag}
+      <p class="banner warn" role="alert"><b>Started with <code>--accept-config</code>:</b> the daemon accepted the configuration file without a confirmation of its guarded settings. Restart it normally (<span class="mono">sesa daemon restart</span>) to enable the check again.</p>
+    {/if}
     <section class="card">
       <h2>Daemon</h2>
       <dl>
@@ -222,7 +282,7 @@
 
     {#if report.approver}
       {@const ap = report.approver}
-      <section class="card">
+      <section class="card" id="cli-approver">
         <h2>CLI approver</h2>
         {#if ap.presence_off}
           <p class="warnline" role="alert"><b>Presence check is OFF</b> (<code>[approver] cli_presence = "off"</code>): any process of this user holding <code>approver.key</code> can approve requests. Test and automation mode only.</p>
@@ -256,6 +316,10 @@
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   .warnline { color: var(--warn); font-size: .85rem; margin-top: .2rem; }
+  .held { border-color: var(--warn); }
+  .held p { margin: 0 0 .4rem; }
+  .held .actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-top: .5rem; }
+  .req { color: var(--danger); font-weight: 600; }
   .tbl { margin-bottom: 0; }
   .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .4rem; }
   .tiles li { border: 1px solid var(--border); border-radius: 8px; padding: .3rem .5rem; display: flex; flex-direction: column; min-width: 0; }

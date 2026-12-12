@@ -3,6 +3,7 @@
 mod agent;
 mod approve;
 mod approver;
+mod config_cmd;
 pub(crate) mod credhelper;
 mod daemon_cmd;
 mod docker_cmd;
@@ -69,6 +70,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Server(c) => server::server(&ctx, c).await,
         Command::Account(c) => server::account(&ctx, c).await,
         Command::Daemon(c) => daemon_cmd::run(&ctx, c).await,
+        Command::Config(c) => config_cmd::run(&ctx, c).await,
         Command::Relay(c) => relay::run(&ctx, c).await,
         Command::Remote(c) => remote::run(&ctx, c).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,

@@ -66,6 +66,8 @@ Agents on a remote host (build server, dev VM over SSH) can use the vault on you
 
 docker (and Podman, Buildah, Skopeo, Helm, oras, crane) and git over HTTPS get registry/host credentials from sesa through credential helpers (`docker-credential-sesa`, `git-credential-sesa`, symlinks to `sesa`; `sesa docker setup`, `sesa git setup`): every use needs a grant or an approval and the value goes only to the docker/git process, never to the agent, see [credential helper guide](docs/integration/credential-helpers.md) and [ADR 0017](docs/adr/0017-credential-helpers.md).
 
+Changes of `config.toml` that make a security setting weaker (`allow_reveal`, `cli_presence = "off"`, longer grants, another server URL, ...) are held by the daemon until you confirm them in the GUI or with `sesa config accept` (S1b, [ADR 0024](docs/adr/0024-guarded-configuration-changes.md)).
+
 The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-approver-presence.md)): the sesa GUI is recognized by its executable; the CLI approver (`sesa decide`, `approve`, `grants`, ...) needs a presence check on a terminal (`sesa approver unlock`: PIN, master password, polkit, fingerprint), and `[approver] cli = false` disables it. An agent that reads `approver.key` or runs `sesa` without a terminal cannot approve; item browsing is GUI only (`sesa items`/`sesa pick` need an agent identity and show its search scope). Test setups use `[approver] cli_presence = "off"` (reported loudly).
 
 ## Documentation

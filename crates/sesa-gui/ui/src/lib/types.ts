@@ -445,7 +445,11 @@ export type AuditKind =
   | 'collection_created'
   | 'use_confirmed'
   | 'use_denied'
-  | 'item_policy_changed';
+  | 'item_policy_changed'
+  | 'config_accepted'
+  | 'config_change_held'
+  | 'config_change_accepted'
+  | 'config_change_rejected';
 
 export interface AuditEvent {
   timestamp: string;
@@ -466,7 +470,8 @@ export type DaemonEvent =
   | { type: 'lock_state_changed'; account: string; status: string }
   | { type: 'audit'; event: AuditEvent }
   | { type: 'inbox_changed' }
-  | { type: 'unlock_needed'; account: string; reason: string };
+  | { type: 'unlock_needed'; account: string; reason: string }
+  | { type: 'config_pending_changed'; pending: PendingConfig | null };
 
 export type ConnState =
   | { state: 'connecting' }
@@ -967,6 +972,22 @@ export interface ProblemCounts {
   rate_limited: number;
 }
 
+/** A guarded setting that the configuration file makes weaker than the accepted value (ADR 0024). */
+export interface ConfigWeakening {
+  key: string;
+  /** Value in effect. */
+  accepted: string;
+  /** Value held until an approver confirms it. */
+  requested: string;
+}
+
+/** The configuration change the daemon holds for a confirmation. `hash` = SHA-256 (hex) of the file bytes. */
+export interface PendingConfig {
+  hash: string;
+  weakenings: ConfigWeakening[];
+  requested_at: string;
+}
+
 export interface StatusReport {
   generated_at: string;
   daemon: StatusDaemon;
@@ -981,6 +1002,8 @@ export interface StatusReport {
     pending_approvals: number;
     inbox: number;
   };
+  /** Held configuration changes (ADR 0024); absent in reports of an older daemon. */
+  config?: { pending: number; pending_keys: string[]; accept_flag: boolean };
   /** CLI approver state (ADR 0023); absent in reports of an older daemon. */
   approver?: {
     cli_enabled: boolean;

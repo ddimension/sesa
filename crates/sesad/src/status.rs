@@ -144,6 +144,7 @@ impl Inner {
                 counters,
                 endpoints,
                 approver: self.approver_report(),
+                config: self.guard.report(),
             }),
         }
     }

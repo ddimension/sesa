@@ -51,6 +51,15 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
              process of this user can approve requests (test mode)"
         );
     }
+    if let Some(p) = c.config_pending().await?
+        && !ctx.json
+    {
+        eprintln!(
+            "WARNING: {} configuration change(s) weaken guarded settings and are held \
+             (`sesa config pending`, `sesa config accept`, or the sesa GUI)",
+            p.weakenings.len()
+        );
+    }
     if ctx.json {
         return print_json(&serde_json::json!({"accounts": accounts, "pending": pending.len()}));
     }

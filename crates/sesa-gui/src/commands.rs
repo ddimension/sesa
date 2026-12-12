@@ -237,6 +237,25 @@ pub async fn status_report(
     core.client()?.status_report(window).await.map_err(err)
 }
 
+/// The configuration change the daemon holds for a confirmation, if any (ADR 0024).
+#[tauri::command]
+pub async fn config_pending(core: Ctx<'_>) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
+    core.client()?.config_pending().await.map_err(err)
+}
+
+/// Accepts or rejects the held configuration change identified by `hash` (ADR 0024).
+#[tauri::command]
+pub async fn config_decide(
+    core: Ctx<'_>,
+    hash: String,
+    accept: bool,
+) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
+    core.client()?
+        .config_decide(&hash, accept)
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn list_grants(core: Ctx<'_>) -> Res<Vec<Grant>> {
     core.client()?.list_all_grants().await.map_err(err)

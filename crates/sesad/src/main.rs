@@ -14,12 +14,13 @@ struct Cli {
     state_dir: Option<PathBuf>,
     socket: Option<PathBuf>,
     mock: bool,
+    accept_config: bool,
     relay: bool,
     upstream: Option<PathBuf>,
     relay_key: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]\n       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --version | -h | --help";
+const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--accept-config] [--foreground]\n       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --version | -h | --help";
 
 fn parse_args() -> Result<Cli, String> {
     let mut cli = Cli::default();
@@ -31,6 +32,7 @@ fn parse_args() -> Result<Cli, String> {
             "--state-dir" => cli.state_dir = Some(val("--state-dir")?.into()),
             "--socket" => cli.socket = Some(val("--socket")?.into()),
             "--mock" => cli.mock = true,
+            "--accept-config" => cli.accept_config = true,
             "--relay" => cli.relay = true,
             "--upstream" => cli.upstream = Some(val("--upstream")?.into()),
             "--relay-key" => cli.relay_key = Some(val("--relay-key")?.into()),
@@ -118,6 +120,7 @@ async fn run() -> Result<(), String> {
     let mut opts = DaemonOptions::new(config, state_dir, socket, factory(cli.mock)?);
     // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may
     // create it later and trigger a reload (SIGHUP). Only the built-in mock setup has no path.
+    opts.accept_config = cli.accept_config;
     opts.gui_launcher = Some(Arc::new(sesad::gui_launch::ProcessLauncher::new()));
     opts.config_path = (config_file.exists() || !cli.mock).then_some(config_file);
     let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;
@@ -131,7 +134,7 @@ async fn run() -> Result<(), String> {
             _ = term.recv() => break,
             _ = int.recv() => break,
             _ = hup.recv() => match daemon.reload_config().await {
-                Ok(r) => tracing::info!(added = ?r.added, removed = ?r.removed, "configuration reloaded"),
+                Ok(r) => tracing::info!(added = ?r.added, removed = ?r.removed, held = ?r.held, "configuration reloaded"),
                 Err(e) => tracing::error!("reload failed: {e}"),
             },
         }

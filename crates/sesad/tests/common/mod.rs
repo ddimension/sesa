@@ -106,6 +106,15 @@ impl H {
         Self::start(BASE_CONFIG, MockFactory::new().unlocked()).await
     }
 
+    /// Reloads the configuration file and confirms a held weakening change (what an approver
+    /// does in the GUI), ADR 0024.
+    pub async fn reload_accepting(&self) {
+        self.daemon.reload_config().await.unwrap();
+        if let Some(p) = self.daemon.config_pending() {
+            self.daemon.config_decide(&p.hash, true).await.unwrap();
+        }
+    }
+
     pub fn secret(&self) -> String {
         sesad::approver::read(self.daemon.state_dir()).unwrap()
     }

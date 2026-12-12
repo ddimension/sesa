@@ -931,6 +931,11 @@ async fn t14_config_reload() {
     )
     .unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
+    // a changed URL could redirect a login to another server: held until an approver confirms
+    assert_eq!(rep.held, vec!["instance.home.url"]);
+    assert_eq!(h.factory.created_count(), n);
+    let pending = h.daemon.config_pending().unwrap();
+    let rep = h.daemon.config_decide(&pending.hash, true).await.unwrap();
     assert_eq!((rep.removed.len(), rep.added.len()), (1, 1));
     assert_eq!(h.factory.created_count(), n + 1);
     let _: Config = h.daemon.config().as_ref().clone();
@@ -944,7 +949,13 @@ async fn t14_config_reload() {
     assert!(h.daemon.accounts().all().is_empty());
     std::fs::write(&h.config_path, BASE_CONFIG).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
+    // the empty configuration was accepted (stricter: presence required); the test config
+    // turns the presence check off again, which needs a confirmation
+    assert_eq!(rep.held, vec!["approver.cli_presence", "instance.home.url"]);
     assert_eq!(rep.added, vec!["alice"]);
+    let pending = h.daemon.config_pending().unwrap();
+    h.daemon.config_decide(&pending.hash, true).await.unwrap();
+    assert!(h.daemon.config_pending().is_none());
     assert_eq!(status(&mut ap).await, vec!["alice"]);
 }
 

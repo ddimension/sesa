@@ -126,6 +126,12 @@ for theme in light dark; do
       shot "dash-remote-add-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=status&addremote=$st&theme=$theme"
     done
     shot "dash-remote-remove-$size-$theme" "${size%x*}" "${size#*x}" "page=status&removeremote=build&theme=$theme"
+    # held configuration change (S1b, ADR 0024): banner on another page, card at the top of the status page (also with a failed decision),
+    # status page scrolled to the CLI approver card (S1a) and the --accept-config notice
+    shot "dash-config-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=approvals&configpending&theme=$theme"
+    shot "dash-status-configpending-$size-$theme" "${size%x*}" "${size#*x}" "page=status&configpending&theme=$theme"
+    shot "dash-status-approver-$size-$theme" "${size%x*}" "${size#*x}" "page=status&scroll=approver&theme=$theme"
+    shot "dash-status-acceptflag-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptystatus&emptyremotes&theme=$theme"
     shot "dash-activity-filter-$size-$theme" "${size%x*}" "${size#*x}" "page=activity&filter=denied&theme=$theme"
     shot "dash-version-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&mismatch&theme=$theme"
     # quick unlock + login with device (P2.9): PIN prompt (also after a wrong PIN), polkit/fingerprint

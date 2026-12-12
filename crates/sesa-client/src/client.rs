@@ -1046,6 +1046,33 @@ impl Client {
         }
     }
 
+    /// The configuration change the daemon holds for confirmation (ADR 0024).
+    pub async fn config_pending(&self) -> Result<Option<sesa_ipc::proto::PendingConfigInfo>> {
+        match self.call(Request::ConfigPending).await? {
+            Response::ConfigPending { pending } => Ok(pending),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Accepts or rejects the held configuration change identified by `hash`; returns the
+    /// pending change after the decision (ADR 0024).
+    pub async fn config_decide(
+        &self,
+        hash: &str,
+        accept: bool,
+    ) -> Result<Option<sesa_ipc::proto::PendingConfigInfo>> {
+        match self
+            .call(Request::ConfigDecide {
+                hash: hash.to_owned(),
+                accept,
+            })
+            .await?
+        {
+            Response::ConfigPending { pending } => Ok(pending),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
     pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
         self.call_ok(Request::Lock { account }).await
     }

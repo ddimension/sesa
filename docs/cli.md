@@ -45,6 +45,10 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `status [--verbose] [--window 1h\|24h\|7d]` | accounts with state, number of pending requests. `--verbose`: sections Daemon (version, uptime, socket, config), Accounts (server, auth, state, last sync, live notifications, last error), Relays (trust, connected, last seen), Active agents, Counters of the window (deliveries and problems, default 24h) and Endpoints (ssh-agent, credential helpers, pending, inbox). `--json`: the full status report with stable field names for monitoring ([interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) plus the legacy key `pending`. Without both flags the output is the short table as before. |
 | `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it |
 | `lock [account]` | lock one or all accounts (also ends every CLI approver session) |
+| `config pending` | the configuration change `sesad` holds (S1b, [ADR 0024](adr/0024-guarded-configuration-changes.md)): setting, accepted value (in effect), requested value; `--json` |
+| `config accept [--yes]` | applies the held change (prints it, asks on a terminal unless `--yes`; without a terminal `--yes` is required) |
+| `config reject` | discards the held change; it is not announced again until `config.toml` changes |
+| `daemon reload` | SIGHUP: `sesad` re-reads `config.toml`; changes that weaken guarded settings are held (see `config pending`) |
 | `approver unlock [--method pin\|password\|polkit\|fprint] [--account A]` | presence check on this terminal; opens the CLI approver session of the terminal (S1a, below) |
 | `approver lock` | ends the CLI approver session of this terminal |
 | `approver status` | approver class (`cli`/`gui`), whether the CLI approver is enabled, presence check off?, available methods, session of this terminal (`--json`) |

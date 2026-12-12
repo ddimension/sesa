@@ -573,6 +573,33 @@ pub struct StatusReport {
     /// CLI approver state (ADR 0023).
     #[serde(default)]
     pub approver: ApproverReport,
+    /// Held configuration changes (ADR 0024).
+    #[serde(default)]
+    pub config: ConfigGuardReport,
+}
+
+/// A configuration change the daemon holds until an approver confirms it (ADR 0024). The `hash`
+/// is the hex SHA-256 of the configuration file bytes it was read from (`sesa_core::config_guard::hash_bytes`);
+/// a client that wrote the file itself can compute it and pass it to [`Request::ConfigDecide`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingConfigInfo {
+    pub hash: String,
+    pub weakenings: Vec<sesa_core::config_guard::Weakening>,
+    pub requested_at: DateTime<Utc>,
+}
+
+/// State of the configuration guard in the status report (ADR 0024).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigGuardReport {
+    /// Number of held settings (0 = nothing waits for a confirmation).
+    #[serde(default)]
+    pub pending: u32,
+    /// Keys of the held settings (no values).
+    #[serde(default)]
+    pub pending_keys: Vec<String>,
+    /// The daemon was started with `--accept-config` (it accepted the file unchecked).
+    #[serde(default)]
+    pub accept_flag: bool,
 }
 
 /// An open CLI approver session (no secrets).
@@ -1836,6 +1863,17 @@ pub enum Request {
     },
     /// Ends the CLI approver session of the caller's terminal.
     ApproverLock,
+    /// The held configuration change, if any (ADR 0024). Answered with
+    /// [`Response::ConfigPending`].
+    ConfigPending,
+    /// Accepts (`accept = true`) or rejects the held configuration change. `hash` must be the
+    /// hash of the pending change (answered with `conflict` otherwise). Accepting re-reads the
+    /// file and installs it only if it still has that hash. Answered with
+    /// [`Response::ConfigPending`] (the state after the decision).
+    ConfigDecide {
+        hash: String,
+        accept: bool,
+    },
 }
 
 impl Request {
@@ -1893,6 +1931,8 @@ impl Request {
             Self::ApproverPresence => "approver_presence",
             Self::ApproverUnlock { .. } => "approver_unlock",
             Self::ApproverLock => "approver_lock",
+            Self::ConfigPending => "config_pending",
+            Self::ConfigDecide { .. } => "config_decide",
         }
     }
 
@@ -2115,6 +2155,10 @@ pub enum Response {
     ApproverPresence {
         info: ApproverPresenceInfo,
     },
+    /// Answer of [`Request::ConfigPending`] and [`Request::ConfigDecide`].
+    ConfigPending {
+        pending: Option<PendingConfigInfo>,
+    },
     Audit {
         events: Vec<AuditEvent>,
     },
@@ -2232,6 +2276,7 @@ impl Response {
             Self::GrantCreated { .. } => "grant_created",
             Self::Items { .. } => "items",
             Self::ApproverPresence { .. } => "approver_presence",
+            Self::ConfigPending { .. } => "config_pending",
             Self::Audit { .. } => "audit",
             Self::SecretCreated { .. } => "secret_created",
             Self::Secrets { .. } => "secrets",
@@ -2287,6 +2332,10 @@ pub enum Event {
         account: AccountId,
         reason: String,
     },
+    /// The held configuration change appeared, changed or was decided (`None`); ADR 0024.
+    ConfigPendingChanged {
+        pending: Option<PendingConfigInfo>,
+    },
 }
 
 impl Event {
@@ -2299,6 +2348,7 @@ impl Event {
             Self::Audit { .. } => "audit",
             Self::InboxChanged => "inbox_changed",
             Self::UnlockNeeded { .. } => "unlock_needed",
+            Self::ConfigPendingChanged { .. } => "config_pending_changed",
         }
     }
 }

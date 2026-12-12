@@ -114,6 +114,21 @@ pub fn render(r: &StatusReport) -> String {
              this user can approve (test mode)"
         );
     }
+    let g = &r.config;
+    if g.pending > 0 {
+        let _ = writeln!(
+            o,
+            "  WARNING      {} configuration change(s) held for confirmation ({}): `sesa config pending`",
+            g.pending,
+            g.pending_keys.join(", ")
+        );
+    }
+    if g.accept_flag {
+        let _ = writeln!(
+            o,
+            "  WARNING      sesad was started with --accept-config: the configuration file was accepted unchecked"
+        );
+    }
     let _ = writeln!(o, "  sessions     {}", a.sessions.len());
     for s in &a.sessions {
         let _ = writeln!(
@@ -293,6 +308,7 @@ mod tests {
     fn fixture() -> StatusReport {
         StatusReport {
             approver: Default::default(),
+            config: Default::default(),
             generated_at: t(7200),
             daemon: DaemonReport {
                 version: "0.0.1+x".into(),

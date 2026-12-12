@@ -383,6 +383,21 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             account,
         } => inner.approver_unlock(conn, method, secret, account).await,
         Request::ApproverLock => inner.approver_lock(conn).await,
+        Request::ConfigPending => Response::ConfigPending {
+            pending: inner.guard.pending_info(),
+        },
+        Request::ConfigDecide { hash, accept } => {
+            let actor = match conn.approver.map(|a| a.class) {
+                Some(crate::presence::Class::Gui { .. }) => crate::config_guard::Actor::Gui,
+                _ => crate::config_guard::Actor::Cli,
+            };
+            match inner.config_decide(&hash, accept, actor).await {
+                Ok(_) => Response::ConfigPending {
+                    pending: inner.guard.pending_info(),
+                },
+                Err(r) => r,
+            }
+        }
         Request::LoginInput { session, value } => {
             inner.login_input(session, value.expose().to_owned()).await
         }

@@ -27,6 +27,7 @@ import type {
   ConnState,
   CreateGrantInput,
   DaemonEvent,
+  PendingConfig,
   DecideInput,
   ListedItem,
   CatalogAccount,
@@ -69,6 +70,10 @@ export interface Api {
   auditTail(n: number): Promise<AuditEvent[]>;
   /** Status page (G2): daemon, accounts, relays, active agents, counters of `window`, endpoints. */
   statusReport(window?: StatusWindow): Promise<StatusReport>;
+  /** The configuration change held for a confirmation, if any (ADR 0024). */
+  configPending(): Promise<PendingConfig | null>;
+  /** Accepts or rejects the held change `hash`; resolves with the change still pending afterwards. */
+  configDecide(hash: string, accept: boolean): Promise<PendingConfig | null>;
   /** Remote hosts set up with `sesa remote add` (R1b): records, relay state, upgrade hint. */
   remotesList(): Promise<RemotesList>;
   /** Dry run of `sesa remote add`: probes the host and returns every planned change (nothing is changed). */

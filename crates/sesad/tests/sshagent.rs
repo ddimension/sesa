@@ -616,14 +616,14 @@ async fn config_reload_starts_and_stops_the_socket() {
     let h = start("", &[("deploy key", &k)]).await;
     assert!(!ssh_socket(&h).exists());
     std::fs::write(&h.config_path, config(CFG_LIST)).unwrap();
-    h.daemon.reload_config().await.unwrap();
+    h.reload_accepting().await;
     assert_eq!(SshClient::connect(&h).await.list().await.len(), 1);
     std::fs::write(&h.config_path, config("")).unwrap();
-    h.daemon.reload_config().await.unwrap();
+    h.reload_accepting().await;
     assert!(!ssh_socket(&h).exists());
     // Granted mode picks up an existing grant after a reload (remembered approval).
     std::fs::write(&h.config_path, config(CFG_LIST)).unwrap();
-    h.daemon.reload_config().await.unwrap();
+    h.reload_accepting().await;
     let mut ap = h.approver().await;
     let (sig, _) = sign_with_decision(
         &h,
@@ -638,7 +638,7 @@ async fn config_reload_starts_and_stops_the_socket() {
     .await;
     assert!(sig.is_some());
     std::fs::write(&h.config_path, config("[ssh_agent]\nenabled = true\n")).unwrap();
-    h.daemon.reload_config().await.unwrap();
+    h.reload_accepting().await;
     let ids = SshClient::connect(&h).await.list().await;
     assert_eq!(ids.len(), 1, "granted mode lists the key with a grant");
 }

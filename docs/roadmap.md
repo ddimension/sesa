@@ -9,7 +9,7 @@ Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, mu
 ## Security hardening of the approver role
 
 - **S1a (done):** approver presence ([ADR 0023](adr/0023-approver-presence.md)): the daemon classifies approver connections (installed `sesa-gui` = trusted, everything else = CLI approver), CLI approvers need a terminal-bound presence session (PIN, master password, polkit, fingerprint), `[approver] cli = false` disables the CLI approver, `cli_presence = "off"` is the visible test mode, `sesa items`/`sesa pick` do not list the vault for humans.
-- **S1b (pending):** weakening configuration (`cli_presence = "off"`, `cli = true`, longer sessions, ...) needs a confirmation (not by a process that could be the agent).
+- **S1b (done):** guarded configuration ([ADR 0024](adr/0024-guarded-configuration-changes.md)): changes of `config.toml` that make a security setting weaker (`cli_presence = "off"`, `allow_reveal`, longer grants, instance URLs, ssh-agent, sends, ...) are held by the daemon until an approver confirms them (GUI banner and status card, `sesa config pending|accept|reject`); stricter changes apply at once; snapshot `config-accepted.toml`, `sesad --accept-config`, request `config_decide` (basis of the G1 settings editor).
 
 ## Platforms (agreed 2026-12-11, not started)
 

@@ -98,6 +98,7 @@ Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-p
 | `transport` | `UnixListener` (socket dir 0700, socket 0600, stale socket removed only if nobody answers), `PeerCred` + process chain captured right after `accept`, different uid dropped, handshake, one reader task per connection and one task per request (so `wait` requests and login prompts do not block the connection) |
 | `handler` | request dispatch per role (agent / approver / pairing), role enforcement via `Request::is_approver_only` |
 | `presence` | approver classification (installed `sesa-gui` vs CLI) and terminal-bound CLI approver sessions, enforced in `transport` before `handler` (S1a, [ADR 0023](adr/0023-approver-presence.md)) |
+| `config_guard` | accepted snapshot of the guarded settings, held (weakening) configuration changes and their confirmation by an approver (S1b, [ADR 0024](adr/0024-guarded-configuration-changes.md)); pure comparators in `sesa-core::config_guard` |
 | `access` | resolve `ItemRefInput` (default account, personal scope first, then all scopes), `Policy::evaluate`, serve values (`read_fields`, `*` expanded through the item descriptors), `apply_access`, audit, mirror job |
 | `broker` | pending requests (in memory), `Decide`, timeouts, pairing; waiters observe a `watch` channel per request |
 | `login` | `LoginStart` runs `login_and_unlock` with a channel-backed `LoginInteractor`; prompts are responses with the `LoginStart` request id on the approver connection, answered by `LoginInput` |

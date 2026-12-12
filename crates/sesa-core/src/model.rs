@@ -608,6 +608,15 @@ pub enum AuditKind {
     ApproverSessionDenied,
     /// The daemon runs with `[approver] cli_presence = "off"` (detail: reason/start).
     ApproverPresenceOff,
+    /// A configuration was accepted without a confirmation: first start (`reason=bootstrap`) or
+    /// the start flag `--accept-config` (`reason=start_flag`), ADR 0024.
+    ConfigAccepted,
+    /// A configuration change that weakens guarded settings is held (detail: keys only).
+    ConfigChangeHeld,
+    /// An approver accepted the held change (detail: keys, actor `gui` or `cli`).
+    ConfigChangeAccepted,
+    /// An approver rejected the held change (detail: keys, actor).
+    ConfigChangeRejected,
 }
 
 /// Audit log entry. Never contains secret values.

@@ -20,7 +20,22 @@ pub async fn run(ctx: &Ctx, cmd: DaemonCmd) -> Res<u8> {
             stop(ctx).await?;
             start(ctx).await
         }
+        DaemonCmd::Reload => reload(ctx).await,
     }
+}
+
+/// SIGHUP: sesad re-reads config.toml. Weakening changes of guarded settings are held (ADR 0024).
+async fn reload(ctx: &Ctx) -> Res<u8> {
+    let note = sesa_client::config_edit::reload_daemon(&ctx.paths.socket).await;
+    if ctx.json {
+        return print_json(&serde_json::json!({"note": note}));
+    }
+    println!("{note}");
+    println!(
+        "changes that weaken a guarded setting are held until an approver confirms them: \
+         `sesa config pending`, `sesa config accept` or the sesa GUI"
+    );
+    Ok(EXIT_OK)
 }
 
 async fn status(ctx: &Ctx) -> Res<u8> {

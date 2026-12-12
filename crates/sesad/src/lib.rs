@@ -14,6 +14,7 @@ pub mod attribution;
 pub mod audit;
 pub mod broker;
 pub mod clock;
+pub mod config_guard;
 mod confirm;
 pub mod desktop;
 pub mod error;
@@ -105,6 +106,9 @@ pub struct DaemonOptions {
     pub quick_auth: Arc<dyn quick::QuickAuth>,
     /// Argon2id parameters of the quick unlock PIN key (tests use `KdfParams::light()`).
     pub quick_kdf: quick::KdfParams,
+    /// `sesad --accept-config`: accept the configuration file at start without the guard
+    /// (ADR 0024). Loud in the log, audited, shown in the status report.
+    pub accept_config: bool,
 }
 
 impl DaemonOptions {
@@ -129,6 +133,7 @@ impl DaemonOptions {
             gui_graphical: Arc::new(gui_launch::graphical_session),
             quick_auth: Arc::new(quick::SystemAuth),
             quick_kdf: quick::KdfParams::default(),
+            accept_config: false,
         }
     }
 }
@@ -160,6 +165,8 @@ pub struct Inner {
     pub(crate) quick: quick::QuickState,
     /// CLI approver sessions (ADR 0023).
     pub(crate) presence: presence::PresenceState,
+    /// Accepted values of the guarded settings and the held change (ADR 0024).
+    pub(crate) guard: config_guard::GuardState,
     pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
     /// Compares per agent, item and field (rate limit, ADR 0019).
     pub(crate) verify_log: verify::VerifyLog,
@@ -203,12 +210,61 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// Hash identifying the start configuration: the file bytes, or an empty file.
+    pub(crate) fn start_hash(&self, _cfg: &Config) -> String {
+        match self.config_path.as_ref().map(std::fs::read) {
+            Some(Ok(b)) => sesa_core::config_guard::hash_bytes(&b),
+            _ => sesa_core::config_guard::hash_bytes(b""),
+        }
+    }
+
+    /// Installs `cfg` and reconciles the accounts: new ones are created (locked), removed or
+    /// changed ones are locked and dropped (their grants stay in the store).
+    pub(crate) async fn apply_config(self: &Arc<Self>, cfg: Config) -> ReloadReport {
+        let inner = self;
+        let cfg = Arc::new(cfg);
+        *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+        inner.announce_presence_mode();
+        let rec = inner
+            .accounts
+            .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
+        let mut report = ReloadReport::default();
+        for (id, backend) in rec.removed {
+            inner.accounts.stop_watcher(&id);
+            inner.quick.forget(&id).await;
+            if let Err(e) = backend.lock().await {
+                tracing::warn!(account = %id, "lock on removal failed: {e}");
+            }
+            let mut ev = inner.ev(AuditKind::Locked);
+            ev.detail = Some(format!("account={id} removed from configuration"));
+            inner.audit.record(ev);
+            report.removed.push(id.to_string());
+        }
+        for id in rec.added {
+            if let Some(e) = inner.accounts.get(&id) {
+                inner.spawn_watcher(id.clone(), e.backend);
+            }
+            tracing::info!(account = %id, "account added");
+            report.added.push(id.to_string());
+        }
+        for (id, msg) in rec.failed {
+            tracing::error!(account = %id, "cannot create backend: {msg}");
+            report.failed.push(id.to_string());
+        }
+        inner.ssh_reconcile(&self.daemon_socket).await;
+        report
+    }
+}
+
 /// Outcome of a configuration reload.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ReloadReport {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub failed: Vec<String>,
+    /// Keys of the guarded settings whose weakening is held for a confirmation (ADR 0024).
+    pub held: Vec<String>,
 }
 
 /// A running daemon.
@@ -225,6 +281,10 @@ impl Daemon {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(&opts.state_dir)?;
         std::fs::set_permissions(&opts.state_dir, std::fs::Permissions::from_mode(0o700))?;
+        // No grant database and no approver key yet: a brand new installation (ADR 0024).
+        let first_start = !opts.state_dir.join("sesa.db").exists()
+            && !approver::key_path(&opts.state_dir).exists();
+        let boot = config_guard::load_boot(&opts.state_dir, first_start);
         let secret = approver::load_or_create(&opts.state_dir)?;
         let desktop_id = desktop::load_or_create(&opts.state_dir)?;
         let store = Store::open(&opts.state_dir.join("sesa.db"))?;
@@ -256,6 +316,7 @@ impl Daemon {
             login_sessions: Mutex::new(HashMap::new()),
             quick,
             presence: presence::PresenceState::default(),
+            guard: config_guard::GuardState::new(boot, opts.accept_config),
             pair_limiter: Mutex::new(HashMap::new()),
             verify_log: verify::VerifyLog::default(),
             lease_logged: Mutex::new(HashSet::new()),
@@ -305,7 +366,8 @@ impl Daemon {
             shutdown_tx,
             tasks: Mutex::new(tasks),
         };
-        d.apply_config(opts.config).await;
+        let hash = d.inner.start_hash(&opts.config);
+        d.inner.startup_config(opts.config, hash).await;
         Ok(d)
     }
 
@@ -335,62 +397,30 @@ impl Daemon {
     }
 
     /// Re-reads and validates the configuration file (SIGHUP). Invalid: the old configuration
-    /// stays active and the error is returned and logged.
+    /// stays active and the error is returned and logged. Changes that weaken guarded settings
+    /// are held until an approver confirms them (ADR 0024); see [`ReloadReport::held`].
     pub async fn reload_config(&self) -> Result<ReloadReport> {
-        let Some(path) = &self.inner.config_path else {
+        if self.inner.config_path.is_none() {
             return Err(Error::Other("no configuration file to reload".into()));
-        };
-        if !path.exists() {
-            tracing::warn!(
-                "config file {} not found; reloading as an empty configuration",
-                path.display()
-            );
-            return Ok(self.apply_config(Config::default()).await);
         }
-        match Config::load(path) {
-            Ok(cfg) => Ok(self.apply_config(cfg).await),
-            Err(e) => {
-                tracing::error!("configuration reload failed, keeping the old configuration: {e}");
-                Err(e.into())
-            }
-        }
+        self.inner.reload_guarded().await
     }
 
-    /// Installs `cfg` and reconciles the accounts: new ones are created (locked), removed or
-    /// changed ones are locked and dropped (their grants stay in the store).
-    async fn apply_config(&self, cfg: Config) -> ReloadReport {
-        let inner = &self.inner;
-        let cfg = Arc::new(cfg);
-        *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
-        inner.announce_presence_mode();
-        let rec = inner
-            .accounts
-            .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
-        let mut report = ReloadReport::default();
-        for (id, backend) in rec.removed {
-            inner.accounts.stop_watcher(&id);
-            inner.quick.forget(&id).await;
-            if let Err(e) = backend.lock().await {
-                tracing::warn!(account = %id, "lock on removal failed: {e}");
-            }
-            let mut ev = inner.ev(AuditKind::Locked);
-            ev.detail = Some(format!("account={id} removed from configuration"));
-            inner.audit.record(ev);
-            report.removed.push(id.to_string());
-        }
-        for id in rec.added {
-            if let Some(e) = inner.accounts.get(&id) {
-                inner.spawn_watcher(id.clone(), e.backend);
-            }
-            tracing::info!(account = %id, "account added");
-            report.added.push(id.to_string());
-        }
-        for (id, msg) in rec.failed {
-            tracing::error!(account = %id, "cannot create backend: {msg}");
-            report.failed.push(id.to_string());
-        }
-        inner.ssh_reconcile(&self.socket).await;
-        report
+    /// The configuration change held for a confirmation, if any.
+    pub fn config_pending(&self) -> Option<sesa_ipc::proto::PendingConfigInfo> {
+        self.inner.guard.pending_info()
+    }
+
+    /// Accepts or rejects the held change `hash` (what an approver does through the IPC
+    /// request `config_decide`).
+    pub async fn config_decide(&self, hash: &str, accept: bool) -> Result<ReloadReport> {
+        self.inner
+            .config_decide(hash, accept, config_guard::Actor::Api)
+            .await
+            .map_err(|r| match r {
+                Response::Error { message, .. } => Error::Other(message),
+                _ => Error::Other("config decision failed".into()),
+            })
     }
 
     /// Runs one maintenance pass now (normally every 30 s).

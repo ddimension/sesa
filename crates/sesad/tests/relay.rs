@@ -831,7 +831,7 @@ fn ssh_peer_config() -> String {
     let exe = std::env::current_exe().unwrap();
     let name = exe.file_name().unwrap().to_str().unwrap().to_owned();
     format!(
-        "{}\n[ssh_forward]\nssh_clients = [\"{name}\"]\n",
+        "{}\n[ssh_forward]\nssh_clients = [\"ssh\", \"{name}\"]\n",
         common::BASE_CONFIG
     )
 }
