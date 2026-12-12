@@ -301,6 +301,9 @@ pub struct CreateGrantInput {
     /// Every use of the grant needs a fresh confirmation (I1).
     #[serde(default)]
     pub confirm_each_use: bool,
+    /// CI workloads: claim constraints, `claim=pattern`.
+    #[serde(default)]
+    pub claims: Vec<String>,
 }
 
 /// Creates a grant for an agent without a request (`sesa grants add`).
@@ -325,6 +328,7 @@ pub async fn create_grant(core: Ctx<'_>, input: CreateGrantInput) -> Res<Grant> 
             host: input.host,
             note: input.note,
             confirm_each_use: input.confirm_each_use,
+            claims: sesa_core::oidc::parse_constraints(&input.claims).map_err(|e| e.to_string())?,
         })
         .await
         .map_err(err)

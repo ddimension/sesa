@@ -249,8 +249,8 @@ async fn token_lifecycle_and_refusals() {
     let (st, v) = c
         .req("POST", "v1/auth/jwt/login", None, Some(r#"{"jwt":"x"}"#))
         .await;
-    assert_eq!(st, 501, "{v}");
-    assert!(errors(&v).contains("H2"));
+    // jwt login is OIDC (ADR 0029): without a configured issuer there is nothing to log in to
+    assert!(st == 400 || st == 403, "{st} {v}");
     // requested ttl is clamped to [vault_api] token_ttl
     let (_, ttl) = issue(&mut w.agent, Some(99_999)).await;
     assert_eq!(ttl, 3600);

@@ -129,6 +129,9 @@ pub struct ExecSpec {
     pub cwd: Option<PathBuf>,
     /// Remove `SESA_TOKEN` / `SESA_TOKEN_FILE` / `SESA_AGENT` from the child environment.
     pub env_clear_tokens: bool,
+    /// More variables to remove from the child environment (the variable that holds the OIDC
+    /// token of a CI job, `--oidc-token-env`).
+    pub env_remove_extra: Vec<String>,
     /// Kill the command (process group) after this long.
     pub timeout: Option<Duration>,
     /// `true`: collect masked output into the result (MCP). `false`: stream it to this
@@ -173,6 +176,7 @@ impl ExecSpec {
             command,
             cwd: None,
             env_clear_tokens: true,
+            env_remove_extra: Vec::new(),
             timeout: None,
             capture: false,
             mask: true,
@@ -757,6 +761,9 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
         cmd.env_remove(ENV_TOKEN)
             .env_remove(ENV_TOKEN_FILE)
             .env_remove(ENV_AGENT);
+        for v in &spec.env_remove_extra {
+            cmd.env_remove(v);
+        }
     }
     (cmd, name)
 }
@@ -1066,11 +1073,13 @@ async fn execute_pty(
     );
     env.push((ENV_RUN_DEPTH.to_owned(), "1".to_owned()));
     let env_remove = if spec.env_clear_tokens {
-        vec![
+        let mut v = vec![
             ENV_TOKEN.to_owned(),
             ENV_TOKEN_FILE.to_owned(),
             ENV_AGENT.to_owned(),
-        ]
+        ];
+        v.extend(spec.env_remove_extra.iter().cloned());
+        v
     } else {
         Vec::new()
     };

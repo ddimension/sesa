@@ -1,4 +1,5 @@
 // Change-set builder for the grant edit dialog: only changed attributes are sent.
+import { parseConstraints } from './claims';
 import type { Grant, GrantChanges, MapEntry, OutputMode } from './types';
 
 /** Duration value meaning "leave the expiry as it is". */
@@ -17,6 +18,17 @@ export interface GrantForm {
   host: string;
   /** Every use of the grant needs a fresh confirmation. */
   confirmEachUse: boolean;
+  /** Workload grants: whitespace-separated `claim=pattern` constraints (empty = none). */
+  claims: string;
+}
+
+function claimsText(g: Grant): string {
+  return (g.bindings.claims ?? []).map((c) => `${c.claim}=${c.pattern}`).join(' ');
+}
+
+/** Whether the claims text of a form is well-formed. */
+export function claimsValid(f: GrantForm): boolean {
+  return parseConstraints(f.claims) !== null;
 }
 
 export function formFromGrant(g: Grant): GrantForm {
@@ -29,6 +41,7 @@ export function formFromGrant(g: Grant): GrantForm {
     cwdPrefix: g.bindings.cwd_prefix ?? '',
     host: g.bindings.host ?? '',
     confirmEachUse: !!g.confirm_each_use,
+    claims: claimsText(g),
   };
 }
 
@@ -63,6 +76,8 @@ export function buildChanges(g: Grant, f: GrantForm): GrantChanges {
   if (d !== undefined) c.cwd_prefix = d;
   if (f.host !== (g.bindings.host ?? '')) c.host = f.host === '' ? null : f.host;
   if (f.confirmEachUse !== !!g.confirm_each_use) c.confirm_each_use = f.confirmEachUse;
+  const claims = parseConstraints(f.claims);
+  if (claims && claims.map((x) => `${x.claim}=${x.pattern}`).join(' ') !== claimsText(g)) c.claims = claims;
   return c;
 }
 

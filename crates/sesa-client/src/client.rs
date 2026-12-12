@@ -363,6 +363,8 @@ pub struct CreateGrantParams {
     pub note: Option<String>,
     /// Every use of the grant needs a fresh confirmation (I1).
     pub confirm_each_use: bool,
+    /// Claim constraints of a workload agent's grant (ADR 0029).
+    pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -544,6 +546,22 @@ impl Client {
         .await
     }
 
+    /// Connects as a CI workload with an OIDC token (ADR 0029). The daemon validates the token
+    /// and, the first time, asks an approver before the answer comes: this call can take as
+    /// long as an approval.
+    pub async fn connect_oidc(socket: &Path, jwt: &SecretString, kind: ClientKind) -> Result<Self> {
+        Self::connect(
+            socket,
+            Self::hello(
+                kind,
+                ClientAuth::Oidc {
+                    jwt: SecretValue::new(jwt.expose_secret()),
+                },
+            ),
+        )
+        .await
+    }
+
     /// Connects as a paired agent with whatever credentials were resolved.
     pub async fn connect_creds(
         socket: &Path,
@@ -553,6 +571,7 @@ impl Client {
         match creds {
             AgentCreds::Token(t) => Self::connect_agent(socket, t, kind).await,
             AgentCreds::Key(k) => Self::connect_agent_key(socket, k, kind).await,
+            AgentCreds::Oidc(j) => Self::connect_oidc(socket, j, kind).await,
         }
     }
 
@@ -1363,6 +1382,7 @@ impl Client {
                 host: p.host,
                 note: p.note,
                 confirm_each_use: p.confirm_each_use,
+                claims: p.claims,
             })
             .await?
         {

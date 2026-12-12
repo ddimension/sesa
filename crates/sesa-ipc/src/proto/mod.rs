@@ -192,6 +192,12 @@ pub enum ClientAuth {
     /// expects a [`ClientProof`] over [`approver_message`]. Only valid on the approver socket,
     /// and the only auth that socket accepts.
     RemoteApprover { name: String, desktop_id: String },
+    /// OIDC workload identity (ADR 0029): a JWT of a configured issuer (GitLab CI `id_token`).
+    /// The daemon validates it (signature, issuer, audience, time, claims), maps it to a
+    /// workload agent (asking an approver the first time) and answers `Accepted` with
+    /// [`Role::Agent`]. Protocol v2, additive. The connection carries the claims; a token that
+    /// expires ends the connection's rights.
+    Oidc { jwt: SecretValue },
 }
 
 /// Second client frame of the Ed25519 handshake.
@@ -884,6 +890,42 @@ pub struct AgentInfo {
     /// Set for a paired relay (ADR 0016); such a record is not an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<sesa_core::model::RelayInfo>,
+    /// Set for a workload agent (ADR 0029).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<WorkloadInfo>,
+}
+
+/// A configured OIDC issuer as shown by `sesa oidc issuers` (ADR 0029).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcIssuerInfo {
+    pub name: String,
+    pub issuer: String,
+    pub audiences: Vec<String>,
+    pub jwks_url: Option<String>,
+    pub allowed_algs: Vec<String>,
+    pub max_token_age_secs: u64,
+    pub clock_skew_secs: u64,
+    pub claims_display: Vec<String>,
+    /// Identity template (`None` = the default).
+    pub identity: Option<String>,
+    /// Workload agents of this issuer.
+    pub agents: usize,
+}
+
+/// Result of validating a token with `sesa oidc test` (ADR 0029).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcTestInfo {
+    pub issuer: String,
+    pub subject: String,
+    pub identity: String,
+    pub agent_name: String,
+    pub expires_at: DateTime<Utc>,
+    /// All scalar claims, in the issuer's display order first.
+    pub claims: Vec<(String, String)>,
+    /// The workload agent for this identity, if one exists.
+    pub agent: Option<AgentId>,
+    /// Constraints the approval window would propose.
+    pub proposed: Vec<String>,
 }
 
 /// A scope entry with the names it resolves to now (ADR 0011).
@@ -1325,7 +1367,18 @@ pub enum PendingKind {
         relay: Option<sesa_core::model::RelayInfo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fingerprint: Option<String>,
+        /// Set when a CI job asks for a workload identity (ADR 0029): issuer and identity as
+        /// the daemon validated them; the claims are in the request's `caller`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workload: Option<WorkloadInfo>,
     },
+}
+
+/// A workload identity (ADR 0029): issuer name and identity (template result).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkloadInfo {
+    pub issuer: String,
+    pub identity: String,
 }
 
 fn yes() -> bool {
@@ -1960,6 +2013,17 @@ pub enum Request {
         renew_secs: u64,
     },
     ListAllGrants,
+    /// The configured OIDC issuers and the workload grant limit (ADR 0029). Answered with
+    /// [`Response::OidcIssuers`].
+    OidcIssuers,
+    /// Validates a JWT against the configuration (signature, claims) and answers with
+    /// [`Response::OidcTested`]; creates nothing and consumes no `jti`.
+    OidcTest {
+        /// Issuer name; `None` = the one the token's `iss` names.
+        #[serde(default)]
+        issuer: Option<String>,
+        jwt: SecretValue,
+    },
     Revoke {
         grant_id: GrantId,
     },
@@ -1994,6 +2058,9 @@ pub enum Request {
         /// Every use of the grant needs a fresh confirmation (I1).
         #[serde(default, skip_serializing_if = "is_false")]
         confirm_each_use: bool,
+        /// Claim constraints for the grant of a workload agent (ADR 0029).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        claims: Vec<sesa_core::oidc::ClaimConstraint>,
     },
     /// Sets the item policy `sesa_policy` of an item (approver only, I1): `always` = every use
     /// of the item needs a fresh confirmation, `off` removes the policy. Answered with
@@ -2123,6 +2190,8 @@ impl Request {
             Self::RemoveAgent { .. } => "remove_agent",
             Self::SetRenewInterval { .. } => "set_renew_interval",
             Self::ListAllGrants => "list_all_grants",
+            Self::OidcIssuers => "oidc_issuers",
+            Self::OidcTest { .. } => "oidc_test",
             Self::Revoke { .. } => "revoke",
             Self::UpdateGrant { .. } => "update_grant",
             Self::CreateGrant { .. } => "create_grant",
@@ -2189,6 +2258,7 @@ impl Request {
                     | Self::HubTargets
                     | Self::HubAttach { .. }
                     | Self::HubDetach { .. }
+                    | Self::OidcTest { .. }
             )
     }
 
@@ -2244,6 +2314,9 @@ pub struct GrantChanges {
     /// Every use needs a fresh confirmation (I1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_each_use: Option<bool>,
+    /// Replaces the claim constraints of a workload grant (ADR 0029); empty removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claims: Option<Vec<sesa_core::oidc::ClaimConstraint>>,
 }
 
 impl GrantChanges {
@@ -2416,6 +2489,15 @@ pub enum Response {
     ApproverPresence {
         info: ApproverPresenceInfo,
     },
+    /// Answer of [`Request::OidcIssuers`].
+    OidcIssuers {
+        issuers: Vec<OidcIssuerInfo>,
+        max_grant_secs: u64,
+    },
+    /// Answer of [`Request::OidcTest`]: what a valid token means here. No token, no signature.
+    OidcTested {
+        info: Box<OidcTestInfo>,
+    },
     /// Answer of [`Request::ConfigPending`] and [`Request::ConfigDecide`].
     ConfigPending {
         pending: Option<PendingConfigInfo>,
@@ -2551,6 +2633,8 @@ impl Response {
             Self::GrantCreated { .. } => "grant_created",
             Self::Items { .. } => "items",
             Self::ApproverPresence { .. } => "approver_presence",
+            Self::OidcIssuers { .. } => "oidc_issuers",
+            Self::OidcTested { .. } => "oidc_tested",
             Self::ConfigPending { .. } => "config_pending",
             Self::HubTargets { .. } => "hub_targets",
             Self::HubAttached { .. } => "hub_attached",

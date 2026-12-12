@@ -181,6 +181,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "Read-only, Vault-compatible API for tools such as Terraform. Every read needs an approval or a grant.",
     },
     SectionInfo {
+        id: "oidc",
+        title: "OIDC workload identity",
+        help: "CI jobs prove who they are with an OIDC token (GitLab id_tokens). The trusted issuers are `[[oidc.issuer]]` entries of the file (see `sesa oidc issuers`).",
+    },
+    SectionInfo {
         id: "ssh_forward",
         title: "SSH forwarding",
         help: "Hardening of connections forwarded to a remote host.",
@@ -402,6 +407,13 @@ fn k_vault_ttl() -> SettingKind {
     SettingKind::Duration {
         min: crate::config::MIN_VAULT_TOKEN_TTL_SECS,
         max: crate::config::MAX_VAULT_TOKEN_TTL_SECS,
+        allow_once: false,
+    }
+}
+fn k_oidc_grant() -> SettingKind {
+    SettingKind::Duration {
+        min: 60,
+        max: crate::oidc::MAX_GRANT_CAP_SECS,
         allow_once: false,
     }
 }
@@ -731,6 +743,12 @@ const DEFS: &[Def] = &[
         k_vault_ttl,
         "Lifetime of a Vault token (1m to 24h); also the upper bound of a requested lifetime and of a renewal.",
     ),
+    // oidc workload identity
+    def(
+        "oidc.max_grant",
+        k_oidc_grant,
+        "Longest validity of a grant of a workload agent (CI job). Replaces the shared relay limit for them: the JWT of every request proves the identity.",
+    ),
     // ssh forward
     def(
         "ssh_forward.ssh_clients",
@@ -825,7 +843,15 @@ const DEFS: &[Def] = &[
 /// (`ssh_options`), which the table editor of the settings pages cannot hold without loss, and
 /// every change needs a host key check; it is managed with `sesa hub gateway ...` like servers
 /// and accounts have their own commands. The guard still covers it (`hub.gateway`).
+///
+/// The list `[[oidc.issuer]]` is excluded the same way (it is listed in [`NOT_SETTINGS_KEYS`]): an
+/// issuer has list-valued fields (`audiences`, `allowed_algs`, `claims_display`), so it is
+/// edited in the file and inspected with `sesa oidc issuers`; the guard covers it
+/// (`oidc.issuer`).
 pub const NOT_SETTINGS: &[&str] = &["instance", "account", "hub"];
+
+/// Nested keys that are not settings of this schema (see [`NOT_SETTINGS`]).
+pub const NOT_SETTINGS_KEYS: &[&str] = &["oidc.issuer"];
 
 /// The defaults as a JSON tree: `Config::default()` with the `[relay]` section expanded.
 fn default_tree() -> Value {
@@ -1207,6 +1233,9 @@ mod tests {
                     if prefix.is_empty() && NOT_SETTINGS.contains(&k.as_str()) {
                         continue;
                     }
+                    if NOT_SETTINGS_KEYS.contains(&format!("{prefix}.{k}").as_str()) {
+                        continue;
+                    }
                     let p = if prefix.is_empty() {
                         k.clone()
                     } else {
@@ -1269,7 +1298,7 @@ mod tests {
         // the lists with their own commands
         for g in crate::config_guard::GUARDED_KEYS
             .iter()
-            .filter(|g| !g.starts_with("hub."))
+            .filter(|g| !g.starts_with("hub.") && !NOT_SETTINGS_KEYS.contains(g))
         {
             let n = guarded.iter().filter(|s| s.guard_key == Some(*g)).count();
             assert_eq!(n, 1, "guard key {g}");

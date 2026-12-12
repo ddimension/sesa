@@ -225,6 +225,7 @@ async fn once_grant_is_consumed_only_when_confirmed() {
             host: None,
             note: None,
             confirm_each_use: true,
+            claims: Vec::new(),
         })
         .await;
     let Response::GrantCreated { grant } = created else {

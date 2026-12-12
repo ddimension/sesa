@@ -62,6 +62,30 @@ export interface RelayInfo {
 /** Host binding value that matches every caller, local or remote. */
 export const HOST_ANY = '*';
 
+/** One claim constraint of a workload grant (ADR 0029): the claim text must match the glob (`*`, `?`). */
+export interface ClaimConstraint {
+  claim: string;
+  pattern: string;
+}
+
+/** What the daemon knows about a validated OIDC token of a CI job (never the token itself). */
+export interface OidcCaller {
+  issuer: string;
+  subject: string;
+  identity: string;
+  /** All scalar claims of the token as text. */
+  claims: Record<string, string>;
+  /** Claim names to show to the approver, in order. */
+  display: string[];
+  exp: string;
+}
+
+/** Issuer and identity of a workload agent / workload pairing request. */
+export interface WorkloadInfo {
+  issuer: string;
+  identity: string;
+}
+
 export interface CallerContext {
   pid: number;
   uid: number;
@@ -74,6 +98,8 @@ export interface CallerContext {
   /** Came through a relay: every other detail is reported by the relay, not verified. */
   remote: boolean;
   relay?: RemoteCaller | null;
+  /** Validated OIDC token claims of a CI workload (ADR 0029). */
+  oidc?: OidcCaller | null;
 }
 
 /**
@@ -260,6 +286,8 @@ export type PendingKind =
       relay?: RelayInfo | null;
       /** Key fingerprint (`SHA256:...`) of the relay. */
       fingerprint?: string | null;
+      /** Set when a CI workload asks for its identity (OIDC, ADR 0029). */
+      workload?: WorkloadInfo | null;
     };
 
 export interface ConfirmUse {
@@ -546,6 +574,8 @@ export interface DecideInput {
   relay_trust?: RelayTrustLevel;
   /** New grants made by this approval ask for a confirmation of every use. */
   confirm_each_use?: boolean;
+  /** CI workloads: `claim=pattern` constraints of the new grant; absent = the daemon proposes some. */
+  claims?: string[];
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */
@@ -565,6 +595,8 @@ export interface CreateGrantInput {
   host?: string;
   note?: string;
   confirm_each_use?: boolean;
+  /** CI workloads: `claim=pattern` constraints. */
+  claims?: string[];
 }
 
 export type QuickMethod = 'pin' | 'polkit' | 'fprint';
@@ -606,6 +638,8 @@ export interface Bindings {
   anchor_exe: string | null;
   /** `null` = local callers only, `*` = any caller, otherwise callers coming through that relay host. */
   host: string | null;
+  /** Claim constraints of a workload grant (ADR 0029); absent = none. */
+  claims?: ClaimConstraint[];
 }
 
 export interface Grant {
@@ -645,6 +679,8 @@ export interface GrantChanges {
   /** `null` = local callers only, `*` = any host, a relay host name. */
   host?: string | null;
   confirm_each_use?: boolean;
+  /** Workload grants: the new constraints (an empty list removes them). */
+  claims?: ClaimConstraint[];
 }
 
 export interface AgentInfo {
@@ -658,6 +694,8 @@ export interface AgentInfo {
   relay?: RelayInfo | null;
   /** `bearer` or `ed25519` (empty from older daemons). */
   auth: string;
+  /** Set for a workload agent (CI job with an OIDC token): issuer and identity. */
+  workload?: WorkloadInfo | null;
   /** Project root of a project pairing (`sesa mcp --agent auto`). */
   project?: string | null;
   agent_type?: string | null;

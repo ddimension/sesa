@@ -24,6 +24,10 @@ pub enum AgentAuthKind {
         /// Base64 (standard alphabet) of the 32-byte public key.
         public_key: String,
     },
+    /// OIDC workload identity (ADR 0029): no secret exists; every connection proves the
+    /// identity with a fresh JWT of the configured issuer. `identity` is the value of the
+    /// issuer's identity template (e.g. the GitLab `project_path`).
+    Oidc { issuer: String, identity: String },
 }
 
 impl AgentAuthKind {
@@ -32,6 +36,7 @@ impl AgentAuthKind {
         match self {
             Self::BearerToken => "bearer",
             Self::Ed25519 { .. } => "ed25519",
+            Self::Oidc { .. } => "oidc",
         }
     }
 }
@@ -53,6 +58,10 @@ pub struct CallerContext {
     /// Details reported by the relay for a remote caller (ADR 0016).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RemoteCaller>,
+    /// Claims of the validated JWT of a workload (ADR 0029); set by the daemon after it checked
+    /// the token, never taken from a client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc: Option<crate::oidc::OidcCaller>,
 }
 
 /// A process of the remote caller chain, as reported by the relay (unverified).
@@ -203,6 +212,10 @@ impl CallerContext {
             .clone()
             .or_else(|| self.exe.as_ref().map(|p| p.display().to_string()))
             .unwrap_or_else(|| format!("pid {}", self.pid));
+        let who = match &self.oidc {
+            Some(o) => format!("{} [oidc {}]", who, o.agent_name()),
+            None => who,
+        };
         let host = self
             .host
             .as_deref()
@@ -236,11 +249,18 @@ pub struct Bindings {
     /// matches); [`HOST_ANY`] (`*`) = any caller. Grants and agents that come from a remote
     /// request are bound to the relay host.
     pub host: Option<String>,
+    /// Claims of the caller's validated OIDC token must satisfy all of these (ADR 0029). Only
+    /// meaningful for workload agents; a caller without a token never matches a non-empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<crate::oidc::ClaimConstraint>,
 }
 
 impl Bindings {
     pub fn is_empty(&self) -> bool {
-        self.cwd_prefix.is_none() && self.anchor_exe.is_none() && self.host.is_none()
+        self.cwd_prefix.is_none()
+            && self.anchor_exe.is_none()
+            && self.host.is_none()
+            && self.claims.is_empty()
     }
 
     /// True if every configured restriction is satisfied. A restriction whose caller
@@ -259,7 +279,7 @@ impl Bindings {
             Some(h) => c.host.as_deref() == Some(h),
             None => !c.remote,
         };
-        cwd_ok && exe_ok && host_ok
+        cwd_ok && exe_ok && host_ok && crate::oidc::constraints_hold(&self.claims, c.oidc.as_ref())
     }
 }
 
@@ -377,6 +397,12 @@ impl Grant {
         }
         match c.relay.as_ref().filter(|r| r.is_shared()) {
             None => true,
+            // A workload proves its identity with a JWT on every connection, not with the Unix
+            // account of the shared host: only the host binding applies; the lifetime is
+            // limited by `[oidc] max_grant` when the grant is created (ADR 0029).
+            Some(_) if c.oidc.is_some() => {
+                self.bindings.host.is_some() && self.bindings.host.as_deref() == c.host.as_deref()
+            }
             Some(r) => {
                 self.bindings.host.is_some()
                     && self.bindings.host.as_deref() == c.host.as_deref()
@@ -586,6 +612,9 @@ pub enum AuditKind {
     /// A read through the Vault-compatible API (ADR 0026; detail: `outcome=read|denied|...`,
     /// path and field names, never values).
     VaultApiRead,
+    /// An OIDC token was presented (ADR 0029; detail: `outcome=ok|rejected`, issuer, identity,
+    /// the reason of a rejection; never the token or claim values beyond the identity).
+    OidcLogin,
     /// A docker / git credential helper request (detail: helper, op, target host, outcome;
     /// never values or paths with tokens).
     CredentialHelper,
@@ -706,6 +735,7 @@ pub(crate) mod testutil {
             host: Some("laptop".into()),
             remote: false,
             relay: None,
+            oidc: None,
         }
     }
 
@@ -821,6 +851,7 @@ mod tests {
                 trust,
                 shared_max_secs: max,
             }),
+            oidc: None,
         }
     }
 
@@ -971,6 +1002,7 @@ mod tests {
                     cwd_prefix: Some("/home".into()),
                     anchor_exe: Some("/usr/bin/claude".into()),
                     host: Some("server".into()),
+                    claims: Vec::new(),
                 },
                 false,
             ),

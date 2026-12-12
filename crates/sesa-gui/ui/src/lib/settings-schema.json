@@ -61,6 +61,11 @@
       "help": "Read-only, Vault-compatible API for tools such as Terraform. Every read needs an approval or a grant."
     },
     {
+      "id": "oidc",
+      "title": "OIDC workload identity",
+      "help": "CI jobs prove who they are with an OIDC token (GitLab id_tokens). The trusted issuers are `[[oidc.issuer]]` entries of the file (see `sesa oidc issuers`)."
+    },
+    {
       "id": "ssh_forward",
       "title": "SSH forwarding",
       "help": "Hardening of connections forwarded to a remote host."
@@ -893,6 +898,25 @@
       "help": "Lifetime of a Vault token (1m to 24h); also the upper bound of a requested lifetime and of a renewal.",
       "guarded": true,
       "guard_key": "vault_api.token_ttl",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "oidc.max_grant",
+      "section": "oidc",
+      "kind": {
+        "type": "duration",
+        "min": 60,
+        "max": 31536000,
+        "allow_once": false
+      },
+      "default": "30d",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Longest validity of a grant of a workload agent (CI job). Replaces the shared relay limit for them: the JWT of every request proves the identity.",
+      "guarded": true,
+      "guard_key": "oidc.max_grant",
       "restart": false,
       "relay_only": false
     },

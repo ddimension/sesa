@@ -197,6 +197,8 @@ impl Ctx {
         if t.agent.is_some()
             || t.key_file.is_some()
             || t.token_file.is_some()
+            || t.oidc_token_env.is_some()
+            || t.oidc_token_file.is_some()
             || env(sesa_client::ENV_AGENT).is_some()
             || env(sesa_client::ENV_TOKEN_FILE).is_some()
             || env(sesa_client::ENV_TOKEN).is_some()

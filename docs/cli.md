@@ -468,3 +468,19 @@ Read-only Vault-compatible API for tools such as Terraform ([integration/vault-a
 | `integrate terraform [--dir DIR] [--print] [--yes]` | writes the managed `sesa_vault.tf` (provider `vault` pinned to `~> 5.14`, no `address` (taken from `VAULT_ADDR`), `skip_child_token = true`; recommends ephemeral resources, warns that data sources put values into the state), shows a diff, asks (`--yes` for scripts, `--print` only prints), ensures `.sesa/` and `*.vault-token` are git-ignored, idempotent; on a relay host uses the relay socket ([integration/terraform.md](integration/terraform.md)) |
 | `integrate docker\|git [options]` | aliases of `docker setup` and `git setup` |
 | `integrate --list` | lists the integrations |
+
+### OIDC workload identity (`sesa oidc`, `--oidc-token-env`, H2)
+
+CI jobs authenticate with an OIDC token instead of a stored credential ([ADR 0029](adr/0029-oidc-workload-identity.md), [GitLab CI](integration/gitlab-ci.md)).
+
+| Command | Meaning |
+|---|---|
+| `oidc issuers` | lists the configured `[[oidc.issuer]]` (name, issuer, audiences, algorithms, key source, identity template, number of workload agents) and the workload grant limit `[oidc] max_grant`. Approver command |
+| `oidc test [--issuer NAME] (--token-file FILE \| --token-env VAR)` | validates a token (signature, issuer, audience, times, claims; `FILE` `-` = stdin) and prints subject, identity, agent name, expiry, whether the workload is already paired, the claims and the proposed constraints. Creates nothing, prints no token, does not consume a `jti`. Approver command, not available to remote approvers |
+| `run\|get\|mcp\|vault token --oidc-token-env VAR` / `--oidc-token-file FILE` | agent options: authenticate as a workload with the JWT in the environment variable or file (never argv; conflicts with `--agent`, `--key-file`, `--token-file`); `sesa run` removes `VAR` from the child's environment. The first token of an unknown identity waits for the pairing approval |
+| `agents` | the `AUTH` column shows `oidc <issuer>: <identity>` for workload agents |
+| `grants add --claim K=PATTERN` (repeatable) | claim constraints of a grant of a workload agent (`*`, `?` globs); `grants duplicate` copies them |
+| `grants edit ID --claim K=PATTERN ...` / `--clear-claims` | replace or remove the constraints (the `grants` list has a `CLAIMS` column) |
+| `approve ID --claim K=PATTERN` / `decide ID --claim ...` | constraints chosen by the approver; without `--claim` the daemon applies the proposal (`project_path`, `ref_protected`, `environment` of the token). The interactive approver shows the claims table and edits the constraints with `[k]` |
+
+Workload grants are limited by `[oidc] max_grant` (default 30d), never unlimited, also on shared relays.

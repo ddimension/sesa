@@ -24,7 +24,7 @@ pub mod token;
 pub mod valuefile;
 pub mod verify;
 
-pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds};
+pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds, load_oidc_token};
 pub use client::{
     AccessOutcome, AccessParams, CaptureApproval, Client, CreateGrantParams, CreateSecretParams,
     CreatedSecret, DecideParams, HelperParams, LoginStream, PairOutcome, ResponseStream,

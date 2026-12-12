@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import type { Api } from '../lib/api';
   import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
-  import { KEEP, buildChanges, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
+  import { KEEP, buildChanges, claimsValid, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
   import { expiryText, hostLabel, hostOptions, isSshGrant, type GrantRow } from '../lib/grants';
   import { OUTPUT_MODES, clean, ts } from '../lib/format';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
@@ -34,7 +34,7 @@
   const noFields = $derived(fieldsKnown && rows.length > 0 && toEntries(rows).length === 0);
   const effective = $derived(buildChanges(g, { ...form, mapping: mappingEdited ? '\u0000edited' : form.mapping }));
   const dirty = $derived(hasChanges(effective));
-  const canSave = $derived(canEdit && !busy && dirty && !unlimitedBlocked && errs.size === 0 && !noFields && form.reason.trim() !== '' && !(row.exec && form.commandPattern.trim() === ''));
+  const canSave = $derived(canEdit && !busy && dirty && !unlimitedBlocked && errs.size === 0 && !noFields && form.reason.trim() !== '' && claimsValid(form) && !(row.exec && form.commandPattern.trim() === ''));
 
   // Offer only the fields of the item (if the item can be looked up); else free text.
   void (async () => {
@@ -178,6 +178,17 @@
         </select>
         {#if form.host === '*'}<span class="muted">Any host: callers from every relay host and local callers match. Only widen when you trust all of them.</span>{/if}
       </div>
+      {#if (g.bindings.claims?.length ?? 0) > 0 || form.claims !== ''}
+      <div class="field">
+        <label for="ge-claims">Claim constraints <span class="muted">(CI workload: the token's claims must match all of these; <span class="mono">claim=pattern</span>, space separated, <span class="mono">*</span> and <span class="mono">?</span> match)</span></label>
+        <div class="inline">
+          <input id="ge-claims" type="text" class="mono" bind:value={form.claims} placeholder="project_path=infra/* ref_protected=true" aria-invalid={!claimsValid(form)} />
+          <button type="button" class="small" onclick={() => (form.claims = '')} disabled={form.claims === ''}>Clear</button>
+        </div>
+        {#if !claimsValid(form)}<span class="err">Use claim=pattern entries separated by spaces.</span>
+        {:else if form.claims.trim() === ''}<span class="muted">No constraint: any valid token of this identity matches.</span>{/if}
+      </div>
+      {/if}
       <div class="field">
         <label class="chk"><input id="ge-conf" type="checkbox" bind:checked={form.confirmEachUse} /> Confirm every use <span class="muted">(each use of this grant asks for a fresh confirmation)</span></label>
       </div>

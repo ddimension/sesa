@@ -187,6 +187,8 @@ pub fn key_path(config_dir: &Path, name: &str) -> Result<PathBuf> {
 pub enum AgentCreds {
     Token(SecretString),
     Key(AgentKey),
+    /// An OIDC token of a CI job (ADR 0029): a workload identity without a stored secret.
+    Oidc(SecretString),
 }
 
 /// Explicit credential sources (command line / options).
@@ -196,9 +198,38 @@ pub struct CredSources {
     pub agent: Option<String>,
     pub key_file: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
+    /// Name of an environment variable that holds an OIDC token (`--oidc-token-env`).
+    pub oidc_env: Option<String>,
+    /// File that holds an OIDC token (`--oidc-token-file`).
+    pub oidc_file: Option<PathBuf>,
 }
 
-/// Precedence: `--key-file`, `--agent`, `--token-file`, then `SESA_AGENT`, then the bearer
+/// Reads an OIDC token from the named environment variable or from a file; surrounding
+/// whitespace is removed, an empty value is an error. The token is never taken from argv.
+pub fn load_oidc_token(
+    env_name: Option<&str>,
+    file: Option<&Path>,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Result<SecretString> {
+    let raw = match (env_name, file) {
+        (Some(n), _) => get_env(n).ok_or_else(|| {
+            Error::Config(format!(
+                "the environment variable {n} (--oidc-token-env) is not set"
+            ))
+        })?,
+        (None, Some(p)) => std::fs::read_to_string(p).map_err(|e| {
+            Error::Config(format!("cannot read OIDC token file {}: {e}", p.display()))
+        })?,
+        (None, None) => return Err(Error::Config("no OIDC token source".into())),
+    };
+    let t = raw.trim();
+    if t.is_empty() {
+        return Err(Error::Config("the OIDC token is empty".into()));
+    }
+    Ok(SecretString::from(t.to_owned()))
+}
+
+/// Precedence: `--oidc-token-env` / `--oidc-token-file` (a CI job), `--key-file`, `--agent`, `--token-file`, then `SESA_AGENT`, then the bearer
 /// sources of [`crate::load_token`] (`SESA_TOKEN_FILE`, `SESA_TOKEN`, default token file).
 pub fn load_creds(
     src: &CredSources,
@@ -206,6 +237,10 @@ pub fn load_creds(
     get_env: impl Fn(&str) -> Option<String>,
 ) -> Result<AgentCreds> {
     let config_dir = config_file.parent().unwrap_or_else(|| Path::new("."));
+    if src.oidc_env.is_some() || src.oidc_file.is_some() {
+        return load_oidc_token(src.oidc_env.as_deref(), src.oidc_file.as_deref(), &get_env)
+            .map(AgentCreds::Oidc);
+    }
     if let Some(p) = &src.key_file {
         return AgentKey::load(p).map(AgentCreds::Key);
     }

@@ -7,7 +7,7 @@ export const NEW_DURATION = '1h';
 
 /** Blank form of the "New grant" dialog. */
 export function blankForm(): GrantForm {
-  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '', confirmEachUse: false };
+  return { duration: NEW_DURATION, mapping: '', reason: '', outputMode: 'masked', commandPattern: '', cwdPrefix: '', host: '', confirmEachUse: false, claims: '' };
 }
 
 /**
@@ -24,6 +24,8 @@ export function duplicateForm(g: Grant): GrantForm {
     cwdPrefix: g.bindings.cwd_prefix ?? '',
     host: g.bindings.host ?? '',
     confirmEachUse: !!g.confirm_each_use,
+    // a duplicate of a workload grant keeps its claim constraints
+    claims: (g.bindings.claims ?? []).map((c) => `${c.claim}=${c.pattern}`).join(' '),
   };
 }
 
@@ -41,6 +43,7 @@ export function createInput(agentId: string, item: string, f: GrantForm): Create
   if (f.cwdPrefix.trim()) out.cwd_prefix = f.cwdPrefix.trim();
   if (f.host) out.host = f.host;
   if (f.confirmEachUse) out.confirm_each_use = true;
+  if (f.claims.trim()) out.claims = f.claims.trim().split(/\s+/);
   return out;
 }
 

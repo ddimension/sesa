@@ -54,15 +54,15 @@ Unix sockets are preferred everywhere; TCP only on loopback and as an explicit o
 - **H4a (done):** Vault-compatible read-only API on the laptop `sesad` and on `sesad --relay` (variant 3: the component near the consumer holds no vault), `sesa vault token`, `sesa run --vault`, `sesa integrate terraform|docker|git` ([ADR 0026](adr/0026-vault-api-subset.md)). Not verified: the Terraform `vault` provider with a `unix://` address and ephemeral resources against a real Terraform.
 - **H1a (done):** hub mode without inbound ports: `sesad --hub` / `[hub]`, supervised outbound `ssh -N -R` tunnels to gateways (`[[hub.gateway]]`, back-off, strict host keys, guarded config), `sesa hub status|key|gateway add|list|remove|test|tunnel restart`, `StatusReport.hub`, audit `hub_tunnel_*`, systemd units ([ADR 0027](adr/0027-hub-mode-outbound-tunnels.md), [guide](integration/hub.md)). Gateways are unchanged relays.
 - **H1b (done):** remote approvers for the hub: `approver.sock` (0600 or group 0660), Ed25519 approver identity with challenge-response, `[[hub.approver]]` enrollment (guarded), several approvers (first decision wins, audit names the approver), remote unlock (`can_unlock`) and config accept, desktop proxy with managed `ssh -L` block (`sesa hub attach|detach|targets`, `sesa --hub NAME ...`), GUI page Hubs (target switcher, status, unlock, attach dialog, tagged approvals), `[hub.notify]` (ntfy/webhook, debounced, minimal by default) ([ADR 0028](adr/0028-remote-approvers-for-the-hub.md), [guide](integration/hub.md#remote-approvers-h1b)). Backlog: systemd-creds/TPM quick unlock for a headless unlock, a GUI editor for gateways/approvers/notify.
-- **H2 (next):** OIDC workload identity for GitLab `id_tokens` (JWT login endpoint `auth/jwt/login`, answered 501 until then).
-- **H4b:** relay with a hub upstream and `sesa integrate gitlab-runner` on docker runner hosts (no Kubernetes).
+- **H2 (done):** OIDC workload identity for GitLab `id_tokens`: `[[oidc.issuer]]` (JWKS validation, guarded), workload agents per issuer and identity (pairing approval, no stored secret), claim constraints on grants (proposed from the token, editable, `sesa grants --claim`), Vault API `auth/jwt/login`, `ClientAuth::Oidc` with `sesa run --oidc-token-env`, `[oidc] max_grant` on shared relays, `sesa oidc issuers|test`, GUI claims table and constraint editor ([ADR 0029](adr/0029-oidc-workload-identity.md), [guide](integration/gitlab-ci.md)). Not verified against a real GitLab.
+- **H4b (next):** relay with a hub upstream and `sesa integrate gitlab-runner` on docker runner hosts (no Kubernetes).
 - **H3:** GitLab CI template.
 
 ## Backlog (not approved)
 
 - Small gaps: `uri:` in `sesa pick`/`sesa grants create`; `--pty` consumes a once-grant before the output mode check; use counting for multi-part runs; `--map` must precede `--file`; attachment placement into organizations untested; test seeding not idempotent; Send access id in the audit.
 - ssh-agent through the relay; destination constraints (`ssh-add -h`).
-- Agent authentication: OIDC workload identity, mTLS/SPIFFE, MCP OAuth, delegation to sub-agents ([agent-auth.md](agent-auth.md)).
+- Agent authentication: mTLS/SPIFFE, MCP OAuth, delegation to sub-agents ([agent-auth.md](agent-auth.md)).
 - Phase 4: hub mode with web UI, `bw` CLI backend, helper shims (git and docker are done, C2; AWS `credential_process`, HTTP header helpers remain), `aac` adapter, optional freedesktop Secret Service.
 
 ## Open decisions

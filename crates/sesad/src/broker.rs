@@ -161,6 +161,7 @@ pub struct MultiCtx {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // pairings are rare and short-lived
 pub enum EntryKind {
     Access {
         ctx: Box<AccessCtx>,
@@ -195,6 +196,9 @@ pub enum EntryKind {
         proposed_scope: Vec<sesa_core::scope::ScopeEntry>,
         /// A relay registers instead of an agent (ADR 0016).
         relay: Option<sesa_core::model::RelayInfo>,
+        /// A CI job asks for a workload identity (ADR 0029); the claims are in the pending
+        /// request's caller.
+        workload: Option<sesa_ipc::proto::WorkloadInfo>,
     },
 }
 
@@ -241,6 +245,19 @@ impl Broker {
             .collect();
         v.sort_by_key(|p| p.created_at);
         v
+    }
+
+    /// The open pairing request of this workload identity, if one is waiting (ADR 0029): a
+    /// second job of the same identity waits for the same approval.
+    pub(crate) fn pending_workload(&self, issuer: &str, identity: &str) -> Option<RequestId> {
+        self.m()
+            .iter()
+            .find(|(_, e)| {
+                e.resolved_at.is_none()
+                    && matches!(&e.kind, EntryKind::Pairing { workload: Some(w), .. }
+                        if w.issuer == issuer && w.identity == identity)
+            })
+            .map(|(id, _)| *id)
     }
 
     pub fn pending_pairings(&self) -> usize {
@@ -746,6 +763,7 @@ impl Inner {
         agent_type: Option<String>,
         proposed: (Vec<sesa_ipc::proto::ScopeEntryInfo>, Vec<String>),
         relay: Option<sesa_core::model::RelayInfo>,
+        workload: Option<sesa_ipc::proto::WorkloadInfo>,
         caller: sesa_core::model::CallerContext,
     ) -> (RequestId, String) {
         let (proposed_info, proposed_unresolved) = proposed;
@@ -774,6 +792,7 @@ impl Inner {
                 proposed_unresolved,
                 relay: relay.clone(),
                 fingerprint,
+                workload: workload.clone(),
             },
         };
         self.broker.insert(
@@ -785,6 +804,7 @@ impl Inner {
                 agent_type,
                 proposed_scope: proposed_info.into_iter().map(|i| i.entry).collect(),
                 relay,
+                workload,
             },
         );
         let _ = self.events.send(Event::NewApprovalRequest {
@@ -906,7 +926,7 @@ impl Inner {
         if pending.caller.remote {
             opts.remote_host = pending.caller.host.clone();
             // A shared relay (ADR 0018): only `once` / short durations, bound to its host.
-            if approve {
+            if approve && pending.caller.oidc.is_none() {
                 let dur = if matches!(kind, EntryKind::Pairing { .. }) {
                     GrantDuration::Once
                 } else {
@@ -957,12 +977,13 @@ impl Inner {
                 agent_type,
                 proposed_scope,
                 relay,
+                workload,
             } => {
                 let secs = renew_secs.unwrap_or(cfg.policy.default_renew_secs);
                 // Key pairing: the bearer hash belongs to a token that is generated and dropped,
                 // so no bearer secret for this agent exists anywhere.
                 let token = AgentToken::generate();
-                let token_hash = public_key.is_none().then(|| token.hash());
+                let token_hash = (public_key.is_none() && workload.is_none()).then(|| token.hash());
                 let agent = Agent {
                     id: AgentId::new(),
                     display_name: display_name.clone(),
@@ -984,6 +1005,12 @@ impl Inner {
                         if b.cwd_prefix.is_none() {
                             b.cwd_prefix = project.clone();
                         }
+                        // A workload is not tied to the host of its first job (runners come
+                        // and go): its grants are bound to hosts and claims instead.
+                        if workload.is_some() {
+                            b.host = Some(sesa_core::model::HOST_ANY.to_owned());
+                            b.claims.clear();
+                        }
                         b
                     },
                     project: project.clone(),
@@ -1002,11 +1029,15 @@ impl Inner {
                         entries: opts.scope.clone().unwrap_or_else(|| proposed_scope.clone()),
                         ..Default::default()
                     },
-                    auth: match public_key {
-                        Some(k) => AgentAuthKind::Ed25519 {
+                    auth: match (public_key, workload) {
+                        (_, Some(w)) => AgentAuthKind::Oidc {
+                            issuer: w.issuer.clone(),
+                            identity: w.identity.clone(),
+                        },
+                        (Some(k), None) => AgentAuthKind::Ed25519 {
                             public_key: k.clone(),
                         },
-                        None => AgentAuthKind::BearerToken,
+                        (None, None) => AgentAuthKind::BearerToken,
                     },
                 };
                 if let Err(e) = self.store.put_agent(&agent) {
@@ -1043,7 +1074,7 @@ impl Inner {
                         .unwrap_or_default(),
                 );
                 self.audit.record(ev);
-                let bearer = if public_key.is_some() {
+                let bearer = if public_key.is_some() || workload.is_some() {
                     String::new()
                 } else {
                     token.expose().to_owned()
@@ -1450,6 +1481,9 @@ impl Inner {
             cfg.policy
                 .check_duration(duration)
                 .map_err(|e| bad(e.to_string()))?;
+            if ctx.req.caller.oidc.is_some() {
+                check_workload_duration(duration, cfg.oidc.max_grant_secs)?;
+            }
         }
         let new_mapping = match mapping {
             Some(s) => {
@@ -1522,6 +1556,9 @@ impl Inner {
                         if b.host.is_some() {
                             g.bindings.host = b.host;
                         }
+                        if !b.claims.is_empty() {
+                            g.bindings.claims = b.claims;
+                        }
                     }
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
@@ -1546,7 +1583,17 @@ impl Inner {
                         once,
                         uses: 0,
                         last_access_at: None,
-                        bindings: new_bindings(bindings, &opts),
+                        bindings: {
+                            let mut b = new_bindings(bindings, &opts);
+                            // A workload's grant is bound to claims: the approver's edit, else
+                            // the proposal from the presented token (ADR 0029).
+                            if let Some(o) = &ctx.req.caller.oidc
+                                && b.claims.is_empty()
+                            {
+                                b.claims = sesa_core::oidc::proposed_constraints(&o.claims);
+                            }
+                            b
+                        },
                         status: GrantStatus::Active,
                         output_mode: if verify {
                             sesa_core::model::OutputMode::default()
@@ -1612,6 +1659,23 @@ impl Inner {
             grant_id,
             agent_id: None,
         })
+    }
+}
+
+/// A grant of a workload agent is limited by `[oidc] max_grant` (never unlimited).
+fn check_workload_duration(d: GrantDuration, max_secs: u64) -> Result<(), Response> {
+    let ok = match d {
+        GrantDuration::Once => true,
+        GrantDuration::For(s) => s <= max_secs,
+        GrantDuration::Unlimited => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(bad(format!(
+            "grants of CI workloads are limited to {} (`[oidc] max_grant`)",
+            sesa_core::duration::format_secs(max_secs)
+        )))
     }
 }
 

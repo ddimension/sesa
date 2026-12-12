@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals status inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd sshremote pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem vault vaultremote)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd sshremote pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem vault vaultremote workload workloadaccess)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
@@ -188,6 +188,9 @@ for theme in light dark; do
     shot "dash-grants-remote-list-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&remotelist&theme=$theme"
     shot "dash-agents-remote-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&remotelist&theme=$theme"
     shot "dash-activity-remote-$size-$theme" "${size%x*}" "${size#*x}" "page=activity&remotelist&theme=$theme"
+    # workload identity (H2, ADR 0029): grant with claim constraints in the list and the edit dialog, workload agent on the Agents page
+    shot "dash-grants-claims-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-15&theme=$theme"
+    shot "dash-agents-workload-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&theme=$theme"
     shot "dash-grants-dup-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&dup=grant-1&theme=$theme"
   done
 done

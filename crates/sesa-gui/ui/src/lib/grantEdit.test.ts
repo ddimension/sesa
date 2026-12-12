@@ -36,6 +36,7 @@ describe('buildChanges', () => {
     expect(buildChanges(g, { ...formFromGrant(g), duration: 'once' }).expires).toBe('once');
   });
   it('clears pattern and cwd with null, sets new values, leaves unchanged absent', () => {
+    expect(buildChanges(g, { ...formFromGrant(g), claims: '' }).claims).toBeUndefined();
     expect(buildChanges(g, { ...formFromGrant(g), commandPattern: '', cwdPrefix: '' })).toEqual({ command_pattern: null, cwd_prefix: null });
     expect(buildChanges(g, { ...formFromGrant(g), commandPattern: ' ls * ', cwdPrefix: '/x' })).toEqual({ command_pattern: 'ls *', cwd_prefix: '/x' });
   });

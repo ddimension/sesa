@@ -75,6 +75,8 @@ fn explicit_creds(ctx: &Ctx) -> Option<sesa_client::AgentCreds> {
         agent: None,
         key_file: None,
         token_file: None,
+        oidc_token_env: None,
+        oidc_token_file: None,
     };
     if env(sesa_client::ENV_AGENT).is_some()
         || env(sesa_client::ENV_TOKEN_FILE).is_some()

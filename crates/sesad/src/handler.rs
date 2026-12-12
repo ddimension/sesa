@@ -17,7 +17,7 @@ use crate::broker::ApproverGrantOpts;
 use crate::transport::Conn;
 use crate::{Inner, bad, err, internal};
 
-const MAX_PENDING_PAIRINGS: usize = 5;
+pub(crate) const MAX_PENDING_PAIRINGS: usize = 5;
 
 pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
     GrantHandle {
@@ -358,6 +358,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 agent_type,
                 (infos, unresolved),
                 relay,
+                None,
                 conn.caller.clone(),
             );
             Response::PairPending { request_id, code }
@@ -471,6 +472,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .unwrap_or_else(|| "unknown-host".to_owned()),
             hub: inner.hub_report().is_some(),
         },
+        Request::OidcIssuers => inner.oidc_issuers(),
+        Request::OidcTest { issuer, jwt } => inner.oidc_test(issuer.as_deref(), jwt.expose()).await,
         Request::SetRelayTrust { agent_id, trust } => set_relay_trust(inner, agent_id, trust).await,
         Request::Decide {
             request_id,
@@ -523,6 +526,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 let mut agents = Vec::new();
                 for a in a {
                     let scope = inner.entry_infos(&a.scope.entries).await;
+                    let workload = crate::oidc::workload_of(&a);
                     agents.push(AgentInfo {
                         id: a.id,
                         display_name: a.display_name,
@@ -537,6 +541,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         show_uri_hosts: a.scope.show_uri_hosts,
                         restrict_requests: a.scope.restrict_requests_to_scope,
                         relay: a.relay,
+                        workload,
                     });
                 }
                 Response::Agents { agents }
@@ -633,10 +638,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             host,
             note,
             confirm_each_use,
+            claims,
         } => {
             inner
                 .create_grant(crate::access::NewGrant {
                     confirm_each_use,
+                    claims,
                     host,
                     agent_id,
                     item,

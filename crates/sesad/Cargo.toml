@@ -49,7 +49,13 @@ rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 sha2.workspace = true
 subtle = "2"
 reqwest.workspace = true
+url.workspace = true
+# OIDC workload identity (ADR 0029): signature verification only (RustCrypto provider, no PEM,
+# no default features); the claim rules are in sesa-core.
+jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Test tokens are signed with generated keys (never stored): RS256 (rsa) and ES256 (p256).
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 sesa-client = { path = "../sesa-client" }

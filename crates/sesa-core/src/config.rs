@@ -50,6 +50,8 @@ pub enum ConfigError {
     BadSharedMaxGrant,
     #[error("[hub] {0}")]
     BadHub(String),
+    #[error("[oidc] {0}")]
+    BadOidc(String),
     #[error("invalid [credential_helpers]: {0}")]
     BadCredentialHelper(String),
     #[error("invalid policy: {0}")]
@@ -401,7 +403,7 @@ pub const DEFAULT_SEND_MAX_ACCESS: u32 = 10;
 pub const DEFAULT_SEND_ACCESS: u32 = 1;
 pub const DEFAULT_SEND_EXPIRY_SECS: u64 = 86_400;
 
-mod dur_str {
+pub(crate) mod dur_str {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
@@ -1089,6 +1091,8 @@ pub struct Config {
     pub ssh_agent: SshAgentConfig,
     /// Vault-compatible read-only API (ADR 0026).
     pub vault_api: VaultApiConfig,
+    /// OIDC workload identity: trusted issuers and the grant limit of workload agents (ADR 0029).
+    pub oidc: crate::oidc::OidcConfig,
     /// Docker / git credential helpers (ADR 0017).
     pub credential_helpers: CredentialHelpersConfig,
     pub limits: LimitsConfig,
@@ -1120,6 +1124,7 @@ impl Default for Config {
             approver: ApproverConfig::default(),
             ssh_agent: SshAgentConfig::default(),
             vault_api: VaultApiConfig::default(),
+            oidc: crate::oidc::OidcConfig::default(),
             credential_helpers: CredentialHelpersConfig::default(),
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
@@ -1178,6 +1183,7 @@ impl Config {
         self.credential_helpers.validate()?;
         self.shared_max_grant_secs()?;
         self.vault_api.validate()?;
+        self.oidc.validate()?;
         if let Some(h) = &self.hub {
             h.validate()?;
         }

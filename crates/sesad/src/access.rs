@@ -115,6 +115,13 @@ pub struct NewGrant {
     pub note: Option<String>,
     /// Every use of the grant needs a fresh confirmation (I1).
     pub confirm_each_use: bool,
+    /// Claim constraints of a workload agent's grant (ADR 0029).
+    pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
+}
+
+/// True if `agent` is a CI workload identified by an OIDC token (ADR 0029).
+pub(crate) fn is_workload(agent: &sesa_core::model::Agent) -> bool {
+    matches!(agent.auth, sesa_core::model::AgentAuthKind::Oidc { .. })
 }
 
 /// `(once, expires_at)` of a grant duration counted from `now`.
@@ -1229,12 +1236,26 @@ impl Inner {
             return err(ErrorCode::NotFound, "no such agent");
         };
         let now = self.clock.now();
+        if is_workload(&agent) {
+            // A workload proves its identity with a JWT per connection: its grants are limited
+            // by `[oidc] max_grant`, not by the shared relay limit (ADR 0029).
+            let max = cfg.oidc.max_grant_secs;
+            if !crate::relay_trust::duration_ok(n.duration, max) {
+                return bad(format!(
+                    "grants of CI workloads are limited to {} (`[oidc] max_grant`)",
+                    sesa_core::duration::format_secs(max)
+                ));
+            }
+        } else if !n.claims.is_empty() {
+            return bad("claim constraints only apply to workload agents (CI identities)");
+        }
         // A host binding that names a shared relay (ADR 0018) allows only short grants.
-        if let Some(h) = n
-            .host
-            .as_deref()
-            .or(agent.bindings.host.as_deref())
-            .filter(|h| *h != sesa_core::model::HOST_ANY)
+        if !is_workload(&agent)
+            && let Some(h) = n
+                .host
+                .as_deref()
+                .or(agent.bindings.host.as_deref())
+                .filter(|h| *h != sesa_core::model::HOST_ANY)
             && let Some(max) = self.shared_limit_for_host(h)
             && !crate::relay_trust::duration_ok(n.duration, max)
         {
@@ -1259,6 +1280,7 @@ impl Inner {
             bindings: sesa_core::model::Bindings {
                 cwd_prefix: n.cwd_prefix,
                 host: n.host.or_else(|| agent.bindings.host.clone()),
+                claims: n.claims,
                 ..Default::default()
             },
             status: GrantStatus::Active,
@@ -1682,9 +1704,21 @@ impl Inner {
                 changed.push("mapping");
             }
         }
+        let workload = self
+            .store
+            .agent(g.agent_id)
+            .ok()
+            .flatten()
+            .is_some_and(|a| is_workload(&a));
         if let Some(d) = ch.expires {
             if let Err(e) = cfg.policy.check_duration(d) {
                 return bad(e.to_string());
+            }
+            if workload && !crate::relay_trust::duration_ok(d, cfg.oidc.max_grant_secs) {
+                return bad(format!(
+                    "grants of CI workloads are limited to {} (`[oidc] max_grant`)",
+                    sesa_core::duration::format_secs(cfg.oidc.max_grant_secs)
+                ));
             }
             let (once, expires_at) = duration_parts(d, now);
             g.once = once;
@@ -1720,6 +1754,18 @@ impl Inner {
                 changed.push("command_pattern");
             }
         }
+        if let Some(cs) = ch.claims {
+            if !workload && !cs.is_empty() {
+                return bad("claim constraints only apply to workload agents (CI identities)");
+            }
+            if cs.len() > 16 {
+                return bad("at most 16 claim constraints");
+            }
+            if cs != g.bindings.claims {
+                g.bindings.claims = cs;
+                changed.push("claims");
+            }
+        }
         if let Some(c) = ch.confirm_each_use
             && c != g.confirm_each_use
         {
@@ -1750,7 +1796,8 @@ impl Inner {
             }
         }
         // Bound to a shared relay host (ADR 0018): the whole validity must stay within the limit.
-        if (changed.contains(&"expires") || changed.contains(&"host"))
+        if !workload
+            && (changed.contains(&"expires") || changed.contains(&"host"))
             && let Some(h) = g
                 .bindings
                 .host

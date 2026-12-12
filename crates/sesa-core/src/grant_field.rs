@@ -63,7 +63,7 @@ pub fn text_format(text: &str) -> TextFormat {
 }
 
 /// Keys written by sesa in this order; every other key is preserved after them.
-const KNOWN_KEYS: [&str; 19] = [
+const KNOWN_KEYS: [&str; 20] = [
     "format",
     "grant",
     "agent",
@@ -77,6 +77,7 @@ const KNOWN_KEYS: [&str; 19] = [
     "output",
     "command",
     "confirm",
+    "claims",
     "last_renew",
     "last_access",
     "project",
@@ -332,6 +333,11 @@ impl GrantFieldValue {
             self.set("confirm", "each_use");
         } else {
             self.remove("confirm");
+        }
+        if g.bindings.claims.is_empty() {
+            self.remove("claims");
+        } else {
+            self.set("claims", &crate::oidc::constraints_text(&g.bindings.claims));
         }
         if let Some(t) = input.last_renew {
             self.set("last_renew", &format_time(t, off));

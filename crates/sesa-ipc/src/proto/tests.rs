@@ -23,6 +23,7 @@ fn caller() -> CallerContext {
         host: Some("laptop".into()),
         remote: true,
         relay: None,
+        oidc: None,
     }
 }
 
@@ -305,6 +306,10 @@ fn requests() -> Vec<Request> {
                 cwd_prefix: Some("/x".into()),
                 anchor_exe: None,
                 host: Some("h".into()),
+                claims: vec![sesa_core::oidc::ClaimConstraint {
+                    claim: "ref_protected".into(),
+                    pattern: "true".into(),
+                }],
             }),
             note: Some("ok".into()),
             output_mode: Some(OutputMode::None),
@@ -363,6 +368,10 @@ fn requests() -> Vec<Request> {
                 cwd_prefix: Some(Some("/tmp".into())),
                 host: Some(Some("build-1".into())),
                 confirm_each_use: Some(true),
+                claims: Some(vec![sesa_core::oidc::ClaimConstraint {
+                    claim: "environment".into(),
+                    pattern: "prod".into(),
+                }]),
             },
         },
         Request::CreateGrant {
@@ -377,6 +386,12 @@ fn requests() -> Vec<Request> {
             host: Some("*".into()),
             note: None,
             confirm_each_use: true,
+            claims: Vec::new(),
+        },
+        Request::OidcIssuers,
+        Request::OidcTest {
+            issuer: Some("gitlab".into()),
+            jwt: SecretValue::new("a.b.c"),
         },
         Request::VerifySecret {
             item: Some("vw://home/alice/7c1e0000-0000-4000-8000-000000000001".into()),
@@ -687,6 +702,10 @@ fn responses() -> Vec<Response> {
                         trust: None,
                     }),
                     fingerprint: Some("SHA256:abc".into()),
+                    workload: Some(WorkloadInfo {
+                        issuer: "gitlab".into(),
+                        identity: "infra/switches".into(),
+                    }),
                 }),
             ],
         },
@@ -705,6 +724,7 @@ fn responses() -> Vec<Response> {
                 show_uri_hosts: false,
                 restrict_requests: false,
                 relay: None,
+                workload: None,
             }],
         },
         Response::GrantUpdated {
@@ -1048,6 +1068,7 @@ fn agent_info_has_no_token_hash() {
         show_uri_hosts: false,
         restrict_requests: false,
         relay: None,
+        workload: None,
     };
     assert!(
         !serde_json::to_string(&info)
@@ -1558,4 +1579,40 @@ fn remote_approver_allow_list() {
         .needs_unlock_right()
     );
     assert!(!Request::ListPending.needs_unlock_right());
+}
+
+#[test]
+fn oidc_hello_roundtrips_and_hides_the_token() {
+    let hello = ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Cli,
+        auth: ClientAuth::Oidc {
+            jwt: SecretValue::new("aaa.bbb.ccc"),
+        },
+        hints: None,
+    };
+    let j = serde_json::to_string(&hello).unwrap();
+    assert!(j.contains(r#""type":"oidc""#), "{j}");
+    assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), hello);
+    assert!(
+        !format!("{hello:?}").contains("aaa.bbb"),
+        "Debug must redact the token"
+    );
+    let r = Response::OidcIssuers {
+        issuers: vec![OidcIssuerInfo {
+            name: "gitlab".into(),
+            issuer: "https://gitlab.example".into(),
+            audiences: vec!["sesa".into()],
+            jwks_url: None,
+            allowed_algs: vec!["RS256".into()],
+            max_token_age_secs: 3600,
+            clock_skew_secs: 60,
+            claims_display: vec!["project_path".into()],
+            identity: None,
+            agents: 1,
+        }],
+        max_grant_secs: 30 * 86400,
+    };
+    let j = serde_json::to_string(&r).unwrap();
+    assert_eq!(serde_json::from_str::<Response>(&j).unwrap(), r);
 }

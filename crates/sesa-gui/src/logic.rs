@@ -72,6 +72,10 @@ pub struct DecideInput {
     /// New grants: every use needs a fresh confirmation (`confirm_each_use`, I1).
     #[serde(default)]
     pub confirm_each_use: bool,
+    /// CI workloads (OIDC, ADR 0029): claim constraints of the new grant, `claim=pattern`.
+    /// `None` = the daemon proposes project_path, ref_protected and environment.
+    #[serde(default)]
+    pub claims: Option<Vec<String>>,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -133,15 +137,24 @@ impl DecideInput {
                     .ok_or_else(|| format!("unknown relay trust level `{t}`"))
             })
             .transpose()?;
-        d.bindings = self
+        let claims = match &self.claims {
+            Some(c) => sesa_core::oidc::parse_constraints(c).map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
+        let host = self
             .host
             .map(|h| h.trim().to_owned())
-            .filter(|h| !h.is_empty())
-            .map(|h| sesa_core::model::Bindings {
+            .filter(|h| !h.is_empty());
+        d.bindings = if host.is_some() || !claims.is_empty() {
+            Some(sesa_core::model::Bindings {
                 cwd_prefix: None,
                 anchor_exe: None,
-                host: Some(h),
-            });
+                host,
+                claims,
+            })
+        } else {
+            None
+        };
         d.command_pattern = self
             .command_pattern
             .map(|p| p.trim().to_owned())
@@ -525,6 +538,16 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 clean(recipient_hint)
             ),
         ),
+        PendingKind::Pairing {
+            workload: Some(w), ..
+        } => (
+            "sesa workload pairing request".into(),
+            format!(
+                "CI workload {} (issuer {}) wants to pair",
+                clean(&w.identity),
+                clean(&w.issuer)
+            ),
+        ),
         PendingKind::Pairing { code, project, .. } => (
             "sesa pairing request".into(),
             match project {
@@ -661,6 +684,7 @@ mod tests {
                 host: None,
                 remote: false,
                 relay: None,
+                oidc: None,
             },
             created_at: Utc::now(),
             expires_at: Utc::now(),
@@ -727,6 +751,7 @@ mod tests {
             host: None,
             relay_trust: None,
             confirm_each_use: false,
+            claims: None,
         }
     }
 

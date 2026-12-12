@@ -230,6 +230,9 @@ pub enum Command {
     /// token, status. Use `sesa run --vault -- CMD` to run a tool with a short-lived token
     #[command(subcommand)]
     Vault(VaultCmd),
+    /// OIDC workload identity (CI jobs): list the trusted issuers, check a token
+    #[command(subcommand)]
+    Oidc(OidcCmd),
     /// Set up a tool to use sesa: `terraform` (Vault API snippet), `docker`, `git`; `--list`
     Integrate {
         /// List the available integrations
@@ -757,6 +760,10 @@ pub struct DecideArgs {
     /// Relay pairing only: trust level of the relay (default shared)
     #[arg(long, value_name = "shared|personal", value_parser = parse_trust)]
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// CI workloads: claim constraint of the new grant, `claim=pattern` (repeatable; `*` and `?`
+    /// match). Default: project_path, ref_protected and environment of the presented token
+    #[arg(long = "claim", value_name = "CLAIM=PATTERN")]
+    pub claims: Vec<String>,
     #[command(flatten)]
     pub send: SendLimitArgs,
 }
@@ -805,6 +812,10 @@ pub struct ApproveArgs {
     /// Relay pairing only: trust level of the relay (default shared)
     #[arg(long, value_name = "shared|personal", value_parser = parse_trust, requires = "request_id")]
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// CI workloads: claim constraint of the new grant, `claim=pattern` (repeatable). Default:
+    /// project_path, ref_protected and environment of the presented token
+    #[arg(long = "claim", value_name = "CLAIM=PATTERN", requires = "request_id")]
+    pub claims: Vec<String>,
     #[command(flatten)]
     pub send: SendLimitArgs,
 }
@@ -886,6 +897,9 @@ pub struct GrantAddArgs {
     /// Every use of the grant needs a fresh confirmation (`--confirm-each-use=false` = off)
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     pub confirm_each_use: Option<bool>,
+    /// CI workloads: claim constraint, `claim=pattern` (repeatable)
+    #[arg(long = "claim", value_name = "CLAIM=PATTERN")]
+    pub claims: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -959,6 +973,16 @@ pub struct GrantEditArgs {
     /// Every use of the grant needs a fresh confirmation (`--confirm-each-use=false` = off)
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     pub confirm_each_use: Option<bool>,
+    /// CI workloads: replace the claim constraints, `claim=pattern` (repeatable)
+    #[arg(
+        long = "claim",
+        value_name = "CLAIM=PATTERN",
+        conflicts_with = "clear_claims"
+    )]
+    pub claims: Vec<String>,
+    /// CI workloads: remove all claim constraints (any token of the identity matches)
+    #[arg(long)]
+    pub clear_claims: bool,
 }
 
 impl GrantEditArgs {
@@ -975,6 +999,8 @@ impl GrantEditArgs {
             && self.host.is_none()
             && !self.local_only
             && self.confirm_each_use.is_none()
+            && self.claims.is_empty()
+            && !self.clear_claims
     }
 }
 
@@ -1467,6 +1493,14 @@ pub struct TokenArg {
     /// Bearer token file (default: $SESA_TOKEN_FILE, $SESA_TOKEN, then <config dir>/sesa/token)
     #[arg(long)]
     pub token_file: Option<PathBuf>,
+    /// CI job: authenticate with the OIDC token (GitLab `id_token`) in this environment
+    /// variable; the variable is removed from the command's environment. The token is never
+    /// taken from the command line
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["agent", "key_file", "token_file", "oidc_token_file"])]
+    pub oidc_token_env: Option<String>,
+    /// CI job: authenticate with the OIDC token in this file (GitLab file variable)
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["agent", "key_file", "token_file"])]
+    pub oidc_token_file: Option<PathBuf>,
 }
 
 impl TokenArg {
@@ -1475,6 +1509,8 @@ impl TokenArg {
             agent: self.agent.clone(),
             key_file: self.key_file.clone(),
             token_file: self.token_file.clone(),
+            oidc_env: self.oidc_token_env.clone(),
+            oidc_file: self.oidc_token_file.clone(),
         }
     }
 }
@@ -1918,6 +1954,25 @@ pub enum VaultCmd {
     },
     /// Show whether the Vault API is enabled and where its socket is
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OidcCmd {
+    /// List the configured issuers (`[[oidc.issuer]]`), their audiences and workload agents
+    Issuers,
+    /// Validate a token (signature, issuer, audience, time, claims) and print what it means; creates
+    /// nothing and prints no secret
+    Test {
+        /// Issuer name (default: the one the token's `iss` names)
+        #[arg(long, value_name = "NAME")]
+        issuer: Option<String>,
+        /// File that holds the token (`-` = standard input)
+        #[arg(long, value_name = "FILE", conflicts_with = "token_env")]
+        token_file: Option<PathBuf>,
+        /// Environment variable that holds the token
+        #[arg(long, value_name = "VAR")]
+        token_env: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

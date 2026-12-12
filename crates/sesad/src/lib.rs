@@ -28,6 +28,7 @@ pub mod login;
 pub mod mirror;
 pub mod multi;
 mod notify;
+pub mod oidc;
 pub mod presence;
 pub mod quick;
 pub mod relay;
@@ -197,6 +198,8 @@ pub struct Inner {
     pub(crate) ssh: sshagent::SshState,
     /// Vault-compatible API: tokens and listeners (ADR 0026).
     pub(crate) vault: vault_api::VaultState,
+    /// OIDC workload identity: key sets and the replay cache (ADR 0029).
+    pub(crate) oidc: oidc::OidcState,
     /// Credential helper state (ADR 0017).
     pub(crate) helper: helper::HelperState,
     /// Hub mode: tunnels to the gateways (ADR 0027).
@@ -360,6 +363,7 @@ impl Daemon {
             gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
             ssh: sshagent::SshState::default(),
             vault: vault_api::VaultState::default(),
+            oidc: oidc::OidcState::default(),
             helper: helper::HelperState::default(),
             hub: hub_state,
             hublinks: hublink::HubLinks::default(),

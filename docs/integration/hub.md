@@ -198,3 +198,6 @@ detail      = "minimal"                             # "names" adds agent and ite
 token_file  = "/etc/sesa/ntfy.token"                # bearer token, read per send; never inline
 ```
 https only (http is accepted for localhost). One message per burst of approval requests (5 s window, at least 30 s apart, only while something is still pending); ntfy gets text with `Title`/`Tags`, the webhook gets JSON (`event`, `hub`, `pending`, `message`, with `names` also `items`). Never a secret value. Audit: `hub_notify_sent` / `hub_notify_failed` (channel, count; no URL, no token). The setting is guarded: a new or changed destination is held until accepted. Note the metadata leak to the notification service (see the [threat model](../security/threat-model.md)).
+
+## CI jobs with OIDC tokens (H2)
+Jobs on a gateway can authenticate with their GitLab `id_tokens` instead of a stored credential: configure `[[oidc.issuer]]` on the **hub** (it validates the token and needs outbound HTTPS to the issuer for the JWKS; the gateway needs no configuration). Workload pairings and access requests arrive as ordinary approvals of the gateway's tunnel (remote approvers see the claims); workload agents are accepted on `shared` gateways, with grants limited by `[oidc] max_grant`. See [gitlab-ci.md](gitlab-ci.md) and [ADR 0029](../adr/0029-oidc-workload-identity.md).

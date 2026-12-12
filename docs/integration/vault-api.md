@@ -32,7 +32,7 @@ KV v2 mount `sesa/`:
 Add `?fields=username,password` (provider: not available, use the full path; curl: query) to restrict the request and the grant. Keys returned: `username`, `password`, `totp`, `uri`/`uris`, custom fields by name, card and ssh selectors with `.` replaced by `_`. Never: notes (only with `?fields=notes`, granted separately), attachments, `agent_*` mirror fields, `sesa_*` policy fields.
 
 ## Endpoints
-`GET /v1/sys/health`, `/v1/sys/seal-status` (unsealed = an account is unlocked), `/v1/sys/mounts`, `/v1/sys/internal/ui/mounts/<path>`, `GET /v1/sesa/data/<path>`, `GET /v1/sesa/metadata/<path>` (existence, only for items in the agent's search scope), `GET /v1/auth/token/lookup-self`, `POST /v1/auth/token/renew-self`, `POST /v1/auth/token/revoke-self`. `LIST`, writes and deletes: 405. `POST /v1/auth/token/create`: 403 (use `skip_child_token = true`). `auth/*/login`: 501 (JWT/OIDC login follows in H2). Errors are `{"errors":[...]}`.
+`GET /v1/sys/health`, `/v1/sys/seal-status` (unsealed = an account is unlocked), `/v1/sys/mounts`, `/v1/sys/internal/ui/mounts/<path>`, `GET /v1/sesa/data/<path>`, `GET /v1/sesa/metadata/<path>` (existence, only for items in the agent's search scope), `GET /v1/auth/token/lookup-self`, `POST /v1/auth/token/renew-self`, `POST /v1/auth/token/revoke-self`. `LIST`, writes and deletes: 405. `POST /v1/auth/token/create`: 403 (use `skip_child_token = true`). `POST /v1/auth/jwt/login` (also `auth/oidc/login`, `auth/<issuer>/login`): see "JWT login" below. Errors are `{"errors":[...]}`.
 
 ## Sockets and TCP
 Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
@@ -43,9 +43,12 @@ Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
 | Vault CLI (Go client) | documented (`VAULT_ADDR=unix:///path`), not run here (the Terraform provider's failure is in its own transport wrapper) |
 | OpenTofu 1.13.11 / Terraform `vault` provider (4.8, 5.0, 5.14) | does NOT work: `attempting to specify unix:// address with non-transport transport` (the provider wraps the HTTP transport). Use `sesa run --vault-tcp` (ephemeral loopback bridge, no daemon `tcp` needed); checked with OpenTofu + provider 5.14.0 against the real daemon, see [terraform](terraform.md). Terraform itself: not run |
 | Ansible `community.hashi_vault` (hvac / requests) | not supported: needs `tcp` |
-| GitLab runner `secrets: vault:` | the server side of the job is a GitLab server, needs a TCP-reachable URL; H2/H4b |
+| GitLab runner `secrets: vault:` | the server side of the job is a GitLab server, needs a TCP-reachable URL; use the `jwt/login` of this API from the job instead ([GitLab CI](gitlab-ci.md)), H4b |
 
 `tcp = "127.0.0.1:8200"` is an explicit opt-in: every local process can connect (the approval shows "tcp <peer> (process unknown)"), tokens still need approval. Never bind a non-loopback address (refused at load).
+
+## JWT login (CI jobs, H2)
+`POST /v1/auth/jwt/login` with `{"role": "<issuer name>", "jwt": "<id_token>"}` (`role` may be omitted when exactly one `[[oidc.issuer]]` exists; `auth/<issuer>/login` takes the issuer from the path). sesa validates the token ([ADR 0029](../adr/0029-oidc-workload-identity.md)), pairs the workload agent on first contact (the request **blocks until the approver decides**; set `VAULT_CLIENT_TIMEOUT`, e.g. 300) and answers a Vault `auth` object (`client_token`, `lease_duration`, `renewable: true`, `metadata: {role, identity}`). The token is bound to the workload agent and carries the token's claims, so grants with claim constraints apply to every read. TTL: at most `[vault_api] token_ttl` and at most the remaining validity of the JWT; `renew-self` never extends past the JWT's `exp`. Errors: 400 (no `jwt`, unknown issuer, wrong role), 403 (token refused: the message names the reason, never the token), 503 (Vault API disabled). Works on a relay (`[relay] vault_api = true`); the hub validates. Example: [GitLab CI](gitlab-ci.md).
 
 ## Remote hosts
 On a relay host set `[relay] vault_api = true` (and `[vault_api] enabled = true` on the desktop). The relay serves `vault.sock` next to its agent socket and forwards the HTTP bytes over the existing `ssh -R` upstream; approvals show the remote host, grants are bound to it (shared relays: once/short grants only). See [remote-ssh](remote-ssh.md). `sesa run --vault` and `sesa vault token` work on the relay host.

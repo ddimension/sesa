@@ -497,6 +497,9 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     };
     es.mask = !a.no_mask;
     es.wait = !a.no_wait;
+    // The OIDC token of a CI job must not reach the command it starts.
+    es.env_remove_extra
+        .extend(a.access.token.oidc_token_env.clone());
     es.pty = a.pty;
     es.render = renders;
     es.file_targets = s.files.clone();

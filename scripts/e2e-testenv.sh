@@ -1037,6 +1037,109 @@ TOML
   kill "$HUB_PID" 2>/dev/null; wait "$HUB_PID" 2>/dev/null; HUB_PID=""
   rssh "kill \$(cat $D/sshd.pid) 2>/dev/null; rm -rf $D" >/dev/null 2>&1
 }
+# ---------------- OIDC workload identity (H2, ADR 0029) ----------------
+# A CI job on the gateway logs in to the Vault API with a JWT (GitLab id_token stand-in). The tokens are
+# minted here with a throwaway RSA key (openssl, dummy; never stored outside $W); the JWKS stub is a netcat
+# loop on 127.0.0.1:18026 (one request per nc run, like the notification stub). The issuer is added to the
+# hub's configuration (guarded: held until accepted) and the approvals are done by the REMOTE approver
+# (`sesa --hub hub1 decide`, desk_decide from hub_remote_approvers). Needs $H $HS $R $DS, rssh, desk_decide.
+hub_oidc() {
+  local O="$W/oidc" PORT=18026 ISS=http://127.0.0.1:18026 AUD=sesa-e2e
+  have_oidc_tools() { command -v openssl >/dev/null 2>&1 && command -v nc >/dev/null 2>&1; }
+  have_oidc_tools || apt-get install -y -qq --no-install-recommends openssl netcat-openbsd >/dev/null 2>&1
+  if ! have_oidc_tools; then skip "oidc (openssl/netcat not installable in the container)"; return 0; fi
+  mkdir -p "$O"; chmod 700 "$O"
+  openssl genrsa -out "$O/key.pem" 2048 >/dev/null 2>&1
+  b64u() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  local MOD; MOD="$(openssl rsa -in "$O/key.pem" -noout -modulus 2>/dev/null | sed 's/^Modulus=//')"
+  local N; N="$(printf "$(echo "$MOD" | sed 's/../\\x&/g')" | b64u)"
+  printf '{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"%s","e":"AQAB"}]}' "$N" >"$O/jwks.json"
+  # the JWKS stub: answers only after the request arrived
+  : >"$O/stub.req"
+  ( while true; do
+      : >"$O/stub.cur"
+      { until [ -s "$O/stub.cur" ]; do sleep 0.05; done; sleep 0.2
+        printf 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %s\r\nconnection: close\r\n\r\n' "$(wc -c <"$O/jwks.json")"; cat "$O/jwks.json"; } \
+        | nc -N -l 127.0.0.1 $PORT >>"$O/stub.cur" 2>/dev/null || sleep 0.2
+      head -n 1 "$O/stub.cur" >>"$O/stub.req"
+    done ) &
+  local STUB2=$!
+  # mint PROTECTED REF AUD EXP_OFFSET -> token on stdout
+  mint() {
+    local now h p s; now="$(date +%s)"
+    h="$(printf '{"alg":"RS256","typ":"JWT","kid":"k1"}' | b64u)"
+    p="$(printf '{"iss":"%s","aud":"%s","sub":"project_path:infra/switches:ref_type:branch:ref:%s","iat":%s,"nbf":%s,"exp":%s,"jti":"e2e-%s-%s","project_path":"infra/switches","ref":"%s","ref_protected":"%s","environment":"prod","pipeline_id":"4711","user_login":"dummy-user"}' \
+      "$ISS" "$3" "$2" "$((now - 5))" "$((now - 5))" "$((now + $4))" "$RANDOM" "$now" "$2" "$1" | b64u)"
+    s="$(printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -sign "$O/key.pem" -binary | b64u)"
+    printf '%s.%s.%s' "$h" "$p" "$s"
+  }
+  local VSOCK="$R/run/sesa/vault.sock" RP="http://sesa/v1/sesa/data/vw-sso/alice/personal/testenv-ssh"
+  # login TOKEN OUTFILE (blocks until the workload is paired); the token goes through stdin, not argv
+  jwt_login() { printf '{"role":"gitlab","jwt":"%s"}' "$1" | rssh "curl -s --max-time 150 -o /dev/null -w '%{http_code}' --unix-socket $VSOCK -X POST -d @- http://sesa/v1/auth/jwt/login" >"$2.code"; }
+  jwt_login_body() { printf '{"role":"gitlab","jwt":"%s"}' "$1" | rssh "curl -s --max-time 150 --unix-socket $VSOCK -X POST -d @- http://sesa/v1/auth/jwt/login"; }
+  vtoken() { tr -d ' \n' <"$1" | sed -e 's/.*"client_token":"\([^"]*\)".*/\1/'; }
+  vread() { printf 'X-Vault-Token: %s\n' "$1" | rssh "curl -s --max-time 150 --unix-socket $VSOCK -H @- $RP"; }
+
+  # trust the issuer: a new issuer is a guarded change (held), accepted on the hub terminal
+  printf '\n[[oidc.issuer]]\nname = "gitlab"\nissuer = "%s"\naudiences = ["%s"]\njwks_url = "%s/jwks"\n' "$ISS" "$AUD" "$ISS" >>"$H/config/sesa/config.toml"
+  kill -HUP "$HUB_PID" 2>/dev/null; sleep 1
+  check "oidc: adding a trusted issuer is held (guarded), listed as oidc.issuer in the pending changes" bash -c "'$HS' config pending | grep -q 'oidc.issuer' && ! '$HS' oidc issuers | grep -q gitlab"
+  check "oidc: sesa config accept --yes trusts the issuer; sesa oidc issuers lists it" bash -c "'$HS' config accept --yes >/dev/null && '$HS' oidc issuers | grep -q 'gitlab.*127.0.0.1:18026'"
+  local T0; T0="$(mint true main $AUD 1800)"
+  printf '%s' "$T0" >"$O/t0.jwt"; chmod 600 "$O/t0.jwt"
+  check "oidc: sesa oidc test validates the token and prints the claims (no token, no secret)" bash -c "out=\$('$HS' oidc test --issuer gitlab --token-file '$O/t0.jwt') && echo \"\$out\" | grep -q 'project_path' && echo \"\$out\" | grep -q 'infra/switches' && ! echo \"\$out\" | grep -q '$(printf %s "$T0" | cut -c1-40)'"
+  check "oidc: the JWKS was fetched by the daemon (outbound HTTPS/HTTP only, stub saw a request)" bash -c "grep -q 'GET /jwks' '$O/stub.req'"
+  local BAD1 BAD2 BAD3
+  BAD1="$(mint true main wrong-audience 1800)"; BAD2="$(mint true main $AUD -600)"
+  BAD3="$(printf '%s' "$T0" | awk -F. '{print $1"."$2"."substr($3,1,length($3)-4)"AAAA"}')"
+  check "oidc: login with a wrong audience is refused (403)" bash -c "$(declare -f jwt_login b64u); rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; VSOCK='$VSOCK'; jwt_login '$BAD1' '$O/bad1' && [ \"\$(cat '$O/bad1.code')\" = 403 ]"
+  check "oidc: login with an expired token is refused (403)" bash -c "$(declare -f jwt_login); rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; VSOCK='$VSOCK'; jwt_login '$BAD2' '$O/bad2' && [ \"\$(cat '$O/bad2.code')\" = 403 ]"
+  check "oidc: login with a broken signature is refused (403)" bash -c "$(declare -f jwt_login); rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; VSOCK='$VSOCK'; jwt_login '$BAD3' '$O/bad3' && [ \"\$(cat '$O/bad3.code')\" = 403 ]"
+  check "oidc: no workload agent exists after the refused logins" bash -c "! '$HS' agents | grep -q 'oidc'"
+
+  # first login: workload pairing, approved by the remote approver
+  jwt_login_body "$T0" >"$O/login1.json" 2>"$O/login1.err" &
+  local L1=$!
+  check "oidc: the first login asks for a workload pairing on the hub; the remote approver sees issuer, claims and the gateway host" bash -c "$(declare -f desk_decide); DS='$DS'; desk_decide 10m '$O/pair.json' && j=\$(tr -d ' \n' <'$O/pair.json') && echo \"\$j\" | grep -q '\"workload\":{\"issuer\":\"gitlab\",\"identity\":\"infra/switches\"}' && echo \"\$j\" | grep -q '\"project_path\":\"infra/switches\"' && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-hub-gw\"'"
+  wait $L1
+  check "oidc: the login answered with a Vault token (client_token, bounded lease)" bash -c "grep -q '\"client_token\"' '$O/login1.json' && ! grep -q '$T0' '$O/login1.json'"
+  local VT; VT="$(vtoken "$O/login1.json")"
+  check "oidc: sesa agents lists the workload agent with issuer and identity" bash -c "'$HS' agents | grep -q 'oidc gitlab: infra/switches'"
+  # first read: approval with the claims, constraints proposed from the token (project_path, ref_protected, environment)
+  vread "$VT" >"$O/read1.json" 2>"$O/read1.err" &
+  local R1=$!
+  check "oidc: the read asks for an approval carrying the validated claims (remote approver)" bash -c "$(declare -f desk_decide); DS='$DS'; desk_decide 10m '$O/acc.json' && j=\$(tr -d ' \n' <'$O/acc.json') && echo \"\$j\" | grep -q '\"helper\":\"vault\"' && echo \"\$j\" | grep -q '\"ref_protected\":\"true\"'"
+  wait $R1
+  check "oidc: the read returned the dummy password" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$O/read1.json'"
+  check "oidc: the grant carries the proposed claim constraints (sesa grants shows the claims column)" bash -c "'$HS' grants | grep -q 'project_path=infra/switches' && '$HS' grants | grep -q 'ref_protected=true'"
+  # a second token with the same claims: login and read need no approval
+  local T1; T1="$(mint true main $AUD 1800)"
+  check "oidc: a second token with matching claims logs in and reads without a new approval" bash -c "$(declare -f jwt_login_body vtoken vread); rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; VSOCK='$VSOCK'; RP='$RP'; jwt_login_body '$T1' >'$O/login2.json'; t=\$(vtoken '$O/login2.json'); vread \"\$t\" | grep -q '\"password\":\"$SSH_PW\"'"
+  # an unprotected branch: same identity, claims do not match -> a NEW approval (no silent deny)
+  local T2; T2="$(mint false feature $AUD 1800)"
+  jwt_login_body "$T2" >"$O/login3.json" 2>/dev/null
+  local VT3; VT3="$(vtoken "$O/login3.json")"
+  vread "$VT3" >"$O/read3.json" 2>"$O/read3.err" &
+  local R3=$!
+  check "oidc: claims that do not match the grant (ref_protected=false) lead to a new approval showing the claims" bash -c "$(declare -f desk_decide); DS='$DS'; desk_decide 10m '$O/acc3.json' && j=\$(tr -d ' \n' <'$O/acc3.json') && echo \"\$j\" | grep -q '\"ref_protected\":\"false\"' && echo \"\$j\" | grep -q '\"ref\":\"feature\"'"
+  wait $R3
+  check "oidc: after that approval the unprotected-branch read succeeds" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$O/read3.json'"
+  # sesa run --oidc-token-env on the gateway (sesa protocol ClientAuth::Oidc through the relay)
+  local T3; T3="$(mint true main $AUD 1800)"
+  printf '%s' "$T3" | rssh "cat > $R/ci.jwt; chmod 600 $R/ci.jwt" >/dev/null 2>&1
+  rssh ". $R/env.sh; CI_JOB_JWT=\$(cat $R/ci.jwt) sesa run --oidc-token-env CI_JOB_JWT --item testenv-ssh --map X=password --reason e2e-oidc-run -- sh -c 'printf %s \"\$X\" | sha256sum; test -z \"\${CI_JOB_JWT:-}\" && echo jwt-not-in-child'" >"$O/run.out" 2>"$O/run.err" &
+  local R4=$!
+  desk_decide 10m "$O/run.json" >/dev/null 2>&1 &
+  local A4=$!
+  wait $R4; local rc4=$?; kill $A4 2>/dev/null; wait $A4 2>/dev/null
+  local want; want="$(printf %s "$SSH_PW" | sha256sum | cut -d' ' -f1)"
+  check "oidc: sesa run --oidc-token-env on the gateway got the value, and the token is not in the child's environment" bash -c "[ $rc4 -eq 0 ] && grep -q '$want' '$O/run.out' && grep -q 'jwt-not-in-child' '$O/run.out'"
+  rssh "rm -f $R/ci.jwt" >/dev/null 2>&1
+  check "oidc: the hub audit has oidc_login entries (ok and rejected), no token anywhere in log or audit" bash -c "grep -q 'oidc_login' '$H/state/sesa/audit.jsonl' && grep -q 'rejected' '$H/state/sesa/audit.jsonl' && ! grep -qF '$(printf %s "$T0" | cut -d. -f2)' '$H/state/sesa/audit.jsonl' '$W/hub.log' '$O/login1.json'"
+  check "oidc: the desktop daemon of this run did not see the workload" bash -c "! '$SESA' agents | grep -q 'oidc'"
+  pkill -P "$STUB2" -x nc 2>/dev/null; kill "$STUB2" 2>/dev/null; wait "$STUB2" 2>/dev/null
+  rm -rf "$O"
+}
 # ---------------- remote approvers for the hub (H1b, ADR 0028) ----------------
 # Topology: the hub (`sesad --hub`, started by e2e_hub in this container) has its approver socket at
 # $H/run/approver.sock. A real sshd in THIS container (127.0.0.1:18024, installed with apt, skipped
@@ -1150,6 +1253,8 @@ EOS
   check "hub approvers: the hub audit names the approver on the decision (approver=desk1)" bash -c "'$HS' log -n 200 | grep -q 'approver=desk1'"
   check "hub approvers: the local desktop daemon of this run did not see the request" bash -c "! '$SESA' log -n 300 | grep -q 'e2e-remote-approve'"
   check "hub approvers: the hub audit has hub_notify_sent without URL or token" bash -c "grep -q hub_notify_sent '$H/state/sesa/audit.jsonl' && ! grep -q 'tk-e2e-dummy-token\|18025' '$H/state/sesa/audit.jsonl'" || happ_diag >&2
+
+  hub_oidc
 
   # remote unlock after a lock on the hub
   "$HS" lock >/dev/null 2>&1

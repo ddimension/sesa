@@ -13,6 +13,7 @@ pub mod item_policy;
 pub mod item_ref;
 pub mod mapping;
 pub mod model;
+pub mod oidc;
 pub mod policy;
 pub mod pwgen;
 pub mod scope;

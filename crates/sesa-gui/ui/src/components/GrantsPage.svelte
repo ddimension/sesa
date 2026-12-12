@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { constraintsText } from '../lib/claims';
   import type { Api } from '../lib/api';
   import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
@@ -144,6 +145,7 @@
               {:else if r.exec}<span class="pill exec" title="Remembered approval of capture-only commands: no item, never grants secret access">exec</span> <span class="muted">command only, no secret access</span>
               {:else}{clean(r.item)}{#if r.grant.confirm_each_use} <span class="pill warn conf" title="Every use of this grant needs a fresh confirmation">confirm each use</span>{/if}{/if}
               <div class="muted">{clean(r.grant.reason)}</div>
+              {#if (r.grant.bindings.claims?.length ?? 0) > 0}<div class="muted mono" title="Claim constraints: the CI token must match all of them">claims: {clean(constraintsText(r.grant.bindings.claims))}</div>{/if}
             </td>
             <td class="cut" title="{r.account} ({r.instance})">{#if !r.exec}{r.account}<div class="muted">{r.instance}</div>{/if}</td>
             <td class="mono cut" title={r.targets}>{r.targets}</td>

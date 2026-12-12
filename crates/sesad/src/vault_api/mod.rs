@@ -57,6 +57,9 @@ struct TokenRec {
     /// Relay host of a token issued behind a relay (`None` = local): it is only accepted on
     /// connections of the same origin.
     origin: Option<String>,
+    /// Claims of the OIDC token this token was issued for (workload agents, ADR 0029): every
+    /// read through it carries them, and the token never outlives the JWT.
+    oidc: Option<sesa_core::oidc::OidcCaller>,
 }
 
 struct Listening {
@@ -175,21 +178,48 @@ impl Inner {
         ttl: Option<u64>,
     ) -> IpcResponse {
         let cfg = self.cfg();
-        if !cfg.vault_api.enabled {
+        let Some((token, expires_at, ttl)) = self.vault_mint(agent_id, caller, ttl) else {
             return crate::err(
                 ErrorCode::Unavailable,
                 "the Vault API is not enabled on the desktop daemon ([vault_api] enabled = true)",
             );
+        };
+        IpcResponse::VaultToken {
+            token: SecretValue::from(SecretString::from(token)),
+            expires_at,
+            ttl_secs: ttl,
+            socket: (!caller.remote)
+                .then(|| cfg.vault_socket(&self.daemon_socket).display().to_string()),
+        }
+    }
+
+    /// Creates a token for `agent_id`: `(token, expires_at, ttl)`, `None` if the API is off.
+    /// The lifetime is at most `[vault_api] token_ttl` and, for a workload, at most the
+    /// remaining validity of its OIDC token.
+    pub(crate) fn vault_mint(
+        &self,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        ttl: Option<u64>,
+    ) -> Option<(String, DateTime<Utc>, u64)> {
+        let cfg = self.cfg();
+        if !cfg.vault_api.enabled {
+            return None;
         }
         let max = cfg.vault_api.token_ttl_secs;
-        let ttl = ttl.unwrap_or(max).clamp(1, max);
+        let mut ttl = ttl.unwrap_or(max).clamp(1, max);
         let now = self.clock.now();
+        if let Some(o) = &caller.oidc {
+            let left = u64::try_from((o.exp - now).num_seconds()).unwrap_or(0);
+            ttl = ttl.min(left.max(1));
+        }
         let origin = caller
             .relay
             .as_ref()
             .filter(|_| caller.remote)
             .map(|r| r.relay_host.clone());
         let token = AgentToken::generate();
+        let expires_at = now + Duration::seconds(i64::try_from(ttl).unwrap_or(3600));
         {
             let mut t = self.vault.lock_tokens();
             t.retain(|_, r| r.expires_at > now);
@@ -209,9 +239,10 @@ impl Inner {
                 TokenRec {
                     agent_id,
                     created_at: now,
-                    expires_at: now + Duration::seconds(i64::try_from(ttl).unwrap_or(3600)),
+                    expires_at,
                     ttl_secs: ttl,
-                    origin: origin.clone(),
+                    origin,
+                    oidc: caller.oidc.clone(),
                 },
             );
         }
@@ -220,13 +251,7 @@ impl Inner {
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!("outcome=token_issued ttl={ttl}"));
         self.audit.record(ev);
-        IpcResponse::VaultToken {
-            token: SecretValue::from(SecretString::from(token.expose().to_owned())),
-            expires_at: now + Duration::seconds(i64::try_from(ttl).unwrap_or(3600)),
-            ttl_secs: ttl,
-            socket: (!caller.remote)
-                .then(|| cfg.vault_socket(&self.daemon_socket).display().to_string()),
-        }
+        Some((token.expose().to_owned(), expires_at, ttl))
     }
 
     /// `Request::VaultTokenRevoke`: only the token's own agent can revoke it.
@@ -357,6 +382,7 @@ pub(crate) fn tcp_conn(inner: &Inner, peer: SocketAddr) -> (CallerContext, Vec<S
         host: inner.hostname.clone(),
         remote: false,
         relay: None,
+        oidc: None,
     };
     (caller, vec![format!("tcp {peer} (process unknown)")])
 }
@@ -497,10 +523,7 @@ impl Inner {
             ("GET", "sys/seal-status") => return self.vault_seal_status().await,
             // Logging in is how a client gets a token: unauthenticated like in Vault.
             ("POST" | "PUT", p) if p.starts_with("auth/") && p.ends_with("/login") => {
-                return Response::error(
-                    501,
-                    "JWT/OIDC login is not supported yet (planned, H2); use `sesa vault token`",
-                );
+                return self.vault_jwt_login(conn, p, req).await;
             }
             _ => {}
         }
@@ -673,9 +696,13 @@ impl Inner {
                         i64::try_from(sesa_core::config::MAX_VAULT_TOKEN_TTL_SECS)
                             .unwrap_or(86_400),
                     );
-                let new_exp = (now + Duration::seconds(inc))
+                let mut new_exp = (now + Duration::seconds(inc))
                     .min(cap)
                     .max(rec.expires_at.min(cap));
+                // A workload's token never outlives its JWT.
+                if let Some(o) = &rec.oidc {
+                    new_exp = new_exp.min(o.exp.max(rec.expires_at));
+                }
                 if let Some(r) = self.vault.lock_tokens().get_mut(key) {
                     r.expires_at = new_exp;
                 }
@@ -715,6 +742,107 @@ impl Inner {
             }
             _ => Response::error(404, "unsupported path"),
         }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // JWT / OIDC login (ADR 0029)
+
+    /// `POST /v1/auth/jwt/login` and `auth/<issuer>/login` with `{role, jwt}`: `role` names the
+    /// configured issuer (on `auth/<issuer>/login` the mount names it). The token is validated,
+    /// the workload agent found or created (the first request waits for an approval) and a
+    /// Vault token bound to it returned. Never logs the JWT.
+    async fn vault_jwt_login(
+        self: &Arc<Self>,
+        conn: &VConn,
+        path: &str,
+        req: &Request,
+    ) -> Response {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let Some(jwt) = body
+            .get("jwt")
+            .and_then(Value::as_str)
+            .filter(|j| !j.is_empty())
+        else {
+            return Response::error(
+                400,
+                "the login body needs a `jwt` (and a `role` naming the issuer)",
+            );
+        };
+        let role = body
+            .get("role")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty());
+        let mount = path
+            .strip_prefix("auth/")
+            .and_then(|p| p.strip_suffix("/login"))
+            .unwrap_or("");
+        let cfg = self.cfg();
+        let name = match (mount, role) {
+            ("jwt" | "oidc", Some(r)) => r.to_owned(),
+            ("jwt" | "oidc", None) => match cfg.oidc.issuers.as_slice() {
+                [only] => only.name.clone(),
+                _ => {
+                    return Response::error(
+                        400,
+                        "`role` must name the issuer (several issuers are configured)",
+                    );
+                }
+            },
+            (m, Some(r)) if r != m => {
+                return Response::error(400, "`role` does not match the issuer of the login path");
+            }
+            (m, _) => m.to_owned(),
+        };
+        if cfg.oidc.issuer(&name).is_none() {
+            return Response::error(400, "unknown issuer (`role`): see `sesa oidc issuers`");
+        }
+        if !cfg.vault_api.enabled {
+            return Response::error(503, "the Vault API is not enabled");
+        }
+        let who = match self.oidc_validate(jwt, Some(&name), true).await {
+            Ok(w) => w,
+            Err(e) => {
+                self.oidc_audit("rejected", None, Some(&e), &conn.caller);
+                return Response::error(403, &format!("login refused: {e}"));
+            }
+        };
+        let mut caller = conn.caller.clone();
+        caller.oidc = Some(who.clone());
+        let agent_id = match self.oidc_agent(&who, &caller).await {
+            Ok(a) => a,
+            Err((code, m)) => {
+                self.oidc_audit("denied", Some(&who), None, &caller);
+                return Response::error(status_of(code), &m);
+            }
+        };
+        let Some((token, expires_at, ttl)) = self.vault_mint(agent_id, &caller, None) else {
+            return Response::error(503, "the Vault API is not enabled");
+        };
+        self.oidc_audit("ok", Some(&who), None, &caller);
+        let accessor = format!("sesa-{}", &TokenHash::of(&token).as_hex()[..24]);
+        let _ = expires_at;
+        json_ok(&json!({
+            "request_id": uuid::Uuid::new_v4().to_string(),
+            "lease_id": "",
+            "renewable": false,
+            "lease_duration": 0,
+            "data": null,
+            "wrap_info": null,
+            "warnings": null,
+            "auth": {
+                "client_token": token,
+                "accessor": accessor,
+                "policies": ["default"],
+                "token_policies": ["default"],
+                "metadata": {"role": who.issuer, "identity": who.identity},
+                "lease_duration": ttl,
+                "renewable": true,
+                "entity_id": "",
+                "token_type": "service",
+                "orphan": true,
+                "num_uses": 0,
+            },
+        }))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -850,7 +978,10 @@ impl Inner {
             renders: Vec::new(),
             helper: Some(Box::new(info)),
         };
-        match self.access(rec.agent_id, &conn.caller, args).await {
+        // A workload's token carries the claims of the JWT it was issued for (ADR 0029).
+        let mut caller = conn.caller.clone();
+        caller.oidc = rec.oidc.clone();
+        match self.access(rec.agent_id, &caller, args).await {
             IpcResponse::AccessGranted {
                 values, grant_id, ..
             } => {

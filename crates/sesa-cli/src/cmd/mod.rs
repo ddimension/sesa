@@ -12,6 +12,7 @@ mod hub;
 mod inbox;
 mod inbox_bulk;
 mod integrate;
+mod oidc_cmd;
 mod pick;
 pub(crate) mod presence;
 mod profile_cmd;
@@ -97,6 +98,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Docker(c) => docker_cmd::run(&ctx, c).await,
         Command::Git(c) => git_cmd::run(&ctx, c),
         Command::Vault(c) => vault_cmd::run(&ctx, c).await,
+        Command::Oidc(c) => oidc_cmd::run(&ctx, c).await,
         Command::Integrate { list, cmd } => integrate::run(&ctx, list, cmd).await,
         Command::CredentialHelper { helper, action } => {
             Ok(credhelper::run(&ctx, helper.into_proto(), &action).await)
@@ -118,6 +120,8 @@ async fn mcp(ctx: &Ctx, a: crate::cli::McpArgs) -> Res<u8> {
         token_file: t.token_file,
         agent: t.agent,
         key_file: t.key_file,
+        oidc_token_env: t.oidc_token_env,
+        oidc_token_file: t.oidc_token_file,
         project: a.project,
         roots_timeout: None,
     })

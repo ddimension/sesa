@@ -178,6 +178,21 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # state_dir = "/var/lib/sesa"
 # socket = "/run/user/1000/sesa/sesad.sock"
 
+# OIDC workload identity for CI jobs (H2, ADR 0029). Guarded: a new issuer, another audience/algorithm,
+# a changed issuer/jwks_url/identity and a longer max_grant/max_token_age need an approver's confirmation.
+# [[oidc.issuer]]
+# name = "gitlab"                       # Vault API role and login mount auth/gitlab/login
+# issuer = "https://gitlab.example.org" # https only (http on localhost for tests)
+# audiences = ["sesa"]                  # required; must match `aud:` of the job's id_tokens
+# jwks_url = "https://gitlab.example.org/oauth/discovery/keys"   # default: discovery
+# allowed_algs = ["RS256", "ES256"]     # default; none/HS* are never accepted
+# max_token_age = "1h"                  # default
+# clock_skew = "60s"                    # default
+# identity = "{project_path}"           # default: {project_path}, else {sub}
+# jti_replay = false                    # true = every token only once
+# [oidc]
+# max_grant = "30d"                     # longest grant of a CI workload (60s..365d)
+
 # Vault-compatible read-only API for Terraform and other Vault clients (H4a, ADR 0026).
 # Guarded: enabling it, a new socket, a TCP address and a longer token_ttl need an approver's confirmation.
 # [vault_api]

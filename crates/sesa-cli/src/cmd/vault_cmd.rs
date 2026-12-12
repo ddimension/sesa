@@ -128,6 +128,10 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
         .env("VAULT_ADDR", addr)
         .env("VAULT_TOKEN", token.expose())
         .env(sesa_client::exec::ENV_RUN_DEPTH, "1");
+    // The OIDC token of a CI job must not reach the command.
+    if let Some(v) = &a.access.token.oidc_token_env {
+        cmd.env_remove(v);
+    }
     if std::env::var_os("VAULT_CLIENT_TIMEOUT").is_none() {
         cmd.env("VAULT_CLIENT_TIMEOUT", CLIENT_TIMEOUT_SECS);
     }

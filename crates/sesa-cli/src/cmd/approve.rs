@@ -47,14 +47,47 @@ pub struct State {
     pub send: Option<super::share::SendEdit>,
     /// Relay pairing: trust level of the relay (default shared, ADR 0018).
     pub relay_trust: sesa_core::model::RelayTrust,
+    /// Claim constraints of a workload's grant (ADR 0029): proposed from the token, editable.
+    pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
 }
 
-/// Grant limit of a request through a shared relay (`None` = no limit).
+/// Grant limit of a request through a shared relay (`None` = no limit). A workload (CI job
+/// with an OIDC token) is limited by `[oidc] max_grant` instead (ADR 0029): the default is
+/// offered, the daemon enforces the configured value.
 fn shared_limit(c: &sesa_core::model::CallerContext) -> Option<u64> {
+    if c.oidc.is_some() {
+        return Some(sesa_core::oidc::DEFAULT_MAX_GRANT_SECS);
+    }
     c.relay
         .as_ref()
         .filter(|r| r.is_shared())
         .map(|r| r.shared_max_secs.unwrap_or(0))
+}
+
+/// Claims of a workload's OIDC token as a table, and the constraints of its grant.
+fn render_oidc(o: &mut String, c: &sesa_core::model::CallerContext, st: &State, grant: bool) {
+    let Some(w) = &c.oidc else { return };
+    o.push_str(&format!(
+        "Workload: {} (issuer {}, validated OIDC token, expires {})\n",
+        clean(&w.agent_name()),
+        clean(&w.issuer),
+        ts(w.exp)
+    ));
+    let rows = w.display_rows();
+    let width = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    for (k, v) in &rows {
+        o.push_str(&format!("  {:width$}  {}\n", clean(k), clean(v)));
+    }
+    if grant {
+        o.push_str(&format!(
+            "Claims:   {}   ([k] edit)\n          the grant works only for tokens whose claims match all of these\n",
+            if st.claims.is_empty() {
+                "(no constraint: any token of this identity)".to_owned()
+            } else {
+                clean(&sesa_core::oidc::constraints_text(&st.claims))
+            }
+        ));
+    }
 }
 
 /// Lines describing a docker / git credential-helper request (metadata only).
@@ -307,6 +340,12 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             clean(c.host.as_deref().unwrap_or("unknown"))
         ));
     }
+    render_oidc(
+        &mut o,
+        c,
+        st,
+        !matches!(p.kind, PendingKind::Pairing { .. }),
+    );
     match &p.kind {
         PendingKind::Pairing {
             code,
@@ -316,7 +355,15 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             proposed_unresolved,
             relay,
             fingerprint,
+            workload,
         } => {
+            if let Some(w) = workload {
+                o.push_str(&format!(
+                    "WORKLOAD PAIRING: a CI job proved the identity {} of the issuer {} with an OIDC token. No secret is stored for it; every request needs a fresh token. You approve grants for it afterwards (bound to claims).\n",
+                    clean(&w.identity),
+                    clean(&w.issuer)
+                ));
+            }
             if let Some(r) = relay {
                 o.push_str(&format!(
                     "RELAY PAIRING: host {} user {} machine {} (self-reported)\nKey fingerprint: {} (compare with `sesa relay status` on that host)\nA relay forwards agent requests from that host to this daemon; it is never an approver.\n",
@@ -1140,6 +1187,12 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         more: Vec::new(),
         send: super::share::SendEdit::from_kind(&p.kind),
         relay_trust: sesa_core::model::RelayTrust::Shared,
+        claims: p
+            .caller
+            .oidc
+            .as_ref()
+            .map(|o| sesa_core::oidc::proposed_constraints(&o.claims))
+            .unwrap_or_default(),
     };
     eprint!("\x07");
     loop {
@@ -1233,6 +1286,25 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     RelayTrust::Shared
                 };
             }
+            Key::Char('k' | 'K')
+                if p.caller.oidc.is_some()
+                    && !renewing
+                    && !matches!(p.kind, PendingKind::Pairing { .. }) =>
+            {
+                let cur = sesa_core::oidc::constraints_text(&st.claims).replace("; ", " ");
+                let s: String = Input::new()
+                    .with_prompt(
+                        "Claim constraints (claim=pattern, `*` and `?` match; space separated)",
+                    )
+                    .with_initial_text(cur)
+                    .allow_empty(true)
+                    .interact_text()?;
+                let items: Vec<&str> = s.split_whitespace().collect();
+                match sesa_core::oidc::parse_constraints(&items) {
+                    Ok(v) => st.claims = v,
+                    Err(e) => eprintln!("{e}"),
+                }
+            }
             Key::Char('o' | 'O') if is_access && !renewing => match pick_output() {
                 Ok(m) => st.output = m,
                 Err(e) => eprintln!("{}", e.msg),
@@ -1283,6 +1355,15 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                 d.renew_secs = Some(st.renew);
                 if matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. }) {
                     d.relay_trust = Some(st.relay_trust);
+                }
+                if p.caller.oidc.is_some()
+                    && !renewing
+                    && !matches!(p.kind, PendingKind::Pairing { .. })
+                {
+                    d.bindings = Some(sesa_core::model::Bindings {
+                        claims: st.claims.clone(),
+                        ..Default::default()
+                    });
                 }
                 if let Some((targets, _)) = pick_info(&p.kind) {
                     if st.picked.is_none() || !open_targets(&st, targets).is_empty() {
@@ -1603,6 +1684,7 @@ mod tests {
                 host: Some("laptop".into()),
                 remote: true,
                 relay: None,
+                oidc: None,
             },
             created_at: Utc::now(),
             expires_at: Utc::now(),
@@ -1639,6 +1721,7 @@ mod tests {
             more: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
+            claims: Vec::new(),
         }
     }
 
@@ -1862,6 +1945,7 @@ mod tests {
             more: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
+            claims: Vec::new(),
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -1947,6 +2031,7 @@ mod tests {
                 machine_id: "m1".into(),
             }),
             fingerprint: Some("SHA256:abc".into()),
+            workload: None,
         };
         let s = render_request(&p, &state(), None);
         assert!(s.contains("RELAY PAIRING: host build-1 user ci"), "{s}");
@@ -1966,6 +2051,7 @@ mod tests {
             more: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
+            claims: Vec::new(),
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -1977,6 +2063,7 @@ mod tests {
             proposed_unresolved: Vec::new(),
             relay: None,
             fingerprint: None,
+            workload: None,
         };
         let s = render_request(&p, &st, None);
         assert!(
@@ -2003,6 +2090,7 @@ mod tests {
             more: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
+            claims: Vec::new(),
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));

@@ -583,8 +583,11 @@ pub struct State {
 impl State {
     pub fn new(opts: McpOptions) -> Self {
         let env_agent = std::env::var(sesa_client::ENV_AGENT).ok();
-        let explicit_creds =
-            opts.key_file.is_some() || opts.token_file.is_some() || opts.agent.is_some();
+        let explicit_creds = opts.key_file.is_some()
+            || opts.token_file.is_some()
+            || opts.agent.is_some()
+            || opts.oidc_token_env.is_some()
+            || opts.oidc_token_file.is_some();
         let auto = match &opts.agent {
             Some(a) => a == project::AUTO,
             None => !explicit_creds && env_agent.as_deref() == Some(project::AUTO),
@@ -1063,6 +1066,8 @@ impl State {
                 agent: self.opts.agent.clone(),
                 key_file: self.opts.key_file.clone(),
                 token_file: self.opts.token_file.clone(),
+                oidc_env: self.opts.oidc_token_env.clone(),
+                oidc_file: self.opts.oidc_token_file.clone(),
             }
         };
         let creds = sesa_client::load_creds(&src, &paths.config_file, |k| std::env::var(k).ok())

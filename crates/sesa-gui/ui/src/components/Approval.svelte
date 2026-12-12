@@ -5,6 +5,7 @@
   import type { AccountStatus, AgentInfo, ApprovalContext, ListedItem, PendingApproval, ScopeEntry } from '../lib/types';
   import ScopePicker from './ScopePicker.svelte';
   import { handleText } from '../lib/grants';
+  import { WORKLOAD_MAX_SECS, claimProblems, claimStrings, displayRows, initClaimRows, type ClaimRow } from '../lib/claims';
   import { parseMapping } from '../lib/grantEdit';
   import { pickComplete, pickDecision, repromptNames, splitParts, type ChosenGroup } from '../lib/pickGroups';
   import { describe } from '../lib/mapping';
@@ -63,6 +64,10 @@
   // pairing: optional search scope of the new agent (prefilled with the agent's proposal)
   let scopeEntries = $state<ScopeEntry[]>([]);
   let restrictedPick = $state(false);
+  // CI workloads (OIDC, ADR 0029): constraints of the new grant on the token's claims
+  let claimRows = $state<ClaimRow[]>([]);
+  let newClaim = $state('');
+  let newPattern = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
   let shownAt = $state(Date.now());
@@ -90,9 +95,19 @@
   const remoteHost = $derived(current?.caller.host ?? relay?.relay_host ?? 'unknown host');
   const relayPairing = $derived(pairing?.relay ?? null);
   // requests through a shared relay: other users of the remote account can use this connection
-  const shared = $derived(remote && relay?.trust === 'shared');
+  // A CI workload proves its identity with a token on every connection, so the shared-relay limit does not apply to it.
+  const oidc = $derived(current?.caller.oidc ?? null);
+  const workloadPairing = $derived(pairing?.workload ?? null);
+  const shared = $derived(remote && relay?.trust === 'shared' && !oidc);
   const sharedMax = $derived(relay?.shared_max_secs ?? 900);
-  const durationOptions = $derived(shared ? DURATIONS.filter((d) => d.value === 'once' || (d.value !== 'unlimited' && (parseSecs(d.value) ?? Infinity) <= sharedMax)) : DURATIONS);
+  // Workload grants are limited by `[oidc] max_grant` (default 30 days) and are never unlimited; the daemon enforces the configured limit.
+  const durationOptions = $derived(
+    oidc
+      ? DURATIONS.filter((d) => d.value === 'once' || (d.value !== 'unlimited' && (parseSecs(d.value) ?? Infinity) <= WORKLOAD_MAX_SECS))
+      : shared
+        ? DURATIONS.filter((d) => d.value === 'once' || (d.value !== 'unlimited' && (parseSecs(d.value) ?? Infinity) <= sharedMax))
+        : DURATIONS,
+  );
   const req = $derived(access ?? pick ?? multi);
   // The agent's project root (capture requests only; from the agent list).
   let agentInfo = $state<AgentInfo | null>(null);
@@ -111,7 +126,7 @@
   const reveal = $derived(req?.mode === 'reveal' && !ssh);
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
   const grantish = $derived((access !== null && !renewing && !useConf) || pick !== null || multi !== null);
-  const widenable = $derived(remote && !renewing && (grantish || capture !== null || (pairing !== null && !relayPairing)));
+  const widenable = $derived(remote && !oidc && !renewing && (grantish || capture !== null || (pairing !== null && !relayPairing)));
   const pickTargets = $derived(pick?.targets ?? multi?.pick_targets ?? []);
   const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
   const existing = $derived(access?.existing_grants ?? []);
@@ -138,7 +153,7 @@
     shownAt = Date.now();
     const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
     relayTrust = 'shared';
-    duration = p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared') ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
+    duration = p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared' && !p.caller.oidc) ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
     patternChoice = p?.kind.type === 'capture_command' ? 'exact' : 'any';
@@ -157,6 +172,9 @@
     extendMode = 'new';
     extendId = '';
     restrictedPick = false;
+    claimRows = p?.caller.oidc ? initClaimRows(p.caller.oidc) : [];
+    newClaim = '';
+    newPattern = '';
     rows = [];
     scopeEntries = p?.kind.type === 'pairing' ? (p.kind.proposed_scope ?? []).map((i) => ({ ...i.entry })) : [];
     if (!p) return;
@@ -249,6 +267,7 @@
       if (errs.size > 0) out.push('mapping');
       if (ctx?.reprompt && repromptName !== ctx.item?.item.name) out.push('reprompt');
     }
+    if (oidc && grantish && !extending && claimProblems(claimRows).length > 0) out.push('claims');
     if (reveal && !confirmReveal) out.push('reveal');
     if (sendReq) {
       if (sendProblems(sendReq, sendEdit).length > 0) out.push('send limits');
@@ -311,6 +330,7 @@
             reprompt_names: rpNames.length > 0 ? rpNames : undefined,
             extend_grant: extending ? extendId : undefined,
             confirm_each_use: confirmEachUse && !extending ? true : undefined,
+            claims: oidc && !extending ? claimStrings(claimRows) : undefined,
           }
         : capture
           ? {
@@ -388,7 +408,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : useConf ? 'Confirm use of a grant' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : useConf ? 'Confirm use of a grant' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else if workloadPairing}Workload pairing request{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -426,6 +446,16 @@
       {/if}
       {#if shared}
         <p class="notice forwarded" role="alert"><strong>Shared remote account:</strong> other users of {clean(relay?.relay_user ?? '')}@{clean(remoteHost)} can use this connection. Only once or short grants (up to {formatSecs(sharedMax)}) are offered.</p>
+      {/if}
+      {#if oidc}
+        <section class="card oidcbox" aria-label="CI workload" role="note">
+          <h2>{workloadPairing ? 'CI workload asks to pair' : 'CI workload'}</h2>
+          <p class="muted note">A CI job proved its identity with an OIDC token of issuer <strong>{clean(oidc.issuer)}</strong> (signature, audience and expiry were checked by the daemon). {#if workloadPairing}No secret is stored for it: every request needs a fresh token. Approving creates the workload agent <span class="mono">{clean(workloadPairing.identity)}</span>; its access is approved separately and bound to the claims below.{:else}The claims below come from that token; the grant is bound to the constraints you choose.{/if}</p>
+          <dl class="claims" aria-label="Claims of the token">
+            {#each displayRows(oidc) as [k, v] (k)}<div><dt>{clean(k)}</dt><dd class="mono">{clean(v)}</dd></div>{/each}
+            <div><dt>token expires</dt><dd class="mono">{ts(oidc.exp)}</dd></div>
+          </dl>
+        </section>
       {/if}
       {#if relay?.route}
         <p class="muted note">Route (reported by relay, unverified): desktop {clean(relay.route.desktop_id ?? '?')}, mapping {clean(relay.route.mapping ?? '?')}{#if relay.route.sshd_pid}, sshd session {relay.route.sshd_pid}{/if}{#if relay.route.client_addr}, client {clean(relay.route.client_addr)}{/if}</p>
@@ -580,9 +610,11 @@
               <dt>Project</dt>
               <dd class="mono box">{clean(current.kind.project)} <span class="muted">({clean(current.kind.agent_type ?? 'agent')})</span></dd>
             {/if}
-            <dt>Pairing code</dt>
-            <dd class="mono code">{clean(current.kind.code)}</dd>
-            <dd class="muted span">The code must match the one printed by the agent.</dd>
+            {#if !workloadPairing}
+              <dt>Pairing code</dt>
+              <dd class="mono code">{clean(current.kind.code)}</dd>
+              <dd class="muted span">The code must match the one printed by the agent.</dd>
+            {/if}
           {/if}
           {#if req && (req.renders?.length ?? 0) > 0}
             <dt>Files</dt>
@@ -622,7 +654,7 @@
         </section>
       {/if}
 
-      {#if pairing && !relayPairing}
+      {#if pairing && !relayPairing && !workloadPairing}
         <details class="card scopecard" open={(pairing.proposed_scope?.length ?? 0) > 0 || (pairing.proposed_unresolved?.length ?? 0) > 0}>
           <summary>
             <span class="sum">Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
@@ -648,6 +680,27 @@
           </p>
         {/if}
         <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
+      {/if}
+
+      {#if oidc && grantish && !extending}
+        <fieldset class="card claimedit">
+          <legend>Constraints on the token's claims</legend>
+          <p class="muted note">The grant only applies to tokens whose claims match all checked constraints (<span class="mono">*</span> any text, <span class="mono">?</span> one character). A request that does not match asks for a new approval.</p>
+          {#each claimRows as r, i (i)}
+            <div class="crow">
+              <input type="checkbox" bind:checked={r.on} aria-label="Use constraint {r.claim}" />
+              <span class="mono cname">{clean(r.claim)}</span>
+              <input type="text" class="mono" bind:value={r.pattern} aria-label="Pattern for {r.claim}" disabled={!r.on} />
+            </div>
+          {/each}
+          <div class="crow add">
+            <span></span>
+            <input type="text" class="mono" bind:value={newClaim} placeholder="claim" aria-label="Another claim" />
+            <input type="text" class="mono" bind:value={newPattern} placeholder="pattern" aria-label="Pattern of another claim" />
+            <button type="button" class="small" disabled={newClaim.trim() === '' || newPattern.trim() === ''} onclick={() => { claimRows.push({ claim: newClaim.trim(), pattern: newPattern.trim(), on: true }); newClaim = ''; newPattern = ''; }}>Add</button>
+          </div>
+          {#each claimProblems(claimRows) as p (p)}<p class="err" role="alert">{p}</p>{/each}
+        </fieldset>
       {/if}
 
       {#if access && !ssh && !renewing && !useConf && existing.length > 0}
@@ -891,6 +944,17 @@
   .part + .part { border-top: 1px solid var(--border); }
   .note { margin: .25rem 0 0; font-size: .85rem; }
   .renders { overflow-wrap: anywhere; }
+  .oidcbox h2 { margin: 0 0 .3rem; font-size: .95rem; }
+  dl.claims { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: .1rem 1rem; margin: 0; min-width: 0; }
+  dl.claims > div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: .4rem; min-width: 0; }
+  dl.claims dt { color: var(--muted); overflow-wrap: anywhere; }
+  dl.claims dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+  .claimedit { display: grid; gap: .3rem; min-width: 0; }
+  .claimedit legend { padding: 0 .3rem; color: var(--muted); }
+  .crow { display: grid; grid-template-columns: 1.4rem 9rem minmax(0, 1fr); gap: .4rem; align-items: center; min-width: 0; }
+  .crow.add { grid-template-columns: 1.4rem minmax(0, 9rem) minmax(0, 1fr) auto; }
+  .crow input[type='text'] { width: 100%; min-width: 0; padding: .2rem .4rem; }
+  .cname { overflow-wrap: anywhere; }
   .extend { display: grid; gap: .3rem; min-width: 0; }
   .extend legend { padding: 0 .3rem; color: var(--muted); }
   .extend select { width: 100%; min-width: 0; padding: .25rem .4rem; }

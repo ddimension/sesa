@@ -8,7 +8,7 @@ Modular via the trait `AgentAuthenticator`. Several methods can be combined (e.g
 | Pairing (device code, RFC 8628) | Agent shows a code, user confirms in the GUI, credentials follow | First contact of unknown agents |
 | Key pair per agent (Ed25519, proof-of-possession) | Signature per request or challenge; no shared secret; key possibly in TPM/Secure Enclave/OS keystore | Recommended default after pairing |
 | SSH keys/certificates | Signature via forwarded ssh-agent or SSH CA | Remote via SSH |
-| OIDC workload identity | JWT from the IdP (GitHub Actions, GitLab CI, Kubernetes, cloud, Keycloak `private_key_jwt`); verification of issuer, audience, claims | Headless/CI without a stored secret |
+| OIDC workload identity (implemented for GitLab CI `id_tokens`, H2) | JWT from the IdP (GitLab CI today; GitHub Actions, Kubernetes, cloud, Keycloak `private_key_jwt` use the same issuer config); verification of signature (JWKS), issuer, audience, times, claims; a workload agent per (issuer, identity) without a stored secret, grants bound to claims; see [ADR 0029](adr/0029-oidc-workload-identity.md) and [GitLab CI](integration/gitlab-ci.md) | Headless/CI without a stored secret |
 | mTLS / SPIFFE SVID | Short-lived client certificates (corporate PKI, SPIRE) | Enterprise hub, data center |
 | MCP OAuth 2.1 (PKCE, resource indicators) | sesa as authorization and resource server for MCP over HTTP | Remote MCP clients |
 | Delegation to sub-agents | Token exchange (RFC 8693) or macaroons/Biscuit with restricted scope | Agent hierarchies |
@@ -19,7 +19,7 @@ Modular via the trait `AgentAuthenticator`. Several methods can be combined (e.g
 1. Phase 1: bearer + lease, plus pairing.
 2. Phase 2: Ed25519 proof-of-possession becomes the default (implemented in P2.3a, see below).
 3. Phase 3: SSH signature.
-4. Phase 4: OIDC workload identity, mTLS/SPIFFE, MCP OAuth, delegation.
+4. Phase 4: OIDC workload identity (done for GitLab CI in H2), mTLS/SPIFFE, MCP OAuth, delegation.
 
 ## Search scope per agent (P2.13, ADR 0011)
 

@@ -60,11 +60,12 @@ import type {
   SshAgentStatus,
   StatusReport,
   StatusWindow,
+  OidcCaller,
   SshSignInfo,
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -146,7 +147,49 @@ function sshInfo(kind: 'ssh' | 'sshsig' | 'sshfwd' | 'sshremote'): SshSignInfo {
   };
 }
 
+/** Claims of a validated GitLab CI token (ADR 0029), as the daemon reports them. */
+const OIDC: OidcCaller = {
+  issuer: 'gitlab',
+  subject: 'project_path:infra/switches:ref_type:branch:ref:main',
+  identity: 'infra/switches',
+  claims: {
+    project_path: 'infra/switches',
+    namespace_path: 'infra',
+    ref: 'main',
+    ref_type: 'branch',
+    ref_protected: 'true',
+    environment: 'prod',
+    pipeline_source: 'push',
+    pipeline_id: '48213',
+    job_id: '190552',
+    user_login: 'dummy-user',
+    sha: '3f9c1a0be27d4c58a1b6e0d94f7a2c1300aa11bb',
+  },
+  display: ['project_path', 'ref', 'ref_type', 'ref_protected', 'environment', 'pipeline_source', 'pipeline_id', 'job_id', 'user_login', 'sha'],
+  exp: '2026-12-10T09:30:00Z',
+};
+
 function pending(kind: MockKind): PendingApproval {
+  if (kind === 'workload' || kind === 'workloadaccess') {
+    const c: CallerContext = { ...caller(true), oidc: OIDC, relay: { ...caller(true).relay!, trust: 'shared', shared_max_secs: 900 } };
+    const b = { id: `req-${kind}`, agent_name: 'ci:gitlab:infra/switches', caller: c, created_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-10T09:05:00Z' };
+    if (kind === 'workload') {
+      const k: PendingKind = { type: 'pairing', code: '', workload: { issuer: 'gitlab', identity: 'infra/switches' } };
+      return { ...b, kind: k };
+    }
+    const k: PendingKind = {
+      type: 'access',
+      agent_id: AGENT_ID,
+      item: 'vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
+      item_display: 'Core switch admin login',
+      mapping: 'SW_USER=username,SW_PASS=password',
+      reason: 'Deploy switch configuration (pipeline 48213)',
+      mode: 'exec',
+      why: 'no_grant',
+      command: 'ansible-playbook switches.yml',
+    };
+    return { ...b, kind: k };
+  }
   const base = {
     id: `req-${kind}`,
     agent_name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name',
@@ -539,6 +582,19 @@ AGENTS.push(
   },
 );
 
+// ADR 0029: a workload agent (CI job with an OIDC token) and a grant bound to its claims.
+AGENTS.push({
+  id: 'c0a1d2e3-4f50-4a61-8b72-93a4b5c6d7e8',
+  display_name: 'ci:gitlab:infra/switches',
+  renew_interval_secs: 3600,
+  lease_expires_at: '2026-12-10T12:00:00Z',
+  created_at: '2026-12-08T12:00:00Z',
+  bindings: { cwd_prefix: null, anchor_exe: null, host: '*' },
+  auth: 'oidc',
+  workload: { issuer: 'gitlab', identity: 'infra/switches' },
+  scope: [],
+});
+
 // Grants 0-3 are variants of one agent and item (different command patterns / output modes),
 // 4-5 two variants of another pair; the others are single grants.
 const itemNo = (i: number) => (i < 4 ? 0 : i < 6 ? 4 : i);
@@ -580,6 +636,26 @@ GRANTS.push(
   { ...GRANTS[1], id: 'grant-13', agent_id: AGENTS[6].id, status: 'active', command_pattern: 'psql *', bindings: { cwd_prefix: '/srv/app', anchor_exe: null, host: REMOTE_HOST } },
   { ...GRANTS[2], id: 'grant-14', agent_id: AGENTS[6].id, status: 'active', command_pattern: 'pg_dump *', bindings: { cwd_prefix: null, anchor_exe: null, host: '*' } },
 );
+
+// A workload grant bound to claims (ADR 0029).
+GRANTS.push({
+  ...GRANTS[1],
+  id: 'grant-15',
+  agent_id: AGENTS.find((a) => a.workload)!.id,
+  status: 'active',
+  reason: 'Deploy switch configuration',
+  command_pattern: 'ansible-playbook *',
+  bindings: {
+    cwd_prefix: null,
+    anchor_exe: null,
+    host: '*',
+    claims: [
+      { claim: 'project_path', pattern: 'infra/switches' },
+      { claim: 'ref_protected', pattern: 'true' },
+      { claim: 'environment', pattern: 'prod' },
+    ],
+  },
+});
 
 // An ssh signing grant, limited to one host (ADR 0012).
 Object.assign(GRANTS[7], {
@@ -1075,6 +1151,7 @@ export class MockApi implements Api {
     if (c.cwd_prefix !== undefined) g.bindings = { ...g.bindings, cwd_prefix: c.cwd_prefix };
     if (c.host !== undefined) g.bindings = { ...g.bindings, host: c.host };
     if (c.confirm_each_use !== undefined) g.confirm_each_use = c.confirm_each_use || undefined;
+    if (c.claims !== undefined) g.bindings = { ...g.bindings, claims: c.claims.length > 0 ? c.claims : undefined };
     return g;
   };
   // Mock of `create_grant`: appends a grant with the given settings (P2.6b).

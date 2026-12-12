@@ -56,6 +56,11 @@ pub struct McpOptions {
     pub agent: Option<String>,
     /// Ed25519 key file.
     pub key_file: Option<PathBuf>,
+    /// Environment variable that holds the OIDC token of a CI job (`--oidc-token-env`,
+    /// ADR 0029); read again whenever the connection is re-established.
+    pub oidc_token_env: Option<String>,
+    /// File that holds the OIDC token (`--oidc-token-file`).
+    pub oidc_token_file: Option<PathBuf>,
     /// Project directory for `--agent auto` (`--project`, `SESA_PROJECT`).
     pub project: Option<PathBuf>,
     /// How long to wait for the client's `roots/list` answer (default 2 s).

@@ -22,6 +22,7 @@ use crate::config::{
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
+use crate::oidc::{OidcConfig, OidcIssuerConfig};
 use crate::policy::Policy;
 
 /// File name of the snapshot of the accepted values in the state directory.
@@ -72,6 +73,8 @@ pub const GUARDED_KEYS: &[&str] = &[
     "vault_api.socket",
     "vault_api.tcp",
     "vault_api.token_ttl",
+    "oidc.max_grant",
+    "oidc.issuer",
     "credential_helpers.store",
     "credential_helpers.list",
     "credential_helpers.allow_http",
@@ -156,6 +159,8 @@ pub struct GuardedSettings {
     pub send: SendConfig,
     pub ssh_agent: SshAgentConfig,
     pub vault_api: VaultApiConfig,
+    /// `[oidc]` (ADR 0029).
+    pub oidc: OidcConfig,
     pub credential_helpers: CredentialHelpersConfig,
     pub limits: LimitsConfig,
     /// `[relay]`, `None` normalized to the default section.
@@ -189,6 +194,7 @@ impl GuardedSettings {
             send: c.send.clone(),
             ssh_agent: c.ssh_agent.clone(),
             vault_api: c.vault_api.clone(),
+            oidc: c.oidc.clone(),
             credential_helpers: c.credential_helpers.clone(),
             limits: c.limits.clone(),
             relay: c.relay.clone().unwrap_or_default(),
@@ -398,6 +404,45 @@ fn grant_secs(v: &Option<String>) -> u64 {
         Some("once") => 0,
         Some(t) => dur_secs(t),
     }
+}
+
+/// True if the requested issuers let in tokens the accepted ones did not: a new issuer name, or
+/// an issuer whose URL, key set URL or identity template changed, that gained an audience or an
+/// algorithm, or whose token age or skew grew.
+fn issuers_gain(acc: &[OidcIssuerConfig], req: &[OidcIssuerConfig]) -> bool {
+    req.iter().any(|r| {
+        let Some(a) = acc.iter().find(|a| a.name == r.name) else {
+            return true;
+        };
+        r.issuer != a.issuer
+            || r.jwks_url != a.jwks_url
+            || r.identity != a.identity
+            || r.audiences.iter().any(|x| !a.audiences.contains(x))
+            || r.allowed_algs.iter().any(|x| !a.allowed_algs.contains(x))
+            || r.max_token_age_secs > a.max_token_age_secs
+            || r.clock_skew_secs > a.clock_skew_secs
+            || (a.jti_replay && !r.jti_replay)
+    })
+}
+
+fn show_issuers(v: &[OidcIssuerConfig]) -> String {
+    if v.is_empty() {
+        return "(none)".to_owned();
+    }
+    v.iter()
+        .map(|i| {
+            format!(
+                "{} = {} (aud {}; alg {}; jwks {}; identity {})",
+                i.name,
+                i.issuer,
+                i.audiences.join("|"),
+                i.allowed_algs.join("|"),
+                i.jwks_url.as_deref().unwrap_or("discovery"),
+                i.identity.as_deref().unwrap_or("default"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn show_approvers(v: &[HubApprover]) -> String {
@@ -811,6 +856,27 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         show_secs,
     );
 
+    // oidc workload identity (ADR 0029): a longer grant limit, a new issuer, and any change that
+    // lets more tokens in (another URL or key set, more audiences or algorithms, a longer
+    // token age or skew, another identity template) is weaker; removing an issuer or
+    // tightening one applies at once
+    hold(
+        out,
+        "oidc.max_grant",
+        &a.oidc.max_grant_secs,
+        &mut c.oidc.max_grant_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
+        "oidc.issuer",
+        &a.oidc.issuers,
+        &mut c.oidc.issuers,
+        |a, r| issuers_gain(a, r),
+        |v| show_issuers(v),
+    );
+
     // credential helpers
     let ch = &mut c.credential_helpers;
     let ach = &a.credential_helpers;
@@ -1151,6 +1217,39 @@ mod tests {
 
     fn acc(s: &str) -> GuardedSettings {
         GuardedSettings::from_config(&cfg(s))
+    }
+
+    const ISSUER: &str = "[[oidc.issuer]]\nname = \"gitlab\"\nissuer = \"https://gitlab.example\"\naudiences = [\"sesa\"]\n";
+
+    #[test]
+    fn oidc_issuers_gain_is_held() {
+        let base = acc(ISSUER);
+        // unchanged and removed: not held
+        assert!(!issuers_gain(&base.oidc.issuers, &base.oidc.issuers));
+        assert!(!issuers_gain(&base.oidc.issuers, &[]));
+        // a new issuer, another audience, a longer age, a changed jwks url: held
+        for extra in [
+            "[[oidc.issuer]]\nname = \"x\"\nissuer = \"https://x.example\"\naudiences = [\"a\"]\n",
+            "audiences2",
+        ] {
+            let cfg2 = if extra == "audiences2" {
+                ISSUER.replace("[\"sesa\"]", "[\"sesa\", \"more\"]")
+            } else {
+                format!("{ISSUER}{extra}")
+            };
+            assert!(
+                issuers_gain(&base.oidc.issuers, &acc(&cfg2).oidc.issuers),
+                "{cfg2}"
+            );
+        }
+        let longer = format!("{ISSUER}max_token_age = \"12h\"\n");
+        assert!(issuers_gain(&base.oidc.issuers, &acc(&longer).oidc.issuers));
+        let url = format!("{ISSUER}jwks_url = \"https://evil.example/jwks\"\n");
+        assert!(issuers_gain(&base.oidc.issuers, &acc(&url).oidc.issuers));
+        // the workload grant limit is guarded like other limits
+        let a = acc("[oidc]\nmax_grant = \"1d\"\n");
+        let b = acc("[oidc]\nmax_grant = \"7d\"\n");
+        assert!(a.oidc.max_grant_secs < b.oidc.max_grant_secs);
     }
 
     #[test]

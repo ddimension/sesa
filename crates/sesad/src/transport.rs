@@ -127,6 +127,7 @@ pub(crate) async fn caller_with_chain(
         host: hostname,
         remote: false,
         relay: None,
+        oidc: None,
     };
     (ctx, chain)
 }
@@ -180,6 +181,35 @@ fn authenticate(
         ClientAuth::SshAgent | ClientAuth::VaultApi => Err(unauthorized()),
         // Handled in `connection` (approver socket only).
         ClientAuth::RemoteApprover { .. } => Err(unauthorized()),
+        // Handled by the OIDC handshake in `connection`.
+        ClientAuth::Oidc { .. } => Err(unauthorized()),
+    }
+}
+
+/// OIDC handshake (ADR 0029): validates the token, finds or creates (after an approval) the
+/// workload agent. The token is checked once per connection; the claims then travel with the
+/// connection's caller context.
+async fn oidc_handshake(
+    inner: &Arc<Inner>,
+    jwt: &str,
+    caller: &CallerContext,
+) -> std::result::Result<(Role, sesa_core::oidc::OidcCaller), (ErrorCode, String)> {
+    let who = match inner.oidc_validate(jwt, None, true).await {
+        Ok(w) => w,
+        Err(e) => {
+            inner.oidc_audit("rejected", None, Some(&e), caller);
+            return Err((ErrorCode::Unauthorized, e.to_string()));
+        }
+    };
+    match inner.oidc_agent(&who, caller).await {
+        Ok(agent_id) => {
+            inner.oidc_audit("ok", Some(&who), None, caller);
+            Ok((Role::Agent { agent_id }, who))
+        }
+        Err((code, message)) => {
+            inner.oidc_audit("denied", Some(&who), None, caller);
+            Err((code, message))
+        }
     }
 }
 
@@ -312,6 +342,7 @@ fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
         host: Some(h.relay_host.clone()),
         remote: true,
         relay: Some(h.remote_caller(relay_id)),
+        oidc: None,
     }
 }
 
@@ -573,6 +604,19 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         ClientAuth::Ed25519 { agent_id } if hello.version >= 2 => {
             ed25519_handshake(&inner, *agent_id, socket_inode, &mut rd, &mut wr).await
         }
+        ClientAuth::Oidc { jwt } if hello.version >= 2 => {
+            match oidc_handshake(&inner, jwt.expose(), &caller).await {
+                Ok((role, who)) => {
+                    caller.oidc = Some(who);
+                    Ok(role)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        ClientAuth::Oidc { .. } => Err((
+            ErrorCode::VersionMismatch,
+            "OIDC authentication needs protocol version 2".to_owned(),
+        )),
         ClientAuth::Relay { .. } => Err((
             ErrorCode::Forbidden,
             "unexpected relay authentication".to_owned(),
@@ -666,6 +710,20 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         inner
             .activity
             .touch(act_agent, act_relay, inner.clock.now());
+        // A workload's rights end with its token (ADR 0029): a long-lived connection cannot
+        // outlive the JWT it was opened with.
+        if let Some(o) = &conn.caller.oidc
+            && inner.clock.now() >= o.exp + chrono::Duration::seconds(OIDC_EXP_GRACE_SECS)
+        {
+            let _ = conn.out.send(ServerMessage::Response(ResponseEnvelope {
+                id: env.id,
+                body: crate::err(
+                    ErrorCode::Unauthorized,
+                    "the OIDC token of this connection has expired; connect again with a fresh token",
+                ),
+            }));
+            continue;
+        }
         // The trust level of a relay pairing can change while a connection lives: refresh it
         // for every request (the daemon's record is authoritative).
         let conn = if conn.caller.relay.is_some() {
@@ -741,6 +799,9 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
     tasks.abort_all();
     writer.abort();
 }
+
+/// A connection opened with an OIDC token works until the token's `exp` plus this grace.
+const OIDC_EXP_GRACE_SECS: i64 = 60;
 
 fn allowed(role: &Role, req: &Request) -> bool {
     match role {

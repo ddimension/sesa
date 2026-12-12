@@ -1085,6 +1085,7 @@ async fn t20_update_grant_attributes_and_mirror() {
             cwd_prefix: Some(Some("/work".into())),
             host: None,
             confirm_each_use: Some(false),
+            claims: None,
         },
     )
     .await;
@@ -1953,6 +1954,7 @@ async fn t39_create_grant_and_validation() {
         host: None,
         note: None,
         confirm_each_use: false,
+        claims: Vec::new(),
     };
     // rejected like an access request: empty/missing fields, unknown item, agent fields, no reason
     for (item, map, reason) in [
@@ -1998,6 +2000,7 @@ async fn t39_create_grant_and_validation() {
             host: None,
             note: None,
             confirm_each_use: false,
+            claims: Vec::new(),
         })
         .await;
     assert!(

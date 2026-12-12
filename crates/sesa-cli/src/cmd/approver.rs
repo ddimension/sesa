@@ -708,7 +708,14 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         duration,
         renew_secs,
         mapping: a.mapping,
-        bindings: None,
+        bindings: if a.claims.is_empty() {
+            None
+        } else {
+            Some(sesa_core::model::Bindings {
+                claims: sesa_core::oidc::parse_constraints(&a.claims).map_err(CliError::err)?,
+                ..Default::default()
+            })
+        },
         note: a.note,
         output_mode: a
             .output_mode
@@ -767,6 +774,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             relay_trust: a.relay_trust,
             send: a.send,
             confirm_each_use: false,
+            claims: a.claims,
         },
     )
     .await
@@ -807,6 +815,7 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
         "USES".into(),
         "OUTPUT".into(),
         "COMMAND".into(),
+        "CLAIMS".into(),
     ]];
     for g in &all {
         rows.push(vec![
@@ -823,6 +832,11 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
             g.uses.to_string(),
             g.output_mode.to_string(),
             g.command_pattern.clone().unwrap_or_else(|| "-".into()),
+            if g.bindings.claims.is_empty() {
+                "-".into()
+            } else {
+                clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
+            },
         ]);
     }
     print!("{}", table(&rows));
@@ -857,6 +871,13 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
             a.host.clone().map(Some)
         },
         confirm_each_use: a.confirm_each_use,
+        claims: if a.clear_claims {
+            Some(Vec::new())
+        } else if a.claims.is_empty() {
+            None
+        } else {
+            Some(sesa_core::oidc::parse_constraints(&a.claims).map_err(CliError::err)?)
+        },
     })
 }
 
@@ -1002,6 +1023,12 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
             .as_deref()
             .map_or_else(|| "local only".to_owned(), host_label)
     );
+    if !g.bindings.claims.is_empty() {
+        println!(
+            "  claims:   {}",
+            clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
+        );
+    }
     Ok(EXIT_OK)
 }
 
@@ -1028,6 +1055,12 @@ fn print_grant(g: &Grant) {
     if g.confirm_each_use {
         println!("  confirm:  every use");
     }
+    if !g.bindings.claims.is_empty() {
+        println!(
+            "  claims:   {}",
+            clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
+        );
+    }
 }
 
 /// `sesa grants add`: a new grant for an agent, validated like an access request.
@@ -1053,6 +1086,7 @@ pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
             host: a.host,
             note: a.note,
             confirm_each_use: a.confirm_each_use.unwrap_or(false),
+            claims: sesa_core::oidc::parse_constraints(&a.claims).map_err(CliError::err)?,
         })
         .await?;
     if ctx.json {
@@ -1116,6 +1150,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
             host: a.host.or_else(|| g.bindings.host.clone()),
             note: a.note,
             confirm_each_use: g.confirm_each_use,
+            claims: g.bindings.claims.clone(),
         })
         .await?;
     if ctx.json {
@@ -1146,6 +1181,7 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
     let mut rows = vec![vec![
         "AGENT".into(),
         "NAME".into(),
+        "AUTH".into(),
         "RENEW".into(),
         "LEASE UNTIL".into(),
         "PAIRED".into(),
@@ -1157,6 +1193,10 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
         rows.push(vec![
             a.id.to_string(),
             a.display_name.clone(),
+            match &a.workload {
+                Some(w) => format!("oidc {}: {}", clean(&w.issuer), clean(&w.identity)),
+                None => a.auth.clone(),
+            },
             sesa_core::duration::format_secs(a.renew_interval_secs),
             ts(a.lease_expires_at),
             ts(a.created_at),
