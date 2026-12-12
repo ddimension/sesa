@@ -1,0 +1,111 @@
+# Desktop GUI (`sesa-gui`)
+
+Tauri v2 application (Rust backend, Svelte 5 + TypeScript frontend) that acts as **approver** of `sesad`: tray icon, notifications, approval window and dashboard. It authenticates like the CLI (reads `approver.key` from the state directory; socket/state/config resolution is identical, see [cli.md](cli.md)). Status: P2.1 foundation and P2.2 pages (Grants, Agents, Items with field picker, Servers & Accounts with login dialog, Settings) implemented; the click-through on a real desktop session is still open (see the end).
+
+## Windows
+
+| Window | Opens | Content |
+|---|---|---|
+| Approval window | automatically on every new request, or from the tray / dashboard | always on top, centered; one request at a time with a queue indicator ("Request 1 of 3") |
+| Dashboard | at start (not with `--background`), from the tray, or when a second `sesa-gui` is started | sidebar: Approvals, Grants, Agents, Activity, Items, Servers & Accounts, Settings (all described under [Dashboard pages](#dashboard-pages)). A banner "sesad is not running" with a **Start sesad** button appears while the daemon is unreachable. |
+
+Closing a window does not quit the app; **Quit** in the tray menu does. A second `sesa-gui` process only opens the dashboard of the running one (single-instance).
+
+## Approval flow
+
+The window shows: agent name and id, anchor process, direct caller (exe, pid, uid), working directory, host (`REMOTE` marker), item and account, requested mapping (target names and selectors only, never values), the command the agent wants to run, the reason, and why the prompt appears (`no grant`, `lease expired`, `fields not covered`, `command not covered`, ...). Strings supplied by agents are stripped of control characters. Reveal requests are highlighted and need an extra checkbox.
+
+Controls:
+
+- **Duration:** once, 15 min, 1 h (default), 8 h, 1 d, 7 d, 30 d, unlimited (unlimited needs an extra confirmation checkbox; the backend refuses it without confirmation).
+- **Renew interval:** prefilled with the agent's current interval (policy default for pairing), `<n>[smhd]`, 1 minute to 30 days.
+- **Output mode:** masked / exit code only / none. **Command pattern:** any command, exactly the requested command, first word + ` *`, or a custom glob (`*`, `?`).
+- **Mapping editor:** the item's fields as rows; uncheck fields, rename target names (convention-based suggestions come from `sesa-core::suggest_mapping`). Invalid or duplicate targets block approval; the final mapping is validated by `sesa-core`.
+- **Re-prompt items:** the item name must be typed; the backend checks it and only then sends `reprompt-confirmed`.
+- Lease renewals (`lease expired`) hide grant parameters ("Approve (renew lease)"). Pairing requests show the code that must match the agent's output.
+
+Security behavior: **Deny is the default** (focused, Enter and Escape deny); Approve is enabled one second after a request is shown. An unanswered request is denied by the daemon after its timeout. A request resolved elsewhere (CLI, another approver) disappears; the window closes when nothing is pending. Closing the window without deciding leaves the request pending: it stays in the queue, the tray shows the badge/count and the dashboard **Approvals** page lists it; **Reopen approval window** in the tray menu (enabled while something is pending) or **Review** on the Approvals page brings it back.
+
+### Keyboard
+
+| Key | Action |
+|---|---|
+| Esc | deny |
+| Enter | deny (when no button/field has focus; on a focused button it activates that button; in a text field it does nothing) |
+| Tab / Shift+Tab | move between controls; Approve is last |
+| Space | toggle checkboxes |
+
+## Dashboard pages
+
+Lists reload live from daemon events (`GrantChanged`, `LockStateChanged`, `ApprovalResolved`). All destructive actions ask for confirmation.
+
+### Grants
+Table with agent, item (and reason), account/server, mapping targets (names only), expiry (`once`, `unlimited` or time), lease expiry of the agent, output mode, command pattern, uses, mirror, status. The search box filters over agent, item, account, targets, reason, status and command pattern; "Active only" is on by default. **Revoke** (active grants) asks for confirmation. The *Mirror* column shows the global `[mirror] enabled` setting; the per-grant mirror state (`pending`/`mirrored`/`not_mirrored`) is not part of the daemon protocol yet.
+
+### Agents
+Name, short id, auth (`ed25519` key pairing or `bearer` token), renew interval, lease expiry, number of active grants. *Last seen* is shown as n/a: the daemon does not record it. **Renew interval** opens a dialog (`<n>[smhd]`, 1 minute to 30 days, presets 5m/15m/1h/4h/1d/7d/30d; the policy maximum is enforced by the daemon). **Remove** revokes all grants of the agent (daemon semantics, mirror updated) after a confirmation. The page shows the pairing hint `sesa pair --name <name>`.
+
+### Items and the field picker
+Left: a tree **server > account > personal / organization > collection > item > fields** with a search box (matches at any level and keeps the path; a matching container keeps its whole subtree). Only names and types are shown (`password, secret`, `custom`, ...), never values; `agent_*` fields and `*` are hidden. Account nodes show the lock state; a locked or logged-out account has a **Log in** button (login dialog below).
+
+Right: the **mapping builder** for the selected item.
+1. Click an item in the tree, then fields: a click on a field (tree or chip) adds a target row; target names are prefilled with the conventions of `sesa-core::suggest_mapping` (same as `sesa pick`).
+2. Alternatively drag a field chip onto a target row (assigns it; a field is mapped once and moves from its old row) or onto the dotted area (adds a row). **Add empty target** creates a row to fill by drop.
+3. Rename targets in place; names must be valid environment variable names (letters, digits, `_`, no leading digit) and unique; problems are shown per row and block the result.
+4. Enter a reason; the **Result** section shows the canonical mapping (`TARGET=selector,...`, validated by Rust), the ready command `sesa run --item vw://... --map ... --reason '...' -- <command>` and the arguments JSON of the MCP tool `request_access` (`item`, `mapping`, `reason`), each with a **Copy** button (clipboard).
+5. **Profiles:** *Save as profile* writes `<config dir>/profiles/<name>.toml` (same format as `sesa pick --save`, usable with `sesa run --profile`); choose one and **Load** (re-selects the item if its account is unlocked, otherwise the mapping is shown with a warning) or **Delete**.
+
+### Servers & Accounts
+Servers (id, URL, SSO, account count) and accounts (id, server, email, auth, default, status *logged out / locked / unlocked*). **Add/Edit server:** enter the URL and press **Test connection** (`sesa-client::conntest`: reachable, version, SSO yes/no); the id is suggested from the URL and SSO is preselected from the probe. **Add/Edit account:** server, email, authentication (master password or SSO, SSO only for SSO servers), default. Changes are written to `config.toml` by `sesa-client::config_edit` (validated, atomic, mode 0600, comments kept) and sesad is asked to reload (SIGHUP, the note is shown). Per account: **Log in** (logged out / locked) or **Lock**, **Edit**, **Remove**.
+
+#### Login dialog
+Driven by the daemon's login prompt stream (`LoginStart`): *master password* (password field, autofocus), *TOTP code* (6 digits, numeric, autofocus), *open browser* (the system browser is opened with `xdg-open`, the URL is shown for manual use, "Waiting for SSO sign-in..."; **Open browser again**), then *Done* ("unlocked") or *Failed* (message). Cancel/Escape abandons the pending prompt. The secret is held in one input only, passed once to the backend (`login_input`, which wraps it into a zeroizing `SecretValue` immediately) and cleared in the frontend right after submit; it is not part of the dialog state, never logged and never returned. A prompt waits 5 minutes for input.
+
+### Settings
+Read-only view of `[policy]`, `[lock]` and `[mirror]` from the config file (with the hint to edit the file and send SIGHUP), the **autostart** toggle and about (versions of sesa-gui, sesad (`sesad --version`) and the protocol). The toggle creates or removes `~/.config/autostart/sesa-gui.desktop` (`$XDG_CONFIG_HOME` honoured; `Exec=<path of sesa-gui> --background`); nothing is written unless the user toggles it. `scripts/install.sh --desktop` installs the application entry and icon, see [operations.md](operations.md#install-scriptsinstallsh).
+
+## Tray and notifications
+
+Tray menu: **Pending approvals (n)** and **Reopen approval window** (both open the approval window; the latter is greyed out when nothing is pending), **Open dashboard**, **Lock all**, **Quit**. The icon turns into the variant with a red dot while requests are pending; the tooltip (where supported) shows the count; on Linux AppIndicator the count is also the title next to the icon.
+
+Every new request raises a desktop notification "`<agent>` requests `<item>`" and opens the approval window itself (notification click handling is not available on Linux, so the window never depends on it).
+
+**GNOME:** stock GNOME shows no tray icons; install the *AppIndicator and KStatusNotifierItem Support* extension. The tray is never the only path: notification and approval window work without it, and the dashboard is reachable by starting `sesa-gui` again. If the tray cannot be created, the GUI logs "tray unavailable" and continues.
+
+## Connection
+
+The GUI connects as approver (`ClientKind::Gui`) and subscribes to events. If `sesad` is not running it shows the disconnected state and retries with backoff (1 s after a lost connection, then 2, 4 and every 8 s). **Start sesad** spawns `sesad --foreground` (found in `~/bin`, then `PATH`) detached in its own process group; it keeps running when the GUI quits. Secret values never reach the frontend: there is no command that returns them.
+
+## Architecture
+
+```
+frontend (Svelte, ui/)  -- src/lib/api.ts: interface Api --+-- TauriApi (invoke/listen)   [now]
+                                                            +-- web implementation        [later, web UI]
+Rust (crates/sesa-gui)
+  core.rs      connection manager: reconnect, pending queue, UiSink trait (tested in-process against sesad)
+  commands.rs  typed Tauri commands (thin wrappers over sesa-client)
+  logic.rs     pure logic: decision validation, mapping helpers, texts (unit tests)
+  app.rs       Tauri glue: tray, notifications, event forwarding, single instance
+  pages.rs     picker output, profiles, config edits, login driver, settings/autostart (unit tested)
+  windows.rs   dashboard/approval windows (one bundle, view chosen by an init script)
+```
+
+Commands: `connection`, `status`, `list_pending`, `approval_context`, `decide`, `list_grants`, `revoke`, `list_agents`, `audit_tail`, `list_items`, `lock`, `mapping_parse|build|suggest`, `start_sesad`, `open_dashboard|approval`, `close_approval`, `app_info`; P2.2 (module `pages.rs`): `pick_output`, `profile_list|load|save|delete`, `agent_set_renew`, `agent_remove`, `servers_list`, `server_probe|add|edit|remove`, `account_add|edit|remove`, `login_start|input|cancel`, `open_url` (http/https only), `autostart_get|set`, `settings_info`. Events to the frontend: `sesa://connection`, `sesa://pending`, `sesa://login` (prompt kinds only, no secrets), `sesa://event` (daemon events: `NewApprovalRequest`, `ApprovalResolved`, `GrantChanged`, `LockStateChanged`, `Audit`).
+
+Options: `sesa-gui [--background] [--version] [--help]`; environment as for `sesa` (`SESA_SOCKET`, `SESA_STATE_DIR`, `SESA_CONFIG`).
+
+## Build
+
+GUI builds run in a Docker container, see [ADR 0006](adr/0006-gui-build-container.md) and [operations.md](operations.md#gui-build-scripts-build-guish):
+
+```bash
+scripts/build-gui.sh --debug     # fmt, clippy -D warnings, cargo test, npm check/test/build
+scripts/build-gui.sh --release   # optimized binary into /vol/release/sesa/<version>/<platform>/
+scripts/build.sh --with-gui      # everything in one release folder
+```
+
+Frontend development: `cd crates/sesa-gui/ui && npm ci && npm test` (inside the container, or with a local Node.js; `node_modules` is bind-mounted from the cache by the script).
+
+## Not yet verified / open
+
+Click-through of the windows needs a desktop session; automated tests cover the Rust logic, the connection manager against an in-process daemon, the frontend helpers and a headless start (`scripts/build-gui.sh --smoke`). The pages, login dialog, drag and drop in the picker (WebKitGTK), clipboard, tray `Reopen` entry, autostart toggle and browser opening are implemented but need a click-through on a real desktop session; with a real Vaultwarden the login prompts (TOTP, SSO) were not exercised by the GUI tests (the Rust login driver is covered against the mock daemon only for the unit-level parts).

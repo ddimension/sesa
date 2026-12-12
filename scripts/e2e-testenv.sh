@@ -125,13 +125,15 @@ check "login bob (password + TOTP)" login_bob
 check "status: both unlocked" bash -c "[ \$('$SESA' status | grep -c unlocked) -eq 2 ]"
 
 # 3. pairing + headless approval
-TOKEN="$W/agent.token"
-"$SESA" pair --name e2e-agent --token-file "$TOKEN" >"$W/pair.out" 2>&1 &
+# Default pairing: Ed25519 key in $XDG_CONFIG_HOME/sesa/agents/e2e-agent.key (proof of possession).
+KEY="$XDG_CONFIG_HOME/sesa/agents/e2e-agent.key"
+"$SESA" pair --name e2e-agent >"$W/pair.out" 2>&1 &
 PAIR=$!
 check "approve pairing" approve_next
 wait "$PAIR"; PAIR_RC=$?
-check "pairing completes, token file is 0600" bash -c "[ $PAIR_RC -eq 0 ] && [ -s '$TOKEN' ] && [ \$(stat -c %a '$TOKEN') = 600 ]"
-export SESA_TOKEN_FILE="$TOKEN"
+check "pairing completes, key file is 0600" bash -c "[ $PAIR_RC -eq 0 ] && [ -s '$KEY' ] && [ \$(stat -c %a '$KEY') = 600 ]"
+export SESA_AGENT=e2e-agent
+AGENT_ID="$(sed -n 's/^agent_id: *//p' "$KEY")"
 
 # 4. run with approval, masked output (alice, default account)
 run_alice() {
@@ -157,7 +159,7 @@ check "run bob output is masked" bash -c "grep -q 'concealed by sesa' '$W/run2.o
 
 # 6. grant mirror on the Vaultwarden item
 probe() {
-  SESA_PROBE_ITEM='DB prod (test)' SESA_PROBE_AGENT=e2e-agent SESA_PROBE_STATUS="$1" SESA_PROBE_TIMEOUT=60 \
+  SESA_PROBE_ITEM='DB prod (test)' SESA_PROBE_AGENT=e2e-agent SESA_PROBE_AGENT_ID="$AGENT_ID" SESA_PROBE_STATUS="$1" SESA_PROBE_TIMEOUT=60 \
     "$SESA_PROBE_EXE" --ignored --exact probe_grant_mirror --nocapture >"$W/probe.out" 2>&1
   grep -q 'PROBE-OK' "$W/probe.out" || { tail -8 "$W/probe.out" | cut -c1-300; return 1; }
 }
@@ -165,7 +167,7 @@ check "mirror field agent_e2e-agent_<uuid> status: active" probe active
 
 # 7. dry run via MCP request_access consumes nothing, MCP run
 mkfifo "$W/mcp.in"
-"$SESA" mcp --token-file "$TOKEN" <"$W/mcp.in" >"$W/mcp.out" 2>"$W/mcp.err" &
+"$SESA" mcp --agent e2e-agent <"$W/mcp.in" >"$W/mcp.out" 2>"$W/mcp.err" &
 MCP_PID=$!
 exec 3>"$W/mcp.in"
 mcp_send() { printf '%s\n' "$1" >&3; }

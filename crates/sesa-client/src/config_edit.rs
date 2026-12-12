@@ -1,12 +1,17 @@
 //! Comment-preserving editing of `config.toml` (toml_edit), validated with `sesa-core`.
+//!
+//! Shared by `sesa server/account` and the GUI. Every change is validated before the file is
+//! written atomically (tmp file + rename, mode 0600).
 
 use std::path::{Path, PathBuf};
 
 use sesa_core::config::{AuthMethod, Config};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
-use crate::ctx::{CliError, Res, write_private};
+use crate::error::{Error, Result as Res};
+use crate::fsutil::write_private;
 
+/// An editable `config.toml` document.
 pub struct ConfigFile {
     pub path: PathBuf,
     doc: DocumentMut,
@@ -18,7 +23,7 @@ fn tables<'a>(doc: &'a mut DocumentMut, key: &str) -> Res<&'a mut ArrayOfTables>
         .entry(key)
         .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     item.as_array_of_tables_mut().ok_or_else(|| {
-        CliError::err(format!(
+        Error::Config(format!(
             "`{key}` in the config file is not an array of tables ([[{key}]])"
         ))
     })
@@ -35,7 +40,7 @@ impl ConfigFile {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => {
-                return Err(CliError::err(format!(
+                return Err(Error::Config(format!(
                     "cannot read {}: {e}",
                     path.display()
                 )));
@@ -43,7 +48,7 @@ impl ConfigFile {
         };
         let doc = text
             .parse::<DocumentMut>()
-            .map_err(|e| CliError::err(format!("{}: {e}", path.display())))?;
+            .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
         Ok(Self {
             path: path.to_owned(),
             doc,
@@ -56,7 +61,7 @@ impl ConfigFile {
 
     /// Parsed and validated configuration of the current document.
     pub fn config(&self) -> Res<Config> {
-        Ok(Config::from_toml_str(&self.text())?)
+        Config::from_toml_str(&self.text()).map_err(|e| Error::Config(e.to_string()))
     }
 
     pub fn add_instance(&mut self, id: &str, url: &str, sso: bool) -> Res<()> {
@@ -67,7 +72,7 @@ impl ConfigFile {
             .iter()
             .any(|i| i.id.as_str() == id)
         {
-            return Err(CliError::err(format!("server `{id}` already exists")));
+            return Err(Error::Config(format!("server `{id}` already exists")));
         }
         let mut t = Table::new();
         t["id"] = value(id);
@@ -86,7 +91,7 @@ impl ConfigFile {
             .filter_map(|a| str_of(a, &["id", "alias"]).map(str::to_owned))
             .collect();
         if !users.is_empty() {
-            return Err(CliError::err(format!(
+            return Err(Error::Config(format!(
                 "server `{id}` is used by account(s) {}; remove them first",
                 users.join(", ")
             )));
@@ -95,7 +100,7 @@ impl ConfigFile {
         let idx = aot
             .iter()
             .position(|t| str_of(t, &["id"]) == Some(id))
-            .ok_or_else(|| CliError::err(format!("no server `{id}`")))?;
+            .ok_or_else(|| Error::Config(format!("no server `{id}`")))?;
         aot.remove(idx);
         Ok(())
     }
@@ -105,7 +110,7 @@ impl ConfigFile {
         let t = aot
             .iter_mut()
             .find(|t| str_of(t, &["id"]) == Some(id))
-            .ok_or_else(|| CliError::err(format!("no server `{id}`")))?;
+            .ok_or_else(|| Error::Config(format!("no server `{id}`")))?;
         if let Some(u) = url {
             t["url"] = value(u);
         }
@@ -130,7 +135,7 @@ impl ConfigFile {
             .iter()
             .any(|a| a.id.as_str() == id)
         {
-            return Err(CliError::err(format!("account `{id}` already exists")));
+            return Err(Error::Config(format!("account `{id}` already exists")));
         }
         if default {
             for a in tables(&mut self.doc, "account")?.iter_mut() {
@@ -160,7 +165,7 @@ impl ConfigFile {
         let idx = aot
             .iter()
             .position(|t| str_of(t, &["id", "alias"]) == Some(id))
-            .ok_or_else(|| CliError::err(format!("no account `{id}`")))?;
+            .ok_or_else(|| Error::Config(format!("no account `{id}`")))?;
         aot.remove(idx);
         Ok(())
     }
@@ -186,9 +191,29 @@ fn check_id(id: &str) -> Res<()> {
     {
         Ok(())
     } else {
-        Err(CliError::err(format!(
+        Err(Error::Config(format!(
             "invalid id `{id}` (use letters, digits, `-`, `_`)"
         )))
+    }
+}
+
+/// Asks a running daemon to reload its configuration (SIGHUP). The pid comes from the peer
+/// credentials of a pairing-role connection, which needs no credentials. Returns a
+/// human-readable note.
+pub async fn reload_daemon(socket: &Path) -> String {
+    use crate::Client;
+    use sesa_ipc::proto::ClientKind;
+    match Client::connect_pairing(socket, "sesa-config-reload", ClientKind::Cli).await {
+        Ok(c) => match c.reload_daemon() {
+            Ok(()) => format!(
+                "sent SIGHUP to sesad (pid {}); it reloads the configuration",
+                c.daemon_pid().unwrap_or(0)
+            ),
+            Err(e) => {
+                format!("could not signal sesad: {e}; reload it manually (`pkill -HUP sesad`)")
+            }
+        },
+        Err(_) => "sesad is not running; the change applies when it starts".into(),
     }
 }
 

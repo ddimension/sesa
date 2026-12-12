@@ -109,6 +109,11 @@ fn requests() -> Vec<Request> {
         Request::ListGrants,
         Request::PairStart {
             display_name: "codex".into(),
+            public_key: Some("AAAA".into()),
+        },
+        Request::PairStart {
+            display_name: "codex".into(),
+            public_key: None,
         },
         Request::PairWait {
             request_id: RequestId::new(),
@@ -213,7 +218,11 @@ fn responses() -> Vec<Response> {
         },
         Response::Paired {
             agent_id: AgentId::new(),
-            token: SecretValue::new("sesa_x"),
+            token: Some(SecretValue::new("sesa_x")),
+        },
+        Response::Paired {
+            agent_id: AgentId::new(),
+            token: None,
         },
         Response::Status {
             accounts: vec![AccountStatus {
@@ -262,6 +271,7 @@ fn responses() -> Vec<Response> {
                 lease_expires_at: ts(),
                 created_at: ts(),
                 bindings: Bindings::default(),
+                auth: "bearer".into(),
             }],
         },
         Response::AllGrants {
@@ -367,6 +377,9 @@ fn handshake_roundtrips() {
         ClientAuth::Pairing {
             display_name: "codex".into(),
         },
+        ClientAuth::Ed25519 {
+            agent_id: AgentId::new(),
+        },
     ] {
         for client in [
             ClientKind::Cli,
@@ -398,7 +411,34 @@ fn handshake_roundtrips() {
         code: ErrorCode::VersionMismatch,
         message: "v2".into(),
     });
-    assert_eq!(PROTOCOL_VERSION, 1);
+    roundtrip(&HelloReply::Challenge {
+        challenge: "AAAA".into(),
+    });
+    roundtrip(&ClientProof {
+        signature: "AAAA".into(),
+    });
+    assert_eq!(PROTOCOL_VERSION, 2);
+    assert_eq!(MIN_PROTOCOL_VERSION, 1);
+}
+
+#[test]
+fn auth_message_layout() {
+    let m = auth_message(&[7u8; CHALLENGE_LEN], 0x0102);
+    assert!(m.starts_with(b"sesa-auth-v1"));
+    assert_eq!(m.len(), 12 + CHALLENGE_LEN + 8);
+    assert_eq!(&m[m.len() - 8..], &[0, 0, 0, 0, 0, 0, 1, 2]);
+}
+
+#[test]
+fn v1_pair_start_without_key_parses() {
+    let r: Request = serde_json::from_str(r#"{"type":"pair_start","display_name":"x"}"#).unwrap();
+    assert!(matches!(
+        r,
+        Request::PairStart {
+            public_key: None,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -464,7 +504,7 @@ fn agent_info_has_no_token_hash() {
         id: AgentId::new(),
         display_name: "a".into(),
         renew_interval_secs: 60,
-        token_hash: TokenHash::of("x"),
+        token_hash: Some(TokenHash::of("x")),
         lease_expires_at: ts(),
         created_at: ts(),
         bindings: Bindings::default(),
@@ -477,11 +517,12 @@ fn agent_info_has_no_token_hash() {
         lease_expires_at: a.lease_expires_at,
         created_at: a.created_at,
         bindings: a.bindings.clone(),
+        auth: a.auth.label().to_owned(),
     };
     assert!(
         !serde_json::to_string(&info)
             .unwrap()
-            .contains(a.token_hash.as_hex())
+            .contains(a.token_hash.as_ref().unwrap().as_hex())
     );
 }
 

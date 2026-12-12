@@ -2,7 +2,7 @@
 
 use sesa_client::exec::{self, ExecCommand, ExecError, ExecResult, ExecSpec};
 use sesa_client::proto::ClientKind;
-use sesa_client::{AccessOutcome, AccessParams, Client, PairOutcome, SecretValue};
+use sesa_client::{AccessOutcome, AccessParams, AgentKey, Client, PairOutcome, SecretValue};
 use sesa_core::model::AccessMode;
 use tokio::io::AsyncWriteExt;
 
@@ -13,8 +13,25 @@ use crate::fmt::{dotenv_quote, sh_quote, table, ts, ts_opt};
 use crate::profile;
 
 pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
+    let key = if a.bearer {
+        None
+    } else {
+        let path = match &a.key_file {
+            Some(p) => p.clone(),
+            None => sesa_client::agent_key::key_path(&ctx.config_dir(), &a.name)?,
+        };
+        if path.exists() && !a.force {
+            return Err(
+                CliError::err(format!("key file {} already exists", path.display()))
+                    .hint("use --force to replace it, or pick another --name / --key-file"),
+            );
+        }
+        Some((AgentKey::generate(), path))
+    };
     let c = Client::connect_pairing(&ctx.paths.socket, &a.name, ClientKind::Cli).await?;
-    let (rid, code) = c.pair_start(&a.name).await?;
+    let (rid, code) = c
+        .pair_start_with_key(&a.name, key.as_ref().map(|(k, _)| k.public_key_b64()))
+        .await?;
     eprintln!(
         "Pairing request {rid}\nCode: {code}\nWaiting for approval (`sesa approve`, or `sesa decide {rid} --approve`)..."
     );
@@ -24,6 +41,28 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
             format!("pairing denied: {reason}"),
         )),
         PairOutcome::Paired { agent_id, token } => {
+            if let Some((k, path)) = key {
+                k.with_agent_id(agent_id).save(&path)?;
+                if ctx.json {
+                    return print_json(
+                        &serde_json::json!({"agent_id": agent_id, "auth": "ed25519", "key_file": path}),
+                    );
+                }
+                println!(
+                    "paired as agent {agent_id} (Ed25519); key saved to {} (mode 0600)",
+                    path.display()
+                );
+                eprintln!(
+                    "Use it with: --agent {} or --key-file {} or SESA_AGENT={}",
+                    a.name,
+                    path.display(),
+                    a.name
+                );
+                return Ok(EXIT_OK);
+            }
+            let token = token.ok_or_else(|| {
+                CliError::err("the daemon returned no bearer token for a --bearer pairing")
+            })?;
             if a.print_token {
                 if ctx.json {
                     return print_json(
@@ -93,7 +132,7 @@ enum Obtained {
 
 async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> Res<Obtained> {
     let s = spec(ctx, a)?;
-    let c = ctx.agent(a.token.token_file.as_deref()).await?;
+    let c = ctx.agent(&a.token).await?;
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
         s.item
@@ -135,7 +174,7 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
 
 pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     let s = spec(ctx, &a.access)?;
-    let c = ctx.agent(a.access.token.token_file.as_deref()).await?;
+    let c = ctx.agent(&a.access.token).await?;
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
         s.item
@@ -214,7 +253,7 @@ pub async fn get(ctx: &Ctx, a: GetArgs) -> Res<u8> {
 }
 
 pub async fn renew(ctx: &Ctx, t: TokenArg) -> Res<u8> {
-    let c = ctx.agent(t.token_file.as_deref()).await?;
+    let c = ctx.agent(&t).await?;
     let until = c.renew().await?;
     if ctx.json {
         return print_json(&serde_json::json!({"lease_expires_at": until}));
@@ -224,7 +263,7 @@ pub async fn renew(ctx: &Ctx, t: TokenArg) -> Res<u8> {
 }
 
 pub async fn my_grants(ctx: &Ctx, t: TokenArg) -> Res<u8> {
-    let c = ctx.agent(t.token_file.as_deref()).await?;
+    let c = ctx.agent(&t).await?;
     let g = c.list_grants().await?;
     if ctx.json {
         return print_json(&g);

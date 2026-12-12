@@ -10,7 +10,8 @@
 | `--config PATH`, `SESA_CONFIG` | `config.toml` (default `$XDG_CONFIG_HOME/sesa/config.toml`) |
 | `SESA_STATE_DIR` | state directory holding `approver.key` (default: `[paths].state_dir`, else `$XDG_STATE_HOME/sesa`) |
 | `--json` | machine-readable JSON on stdout, errors as JSON on stderr, no interactive prompts |
-| `--token-file F`, `SESA_TOKEN_FILE`, `SESA_TOKEN` | agent token sources in this order, then `<config dir>/sesa/token`. `SESA_TOKEN` is least preferred. Token files must be mode 0600. |
+| `--key-file F`, `--agent NAME`, `SESA_AGENT` | Ed25519 agent key: file, or `<config dir>/sesa/agents/NAME.key` (mode 0600). Default method since P2.3a. |
+| `--token-file F`, `SESA_TOKEN_FILE`, `SESA_TOKEN` | bearer token sources (after the key options, in this order), then `<config dir>/sesa/token`. `SESA_TOKEN` is least preferred. Token files must be mode 0600. |
 
 ## Exit codes
 
@@ -75,14 +76,15 @@ The configuration is edited with comments preserved, validated (`sesa-core`), wr
 ## Agent commands
 
 ```bash
-sesa pair --name my-agent [--token-file F | --print-token]    # waits for approval; saves token (0600) or prints it
-sesa mcp  [--token-file F]
+sesa pair --name my-agent [--key-file F] [--force]          # Ed25519: creates agents/my-agent.key (0600), waits for approval, stores the agent id
+sesa pair --name my-agent --bearer [--token-file F | --print-token]   # old behavior: bearer token (0600) or printed
+sesa mcp  [--agent NAME | --key-file F | --token-file F]
 sesa run  --item REF --map M --reason "why" [--no-mask] [--no-wait] -- CMD ARGS...
 sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
 sesa renew | sesa my-grants
 ```
 
-`REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
+`REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
 
 `sesa get` uses reveal mode: denied unless `policy.allow_reveal = true` (exit 3). `--format env` prints shell-quoted `KEY='value'` lines; `--json` forces JSON.
 
@@ -94,7 +96,7 @@ sesa renew | sesa my-grants
 
 ### MCP server
 
-`sesa mcp [--token-file F]` runs the stdio MCP server for AI agents; see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp). Logs go to stderr (warnings only, never values).
+`sesa mcp [--agent NAME | --key-file F | --token-file F]` runs the stdio MCP server for AI agents; see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp). Logs go to stderr (warnings only, never values).
 
 ### Output masking
 

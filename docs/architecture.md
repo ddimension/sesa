@@ -30,8 +30,12 @@ See [Interfaces](design/interfaces.md) for the binding trait, protocol and gramm
 | `sesad` | implemented (P1.3, mock backend) | Daemon: account management, approval broker, token/grant store (SQLite, hashes/metadata only), audit, GrantMirror |
 | `sesa-cli` | skeleton | Binary `sesa`: `login`, `unlock`, `lock`, `status`, `agents`, `grants`, `approve`/`deny`, `run`, `mcp`, `log` (planned) |
 | `sesa-mcp` | implemented (P1.5) | stdio MCP server (`sesa mcp`), no values in MCP messages |
-| `sesa-gui` | planned | Tauri v2: tray, approval window, dashboard |
+| `sesa-gui` | foundation (P2.1) | Tauri v2: tray, notifications, approval window, dashboard skeleton; own workspace, built in a container |
 | `sesa-web` | planned | Web UI served by the daemon on 127.0.0.1 with a one-time token and host/origin checks |
+
+## GUI (`sesa-gui`, P2.1)
+
+Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backoff, pending queue, tray, notifications, window management) and a Svelte 5 frontend that only talks to an abstract `Api` interface (`ui/src/lib/api.ts`; Tauri implementation now, web implementation for the later web UI). Secret values never reach the frontend, there is no command that returns them; the Rust side re-validates decisions (unlimited/reveal confirmation, re-prompt item name). The crate is excluded from the root Cargo workspace and built in a Debian 13 container ([ADR 0006](adr/0006-gui-build-container.md)). Details: [gui.md](gui.md).
 
 ## Backends
 

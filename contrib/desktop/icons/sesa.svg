@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- sesa icon: a key with a check mark (original artwork, GPL-3.0-or-later like the project). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#1d4ed8"/>
+  <!-- key: bow (ring), shaft and two teeth -->
+  <circle cx="46" cy="50" r="20" fill="none" stroke="#ffffff" stroke-width="9"/>
+  <circle cx="46" cy="50" r="5" fill="#ffffff"/>
+  <path d="M62 64 L94 96 M80 82 L88 74 M90 92 L98 84" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- check mark badge -->
+  <circle cx="92" cy="40" r="17" fill="#16a34a" stroke="#ffffff" stroke-width="4"/>
+  <path d="M83 40 L90 47 L102 33" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

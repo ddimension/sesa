@@ -53,6 +53,7 @@ impl H {
         opts.config_path = Some(cfg_path);
         opts.pairing_min_interval = Duration::ZERO;
         opts.login_timeout = Duration::from_secs(5);
+        opts.session_source = None;
         Self {
             daemon: Daemon::start(opts).await.unwrap(),
             dir,
@@ -82,7 +83,7 @@ impl H {
         let PairOutcome::Paired { token, .. } = p.pair_wait(rid).await.unwrap() else {
             panic!("not paired")
         };
-        let token = token.expose().to_owned();
+        let token = token.unwrap().expose().to_owned();
         let agent = Client::connect_agent(
             self.daemon.socket_path(),
             &token.clone().into(),
@@ -92,6 +93,55 @@ impl H {
         .unwrap();
         (agent, token)
     }
+}
+
+#[tokio::test]
+async fn ed25519_pairing_key_file_and_connect() {
+    use sesa_client::{AgentCreds, AgentKey, CredSources, load_creds};
+    let h = H::start(MockFactory::new().unlocked()).await;
+    let approver = h.approver().await;
+    let key = AgentKey::generate();
+    let p = Client::connect_pairing(h.daemon.socket_path(), "keyed", ClientKind::Cli)
+        .await
+        .unwrap();
+    let (rid, _) = p
+        .pair_start_with_key("keyed", Some(key.public_key_b64()))
+        .await
+        .unwrap();
+    let mut d = DecideParams::deny(rid);
+    d.approve = true;
+    d.renew_secs = Some(3600);
+    approver.decide(d).await.unwrap();
+    let PairOutcome::Paired { agent_id, token } = p.pair_wait(rid).await.unwrap() else {
+        panic!("not paired")
+    };
+    assert!(token.is_none());
+    // Persist and reload via the agents directory, as `sesa pair` / `--agent` do.
+    let cfg = h.dir.path().join("config.toml");
+    let path = sesa_client::agent_key::key_path(h.dir.path(), "keyed").unwrap();
+    key.with_agent_id(agent_id).save(&path).unwrap();
+    let creds = load_creds(
+        &CredSources {
+            agent: Some("keyed".into()),
+            ..Default::default()
+        },
+        &cfg,
+        |_| None,
+    )
+    .unwrap();
+    assert!(matches!(creds, AgentCreds::Key(_)));
+    let agent = Client::connect_creds(h.daemon.socket_path(), &creds, ClientKind::Cli)
+        .await
+        .unwrap();
+    assert_eq!(agent.role(), &sesa_client::Role::Agent { agent_id });
+    assert!(agent.list_grants().await.unwrap().is_empty());
+    // A different key under the same agent id is rejected.
+    let other = AgentKey::generate().with_agent_id(agent_id);
+    assert!(
+        Client::connect_agent_key(h.daemon.socket_path(), &other, ClientKind::Cli)
+            .await
+            .is_err()
+    );
 }
 
 fn params(mapping: &str, wait: bool) -> AccessParams {

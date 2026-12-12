@@ -5,12 +5,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use rand::RngCore;
+use sesa_core::ids::AgentId;
+use sesa_core::model::AgentAuthKind;
 use sesa_core::model::CallerContext;
 use sesa_core::token::TokenHash;
 use sesa_ipc::peer::{AnchorRule, PeerCred, anchor_label, find_anchor, process_chain};
 use sesa_ipc::proto::{
-    ClientAuth, ClientHello, ErrorCode, HelloReply, PROTOCOL_VERSION, Request, RequestEnvelope,
-    ResponseEnvelope, Role, ServerHello, ServerMessage, read_frame, write_frame,
+    CHALLENGE_LEN, ClientAuth, ClientHello, ClientProof, ErrorCode, HelloReply,
+    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, Request, RequestEnvelope, ResponseEnvelope, Role,
+    ServerHello, ServerMessage, auth_message, read_frame, write_frame,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
@@ -96,7 +103,7 @@ fn authenticate(
     inner: &Inner,
     hello: &ClientHello,
 ) -> std::result::Result<Role, (ErrorCode, String)> {
-    if hello.version != PROTOCOL_VERSION {
+    if !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&hello.version) {
         return Err((
             ErrorCode::VersionMismatch,
             format!("protocol version {} not supported", hello.version),
@@ -120,7 +127,10 @@ fn authenticate(
             // Compare against every agent (constant-time per comparison, no early exit).
             let mut found = None;
             for a in &agents {
-                if a.token_hash.ct_eq(&h) {
+                // Only bearer agents authenticate by token; key-paired agents have no hash.
+                if a.auth == AgentAuthKind::BearerToken
+                    && a.token_hash.as_ref().is_some_and(|t| t.ct_eq(&h))
+                {
                     found = Some(a.id);
                 }
             }
@@ -129,6 +139,65 @@ fn authenticate(
                 .ok_or_else(unauthorized)
         }
         ClientAuth::Pairing { .. } => Ok(Role::Pairing),
+        // Handled by the challenge-response handshake in `connection`.
+        ClientAuth::Ed25519 { .. } => Err(unauthorized()),
+    }
+}
+
+/// Public key of an Ed25519 agent, if it exists and uses that method.
+fn ed25519_key_of(inner: &Inner, agent_id: AgentId) -> Option<VerifyingKey> {
+    let agents = inner.store.agents().ok()?;
+    let agent = agents.iter().find(|a| a.id == agent_id)?;
+    let AgentAuthKind::Ed25519 { public_key } = &agent.auth else {
+        return None;
+    };
+    let bytes: [u8; 32] = B64.decode(public_key).ok()?.try_into().ok()?;
+    VerifyingKey::from_bytes(&bytes).ok()
+}
+
+/// Verifies a base64 signature over the auth message of `challenge`.
+pub(crate) fn verify_proof(
+    key: &VerifyingKey,
+    challenge: &[u8],
+    socket_inode: u64,
+    signature_b64: &str,
+) -> bool {
+    let Ok(sig_bytes) = B64.decode(signature_b64) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+        return false;
+    };
+    key.verify(&auth_message(challenge, socket_inode), &sig)
+        .is_ok()
+}
+
+/// Ed25519 handshake step: random challenge, signed proof. Unknown agents and agents without a
+/// key get a challenge too (and fail at the proof) so the answer does not reveal agent ids.
+async fn ed25519_handshake(
+    inner: &Inner,
+    agent_id: AgentId,
+    rd: &mut tokio::net::unix::OwnedReadHalf,
+    wr: &mut tokio::net::unix::OwnedWriteHalf,
+) -> std::result::Result<Role, (ErrorCode, String)> {
+    let unauthorized = || (ErrorCode::Unauthorized, "authentication failed".to_owned());
+    let mut challenge = [0u8; CHALLENGE_LEN];
+    rand::rng().fill_bytes(&mut challenge);
+    let reply = HelloReply::Challenge {
+        challenge: B64.encode(challenge),
+    };
+    write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
+    let proof: ClientProof =
+        match tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await {
+            Ok(Ok(p)) => p,
+            _ => return Err(unauthorized()),
+        };
+    let key = ed25519_key_of(inner, agent_id);
+    match key {
+        Some(k) if verify_proof(&k, &challenge, inner.socket_inode, &proof.signature) => {
+            Ok(Role::Agent { agent_id })
+        }
+        _ => Err(unauthorized()),
     }
 }
 
@@ -144,7 +213,17 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             Ok(Ok(h)) => h,
             _ => return,
         };
-    let role = match authenticate(&inner, &hello) {
+    let auth_result = match &hello.auth {
+        ClientAuth::Ed25519 { agent_id } if hello.version >= 2 => {
+            ed25519_handshake(&inner, *agent_id, &mut rd, &mut wr).await
+        }
+        ClientAuth::Ed25519 { .. } => Err((
+            ErrorCode::VersionMismatch,
+            "Ed25519 authentication needs protocol version 2".to_owned(),
+        )),
+        _ => authenticate(&inner, &hello),
+    };
+    let role = match auth_result {
         Ok(r) => r,
         Err((code, message)) => {
             tracing::warn!(pid = peer.pid, ?code, "handshake rejected");
@@ -153,7 +232,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         }
     };
     let reply = HelloReply::Accepted(ServerHello {
-        version: PROTOCOL_VERSION,
+        version: hello.version.min(PROTOCOL_VERSION),
         role: role.clone(),
     });
     if write_frame(&mut wr, &reply).await.is_err() {

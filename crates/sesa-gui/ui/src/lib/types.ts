@@ -1,0 +1,271 @@
+// Wire types as serialized by the Rust side (mirror of sesa-ipc / sesa-core JSON).
+// Secret values never appear in any of these types.
+
+export type Id = string;
+
+export type ApprovalReason =
+  | 'no_grant'
+  | 'lease_expired'
+  | 'grant_expired'
+  | 'fields_not_covered'
+  | 'binding_mismatch'
+  | 'command_not_covered';
+
+export type OutputMode = 'masked' | 'exit_code_only' | 'none';
+export type AccessMode = 'exec' | 'reveal';
+
+export interface CallerContext {
+  pid: number;
+  uid: number;
+  exe: string | null;
+  cwd: string | null;
+  anchor_exe: string | null;
+  anchor_label: string | null;
+  host: string | null;
+  remote: boolean;
+}
+
+export type PendingKind =
+  | {
+      type: 'access';
+      agent_id: Id;
+      item: string;
+      item_display: string | null;
+      mapping: string;
+      reason: string;
+      mode: AccessMode;
+      why: ApprovalReason;
+      command: string | null;
+    }
+  | { type: 'pairing'; code: string };
+
+export interface PendingApproval {
+  id: Id;
+  agent_name: string;
+  caller: CallerContext;
+  created_at: string;
+  expires_at: string;
+  kind: PendingKind;
+}
+
+export interface FieldDescriptor {
+  selector: string;
+  label: string;
+  secret: boolean;
+}
+
+export interface ItemSummary {
+  id: Id;
+  name: string;
+  scope: VaultScope;
+  kind: string;
+  fields: FieldDescriptor[];
+  reprompt: boolean;
+  writable: boolean;
+  revision: string;
+}
+
+export interface ListedItem {
+  account: string;
+  item: ItemSummary;
+}
+
+export interface MapEntry {
+  target: string;
+  selector: string;
+}
+
+export interface ApprovalContext {
+  item: ListedItem | null;
+  selectors: string[];
+  requested: MapEntry[];
+  suggested: MapEntry[];
+  renew_secs: number;
+  reprompt: boolean;
+}
+
+export type AuditKind =
+  | 'access_allowed'
+  | 'access_denied'
+  | 'approval_requested'
+  | 'approval_granted'
+  | 'approval_denied'
+  | 'approval_timed_out'
+  | 'grant_revoked'
+  | 'lease_renewed'
+  | 'lease_expired'
+  | 'agent_paired'
+  | 'agent_removed'
+  | 'unlocked'
+  | 'locked'
+  | 'mirror_failed';
+
+export interface AuditEvent {
+  timestamp: string;
+  kind: AuditKind;
+  agent_id: Id | null;
+  grant_id: Id | null;
+  item: string | null;
+  caller: string | null;
+  detail: string | null;
+}
+
+export type ApprovalOutcome = 'approved' | 'denied' | 'timed_out';
+
+export type DaemonEvent =
+  | { type: 'new_approval_request'; pending: PendingApproval }
+  | { type: 'approval_resolved'; request_id: Id; outcome: ApprovalOutcome }
+  | { type: 'grant_changed'; grant_id: Id; status: string }
+  | { type: 'lock_state_changed'; account: string; status: string }
+  | { type: 'audit'; event: AuditEvent };
+
+export type ConnState =
+  | { state: 'connecting' }
+  | { state: 'connected' }
+  | { state: 'disconnected'; error: string; retry_in_secs: number };
+
+export interface DecideInput {
+  request_id: Id;
+  approve: boolean;
+  duration?: string;
+  confirm_unlimited?: boolean;
+  renew_secs?: number;
+  mapping?: string;
+  output_mode?: OutputMode;
+  command_pattern?: string;
+  reprompt_name?: string;
+}
+
+export interface AccountStatus {
+  account: string;
+  instance: string;
+  status: 'logged_out' | 'locked' | 'unlocked';
+}
+
+// --- P2.2 pages -------------------------------------------------------------------------
+
+export type GrantStatus = 'active' | 'revoked' | 'expired' | 'consumed';
+
+export interface Bindings {
+  cwd_prefix: string | null;
+  anchor_exe: string | null;
+  host: string | null;
+}
+
+export interface Grant {
+  id: Id;
+  agent_id: Id;
+  /** `item_ref` is the `vw://instance/account/scope/id` string. */
+  item: { item_ref: string; display_name: string };
+  /** Canonical mapping string (`TARGET=selector,...`). */
+  mapping: string;
+  reason: string;
+  granted_at: string;
+  granted_by: string;
+  expires_at: string | null;
+  once: boolean;
+  uses: number;
+  last_access_at: string | null;
+  bindings: Bindings;
+  status: GrantStatus;
+  output_mode: OutputMode;
+  command_pattern: string | null;
+}
+
+export interface AgentInfo {
+  id: Id;
+  display_name: string;
+  renew_interval_secs: number;
+  lease_expires_at: string;
+  created_at: string;
+  bindings: Bindings;
+  /** `bearer` or `ed25519` (empty from older daemons). */
+  auth: string;
+}
+
+export type VaultScope = 'personal' | { org: { org: string; collection: string | null } };
+
+export interface PickOutput {
+  item_ref: string;
+  map: string;
+  run: string;
+  mcp: { item: string; mapping: string; reason: string };
+}
+
+export interface ProfileView {
+  name: string;
+  item: string;
+  map: string;
+  reason: string | null;
+  account: string | null;
+  item_id: string | null;
+  entries: MapEntry[];
+}
+
+export type AuthMethod = 'sso' | 'password' | 'api_key';
+
+export interface InstanceConfig {
+  id: string;
+  url: string;
+  sso: boolean;
+}
+
+export interface AccountConfig {
+  id: string;
+  instance: string;
+  email: string;
+  auth: AuthMethod | null;
+  default: boolean;
+}
+
+export interface ServersView {
+  config_file: string;
+  instances: InstanceConfig[];
+  accounts: AccountConfig[];
+  error: string | null;
+}
+
+export interface Probe {
+  url: string;
+  reachable: boolean;
+  alive: boolean;
+  version: string | null;
+  server_name: string | null;
+  sso: boolean | null;
+  error: string | null;
+}
+
+export interface ProbeView {
+  probe: Probe;
+  suggested_id: string;
+}
+
+export type LoginKind = 'master_password' | 'totp' | 'open_browser' | 'done' | 'failed';
+
+export interface LoginEvent {
+  account: string;
+  kind: LoginKind;
+  session: string | null;
+  url: string | null;
+  message: string | null;
+}
+
+export interface SettingsView {
+  config_file: string;
+  config_error: string | null;
+  policy: {
+    max_grant_secs: number | null;
+    allow_unlimited: boolean;
+    require_reason: boolean;
+    default_renew_secs: number;
+    max_renew_secs: number;
+    approval_timeout_secs: number;
+    allow_reveal: boolean;
+  };
+  mirror: { enabled: boolean; on_revoke: 'status' | 'remove'; throttle_secs: number | null };
+  lock: { on_screen_lock: boolean; on_sleep: boolean; idle_lock_secs: number };
+  autostart: boolean;
+  gui_version: string;
+  sesad_version: string | null;
+  protocol_version: number;
+}

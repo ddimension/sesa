@@ -14,6 +14,7 @@ pub mod handler;
 pub mod hardening;
 pub mod login;
 pub mod mirror;
+pub mod session_watch;
 pub mod store;
 pub mod sweeper;
 pub mod transport;
@@ -69,6 +70,9 @@ pub struct DaemonOptions {
     pub pairing_min_interval: Duration,
     /// How long a login prompt waits for the approver's input.
     pub login_timeout: Duration,
+    /// Source of screen-lock / suspend events; `None` disables the session watcher
+    /// (default: D-Bus on Linux).
+    pub session_source: Option<Arc<dyn session_watch::EventSource>>,
 }
 
 impl DaemonOptions {
@@ -87,6 +91,7 @@ impl DaemonOptions {
             factory,
             pairing_min_interval: Duration::from_secs(2),
             login_timeout: Duration::from_secs(120),
+            session_source: Some(Arc::new(session_watch::DbusSource)),
         }
     }
 }
@@ -118,6 +123,10 @@ pub struct Inner {
     pub(crate) lease_logged: Mutex<HashSet<AgentId>>,
     pub(crate) hostname: Option<String>,
     pub(crate) own_uid: u32,
+    /// Inode of the listening socket (bound into the Ed25519 proof).
+    pub(crate) socket_inode: u64,
+    /// Last request activity (idle lock).
+    pub(crate) last_activity: Mutex<Instant>,
 }
 
 impl Inner {
@@ -126,6 +135,10 @@ impl Inner {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub(crate) fn touch_activity(&self) {
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 
     /// Audit event template stamped with the current time.
@@ -188,12 +201,21 @@ impl Daemon {
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
             own_uid: hardening::own_uid(),
+            socket_inode: {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(&opts.socket)?.ino()
+            },
+            last_activity: Mutex::new(Instant::now()),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![
             tokio::spawn(transport::serve(inner.clone(), listener, shutdown_rx)),
             mirror::spawn_mirror_task(inner.clone(), mirror_rx),
         ];
+        tasks.push(tokio::spawn(session_watch::run(
+            inner.clone(),
+            opts.session_source,
+        )));
         let me = inner.clone();
         tasks.push(tokio::spawn(async move {
             let mut sweep = tokio::time::interval(Duration::from_secs(30));

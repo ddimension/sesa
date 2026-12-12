@@ -13,15 +13,16 @@ use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
 use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
 use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
-    AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, Event, GrantHandle, HelloReply,
-    ListedItem, LoginPromptKind, PROTOCOL_VERSION, PendingApproval, Request, RequestEnvelope,
-    Response, Role, SecretValue, ServerMessage, read_frame, write_frame,
+    AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event, GrantHandle,
+    HelloReply, ListedItem, LoginPromptKind, PROTOCOL_VERSION, PendingApproval, Request,
+    RequestEnvelope, Response, Role, SecretValue, ServerMessage, read_frame, write_frame,
 };
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
+use crate::agent_key::{AgentCreds, AgentKey};
 use crate::error::{Error, Result};
 
 type Pending = HashMap<u64, mpsc::UnboundedSender<Response>>;
@@ -140,7 +141,8 @@ impl DecideParams {
 pub enum PairOutcome {
     Paired {
         agent_id: AgentId,
-        token: SecretValue,
+        /// Bearer token; `None` when the agent was paired with a public key.
+        token: Option<SecretValue>,
     },
     Denied {
         reason: String,
@@ -171,6 +173,15 @@ impl LoginStream {
 impl Client {
     /// Connects and performs the handshake.
     pub async fn connect(socket: &Path, hello: ClientHello) -> Result<Self> {
+        Self::connect_signed(socket, hello, None).await
+    }
+
+    /// Connects and performs the handshake; `key` answers an Ed25519 challenge.
+    pub async fn connect_signed(
+        socket: &Path,
+        hello: ClientHello,
+        key: Option<&AgentKey>,
+    ) -> Result<Self> {
         let stream = UnixStream::connect(socket)
             .await
             .map_err(|source| Error::Connect {
@@ -181,11 +192,24 @@ impl Client {
         let daemon_pid = PeerCred::from_socket(&stream).ok().map(|c| c.pid);
         let (mut rd, mut wr) = stream.into_split();
         write_frame(&mut wr, &hello).await?;
-        let reply: HelloReply = read_frame(&mut rd).await?;
+        let mut reply: HelloReply = read_frame(&mut rd).await?;
+        if let HelloReply::Challenge { challenge } = &reply {
+            let key = key.ok_or_else(|| Error::Other("daemon asked for a signature".into()))?;
+            let inode = {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(socket)?.ino()
+            };
+            let signature = key.sign_challenge(challenge, inode)?;
+            write_frame(&mut wr, &ClientProof { signature }).await?;
+            reply = read_frame(&mut rd).await?;
+        }
         let role = match reply {
             HelloReply::Accepted(h) => h.role,
             HelloReply::Rejected { code, message } => {
                 return Err(Error::Rejected { code, message });
+            }
+            HelloReply::Challenge { .. } => {
+                return Err(Error::Other("unexpected second challenge".into()));
             }
         };
         let (events, _) = broadcast::channel(256);
@@ -265,6 +289,35 @@ impl Client {
             ),
         )
         .await
+    }
+
+    /// Connects as a paired agent holding an Ed25519 key (protocol v2 challenge-response).
+    pub async fn connect_agent_key(
+        socket: &Path,
+        key: &AgentKey,
+        kind: ClientKind,
+    ) -> Result<Self> {
+        let agent_id = key.agent_id().ok_or_else(|| {
+            Error::Config("the key file has no agent id; run `sesa pair` first".into())
+        })?;
+        Self::connect_signed(
+            socket,
+            Self::hello(kind, ClientAuth::Ed25519 { agent_id }),
+            Some(key),
+        )
+        .await
+    }
+
+    /// Connects as a paired agent with whatever credentials were resolved.
+    pub async fn connect_creds(
+        socket: &Path,
+        creds: &AgentCreds,
+        kind: ClientKind,
+    ) -> Result<Self> {
+        match creds {
+            AgentCreds::Token(t) => Self::connect_agent(socket, t, kind).await,
+            AgentCreds::Key(k) => Self::connect_agent_key(socket, k, kind).await,
+        }
     }
 
     /// Connects as a not yet paired agent.
@@ -413,9 +466,20 @@ impl Client {
 
     /// Returns `(request id, pairing code)`.
     pub async fn pair_start(&self, display_name: &str) -> Result<(RequestId, String)> {
+        self.pair_start_with_key(display_name, None).await
+    }
+
+    /// Like [`Client::pair_start`]; with `public_key` (base64 Ed25519) the agent is paired
+    /// for proof of possession and receives no bearer token.
+    pub async fn pair_start_with_key(
+        &self,
+        display_name: &str,
+        public_key: Option<String>,
+    ) -> Result<(RequestId, String)> {
         match self
             .call(Request::PairStart {
                 display_name: display_name.to_owned(),
+                public_key,
             })
             .await?
         {

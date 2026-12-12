@@ -58,6 +58,7 @@ async fn t01_pairing() {
     let Response::PairPending { request_id, code } = p
         .call(Request::PairStart {
             display_name: "Claude".into(),
+            public_key: None,
         })
         .await
     else {
@@ -76,7 +77,7 @@ async fn t01_pairing() {
     let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!()
     };
-    let (mut agent, reply) = h.connect_agent(token.expose()).await;
+    let (mut agent, reply) = h.connect_agent(token.as_ref().unwrap().expose()).await;
     assert!(matches!(
         reply,
         HelloReply::Accepted(ServerHello {
@@ -115,7 +116,10 @@ async fn t01_pairing() {
     assert!(matches!(reply, HelloReply::Rejected { .. }));
     // token is stored as hash only
     let agents = h.daemon.store().agents().unwrap();
-    assert_ne!(agents[0].token_hash.as_hex(), token.expose());
+    assert_ne!(
+        agents[0].token_hash.as_ref().unwrap().as_hex(),
+        token.as_ref().unwrap().expose()
+    );
 }
 
 #[tokio::test]
@@ -134,13 +138,15 @@ async fn t01b_pairing_rate_limit() {
         let r = p
             .call(Request::PairStart {
                 display_name: format!("a{i}"),
+                public_key: None,
             })
             .await;
         assert!(matches!(r, Response::PairPending { .. }), "{r:?}");
     }
     assert!(matches!(
         p.call(Request::PairStart {
-            display_name: "a6".into()
+            display_name: "a6".into(),
+            public_key: None,
         })
         .await,
         Response::Error {

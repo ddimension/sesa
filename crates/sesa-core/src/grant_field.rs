@@ -145,6 +145,7 @@ impl GrantFieldValue {
         };
         self.set("expires", &expires);
         self.set("renew", &format_secs(a.renew_interval_secs));
+        self.set("auth", a.auth.label());
         self.set("output", g.output_mode.as_str());
         match &g.command_pattern {
             Some(c) => self.set("command", c),
@@ -382,6 +383,7 @@ mod tests {
         assert!(text.contains("renew: 1h"));
         assert!(text.contains("host: laptop-av"));
         assert!(text.contains("output: masked"));
+        assert!(text.contains("auth: bearer"));
         assert!(!text.contains("command:"));
         assert!(text.contains(&format!(
             "granted: {} by andre@laptop",

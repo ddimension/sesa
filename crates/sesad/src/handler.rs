@@ -1,6 +1,8 @@
 //! Request dispatch per role.
 
 use std::sync::Arc;
+
+use base64::Engine as _;
 use std::time::Instant;
 
 use sesa_backend::BackendStatus;
@@ -40,6 +42,9 @@ fn handle_of(g: &Grant) -> GrantHandle {
 
 pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request) -> Response {
     tracing::debug!(request = req.type_name(), "request");
+    if matches!(req, Request::Access { .. } | Request::WaitDecision { .. }) {
+        inner.touch_activity();
+    }
     match req {
         // ---- agent ----
         Request::Access {
@@ -108,10 +113,23 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
         }
         // ---- pairing ----
-        Request::PairStart { display_name } => {
+        Request::PairStart {
+            display_name,
+            public_key,
+        } => {
             let name = display_name.trim().chars().take(64).collect::<String>();
             if name.is_empty() {
                 return bad("display name must not be empty");
+            }
+            if let Some(k) = &public_key {
+                let ok = base64::engine::general_purpose::STANDARD
+                    .decode(k)
+                    .ok()
+                    .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                    .and_then(|b| ed25519_dalek::VerifyingKey::from_bytes(&b).ok());
+                if ok.is_none() {
+                    return bad("public_key must be a base64 Ed25519 public key (32 bytes)");
+                }
             }
             if inner.broker.pending_pairings() >= MAX_PENDING_PAIRINGS {
                 return err(ErrorCode::RateLimited, "too many pending pairing requests");
@@ -124,7 +142,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 }
                 lim.insert(conn.caller.uid, Instant::now());
             }
-            let (request_id, code) = inner.submit_pairing(name, conn.caller.clone());
+            let (request_id, code) = inner.submit_pairing(name, public_key, conn.caller.clone());
             Response::PairPending { request_id, code }
         }
         Request::PairWait { request_id } => inner.pair_wait(request_id).await,
@@ -186,6 +204,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         lease_expires_at: a.lease_expires_at,
                         created_at: a.created_at,
                         bindings: a.bindings,
+                        auth: a.auth.label().to_owned(),
                     })
                     .collect(),
             },

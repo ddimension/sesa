@@ -20,6 +20,7 @@ fields: DB_USER=username, DB_PASS=password
 granted: 2026-12-10 14:03 by andre@laptop-av
 expires: unlimited
 renew: 1h
+auth: ed25519
 output: masked
 command: psql *
 last_renew: 2026-12-10 15:02
@@ -36,6 +37,7 @@ status: active
 | `granted` | Time and approver | yes | `2026-12-10 14:03 by andre@laptop-av` |
 | `expires` | Expiry or `unlimited` | yes | `unlimited` |
 | `renew` | Renewal interval | yes | `1h` |
+| `auth` | How the agent authenticates: `ed25519` (proof of possession) or `bearer` (informational; written always) | yes | `ed25519` |
 | `output` | What the agent may see of command output: `masked`, `exit-code-only` or `none` (written always) | yes | `masked` |
 | `command` | Command glob the grant is bound to (`*`, `?`); only present when set | no | `psql *` |
 | `last_renew` | Last renewal (throttled) | no | `2026-12-10 15:02` |

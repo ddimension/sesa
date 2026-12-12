@@ -25,7 +25,25 @@ Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `S
 
 ## Installation (`scripts/install.sh [--ci]`)
 
-Copies `sesa` and `sesad` from `$SESA_RELEASE_ROOT/latest/<platform>/` atomically to `~/bin` (temporary file `.name.tmp.$$`, `chmod 755`, `mv -f`). If `sesad` is running (`pgrep -u "$USER" -x sesad`), only a notice is printed; restart via systemd --user follows later. `sesa-gui` follows with the GUI.
+Usage: `scripts/install.sh [--ci] [--desktop]`. Copies `sesa`, `sesad` and, if present, `sesa-gui` from `$SESA_RELEASE_ROOT/latest/<platform>/` atomically to `~/bin` (temporary file `.name.tmp.$$`, `chmod 755`, `mv -f`). If `sesad` is running (`pgrep -u "$USER" -x sesad`), only a notice is printed; restart via systemd --user follows later. `sesa-gui` is installed as well if it was built (see below).
+
+## GUI build (`scripts/build-gui.sh`)
+
+`crates/sesa-gui` (Tauri v2) is excluded from the root workspace (it needs GTK/WebKit headers) and is built in the container `sesa-build-gui:trixie` (`contrib/build/Dockerfile.gui`, Debian 13, Rust 1.98.1, Node.js, Xvfb). Rationale: [ADR 0006](adr/0006-gui-build-container.md); usage: [gui.md](gui.md). Requires Docker.
+
+```bash
+scripts/build-gui.sh [--release|--debug] [--ci] [--smoke]
+scripts/build.sh --with-gui [--release|--debug] [--ci]   # main workspace + GUI in one release folder
+```
+
+- The image is built when missing or when the Dockerfile changed (label with its hash). The container runs as the host uid:gid, mounts the project at the same path and `$SESA_RELEASE_ROOT`; `HOME=/tmp`.
+- Caches below `$SESA_RELEASE_ROOT/cache`: `target-gui` (GUI Cargo target, separate from `target`), `cargo-home` (registry/git), `npm`, `gui-node_modules` (bind-mounted onto `crates/sesa-gui/ui/node_modules`, which stays an empty gitignored directory in the project).
+- Steps: `npm ci` (lock file `ui/package-lock.json` is committed) and frontend build; with `--debug` additionally `svelte-check`, `vitest`, `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test`; then `cargo build -p sesa-gui` (release: `--release`; the `custom-protocol` feature embeds the frontend). `Cargo.lock` of the GUI crate is committed and used with `--locked`.
+- The binary is copied to `<version>/<platform>/sesa-gui` and added to `SHA256SUMS`; `latest` is only updated when the folder also contains `sesa` and `sesad` (use `build.sh --with-gui`). Cleanup (`clean.sh`) also removes `incremental/` of `target-gui`.
+- `--smoke`: starts the GUI headless under Xvfb against a mock `sesad` (`scripts/gui-smoke.sh`), creates a pairing request with `sesa pair` and checks that the GUI connected and noticed it.
+- The binary needs the host runtime libraries `libwebkit2gtk-4.1`, `libgtk-3`, `libayatana-appindicator3`, `librsvg` (check with `ldd`). `sesa-gui --version` works without a display.
+
+Desktop integration: `scripts/install.sh --desktop` additionally installs `contrib/desktop/sesa-gui.desktop` (with an absolute `Exec=` path) to `~/.local/share/applications/` and `contrib/desktop/icons/sesa.svg` to `~/.local/share/icons/hicolor/scalable/apps/` (`$XDG_DATA_HOME` honoured); without the flag nothing is written there. Autostart on login: toggle **Start sesa-gui in the tray when I log in** in the GUI settings (writes/removes `~/.config/autostart/sesa-gui.desktop`, `Exec=<sesa-gui path> --background`) or copy `contrib/desktop/sesa-gui.desktop` there yourself. The entry starts `sesa-gui --background` (tray only). Daemon autostart: [systemd user unit](#systemd-user-unit); without it the GUI offers "Start sesad".
 
 ## Quality checks
 
@@ -40,19 +58,22 @@ Open: `cargo-deny`, `cargo-about`, `cargo audit` (not installed, phase 0).
 
 ```
 sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]
+sesad --version | -h | --help
 ```
 
 - `--config`: default `$XDG_CONFIG_HOME/sesa/config.toml`; a missing file means no accounts (with `--mock`: one built-in mock account `mock`).
 - `--state-dir`, `--socket`: override `[paths]` and the XDG defaults (`$XDG_STATE_HOME/sesa/`, `$XDG_RUNTIME_DIR/sesa/sesad.sock`).
 - `--mock`: in-memory mock backend with demo items (`demo-login`, `org-item`, `readonly-item`; master password `mock-master-password`). Without `--mock`, `sesad` uses the real Vaultwarden backend (`SdkFactory` -> `sesa-backend-sdk`, cargo feature `sdk`, on by default); accounts start locked and are unlocked with `sesa login`.
 - `--foreground`: the only mode in Phase 1 (accepted for forward compatibility). Log level via `RUST_LOG=error|warn|info|debug` (default `info`).
+- Auto-lock (Linux, `[lock]` in `config.toml`): `on_screen_lock = true` (logind `Lock`/`LockedHint`, GNOME/freedesktop/KDE screen saver `ActiveChanged(true)`), `on_sleep = true` (`PrepareForSleep(true)`), `idle_lock_secs = 0` (`0` = off; lock after that many seconds without an access). The daemon locks all accounts (backends zeroize their keys), audits `locked` with the cause and pushes `lock_state_changed`. Grants stay valid; unlock again with `sesa login`. Without D-Bus (headless, no session bus) the daemon logs one warning and continues without screen-lock/sleep locking; the idle lock still works. Changes apply on `SIGHUP`.
+- Agent keys: `sesa pair` stores Ed25519 agent keys in `$XDG_CONFIG_HOME/sesa/agents/<name>.key` (directory 0700, files 0600; back up or delete like any private key; deleting the file makes the agent unusable until re-paired, `sesa agents remove` revokes it server side).
 - Signals: `SIGTERM`/`SIGINT` lock all accounts, remove the socket and exit; `SIGHUP` reloads `config.toml`.
 
 State directory (mode 0700):
 
 | File | Content |
 |---|---|
-| `sesa.db` | SQLite: agents (token hash), grants, mirror state, metadata. No secret values. |
+| `sesa.db` | SQLite: agents (token hash for bearer agents only; key-paired agents have none), grants, mirror state, metadata. No secret values. |
 | `audit.jsonl` | append-only audit log, one JSON event per line (no values) |
 | `devices/<account>.json` | written by the SDK backend (0600, dir 0700): stable device id and, after a TOTP login, the two-factor remember token (plain text, see the [threat model](security/threat-model.md)). Delete to forget the device (the next login asks for TOTP again). |
 | `approver.key` | approver secret: 32 random bytes, base64url, mode 0600, created on first start. Local clients (CLI, GUI) authenticate as approver by reading this file (`sesad::approver::read`, which refuses group/other-accessible files). Delete it and restart to rotate. |

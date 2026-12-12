@@ -46,6 +46,14 @@ pub struct H {
 
 impl H {
     pub async fn start(config_toml: &str, factory: MockFactory) -> Self {
+        Self::start_src(config_toml, factory, None).await
+    }
+
+    pub async fn start_src(
+        config_toml: &str,
+        factory: MockFactory,
+        source: Option<Arc<dyn sesad::session_watch::EventSource>>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
         std::fs::write(&config_path, config_toml).unwrap();
@@ -61,6 +69,7 @@ impl H {
         opts.config_path = Some(config_path.clone());
         opts.pairing_min_interval = Duration::ZERO;
         opts.login_timeout = Duration::from_secs(5);
+        opts.session_source = source;
         let daemon = Daemon::start(opts).await.unwrap();
         Self {
             daemon,
@@ -121,6 +130,7 @@ impl H {
         let Response::PairPending { request_id, .. } = p
             .call(Request::PairStart {
                 display_name: name.into(),
+                public_key: None,
             })
             .await
         else {
@@ -132,7 +142,7 @@ impl H {
         let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
             panic!("pair_wait")
         };
-        let token = token.expose().to_owned();
+        let token = token.unwrap().expose().to_owned();
         let (c, reply) = self.connect_agent(&token).await;
         assert!(matches!(
             reply,
@@ -145,6 +155,9 @@ impl H {
     }
 }
 
+/// Answers an Ed25519 challenge: challenge bytes -> base64 signature.
+pub type Prover<'a> = &'a dyn Fn(&[u8]) -> String;
+
 pub struct Client {
     wr: OwnedWriteHalf,
     resp: mpsc::UnboundedReceiver<ResponseEnvelope>,
@@ -155,19 +168,41 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(sock: &std::path::Path, auth: ClientAuth) -> (Self, HelloReply) {
+        Self::connect_with(sock, PROTOCOL_VERSION, auth, None).await
+    }
+
+    /// Connects with an explicit protocol version; `proof` answers an Ed25519 challenge
+    /// (challenge bytes -> base64 signature).
+    pub async fn connect_with(
+        sock: &std::path::Path,
+        version: u32,
+        auth: ClientAuth,
+        proof: Option<Prover<'_>>,
+    ) -> (Self, HelloReply) {
         let s = UnixStream::connect(sock).await.unwrap();
         let (mut rd, mut wr) = s.into_split();
         write_frame(
             &mut wr,
             &ClientHello {
-                version: PROTOCOL_VERSION,
+                version,
                 client: ClientKind::Cli,
                 auth,
             },
         )
         .await
         .unwrap();
-        let reply: HelloReply = read_frame(&mut rd).await.unwrap();
+        let mut reply: HelloReply = read_frame(&mut rd).await.unwrap();
+        if let HelloReply::Challenge { challenge } = &reply {
+            use base64::Engine as _;
+            let ch = base64::engine::general_purpose::STANDARD
+                .decode(challenge)
+                .unwrap();
+            let signature = proof.expect("challenge but no proof")(&ch);
+            write_frame(&mut wr, &ClientProof { signature })
+                .await
+                .unwrap();
+            reply = read_frame(&mut rd).await.unwrap();
+        }
         let (rtx, resp) = mpsc::unbounded_channel();
         let (etx, ev) = mpsc::unbounded_channel();
         tokio::spawn(async move {

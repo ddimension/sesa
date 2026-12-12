@@ -3,33 +3,18 @@
 use std::time::Duration;
 
 use dialoguer::{Confirm, Input, Select};
-use sesa_client::Client;
-use sesa_client::proto::ClientKind;
+use sesa_client::config_edit::{ConfigFile, reload_daemon};
+use sesa_client::conntest::{self as probe, Probe, normalize_url, suggest_id};
 use sesa_core::config::AuthMethod;
 
 use super::approver::do_login;
 use super::print_json;
 use crate::cli::{AccountCmd, AuthArg, ServerCmd, SsoMode};
-use crate::confedit::ConfigFile;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
-use crate::probe::{self, Probe, normalize_url, suggest_id};
 
-/// Sends SIGHUP to a running daemon. The pid comes from the peer credentials of a (pairing role)
-/// connection, which needs no approver key. Returns a human-readable note.
 async fn reload(ctx: &Ctx) -> String {
-    match Client::connect_pairing(&ctx.paths.socket, "sesa-config-reload", ClientKind::Cli).await {
-        Ok(c) => match c.reload_daemon() {
-            Ok(()) => format!(
-                "sent SIGHUP to sesad (pid {}); it reloads the configuration",
-                c.daemon_pid().unwrap_or(0)
-            ),
-            Err(e) => {
-                format!("could not signal sesad: {e}; reload it manually (`pkill -HUP sesad`)")
-            }
-        },
-        Err(_) => "sesad is not running; the change applies when it starts".into(),
-    }
+    reload_daemon(&ctx.paths.socket).await
 }
 
 fn done(ctx: &Ctx, what: &str, note: &str) -> Res<u8> {

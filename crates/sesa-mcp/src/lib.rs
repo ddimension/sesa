@@ -38,6 +38,10 @@ pub struct McpOptions {
     pub socket: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
+    /// Agent name (Ed25519 key `<config dir>/agents/NAME.key`).
+    pub agent: Option<String>,
+    /// Ed25519 key file.
+    pub key_file: Option<PathBuf>,
 }
 
 /// Runs the server on stdin/stdout until EOF.
@@ -140,6 +144,7 @@ mod tests {
             socket: Some("/nonexistent/sesa.sock".into()),
             config: Some("/nonexistent/config.toml".into()),
             token_file: Some("/nonexistent/token".into()),
+            ..Default::default()
         };
         serve(opts, input.as_bytes(), w).await.unwrap();
         let mut s = String::new();

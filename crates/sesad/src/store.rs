@@ -125,7 +125,7 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET token_hash = ?2, data = ?3",
             params![
                 a.id.to_string(),
-                a.token_hash.as_hex(),
+                a.token_hash.as_ref().map_or("", |h| h.as_hex()),
                 serde_json::to_string(a)?
             ],
         )?;

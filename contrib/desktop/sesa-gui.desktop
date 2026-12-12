@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=sesa
+GenericName=Secret approval
+Comment=Approve AI agent access to Vaultwarden items (tray, notifications)
+# Starts in the tray without opening the dashboard (also usable as autostart entry); `scripts/install.sh --desktop`
+# installs this file with an absolute Exec path together with the icon contrib/desktop/icons/sesa.svg.
+Exec=sesa-gui --background
+Icon=sesa
+Terminal=false
+Categories=Utility;Security;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

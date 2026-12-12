@@ -1,0 +1,495 @@
+//! Pure logic of the GUI backend (no Tauri types): decision input validation, mapping helpers
+//! for the editor, tooltip texts, reconnect backoff and the pending queue. Unit tested.
+
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use sesa_client::DecideParams;
+use sesa_client::ItemSummary;
+use sesa_client::proto::{ListedItem, PendingApproval, PendingKind};
+use sesa_core::duration::{GrantDuration, check_renew};
+use sesa_core::ids::RequestId;
+use sesa_core::item_ref::ItemKey;
+use sesa_core::mapping::{EnvName, Mapping, MappingEntry, env_slug, suggest_mapping};
+use sesa_core::model::OutputMode;
+use sesa_core::policy::ApprovalReason;
+use sesa_core::selector::FieldSelector;
+
+/// Note the daemon requires when approving a re-prompt item.
+pub const REPROMPT_NOTE: &str = "reprompt-confirmed";
+
+/// Decision as sent by the frontend. The frontend never sends the daemon's `note`; the
+/// re-prompt confirmation is derived here from `reprompt_name`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DecideInput {
+    pub request_id: RequestId,
+    pub approve: bool,
+    /// `once`, `15m`, `1h`, `8h`, `1d`, `7d`, `30d` or `unlimited`.
+    #[serde(default)]
+    pub duration: Option<String>,
+    /// Must be true for `unlimited`.
+    #[serde(default)]
+    pub confirm_unlimited: bool,
+    #[serde(default)]
+    pub renew_secs: Option<u64>,
+    /// Edited mapping (`TARGET=selector,...`); `None` keeps the request's mapping.
+    #[serde(default)]
+    pub mapping: Option<String>,
+    #[serde(default)]
+    pub output_mode: Option<OutputMode>,
+    /// Glob over the command line; empty or `None` = any command.
+    #[serde(default)]
+    pub command_pattern: Option<String>,
+    /// Item name typed by the user (re-prompt items).
+    #[serde(default)]
+    pub reprompt_name: Option<String>,
+}
+
+impl DecideInput {
+    /// Validates the input and builds the client parameters (without the re-prompt note, see
+    /// [`check_reprompt`]). A denial ignores everything but the request id.
+    pub fn into_params(self) -> Result<DecideParams, String> {
+        if !self.approve {
+            return Ok(DecideParams::deny(self.request_id));
+        }
+        let mut d = DecideParams::deny(self.request_id);
+        d.approve = true;
+        if let Some(s) = self.duration.as_deref() {
+            let dur = GrantDuration::from_str(s).map_err(|e| e.to_string())?;
+            if dur == GrantDuration::Unlimited && !self.confirm_unlimited {
+                return Err("unlimited access needs an explicit confirmation".into());
+            }
+            d.duration = dur;
+        }
+        d.renew_secs = self
+            .renew_secs
+            .map(|s| check_renew(s).map_err(|e| e.to_string()))
+            .transpose()?;
+        d.mapping = match self.mapping.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(m) => Some(Mapping::from_str(m).map_err(|e| e.to_string())?.to_string()),
+        };
+        d.output_mode = self.output_mode;
+        d.command_pattern = self
+            .command_pattern
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        Ok(d)
+    }
+}
+
+/// Finds the vault item a pending access request refers to (same matching as `sesa approve`).
+pub fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a ListedItem> {
+    let PendingKind::Access {
+        item, item_display, ..
+    } = &p.kind
+    else {
+        return None;
+    };
+    items.iter().find(|li| {
+        let key = match &item.item {
+            ItemKey::Id(u) => li.item.id == *u,
+            ItemKey::Name(n) => {
+                li.item.name == *n || item_display.as_deref() == Some(li.item.name.as_str())
+            }
+        };
+        key && item.account.as_ref().is_none_or(|a| a == &li.account)
+    })
+}
+
+/// Re-prompt rule: approving a re-prompt item requires typing its exact name. Returns the
+/// note to send (`reprompt-confirmed`) or `None` if no confirmation is needed.
+pub fn check_reprompt(
+    item: Option<&ListedItem>,
+    typed: Option<&str>,
+) -> Result<Option<String>, String> {
+    match item.filter(|i| i.item.reprompt) {
+        None => Ok(None),
+        Some(li) if typed == Some(li.item.name.as_str()) => Ok(Some(REPROMPT_NOTE.to_owned())),
+        Some(_) => Err("type the item name to approve a re-prompt item".into()),
+    }
+}
+
+/// True if approving this request only renews the lease (no grant parameters apply).
+pub fn is_renewal(p: &PendingApproval) -> bool {
+    matches!(
+        &p.kind,
+        PendingKind::Access {
+            why: ApprovalReason::LeaseExpired,
+            ..
+        }
+    )
+}
+
+/// One mapping line for the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapEntry {
+    pub target: String,
+    pub selector: String,
+}
+
+fn to_entries(m: &Mapping) -> Vec<MapEntry> {
+    m.entries()
+        .iter()
+        .map(|e| MapEntry {
+            target: e.target.to_string(),
+            selector: e.selector.to_string(),
+        })
+        .collect()
+}
+
+/// Parses a mapping string into editor entries.
+pub fn mapping_parse(mapping: &str, prefix: Option<&str>) -> Result<Vec<MapEntry>, String> {
+    let p = prefix.map(env_slug);
+    Mapping::parse_with_prefix(mapping, p.as_deref())
+        .map(|m| to_entries(&m))
+        .map_err(|e| e.to_string())
+}
+
+/// Validates editor entries (target names, selectors, duplicates, `agent_*`) and returns the
+/// canonical mapping string.
+pub fn mapping_build(entries: &[MapEntry]) -> Result<String, String> {
+    if entries.is_empty() {
+        return Err("select at least one field".into());
+    }
+    let mut out = Vec::new();
+    for e in entries {
+        let target = EnvName::new(e.target.trim()).map_err(|er| er.to_string())?;
+        let selector = FieldSelector::from_str(&e.selector).map_err(|er| er.to_string())?;
+        out.push(MappingEntry { target, selector });
+    }
+    let m = Mapping::new(out).map_err(|e| e.to_string())?;
+    if m.touches_agent_field() {
+        return Err("agent_* fields cannot be granted".into());
+    }
+    Ok(m.to_string())
+}
+
+/// Suggests targets by convention (shared with the CLI field picker).
+pub fn mapping_suggest(prefix: &str, selectors: &[String]) -> Result<Vec<MapEntry>, String> {
+    let sels = selectors
+        .iter()
+        .map(|s| FieldSelector::from_str(s).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(suggest_mapping(&env_slug(prefix), &sels)
+        .map(|m| to_entries(&m))
+        .unwrap_or_default())
+}
+
+/// Selectable selectors of an item (no `*`, no `agent_*`).
+pub fn selectable(item: &ItemSummary) -> Vec<String> {
+    item.fields
+        .iter()
+        .map(|f| &f.selector)
+        .filter(|s| **s != FieldSelector::All && !s.touches_agent_field())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Tray tooltip.
+pub fn tooltip(pending: usize, connected: bool) -> String {
+    if !connected {
+        "sesa: daemon not running".into()
+    } else if pending == 0 {
+        "sesa: no pending approvals".into()
+    } else {
+        format!("sesa: {pending} pending approval{}", plural(pending))
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// Label of the tray menu entry.
+pub fn pending_label(pending: usize) -> String {
+    format!("Pending approvals ({pending})")
+}
+
+/// Notification text for a new request (`<agent> requests <item>`); control characters of
+/// agent-supplied strings are replaced.
+pub fn notification_text(p: &PendingApproval) -> (String, String) {
+    let agent = clean(&p.agent_name);
+    match &p.kind {
+        PendingKind::Access {
+            item, item_display, ..
+        } => {
+            let name = item_display.clone().unwrap_or_else(|| item.to_string());
+            (
+                "sesa approval request".into(),
+                format!("{agent} requests {}", clean(&name)),
+            )
+        }
+        PendingKind::Pairing { code } => (
+            "sesa pairing request".into(),
+            format!("{agent} wants to pair (code {})", clean(code)),
+        ),
+    }
+}
+
+/// Replaces control characters in agent-supplied strings.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// Reconnect delay: 1 s, 2 s, 4 s, 8 s, then 10 s.
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs((1u64 << attempt.min(3)).min(10))
+}
+
+/// Pending requests in arrival order, without duplicates.
+#[derive(Debug, Default)]
+pub struct PendingQueue(Vec<PendingApproval>);
+
+impl PendingQueue {
+    /// Adds a request; false if it is already queued.
+    pub fn push(&mut self, p: PendingApproval) -> bool {
+        if self.0.iter().any(|x| x.id == p.id) {
+            return false;
+        }
+        self.0.push(p);
+        true
+    }
+
+    pub fn remove(&mut self, id: RequestId) -> bool {
+        let n = self.0.len();
+        self.0.retain(|p| p.id != id);
+        self.0.len() != n
+    }
+
+    /// Replaces the content with the daemon's list; returns the requests that are new.
+    pub fn replace(&mut self, list: Vec<PendingApproval>) -> Vec<PendingApproval> {
+        let new = list
+            .iter()
+            .filter(|p| !self.0.iter().any(|x| x.id == p.id))
+            .cloned()
+            .collect();
+        self.0 = list;
+        new
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn to_vec(&self) -> Vec<PendingApproval> {
+        self.0.clone()
+    }
+}
+
+/// Locates `sesad`: `~/bin/sesad` first, then `PATH`.
+pub fn find_sesad(home: Option<&str>, path: Option<&str>) -> Option<PathBuf> {
+    let exe = |p: &PathBuf| p.is_file();
+    if let Some(h) = home {
+        let p = PathBuf::from(h).join("bin/sesad");
+        if exe(&p) {
+            return Some(p);
+        }
+    }
+    path?
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| PathBuf::from(d).join("sesad"))
+        .find(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use sesa_core::ids::AgentId;
+    use sesa_core::model::{AccessMode, CallerContext};
+
+    fn pending(why: ApprovalReason) -> PendingApproval {
+        PendingApproval {
+            id: RequestId::new(),
+            agent_name: "ag\x1b[2Jent".into(),
+            caller: CallerContext {
+                pid: 1,
+                uid: 1,
+                exe: None,
+                cwd: None,
+                anchor_exe: None,
+                anchor_label: None,
+                host: None,
+                remote: false,
+            },
+            created_at: Utc::now(),
+            expires_at: Utc::now(),
+            kind: PendingKind::Access {
+                agent_id: AgentId::new(),
+                item: "demo-login".parse().unwrap(),
+                item_display: Some("demo-login".into()),
+                mapping: "DB_PASS=password".parse().unwrap(),
+                reason: "r".into(),
+                mode: AccessMode::Exec,
+                why,
+                command: None,
+            },
+        }
+    }
+
+    fn input(approve: bool) -> DecideInput {
+        DecideInput {
+            request_id: RequestId::new(),
+            approve,
+            duration: Some("1h".into()),
+            confirm_unlimited: false,
+            renew_secs: Some(3600),
+            mapping: None,
+            output_mode: Some(OutputMode::ExitCodeOnly),
+            command_pattern: Some("  psql *  ".into()),
+            reprompt_name: None,
+        }
+    }
+
+    #[test]
+    fn decide_input_validation() {
+        let d = input(true).into_params().unwrap();
+        assert!(d.approve);
+        assert_eq!(d.duration, GrantDuration::For(3600));
+        assert_eq!(d.renew_secs, Some(3600));
+        assert_eq!(d.output_mode, Some(OutputMode::ExitCodeOnly));
+        assert_eq!(d.command_pattern.as_deref(), Some("psql *"));
+
+        let mut i = input(true);
+        i.duration = Some("unlimited".into());
+        assert!(i.clone().into_params().is_err());
+        i.confirm_unlimited = true;
+        assert_eq!(i.into_params().unwrap().duration, GrantDuration::Unlimited);
+
+        let mut i = input(true);
+        i.renew_secs = Some(5);
+        assert!(i.into_params().is_err());
+        let mut i = input(true);
+        i.duration = Some("soon".into());
+        assert!(i.into_params().is_err());
+        let mut i = input(true);
+        i.mapping = Some("A=password,A=username".into());
+        assert!(i.into_params().is_err());
+        let mut i = input(true);
+        i.command_pattern = Some(" ".into());
+        i.mapping = Some("U=username".into());
+        let d = i.into_params().unwrap();
+        assert_eq!(d.command_pattern, None);
+        assert_eq!(d.mapping.as_deref(), Some("U=username"));
+
+        let d = input(false).into_params().unwrap();
+        assert!(!d.approve && d.mapping.is_none() && d.output_mode.is_none());
+    }
+
+    #[test]
+    fn mapping_roundtrip_and_validation() {
+        let e = mapping_parse("DB_USER=username,DB_PASS=password", None).unwrap();
+        assert_eq!(e.len(), 2);
+        assert_eq!(
+            mapping_build(&e).unwrap(),
+            "DB_USER=username, DB_PASS=password"
+        );
+        let mut bad = e.clone();
+        bad[0].target = "1x".into();
+        assert!(mapping_build(&bad).is_err());
+        bad[0].target = "DB_PASS".into();
+        assert!(mapping_build(&bad).is_err(), "duplicate target");
+        assert!(mapping_build(&[]).is_err());
+        let agent = [MapEntry {
+            target: "X".into(),
+            selector: "field:agent_foo".into(),
+        }];
+        assert!(mapping_build(&agent).is_err());
+    }
+
+    #[test]
+    fn suggestions_follow_convention() {
+        let s = mapping_suggest(
+            "prod db",
+            &["username".into(), "password".into(), "totp".into()],
+        )
+        .unwrap();
+        let t: Vec<_> = s.iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(t, ["PROD_DB_USER", "PROD_DB_PASS", "PROD_DB_TOTP"]);
+        assert!(mapping_suggest("x", &["bogus!".into()]).is_err());
+    }
+
+    #[test]
+    fn reprompt_requires_exact_name() {
+        use sesa_client::ItemSummary;
+        use sesa_core::item_ref::VaultScope;
+        let li = ListedItem {
+            account: sesa_core::ids::AccountId::new("alice"),
+            item: ItemSummary {
+                id: uuid::Uuid::nil(),
+                name: "Prod DB".into(),
+                scope: VaultScope::Personal,
+                kind: sesa_backend::ItemKind::Login,
+                fields: vec![],
+                reprompt: true,
+                writable: true,
+                revision: Utc::now(),
+            },
+        };
+        assert!(check_reprompt(Some(&li), None).is_err());
+        assert!(check_reprompt(Some(&li), Some("prod db")).is_err());
+        assert_eq!(
+            check_reprompt(Some(&li), Some("Prod DB"))
+                .unwrap()
+                .as_deref(),
+            Some(REPROMPT_NOTE)
+        );
+        assert_eq!(check_reprompt(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn texts_and_queue() {
+        assert_eq!(tooltip(0, false), "sesa: daemon not running");
+        assert_eq!(tooltip(0, true), "sesa: no pending approvals");
+        assert_eq!(tooltip(1, true), "sesa: 1 pending approval");
+        assert_eq!(tooltip(3, true), "sesa: 3 pending approvals");
+        assert_eq!(pending_label(2), "Pending approvals (2)");
+        let p = pending(ApprovalReason::NoGrant);
+        let (_, body) = notification_text(&p);
+        assert_eq!(body, "ag?[2Jent requests demo-login");
+        assert!(!is_renewal(&p));
+        assert!(is_renewal(&pending(ApprovalReason::LeaseExpired)));
+
+        let mut q = PendingQueue::default();
+        assert!(q.push(p.clone()));
+        assert!(!q.push(p.clone()));
+        assert_eq!(q.len(), 1);
+        let p2 = pending(ApprovalReason::NoGrant);
+        let new = q.replace(vec![p.clone(), p2.clone()]);
+        assert_eq!(new.len(), 1);
+        assert!(q.remove(p.id) && !q.remove(p.id));
+        assert_eq!(q.to_vec(), vec![p2]);
+    }
+
+    #[test]
+    fn backoff_is_capped() {
+        let v: Vec<_> = (0..6).map(|a| backoff(a).as_secs()).collect();
+        assert_eq!(v, [1, 2, 4, 8, 8, 8]);
+    }
+
+    #[test]
+    fn sesad_lookup() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("sesad");
+        std::fs::write(&bin, b"").unwrap();
+        assert_eq!(
+            find_sesad(None, Some(&format!("/nonexistent:{}", d.path().display()))),
+            Some(bin)
+        );
+        assert_eq!(find_sesad(Some("/nonexistent"), None), None);
+    }
+}

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Build with cache reuse, output under $SESA_RELEASE_ROOT, and cleanup.
-# Usage: scripts/build.sh [--release|--debug] [--ci]
+# Usage: scripts/build.sh [--release|--debug] [--ci] [--with-gui]
+#   --with-gui  also builds sesa-gui in the build container (scripts/build-gui.sh, needs docker)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 PROFILE=release
 CI=0
+WITH_GUI=0
 for arg in "$@"; do
   case "$arg" in
     --release) PROFILE=release ;;
     --debug) PROFILE=debug ;;
     --ci) CI=1 ;;
-    -h | --help) sed -n '2,3p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --with-gui) WITH_GUI=1 ;;
+    -h | --help) sed -n '2,4p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -60,6 +63,12 @@ for bin in sesa sesad; do
   mv -f "$DEST/.$bin.tmp.$$" "$DEST/$bin"
 done
 (cd "$DEST" && sha256sum sesa sesad > SHA256SUMS)
+
+if [ "$WITH_GUI" -eq 1 ]; then
+  GUI_ARGS=("--$PROFILE" --embedded)
+  [ "$CI" -eq 1 ] && GUI_ARGS+=(--ci)
+  "$SCRIPT_DIR/build-gui.sh" "${GUI_ARGS[@]}" >&2 || fail "GUI build failed"
+fi
 
 info "Setting symlink latest"
 ln -sfn "$FULL_VERSION" "$SESA_RELEASE_ROOT/.latest.tmp.$$"

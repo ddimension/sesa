@@ -44,6 +44,7 @@ impl Env {
             Arc::new(MockFactory::new().unlocked()),
         );
         opts.pairing_min_interval = Duration::ZERO;
+        opts.session_source = None;
         Self {
             daemon: Daemon::start(opts).await.unwrap(),
             dir,
@@ -122,6 +123,48 @@ fn text(b: &[u8]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pair_with_key_by_default_and_use_via_agent() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::start().await;
+    let mut pair: Child = env
+        .cmd(&["pair", "--name", "keyed"])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.approve_next(&["--renew", "1h"]).await;
+    assert!(
+        tokio::task::spawn_blocking(move || pair.wait().unwrap())
+            .await
+            .unwrap()
+            .success()
+    );
+    let key = env.dir.path().join("config/sesa/agents/keyed.key");
+    assert_eq!(
+        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!env.dir.path().join("config/sesa/token").exists());
+    // pairing again with the same name refuses to overwrite the key
+    let o = env.out(&["pair", "--name", "keyed"]).await;
+    assert!(!o.status.success());
+    // no bearer token exists for this agent: use the key via --agent, --key-file and SESA_AGENT
+    let o = env.out(&["my-grants", "--agent", "keyed"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = env
+        .out(&["my-grants", "--key-file", key.to_str().unwrap()])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let mut c = env.cmd(&["my-grants"]);
+    c.env("SESA_AGENT", "keyed");
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = env.out(&["my-grants", "--agent", "nobody"]).await;
+    assert!(!o.status.success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pair_approve_run_masks_and_propagates_exit_code() {
     let env = Env::start().await;
     let token = env.token();
@@ -129,7 +172,7 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
 
     // pair: waits for approval
     let mut pair: Child = env
-        .cmd(&["pair", "--name", "cli-test", "--token-file", &t])
+        .cmd(&["pair", "--name", "cli-test", "--bearer", "--token-file", &t])
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -610,7 +653,7 @@ impl Mcp {
 async fn paired(env: &Env) -> String {
     let t = env.token().to_str().unwrap().to_owned();
     let mut pair: Child = env
-        .cmd(&["pair", "--name", "mcp-test", "--token-file", &t])
+        .cmd(&["pair", "--name", "mcp-test", "--bearer", "--token-file", &t])
         .stderr(Stdio::null())
         .spawn()
         .unwrap();

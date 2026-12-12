@@ -11,7 +11,7 @@ use sesa_core::model::{AccessMode, OutputMode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::masker::Masker;
-use crate::{AccessOutcome, AccessParams, Client, ENV_TOKEN, ENV_TOKEN_FILE};
+use crate::{AccessOutcome, AccessParams, Client, ENV_AGENT, ENV_TOKEN, ENV_TOKEN_FILE};
 
 /// Default cap per captured stream.
 pub const DEFAULT_MAX_OUTPUT: usize = 32 * 1024;
@@ -59,7 +59,7 @@ pub struct ExecSpec {
     pub reason: String,
     pub command: ExecCommand,
     pub cwd: Option<PathBuf>,
-    /// Remove `SESA_TOKEN` / `SESA_TOKEN_FILE` from the child environment.
+    /// Remove `SESA_TOKEN` / `SESA_TOKEN_FILE` / `SESA_AGENT` from the child environment.
     pub env_clear_tokens: bool,
     /// Kill the command (process group) after this long.
     pub timeout: Option<Duration>,
@@ -191,7 +191,9 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
         cmd.current_dir(d);
     }
     if spec.env_clear_tokens {
-        cmd.env_remove(ENV_TOKEN).env_remove(ENV_TOKEN_FILE);
+        cmd.env_remove(ENV_TOKEN)
+            .env_remove(ENV_TOKEN_FILE)
+            .env_remove(ENV_AGENT);
     }
     (cmd, name)
 }

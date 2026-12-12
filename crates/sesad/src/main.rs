@@ -16,8 +16,7 @@ struct Cli {
     mock: bool,
 }
 
-const USAGE: &str =
-    "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]";
+const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]\n       sesad --version | -h | --help";
 
 fn parse_args() -> Result<Cli, String> {
     let mut cli = Cli::default();
@@ -30,6 +29,10 @@ fn parse_args() -> Result<Cli, String> {
             "--socket" => cli.socket = Some(val("--socket")?.into()),
             "--mock" => cli.mock = true,
             "--foreground" => {} // the only mode in Phase 1
+            "-V" | "--version" => {
+                println!("sesad {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);

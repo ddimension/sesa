@@ -39,8 +39,8 @@ The mock (`sesa_backend::mock`, feature `mock`) offers `MockBackend` with `MockI
 
 ## Protocol (sesa-ipc `proto`)
 
-Framing: `u32` big-endian length + JSON, maximum 1 MiB. `PROTOCOL_VERSION = 1`.
-Handshake: `ClientHello { version, client: cli|mcp|gui|web|relay, auth: agent_token{token} | approver{secret} | pairing{display_name} }` answered by `HelloReply: accepted{version, role} | rejected{code, message}`; role is `agent{agent_id}`, `approver` or `pairing`.
+Framing: `u32` big-endian length + JSON, maximum 1 MiB. `PROTOCOL_VERSION = 2` (the daemon accepts 1 and 2; version 2 adds the Ed25519 handshake).
+Handshake: `ClientHello { version, client: cli|mcp|gui|web|relay, auth: agent_token{token} | approver{secret} | pairing{display_name} | ed25519{agent_id} }` answered by `HelloReply: accepted{version, role} | rejected{code, message} | challenge{challenge}`; for `ed25519` (v2 only) the server sends `challenge{challenge: base64 of 32 random bytes}`, the client answers with the frame `ClientProof{signature: base64}` over `"sesa-auth-v1" || challenge || socket inode (u64 BE)`, then the server sends `accepted` or `rejected{unauthorized}` (see [agent-auth.md](../agent-auth.md)); role is `agent{agent_id}`, `approver` or `pairing`.
 After that: `RequestEnvelope { id, body }` from the client; the server sends `ServerMessage`: `response{id, body}` or `event{...}`.
 Secrets cross the wire as `SecretValue` (the only serializer of secret strings; `Debug` is redacted).
 
@@ -50,14 +50,14 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 | `wait_decision{request_id}` | agent | as `access` |
 | `renew` | agent | `renewed{lease_expires_at}` |
 | `list_grants` | agent | `grants{grants[GrantHandle]}` (no values; handle: `grant_id, item, item_name, targets, mapping, expires_at, once, status, output_mode, command_pattern, lease_expires_at`) |
-| `pair_start{display_name}` | pairing | `pair_pending{request_id, code}` |
-| `pair_wait{request_id}` | pairing | `paired{agent_id, token}` or `access_denied` |
+| `pair_start{display_name, public_key?}` | pairing | `pair_pending{request_id, code}` (`public_key`: base64 Ed25519, optional, `#[serde(default)]`) |
+| `pair_wait{request_id}` | pairing | `paired{agent_id, token?}` (`token` is absent for key pairings) or `access_denied` |
 | `status` | approver | `status{accounts[{account, instance, status}]}` |
 | `login_start{account}`, `login_input{session, value}` | approver | `login_prompt{session, kind: master_password\|totp\|open_browser{url}\|done\|failed{message}}` |
 | `lock{account?}` | approver | `ok` |
 | `list_pending` | approver | `pending{requests[PendingApproval]}` |
 | `decide{request_id, approve, duration, renew_secs?, mapping?, bindings?, note?, output_mode?, command_pattern?}` | approver | `ok` |
-| `list_agents`, `remove_agent`, `set_renew_interval` | approver | `agents{...}` / `ok` |
+| `list_agents`, `remove_agent`, `set_renew_interval` | approver | `agents{...}` / `ok` (`AgentInfo`: id, display_name, renew_interval_secs, lease_expires_at, created_at, bindings, `auth` = `bearer`\|`ed25519`, `#[serde(default)]`) |
 | `list_all_grants`, `revoke{grant_id}` | approver | `all_grants{...}` / `ok` |
 | `list_items{account?}` | approver | `items{items[{account, item: ItemSummary}]}` |
 | `audit_tail{n}` | approver | `audit{events}` |
@@ -134,7 +134,7 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 ## Clarifications from P1.3 (sesad)
 
 - The daemon holds `Arc<dyn VaultBackend>` per account (created by a `BackendFactory`), not `Box`.
-- Handshake: agent token (hash compared in constant time), approver secret (`state_dir/approver.key`), pairing role (only `pair_start`/`pair_wait`; max 5 pending pairings, one new request per 2 s per uid, otherwise `error{rate_limited}`). Peers with a different uid are dropped before the handshake. A request not allowed for the role yields `error{forbidden}`.
+- Handshake: Ed25519 challenge-response (fresh 32-byte challenge per connection, verification with the stored public key), agent token (hash compared in constant time), approver secret (`state_dir/approver.key`), pairing role (only `pair_start`/`pair_wait`; max 5 pending pairings, one new request per 2 s per uid, otherwise `error{rate_limited}`). Peers with a different uid are dropped before the handshake. A request not allowed for the role yields `error{forbidden}`.
 - `login_start` answers with a stream of `login_prompt` responses that all carry the `login_start` request id; the first one contains the `session`. `login_input{session, value}` answers `ok`. The stream ends with `done` or `failed{message}`.
 - **Output mode and command binding (P1.5).** `Grant.output_mode` (`masked` default, `exit_code_only`, `none`; wire form snake_case, CLI/mirror form `exit-code-only`) and `Grant.command_pattern` (glob over the whole command line, `*`/`?`) are set by the approver in `decide` and are `#[serde(default)]` everywhere (old stores and messages stay valid). `AccessRequest.command` is the command line the agent wants to run. `evaluate`: a grant with a pattern allows a request only if the request has a command that matches; otherwise `NeedApproval(CommandNotCovered)`. Reveal-mode requests never match a command-bound or output-restricted grant. Approving into an existing grant replaces its output mode and pattern with the approver's choice. `PendingKind::Access` carries the `command` for the prompt. The client enforces `output_mode` (`sesa_client::exec`); the daemon stays the authority and returns it with every `access_granted`.
 - **`sesa_client::exec`** (shared by `sesa run` and the MCP server): `run_with_secrets(client, ExecSpec) -> ExecResult::{Ran(ExecOutcome), Pending, Denied}`. `ExecSpec { item, mapping, reason, command: Argv|Shell, cwd, env_clear_tokens, timeout, capture, mask, wait, max_output }`; `ExecOutcome { exit_code, stdout, stderr, truncated, timed_out, output_mode, .. }`. `capture=false` streams masked output to the process's stdout/stderr and forwards signals (CLI); `capture=true` collects it (default cap 32 KiB per stream, truncated after masking). `exit-code-only` drops the output, `none` drops output and reduces the exit code to 0/1. A timeout kills the command's process group.
@@ -146,3 +146,8 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - `remove_agent` revokes (and mirrors) its grants, then deletes agent and grants.
 - Client crate: `sesa-client` (see [cli.md](../cli.md)).
 - Audit `detail` strings: `source=vault|approver|agent_removed` on `grant_revoked`; `grant expired` / `agent lease expired` on `lease_expired` (no dedicated grant-expired kind exists).
+
+## Automatic locking (P2.3a)
+
+`sesad::session_watch` locks all unlocked accounts (audit `locked`, `detail = "account=<id> cause=screen-lock|sleep|idle"`, `lock_state_changed` events) on logind `Lock`/`LockedHint=true`, `PrepareForSleep(true)`, `org.gnome.ScreenSaver`/`org.freedesktop.ScreenSaver` `ActiveChanged(true)` and after `[lock].idle_lock_secs` without access (`access`/`wait_decision`). Event sources sit behind the `EventSource` trait (`DbusSource` via `zbus`; `ChannelSource` for tests). Grants stay valid; accounts need a new login.
+- **Optional token hash (P2.2).** `Agent.token_hash` is `Option<TokenHash>` with `#[serde(default)]`: only bearer agents have a hash; key-paired (Ed25519) agents store none (the `agents.token_hash` column holds an empty string for them). Existing rows keep loading unchanged. The bearer handshake matches only agents with `auth = bearer_token` and `Some(hash)`; the hash is never part of `AgentInfo`.

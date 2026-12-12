@@ -64,6 +64,7 @@ pub fn normalize_url(input: &str) -> String {
     }
 }
 
+/// Tests a server: reachability, version, health and SSO support.
 pub async fn probe(url: &str) -> Probe {
     let url = normalize_url(url);
     let mut p = Probe {
@@ -72,7 +73,7 @@ pub async fn probe(url: &str) -> Probe {
     };
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent(concat!("sesa-cli/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("sesa-client/", env!("CARGO_PKG_VERSION")))
         .build()
     {
         Ok(c) => c,

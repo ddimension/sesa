@@ -21,7 +21,7 @@ source "$SCRIPT_DIR/env.sh"
 KEEP="${SESA_KEEP_VERSIONS:-5}"
 
 echo "==> Removing incremental/" >&2
-find "$CARGO_TARGET_DIR" -maxdepth 3 -type d -name incremental -prune -exec rm -rf {} + 2>/dev/null || true
+find "$CARGO_TARGET_DIR" "$SESA_RELEASE_ROOT/cache/target-gui" -maxdepth 3 -type d -name incremental -prune -exec rm -rf {} + 2>/dev/null || true
 
 if command -v cargo-sweep >/dev/null 2>&1; then
   echo "==> cargo sweep --time 14" >&2

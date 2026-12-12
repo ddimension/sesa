@@ -268,22 +268,47 @@ pub enum AccountCmd {
 
 #[derive(Args, Debug)]
 pub struct TokenArg {
-    /// Token file (default: $SESA_TOKEN_FILE, $SESA_TOKEN, then <config dir>/sesa/token)
+    /// Agent name: use the key <config dir>/sesa/agents/NAME.key (default: $SESA_AGENT)
+    #[arg(long, value_name = "NAME")]
+    pub agent: Option<String>,
+    /// Ed25519 key file of the agent (from `sesa pair`)
+    #[arg(long, value_name = "FILE")]
+    pub key_file: Option<PathBuf>,
+    /// Bearer token file (default: $SESA_TOKEN_FILE, $SESA_TOKEN, then <config dir>/sesa/token)
     #[arg(long)]
     pub token_file: Option<PathBuf>,
+}
+
+impl TokenArg {
+    pub fn sources(&self) -> sesa_client::CredSources {
+        sesa_client::CredSources {
+            agent: self.agent.clone(),
+            key_file: self.key_file.clone(),
+            token_file: self.token_file.clone(),
+        }
+    }
 }
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("out").args(["token_file", "print_token"])))]
 pub struct PairArgs {
-    /// Display name of this agent
+    /// Display name of this agent (also the key file name: agents/NAME.key)
     #[arg(long)]
     pub name: String,
-    /// Where to store the token (mode 0600; default <config dir>/sesa/token)
+    /// Pair with a bearer token instead of an Ed25519 key (old behavior)
     #[arg(long)]
+    pub bearer: bool,
+    /// Where to store the Ed25519 key (mode 0600; default <config dir>/sesa/agents/NAME.key)
+    #[arg(long, value_name = "FILE", conflicts_with = "bearer")]
+    pub key_file: Option<PathBuf>,
+    /// Replace an existing key file
+    #[arg(long, conflicts_with = "bearer")]
+    pub force: bool,
+    /// With --bearer: where to store the token (mode 0600; default <config dir>/sesa/token)
+    #[arg(long, requires = "bearer")]
     pub token_file: Option<PathBuf>,
-    /// Print the token to stdout instead of writing a file
-    #[arg(long)]
+    /// With --bearer: print the token to stdout instead of writing a file
+    #[arg(long, requires = "bearer")]
     pub print_token: bool,
 }
 

@@ -1,0 +1,35 @@
+<script lang="ts">
+  import type { Api } from '../lib/api';
+  import type { Store } from '../lib/store.svelte';
+  import { clean, ts, whyText } from '../lib/format';
+
+  let { api, store }: { api: Api; store: Store } = $props();
+</script>
+
+<h1>Pending approvals</h1>
+{#if store.pending.length === 0}
+  <p class="muted">No pending requests.</p>
+{:else}
+  <ul class="list">
+    {#each store.pending as p (p.id)}
+      <li class="card">
+        <div>
+          <strong>{clean(p.agent_name)}</strong>
+          {#if p.kind.type === 'access'}
+            requests <strong>{clean(p.kind.item_display ?? p.kind.item)}</strong>
+            <div class="muted">{whyText(p.kind.why)} &middot; {clean(p.kind.reason)}</div>
+          {:else}
+            wants to pair (code <span class="mono">{clean(p.kind.code)}</span>)
+          {/if}
+          <div class="muted">received {ts(p.created_at)}</div>
+        </div>
+        <button class="primary" onclick={() => api.openApproval()}>Review</button>
+      </li>
+    {/each}
+  </ul>
+{/if}
+
+<style>
+  .list { list-style: none; padding: 0; display: grid; gap: .5rem; }
+  li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+</style>

@@ -13,11 +13,27 @@ use crate::item_ref::{ItemRef, ItemRefInput};
 use crate::mapping::Mapping;
 use crate::token::TokenHash;
 
-/// How an agent authenticates. Open for later methods (Ed25519, ...).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How an agent authenticates. Open for later methods (SSH signature, ...).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentAuthKind {
+    /// Bearer token; only its hash is stored.
     BearerToken,
+    /// Ed25519 proof of possession (challenge-response); the daemon stores the public key.
+    Ed25519 {
+        /// Base64 (standard alphabet) of the 32-byte public key.
+        public_key: String,
+    },
+}
+
+impl AgentAuthKind {
+    /// Short label used in the grant mirror (`auth:` line) and in listings.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::BearerToken => "bearer",
+            Self::Ed25519 { .. } => "ed25519",
+        }
+    }
 }
 
 /// Process/host context of a caller, gathered by the daemon (not claimed by the client).
@@ -99,7 +115,9 @@ pub struct Agent {
     pub id: AgentId,
     pub display_name: String,
     pub renew_interval_secs: u64,
-    pub token_hash: TokenHash,
+    /// Bearer agents only; key-paired (Ed25519) agents have none.
+    #[serde(default)]
+    pub token_hash: Option<TokenHash>,
     pub lease_expires_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub bindings: Bindings,
@@ -340,7 +358,7 @@ pub(crate) mod testutil {
             id: AgentId::new(),
             display_name: "Claude Code".into(),
             renew_interval_secs: DEFAULT_RENEW_SECS,
-            token_hash: TokenHash::of("x"),
+            token_hash: Some(TokenHash::of("x")),
             lease_expires_at: t(lease_h),
             created_at: t(-100),
             bindings: Bindings::default(),
@@ -399,6 +417,22 @@ pub(crate) mod testutil {
 mod tests {
     use super::testutil::*;
     use super::*;
+
+    #[test]
+    fn agent_without_token_hash_deserializes() {
+        let mut v = serde_json::to_value(agent(1)).unwrap();
+        v.as_object_mut().unwrap().remove("token_hash");
+        let a: Agent = serde_json::from_value(v).unwrap();
+        assert!(a.token_hash.is_none());
+        // Rows written before the field became optional still load.
+        let old = serde_json::to_value(agent(1)).unwrap();
+        assert!(
+            serde_json::from_value::<Agent>(old)
+                .unwrap()
+                .token_hash
+                .is_some()
+        );
+    }
 
     #[test]
     fn glob_table() {

@@ -17,6 +17,33 @@ Modular via the trait `AgentAuthenticator`. Several methods can be combined (e.g
 ## Implementation order
 
 1. Phase 1: bearer + lease, plus pairing.
-2. Phase 2: Ed25519 proof-of-possession becomes the default.
+2. Phase 2: Ed25519 proof-of-possession becomes the default (implemented in P2.3a, see below).
 3. Phase 3: SSH signature.
 4. Phase 4: OIDC workload identity, mTLS/SPIFFE, MCP OAuth, delegation.
+
+## Ed25519 proof-of-possession (implemented, P2.3a)
+
+`sesa pair --name N` creates a key pair by default (`--bearer` keeps the old bearer token). The daemon stores only the **public key** in the agent record (`auth = ed25519`); no bearer secret exists for such an agent (the hash column holds the hash of a random token that was never handed out).
+
+### Pairing
+
+`pair_start{display_name, public_key}` carries the base64 Ed25519 public key (32 bytes; invalid keys are rejected with `bad_request`). After approval `pair_wait` returns `paired{agent_id, token: null}`: the **agent id** is the handle, there is no bearer secret. The client writes the key file `<config dir>/sesa/agents/<name>.key` (mode 0600) containing the base64 seed and `agent_id: <uuid>`.
+
+### Handshake (protocol v2)
+
+```
+client                                          sesad
+  | ClientHello{version:2, auth: ed25519{agent_id}} ->
+  |                                  <- HelloReply::challenge{challenge: base64(32 random bytes)}
+  | ClientProof{signature: base64(sign(msg))}  ->
+  |                                  <- HelloReply::accepted{role: agent{agent_id}} | rejected{unauthorized}
+msg = "sesa-auth-v1" || challenge || socket_inode (u64, big endian)
+```
+
+- The challenge is fresh per connection, so a captured signature is useless for another connection (replay). The inode of the daemon's socket binds the signature to this daemon instance; a rogue server on another socket cannot reuse it.
+- Unknown agent ids, bearer agents and wrong keys all get a challenge and fail at the proof with the same `unauthorized`, so the answer does not reveal which agent ids exist.
+- Version 1 clients (bearer, approver, pairing without key) keep working: the daemon accepts versions 1 and 2; `ed25519` needs version 2.
+
+### Client side
+
+Credential precedence (`sesa run/get/renew/my-grants/mcp`): `--key-file F`, `--agent NAME` (`agents/NAME.key`), `--token-file F`, then `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN`, `<config dir>/sesa/token`. Key files with group/other permissions are refused. `sesa run` removes `SESA_AGENT` and `SESA_TOKEN*` from the child environment. Hardware-backed keys (TPM, Secure Enclave, OS keystore) remain future work; the key file is the at-rest risk (see the threat model).

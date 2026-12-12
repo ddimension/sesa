@@ -54,6 +54,8 @@ async fn mcp(ctx: &Ctx, t: crate::cli::TokenArg) -> Res<u8> {
         socket: Some(ctx.paths.socket.clone()),
         config: Some(ctx.paths.config_file.clone()),
         token_file: t.token_file,
+        agent: t.agent,
+        key_file: t.key_file,
     })
     .await?;
     Ok(EXIT_OK)

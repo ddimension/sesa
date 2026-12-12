@@ -1,0 +1,92 @@
+<script lang="ts">
+  import type { Api } from '../lib/api';
+  import type { Store } from '../lib/store.svelte';
+  import ApprovalsPage from './ApprovalsPage.svelte';
+  import ActivityPage from './ActivityPage.svelte';
+  import GrantsPage from './GrantsPage.svelte';
+  import AgentsPage from './AgentsPage.svelte';
+  import ItemsPage from './ItemsPage.svelte';
+  import ServersPage from './ServersPage.svelte';
+  import SettingsPage from './SettingsPage.svelte';
+
+  let { api, store }: { api: Api; store: Store } = $props();
+
+  const pages = [
+    { id: 'approvals', label: 'Approvals' },
+    { id: 'grants', label: 'Grants' },
+    { id: 'agents', label: 'Agents' },
+    { id: 'activity', label: 'Activity' },
+    { id: 'items', label: 'Items' },
+    { id: 'servers', label: 'Servers & Accounts' },
+    { id: 'settings', label: 'Settings' },
+  ];
+  let page = $state('approvals');
+  let startError = $state<string | null>(null);
+
+  async function startDaemon() {
+    startError = null;
+    try {
+      await api.startDaemon();
+    } catch (e) {
+      startError = String(e);
+    }
+  }
+</script>
+
+<div class="layout">
+  <nav aria-label="Pages">
+    <h1>sesa</h1>
+    <ul>
+      {#each pages as p (p.id)}
+        <li>
+          <button class="nav" class:active={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={() => (page = p.id)}>
+            {p.label}
+            {#if p.id === 'approvals' && store.pending.length > 0}
+              <span class="badge" aria-label="{store.pending.length} pending">{store.pending.length}</span>
+            {/if}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </nav>
+  <main>
+    {#if store.conn.state === 'disconnected'}
+      <div class="banner warn" role="status">
+        <strong>sesad is not running.</strong>
+        <span class="muted">{store.conn.error}</span>
+        <button onclick={startDaemon}>Start sesad</button>
+        {#if startError}<span role="alert">{startError}</span>{/if}
+        <div class="muted">Retrying automatically.</div>
+      </div>
+    {/if}
+    {#if page === 'approvals'}
+      <ApprovalsPage {api} {store} />
+    {:else if page === 'activity'}
+      <ActivityPage {store} />
+    {:else if page === 'grants'}
+      <GrantsPage {api} />
+    {:else if page === 'agents'}
+      <AgentsPage {api} />
+    {:else if page === 'items'}
+      <ItemsPage {api} />
+    {:else if page === 'servers'}
+      <ServersPage {api} />
+    {:else if page === 'settings'}
+      <SettingsPage {api} />
+    {/if}
+  </main>
+</div>
+
+<style>
+  .layout { display: grid; grid-template-columns: 200px 1fr; height: 100%; }
+  nav { background: var(--panel); border-right: 1px solid var(--border); padding: 1rem .5rem; }
+  nav h1 { padding: 0 .5rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  button.nav {
+    width: 100%; text-align: left; border: 0; border-radius: 6px; background: transparent;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  button.nav.active { background: var(--bg); font-weight: 600; }
+  .badge { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 .5rem; font-size: .8rem; }
+  main { padding: 1rem 1.5rem; overflow: auto; }
+</style>

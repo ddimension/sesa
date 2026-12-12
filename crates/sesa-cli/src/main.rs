@@ -2,11 +2,9 @@
 
 mod cli;
 mod cmd;
-mod confedit;
 mod ctx;
 mod fmt;
 mod picker;
-mod probe;
 mod profile;
 
 use std::process::ExitCode;

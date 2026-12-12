@@ -74,6 +74,8 @@ pub enum EntryKind {
     },
     Pairing {
         display_name: String,
+        /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
+        public_key: Option<String>,
     },
 }
 
@@ -310,6 +312,7 @@ impl Inner {
     pub fn submit_pairing(
         self: &Arc<Self>,
         display_name: String,
+        public_key: Option<String>,
         caller: sesa_core::model::CallerContext,
     ) -> (RequestId, String) {
         let now = self.clock.now();
@@ -327,8 +330,13 @@ impl Inner {
                 ),
             kind: PendingKind::Pairing { code: code.clone() },
         };
-        self.broker
-            .insert(pending.clone(), EntryKind::Pairing { display_name });
+        self.broker.insert(
+            pending.clone(),
+            EntryKind::Pairing {
+                display_name,
+                public_key,
+            },
+        );
         let _ = self.events.send(Event::NewApprovalRequest {
             pending: Box::new(pending),
         });
@@ -366,9 +374,11 @@ impl Inner {
                 agent_id: Some(agent_id),
                 ..
             } => match self.broker.take_token(id) {
+                // An empty token marks a pairing with a public key: no bearer secret exists.
                 Some(t) => Response::Paired {
                     agent_id,
-                    token: SecretValue::new(t.expose_secret()),
+                    token: (!t.expose_secret().is_empty())
+                        .then(|| SecretValue::new(t.expose_secret())),
                 },
                 None => Response::AccessDenied {
                     reason: "pairing result was already delivered".into(),
@@ -422,33 +432,53 @@ impl Inner {
             return bad(e.to_string());
         }
         let result = match &kind {
-            EntryKind::Pairing { display_name } => {
+            EntryKind::Pairing {
+                display_name,
+                public_key,
+            } => {
                 let secs = renew_secs.unwrap_or(cfg.policy.default_renew_secs);
+                // Key pairing: the bearer hash belongs to a token that is generated and dropped,
+                // so no bearer secret for this agent exists anywhere.
                 let token = AgentToken::generate();
+                let token_hash = public_key.is_none().then(|| token.hash());
                 let agent = Agent {
                     id: AgentId::new(),
                     display_name: display_name.clone(),
                     renew_interval_secs: secs,
-                    token_hash: token.hash(),
+                    token_hash,
                     lease_expires_at: now
                         + chrono::Duration::seconds(i64::try_from(secs).unwrap_or(i64::MAX / 1000)),
                     created_at: now,
                     bindings: bindings.unwrap_or_default(),
-                    auth: AgentAuthKind::BearerToken,
+                    auth: match public_key {
+                        Some(k) => AgentAuthKind::Ed25519 {
+                            public_key: k.clone(),
+                        },
+                        None => AgentAuthKind::BearerToken,
+                    },
                 };
                 if let Err(e) = self.store.put_agent(&agent) {
                     return crate::internal(&e);
                 }
                 let mut ev = self.ev(AuditKind::AgentPaired);
                 ev.agent_id = Some(agent.id);
-                ev.detail = Some(format!("name={}", agent.display_name));
+                ev.detail = Some(format!(
+                    "name={} auth={}",
+                    agent.display_name,
+                    agent.auth.label()
+                ));
                 self.audit.record(ev);
+                let bearer = if public_key.is_some() {
+                    String::new()
+                } else {
+                    token.expose().to_owned()
+                };
                 (
                     Outcome::Approved {
                         grant_id: None,
                         agent_id: Some(agent.id),
                     },
-                    Some(SecretString::from(token.expose().to_owned())),
+                    Some(SecretString::from(bearer)),
                 )
             }
             EntryKind::Access { ctx, why } => {

@@ -3,7 +3,6 @@
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use secrecy::SecretString;
 use sesa_client::proto::{ClientKind, ErrorCode};
 use sesa_client::{Client, Resolved};
 
@@ -84,7 +83,6 @@ from_err!(
     sesa_core::item_ref::ItemRefError,
     toml::de::Error,
     toml::ser::Error,
-    toml_edit::TomlError,
     dialoguer::Error,
     uuid::Error
 );
@@ -107,16 +105,18 @@ impl Ctx {
         )
     }
 
-    pub async fn agent(&self, token_file: Option<&std::path::Path>) -> Res<Client> {
-        let token = self.token(token_file)?;
-        Ok(Client::connect_agent(&self.paths.socket, &token, ClientKind::Cli).await?)
+    /// Connects as a paired agent (Ed25519 key or bearer token, see `sesa_client::load_creds`).
+    pub async fn agent(&self, t: &crate::cli::TokenArg) -> Res<Client> {
+        let creds = self.creds(t)?;
+        Ok(Client::connect_creds(&self.paths.socket, &creds, ClientKind::Cli).await?)
     }
 
-    pub fn token(&self, token_file: Option<&std::path::Path>) -> Res<SecretString> {
-        let default = sesa_client::default_token_file(&self.paths.config_file);
-        Ok(sesa_client::load_token(token_file, Some(&default), |k| {
-            std::env::var(k).ok()
-        })?)
+    pub fn creds(&self, t: &crate::cli::TokenArg) -> Res<sesa_client::AgentCreds> {
+        Ok(sesa_client::load_creds(
+            &t.sources(),
+            &self.paths.config_file,
+            |k| std::env::var(k).ok(),
+        )?)
     }
 
     /// Directory of the config file (`$XDG_CONFIG_HOME/sesa`).
@@ -133,33 +133,4 @@ impl Ctx {
     }
 }
 
-/// Atomically writes `data` to `path` with mode 0600 (tmp file in the same directory + rename).
-pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-        && !dir.exists()
-    {
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let name = path
-        .file_name()
-        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let res = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res
-}
+pub use sesa_client::fsutil::write_private;

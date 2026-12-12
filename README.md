@@ -4,7 +4,7 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 ## Status
 
-Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); GUI follows. For details on the phases see the plan in `docs/concept.md` and `docs/architecture.md`.
+Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); desktop GUI (P2.1/P2.2, `docs/gui.md`): tray, approvals, grants, agents, item field picker, servers/accounts with login dialog, settings; click-through on a desktop session pending. For details on the phases see the plan in `docs/concept.md` and `docs/architecture.md`.
 
 ## Quick start
 

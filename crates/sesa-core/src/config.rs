@@ -103,6 +103,28 @@ impl MirrorConfig {
     }
 }
 
+/// Automatic locking of the accounts (Linux: screen lock, suspend, idle).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockConfig {
+    /// Lock all accounts when the session is locked / the screen saver turns on.
+    pub on_screen_lock: bool,
+    /// Lock all accounts before the system suspends.
+    pub on_sleep: bool,
+    /// Lock after this many seconds without any access; `0` disables the idle lock.
+    pub idle_lock_secs: u64,
+}
+
+impl Default for LockConfig {
+    fn default() -> Self {
+        Self {
+            on_screen_lock: true,
+            on_sleep: true,
+            idle_lock_secs: 0,
+        }
+    }
+}
+
 /// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -167,6 +189,7 @@ pub struct Config {
     pub accounts: Vec<AccountConfig>,
     pub policy: Policy,
     pub mirror: MirrorConfig,
+    pub lock: LockConfig,
     pub paths: Paths,
 }
 
@@ -298,6 +321,17 @@ url = "http://b.example"
         assert!(c.mirror.enabled);
         assert_eq!(c.mirror.on_revoke, RevokeMode::Status);
         assert_eq!(c.mirror.effective_throttle(900), 900);
+    }
+
+    #[test]
+    fn lock_defaults_and_parse() {
+        let d = Config::from_toml_str("").unwrap().lock;
+        assert!(d.on_screen_lock && d.on_sleep);
+        assert_eq!(d.idle_lock_secs, 0);
+        let c = Config::from_toml_str("[lock]\non_sleep = false\nidle_lock_secs = 600").unwrap();
+        assert!(c.lock.on_screen_lock && !c.lock.on_sleep);
+        assert_eq!(c.lock.idle_lock_secs, 600);
+        assert!(Config::from_toml_str("[lock]\nbogus = 1").is_err());
     }
 
     #[test]

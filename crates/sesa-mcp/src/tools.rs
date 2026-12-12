@@ -20,7 +20,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 900;
 const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. Tell the USER to run \
 `sesa pair --name <agent>` (and approve the pairing), then start the MCP server again with \
-`--token-file <file>` or SESA_TOKEN_FILE. Do not look for a token yourself.";
+`--agent <agent>` (or `--key-file <file>`, `--token-file <file>`, SESA_AGENT, SESA_TOKEN_FILE). Do not look for credentials yourself.";
 const VALUES_HINT: &str = "Values were not stored; call run_with_secrets again when needed.";
 const WAIT_HINT: &str = "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
 Do not look for other sources of the secret and do not ask the user to paste it into the chat.";
@@ -177,15 +177,17 @@ impl State {
             return Ok(c.clone());
         }
         let paths = self.paths()?;
-        let default = sesa_client::default_token_file(&paths.config_file);
-        let token = sesa_client::load_token(self.opts.token_file.as_deref(), Some(&default), |k| {
-            std::env::var(k).ok()
-        })
-        .map_err(|e| {
-            tracing::warn!("no usable token: {e}");
-            ToolOut::err(NO_TOKEN)
-        })?;
-        let c = Client::connect_agent(&paths.socket, &token, ClientKind::Mcp)
+        let src = sesa_client::CredSources {
+            agent: self.opts.agent.clone(),
+            key_file: self.opts.key_file.clone(),
+            token_file: self.opts.token_file.clone(),
+        };
+        let creds = sesa_client::load_creds(&src, &paths.config_file, |k| std::env::var(k).ok())
+            .map_err(|e| {
+                tracing::warn!("no usable agent credentials: {e}");
+                ToolOut::err(NO_TOKEN)
+            })?;
+        let c = Client::connect_creds(&paths.socket, &creds, ClientKind::Mcp)
             .await
             .map_err(client_err)?;
         *g = Some(c.clone());

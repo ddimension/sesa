@@ -1,0 +1,224 @@
+//! Tauri commands: thin typed wrappers over `sesa-client`. There is deliberately no command
+//! that returns secret values: the GUI is an approver, it never reads item fields.
+
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use serde::Serialize;
+use sesa_client::proto::{AccountStatus, AgentInfo, ListedItem, PendingApproval, PendingKind};
+use sesa_core::ids::{AccountId, GrantId, RequestId};
+use sesa_core::model::{AccessMode, AuditEvent, Grant};
+use tauri::{AppHandle, State};
+
+use crate::core::{ConnState, Core};
+use crate::logic::{
+    self, DecideInput, MapEntry, check_reprompt, find_item, find_sesad, is_renewal,
+};
+use crate::windows;
+
+type Res<T> = Result<T, String>;
+type Ctx<'a> = State<'a, Arc<Core>>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+pub fn connection(core: Ctx) -> ConnState {
+    core.conn_state()
+}
+
+#[tauri::command]
+pub async fn status(core: Ctx<'_>) -> Res<Vec<AccountStatus>> {
+    core.client()?.status().await.map_err(err)
+}
+
+#[tauri::command]
+pub fn list_pending(core: Ctx) -> Vec<PendingApproval> {
+    core.pending()
+}
+
+/// Everything the approval window needs besides the request itself.
+#[derive(Debug, Serialize)]
+pub struct ApprovalContext {
+    /// The vault item (descriptors only, no values), if it could be resolved.
+    pub item: Option<ListedItem>,
+    /// Selectable fields of the item (no `*`, no `agent_*`).
+    pub selectors: Vec<String>,
+    /// The requested mapping as editor entries.
+    pub requested: Vec<MapEntry>,
+    /// Convention-based target suggestions for all selectable fields.
+    pub suggested: Vec<MapEntry>,
+    /// Renew interval to preselect (agent's current one, else the policy default).
+    pub renew_secs: u64,
+    pub reprompt: bool,
+}
+
+#[tauri::command]
+pub async fn approval_context(core: Ctx<'_>, request_id: RequestId) -> Res<ApprovalContext> {
+    let p = core
+        .pending_by_id(request_id)
+        .ok_or("request is no longer pending")?;
+    let client = core.client()?;
+    let default_renew = core
+        .paths
+        .config
+        .as_ref()
+        .map_or(3600, |c| c.policy.default_renew_secs);
+    let PendingKind::Access {
+        agent_id,
+        item_display,
+        mapping,
+        ..
+    } = &p.kind
+    else {
+        return Ok(ApprovalContext {
+            item: None,
+            selectors: vec![],
+            requested: vec![],
+            suggested: vec![],
+            renew_secs: default_renew,
+            reprompt: false,
+        });
+    };
+    let items = client.list_items(None).await.unwrap_or_default();
+    let item = find_item(&items, &p).cloned();
+    let renew_secs = client
+        .list_agents()
+        .await
+        .ok()
+        .and_then(|a| a.into_iter().find(|x| x.id == *agent_id))
+        .map_or(default_renew, |a| a.renew_interval_secs);
+    let selectors = item
+        .as_ref()
+        .map(|li| logic::selectable(&li.item))
+        .unwrap_or_default();
+    let prefix = item_display.clone().unwrap_or_default();
+    Ok(ApprovalContext {
+        suggested: logic::mapping_suggest(&prefix, &selectors).unwrap_or_default(),
+        requested: logic::mapping_parse(&mapping.to_string(), None).unwrap_or_default(),
+        reprompt: item.as_ref().is_some_and(|li| li.item.reprompt),
+        item,
+        selectors,
+        renew_secs,
+    })
+}
+
+/// Sends the decision. Re-validates everything the frontend claims (unlimited and reveal
+/// confirmation, re-prompt item name) so a buggy or compromised frontend cannot skip it.
+#[tauri::command]
+pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bool>) -> Res<()> {
+    let pending = core.pending_by_id(input.request_id);
+    let approve = input.approve;
+    let mut params = input.clone().into_params()?;
+    if approve && let Some(p) = &pending {
+        if is_renewal(p) {
+            // Renewal only: no grant parameters apply.
+            params.mapping = None;
+            params.output_mode = None;
+            params.command_pattern = None;
+        } else if let PendingKind::Access { mode, .. } = &p.kind {
+            if *mode == AccessMode::Reveal && confirm_reveal != Some(true) {
+                return Err("reveal requests need an explicit confirmation".into());
+            }
+            let client = core.client()?;
+            let items = client.list_items(None).await.unwrap_or_default();
+            params.note = check_reprompt(find_item(&items, p), input.reprompt_name.as_deref())?;
+        }
+    }
+    core.client()?.decide(params).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_grants(core: Ctx<'_>) -> Res<Vec<Grant>> {
+    core.client()?.list_all_grants().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn revoke(core: Ctx<'_>, grant_id: GrantId) -> Res<()> {
+    core.client()?.revoke(grant_id).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_agents(core: Ctx<'_>) -> Res<Vec<AgentInfo>> {
+    core.client()?.list_agents().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn audit_tail(core: Ctx<'_>, n: usize) -> Res<Vec<AuditEvent>> {
+    core.client()?.audit_tail(n.min(1000)).await.map_err(err)
+}
+
+/// Items with field descriptors (names and types), never values.
+#[tauri::command]
+pub async fn list_items(core: Ctx<'_>, account: Option<AccountId>) -> Res<Vec<ListedItem>> {
+    core.client()?.list_items(account).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn lock(core: Ctx<'_>, account: Option<AccountId>) -> Res<()> {
+    core.client()?.lock(account).await.map_err(err)
+}
+
+#[tauri::command]
+pub fn mapping_parse(mapping: String, prefix: Option<String>) -> Res<Vec<MapEntry>> {
+    logic::mapping_parse(&mapping, prefix.as_deref())
+}
+
+#[tauri::command]
+pub fn mapping_build(entries: Vec<MapEntry>) -> Res<String> {
+    logic::mapping_build(&entries)
+}
+
+#[tauri::command]
+pub fn mapping_suggest(prefix: String, selectors: Vec<String>) -> Res<Vec<MapEntry>> {
+    logic::mapping_suggest(&prefix, &selectors)
+}
+
+/// Starts `sesad --foreground` detached (from `~/bin` or `PATH`).
+#[tauri::command]
+pub fn start_sesad() -> Res<()> {
+    spawn_sesad()
+}
+
+pub fn spawn_sesad() -> Res<()> {
+    use std::os::unix::process::CommandExt;
+    let exe = find_sesad(
+        std::env::var("HOME").ok().as_deref(),
+        std::env::var("PATH").ok().as_deref(),
+    )
+    .ok_or("sesad not found in ~/bin or PATH")?;
+    let mut child = Command::new(exe)
+        .arg("--foreground")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot start sesad: {e}"))?;
+    // Reap it if it exits while the GUI runs; it keeps running if the GUI quits.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_dashboard(app: AppHandle) -> Res<()> {
+    windows::open_dashboard(&app).map_err(err)
+}
+
+#[tauri::command]
+pub fn open_approval(app: AppHandle) -> Res<()> {
+    windows::open_approval(&app).map_err(err)
+}
+
+#[tauri::command]
+pub fn close_approval(app: AppHandle) {
+    windows::close_approval(&app);
+}
+
+#[tauri::command]
+pub fn app_info() -> serde_json::Value {
+    serde_json::json!({ "name": "sesa-gui", "version": env!("CARGO_PKG_VERSION") })
+}

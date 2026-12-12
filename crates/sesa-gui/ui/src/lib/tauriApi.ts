@@ -1,0 +1,58 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { AccountInput, Api, Unsubscribe } from './api';
+import type { ConnState, DaemonEvent, LoginEvent, MapEntry, PendingApproval } from './types';
+
+function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
+  return listen<T>(name, (e) => cb(e.payload));
+}
+
+/** Desktop implementation: Tauri commands and events of `sesa-gui`. */
+export class TauriApi implements Api {
+  connection = () => invoke<ConnState>('connection');
+  status = () => invoke<Awaited<ReturnType<Api['status']>>>('status');
+  listPending = () => invoke<PendingApproval[]>('list_pending');
+  approvalContext = (requestId: string) => invoke<Awaited<ReturnType<Api['approvalContext']>>>('approval_context', { requestId });
+  decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
+    invoke<void>('decide', { input, confirmReveal });
+  auditTail = (n: number) => invoke<Awaited<ReturnType<Api['auditTail']>>>('audit_tail', { n });
+  listItems = (account?: string) => invoke<Awaited<ReturnType<Api['listItems']>>>('list_items', { account: account ?? null });
+  lock = (account?: string) => invoke<void>('lock', { account: account ?? null });
+  mappingBuild = (entries: Parameters<Api['mappingBuild']>[0]) => invoke<string>('mapping_build', { entries });
+  mappingSuggest = (prefix: string, selectors: string[]) =>
+    invoke<Awaited<ReturnType<Api['mappingSuggest']>>>('mapping_suggest', { prefix, selectors });
+  listGrants = () => invoke<Awaited<ReturnType<Api['listGrants']>>>('list_grants');
+  revoke = (grantId: string) => invoke<void>('revoke', { grantId });
+  listAgents = () => invoke<Awaited<ReturnType<Api['listAgents']>>>('list_agents');
+  agentSetRenew = (agentId: string, renewSecs: number) => invoke<void>('agent_set_renew', { agentId, renewSecs });
+  agentRemove = (agentId: string) => invoke<void>('agent_remove', { agentId });
+  pickOutput = (account: string, itemId: string, entries: MapEntry[], reason: string) =>
+    invoke<Awaited<ReturnType<Api['pickOutput']>>>('pick_output', { account, itemId, entries, reason });
+  profileList = () => invoke<string[]>('profile_list');
+  profileLoad = (name: string) => invoke<Awaited<ReturnType<Api['profileLoad']>>>('profile_load', { name });
+  profileSave = (name: string, item: string, map: string, reason?: string) =>
+    invoke<void>('profile_save', { name, item, map, reason: reason ?? null });
+  profileDelete = (name: string) => invoke<void>('profile_delete', { name });
+  serversList = () => invoke<Awaited<ReturnType<Api['serversList']>>>('servers_list');
+  serverProbe = (url: string) => invoke<Awaited<ReturnType<Api['serverProbe']>>>('server_probe', { url });
+  serverAdd = (id: string, url: string, sso: boolean) => invoke<string>('server_add', { id, url, sso });
+  serverEdit = (id: string, url?: string, sso?: boolean) =>
+    invoke<string>('server_edit', { id, url: url ?? null, sso: sso ?? null });
+  serverRemove = (id: string) => invoke<string>('server_remove', { id });
+  accountAdd = (a: AccountInput) => invoke<string>('account_add', { ...a });
+  accountEdit = (a: AccountInput) => invoke<string>('account_edit', { ...a });
+  accountRemove = (id: string) => invoke<string>('account_remove', { id });
+  loginStart = (account: string) => invoke<void>('login_start', { account });
+  loginInput = (session: string, value: string) => invoke<void>('login_input', { session, value });
+  loginCancel = (session: string) => invoke<void>('login_cancel', { session });
+  openUrl = (url: string) => invoke<void>('open_url', { url });
+  settingsInfo = () => invoke<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
+  autostartSet = (enabled: boolean) => invoke<void>('autostart_set', { enabled });
+  startDaemon = () => invoke<void>('start_sesad');
+  openDashboard = () => invoke<void>('open_dashboard');
+  openApproval = () => invoke<void>('open_approval');
+  onEvent = (cb: (ev: DaemonEvent) => void) => on<DaemonEvent>('sesa://event', cb);
+  onPending = (cb: (l: PendingApproval[]) => void) => on<PendingApproval[]>('sesa://pending', cb);
+  onLogin = (cb: (e: LoginEvent) => void) => on<LoginEvent>('sesa://login', cb);
+  onConnection = (cb: (c: ConnState) => void) => on<ConnState>('sesa://connection', cb);
+}

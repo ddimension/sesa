@@ -1,0 +1,53 @@
+[package]
+name = "sesa-gui"
+description = "sesa desktop GUI (Tauri v2): tray, approval window, dashboard"
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.98"
+publish = false
+
+# Own workspace: the GUI needs GTK/WebKit development libraries and is built in the build
+# container (scripts/build-gui.sh), never by the host `cargo --workspace`.
+[workspace]
+
+[features]
+default = ["custom-protocol"]
+# Embed the frontend (plain `cargo build` has no `tauri build` to enable this).
+custom-protocol = ["tauri/custom-protocol"]
+
+[lib]
+name = "sesa_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sesa-gui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+sesa-core = { path = "../sesa-core" }
+sesa-backend = { path = "../sesa-backend" }
+sesa-client = { path = "../sesa-client" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+sesad = { path = "../sesad", default-features = false, features = ["mock"] }
+tempfile = "3"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

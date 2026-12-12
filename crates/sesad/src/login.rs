@@ -136,6 +136,15 @@ impl Inner {
     }
 
     pub async fn lock_accounts(&self, account: Option<AccountId>) -> Response {
+        self.lock_accounts_with(account, None).await
+    }
+
+    /// Locks accounts; `cause` (e.g. `screen-lock`) is recorded in the audit event.
+    pub async fn lock_accounts_with(
+        &self,
+        account: Option<AccountId>,
+        cause: Option<&str>,
+    ) -> Response {
         let targets: Vec<_> = match &account {
             Some(a) => match self.accounts.get(a) {
                 Some(e) => vec![(a.clone(), e)],
@@ -149,12 +158,20 @@ impl Inner {
             None => self.accounts.all(),
         };
         for (id, e) in targets {
+            // Automatic locks only touch unlocked accounts (no audit noise).
+            if cause.is_some() && e.backend.status().await != sesa_backend::BackendStatus::Unlocked
+            {
+                continue;
+            }
             if let Err(er) = e.backend.lock().await {
                 tracing::warn!(account = %id, "lock failed: {er}");
                 continue;
             }
             let mut ev = self.ev(AuditKind::Locked);
-            ev.detail = Some(format!("account={id}"));
+            ev.detail = Some(match cause {
+                Some(c) => format!("account={id} cause={c}"),
+                None => format!("account={id}"),
+            });
             self.audit.record(ev);
             let _ = self.events.send(Event::LockStateChanged {
                 account: id,

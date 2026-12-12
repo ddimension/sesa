@@ -25,8 +25,29 @@ use uuid::Uuid;
 
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
 
-/// Current protocol version.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Current protocol version. Version 2 adds the Ed25519 challenge-response handshake
+/// ([`ClientAuth::Ed25519`], [`HelloReply::Challenge`], [`ClientProof`]); version 1 clients
+/// (bearer, approver, pairing without a key) are still accepted.
+pub const PROTOCOL_VERSION: u32 = 2;
+/// Oldest protocol version the daemon still accepts.
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
+
+/// Domain separator of the Ed25519 proof of possession.
+pub const AUTH_DOMAIN: &[u8] = b"sesa-auth-v1";
+/// Length of the server challenge in bytes.
+pub const CHALLENGE_LEN: usize = 32;
+
+/// Message signed by the agent: `"sesa-auth-v1" || challenge || socket_inode (u64, big endian)`.
+///
+/// The socket inode binds the signature to this daemon's socket, so a signature obtained by a
+/// rogue server on another socket is useless against the real daemon.
+pub fn auth_message(challenge: &[u8], socket_inode: u64) -> Vec<u8> {
+    let mut m = Vec::with_capacity(AUTH_DOMAIN.len() + challenge.len() + 8);
+    m.extend_from_slice(AUTH_DOMAIN);
+    m.extend_from_slice(challenge);
+    m.extend_from_slice(&socket_inode.to_be_bytes());
+    m
+}
 
 /// A secret string on the wire.
 ///
@@ -101,6 +122,16 @@ pub enum ClientAuth {
     Approver { secret: SecretValue },
     /// Unknown agent asking to be paired; may only use `PairStart`/`PairWait`.
     Pairing { display_name: String },
+    /// Paired agent with an Ed25519 key (protocol v2): the server answers with a
+    /// [`HelloReply::Challenge`] and expects a [`ClientProof`].
+    Ed25519 { agent_id: AgentId },
+}
+
+/// Second client frame of the Ed25519 handshake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientProof {
+    /// Base64 (standard) of the 64-byte signature over [`auth_message`].
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,8 +159,16 @@ pub struct ServerHello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HelloReply {
+    /// Ed25519 handshake step: sign this challenge, send a [`ClientProof`].
+    Challenge {
+        /// Base64 (standard) of [`CHALLENGE_LEN`] random bytes.
+        challenge: String,
+    },
     Accepted(ServerHello),
-    Rejected { code: ErrorCode, message: String },
+    Rejected {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -193,6 +232,9 @@ pub struct AgentInfo {
     pub lease_expires_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub bindings: Bindings,
+    /// Authentication method label (`bearer` / `ed25519`); empty from older daemons.
+    #[serde(default)]
+    pub auth: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +330,9 @@ pub enum Request {
     /// Pairing role: ask to be registered.
     PairStart {
         display_name: String,
+        /// Base64 Ed25519 public key: pair with proof of possession instead of a bearer token.
+        #[serde(default)]
+        public_key: Option<String>,
     },
     /// Pairing role: wait for the approval of a pairing request.
     PairWait {
@@ -432,7 +477,9 @@ pub enum Response {
     },
     Paired {
         agent_id: AgentId,
-        token: SecretValue,
+        /// Bearer token; `None` when the agent was paired with a public key.
+        #[serde(default)]
+        token: Option<SecretValue>,
     },
     Status {
         accounts: Vec<AccountStatus>,

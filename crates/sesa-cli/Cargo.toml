@@ -27,7 +27,6 @@ reqwest.workspace = true
 clap = { version = "4", features = ["derive"] }
 dialoguer = { version = "0.12", features = ["fuzzy-select"] }
 console = "0.16"
-toml_edit = "0.23"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "signal", "io-util", "time", "io-std"] }
 
 [dev-dependencies]

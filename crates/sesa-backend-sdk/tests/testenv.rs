@@ -599,7 +599,11 @@ async fn probe_grant_mirror() {
         ..Default::default()
     };
     a.login_and_unlock(&ui).await.unwrap();
-    let prefix = format!("agent_{agent}_");
+    // With SESA_PROBE_AGENT_ID only this agent's field matches (ignores leftovers of earlier runs).
+    let prefix = match std::env::var("SESA_PROBE_AGENT_ID") {
+        Ok(id) if !id.is_empty() => format!("agent_{agent}_{id}"),
+        _ => format!("agent_{agent}_"),
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
     loop {
         a.sync().await.unwrap();

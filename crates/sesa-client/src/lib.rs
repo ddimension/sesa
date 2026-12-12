@@ -4,15 +4,20 @@
 //! Used by the `sesa` CLI and the MCP server. Secrets are only exposed where a method hands
 //! out [`SecretValue`]s the caller asked for.
 
+pub mod agent_key;
 pub mod client;
+pub mod config_edit;
+pub mod conntest;
 pub mod error;
 pub mod exec;
+pub mod fsutil;
 pub mod masker;
 pub mod paths;
 pub mod profile;
 pub mod sys;
 pub mod token;
 
+pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds};
 pub use client::{
     AccessOutcome, AccessParams, Client, DecideParams, LoginStream, PairOutcome, ResponseStream,
 };

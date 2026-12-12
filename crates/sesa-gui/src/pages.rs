@@ -1,0 +1,733 @@
+//! Backend of the dashboard pages beyond approvals: field picker output and profiles, servers
+//! and accounts (config edits), the login dialog, agents, settings and autostart.
+//!
+//! Secrets: nothing here returns field values. The master password and TOTP code flow from the
+//! frontend into [`login_input`] only, are wrapped into a `SecretValue` immediately (zeroized on
+//! drop) and are never logged, stored or echoed back.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::Serialize;
+use sesa_client::config_edit::{ConfigFile, reload_daemon};
+use sesa_client::conntest::{self, Probe};
+use sesa_client::profile::{self, Profile};
+use sesa_client::proto::{ListedItem, LoginPromptKind, PROTOCOL_VERSION, SecretValue};
+use sesa_client::{LoginStream, Resolved};
+use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, LockConfig, MirrorConfig};
+use sesa_core::duration::check_renew;
+use sesa_core::ids::{AccountId, AgentId};
+use sesa_core::item_ref::{ItemKey, ItemRef, ItemRefInput};
+use sesa_core::policy::Policy;
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use crate::core::Core;
+use crate::logic::{self, MapEntry, find_sesad};
+
+type Res<T> = Result<T, String>;
+type Ctx<'a> = State<'a, Arc<Core>>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+// --- field picker output and profiles ------------------------------------------------------
+
+/// Quotes a string for a POSIX shell (only when needed).
+pub fn sh_quote(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
+    if plain {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Ready-to-use texts for a picked item and mapping (names and selectors only).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PickOutput {
+    pub item_ref: String,
+    pub map: String,
+    pub run: String,
+    /// Arguments of the MCP tool `request_access`.
+    pub mcp: serde_json::Value,
+}
+
+pub fn build_pick(item_ref: &str, entries: &[MapEntry], reason: &str) -> Res<PickOutput> {
+    let map = logic::mapping_build(entries)?;
+    let reason = if reason.trim().is_empty() {
+        "TODO: why"
+    } else {
+        reason.trim()
+    };
+    let run = format!(
+        "sesa run --item {} --map {} --reason {} -- <command>",
+        sh_quote(item_ref),
+        sh_quote(&map),
+        sh_quote(reason)
+    );
+    let mcp = serde_json::json!({ "item": item_ref, "mapping": map, "reason": reason });
+    Ok(PickOutput {
+        item_ref: item_ref.to_owned(),
+        map,
+        run,
+        mcp,
+    })
+}
+
+/// Full id-based reference of a listed item (needs the instance of its account).
+pub fn item_reference(li: &ListedItem, instance: &str) -> String {
+    ItemRef {
+        instance: instance.into(),
+        account: li.account.clone(),
+        scope: li.item.scope.clone(),
+        item: ItemKey::Id(li.item.id),
+    }
+    .to_string()
+}
+
+#[tauri::command]
+pub async fn pick_output(
+    core: Ctx<'_>,
+    account: AccountId,
+    item_id: Uuid,
+    entries: Vec<MapEntry>,
+    reason: String,
+) -> Res<PickOutput> {
+    let client = core.client()?;
+    let items = client
+        .list_items(Some(account.clone()))
+        .await
+        .map_err(err)?;
+    let li = items
+        .iter()
+        .find(|li| li.item.id == item_id)
+        .ok_or("item not found (is the account unlocked?)")?;
+    let status = client.status().await.map_err(err)?;
+    let instance = status
+        .iter()
+        .find(|s| s.account == account)
+        .map(|s| s.instance.to_string())
+        .ok_or("unknown account")?;
+    build_pick(&item_reference(li, &instance), &entries, &reason)
+}
+
+fn config_dir(paths: &Resolved) -> PathBuf {
+    paths
+        .config_file
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProfileView {
+    pub name: String,
+    pub item: String,
+    pub map: String,
+    pub reason: Option<String>,
+    pub account: Option<String>,
+    /// Item id if the reference is id-based.
+    pub item_id: Option<String>,
+    pub entries: Vec<MapEntry>,
+}
+
+pub fn profile_view(name: &str, p: Profile) -> Res<ProfileView> {
+    let input: ItemRefInput = p.item.parse().map_err(err)?;
+    let (item_id, prefix) = match &input.item {
+        ItemKey::Id(u) => (Some(u.hyphenated().to_string()), None),
+        ItemKey::Name(n) => (None, Some(n.clone())),
+    };
+    Ok(ProfileView {
+        name: name.to_owned(),
+        entries: logic::mapping_parse(&p.map, prefix.as_deref())?,
+        account: input.account.map(|a| a.to_string()),
+        item_id,
+        item: p.item,
+        map: p.map,
+        reason: p.reason,
+    })
+}
+
+#[tauri::command]
+pub fn profile_list(core: Ctx) -> Vec<String> {
+    profile::list(&config_dir(&core.paths))
+}
+
+#[tauri::command]
+pub fn profile_load(core: Ctx, name: String) -> Res<ProfileView> {
+    let p = profile::load(&config_dir(&core.paths), &name).map_err(err)?;
+    profile_view(&name, p)
+}
+
+#[tauri::command]
+pub fn profile_save(
+    core: Ctx,
+    name: String,
+    item: String,
+    map: String,
+    reason: Option<String>,
+) -> Res<()> {
+    let reason = reason
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty());
+    profile::save(
+        &config_dir(&core.paths),
+        &name,
+        &Profile { item, map, reason },
+    )
+    .map(|_| ())
+    .map_err(err)
+}
+
+#[tauri::command]
+pub fn profile_delete(core: Ctx, name: String) -> Res<()> {
+    profile::remove(&config_dir(&core.paths), &name).map_err(err)
+}
+
+// --- agents ---------------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn agent_set_renew(core: Ctx<'_>, agent_id: AgentId, renew_secs: u64) -> Res<()> {
+    check_renew(renew_secs).map_err(err)?;
+    core.client()?
+        .set_renew_interval(agent_id, renew_secs)
+        .await
+        .map_err(err)
+}
+
+/// Removes the agent; the daemon revokes its grants.
+#[tauri::command]
+pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId) -> Res<()> {
+    core.client()?.remove_agent(agent_id).await.map_err(err)
+}
+
+// --- servers and accounts ---------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct ServersView {
+    pub config_file: String,
+    pub instances: Vec<InstanceConfig>,
+    pub accounts: Vec<AccountConfig>,
+    /// The config file could not be read or is invalid.
+    pub error: Option<String>,
+}
+
+pub fn servers_view(path: &Path) -> ServersView {
+    let cfg = ConfigFile::load(path).and_then(|c| c.config());
+    let (instances, accounts, error) = match cfg {
+        Ok(c) => (c.instances, c.accounts, None),
+        Err(e) => (vec![], vec![], Some(e.to_string())),
+    };
+    ServersView {
+        config_file: path.display().to_string(),
+        instances,
+        accounts,
+        error,
+    }
+}
+
+#[tauri::command]
+pub fn servers_list(core: Ctx) -> ServersView {
+    servers_view(&core.paths.config_file)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProbeView {
+    pub probe: Probe,
+    pub suggested_id: String,
+}
+
+#[tauri::command]
+pub async fn server_probe(url: String) -> ProbeView {
+    let probe = conntest::probe(&url).await;
+    ProbeView {
+        suggested_id: conntest::suggest_id(&probe.url),
+        probe,
+    }
+}
+
+/// Applies `edit` to the config file, saves it (validated) and asks the daemon to reload.
+/// Returns a note about the reload.
+async fn edit_config(
+    core: &Core,
+    edit: impl FnOnce(&mut ConfigFile) -> sesa_client::Result<()>,
+) -> Res<String> {
+    let mut cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
+    edit(&mut cf).map_err(err)?;
+    cf.save().map_err(err)?;
+    Ok(reload_daemon(&core.paths.socket).await)
+}
+
+#[tauri::command]
+pub async fn server_add(core: Ctx<'_>, id: String, url: String, sso: bool) -> Res<String> {
+    let url = conntest::normalize_url(&url);
+    edit_config(&core, |cf| cf.add_instance(&id, &url, sso)).await
+}
+
+#[tauri::command]
+pub async fn server_edit(
+    core: Ctx<'_>,
+    id: String,
+    url: Option<String>,
+    sso: Option<bool>,
+) -> Res<String> {
+    let url = url.map(|u| conntest::normalize_url(&u));
+    edit_config(&core, |cf| cf.edit_instance(&id, url.as_deref(), sso)).await
+}
+
+#[tauri::command]
+pub async fn server_remove(core: Ctx<'_>, id: String) -> Res<String> {
+    edit_config(&core, |cf| cf.remove_instance(&id)).await
+}
+
+#[tauri::command]
+pub async fn account_add(
+    core: Ctx<'_>,
+    id: String,
+    instance: String,
+    email: String,
+    auth: Option<AuthMethod>,
+    default: bool,
+) -> Res<String> {
+    edit_config(&core, |cf| {
+        cf.add_account(&id, &instance, email.trim(), auth, default)
+    })
+    .await
+}
+
+/// Edits an account by replacing it (remove + add in one atomic save).
+#[tauri::command]
+pub async fn account_edit(
+    core: Ctx<'_>,
+    id: String,
+    instance: String,
+    email: String,
+    auth: Option<AuthMethod>,
+    default: bool,
+) -> Res<String> {
+    edit_config(&core, |cf| {
+        cf.remove_account(&id)?;
+        cf.add_account(&id, &instance, email.trim(), auth, default)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn account_remove(core: Ctx<'_>, id: String) -> Res<String> {
+    edit_config(&core, |cf| cf.remove_account(&id)).await
+}
+
+// --- login dialog -----------------------------------------------------------------------------
+
+/// Progress of a login as sent to the dialog (`sesa://login`). Never contains secrets.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LoginEvent {
+    pub account: String,
+    /// `master_password`, `totp`, `open_browser`, `done` or `failed`.
+    pub kind: &'static str,
+    pub session: Option<String>,
+    pub url: Option<String>,
+    pub message: Option<String>,
+}
+
+impl LoginEvent {
+    fn new(account: &str, kind: &'static str) -> Self {
+        Self {
+            account: account.to_owned(),
+            kind,
+            session: None,
+            url: None,
+            message: None,
+        }
+    }
+    fn failed(account: &str, message: String) -> Self {
+        Self {
+            message: Some(message),
+            ..Self::new(account, "failed")
+        }
+    }
+}
+
+/// Pending input prompts of running logins, keyed by prompt session.
+#[derive(Default)]
+pub struct Logins {
+    waiters: Mutex<HashMap<Uuid, oneshot::Sender<SecretValue>>>,
+}
+
+impl Logins {
+    fn put(&self, session: Uuid, tx: oneshot::Sender<SecretValue>) {
+        self.waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session, tx);
+    }
+    fn take(&self, session: Uuid) -> Option<oneshot::Sender<SecretValue>> {
+        self.waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&session)
+    }
+    /// Hands the answer to the waiting login task.
+    pub fn answer(&self, session: Uuid, value: SecretValue) -> Res<()> {
+        self.take(session)
+            .ok_or("no login prompt is waiting for input")?
+            .send(value)
+            .map_err(|_| "the login was cancelled".to_owned())
+    }
+}
+
+/// How long a login prompt waits for the user.
+const LOGIN_INPUT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Drives one login: forwards prompts to `emit`, waits for answers via `logins`.
+pub async fn run_login(
+    account: String,
+    mut stream: LoginStream,
+    logins: Arc<Logins>,
+    emit: impl Fn(LoginEvent),
+) {
+    loop {
+        let (session, kind) = match stream.next().await {
+            Ok(x) => x,
+            Err(e) => return emit(LoginEvent::failed(&account, e.to_string())),
+        };
+        let ask = match kind {
+            LoginPromptKind::MasterPassword => Some("master_password"),
+            LoginPromptKind::Totp => Some("totp"),
+            LoginPromptKind::OpenBrowser { url } => {
+                open_url_best_effort(&url);
+                let mut ev = LoginEvent::new(&account, "open_browser");
+                ev.url = Some(url);
+                emit(ev);
+                None
+            }
+            LoginPromptKind::Done => return emit(LoginEvent::new(&account, "done")),
+            LoginPromptKind::Failed { message } => {
+                return emit(LoginEvent::failed(&account, message));
+            }
+        };
+        let Some(kind) = ask else { continue };
+        let (tx, rx) = oneshot::channel();
+        logins.put(session, tx);
+        let mut ev = LoginEvent::new(&account, kind);
+        ev.session = Some(session.to_string());
+        emit(ev);
+        match tokio::time::timeout(LOGIN_INPUT_TIMEOUT, rx).await {
+            Ok(Ok(value)) => {
+                if let Err(e) = stream.input(session, value).await {
+                    return emit(LoginEvent::failed(&account, e.to_string()));
+                }
+            }
+            _ => {
+                logins.take(session);
+                return emit(LoginEvent::failed(&account, "login cancelled".into()));
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn login_start(
+    app: AppHandle,
+    core: Ctx<'_>,
+    logins: State<'_, Arc<Logins>>,
+    account: AccountId,
+) -> Res<()> {
+    let stream = core
+        .client()?
+        .login_start(account.clone())
+        .await
+        .map_err(err)?;
+    let logins = logins.inner().clone();
+    tauri::async_runtime::spawn(run_login(account.to_string(), stream, logins, move |ev| {
+        let _ = app.emit("sesa://login", ev);
+    }));
+    Ok(())
+}
+
+/// Answers a master password / TOTP prompt. The value is moved into a zeroizing wrapper at once.
+#[tauri::command]
+pub fn login_input(logins: State<'_, Arc<Logins>>, session: Uuid, value: String) -> Res<()> {
+    logins.answer(session, SecretValue::new(value))
+}
+
+/// Abandons a prompt (dialog closed): the login task ends with "login cancelled".
+#[tauri::command]
+pub fn login_cancel(logins: State<'_, Arc<Logins>>, session: Uuid) {
+    drop(logins.take(session));
+}
+
+/// Opens an http(s) URL in the system browser (`xdg-open` / `open`).
+pub fn open_url_best_effort(url: &str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(['\n', '\0']) {
+        return false;
+    }
+    for prog in ["xdg-open", "open"] {
+        if std::process::Command::new(prog)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> Res<()> {
+    open_url_best_effort(&url)
+        .then_some(())
+        .ok_or_else(|| "cannot open the URL (only http/https, needs xdg-open)".to_owned())
+}
+
+// --- settings and autostart -------------------------------------------------------------------
+
+/// Location of the autostart entry: `$XDG_CONFIG_HOME` or `~/.config` + `autostart/sesa-gui.desktop`.
+pub fn autostart_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let base = xdg_config_home
+        .filter(|p| Path::new(p).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|h| Path::new(h).is_absolute())
+                .map(|h| Path::new(h).join(".config"))
+        })?;
+    Some(base.join("autostart/sesa-gui.desktop"))
+}
+
+/// Desktop entry content; `exe` is quoted per the Desktop Entry `Exec` rules.
+pub fn autostart_entry(exe: &str) -> String {
+    let quoted = if exe.contains([' ', '\t', '"', '\'', '\\', '$', '`']) {
+        format!(
+            "\"{}\"",
+            exe.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('$', "\\$")
+                .replace('`', "\\`")
+        )
+    } else {
+        exe.to_owned()
+    };
+    format!(
+        "[Desktop Entry]\nType=Application\nName=sesa\nComment=Approval-based secret access for AI agents\n\
+         Exec={quoted} --background\nIcon=sesa\nTerminal=false\nCategories=Utility;Security;\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+fn autostart_file() -> Res<PathBuf> {
+    autostart_path(
+        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+    .ok_or_else(|| "cannot determine the autostart directory (no HOME)".to_owned())
+}
+
+#[tauri::command]
+pub fn autostart_get() -> bool {
+    autostart_file().is_ok_and(|p| p.is_file())
+}
+
+/// Creates or removes the autostart entry. Only called when the user toggles it in the GUI.
+#[tauri::command]
+pub fn autostart_set(enabled: bool) -> Res<()> {
+    let path = autostart_file()?;
+    if enabled {
+        let exe = std::env::current_exe().map_err(err)?;
+        let exe = exe.to_str().ok_or("executable path is not valid UTF-8")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(err)?;
+        }
+        std::fs::write(&path, autostart_entry(exe)).map_err(err)
+    } else {
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(err(e)),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SettingsView {
+    pub config_file: String,
+    pub config_error: Option<String>,
+    pub policy: Policy,
+    pub mirror: MirrorConfig,
+    pub lock: LockConfig,
+    pub autostart: bool,
+    pub gui_version: &'static str,
+    pub sesad_version: Option<String>,
+    pub protocol_version: u32,
+}
+
+fn sesad_version() -> Option<String> {
+    let exe = find_sesad(
+        std::env::var("HOME").ok().as_deref(),
+        std::env::var("PATH").ok().as_deref(),
+    )?;
+    let out = std::process::Command::new(exe)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!s.is_empty()).then_some(s)
+}
+
+#[tauri::command]
+pub fn settings_info(core: Ctx) -> SettingsView {
+    let cfg = ConfigFile::load(&core.paths.config_file).and_then(|c| c.config());
+    let (config, config_error) = match cfg {
+        Ok(c) => (c, None),
+        Err(e) => (sesa_core::config::Config::default(), Some(e.to_string())),
+    };
+    SettingsView {
+        config_file: core.paths.config_file.display().to_string(),
+        config_error,
+        policy: config.policy,
+        mirror: config.mirror,
+        lock: config.lock,
+        autostart: autostart_get(),
+        gui_version: env!("CARGO_PKG_VERSION"),
+        sesad_version: sesad_version(),
+        protocol_version: PROTOCOL_VERSION,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(t: &str, s: &str) -> MapEntry {
+        MapEntry {
+            target: t.into(),
+            selector: s.into(),
+        }
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(sh_quote("abc-1.2"), "abc-1.2");
+        assert_eq!(sh_quote("a b"), "'a b'");
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+        assert_eq!(sh_quote(""), "''");
+    }
+
+    #[test]
+    fn pick_output_texts() {
+        let o = build_pick(
+            "vw://home/alice/personal/x",
+            &[e("GH_USER", "username"), e("GH_PW", "password")],
+            "deploy it",
+        )
+        .unwrap();
+        assert_eq!(o.map, "GH_USER=username, GH_PW=password");
+        assert_eq!(
+            o.run,
+            "sesa run --item vw://home/alice/personal/x --map 'GH_USER=username, GH_PW=password' --reason 'deploy it' -- <command>"
+        );
+        assert_eq!(o.mcp["mapping"], o.map);
+        assert_eq!(o.mcp["reason"], "deploy it");
+        // Invalid or duplicate targets and agent_* fields are refused.
+        assert!(build_pick("x", &[e("1BAD", "username")], "r").is_err());
+        assert!(build_pick("x", &[e("A", "username"), e("A", "password")], "r").is_err());
+        assert!(build_pick("x", &[e("A", "field:agent_x")], "r").is_err());
+        assert!(build_pick("x", &[], "r").is_err());
+        // Empty reason gets a placeholder.
+        assert!(
+            build_pick("x", &[e("A", "username")], " ")
+                .unwrap()
+                .run
+                .contains("TODO: why")
+        );
+    }
+
+    #[test]
+    fn profile_roundtrip_through_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Profile {
+            item: "vw://home/alice/personal/6f1d3a64-5f6c-4c1e-9d0e-3f4c0f3a9b11".into(),
+            map: "GH=password".into(),
+            reason: Some("ci".into()),
+        };
+        profile::save(dir.path(), "gh", &p).unwrap();
+        assert_eq!(profile::list(dir.path()), vec!["gh".to_owned()]);
+        let v = profile_view("gh", profile::load(dir.path(), "gh").unwrap()).unwrap();
+        assert_eq!(v.account.as_deref(), Some("alice"));
+        assert_eq!(
+            v.item_id.as_deref(),
+            Some("6f1d3a64-5f6c-4c1e-9d0e-3f4c0f3a9b11")
+        );
+        assert_eq!(v.entries, vec![e("GH", "password")]);
+        profile::remove(dir.path(), "gh").unwrap();
+        assert!(profile::list(dir.path()).is_empty());
+        assert!(profile::save(dir.path(), "../x", &p).is_err());
+    }
+
+    #[test]
+    fn servers_view_reads_config_and_reports_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("config.toml");
+        let v = servers_view(&f);
+        assert!(v.error.is_none() && v.instances.is_empty());
+        let mut cf = ConfigFile::load(&f).unwrap();
+        cf.add_instance("home", "https://vault.example", false)
+            .unwrap();
+        cf.add_account(
+            "alice",
+            "home",
+            "a@x.example",
+            Some(AuthMethod::Password),
+            true,
+        )
+        .unwrap();
+        cf.save().unwrap();
+        let v = servers_view(&f);
+        assert_eq!((v.instances.len(), v.accounts.len()), (1, 1));
+        std::fs::write(&f, "not = [valid").unwrap();
+        assert!(servers_view(&f).error.is_some());
+    }
+
+    #[test]
+    fn autostart_entry_and_path() {
+        assert_eq!(
+            autostart_path(Some("/x/cfg"), Some("/h")).unwrap(),
+            PathBuf::from("/x/cfg/autostart/sesa-gui.desktop")
+        );
+        assert_eq!(
+            autostart_path(None, Some("/h")).unwrap(),
+            PathBuf::from("/h/.config/autostart/sesa-gui.desktop")
+        );
+        assert!(autostart_path(Some("rel"), None).is_none());
+        let t = autostart_entry("/home/u/bin/sesa-gui");
+        assert!(t.contains("Exec=/home/u/bin/sesa-gui --background\n"));
+        assert!(autostart_entry("/a b/sesa-gui").contains("Exec=\"/a b/sesa-gui\" --background"));
+    }
+
+    #[test]
+    fn urls_are_restricted() {
+        assert!(!open_url_best_effort("file:///etc/passwd"));
+        assert!(!open_url_best_effort("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn answer_needs_a_waiting_prompt() {
+        let l = Logins::default();
+        let s = Uuid::new_v4();
+        assert!(l.answer(s, SecretValue::new("x")).is_err());
+        let (tx, mut rx) = oneshot::channel();
+        l.put(s, tx);
+        l.answer(s, SecretValue::new("pw")).unwrap();
+        assert_eq!(rx.try_recv().unwrap().expose(), "pw");
+        assert!(l.answer(s, SecretValue::new("x")).is_err());
+    }
+}
