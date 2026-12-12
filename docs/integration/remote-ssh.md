@@ -10,6 +10,7 @@ For a host you can reach with `ssh <host>` without a prompt (key or agent, host 
 sesa remote add build                 # asks before it installs and before it edits ~/.ssh/config
 sesa remote add build --dry-run       # print every planned change (diffs, remote commands), change nothing
 sesa remote add build --yes --json    # headless: no questions, JSON result (the GUI uses this)
+sesa remote add build --ssh-agent     # also let the relay serve an ssh-agent socket (see "ssh-agent through the relay")
 ```
 
 What it does, in order (every step is idempotent; run it again to repair a half-finished setup):
@@ -93,6 +94,7 @@ Without `StreamLocalBindUnlink yes` a socket file left behind by a dropped sessi
 # upstream = "..."                  # legacy single forward / explicit choice (see "Several desktops")
 # shared_max_grant = "15m"          # longest grant through a shared relay (once..1h)
 # host = "build-1"                                  # name shown to the approver; default: system host name
+# ssh_agent = true                  # also serve an ssh-agent socket (ADR 0022), default false
 ```
 
 The presence of `[relay]` makes the `sesa` CLI start `sesad --relay` instead of a full daemon (autostart switches such as `autostart_daemon = false` still apply). You can also run it yourself, see the [systemd unit](#systemd-user-unit-for-the-relay-remote-host).
@@ -123,6 +125,10 @@ sesa run --item "ci deploy token" --map TOKEN=password -- ./deploy.sh
 ```
 
 The approval shows `remote: build-1` (danger color in the GUI) and a block "reported by relay (unverified)" with the relay user, working directory, project and the reported process chain.
+
+## ssh-agent through the relay
+
+With `[relay] ssh_agent = true` (or `sesa remote add <host> --ssh-agent`) the relay also serves `ssh-agent.sock` (0600, in the relay's runtime directory). `eval "$(sesa ssh-agent env)"` on the remote host sets `SSH_AUTH_SOCK`; then `ssh`, `git` signing and `ssh-keygen -Y sign` there use the vault keys of the desktop that the session mapping chooses, approved per use on that desktop, without `ssh -A`. The relay copies the agent protocol bytes to the desktop unchanged (second hello after the relay hello, [ADR 0022](../adr/0022-ssh-agent-through-the-relay.md)); the desktop shows the remote host and the reported process chain, marks the host name "reported by relay, unverified" (the destination host KEY is verified), and applies the trust level of the relay. Details, grants and troubleshooting: [ssh-agent.md](ssh-agent.md#on-a-remote-host-through-the-relay). Without a desktop the agent answers `FAILURE` and ssh falls back to its other methods.
 
 ## Several desktops on one remote account
 
@@ -250,12 +256,12 @@ The relay logs to `<state dir>/sesad.log` when started by the CLI (connection pr
 - **Shared accounts.** Other users of the account can read the relay keys (same uid) and reach the forward sockets; the trust level `shared` limits what they can obtain (no durable grants, no wide grants), it does not authenticate people and does not stop requests that you approve `once`. Use separate accounts where you can.
 - **The relay key** (`relays/<desktop id>.key`, 0600) identifies the host. Whoever holds it on that host can open connections that are as powerful as a connection of an unapproved agent: every secret still needs a grant or an approval on the laptop. Revoke a lost key with `sesa agents remove <relay id>` on the laptop.
 - **The SSH forward is a path to the laptop daemon socket for the remote user, but only relay connections are served.** The daemon on the laptop checks the direct peer of every connection: if it is an `ssh` client (`[ssh_forward] ssh_clients`, default `["ssh"]`; add the program name if you forward through something else), the first frame must be a valid signed hello of a paired relay. A process on the remote host that talks to the forwarded socket directly (plain agent hello, approver hello, forged relay hello) gets `connections forwarded by ssh must come through a paired sesa relay` and the daemon writes the audit event `relay_bypass_rejected` (peer exe and pid, no secrets), so it can no longer pass as a local caller. Only the one-time relay pairing (`pair_start` with relay info) is allowed without a relay hello; you approve it on the laptop after comparing the fingerprint. What remains: a process that can read `relay.key` is a relay (revoke with `sesa agents remove`); use a dedicated forward and check the "Host" line of every approval ([ADR 0016](../adr/0016-ssh-relay.md)).
-- **`ssh -A` keeps its risks.** Forwarding an ssh-agent is not part of the relay; see [ssh-agent.md](ssh-agent.md#limits-and-security-notes). Forwarding the sesa ssh-agent socket through the relay is a later package.
+- **`ssh -A` keeps its risks.** Prefer the relay's own ssh-agent socket (opt-in, per-use approval, attributed to the remote host) to forwarding the desktop's agent; see [ssh-agent.md](ssh-agent.md#on-a-remote-host-through-the-relay) and [ssh-agent.md](ssh-agent.md#limits-and-security-notes). Whoever can reach the relay's agent socket (same uid on the remote host, root) can request signatures; every one still needs a grant or an approval on the desktop.
 
 ## Limits
 
 - Linux only (Unix sockets, `/proc` for the process chain); the SSH server must allow stream-local forwarding.
 - Several laptops per remote account are supported (one forward and one key per desktop, see above); a forward created by a separate `ssh -N` connection cannot be linked to a login session (use `SESA_UPSTREAM`).
-- No ssh-agent forwarding through the relay yet (P2.10 stays local).
+- The relay's ssh-agent socket is opt-in (`[relay] ssh_agent`); `SSH_AUTH_SOCK` is not set automatically; the remote user's `known_hosts` is not sent to the desktop.
 - The relay keeps no state: nothing works while the forward is down, there is no queue or cache.
 - No idle timeout on relayed connections (approval waits can be long); connect timeout 5 s, handshake timeout 10 s.

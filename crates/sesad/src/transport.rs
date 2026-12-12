@@ -154,6 +154,8 @@ fn authenticate(
         ClientAuth::Relay { .. } => Err(unauthorized()),
         // Handled by the challenge-response handshake in `connection`.
         ClientAuth::Ed25519 { .. } => Err(unauthorized()),
+        // Handled in `connection` (after a relay hello only).
+        ClientAuth::SshAgent => Err(unauthorized()),
     }
 }
 
@@ -251,11 +253,9 @@ async fn relay_handshake(
     if ok { Ok(()) } else { Err(unauthorized()) }
 }
 
-/// Caller facts of a forwarded connection: everything comes from the relay and is marked
-/// remote (the daemon cannot verify the processes of another machine).
-fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
-    let procs: Vec<sesa_ipc::peer::ProcessInfo> = h
-        .peer
+/// The process chain a relay reported (unverified), innermost first.
+fn remote_chain(h: &RelayHello) -> Vec<sesa_ipc::peer::ProcessInfo> {
+    h.peer
         .chain
         .iter()
         .map(|p| sesa_ipc::peer::ProcessInfo {
@@ -267,7 +267,13 @@ fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
             cwd: None,
             start_time_ticks: 0,
         })
-        .collect();
+        .collect()
+}
+
+/// Caller facts of a forwarded connection: everything comes from the relay and is marked
+/// remote (the daemon cannot verify the processes of another machine).
+fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
+    let procs = remote_chain(h);
     let rules = AnchorRule::defaults();
     let anchor = find_anchor(&procs, &rules).and_then(|i| procs.get(i));
     CallerContext {
@@ -345,6 +351,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
     // Inode the agent's Ed25519 proof is bound to: the daemon's socket, or for a forwarded
     // connection the relay's local socket (what the agent really connected to).
     let mut socket_inode = inner.socket_inode;
+    let mut relay_chain = Vec::new();
     if let ClientAuth::Relay {
         relay_id,
         hello: rh,
@@ -377,6 +384,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         }
         // Authoritative trust level of this pairing (from the daemon's own record).
         let mut remote = remote_caller_context(*relay_id, rh);
+        relay_chain = remote_chain(rh);
         inner.refresh_relay_trust(&mut remote);
         let trust = remote.relay.as_ref().and_then(|r| r.trust);
         let ok = HelloReply::Accepted(ServerHello {
@@ -416,6 +424,40 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             return;
         }
     }
+    if matches!(hello.auth, ClientAuth::SshAgent) {
+        // Only behind a verified relay hello; the connection then speaks the ssh-agent protocol.
+        let refusal = if !caller.remote || caller.relay.is_none() {
+            Some("the ssh-agent hello is only valid after a relay hello")
+        } else if !inner.cfg().ssh_agent.enabled {
+            Some("the ssh-agent is not enabled on the desktop (`sesa ssh-agent enable`)")
+        } else {
+            None
+        };
+        if let Some(m) = refusal {
+            let _ = write_frame(
+                &mut wr,
+                &HelloReply::Rejected {
+                    code: ErrorCode::Forbidden,
+                    message: m.to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
+        let ok = HelloReply::Accepted(ServerHello {
+            version: PROTOCOL_VERSION,
+            role: Role::SshAgent,
+            daemon_version: Some(inner.version.clone()),
+            relay_trust: None,
+            relay_trust_legacy: false,
+        });
+        if write_frame(&mut wr, &ok).await.is_err() {
+            return;
+        }
+        let Ok(stream) = rd.reunite(wr) else { return };
+        crate::sshagent::serve_relayed(inner, stream, caller, relay_chain).await;
+        return;
+    }
     if matches!(hello.auth, ClientAuth::Helper { .. }) && caller.remote {
         let _ = write_frame(
             &mut wr,
@@ -434,6 +476,10 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         ClientAuth::Relay { .. } => Err((
             ErrorCode::Forbidden,
             "unexpected relay authentication".to_owned(),
+        )),
+        ClientAuth::SshAgent => Err((
+            ErrorCode::Forbidden,
+            "unexpected ssh-agent authentication".to_owned(),
         )),
         ClientAuth::Ed25519 { .. } => Err((
             ErrorCode::VersionMismatch,
@@ -557,6 +603,6 @@ fn allowed(role: &Role, req: &Request) -> bool {
             Request::PairStart { .. } | Request::PairWait { .. } | Request::DesktopInfo
         ),
         // A relay connection only carries the handshake; requests come from the forwarded role.
-        Role::Relay { .. } => false,
+        Role::Relay { .. } | Role::SshAgent => false,
     }
 }

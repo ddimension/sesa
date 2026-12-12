@@ -216,7 +216,7 @@ impl Inner {
             _ => match self.registered_agent_for(caller) {
                 Some(a) => a,
                 None => {
-                    self.pseudo_agent(kind.pseudo_type(), kind.pseudo_name())
+                    self.pseudo_agent(kind.pseudo_type(), kind.pseudo_name(), None)
                         .await?
                 }
             },

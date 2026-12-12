@@ -40,6 +40,11 @@ for l in sys.stdin:
       && docker exec -u root sesa-testenv-sshd chown -R sesa:sesa /tmp/sesa-relay; then RELAY_ENV=(-e SESA_E2E_RELAY=1); fi
     rm -rf "$STAGE"
   fi
+  # ssh client in the sshd container (R1c: the relay's ssh-agent test runs ssh/ssh-add/ssh-keygen there).
+  if docker ps --format '{{.Names}}' | grep -qx sesa-testenv-sshd \
+    && ! docker exec sesa-testenv-sshd sh -c 'command -v ssh-add >/dev/null'; then
+    docker exec -u root sesa-testenv-sshd apk add --no-cache openssh-client-default >/dev/null 2>&1 || true
+  fi
   # `sesa remote add` test (R1b): the static musl binaries are mounted read-only, the sshd container is the remote host.
   STATIC_DIR="$(ls -dt "$SESA_RELEASE_ROOT"/*/linux-x86_64-musl 2>/dev/null | head -1 || true)"
   REMOTE_ENV=()
@@ -693,7 +698,7 @@ e2e_relay() {
   export SSHPASS="$SSH_PW"
   rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 "$@"; }
   rssh "mkdir -p $R/run/sesa $R/cfg/sesa $R/state $R/home && chmod 700 $R/run $R/run/sesa && chmod +x $R/bin/*
-    printf '[relay]\nhost = \"e2e-remote\"\n' > $R/cfg/sesa/config.toml
+    printf '[relay]\nhost = \"e2e-remote\"\nssh_agent = true\n' > $R/cfg/sesa/config.toml
     cat > $R/env.sh <<'EOS'
 R=/tmp/sesa-relay
 export XDG_CONFIG_HOME=\$R/cfg XDG_STATE_HOME=\$R/state XDG_RUNTIME_DIR=\$R/run HOME=\$R/home SESA_NO_AUTOSTART=1 SESA_KEYRING=off
@@ -730,6 +735,56 @@ EOS" >/dev/null 2>&1
   check "remote process got the value (sha256 of the dummy password matches)" grep -q "$want" "$W/rrun.out"
   check "the grant is bound to the relay host" bash -c "'$SESA' grants --json | grep -q 'e2e-remote'"
   check "second remote run is covered by the host-bound grant (no approval)" bash -c "rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"\$@\"; }; export SSHPASS='$SSH_PW'; rssh \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason again -- true\""
+  # ssh-agent through the relay (R1c, ADR 0022): ssh/ssh-add/ssh-keygen on the remote host use the vault key of
+  # this desktop; every signature is approved here. The destination is the sshd itself (127.0.0.1:18022, reached
+  # as `localhost`, a name the desktop's known_hosts does not know: reported by the relay, unverified).
+  e2e_relay_ssh() {
+    local PUB; PUB="$(cut -d' ' -f2 /data/ssh/authorized_keys 2>/dev/null)"
+    [ -n "$PUB" ] || { skip "relay ssh-agent: /data/ssh/authorized_keys missing (run seed)"; return 0; }
+    rssh "command -v ssh-add >/dev/null" || { skip "relay ssh-agent: no ssh client in the sshd container"; return 0; }
+    local AS="$R/run/sesa/ssh-agent.sock"
+    local RO="-o IdentitiesOnly=no -o PreferredAuthentications=publickey -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o AddressFamily=inet -p 18022"
+    ragent() { rssh ". $R/env.sh; export SSH_AUTH_SOCK=$AS; $*"; }
+    check "relay ssh-agent: the relay serves the agent socket (0600)" rssh "test -S $AS && [ \"\$(stat -c %a $AS)\" = 600 ]"
+    check "relay ssh-agent: sesa ssh-agent env prints the socket" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa ssh-agent env\" | grep -q 'SSH_AUTH_SOCK=$AS'"
+    check "relay ssh-agent: ssh-add -L on the remote host lists the vault key (no private key)" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"SSH_AUTH_SOCK=$AS ssh-add -L\" >'$W/rsa-list.out' 2>&1; grep -q '$PUB' '$W/rsa-list.out' && ! grep -q PRIVATE '$W/rsa-list.out'"
+    # 1. login from the remote host, approved once on the desktop
+    ragent "ssh $RO sesa@localhost 'echo relay-ssh-ok'" >"$W/rsa1.out" 2>"$W/rsa1.err" &
+    local sp=$!
+    check "relay ssh-agent: login request appears on the desktop and is approved once" approve_ssh once
+    wait "$sp"; local rc=$?
+    check "relay ssh-agent: ssh on the remote host logs in (signed by the desktop)" bash -c "[ $rc -eq 0 ] && grep -q relay-ssh-ok '$W/rsa1.out'"
+    check "relay ssh-agent: approval says remote e2e-remote, host reported by the relay, verified host key, user sesa" bash -c "j='$W/ssh-pending.json'; grep -q '\"remote\":\"e2e-remote\"' \$j && grep -q '\"host_reported\":true' \$j && grep -q '\"host\":\"localhost\"' \$j && grep -q '\"host_key\":\"SHA256:' \$j && grep -q '\"user\":\"sesa\"' \$j && grep -q '\"data_kind\":\"ssh_userauth\"' \$j"
+    check "relay ssh-agent: caller is remote (relay host e2e-remote) and the reported chain names the ssh process" bash -c "j='$W/ssh-pending.json'; grep -q '\"remote\":true' \$j && grep -q '\"relay_host\":\"e2e-remote\"' \$j && grep -q '\"process_chain\":\[\"[^\"]*/ssh\"' \$j "
+    check "relay ssh-agent: the request is not flagged as agent forwarding" bash -c "! grep -q '\"forwarded\":true' '$W/ssh-pending.json'"
+    # 2. remembered for an hour (bound to the relay host), then covered without approval
+    ragent "ssh $RO sesa@localhost true" >"$W/rsa2.out" 2>"$W/rsa2.err" &
+    sp=$!
+    check "relay ssh-agent: second login asks again and is remembered for 1h" approve_ssh 1h
+    wait "$sp"; rc=$?
+    check "relay ssh-agent: second login succeeds" bash -c "[ $rc -eq 0 ]"
+    ragent "timeout 30 ssh $RO sesa@localhost true" >"$W/rsa3.out" 2>"$W/rsa3.err"; rc=$?
+    check "relay ssh-agent: third login needs no approval (host-bound grant)" bash -c "[ $rc -eq 0 ] && [ \$(printf '%s' \"\$('$SESA' pending --json 2>/dev/null)\" | grep -c '\"id\"') -eq 0 ]"
+    check "relay ssh-agent: the grant is bound to the relay host" bash -c "'$SESA' grants --json | tr -d ' \n' | grep -q 'ssh.sign.*e2e-remote\|e2e-remote.*ssh.sign'"
+    # 3. ssh-keygen -Y sign on the remote host through the relay agent (covered by the grant), verified there
+    rssh "printf 'signed through the relay agent\n' > $R/home/msg.txt; printf 'ssh-ed25519 %s sesa-testenv\n' '$PUB' > $R/home/key.pub; printf 'tester ssh-ed25519 %s\n' '$PUB' > $R/home/allowed_signers" >/dev/null 2>&1
+    # An SSHSIG has no host (`ssh-sign - -`): the remembered host-KEY grant does not cover it, it needs its own approval.
+    (ragent "cd $R/home && ssh-keygen -Y sign -U -f key.pub -n git msg.txt" >"$W/rsa-sshsig.out" 2>&1) &
+    sp=$!
+    check "relay ssh-agent: ssh-keygen -Y sign is NOT covered by the host-key grant (own approval, namespace git, remote)" bash -c "$(declare -f approve_ssh pending_json); SESA='$SESA'; W='$W'; approve_ssh once && grep -q '\"data_kind\":\"sshsig\"' '$W/ssh-pending.json' && grep -q '\"namespace\":\"git\"' '$W/ssh-pending.json' && grep -q '\"remote\":\"e2e-remote\"' '$W/ssh-pending.json'"
+    wait "$sp"
+    check "relay ssh-agent: the SSHSIG signature verifies on the remote host" ragent "cd $R/home && ssh-keygen -Y verify -f allowed_signers -I tester -n git -s msg.txt.sig <msg.txt"
+    # 4. denial
+    for g in $("$SESA" grants 2>/dev/null | awk '/testenv-ssh-key/{print $1}'); do "$SESA" revoke "$g" >/dev/null 2>&1; done
+    ragent "ssh $RO sesa@localhost true" >"$W/rsa4.out" 2>"$W/rsa4.err" &
+    sp=$!
+    approve_ssh deny
+    wait "$sp"; rc=$?
+    check "relay ssh-agent: a denied approval makes the remote ssh fail" bash -c "[ $rc -ne 0 ]"
+    check "relay ssh-agent: audit has ssh_sign events with remote=e2e-remote" bash -c "'$SESA' log -n 100 | grep ssh_sign | grep -q 'outcome=signed.*remote=e2e-remote' && '$SESA' log -n 100 | grep ssh_sign | grep -q 'outcome=denied.*remote=e2e-remote'"
+    check "relay ssh-agent: the signature is counted as ssh in the status report" bash -c "'$SESA' status --json | tr -d ' \n' | grep -q '\"ssh_sign\":[1-9]'"
+  }
+  e2e_relay_ssh
   # shared trust: requests through the relay get only once/short grants (ADR 0018)
   check "relay: switch the relay to shared (agents set --relay-trust)" "$SESA" agents set relay:e2e-remote --relay-trust shared
   check "relay: audit has relay_trust_changed" bash -c "'$SESA' log -n 50 | grep -q relay_trust_changed"
@@ -737,6 +792,7 @@ EOS" >/dev/null 2>&1
   # without the forward: clear error
   kill $FWD 2>/dev/null; wait $FWD 2>/dev/null
   rssh "rm -f /tmp/sesa-sesa/upstream-e2e.sock" >/dev/null 2>&1
+  check "relay ssh-agent without the ssh forward: the agent answers FAILURE (ssh-add -L fails, no key)" bash -c "export SSHPASS='$SSH_PW'; ! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"SSH_AUTH_SOCK=$R/run/sesa/ssh-agent.sock ssh-add -L\" 2>&1 | grep -q 'ssh-ed25519\\|ssh-rsa'"
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
   rssh "pkill -f 'sesad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
@@ -769,7 +825,7 @@ EOC
   flat() { tr -d ' \n' <"$1"; }
   radd() { "$SESA" --json remote add e2e-box --ssh-config "$CFG" --forward-dir "$FWD" "$@"; }
   c_dry() { radd --dry-run >"$W/radd-dry.json" && grep -q '"ssh_include"' "$W/radd-dry.json" && grep -q '"remote_config"' "$W/radd-dry.json" && [ ! -e "$MANAGED" ] && ! rssh 'test -e ~/.local/bin/sesad'; }
-  c_add() { radd --yes --install >"$W/radd.json" 2>"$W/radd.err" || { tail -3 "$W/radd.err"; return 1; }; grep -q '"status": "ok"' "$W/radd.json"; }
+  c_add() { radd --yes --install --ssh-agent >"$W/radd.json" 2>"$W/radd.err" || { tail -3 "$W/radd.err"; return 1; }; grep -q '"status": "ok"' "$W/radd.json"; }
   c_sha() { local want got; want="$(awk '$2=="sesad"{print $1}' /static/SHA256SUMS)"; got="$(rssh 'sha256sum ~/.local/bin/sesad | cut -d" " -f1; stat -c %a ~/.local/bin/sesad' | tr '\n' ' ')"; [ "$got" = "$want 755 " ]; }
   c_cfg() { rssh 'grep -q "forward_dir = \"/tmp/sesa-rm-sesa\"" ~/.config/sesa/config.toml && [ "$(stat -c %a /tmp/sesa-rm-sesa)" = 700 ]'; }
   c_ssh() { grep -q "RemoteForward /tmp/sesa-rm-%r/upstream-%C.sock $SESA_SOCKET" "$MANAGED" && [ "$(head -1 "$CFG")" = "Include $MANAGED" ]; }
@@ -790,6 +846,7 @@ EOC
   check "remote add: binaries on the host, sha256 equal to SHA256SUMS, mode 0755" c_sha
   check "remote add: static binary runs on the host (sesad --version)" rssh "~/.local/bin/sesad --version | grep -q '^sesad '"
   check "remote add: remote config has [relay] forward_dir, forward dir is 0700" c_cfg
+  check "remote add --ssh-agent: remote config has [relay] ssh_agent = true" rssh 'grep -q "^ssh_agent = true" ~/.config/sesa/config.toml'
   check "remote add: managed ssh file has the RemoteForward, Include is the first line" c_ssh
   check "remote add: the relay is paired on the desktop (agents list)" c_paired
   check "remote list --json: paired, personal" c_list
@@ -804,6 +861,8 @@ EOC
   check "second concurrent session: same single forward, relay sees this session as paired" c_mux2
   check "the ssh master of the managed config is running (ControlPersist)" ssh -F "$CFG" -O check e2e-box
   check "remote status --json: reachable, same version, forward live" c_status
+  c_rsa() { rssh 'eval "$(~/.local/bin/sesa ssh-agent env)"; [ -S "$SSH_AUTH_SOCK" ] && command -v ssh-add >/dev/null && ssh-add -L' >"$W/rsa-add.out" 2>&1 && grep -q "$(cut -d' ' -f2 /data/ssh/authorized_keys)" "$W/rsa-add.out"; }
+  check "remote add --ssh-agent: sesa ssh-agent env on the host, ssh-add -L lists the vault key" c_rsa
   kill "$FS" 2>/dev/null; wait "$FS" 2>/dev/null; sleep 1
   c_mux3() { rstat >"$W/rmux3.json" && flat "$W/rmux3.json" | grep -q '"forward_live":true'; }
   check "after the first session closed: master persists, a new session still works through the forward" c_mux3

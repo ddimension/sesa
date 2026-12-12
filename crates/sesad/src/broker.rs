@@ -1361,7 +1361,7 @@ impl Inner {
         now: DateTime<Utc>,
     ) -> Result<Outcome, Response> {
         let cfg = self.cfg();
-        let command_pattern = crate::access::clean_pattern(opts.command_pattern.clone())?;
+        let mut command_pattern = crate::access::clean_pattern(opts.command_pattern.clone())?;
         if let Some(info) = &ctx.ssh {
             // ssh signature requests are approved as they are: the field stays `ssh.sign` and a
             // host pattern must fit the request it is approved for.
@@ -1374,6 +1374,15 @@ impl Inner {
                 && !sesa_core::model::glob_match(p, &info.command)
             {
                 return Err(bad("the host pattern does not match this request"));
+            }
+            // The host name is only reported by a relay (ADR 0022): a remembered grant without an
+            // explicit pattern is bound to the verified host KEY, never to the unverified name.
+            if command_pattern.is_none()
+                && info.host_reported
+                && !matches!(duration, GrantDuration::Once)
+                && let Some(k) = &info.host_key
+            {
+                command_pattern = Some(format!("ssh-sign * {k}"));
             }
         }
         if why == ApprovalReason::ConfirmUse {

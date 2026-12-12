@@ -66,6 +66,8 @@ pub struct RelayOptions {
     pub host: String,
     pub user: String,
     pub machine_id: String,
+    /// Also serve an ssh-agent socket here (ADR 0022); `None` = no ssh-agent.
+    pub ssh_socket: Option<PathBuf>,
     /// `/proc` and socket access of the session mapping (replaced in tests).
     pub env: Arc<dyn ProcEnv + Send + Sync>,
 }
@@ -89,6 +91,7 @@ impl RelayOptions {
             host,
             user,
             machine_id,
+            ssh_socket: None,
             env: Arc::new(RealProcEnv),
         }
     }
@@ -154,8 +157,10 @@ struct Shared {
 /// A running relay.
 pub struct Relay {
     socket: PathBuf,
+    ssh_socket: Option<PathBuf>,
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
+    ssh_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Relay {
@@ -169,18 +174,32 @@ impl Relay {
         }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let socket = opts.socket.clone();
+        let ssh_socket = opts.ssh_socket.clone();
+        let ssh_listener = match &ssh_socket {
+            Some(p) => Some(crate::transport::bind(p).await?),
+            None => None,
+        };
         let shared = Arc::new(Shared {
             opts,
             inode,
             holders: Mutex::new(HashMap::new()),
             desktops: Mutex::new(HashMap::new()),
         });
+        let ssh_task = ssh_listener
+            .map(|l| tokio::spawn(serve_ssh_agent(shared.clone(), l, shutdown_rx.clone())));
         let task = tokio::spawn(serve(shared, listener, shutdown_rx));
         Ok(Self {
             socket,
+            ssh_socket,
             shutdown_tx,
             task,
+            ssh_task,
         })
+    }
+
+    /// Path of the ssh-agent socket, if the relay serves one.
+    pub fn ssh_socket_path(&self) -> Option<&Path> {
+        self.ssh_socket.as_deref()
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -191,6 +210,12 @@ impl Relay {
         let _ = self.shutdown_tx.send(true);
         self.task.abort();
         let _ = std::fs::remove_file(&self.socket);
+        if let Some(t) = &self.ssh_task {
+            t.abort();
+        }
+        if let Some(p) = &self.ssh_socket {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -690,6 +715,101 @@ async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
             // The first frame is consumed already: answer it directly.
             let (_rd, mut wr) = agent.split();
             let _ = write_frame(&mut wr, &HelloReply::Rejected { code, message }).await;
+        }
+    }
+}
+
+// -------------------------------------------------------------------- ssh-agent (ADR 0022)
+
+async fn serve_ssh_agent(
+    shared: Arc<Shared>,
+    listener: UnixListener,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let own_uid = hardening::own_uid();
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            acc = listener.accept() => match acc {
+                Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+                    Ok(peer) if hardening::uid_allowed(peer.uid, own_uid) => {
+                        tokio::spawn(forward_ssh_agent(shared.clone(), stream, peer));
+                    }
+                    Ok(peer) => tracing::warn!(uid = peer.uid, "relay ssh-agent: rejecting a different uid"),
+                    Err(e) => tracing::warn!("relay ssh-agent: peer identification failed: {e}"),
+                },
+                Err(e) => {
+                    tracing::warn!("relay ssh-agent: accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+}
+
+/// Opens the desktop connection of one ssh-agent client: relay hello, then the ssh-agent hello.
+async fn open_ssh_upstream(
+    shared: &Arc<Shared>,
+    peer: &PeerCred,
+    chain: &[ProcessInfo],
+) -> std::result::Result<UnixStream, (ErrorCode, String)> {
+    let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
+    // An ssh client has no way to tell hints: session ancestry, the explicit upstream or the
+    // single personal desktop decide (ADR 0018).
+    let sel = shared.select(None, peer.pid).await?;
+    let hello = shared.hello(Some(peer_info(peer.pid, peer.uid, chain)), None);
+    let mut up = open_upstream(shared, &sel, hello, None).await?;
+    let step = async {
+        write_frame(
+            &mut up,
+            &ClientHello {
+                version: PROTOCOL_VERSION,
+                client: ClientKind::Relay,
+                auth: ClientAuth::SshAgent,
+                hints: None,
+            },
+        )
+        .await
+        .map_err(|_| unavailable("the upstream closed the connection"))?;
+        match read_frame::<_, HelloReply>(&mut up)
+            .await
+            .map_err(|_| unavailable("the upstream closed the connection"))?
+        {
+            HelloReply::Accepted(h) if h.role == Role::SshAgent => Ok(()),
+            HelloReply::Rejected { code, message } => Err((code, message)),
+            _ => Err(unavailable("unexpected answer of the upstream")),
+        }
+    };
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, step).await {
+        Ok(Ok(())) => Ok(up),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(unavailable("the upstream did not answer in time")),
+    }
+}
+
+async fn forward_ssh_agent(shared: Arc<Shared>, mut agent: UnixStream, peer: PeerCred) {
+    use crate::sshagent::wire;
+    let pid = peer.pid;
+    let chain = tokio::task::spawn_blocking(move || process_chain(pid))
+        .await
+        .unwrap_or_default();
+    match open_ssh_upstream(&shared, &peer, &chain).await {
+        Ok(mut up) => {
+            // The agent protocol is length-framed and the desktop enforces its limits: bytes are
+            // passed on unchanged in both directions.
+            let _ = tokio::io::copy_bidirectional(&mut agent, &mut up).await;
+        }
+        Err((_, message)) => {
+            tracing::info!(pid, "relay ssh-agent: {message}");
+            // No desktop: every request fails and ssh falls back to its other methods.
+            while let Ok(Some(_)) = wire::read_frame(&mut agent).await {
+                if wire::write_frame(&mut agent, &[wire::FAILURE])
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
         }
     }
 }

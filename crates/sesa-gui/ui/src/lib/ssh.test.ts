@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { envLine, shQuote, availableLimits, defaultLimit, hostText, signText, sshPattern, sshPatternMatches } from './ssh';
+import { limitLabel, envLine, shQuote, availableLimits, defaultLimit, hostText, signText, sshPattern, sshPatternMatches } from './ssh';
 
 const full = { host: 'host.example', host_key: 'SHA256:abc', command: 'ssh-sign host.example SHA256:abc' };
 const none = { host: null, host_key: null, command: 'ssh-sign - -' };
@@ -16,6 +16,12 @@ describe('ssh host restriction', () => {
     expect(defaultLimit({ host: 'h', host_key: null })).toBe('host');
     expect(defaultLimit(none)).toBe('any');
   });
+  it('never preselects an unverified (relay-reported) host name', () => {
+    expect(defaultLimit({ host: 'h', host_key: 'SHA256:abc', host_reported: true })).toBe('hostkey');
+    expect(defaultLimit({ host: 'h', host_key: null, host_reported: true })).toBe('any');
+    expect(sshPattern(defaultLimit({ ...full, host_reported: true }), full)).toBe('ssh-sign * SHA256:abc');
+    expect(limitLabel('host', { ...full, host_reported: true })).toContain('UNVERIFIED');
+  });
   it('builds patterns the daemon matches', () => {
     expect(sshPattern('any', full)).toBeUndefined();
     expect(sshPattern('host', full)).toBe('ssh-sign host.example *');
@@ -28,6 +34,7 @@ describe('ssh host restriction', () => {
     expect(hostText(full)).toBe('host.example');
     expect(hostText({ host: null, host_key: 'SHA256:abc' })).toBe('unknown name');
     expect(hostText(none)).toContain('no session-bind');
+    expect(hostText({ ...full, host_reported: true })).toBe('host.example (reported by relay, unverified)');
     expect(signText({ data_kind: 'ssh_userauth', user: 'root' })).toBe('Login as root');
     expect(signText({ data_kind: 'sshsig', namespace: 'git' })).toBe('Signature in namespace git');
     expect(signText({ data_kind: 'unknown' })).toContain('Unknown data');

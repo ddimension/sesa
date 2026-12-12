@@ -10,7 +10,7 @@ use crate::fmt::table;
 pub async fn run(ctx: &Ctx, cmd: SshAgentCmd) -> Res<u8> {
     match cmd {
         SshAgentCmd::Status => status(ctx).await,
-        SshAgentCmd::Env => env(ctx),
+        SshAgentCmd::Env => env(ctx).await,
         SshAgentCmd::Keys => keys(ctx).await,
         SshAgentCmd::Enable => set_enabled(ctx, true).await,
         SshAgentCmd::Disable => set_enabled(ctx, false).await,
@@ -18,8 +18,14 @@ pub async fn run(ctx: &Ctx, cmd: SshAgentCmd) -> Res<u8> {
 }
 
 /// Socket path from the configuration (works without a running daemon).
+/// On a relay host (`[relay]`, ADR 0022) the socket is the one the relay serves and "enabled"
+/// means `[relay] ssh_agent = true`.
 fn socket_from_config(ctx: &Ctx) -> Res<(bool, std::path::PathBuf)> {
     let cfg = ConfigFile::load(&ctx.paths.config_file)?.config()?;
+    if cfg.is_relay() {
+        let enabled = cfg.relay_ssh_socket(&ctx.paths.socket).is_some();
+        return Ok((enabled, cfg.ssh_socket(&ctx.paths.socket)));
+    }
     Ok((cfg.ssh_agent.enabled, cfg.ssh_socket(&ctx.paths.socket)))
 }
 
@@ -34,12 +40,28 @@ fn sh_quote(s: &str) -> String {
     }
 }
 
-fn env(ctx: &Ctx) -> Res<u8> {
+async fn env(ctx: &Ctx) -> Res<u8> {
     let (enabled, sock) = socket_from_config(ctx)?;
+    if enabled
+        && ConfigFile::load(&ctx.paths.config_file)?
+            .config()?
+            .is_relay()
+    {
+        // The relay serves the socket: make sure it runs (it autostarts like for `sesa run`).
+        ctx.ensure_daemon().await;
+    }
     if !enabled {
+        let relay = ConfigFile::load(&ctx.paths.config_file)?
+            .config()?
+            .is_relay();
         eprintln!(
-            "sesa: warning: the ssh-agent is not enabled in {} (`sesa ssh-agent enable`)",
-            ctx.paths.config_file.display()
+            "sesa: warning: the ssh-agent is not enabled in {} ({})",
+            ctx.paths.config_file.display(),
+            if relay {
+                "relay host: set `ssh_agent = true` in [relay]"
+            } else {
+                "`sesa ssh-agent enable`"
+            }
         );
     }
     println!(
@@ -50,6 +72,25 @@ fn env(ctx: &Ctx) -> Res<u8> {
 }
 
 async fn status(ctx: &Ctx) -> Res<u8> {
+    let (enabled, sock) = socket_from_config(ctx)?;
+    if ConfigFile::load(&ctx.paths.config_file)?
+        .config()?
+        .is_relay()
+    {
+        // Relay host: no vault here; the keys live on the desktop.
+        let up = tokio::net::UnixStream::connect(&sock).await.is_ok();
+        println!(
+            "ssh-agent (relay host): {} ({})",
+            if enabled { "enabled" } else { "disabled" },
+            if up { "listening" } else { "not listening" }
+        );
+        println!("socket:    {}", sock.display());
+        println!("keys:      on the desktop (`sesa ssh-agent keys` there)");
+        if enabled {
+            println!("use:       eval \"$(sesa ssh-agent env)\"");
+        }
+        return Ok(EXIT_OK);
+    }
     let c = ctx.approver().await?;
     let s = c.ssh_agent_info().await?;
     if ctx.json {

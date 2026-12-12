@@ -39,7 +39,7 @@ Open before M1/W2: build and test machines (macOS and Windows hosts or CI runner
 
 - **R1a (done):** several admins on one remote account, relay trust levels, UID-independent forward path ([ADR 0018](adr/0018-multi-desktop-relay-and-trust.md)).
 - **R1b (done):** remote comfort: static musl server build (`scripts/build-static.sh`), `sesa remote add|list|status|upgrade|remove` (probe, install with sha256 check, remote relay config, managed `~/.ssh/config.d/sesa` + `Include`, pairing, `remotes.json`), remotes section with add/upgrade/remove on the Status page ([ADR 0021](adr/0021-static-server-build-and-remote-comfort.md)).
-- **R1c (pending):** ssh-agent through the relay.
+- **R1c (done):** ssh-agent through the relay ([ADR 0022](adr/0022-ssh-agent-through-the-relay.md)): `[relay] ssh_agent = true` / `sesa remote add --ssh-agent`, raw agent protocol over the relay connection (second hello `ClientAuth::SshAgent`), desktop-side attribution `ssh client@<relay host>`, `SshSignInfo.remote` / `host_reported`, audit `remote=`.
 
 ## Backlog (not approved)
 

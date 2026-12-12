@@ -149,6 +149,23 @@ OpenSSH's `session-bind` carries only the host KEY (and the session id), not the
 
 Without a bind (`ssh-keygen -Y sign`, `git` signing, old clients) there is no host (`-`). Treat the name as a hint and the host key fingerprint as the fact.
 
+## On a remote host (through the relay)
+
+With [relay mode](remote-ssh.md) the keys stay on the desktop and `ssh`, `git` and `ssh-keygen -Y sign` on the remote host sign through the relay, without `ssh -A`.
+
+1. Desktop: `sesa ssh-agent enable` (as above; `expose = "list"` or `all_in_scope` lists keys without a prior grant) and a paired relay ([remote-ssh.md](remote-ssh.md)).
+2. Remote host: `[relay] ssh_agent = true` in `~/.config/sesa/config.toml`, or `sesa remote add <host> --ssh-agent` from the desktop (idempotent; also for an existing remote). Restart the relay if it already runs (`pkill -f 'sesad --relay'`; the next `sesa` command starts it).
+3. Remote shell: `eval "$(sesa ssh-agent env)"` (prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;`, starts the relay if needed). Put it into `~/.profile` to have it in every login shell; `sesa remote add` does not touch shell files. The socket lies in the relay's runtime directory (default `$XDG_RUNTIME_DIR/sesa/ssh-agent.sock`, directory 0700, socket 0600; `[ssh_agent] socket` overrides it).
+
+Then `ssh-add -L` on the remote host lists the keys the desktop exposes, and `ssh target` asks for an approval on the desktop. Every ssh-agent client of the remote host gets its own connection to the desktop that the session mapping of the relay chooses (session ancestry, `[relay] upstream`, or the single personal desktop; see [remote-ssh.md](remote-ssh.md#several-desktops-on-one-remote-account)).
+
+The approval (GUI, `sesa approve`) shows **Requested from: remote host `<relay host>`**, the process chain as reported by the relay (`ssh < bash < ...` on the remote host), the key, the verified destination host key and the user. The host name is the one of the remote ssh command line, labelled "reported by relay, unverified", unless the desktop's own `known_hosts` attests it. Requests through the relay are never marked "forwarded" (that stays for `ssh -A`, e.g. when the remote ssh itself forwards on).
+
+- **Attribution and grants.** A registered agent bound to the relay host wins; otherwise the pseudo agent `ssh client@<relay host>` (one per relay host, bound to it). A remembered grant is bound to the relay host (a host-bound grant covers the next signature from that remote host and no other) and may carry the usual `ssh-sign <host> <hostkey>` pattern. When the name is only reported, a remembered approval defaults to the **host key** pattern (`ssh-sign * SHA256:...`): the GUI preselects "This host key" (the name choice is labelled UNVERIFIED), `sesa approve` says so, and the daemon applies that pattern when a remembered `decide` carries no `--command-pattern`. A name pattern is used only if you set it explicitly.
+- **Shared accounts.** If the relay is `shared` (the default after pairing), grants through it are limited to `once` and up to `[relay] shared_max_grant` (default 15m) and always bound to that host; anybody who can use the remote account can use the relay's agent socket.
+- **No desktop.** Without a live forward, a pairing, an unambiguous desktop or an enabled ssh-agent on the desktop, every request is answered with the agent protocol's `FAILURE`: `ssh-add -L` fails and `ssh` goes on with its other methods. `sesa relay status` and the relay log (`ssh-agent` lines) name the reason.
+- **Audit.** `ssh_sign` events carry `remote=<relay host>` (and `host_reported=true`); `sesa status` counts them as ssh signatures.
+
 ## Locked accounts
 
 A locked account lists no identities and signing fails (`FAILURE`; ssh falls back to other methods or reports `Permission denied`). When an ssh client asks while an account is locked and that account would contribute identities (it has cached keys, or `expose = "list"`), sesad emits an `unlock_needed` event (at most once per minute and account) and starts `sesa-gui` like for a pending approval; the GUI shows a notification so that you can unlock and retry.
@@ -177,5 +194,5 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 - `session-bind` binds a signature to the verified host key, so a signature obtained for host A cannot be replayed against host B. It does not prove the host name.
 - SSHSIG signatures (git commit signing, `ssh-keygen -Y sign`) are not host bound; the namespace is shown. A grant without a pattern covers them.
 - `ssh.private_key` or `*` grants also cover signing. `ssh.sign` never returns key material and cannot be requested through `sesa run`, `request_access` or `access` ("ssh.sign is only used through the ssh-agent socket").
-- The remote relay ([remote-ssh.md](remote-ssh.md), P3.1) carries the main agent socket only. Forwarding this ssh-agent socket through the relay is a later package; until then `ssh -A` keeps the risks above.
+- Remote hosts: use the relay's ssh-agent socket (next section, [ADR 0022](../adr/0022-ssh-agent-through-the-relay.md)) instead of `ssh -A`.
 - See also [agent-rules.md](agent-rules.md#ssh) for what AI agents may do.

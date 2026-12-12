@@ -12,12 +12,22 @@ fn is_relay_header(line: &str) -> bool {
     })
 }
 
-fn toml_str(s: &str) -> String {
-    toml::Value::String(s.to_owned()).to_string()
-}
-
 /// Sets `[relay] forward_dir` to `forward_dir`, creating the section if needed.
 pub fn merge_relay(existing: &str, forward_dir: &str) -> Result<String, String> {
+    merge_key(
+        existing,
+        "forward_dir",
+        toml::Value::String(forward_dir.to_owned()),
+    )
+}
+
+/// Sets `[relay] ssh_agent = true` (the relay serves an ssh-agent socket, ADR 0022).
+pub fn merge_relay_ssh_agent(existing: &str) -> Result<String, String> {
+    merge_key(existing, "ssh_agent", toml::Value::Boolean(true))
+}
+
+/// Sets `[relay] <key>` to `value`, creating the section if needed.
+fn merge_key(existing: &str, key_name: &str, value: toml::Value) -> Result<String, String> {
     let parsed: toml::Table = existing
         .parse()
         .map_err(|e| format!("the remote config.toml is not valid TOML: {e}"))?;
@@ -27,7 +37,7 @@ pub fn merge_relay(existing: &str, forward_dir: &str) -> Result<String, String> 
             "the remote config.toml defines `relay` in a form this tool does not edit (inline table); set forward_dir by hand".into(),
         );
     }
-    let line = format!("forward_dir = {}", toml_str(forward_dir));
+    let line = format!("{key_name} = {value}");
     let lines: Vec<&str> = existing.split_inclusive('\n').collect();
     let out = if let Some(h) = lines.iter().position(|l| is_relay_header(l)) {
         let end = lines[h + 1..]
@@ -36,7 +46,7 @@ pub fn merge_relay(existing: &str, forward_dir: &str) -> Result<String, String> 
             .map_or(lines.len(), |p| h + 1 + p);
         let key = lines[h + 1..end]
             .iter()
-            .position(|l| l.trim_start().starts_with("forward_dir") && l.contains('='))
+            .position(|l| l.trim_start().starts_with(key_name) && l.contains('='))
             .map(|p| h + 1 + p);
         let mut v: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
         match key {
@@ -65,15 +75,13 @@ pub fn merge_relay(existing: &str, forward_dir: &str) -> Result<String, String> 
     let check: toml::Table = out
         .parse()
         .map_err(|e| format!("merge produced invalid TOML: {e}"))?;
-    let ok = check
-        .get("relay")
-        .and_then(|r| r.get("forward_dir"))
-        .and_then(toml::Value::as_str)
-        == Some(forward_dir);
+    let ok = check.get("relay").and_then(|r| r.get(key_name)) == Some(&value);
     if ok {
         Ok(out)
     } else {
-        Err("merge did not produce the expected [relay] forward_dir".into())
+        Err(format!(
+            "merge did not produce the expected [relay] {key_name}"
+        ))
     }
 }
 
@@ -130,6 +138,17 @@ mod tests {
         assert!(s2.starts_with(
             "[relay] # relay mode\nforward_dir = \"/tmp/sesa-alice\"\nhost = \"b\"\n[paths]"
         ));
+    }
+
+    #[test]
+    fn sets_ssh_agent() {
+        let s = merge_relay("", DIR).unwrap();
+        let t = merge_relay_ssh_agent(&s).unwrap();
+        assert!(
+            t.contains("ssh_agent = true\n") && t.contains("forward_dir = \"/tmp/sesa-alice\"\n")
+        );
+        assert_eq!(merge_relay_ssh_agent(&t).unwrap(), t, "idempotent");
+        assert!(merge_relay_ssh_agent("[relay\n").is_err());
     }
 
     #[test]

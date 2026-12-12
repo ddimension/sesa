@@ -121,6 +121,8 @@ sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
 | `ssh-agent keys` | SSH-key items of the unlocked accounts: account, name, type, fingerprint, `LISTED` (currently exposed to ssh clients), `GRANT` (a live grant covers `ssh.sign`), public key (approver; `--json` prints the identity list) |
 | `ssh-agent enable` / `disable` | sets `[ssh_agent] enabled` in `config.toml` (comments preserved) and reloads `sesad` |
 
+On a relay host (`[relay]` in `config.toml`, [ADR 0022](adr/0022-ssh-agent-through-the-relay.md)): `ssh-agent env` prints the socket the relay serves when `[relay] ssh_agent = true` (and starts the relay if it does not run), `ssh-agent status` reports enabled/listening of the relay socket (no vault there; keys: `sesa ssh-agent keys` on the desktop). `sesa remote add <host> --ssh-agent` sets `[relay] ssh_agent = true` in the remote config (idempotent, with the other remote setup).
+
 Grants for signing use the normal commands: `sesa grants add --agent "ssh client" --item "deploy key" --map SSH_SIGN=ssh.sign [--command-pattern 'ssh-sign *.example.org *']`, `sesa grants edit`, `sesa revoke`. The pseudo agent `ssh client` appears in `sesa agents`.
 
 ### Credential helpers (`sesa docker`, `sesa git`, `sesa credential-helper`, C2)

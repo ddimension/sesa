@@ -52,7 +52,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -112,7 +112,7 @@ HANDLES[1].grant_id = 'grant-1';
 const SSH_ITEM_ID = '5c1d9e07-77aa-4b1c-8f3e-2a9d4c6b1e20';
 const SSH_CHAIN = ['/usr/bin/ssh', '/usr/bin/git', `${LONG_PATH}/node_modules/.bin/some-agent-runtime-with-a-long-binary-name`, '/usr/bin/bash'];
 /** ssh signature requests: `ssh` (session-bind, known host, user login), `sshsig` (ssh-keygen -Y sign, no host), `sshfwd` (forwarded, ssh -A). */
-function sshInfo(kind: 'ssh' | 'sshsig' | 'sshfwd'): SshSignInfo {
+function sshInfo(kind: 'ssh' | 'sshsig' | 'sshfwd' | 'sshremote'): SshSignInfo {
   const base = {
     key_name: 'Deploy key for the production database cluster (ed25519, rotated 2026-11)',
     fingerprint: 'SHA256:3b1ZlCqW0bq4wH8x2nB7yq0Y0uV8d3E5mQ1mRk2aL9Y',
@@ -126,6 +126,7 @@ function sshInfo(kind: 'ssh' | 'sshsig' | 'sshfwd'): SshSignInfo {
     host: 'db-primary.warehouse.internal.example.invalid',
     host_key: 'SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
     forwarded: kind === 'sshfwd',
+    ...(kind === 'sshremote' ? { remote: REMOTE_HOST, host_reported: true } : {}),
     data_kind: 'ssh_userauth',
     user: 'deploy',
     process_chain: SSH_CHAIN,
@@ -137,7 +138,7 @@ function pending(kind: MockKind): PendingApproval {
   const base = {
     id: `req-${kind}`,
     agent_name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name',
-    caller: caller(kind === 'reveal' || kind === 'remote'),
+    caller: caller(kind === 'reveal' || kind === 'remote' || kind === 'sshremote'),
     created_at: '2026-12-10T09:00:00Z',
     expires_at: '2026-12-10T09:05:00Z',
   };
@@ -259,7 +260,7 @@ function pending(kind: MockKind): PendingApproval {
     };
     return { ...base, agent_name: `relay deploy@${REMOTE_HOST}`, caller: { ...base.caller, remote: false, relay: null }, kind: k };
   }
-  if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd') {
+  if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd' || kind === 'sshremote') {
     const k: PendingKind = {
       type: 'access',
       agent_id: AGENT_ID,
@@ -369,7 +370,7 @@ const ATT_ITEM = mkItem('att-1', 'TLS client material (mutual TLS)', 'login', [
 const NOTE = mkItem('note-1', 'Recovery codes', 'secure_note', [fld('notes', 'notes', true)]);
 
 function context(kind: MockKind): ApprovalContext {
-  if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd') {
+  if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd' || kind === 'sshremote') {
     const item: ListedItem = { account: 'personal-account-with-long-id', item: { id: SSH_ITEM_ID, name: 'Deploy key for the production database cluster', scope: 'personal', kind: 'ssh_key', reprompt: false, writable: true, revision: '1', fields: [] } };
     return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, reprompt: false };
   }

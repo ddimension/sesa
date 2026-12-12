@@ -130,6 +130,17 @@ struct Conn {
     binds: Vec<Bind>,
 }
 
+impl Conn {
+    /// Host name of the relay when this client sits behind one (ADR 0022).
+    fn remote_host(&self) -> Option<String> {
+        self.caller
+            .relay
+            .as_ref()
+            .filter(|_| self.caller.remote)
+            .map(|r| r.relay_host.clone())
+    }
+}
+
 impl Inner {
     /// Starts, restarts or stops the listener according to the configuration.
     pub(crate) async fn ssh_reconcile(self: &Arc<Self>, daemon_socket: &Path) {
@@ -330,8 +341,10 @@ impl Inner {
 
     /// The built-in "ssh client" pseudo agent (created on first use; it cannot authenticate
     /// over IPC: no token, no key).
-    async fn ssh_client_agent(&self) -> Option<Agent> {
-        self.pseudo_agent(SSH_CLIENT_TYPE, SSH_CLIENT_NAME).await
+    /// Behind a relay each relay host has its own, host-bound one (`ssh client@<host>`).
+    async fn ssh_client_agent(&self, relay_host: Option<&str>) -> Option<Agent> {
+        self.pseudo_agent(SSH_CLIENT_TYPE, SSH_CLIENT_NAME, relay_host)
+            .await
     }
 
     // ---------------------------------------------------------------- info
@@ -388,7 +401,7 @@ impl Inner {
         ev.caller = Some(caller.summary());
         ev.detail = Some(match info {
             Some(i) => format!(
-                "outcome={outcome} fingerprint={} host={} hostkey={} kind={}{}",
+                "outcome={outcome} fingerprint={} host={} hostkey={} kind={}{}{}",
                 i.fingerprint,
                 i.host.as_deref().unwrap_or("-"),
                 i.host_key.as_deref().unwrap_or("-"),
@@ -396,6 +409,17 @@ impl Inner {
                 i.namespace
                     .as_deref()
                     .map(|n| format!(" namespace={n}"))
+                    .unwrap_or_default(),
+                i.remote
+                    .as_deref()
+                    .map(|r| format!(
+                        " remote={r}{}",
+                        if i.host_reported {
+                            " host_reported=true"
+                        } else {
+                            ""
+                        }
+                    ))
                     .unwrap_or_default()
             ),
             None => format!("outcome={outcome}"),
@@ -434,19 +458,31 @@ impl Inner {
             _ => (None, None, None),
         };
         let cfg = self.cfg();
-        let host = host_key.as_ref().and_then(|hk| {
+        let cmd_candidates = conn
+            .chain
+            .first()
+            .map(|p| known_hosts::candidates(&p.cmdline))
+            .unwrap_or_default();
+        let mut host = host_key.as_ref().and_then(|hk| {
             let files = if cfg.ssh_agent.known_hosts.is_empty() {
                 known_hosts::default_files()
             } else {
                 cfg.ssh_agent.known_hosts.clone()
             };
-            let cmd = conn
-                .chain
-                .first()
-                .map(|p| known_hosts::candidates(&p.cmdline))
-                .unwrap_or_default();
-            known_hosts::resolve(&files, hk, &cmd)
+            known_hosts::resolve(&files, hk, &cmd_candidates)
         });
+        // Behind a relay the desktop's known_hosts rarely knows the destination: the name the
+        // remote ssh command line shows (reported by the relay, unverified) is used, labelled.
+        let remote = conn.remote_host();
+        let mut host_reported = false;
+        if remote.is_some()
+            && host.is_none()
+            && host_key.is_some()
+            && let Some(h) = cmd_candidates.iter().find(|c| !c.starts_with('['))
+        {
+            host = Some(h.clone());
+            host_reported = true;
+        }
         let command = sign_command(host.as_deref(), host_key_fp.as_deref());
         let info = SshSignInfo {
             key_name: ident.summary.name.clone(),
@@ -455,6 +491,8 @@ impl Inner {
             host,
             host_key: host_key_fp,
             forwarded,
+            remote: remote.clone(),
+            host_reported,
             data_kind: kind.label().to_owned(),
             user: match &kind {
                 DataKind::UserAuth { user, .. } => Some(user.clone()),
@@ -481,7 +519,7 @@ impl Inner {
         let agent = match registered {
             Some(a) => a,
             None => self
-                .ssh_client_agent()
+                .ssh_client_agent(remote.as_deref())
                 .await
                 .ok_or_else(|| "cannot create the ssh client identity".to_owned())?,
         };
@@ -774,19 +812,42 @@ async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred) {
         return;
     }
     let (caller, chain) = crate::transport::caller_with_chain(&peer, inner.hostname.clone()).await;
+    run_connection(&inner, &mut stream, caller, chain).await;
+}
+
+/// Serves one ssh-agent client that a relay forwarded (ADR 0022). `caller` and `chain` are what
+/// the relay reported (remote, unverified); the trust level is refreshed for every message.
+pub(crate) async fn serve_relayed(
+    inner: Arc<Inner>,
+    mut stream: UnixStream,
+    caller: CallerContext,
+    chain: Vec<ProcessInfo>,
+) {
+    run_connection(&inner, &mut stream, caller, chain).await;
+}
+
+async fn run_connection(
+    inner: &Arc<Inner>,
+    stream: &mut UnixStream,
+    caller: CallerContext,
+    chain: Vec<ProcessInfo>,
+) {
     let mut conn = Conn {
         caller,
         chain,
         binds: Vec::new(),
     };
     loop {
-        let frame = match wire::read_frame(&mut stream).await {
+        let frame = match wire::read_frame(stream).await {
             Ok(Some(f)) => f,
             _ => return,
         };
         inner.touch_activity();
-        let reply = handle(&inner, &mut conn, &frame).await;
-        if wire::write_frame(&mut stream, &reply).await.is_err() {
+        if conn.caller.relay.is_some() {
+            inner.refresh_relay_trust(&mut conn.caller);
+        }
+        let reply = handle(inner, &mut conn, &frame).await;
+        if wire::write_frame(stream, &reply).await.is_err() {
             return;
         }
     }

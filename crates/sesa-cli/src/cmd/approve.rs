@@ -101,11 +101,22 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
         clean(&i.fingerprint)
     ));
     let host = match (&i.host, &i.host_key) {
+        (Some(h), Some(k)) if i.host_reported => format!(
+            "{}  (reported by relay, unverified; host key {})",
+            clean(h),
+            clean(k)
+        ),
         (Some(h), Some(k)) => format!("{}  (host key {})", clean(h), clean(k)),
         (None, Some(k)) => format!("unknown name  (host key {})", clean(k)),
         _ => "unknown (no session-bind: not an ssh login)".to_owned(),
     };
     o.push_str(&format!("Host:     {host}\n"));
+    if let Some(r) = &i.remote {
+        o.push_str(&format!(
+            "Remote:   requested on {} through a relay (process chain and host name are reported by the relay)\n",
+            clean(r)
+        ));
+    }
     if i.forwarded == Some(true) {
         o.push_str("Forwarded: YES - the agent connection is forwarded (ssh -A)\n");
     }
@@ -123,6 +134,14 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
                 .map(|p| clean(p))
                 .collect::<Vec<_>>()
                 .join(" < ")
+        ));
+    }
+    if i.host_reported
+        && let Some(k) = &i.host_key
+    {
+        o.push_str(&format!(
+            "Host name is reported by the relay (unverified): a remembered grant without --command-pattern is bound to the host key (\"ssh-sign * {}\"). A name pattern is trusted only if you set it yourself.\n",
+            clean(k)
         ));
     }
     o.push_str(&format!(

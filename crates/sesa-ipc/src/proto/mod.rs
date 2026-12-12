@@ -158,6 +158,11 @@ pub enum ClientAuth {
         relay_id: AgentId,
         hello: RelayHello,
     },
+    /// Only valid as the hello that follows an accepted relay hello (ADR 0022): the relay
+    /// forwards one ssh-agent client. After `Accepted` with [`Role::SshAgent`] the connection
+    /// carries raw OpenSSH agent protocol frames (4-byte length + payload) in both directions;
+    /// no sesa requests are possible on it.
+    SshAgent,
 }
 
 /// Second client frame of the Ed25519 handshake.
@@ -220,6 +225,8 @@ pub enum Role {
     Relay {
         relay_id: AgentId,
     },
+    /// A relayed ssh-agent client (ADR 0022): the connection speaks the OpenSSH agent protocol.
+    SshAgent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -718,6 +725,14 @@ pub struct SshSignInfo {
     /// The agent connection was forwarded (`ssh -A`) according to `session-bind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwarded: Option<bool>,
+    /// The request came through a relay (ADR 0022): host name of the relay host. Not the same
+    /// as `forwarded`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// `host` was taken from the ssh command line reported by the relay, not attested by a
+    /// `known_hosts` file of this desktop: unverified.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_reported: bool,
     /// `ssh_userauth`, `sshsig` or `unknown`.
     pub data_kind: String,
     /// SSH user name (`ssh_userauth`).

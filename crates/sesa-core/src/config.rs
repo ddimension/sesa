@@ -515,6 +515,10 @@ pub struct RelayConfig {
     /// `<n>[smh]`, up to 1h, default 15m). A `[relay]` section that only sets this key does
     /// not switch the host to relay mode.
     pub shared_max_grant: Option<String>,
+    /// RELAY side: also serve an ssh-agent socket (`[ssh_agent] socket`, default
+    /// `ssh-agent.sock` next to the local socket) whose requests go to the desktop daemon's
+    /// ssh-agent (ADR 0022). Opt-in, default off.
+    pub ssh_agent: bool,
 }
 
 /// Default of `[relay] shared_max_grant`.
@@ -809,6 +813,12 @@ impl Config {
         })
     }
 
+    /// ssh-agent socket a relay serves (`[relay] ssh_agent = true`), `None` if not asked for.
+    pub fn relay_ssh_socket(&self, local_socket: &Path) -> Option<PathBuf> {
+        (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.ssh_agent))
+            .then(|| self.ssh_socket(local_socket))
+    }
+
     /// True if this host runs as a relay (`[relay]` present, except the laptop-only form).
     pub fn is_relay(&self) -> bool {
         self.relay.as_ref().is_some_and(RelayConfig::is_relay_mode)
@@ -883,6 +893,26 @@ url = "http://b.example"
         );
         assert!(Config::default().relay.is_none());
         assert!(Config::from_toml_str("[relay]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn relay_ssh_agent_is_opt_in() {
+        let sock = Path::new("/run/u/sesa/sesad.sock");
+        assert_eq!(
+            Config::from_toml_str("[relay]\n")
+                .unwrap()
+                .relay_ssh_socket(sock),
+            None
+        );
+        let c = Config::from_toml_str("[relay]\nssh_agent = true\n").unwrap();
+        assert!(c.is_relay());
+        assert_eq!(
+            c.relay_ssh_socket(sock),
+            Some(PathBuf::from("/run/u/sesa/ssh-agent.sock"))
+        );
+        // no relay section: no relay agent, whatever `[ssh_agent]` says
+        let c = Config::from_toml_str("[ssh_agent]\nenabled = true\n").unwrap();
+        assert_eq!(c.relay_ssh_socket(sock), None);
     }
 
     #[test]

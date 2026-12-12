@@ -546,7 +546,10 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
     } else {
         String::new()
     };
-    let new_cfg = rconfig::merge_relay(&cur_cfg, &fwd_resolved).map_err(err)?;
+    let mut new_cfg = rconfig::merge_relay(&cur_cfg, &fwd_resolved).map_err(err)?;
+    if a.ssh_agent {
+        new_cfg = rconfig::merge_relay_ssh_agent(&new_cfg).map_err(err)?;
+    }
     let cfg_changed = new_cfg != cur_cfg;
 
     // Dry run: print what would happen remotely and stop.
@@ -595,7 +598,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             rep.step(
                 "remote_config",
                 "skipped",
-                &format!("{cfg_file} already has [relay] forward_dir"),
+                &format!("{cfg_file} is already up to date ([relay])"),
                 None,
             );
         }
@@ -664,7 +667,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         rep.step(
             "remote_config",
             "skipped",
-            &format!("{cfg_file} already has [relay] forward_dir"),
+            &format!("{cfg_file} is already up to date ([relay])"),
             None,
         );
     }

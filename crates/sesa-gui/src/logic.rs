@@ -671,6 +671,8 @@ mod tests {
                 host: Some("host.example".into()),
                 host_key: Some("SHA256:hk".into()),
                 forwarded: Some(false),
+                remote: None,
+                host_reported: false,
                 data_kind: "ssh_userauth".into(),
                 user: Some("root".into()),
                 namespace: None,

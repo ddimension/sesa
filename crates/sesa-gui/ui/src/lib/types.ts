@@ -183,6 +183,10 @@ export interface SshSignInfo {
   host?: string | null;
   host_key?: string | null;
   forwarded?: boolean | null;
+  /** Relay host when the request came through a relay (ADR 0022); not the same as `forwarded`. */
+  remote?: string | null;
+  /** `host` comes from the remote ssh command line reported by the relay (unverified). */
+  host_reported?: boolean;
   data_kind: 'ssh_userauth' | 'sshsig' | 'unknown' | string;
   user?: string | null;
   namespace?: string | null;

@@ -18,10 +18,12 @@ export function availableLimits(info: Pick<SshSignInfo, 'host' | 'host_key'>): S
   return out;
 }
 
-/** The most specific choice available: the verified host key, then the host name, else any host. */
-export function defaultLimit(info: Pick<SshSignInfo, 'host' | 'host_key'>): SshLimit {
+/** The most specific choice available: the verified host key, then the host name, else any host.
+ * A name reported by a relay is unverified and never the default. */
+export function defaultLimit(info: Pick<SshSignInfo, 'host' | 'host_key'> & { host_reported?: boolean }): SshLimit {
   const a = availableLimits(info);
-  return a.includes('hostkey') ? 'hostkey' : a.includes('host') ? 'host' : 'any';
+  if (a.includes('hostkey')) return 'hostkey';
+  return a.includes('host') && !info.host_reported ? 'host' : 'any';
 }
 
 /** Command pattern to send for a choice (`undefined` = any host). */
@@ -36,20 +38,20 @@ export function sshPatternMatches(pattern: string | undefined, info: Pick<SshSig
   return pattern === undefined || globMatch(pattern, info.command);
 }
 
-export function limitLabel(limit: SshLimit, info: Pick<SshSignInfo, 'host' | 'host_key'>): string {
+export function limitLabel(limit: SshLimit, info: Pick<SshSignInfo, 'host' | 'host_key'> & { host_reported?: boolean }): string {
   switch (limit) {
     case 'any':
       return 'Any host';
     case 'host':
-      return `This host name: ${clean(info.host)}`;
+      return info.host_reported ? `This host name: ${clean(info.host)} (UNVERIFIED, reported by relay)` : `This host name: ${clean(info.host)}`;
     case 'hostkey':
       return `This host key: ${clean(info.host_key)}`;
   }
 }
 
 /** Destination host as a line of text. */
-export function hostText(info: Pick<SshSignInfo, 'host' | 'host_key'>): string {
-  if (info.host) return clean(info.host);
+export function hostText(info: Pick<SshSignInfo, 'host' | 'host_key'> & { host_reported?: boolean }): string {
+  if (info.host) return info.host_reported ? `${clean(info.host)} (reported by relay, unverified)` : clean(info.host);
   if (info.host_key) return 'unknown name';
   return 'unknown (no session-bind: not an ssh login)';
 }

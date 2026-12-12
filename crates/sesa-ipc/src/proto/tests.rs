@@ -78,6 +78,8 @@ fn ssh_pending() -> PendingApproval {
             host: Some("host.example".into()),
             host_key: Some("SHA256:abc".into()),
             forwarded: Some(false),
+            remote: Some("build-1".into()),
+            host_reported: true,
             data_kind: "ssh_userauth".into(),
             user: Some("sesa".into()),
             namespace: None,
@@ -1392,4 +1394,19 @@ fn verify_wire_forms_and_redaction() {
             ..
         }
     ));
+}
+
+#[test]
+fn ssh_agent_relay_variants_roundtrip() {
+    let h = ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Relay,
+        auth: ClientAuth::SshAgent,
+        hints: None,
+    };
+    let j = serde_json::to_string(&h).unwrap();
+    assert!(j.contains("\"type\":\"ssh_agent\""));
+    assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), h);
+    let r = serde_json::to_string(&Role::SshAgent).unwrap();
+    assert_eq!(r, "{\"type\":\"ssh_agent\"}");
 }

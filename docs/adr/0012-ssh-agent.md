@@ -34,3 +34,6 @@ Users keep SSH keys as SSH-key items in Vaultwarden and want `ssh`, `git` signin
 - **Adding keys to the agent (`ssh-add`):** would create a second place with key material and bypass the vault; the agent is read only.
 - **Exporting the key to a real ssh-agent:** the private key would leave the daemon and every use would be unapproved.
 - **FUSE or key files, agent forwarding as a feature:** files expose the key; forwarding exposes the socket to remote hosts.
+
+## Amendment (R1c)
+The ssh-agent is also reachable from remote hosts through the relay, with a remote caller context, a pseudo agent per relay host and `remote`/`host_reported` in `SshSignInfo`: [ADR 0022](0022-ssh-agent-through-the-relay.md). "Agent forwarding exposes the socket to remote hosts" stays true for `ssh -A`; the relay path is the alternative.

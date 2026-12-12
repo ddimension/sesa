@@ -484,6 +484,10 @@
               <span class:unknown={!ssh.host && !ssh.host_key}>{hostText(ssh)}</span>
               {#if ssh.host_key}<div class="mono muted">host key {clean(ssh.host_key)}</div>{/if}
             </dd>
+            {#if ssh.remote}
+              <dt>Requested from</dt>
+              <dd>remote host <strong>{clean(ssh.remote)}</strong> <span class="muted">(through a relay; process chain and host name reported by the relay)</span></dd>
+            {/if}
             {#if ssh.forwarded}
               <dd class="span notice forwarded" role="alert">
                 <strong>Agent forwarding (ssh -A):</strong> the signature is requested on behalf of a forwarded connection. Anyone with access to the remote host can use this key while the connection is open.

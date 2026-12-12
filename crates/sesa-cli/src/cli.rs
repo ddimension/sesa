@@ -1117,6 +1117,10 @@ pub struct RemoteAddArgs {
     /// Remote forward directory (%r = remote user), created with mode 0700
     #[arg(long, value_name = "DIR", default_value = "/tmp/sesa-%r")]
     pub forward_dir: String,
+    /// Let the remote relay serve an ssh-agent socket (`[relay] ssh_agent = true`): ssh and git
+    /// there sign with the vault keys of this desktop, approved per use (ADR 0022)
+    #[arg(long)]
+    pub ssh_agent: bool,
     #[command(flatten)]
     pub common: RemoteCommon,
 }
