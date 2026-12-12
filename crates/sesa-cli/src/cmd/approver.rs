@@ -4,8 +4,10 @@ use crate::cmd::approve::clean;
 use std::io::{BufRead, IsTerminal};
 
 use dialoguer::{Input, Password, Select};
+use sesa_client::proto::QuickUnlockOutcome;
 use sesa_client::proto::{Event, GrantChanges, LoginPromptKind, PendingKind};
-use sesa_client::{Client, SecretValue};
+use sesa_client::{BackendStatus, Client, SecretValue};
+use sesa_core::config::{QuickMethod, UnlockMethod};
 use sesa_core::duration::{GrantDuration, parse_renew};
 use sesa_core::ids::{AgentId, GrantId, RequestId};
 use sesa_core::model::{AccessMode, AuditEvent, Grant, OutputMode};
@@ -14,6 +16,7 @@ use sesa_core::policy::ApprovalReason;
 use super::print_json;
 use crate::cli::{
     ApproveArgs, DecideArgs, GrantAddArgs, GrantDuplicateArgs, GrantEditArgs, LoginArgs,
+    QuickUnlockCmd, UnlockArgs,
 };
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{table, ts, ts_opt};
@@ -46,12 +49,26 @@ pub async fn status(ctx: &Ctx) -> Res<u8> {
         rows.push(vec![
             a.account.to_string(),
             a.instance.to_string(),
-            format!("{:?}", a.status).to_lowercase(),
+            state_label(a),
         ]);
     }
     print!("{}", table(&rows));
     println!("pending requests: {}", pending.len());
     Ok(EXIT_OK)
+}
+
+/// `locked (quick unlock available: pin)` etc.
+pub fn state_label(a: &sesa_client::proto::AccountStatus) -> String {
+    let base = format!("{:?}", a.status).to_lowercase();
+    match (&a.quick_unlock, a.status) {
+        (Some(q), BackendStatus::Locked) if q.available => {
+            format!("{base} (quick unlock available: {})", q.method.as_str())
+        }
+        (Some(q), BackendStatus::Unlocked) if q.needs_pin => {
+            format!("{base} (quick unlock: set a PIN)")
+        }
+        _ => base,
+    }
 }
 
 fn read_stdin_line() -> Res<String> {
@@ -62,10 +79,71 @@ fn read_stdin_line() -> Res<String> {
 
 /// Runs the login prompt loop for `account`. Also used by `account add`.
 pub async fn do_login(ctx: &Ctx, c: &Client, account: &str, password_stdin: bool) -> Res<u8> {
+    do_login_with(ctx, c, account, password_stdin, false).await
+}
+
+/// Like [`do_login`]; `device` picks "login with device" if the account allows it.
+pub async fn do_login_with(
+    ctx: &Ctx,
+    c: &Client,
+    account: &str,
+    password_stdin: bool,
+    device: bool,
+) -> Res<u8> {
     let mut stream = c.login_start(account.into()).await?;
     loop {
         let (session, kind) = stream.next().await?;
         match kind {
+            LoginPromptKind::ChooseMethod { methods } => {
+                let want = if device {
+                    UnlockMethod::Device
+                } else if password_stdin || !std::io::stdin().is_terminal() || ctx.json {
+                    UnlockMethod::Password
+                } else {
+                    let labels: Vec<&str> = methods
+                        .iter()
+                        .map(|m| match m {
+                            UnlockMethod::Password => "Master password",
+                            UnlockMethod::Device => "Login with device (approve on your phone)",
+                        })
+                        .collect();
+                    let i = Select::new()
+                        .with_prompt(format!("Unlock method for {account}"))
+                        .items(&labels)
+                        .default(0)
+                        .interact()?;
+                    methods[i]
+                };
+                if !methods.contains(&want) {
+                    let _ = c.login_cancel(session).await;
+                    return Err(CliError::err(
+                        "this unlock method is not allowed for the account (see `unlock` in the config)",
+                    ));
+                }
+                let v = match want {
+                    UnlockMethod::Password => "password",
+                    UnlockMethod::Device => "device",
+                };
+                stream.input(session, SecretValue::new(v)).await?;
+            }
+            LoginPromptKind::DeviceApproval {
+                fingerprint,
+                timeout_secs,
+            } => {
+                eprintln!(
+                    "Confirm on your other device; fingerprint: {fingerprint}\n\
+                     Open the Bitwarden app (or web vault) on a device that is logged in, check that it shows \
+                     the same phrase and approve the request (waiting up to {} min, Ctrl-C cancels).",
+                    timeout_secs.div_ceil(60)
+                );
+                // Ctrl-C cancels the wait on the daemon side, then the stream ends with `failed`.
+                let c2 = c.clone();
+                tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        let _ = c2.login_cancel(session).await;
+                    }
+                });
+            }
             LoginPromptKind::MasterPassword => {
                 let pw = if password_stdin {
                     read_stdin_line()?
@@ -137,7 +215,191 @@ fn open_browser(url: &str) {
 
 pub async fn login(ctx: &Ctx, a: LoginArgs) -> Res<u8> {
     let c = ctx.approver().await?;
-    do_login(ctx, &c, &a.account, a.password_stdin).await
+    do_login_with(ctx, &c, &a.account, a.password_stdin, a.device).await
+}
+
+/// PIN from a terminal prompt or the first stdin line.
+fn read_pin(ctx: &Ctx, prompt: &str, from_stdin: bool, confirm: bool) -> Res<String> {
+    if from_stdin {
+        return read_stdin_line();
+    }
+    if !std::io::stdin().is_terminal() || ctx.json {
+        return Err(CliError::err(
+            "no terminal for the PIN prompt; pass the PIN on stdin (--pin / --pin-stdin)",
+        ));
+    }
+    let mut p = Password::new().with_prompt(prompt.to_owned());
+    if confirm {
+        p = p.with_confirmation("Repeat PIN", "The PINs do not match");
+    }
+    Ok(p.interact()?)
+}
+
+/// Account argument or the only candidate.
+fn pick_account(
+    accounts: &[sesa_client::proto::AccountStatus],
+    given: Option<&str>,
+    want: impl Fn(&sesa_client::proto::AccountStatus) -> bool,
+) -> Res<String> {
+    if let Some(a) = given {
+        return Ok(a.to_owned());
+    }
+    let c: Vec<_> = accounts.iter().filter(|a| want(a)).collect();
+    match c.as_slice() {
+        [one] => Ok(one.account.to_string()),
+        [] => Err(CliError::err("no account to act on")),
+        _ => Err(CliError::err("several accounts match; name the account")),
+    }
+}
+
+pub async fn unlock(ctx: &Ctx, a: UnlockArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let accounts = c.status().await?;
+    let account = pick_account(&accounts, a.account.as_deref(), |s| {
+        s.status != BackendStatus::Unlocked
+    })?;
+    let Some(st) = accounts.iter().find(|s| s.account.as_str() == account) else {
+        return Err(CliError::err(format!(
+            "account `{account}` is not configured"
+        )));
+    };
+    if st.status == BackendStatus::Unlocked {
+        println!("account `{account}` is already unlocked");
+        return Ok(EXIT_OK);
+    }
+    if let Some(q) = st.quick_unlock.as_ref().filter(|q| q.available) {
+        let interactive = std::io::stdin().is_terminal() && !ctx.json;
+        let mut attempts = 0;
+        loop {
+            let pin = if q.method == QuickMethod::Pin {
+                Some(SecretValue::new(read_pin(
+                    ctx,
+                    &format!("PIN for {account}"),
+                    a.pin,
+                    false,
+                )?))
+            } else {
+                eprintln!("Waiting for {} authentication ...", q.method.as_str());
+                None
+            };
+            match c.quick_unlock(account.as_str().into(), pin).await? {
+                QuickUnlockOutcome::Unlocked => {
+                    if ctx.json {
+                        return print_json(
+                            &serde_json::json!({"account": account, "status": "unlocked", "method": "quick"}),
+                        );
+                    }
+                    println!("account `{account}` is unlocked (quick unlock)");
+                    return Ok(EXIT_OK);
+                }
+                QuickUnlockOutcome::WrongPin { attempts_left } => {
+                    eprintln!("wrong PIN ({attempts_left} attempts left)");
+                    attempts += 1;
+                    if !interactive || a.pin || attempts >= 5 {
+                        return Err(CliError::err("wrong PIN"));
+                    }
+                }
+                QuickUnlockOutcome::Denied { message } => {
+                    return Err(CliError::err(format!("quick unlock denied: {message}")));
+                }
+                QuickUnlockOutcome::Wiped { reason }
+                | QuickUnlockOutcome::Unavailable { message: reason } => {
+                    eprintln!("quick unlock not possible: {reason}");
+                    break; // fall back to the full login
+                }
+            }
+        }
+    }
+    do_login_with(ctx, &c, &account, false, false).await
+}
+
+pub async fn quick_unlock(ctx: &Ctx, cmd: QuickUnlockCmd) -> Res<u8> {
+    let c = ctx.approver().await?;
+    match cmd {
+        QuickUnlockCmd::Status => {
+            let accounts = c.status().await?;
+            if ctx.json {
+                let v: Vec<_> = accounts
+                    .iter()
+                    .map(|a| serde_json::json!({"account": a.account, "quick_unlock": a.quick_unlock}))
+                    .collect();
+                return print_json(&v);
+            }
+            let mut rows = vec![vec![
+                "ACCOUNT".into(),
+                "QUICK UNLOCK".into(),
+                "LIFETIME".into(),
+            ]];
+            for a in &accounts {
+                rows.push(match &a.quick_unlock {
+                    None => vec![a.account.to_string(), "off".into(), "-".into()],
+                    Some(q) => vec![
+                        a.account.to_string(),
+                        format!(
+                            "{}{}",
+                            q.method.as_str(),
+                            if q.available {
+                                " (armed)"
+                            } else if q.needs_pin {
+                                " (needs PIN)"
+                            } else {
+                                ""
+                            }
+                        ),
+                        sesa_core::duration::format_secs(q.lifetime_secs),
+                    ],
+                });
+            }
+            print!("{}", table(&rows));
+            Ok(EXIT_OK)
+        }
+        QuickUnlockCmd::Disable { account } => {
+            let accounts = c.status().await?;
+            let account = pick_account(&accounts, account.as_deref(), |_| true)?;
+            c.set_quick_unlock(account.as_str().into(), false, None, None, None)
+                .await?;
+            println!("quick unlock disabled for `{account}`");
+            Ok(EXIT_OK)
+        }
+        QuickUnlockCmd::Enable {
+            account,
+            method,
+            lifetime,
+            pin_stdin,
+        } => {
+            let accounts = c.status().await?;
+            let account = pick_account(&accounts, account.as_deref(), |s| {
+                s.status == BackendStatus::Unlocked
+            })?;
+            let st = accounts.iter().find(|s| s.account.as_str() == account);
+            let method: Option<QuickMethod> = method
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(CliError::err)?;
+            let lifetime = lifetime
+                .as_deref()
+                .map(sesa_core::duration::parse_secs)
+                .transpose()
+                .map_err(|e| CliError::err(e.to_string()))?;
+            let effective = method.or(st.and_then(|s| s.quick_unlock.as_ref().map(|q| q.method)));
+            // PIN method (also the default): ask for the PIN while the account is unlocked
+            let pin = if effective.is_none_or(|m| m == QuickMethod::Pin) {
+                Some(SecretValue::new(read_pin(
+                    ctx,
+                    &format!("New quick unlock PIN for {account}"),
+                    pin_stdin,
+                    true,
+                )?))
+            } else {
+                None
+            };
+            c.set_quick_unlock(account.as_str().into(), true, method, pin, lifetime)
+                .await?;
+            println!("quick unlock enabled for `{account}`");
+            Ok(EXIT_OK)
+        }
+    }
 }
 
 pub async fn lock(ctx: &Ctx, account: Option<String>) -> Res<u8> {
@@ -173,6 +435,13 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 Some(p) => format!("pairing, code {code}, project {}", p.display()),
                 None => format!("pairing, code {code}"),
             },
+            PendingKind::CaptureCommand {
+                command, captures, ..
+            } => format!(
+                "capture-only command ({} capture(s)) cmd: {}",
+                captures.len(),
+                clean(command)
+            ),
             PendingKind::PickItem {
                 targets,
                 hint,

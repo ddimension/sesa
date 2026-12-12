@@ -16,6 +16,7 @@ pub mod hardening;
 pub mod login;
 pub mod mirror;
 pub mod multi;
+pub mod quick;
 pub mod secrets;
 pub mod session_watch;
 pub mod store;
@@ -83,6 +84,10 @@ pub struct DaemonOptions {
     pub gui_launcher: Option<Arc<dyn gui_launch::GuiLauncher>>,
     /// Whether a graphical session exists (default: `WAYLAND_DISPLAY` / `DISPLAY` is set).
     pub gui_graphical: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// polkit / fingerprint authentication for quick unlock (default: `pkcheck`, `fprintd-verify`).
+    pub quick_auth: Arc<dyn quick::QuickAuth>,
+    /// Argon2id parameters of the quick unlock PIN key (tests use `KdfParams::light()`).
+    pub quick_kdf: quick::KdfParams,
 }
 
 impl DaemonOptions {
@@ -105,6 +110,8 @@ impl DaemonOptions {
             version: sesa_core::version::current(),
             gui_launcher: None,
             gui_graphical: Arc::new(gui_launch::graphical_session),
+            quick_auth: Arc::new(quick::SystemAuth),
+            quick_kdf: quick::KdfParams::default(),
         }
     }
 }
@@ -132,7 +139,8 @@ pub struct Inner {
     pub(crate) opts: Tunables,
     /// Serializes policy evaluation + state changes (never held while waiting for approvals).
     pub(crate) op_lock: tokio::sync::Mutex<()>,
-    pub(crate) login_sessions: Mutex<HashMap<Uuid, mpsc::Sender<String>>>,
+    pub(crate) login_sessions: Mutex<HashMap<Uuid, login::Session>>,
+    pub(crate) quick: quick::QuickState,
     pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
     pub(crate) lease_logged: Mutex<HashSet<AgentId>>,
     pub(crate) hostname: Option<String>,
@@ -191,6 +199,7 @@ impl Daemon {
         let audit = Audit::open(&opts.state_dir.join("audit.jsonl"), events.clone())?;
         let (mirror_tx, mirror_rx) = mpsc::unbounded_channel();
         let listener = transport::bind(&opts.socket).await?;
+        let quick = quick::QuickState::load(&opts.state_dir, opts.quick_auth, opts.quick_kdf);
         let inner = Arc::new(Inner {
             clock: opts.clock,
             config: RwLock::new(Arc::new(Config::default())),
@@ -211,6 +220,7 @@ impl Daemon {
             },
             op_lock: tokio::sync::Mutex::new(()),
             login_sessions: Mutex::new(HashMap::new()),
+            quick,
             pair_limiter: Mutex::new(HashMap::new()),
             lease_logged: Mutex::new(HashSet::new()),
             hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -316,6 +326,7 @@ impl Daemon {
         let mut report = ReloadReport::default();
         for (id, backend) in rec.removed {
             inner.accounts.stop_watcher(&id);
+            inner.quick.forget(&id).await;
             if let Err(e) = backend.lock().await {
                 tracing::warn!(account = %id, "lock on removal failed: {e}");
             }

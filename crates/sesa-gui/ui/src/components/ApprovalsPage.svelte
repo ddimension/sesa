@@ -24,6 +24,9 @@
           {:else if p.kind.type === 'multi'}
             requests {p.kind.parts.length + (p.kind.pick_targets?.length ? 1 : 0)} items in one command
             <div class="muted clamp2" title={clean(p.kind.reason)}>{clean(p.kind.reason)}</div>
+          {:else if p.kind.type === 'capture_command'}
+            wants to run a command outside its sandbox (output captured, no secrets injected)
+            <div class="muted clamp2 mono" title={clean(p.kind.command)}>{clean(p.kind.command)} &middot; {clean(p.kind.reason)}</div>
           {:else}
             wants to pair (code <span class="mono">{clean(p.kind.code)}</span>)
           {/if}

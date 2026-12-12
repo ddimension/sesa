@@ -342,6 +342,13 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 parts.len() + usize::from(!pick_targets.is_empty())
             ),
         ),
+        PendingKind::CaptureCommand { command, .. } => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} wants to run a command outside its sandbox: {}",
+                clean(command)
+            ),
+        ),
         PendingKind::Pairing { code, project, .. } => (
             "sesa pairing request".into(),
             match project {
@@ -606,6 +613,19 @@ mod tests {
         let p = pending(ApprovalReason::NoGrant);
         let (_, body) = notification_text(&p);
         assert_eq!(body, "ag?[2Jent requests demo-login");
+        let mut c = p.clone();
+        c.kind = PendingKind::CaptureCommand {
+            agent_id: AgentId::new(),
+            command: "kube\x1bctl token".into(),
+            cwd: None,
+            captures: vec!["TOKEN".into()],
+            reason: "r".into(),
+        };
+        let (_, body) = notification_text(&c);
+        assert_eq!(
+            body,
+            "ag?[2Jent wants to run a command outside its sandbox: kube?ctl token"
+        );
         assert!(!is_renewal(&p));
         assert!(is_renewal(&pending(ApprovalReason::LeaseExpired)));
 

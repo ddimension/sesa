@@ -19,7 +19,7 @@ chrono.workspace = true
 uuid.workspace = true
 secrecy.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }

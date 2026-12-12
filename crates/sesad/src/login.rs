@@ -8,6 +8,9 @@ use secrecy::SecretString;
 use sesa_backend::{BackendError, LoginInteractor};
 use sesa_core::ids::AccountId;
 use sesa_core::model::AuditKind;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sesa_core::config::UnlockMethod;
 use sesa_ipc::proto::{
     ErrorCode, Event, LoginPromptKind, Response, ResponseEnvelope, ServerMessage,
 };
@@ -16,7 +19,15 @@ use uuid::Uuid;
 
 use crate::{Inner, err};
 
+/// A running login: input channel and cancel flag.
+pub(crate) struct Session {
+    tx: mpsc::Sender<String>,
+    cancel: Arc<AtomicBool>,
+}
+
 struct Ui {
+    cancel: Arc<AtomicBool>,
+    device_timeout: Duration,
     session: Uuid,
     request_id: u64,
     out: mpsc::UnboundedSender<ServerMessage>,
@@ -62,6 +73,44 @@ impl LoginInteractor for Ui {
         });
         Ok(())
     }
+    async fn choose_unlock_method(
+        &self,
+        _account: &AccountId,
+        allowed: &[UnlockMethod],
+    ) -> Result<UnlockMethod, BackendError> {
+        let answer = self
+            .ask(LoginPromptKind::ChooseMethod {
+                methods: allowed.to_vec(),
+            })
+            .await?;
+        let m = match answer.trim() {
+            "device" => UnlockMethod::Device,
+            "password" | "" => UnlockMethod::Password,
+            _ => return Err(BackendError::Auth("unknown unlock method".into())),
+        };
+        if allowed.contains(&m) {
+            Ok(m)
+        } else {
+            Err(BackendError::Auth("unlock method not allowed".into()))
+        }
+    }
+    async fn device_login_started(
+        &self,
+        _account: &AccountId,
+        fingerprint: &str,
+    ) -> Result<(), BackendError> {
+        self.prompt(LoginPromptKind::DeviceApproval {
+            fingerprint: fingerprint.to_owned(),
+            timeout_secs: self.device_timeout.as_secs(),
+        });
+        Ok(())
+    }
+    fn device_login_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst) || self.out.is_closed()
+    }
+    fn device_login_timeout(&self) -> Duration {
+        self.device_timeout
+    }
 }
 
 impl Inner {
@@ -80,11 +129,20 @@ impl Inner {
         };
         let session = Uuid::new_v4();
         let (tx, rx) = mpsc::channel(4);
+        let cancel = Arc::new(AtomicBool::new(false));
         self.login_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(session, tx);
+            .insert(
+                session,
+                Session {
+                    tx,
+                    cancel: cancel.clone(),
+                },
+            );
         let ui = Ui {
+            cancel,
+            device_timeout: Duration::from_secs(self.cfg().device_login_timeout_secs.max(1)),
             session,
             request_id,
             out,
@@ -98,6 +156,7 @@ impl Inner {
             .remove(&session);
         match res {
             Ok(()) => {
+                self.quick_full_unlock(&account).await;
                 let mut ev = self.ev(AuditKind::Unlocked);
                 ev.detail = Some(format!("account={account}"));
                 self.audit.record(ev);
@@ -128,10 +187,26 @@ impl Inner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&session)
-            .cloned();
+            .map(|s| s.tx.clone());
         match tx {
             Some(tx) if tx.send(value).await.is_ok() => Response::Ok,
             _ => err(ErrorCode::NotFound, "no such login session"),
+        }
+    }
+
+    /// Aborts the wait of a running login (device approval).
+    pub fn login_cancel(&self, session: Uuid) -> Response {
+        match self
+            .login_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session)
+        {
+            Some(s) => {
+                s.cancel.store(true, Ordering::SeqCst);
+                Response::Ok
+            }
+            None => err(ErrorCode::NotFound, "no such login session"),
         }
     }
 
@@ -163,8 +238,11 @@ impl Inner {
             {
                 continue;
             }
+            // Quick unlock: keep the wrapped user key (keyless methods are armed here).
+            self.quick_before_lock(&id, e.backend.as_ref()).await;
             if let Err(er) = e.backend.lock().await {
                 tracing::warn!(account = %id, "lock failed: {er}");
+                self.quick_wipe(&id, "lock failed").await;
                 continue;
             }
             let mut ev = self.ev(AuditKind::Locked);

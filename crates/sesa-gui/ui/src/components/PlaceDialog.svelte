@@ -18,7 +18,8 @@
     optionsFor,
     selectorLabel,
     validateForm,
-    writableCollections,
+    defaultCollections,
+    orgCollections,
     type PlaceForm,
   } from '../lib/inbox';
   import type { AccountPlacements, InboxEntry, ListedItem } from '../lib/types';
@@ -49,7 +50,8 @@
   let askDiscard = $state(false);
 
   const opts = $derived(optionsFor(options, form.account));
-  const colls = $derived(writableCollections(opts, form.vault));
+  const colls = $derived(orgCollections(opts, form.vault));
+  const writableCount = $derived(colls.filter((c) => c.writable).length);
   const shownColls = $derived(filterByName(colls, collQuery));
   const folders = $derived(opts?.folders ?? []);
   const shownFolders = $derived(filterByName(folders, folderQuery));
@@ -82,7 +84,7 @@
   }
   function setVault(v: string) {
     form.vault = v;
-    form.collections = [];
+    form.collections = defaultCollections(opts, v);
     collQuery = '';
   }
   function toggleColl(id: string) {
@@ -174,13 +176,19 @@
       </div>
       {#if form.vault !== PERSONAL}
         <div class="field">
-          <span class="lbl" id="pl-coll-l">Collections <span class="muted">(required; only writable ones are listed)</span></span>
-          {#if colls.length > 6}<input type="search" aria-label="Search collections" placeholder="Search collections…" bind:value={collQuery} />{/if}
+          <span class="lbl" id="pl-coll-l">Collections <span class="muted">(required; read-only ones are disabled)</span></span>
+          {#if colls.length > 0 && writableCount === 0}
+            <p class="banner warn" role="status">None of the collections in this organization is writable for you. Pick another vault or ask an organization admin for write access.</p>
+          {/if}
+          {#if colls.length > 0}<input type="search" aria-label="Search collections" placeholder="Search collections…" bind:value={collQuery} />{/if}
           <div class="list" role="group" aria-labelledby="pl-coll-l">
             {#each shownColls as c (c.id)}
-              <label class="check"><input type="checkbox" checked={form.collections.includes(c.id)} onchange={() => toggleColl(c.id)} /> {c.name}</label>
+              <label class="check" class:disabled={!c.writable} title={c.writable ? '' : (c.reason ?? 'read-only')}>
+                <input type="checkbox" disabled={!c.writable} checked={form.collections.includes(c.id)} onchange={() => toggleColl(c.id)} />
+                <span class="cname">{c.name}{#if !c.writable}{" "}<span class="muted">(not writable: {c.reason ?? 'read-only'})</span>{/if}</span>
+              </label>
             {:else}
-              <span class="muted">{colls.length === 0 ? 'No writable collection in this organization.' : 'Nothing matches.'}</span>
+              <span class="muted">{colls.length === 0 ? 'There are no collections in this organization you can write to.' : 'Nothing matches.'}</span>
             {/each}
           </div>
           {#if errs.get('collections')}<span class="err" role="alert">{errs.get('collections')}</span>{/if}
@@ -272,8 +280,10 @@
   .field input[type='text'], .field select, .field textarea, .field input[type='search'] { width: 100%; }
   textarea { padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); resize: vertical; min-width: 0; }
   .lbl { font-weight: 500; }
-  .list { border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; max-height: 7rem; overflow: auto; display: grid; gap: .15rem; }
-  .check { display: flex; gap: .5rem; align-items: center; }
+  .list { border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; max-height: 9rem; overflow: auto; display: grid; gap: .15rem; }
+  .check { display: flex; gap: .5rem; align-items: flex-start; }
+  .check input { margin-top: .2rem; }
+  .cname { min-width: 0; overflow-wrap: anywhere; }
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; margin-top: .4rem; }
   hr { border: 0; border-top: 1px solid var(--border); margin: .5rem 0 .75rem; }
   .frow { display: flex; gap: .4rem; align-items: center; min-width: 0; }

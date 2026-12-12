@@ -6,9 +6,10 @@ use std::io::Read;
 use sesa_client::CreateSecretParams;
 use sesa_client::SecretValue;
 use sesa_client::proto::SecretStatus;
+use sesa_client::valuefile::{self, Trim};
 use sesa_core::secret::{
     self, CustomFieldKind, CustomFieldSpec, GenSpec, NewItemKind, NewItemSpec, PlacementHints,
-    SecretTarget, UriMatch, UriSpec,
+    SecretSource, SecretTarget, UriMatch, UriSpec,
 };
 
 use super::print_json;
@@ -164,17 +165,34 @@ fn raw_has_flag(flag: &str) -> bool {
 
 async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
     let target = target(&a)?;
+    let trim = Trim::parse(&a.trim)
+        .ok_or_else(|| CliError::err("--trim must be \"newline\" or \"none\""))?;
+    let mut source = None;
+    let mut from_file = None;
     let (generate, value) = if a.value_stdin {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s)?;
-        let v = s.trim_end_matches(['\n', '\r']).to_owned();
-        if v.is_empty() {
+        if trim == Trim::Newline {
+            if s.ends_with("\r\n") {
+                s.truncate(s.len() - 2);
+            } else if s.ends_with('\n') {
+                s.truncate(s.len() - 1);
+            }
+        }
+        if s.is_empty() {
             return Err(CliError::err("stdin is empty"));
         }
-        eprintln!(
-            "sesa: warning: the value is flagged as agent-supplied (seen by model); prefer a generated secret"
-        );
-        (None, Some(SecretValue::new(v)))
+        source = Some(SecretSource::Stdin);
+        (None, Some(SecretValue::new(s)))
+    } else if let Some(path) = &a.value_file {
+        let f = valuefile::read_any_file(path, trim)
+            .map_err(|e| CliError::err(format!("--value-file {}: {e}", path.display())))?;
+        source = Some(SecretSource::File {
+            path: f.display_path.clone(),
+        });
+        let v = f.value.clone();
+        from_file = Some(f);
+        (None, Some(v))
     } else {
         (Some(gen_spec(&a)?), None)
     };
@@ -185,9 +203,19 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
             generate,
             value,
             captured: false,
+            source,
             purpose: a.purpose.clone(),
         })
         .await?;
+    if a.remove_source
+        && let Some(f) = &from_file
+    {
+        // Only after the daemon confirmed the inbox entry.
+        match std::fs::remove_file(&f.source) {
+            Ok(()) => eprintln!("sesa: removed {}", f.display_path),
+            Err(e) => eprintln!("sesa: could not remove {}: {}", f.display_path, e.kind()),
+        }
+    }
     if ctx.json {
         return print_json(&serde_json::json!({
             "secret_id": r.secret_id,

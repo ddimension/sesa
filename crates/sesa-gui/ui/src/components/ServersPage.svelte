@@ -12,7 +12,9 @@
   let statuses = $state<AccountStatus[]>([]);
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
-  let loginFor = $state<string | null>(null);
+  // Mock harness only: `?login=<account>` opens the login dialog at once (layout screenshots).
+  const mockLogin = new URLSearchParams(location.search).has('mock') ? new URLSearchParams(location.search).get('login') : null;
+  let loginFor = $state<string | null>(mockLogin);
 
   async function load() {
     try {
@@ -144,7 +146,7 @@
             {#if st === 'unlocked'}
               <button class="small" onclick={() => run(() => api.lock(a.id))}>Lock</button>
             {:else}
-              <button class="small primary" onclick={() => (loginFor = a.id)}>Log in</button>
+              <button class="small primary" onclick={() => (loginFor = a.id)}>{st === 'locked' ? 'Unlock' : 'Log in'}</button>
             {/if}
             <button class="small" onclick={() => editAccount(a)}>Edit</button>
             <button class="small danger" onclick={() => (delAccount = a.id)}>Remove</button>

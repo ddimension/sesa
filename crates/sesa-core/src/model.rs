@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentId, GrantId, RequestId};
-use crate::item_ref::{ItemRef, ItemRefInput};
+use crate::item_ref::{ItemKey, ItemRef, ItemRefInput, VaultScope};
 use crate::mapping::Mapping;
 use crate::token::TokenHash;
 
@@ -188,9 +188,55 @@ pub struct Grant {
     /// (resolved through the daemon's secret index), not the item it currently lives in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_id: Option<crate::ids::SecretId>,
+    /// `Secret` (default): access to fields of one item. `Exec`: a remembered approval of
+    /// capture-only commands (`command_pattern` only); never grants secret access.
+    #[serde(default, skip_serializing_if = "GrantKind::is_secret")]
+    pub kind: GrantKind,
+}
+
+/// What a [`Grant`] approves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantKind {
+    /// Access to fields of one item.
+    #[default]
+    Secret,
+    /// Item-less approval to run commands matching `command_pattern` (capture-only runs).
+    /// `item` and `mapping` are placeholders.
+    Exec,
+}
+
+impl GrantKind {
+    pub fn is_secret(&self) -> bool {
+        *self == Self::Secret
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Secret => "secret",
+            Self::Exec => "exec",
+        }
+    }
 }
 
 impl Grant {
+    /// Placeholder item of an [`GrantKind::Exec`] grant.
+    pub fn exec_placeholder() -> (ResolvedItem, Mapping) {
+        (
+            ResolvedItem {
+                item_ref: ItemRef {
+                    instance: "sesa".into(),
+                    account: "exec".into(),
+                    scope: VaultScope::Personal,
+                    item: ItemKey::Id(uuid::Uuid::nil()),
+                },
+                display_name: "(command only, no secret access)".into(),
+            },
+            "SESA_EXEC=password"
+                .parse()
+                .unwrap_or_else(|_| unreachable!()),
+        )
+    }
+
     /// True if the time limit has passed (independent of `status`).
     pub fn is_time_expired(&self, now: DateTime<Utc>) -> bool {
         self.expires_at.is_some_and(|e| now >= e)
@@ -419,6 +465,7 @@ pub(crate) mod testutil {
             output_mode: OutputMode::Masked,
             command_pattern: None,
             secret_id: None,
+            kind: GrantKind::Secret,
         }
     }
 

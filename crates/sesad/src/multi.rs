@@ -73,7 +73,7 @@ impl Inner {
                         .grant(*gid)
                         .ok()
                         .flatten()
-                        .filter(|g| g.agent_id == agent_id)
+                        .filter(|g| g.agent_id == agent_id && g.kind.is_secret())
                     else {
                         self.audit_denied(agent_id, caller, None, "unknown grant");
                         return rejected(GrantRejection::UnknownGrant);
@@ -235,7 +235,7 @@ impl Inner {
                         .grant(grant.id)
                         .ok()
                         .flatten()
-                        .filter(|g| g.agent_id == agent_id)
+                        .filter(|g| g.agent_id == agent_id && g.kind.is_secret())
                     else {
                         return rejected(GrantRejection::UnknownGrant);
                     };

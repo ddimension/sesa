@@ -17,7 +17,7 @@ use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, ItemSummary, LoginInteractor, Result, VaultBackend,
 };
 use sesa_backend_sdk::SdkBackend;
-use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig};
+use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemKey, ItemRef, VaultScope};
 use sesa_core::selector::FieldSelector;
@@ -60,6 +60,34 @@ async fn probe_login(a: &SdkBackend, ui: &Ui) {
     }
 }
 
+/// Backend with a process-wide in-memory store for the remember token: the tests never touch
+/// the real keyring.
+fn sdkb(
+    inst: &InstanceConfig,
+    acct: &AccountConfig,
+    dir: &Path,
+) -> sesa_backend::Result<SdkBackend> {
+    static STORE: std::sync::OnceLock<std::sync::Arc<sesa_backend_sdk::device::MemoryStore>> =
+        std::sync::OnceLock::new();
+    let st =
+        STORE.get_or_init(|| std::sync::Arc::new(sesa_backend_sdk::device::MemoryStore::new()));
+    SdkBackend::with_store(inst, acct, dir, st.clone())
+}
+
+/// Backend without keyring: the remember token lives in the 0600 device file.
+fn sdkb_file(
+    inst: &InstanceConfig,
+    acct: &AccountConfig,
+    dir: &Path,
+) -> sesa_backend::Result<SdkBackend> {
+    SdkBackend::with_store(
+        inst,
+        acct,
+        dir,
+        std::sync::Arc::new(sesa_backend_sdk::device::NoStore),
+    )
+}
+
 fn alice_url() -> String {
     std::env::var("SESA_VW_URL").unwrap_or_else(|_| "http://localhost:18080".into())
 }
@@ -79,6 +107,8 @@ fn account(id: &str, email: &str, auth: AuthMethod) -> AccountConfig {
         email: email.into(),
         auth: Some(auth),
         default: false,
+        unlock: vec![UnlockMethod::Password],
+        quick_unlock: None,
     }
 }
 
@@ -90,12 +120,60 @@ struct Ui {
     keycloak_password: Option<String>,
     totp_prompts: AtomicUsize,
     last_totp: Mutex<Option<String>>,
+    /// Device login: the "phone" (a normally logged-in backend of the same user) that answers
+    /// the request, and what it answers.
+    phone: Option<(std::sync::Arc<SdkBackend>, bool)>,
+    /// Fingerprint phrases shown to the user.
+    shown: Mutex<Vec<String>>,
+    /// Fingerprints answered by the phone.
+    answered: std::sync::Arc<Mutex<Vec<String>>>,
+    password_prompts: AtomicUsize,
+    use_device: bool,
 }
 
 #[async_trait]
 impl LoginInteractor for Ui {
     async fn master_password(&self, _: &AccountId) -> Result<SecretString> {
+        self.password_prompts.fetch_add(1, Ordering::SeqCst);
         Ok(self.password.clone().into())
+    }
+    async fn choose_unlock_method(
+        &self,
+        _: &AccountId,
+        allowed: &[UnlockMethod],
+    ) -> Result<UnlockMethod> {
+        Ok(
+            if self.use_device && allowed.contains(&UnlockMethod::Device) {
+                UnlockMethod::Device
+            } else {
+                allowed[0]
+            },
+        )
+    }
+    async fn device_login_started(&self, _: &AccountId, fp: &str) -> Result<()> {
+        self.shown.lock().unwrap().push(fp.to_owned());
+        if let Some((phone, approve)) = self.phone.clone() {
+            let (approve, answered) = (approve, self.answered.clone());
+            tokio::spawn(async move {
+                // the phone app shows the request once opened/refreshed: poll like a user would
+                for _ in 0..10 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    match phone.__answer_auth_requests(approve).await {
+                        Ok((fps, shape)) if !fps.is_empty() => {
+                            eprintln!(
+                                "phone: answered {} request(s); list item keys: {shape:?}",
+                                fps.len()
+                            );
+                            answered.lock().unwrap().extend(fps);
+                            return;
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("phone: {e}"),
+                    }
+                }
+            });
+        }
+        Ok(())
     }
     async fn totp_code(&self, _: &AccountId) -> Result<String> {
         self.totp_prompts.fetch_add(1, Ordering::SeqCst);
@@ -234,7 +312,7 @@ async fn expect_event(rx: &mut tokio::sync::broadcast::Receiver<BackendEvent>, w
 #[tokio::test]
 async fn api_key_is_unsupported() {
     let d = tempfile::tempdir().unwrap();
-    let b = SdkBackend::new(
+    let b = sdkb(
         &instance("http://localhost:1", false),
         &account("k", "k@x.test", AuthMethod::ApiKey),
         d.path(),
@@ -266,7 +344,7 @@ async fn alice_password_read_write_watch() {
         password: "definitely-wrong".into(),
         ..Default::default()
     };
-    let a = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    let a = sdkb(&inst, &acct, d.path()).unwrap();
     assert_eq!(a.status().await, BackendStatus::LoggedOut);
     // (one login only: use the correct password first, wrong password afterwards via the refresh token)
     a.login_and_unlock(&ui).await.unwrap();
@@ -310,7 +388,7 @@ async fn alice_password_read_write_watch() {
     assert!(matches!(
         a.read_fields(db.id, &[FieldSelector::Custom("missing_field".into())])
             .await,
-        Err(BackendError::NotFound)
+        Err(BackendError::FieldUnavailable { .. })
     ));
 
     // org item (by org name scope)
@@ -389,7 +467,7 @@ async fn alice_password_read_write_watch() {
     ));
 
     // websocket: a second backend (same account and device) writes, the first one gets the event
-    let b = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    let b = sdkb(&inst, &acct, d.path()).unwrap();
     b.login_and_unlock(&ui).await.unwrap();
     let f2 = format!("agent_it_{}", Uuid::new_v4().simple());
     tokio::time::sleep(Duration::from_secs(1)).await; // let the hub connection settle
@@ -503,7 +581,7 @@ async fn bob_totp_and_remember_token() {
         ..Default::default()
     };
 
-    let b1 = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    let b1 = sdkb_file(&inst, &acct, d.path()).unwrap();
     b1.login_and_unlock(&ui).await.unwrap();
     assert_eq!(ui.totp_prompts.load(Ordering::SeqCst), 1);
     let svc = find(&b1, "bob", "Service API (test)").await;
@@ -528,7 +606,7 @@ async fn bob_totp_and_remember_token() {
         totp_secret: None,
         ..Default::default()
     };
-    let b2 = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    let b2 = sdkb_file(&inst, &acct, d.path()).unwrap();
     assert_eq!(b2.device_id().await, dev_id, "device id is stable");
     b2.login_and_unlock(&ui2).await.unwrap();
     assert_eq!(
@@ -548,7 +626,7 @@ async fn bob_totp_and_remember_token() {
         totp_secret: Some(env.get("VW_BOB_TOTP_SECRET")),
         ..Default::default()
     };
-    let b3 = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    let b3 = sdkb_file(&inst, &acct, d.path()).unwrap();
     b3.login_and_unlock(&ui3).await.unwrap();
     // (a second prompt happens if the first code was already used in this 30 s step: replay protection)
     assert!(ui3.totp_prompts.load(Ordering::SeqCst) >= 1);
@@ -578,7 +656,7 @@ async fn alice_sso_login() {
         ),
         ..Default::default()
     };
-    let b = SdkBackend::new(&inst, &acct, d.path()).unwrap();
+    let b = sdkb(&inst, &acct, d.path()).unwrap();
     b.login_and_unlock(&ui).await.unwrap();
     let db = find(&b, "alice-sso", "DB prod (test)").await;
     assert!(!read(&b, db.id, FieldSelector::Password).await.is_empty());
@@ -603,7 +681,7 @@ async fn probe_grant_mirror() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(30);
     let d = tempfile::tempdir().unwrap();
-    let a = SdkBackend::new(
+    let a = sdkb(
         &instance(&alice_url(), true),
         &account("alice", "alice@sesa.test", AuthMethod::Password),
         d.path(),
@@ -661,7 +739,7 @@ async fn probe_secret_item() {
     let get = |k: &str| std::env::var(k).unwrap_or_default();
     let (mode, item) = (get("SESA_PROBE_MODE"), get("SESA_PROBE_ITEM"));
     let d = tempfile::tempdir().unwrap();
-    let a = SdkBackend::new(
+    let a = sdkb(
         &instance(&alice_url(), true),
         &account("alice", "alice@sesa.test", AuthMethod::Password),
         d.path(),
@@ -724,6 +802,41 @@ async fn probe_secret_item() {
     }
 }
 
+/// P2.7c: the placement options of alice (organizations and collections as the GUI's place
+/// dialog lists them): both seeded collections of `sesa-test-org` are listed and writable.
+#[tokio::test]
+#[ignore = "needs the test environment"]
+async fn alice_placement_options_collections_writable() {
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let a = sdkb(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+    a.login_and_unlock(&ui).await.unwrap();
+    let org = a
+        .list_orgs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|o| o.name == "sesa-test-org")
+        .expect("seeded org");
+    let cols = a.list_collections().await.unwrap();
+    for name in ["agents", "lab"] {
+        let c = cols
+            .iter()
+            .find(|c| c.org_id == org.id && c.name == name)
+            .unwrap_or_else(|| panic!("collection {name} (run seed)"));
+        assert!(c.writable, "collection {name} not writable: {:?}", c.reason);
+    }
+}
+
 /// P2.7a: agent-created secrets on the real backend: generate, create in the "sesa inbox"
 /// folder, meta fields, share into the org with two collections, overwrite with password
 /// history, folder moves, permanent delete. One login only (Vaultwarden rate-limits logins).
@@ -738,7 +851,7 @@ async fn alice_agent_secrets_create_place_delete() {
 
     let env = Env::load();
     let d = tempfile::tempdir().unwrap();
-    let a = SdkBackend::new(
+    let a = sdkb(
         &instance(&alice_url(), true),
         &account("alice", "alice@sesa.test", AuthMethod::Password),
         d.path(),
@@ -857,6 +970,9 @@ async fn alice_agent_secrets_create_place_delete() {
     };
     let (agents, lab) = (cid("agents"), cid("lab"));
     assert!(agents.writable && lab.writable);
+    // Owner: the organization's collections (merged from /api/organizations/{id}/collections
+    // as well as /api/sync) are all listed and writable, with names decrypted.
+    assert!(cols.len() >= 2 && cols.iter().all(|c| c.writable && !c.name.is_empty()));
     a.move_item(
         id,
         MoveItem {
@@ -1062,4 +1178,243 @@ async fn alice_agent_secrets_create_place_delete() {
         Err(BackendError::NotFound)
     ));
     a.lock().await.unwrap();
+}
+
+fn unlock_account(
+    id: &str,
+    email: &str,
+    auth: AuthMethod,
+    unlock: &[UnlockMethod],
+) -> AccountConfig {
+    AccountConfig {
+        unlock: unlock.to_vec(),
+        ..account(id, email, auth)
+    }
+}
+
+/// Spike C: "login with device". Alice (SSO instance, SSO-linked): device B logs in normally and
+/// plays the phone, device A (known device id) logs in without master password; an SSO-configured
+/// account works as well; a device id unknown to the server is rejected; a denied request fails.
+/// Bob (no SSO, TOTP): does the device login skip two-factor?
+#[tokio::test]
+#[ignore = "needs the test environment (spike C)"]
+async fn spike_c_device_login() {
+    let env = Env::load();
+    let pw = env.get("VW_ALICE_MASTER_PASSWORD");
+    let inst = instance(&alice_url(), true);
+    let both = [UnlockMethod::Password, UnlockMethod::Device];
+
+    // device B = the "phone": normal password login
+    let db = tempfile::tempdir().unwrap();
+    let phone = std::sync::Arc::new(
+        sdkb(
+            &inst,
+            &unlock_account("alice-b", "alice@sesa.test", AuthMethod::Password, &both),
+            db.path(),
+        )
+        .unwrap(),
+    );
+    let ui_b = Ui {
+        password: pw.clone(),
+        ..Default::default()
+    };
+    probe_login(&phone, &ui_b).await;
+
+    // device A: register the device id with one normal login, then lock and drop all tokens
+    let da = tempfile::tempdir().unwrap();
+    let acct_a = unlock_account("alice-a", "alice@sesa.test", AuthMethod::Password, &both);
+    let a0 = sdkb(&inst, &acct_a, da.path()).unwrap();
+    probe_login(
+        &a0,
+        &Ui {
+            password: pw.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let dev_id = a0.device_id().await;
+    drop(a0);
+
+    // fresh backend object (no tokens), same device id: login with device, no master password
+    let answered = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let ui_a = Ui {
+        password: "must-not-be-asked".into(),
+        use_device: true,
+        phone: Some((phone.clone(), true)),
+        answered: answered.clone(),
+        ..Default::default()
+    };
+    let a1 = sdkb(&inst, &acct_a, da.path()).unwrap();
+    assert_eq!(a1.device_id().await, dev_id);
+    a1.login_and_unlock(&ui_a).await.expect("device login");
+    assert_eq!(a1.status().await, BackendStatus::Unlocked);
+    assert_eq!(
+        ui_a.password_prompts.load(Ordering::SeqCst),
+        0,
+        "no master password"
+    );
+    let shown = ui_a.shown.lock().unwrap().clone();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        answered.lock().unwrap().clone(),
+        shown,
+        "phone saw the same fingerprint"
+    );
+    assert_eq!(
+        shown[0].split('-').count(),
+        5,
+        "five-word fingerprint phrase"
+    );
+    let item = find(&a1, "alice-a", "DB prod (test)").await;
+    assert!(!read(&a1, item.id, FieldSelector::Password).await.is_empty());
+    assert!(!read(&a1, item.id, FieldSelector::Totp).await.is_empty());
+    a1.lock().await.unwrap();
+    drop(a1);
+
+    // SSO-configured account (same user, same device): the device login needs no browser
+    let acct_sso = unlock_account(
+        "alice-a",
+        "alice@sesa.test",
+        AuthMethod::Sso,
+        &[UnlockMethod::Device],
+    );
+    let ui_sso = Ui {
+        password: "must-not-be-asked".into(),
+        use_device: true,
+        phone: Some((phone.clone(), true)),
+        ..Default::default()
+    };
+    let a2 = sdkb(&inst, &acct_sso, da.path()).unwrap();
+    a2.login_and_unlock(&ui_sso)
+        .await
+        .expect("device login (SSO account)");
+    assert_eq!(ui_sso.password_prompts.load(Ordering::SeqCst), 0);
+    assert!(!a2.list_items().await.unwrap().is_empty());
+    drop(a2);
+
+    // denied on the phone
+    let ui_deny = Ui {
+        use_device: true,
+        phone: Some((phone.clone(), false)),
+        ..Default::default()
+    };
+    let a3 = sdkb(&inst, &acct_a, da.path()).unwrap();
+    let r = a3.login_and_unlock(&ui_deny).await;
+    if matches!(r, Err(BackendError::RateLimited { .. })) {
+        // The earlier logins of this test drained the login bucket (burst 10, 1/min refill).
+        eprintln!("SPIKE-C: rate limited, denied / unknown device / timeout not verified here");
+        phone.lock().await.unwrap();
+        return;
+    }
+    assert!(
+        matches!(r, Err(BackendError::Auth(ref m)) if m.contains("denied")),
+        "{r:?}"
+    );
+    assert_eq!(a3.status().await, BackendStatus::LoggedOut);
+
+    // unknown device id: the server refuses to create the request
+    let du = tempfile::tempdir().unwrap();
+    let au = sdkb(&inst, &acct_a, du.path()).unwrap();
+    let r = au
+        .login_and_unlock(&Ui {
+            use_device: true,
+            ..Default::default()
+        })
+        .await;
+    eprintln!("unknown device: {r:?}");
+    assert!(matches!(r, Err(BackendError::Auth(_))));
+
+    // cancelled / timeout without any answering device
+    struct Impatient;
+    #[async_trait]
+    impl LoginInteractor for Impatient {
+        async fn master_password(&self, _: &AccountId) -> Result<SecretString> {
+            Err(BackendError::Unsupported)
+        }
+        async fn totp_code(&self, _: &AccountId) -> Result<String> {
+            Err(BackendError::Unsupported)
+        }
+        async fn open_browser(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn choose_unlock_method(
+            &self,
+            _: &AccountId,
+            _: &[UnlockMethod],
+        ) -> Result<UnlockMethod> {
+            Ok(UnlockMethod::Device)
+        }
+        fn device_login_timeout(&self) -> Duration {
+            Duration::from_secs(3)
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let r = a3.login_and_unlock(&Impatient).await;
+    assert!(
+        matches!(r, Err(BackendError::Auth(ref m)) if m.contains("timed out")),
+        "{r:?}"
+    );
+    assert!(t0.elapsed() < Duration::from_secs(15));
+    phone.lock().await.unwrap();
+}
+
+/// Spike C, no-SSO instance with TOTP: does the login with device skip two-factor?
+#[tokio::test]
+#[ignore = "needs the test environment (spike C)"]
+async fn spike_c_bob_device_login_2fa() {
+    let env = Env::load();
+    let url = env
+        .0
+        .get("VW2_URL")
+        .cloned()
+        .unwrap_or_else(|| "http://localhost:18082".into());
+    let inst = instance(&url, false);
+    let email = env
+        .0
+        .get("VW_BOB_EMAIL")
+        .cloned()
+        .unwrap_or_else(|| "bob@sesa.test".into());
+    let pw = env.get("VW_BOB_MASTER_PASSWORD");
+    let totp = env.get("VW_BOB_TOTP_SECRET");
+    let both = [UnlockMethod::Password, UnlockMethod::Device];
+    let mk_ui = || Ui {
+        password: pw.clone(),
+        totp_secret: Some(totp.clone()),
+        ..Default::default()
+    };
+
+    let db = tempfile::tempdir().unwrap();
+    let phone = std::sync::Arc::new(
+        sdkb_file(
+            &inst,
+            &unlock_account("bob-b", &email, AuthMethod::Password, &both),
+            db.path(),
+        )
+        .unwrap(),
+    );
+    probe_login(&phone, &mk_ui()).await;
+
+    // device A: registered by a normal login (with TOTP); then NO remember token
+    let da = tempfile::tempdir().unwrap();
+    let acct = unlock_account("bob-a", &email, AuthMethod::Password, &both);
+    let st1 = std::sync::Arc::new(sesa_backend_sdk::device::MemoryStore::new());
+    let a0 = SdkBackend::with_store(&inst, &acct, da.path(), st1).unwrap();
+    probe_login(&a0, &mk_ui()).await;
+    drop(a0);
+
+    let st2 = std::sync::Arc::new(sesa_backend_sdk::device::MemoryStore::new());
+    let a1 = SdkBackend::with_store(&inst, &acct, da.path(), st2).unwrap();
+    let ui = Ui {
+        password: "must-not-be-asked".into(),
+        totp_secret: Some(totp.clone()),
+        use_device: true,
+        phone: Some((phone.clone(), true)),
+        ..Default::default()
+    };
+    a1.login_and_unlock(&ui).await.expect("bob device login");
+    let prompts = ui.totp_prompts.load(Ordering::SeqCst);
+    eprintln!("SPIKE-C bob: TOTP prompts during device login = {prompts}");
+    assert_eq!(ui.password_prompts.load(Ordering::SeqCst), 0);
+    let svc = find(&a1, "bob-a", "Service API (test)").await;
+    assert!(!read(&a1, svc.id, FieldSelector::Password).await.is_empty());
 }

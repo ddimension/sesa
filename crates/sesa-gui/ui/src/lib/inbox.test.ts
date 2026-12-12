@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PERSONAL, buildPlacement, diffInfo, filterByName, filterEntries, findTargetItem, initialForm, itemPath, originInfo, validateForm, writableCollections } from './inbox';
+import { PERSONAL, defaultCollections, orgCollections, buildPlacement, diffInfo, filterByName, filterEntries, findTargetItem, initialForm, itemPath, originInfo, validateForm, writableCollections } from './inbox';
 import type { AccountPlacements, InboxEntry, ListedItem } from './types';
 
 const OPTS: AccountPlacements[] = [
@@ -75,6 +75,8 @@ describe('initialForm', () => {
     e.proposal!.hints = { org: 'Infra Team', collections: ['Read only'] };
     expect(initialForm(e, OPTS).collections).toEqual([]);
     expect(writableCollections(OPTS[0], 'o1').map((c) => c.id)).toEqual(['c1']);
+    expect(orgCollections(OPTS[0], 'o1').map((c) => c.id)).toEqual(['c1', 'c2']);
+    expect(defaultCollections(OPTS[0], 'o1')).toEqual(['c1']);
   });
 });
 

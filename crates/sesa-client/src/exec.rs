@@ -187,6 +187,26 @@ impl ExecSpec {
 }
 
 impl ExecSpec {
+    /// Capture-only run: no secret is injected; the command's output is stored as new secrets
+    /// (add them to `capture_secrets`). Needs a human approval of the command.
+    pub fn capture_only(reason: String, command: ExecCommand) -> Self {
+        let mut s = Self::new(String::new(), String::new(), reason, command);
+        s.item = None;
+        s
+    }
+
+    /// True for a [`ExecSpec::capture_only`] request: captures but no item, grant, parts,
+    /// targets or rendered files.
+    pub fn is_capture_only(&self) -> bool {
+        self.item.is_none()
+            && self.grant.is_none()
+            && self.parts.is_empty()
+            && self.mapping.trim().is_empty()
+            && self.hint.is_none()
+            && self.render.is_empty()
+            && !self.capture_secrets.is_empty()
+    }
+
     /// Uses an existing grant handle.
     pub fn for_grant(grant: GrantId, reason: String, command: ExecCommand) -> Self {
         let mut s = Self::new(String::new(), String::new(), reason, command);
@@ -400,6 +420,9 @@ fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
 /// its environment and returns the outcome limited to what the grant's output mode allows.
 pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecResult, ExecError> {
     preflight(&spec)?;
+    if spec.is_capture_only() {
+        return run_capture_only(client, spec).await;
+    }
     let params = AccessParams {
         item: spec.item.clone(),
         mapping: spec.mapping.clone(),
@@ -480,6 +503,45 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             o.item_name = item_name;
             o.grants = grants;
             o.warnings = warnings;
+            Ok(ExecResult::Ran(Box::new(o)))
+        }
+    }
+}
+
+/// Capture-only run: the daemon asks a human to approve the COMMAND (it runs outside the
+/// agent's sandbox), then the command runs without any injected secret and its output is
+/// stored as new secrets.
+async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult, ExecError> {
+    let names: Vec<String> = spec
+        .capture_secrets
+        .iter()
+        .map(|c| match &c.target {
+            SecretTarget::New { item, field } => format!("{} / {field}", item.name),
+            SecretTarget::Existing { item, field } => format!("{item} / {field}"),
+        })
+        .collect();
+    let cwd = match &spec.cwd {
+        Some(c) => Some(c.clone()),
+        None => std::env::current_dir().ok(),
+    };
+    let command = spec.command.display();
+    let approval = if spec.wait {
+        client
+            .capture_command_blocking(command, cwd, names, spec.reason.clone())
+            .await?
+    } else {
+        client
+            .capture_command(command, cwd, names, spec.reason.clone(), false)
+            .await?
+    };
+    match approval {
+        crate::CaptureApproval::Pending { request_id } => Ok(ExecResult::Pending { request_id }),
+        crate::CaptureApproval::Denied { reason } => Ok(ExecResult::Denied { reason }),
+        crate::CaptureApproval::Approved => {
+            let nil = GrantId::from_uuid(uuid::Uuid::nil());
+            let mut o = execute_capturing(client, &spec, nil, &[], OutputMode::Masked).await?;
+            o.item_name = None;
+            o.grants = Vec::new();
             Ok(ExecResult::Ran(Box::new(o)))
         }
     }
@@ -738,6 +800,7 @@ async fn execute_capturing(
                     generate: None,
                     value: Some(crate::SecretValue::new(v.as_str())),
                     captured: true,
+                    source: None,
                     purpose: c.purpose.clone(),
                 })
                 .await

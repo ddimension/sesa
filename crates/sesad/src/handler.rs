@@ -37,12 +37,16 @@ pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
         output_mode: g.output_mode,
         command_pattern: g.command_pattern.clone(),
         lease_expires_at: None,
+        kind: g.kind,
     }
 }
 
 pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request) -> Response {
     tracing::debug!(request = req.type_name(), "request");
-    if matches!(req, Request::Access { .. } | Request::WaitDecision { .. }) {
+    if matches!(
+        req,
+        Request::Access { .. } | Request::WaitDecision { .. } | Request::CaptureCommand { .. }
+    ) {
         inner.touch_activity();
     }
     match req {
@@ -79,6 +83,30 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         hint,
                         parts,
                         renders,
+                    },
+                )
+                .await
+        }
+        Request::CaptureCommand {
+            command,
+            cwd,
+            captures,
+            reason,
+            wait,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .capture_command(
+                    agent_id,
+                    &conn.caller,
+                    crate::access::CaptureArgs {
+                        command,
+                        cwd,
+                        captures,
+                        reason,
+                        wait,
                     },
                 )
                 .await
@@ -175,6 +203,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let mut accounts = Vec::new();
             for (account, e) in inner.accounts.all() {
                 accounts.push(AccountStatus {
+                    quick_unlock: inner.quick_info(&account).await,
+                    unlock_methods: e.cfg.unlock.clone(),
                     account,
                     instance: e.instance.id.clone(),
                     status: e.backend.status().await,
@@ -187,6 +217,32 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             inner.login_input(session, value.expose().to_owned()).await
         }
         Request::Lock { account } => inner.lock_accounts(account).await,
+        Request::LoginCancel { session } => inner.login_cancel(session),
+        Request::SetQuickUnlock {
+            account,
+            enable,
+            method,
+            pin,
+            lifetime_secs,
+        } => {
+            inner
+                .set_quick_unlock(
+                    account,
+                    enable,
+                    method,
+                    pin.map(|p| secrecy::SecretString::from(p.expose().to_owned())),
+                    lifetime_secs,
+                )
+                .await
+        }
+        Request::QuickUnlock { account, pin } => {
+            inner
+                .quick_unlock(
+                    account,
+                    pin.map(|p| secrecy::SecretString::from(p.expose().to_owned())),
+                )
+                .await
+        }
         Request::ListPending => Response::Pending {
             requests: inner.broker.list(),
         },
@@ -331,6 +387,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             generate,
             value,
             captured,
+            source,
             purpose,
         } => {
             let Role::Agent { agent_id } = conn.role else {
@@ -344,6 +401,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     generate,
                     value,
                     captured,
+                    source,
                     purpose,
                 )
                 .await

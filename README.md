@@ -63,6 +63,7 @@ All commands: [docs/cli.md](docs/cli.md).
 - [Agent authentication](docs/agent-auth.md)
 - [Vaultwarden backends](docs/vaultwarden-backends.md)
 - [Local test environment](docs/test-environment.md) (Vaultwarden + Keycloak, `testenv/up.sh`)
+- [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
 - [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini)
 - [CLI reference](docs/cli.md)
 - [Operations](docs/operations.md)

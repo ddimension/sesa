@@ -110,8 +110,15 @@ sesa renew | sesa my-grants
 sesa secret new --name "switch admin" --username admin --uri https://sw1=host --purpose "switch admin password"   # sesa GENERATES the value
 sesa secret new --existing "core switch" --target-field password --purpose rotate    # overwrite a field of an existing item (after placing)
 sesa secret list
+sesa secret new --name "ha token" --purpose "import" --value-file secrets/ha_token [--remove-source] [--trim none]   # origin imported-file; any readable path
+sesa secret new --name x --purpose p --value-stdin < file      # origin: piped via stdin; not verified whether it was in a model context
+sesa run  --capture "ha token" --reason R -- sh -c "tr -d '\\n' < secrets/ha_token"   # capture-only: no secret injected, the COMMAND needs approval
 sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you created (same as --item secret:ID)
 ```
+
+**Capture-only runs.** `sesa run --capture NAME[=stdout|first-line|regex:RE]` (repeatable) stores the command's output as a NEW login item NAME (field `password`, origin `captured`); output is buffered and printed masked. Without `--item/--map/--grant/--profile` nothing is injected and an approver must approve the COMMAND (`sesa approve`: command, cwd, capture names; `t` duration, once = this run only; `c` pattern, default the exact command). A longer duration remembers the command pattern as an `exec` grant (`sesa grants` shows kind `exec`; editable, revocable; it never gives access to a secret). If the command fails or nothing can be extracted, nothing is stored (exit 1). With `--item/--map` the capture works as part of a normal run.
+
+**Agent identity.** Agent-role commands (`run`, `secret`, `get`, `list`, `my-grants`, ...) without `--agent`, `--key-file`, `--token-file`, `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN` use the project paired through `.sesa/agent.toml` (git root of the working directory, or `SESA_PROJECT`) and its key file, the same detection as `sesa mcp --agent auto`; otherwise the usual "no agent credentials" error. `SESA_VERBOSE=1` prints the identity used to stderr.
 
 `sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
 
@@ -186,3 +193,9 @@ sesa pending                                  # in another shell
 sesa decide <request-id> --approve --renew 1h
 SESA_TOKEN_FILE=/run/user/1000/sesa-ci.token sesa run --item db --map PGPASSWORD=password --reason deploy -- psql -c 'select 1'
 ```
+
+## Unlock, quick unlock and login with device (P2.9)
+
+- `sesa unlock [ACCOUNT] [--pin]`: tries quick unlock first (PIN from the tty or stdin with `--pin`; polkit/fprint authenticate through their own prompt), then falls back to the full login. Status shows `locked (quick unlock available: pin|polkit|fprint)`.
+- `sesa quick-unlock enable [ACCOUNT] [--method pin|polkit|fprint] [--lifetime HOURS] [--pin-stdin]`, `sesa quick-unlock disable [ACCOUNT]` (wipes the key), `sesa quick-unlock status`.
+- `sesa login ACCOUNT --device` (conflicts with `--password-stdin`): login with device; prints `Confirm on your other device; fingerprint: <phrase>` and waits. Ctrl-C cancels. With several allowed methods an interactive login asks which one to use.

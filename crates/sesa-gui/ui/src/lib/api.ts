@@ -8,6 +8,8 @@ import type {
   GrantChanges,
   LoginEvent,
   PickOutput,
+  QuickMethod,
+  QuickUnlockOutcome,
   ProbeView,
   ProfileView,
   ServersView,
@@ -75,7 +77,12 @@ export interface Api {
   loginStart(account: string): Promise<void>;
   /** Master password / TOTP: flows into Rust only; the caller clears its input afterwards. */
   loginInput(session: string, value: string): Promise<void>;
+  /** Aborts the prompt / the wait for the other device ("login with device"). */
   loginCancel(session: string): Promise<void>;
+  /** Quick unlock of a locked account: `pin` for the PIN method, `null` for polkit / fingerprint. */
+  quickUnlock(account: string, pin: string | null): Promise<QuickUnlockOutcome>;
+  /** Enables/disables quick unlock; a `pin` wraps the key now (account must be unlocked). */
+  setQuickUnlock(account: string, enable: boolean, method?: QuickMethod, pin?: string, lifetimeSecs?: number): Promise<void>;
   openUrl(url: string): Promise<void>;
   settingsInfo(): Promise<SettingsView>;
   autostartSet(enabled: boolean): Promise<void>;

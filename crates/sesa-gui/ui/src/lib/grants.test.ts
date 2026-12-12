@@ -59,3 +59,14 @@ describe('groupRows', () => {
     expect(g.map((x) => x.rows.map((r) => r.grant.id))).toEqual([['1', '3'], ['2'], ['4']]);
   });
 });
+
+describe('exec grants', () => {
+  it('have no item, account or targets', () => {
+    const e: Grant = { ...g('e1', 'a1', 'active', '(command only, no secret access)'), kind: 'exec', command_pattern: 'kubectl *' };
+    const [r] = grantRows([e], agents);
+    expect(r.exec).toBe(true);
+    expect(r.targets).toBe('');
+    expect(r.account).toBe('');
+    expect(grantRows([g('s1', 'a1', 'active', 'x')], agents)[0].exec).toBe(false);
+  });
+});

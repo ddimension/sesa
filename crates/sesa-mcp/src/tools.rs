@@ -23,11 +23,12 @@ use sesa_core::model::{AccessMode, GrantStatus, OutputMode};
 use sesa_core::policy::GrantRejection;
 use sesa_core::secret::{
     self, CustomFieldKind, CustomFieldSpec, GenSpec, NewItemKind, NewItemSpec, PlacementHints,
-    SecretTarget, UriMatch, UriSpec,
+    SecretSource, SecretTarget, UriMatch, UriSpec,
 };
 use tokio::sync::{Mutex, watch};
 
 use crate::McpOptions;
+use sesa_client::valuefile::Trim;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 900;
@@ -125,7 +126,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "create_secret",
             "title": "Create a secret",
-            "description": "Create a NEW secret that sesa generates itself: the value never reaches you. Default: a 24 character password for a new item (`name`, optional username/uris/notes/fields/placement hints); or add/overwrite a field of an `existing` item. `generate` selects the generator: {kind: password (length 5-128, lowercase, uppercase, digits, symbols, avoid_ambiguous), passphrase (words 3-20, separator, capitalize, include_number), hex|base64 (bytes), uuid}. No approval is needed; the entry lands in the user's sesa inbox (the user places it into an organization/collection/folder or discards it) and you can use it immediately. Result: secret_id and grant_id (remember only these; use `secret:<secret_id>` or the grant with run_with_secrets). Prefer `generate` (or `capture` in run_with_secrets) over `value`. `value` lets you pass a value you already know; it is allowed but flagged in the inbox and audit as agent-supplied (seen by the model) - never use it for existing secrets. You never receive the value; never print it. Field names agent_* and sesa_secret_id are reserved.",
+            "description": "Create a NEW secret that sesa generates itself: the value never reaches you. Default: a 24 character password for a new item (`name`, optional username/uris/notes/fields/placement hints); or add/overwrite a field of an `existing` item. `generate` selects the generator: {kind: password (length 5-128, lowercase, uppercase, digits, symbols, avoid_ambiguous), passphrase (words 3-20, separator, capitalize, include_number), hex|base64 (bytes), uuid}. No approval is needed; the entry lands in the user's sesa inbox (the user places it into an organization/collection/folder or discards it) and you can use it immediately. Result: secret_id and grant_id (remember only these; use `secret:<secret_id>` or the grant with run_with_secrets). Prefer `generate` (or `capture` in run_with_secrets) over `value`. `value` lets you pass a value you already know; it is allowed but flagged in the inbox and audit as agent-supplied (seen by the model) - never use it for existing secrets. To import an existing secret FILE use `value_file` (never read the file yourself; `remove_source: true` deletes it after it was stored). You never receive the value; never print it. Field names agent_* and sesa_secret_id are reserved.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -140,7 +141,10 @@ pub fn tool_definitions() -> Value {
                     "existing": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference of an EXISTING item."}, "field": {"type": "string", "description": "password, totp, field:<name>, ..."}}, "required": ["item", "field"], "additionalProperties": false, "description": "Instead of a new item: add or overwrite a field of an existing item. The existing item is NOT changed until the user places the entry."},
                     "purpose": {"type": "string", "description": "What the secret is for (shown to the user and recorded in the item)."},
                     "generate": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["password", "passphrase", "hex", "base64", "uuid"]}, "length": {"type": "integer"}, "lowercase": {"type": "boolean"}, "uppercase": {"type": "boolean"}, "digits": {"type": "boolean"}, "symbols": {"type": "boolean"}, "avoid_ambiguous": {"type": "boolean"}, "words": {"type": "integer"}, "separator": {"type": "string"}, "capitalize": {"type": "boolean"}, "include_number": {"type": "boolean"}, "bytes": {"type": "integer"}}, "required": ["kind"], "description": "How sesa generates the value (default: password, 24 characters)."},
-                    "value": {"type": "string", "description": "Discouraged: a value you already know. Flagged as agent-supplied (seen by the model)."}
+                    "value": {"type": "string", "description": "Discouraged: a value you already know. Flagged as agent-supplied (seen by the model)."},
+                    "value_file": {"type": "string", "description": "Import an EXISTING secret from a file: path relative to the project root (no `..`, no symlink out of the project, regular file, at most 16 KiB). sesa reads it; the content never reaches you (never cat the file). Origin: imported-file (path recorded, never the content)."},
+                    "trim": {"type": "string", "enum": ["newline", "none"], "description": "With value_file: `newline` (default) strips one trailing newline, `none` keeps the content as is."},
+                    "remove_source": {"type": "boolean", "description": "With value_file: delete the file after the secret was stored in the inbox (only inside the project)."}
                 },
                 "required": ["purpose"],
                 "additionalProperties": false
@@ -150,7 +154,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "run_with_secrets",
             "title": "Run a command with secrets",
-            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused. A secret you created (create_secret) is addressed with `secret` (its secret_id) + `mapping` (an environment variable name). `capture` stores a command's output as a NEW secret (e.g. an API token the command prints): the output is never shown to you and is masked; if the command fails or the extraction finds nothing, nothing is stored; the result lists the new secret_id/grant_id.",
+            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused. A secret you created (create_secret) is addressed with `secret` (its secret_id) + `mapping` (an environment variable name). `capture` stores a command's output as a NEW secret (e.g. an API token the command prints): the output is never shown to you and is masked; if the command fails or the extraction finds nothing, nothing is stored; the result lists the new secret_id/grant_id. CAPTURE-ONLY: with `capture` and WITHOUT `grant`/`profile`/`item`/`items`/`targets` no secret is injected; this is how you import a value a command prints (e.g. `tr -d '\\n' < secrets/token`) without seeing it. Because sesa runs the command outside your sandbox, the USER must approve the COMMAND itself (once, or remembered for a command pattern); a denied or pending approval stores nothing. Never borrow an unrelated grant for a capture. To import a plain file use create_secret { value_file } instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -286,6 +290,10 @@ struct CreateArgs {
     spec: SecretSpecArgs,
     generate: Option<GenSpec>,
     value: Option<String>,
+    value_file: Option<String>,
+    trim: Option<String>,
+    #[serde(default)]
+    remove_source: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -837,6 +845,28 @@ impl State {
     }
 
     /// Connected client; reconnects if the connection dropped.
+    /// Project root used to resolve `value_file` (same detection as the pairing).
+    async fn file_root(&self) -> Result<PathBuf, ToolOut> {
+        self.wait_roots().await;
+        let anchor = self
+            .anchor
+            .get_or_init(|| project::anchor_of(std::process::id()));
+        let inputs = RootInputs {
+            explicit: self
+                .opts
+                .project
+                .clone()
+                .or_else(|| std::env::var(project::ENV_PROJECT).ok().map(PathBuf::from)),
+            mcp_root: self.auto().mcp_root.clone(),
+            anchor_cwd: anchor.cwd.clone(),
+            own_cwd: self.own_cwd.clone(),
+            home: std::env::var("HOME").ok().map(PathBuf::from),
+        };
+        project::detect_root(&inputs)
+            .map(|d| d.root)
+            .map_err(|e| ToolOut::err(format!("value_file needs a project directory: {e}")))
+    }
+
     async fn client(&self) -> Result<Client, ToolOut> {
         let auto_key = if self.auto {
             match self.identity().await? {
@@ -937,14 +967,28 @@ impl State {
         if purpose.trim().is_empty() {
             return ToolOut::err("`purpose` is required (what the secret is for)");
         }
-        if a.generate.is_some() && a.value.is_some() {
-            return ToolOut::err("give `generate` or `value`, not both");
+        let given = usize::from(a.generate.is_some())
+            + usize::from(a.value.is_some())
+            + usize::from(a.value_file.is_some());
+        if given > 1 {
+            return ToolOut::err("give only one of `generate`, `value` and `value_file`");
         }
+        if a.value_file.is_none() && (a.trim.is_some() || a.remove_source) {
+            return ToolOut::err("`trim` and `remove_source` need `value_file`");
+        }
+        let trim = match a.trim.as_deref() {
+            None => Trim::Newline,
+            Some(t) => match Trim::parse(t) {
+                Some(t) => t,
+                None => return ToolOut::err("`trim` must be \"newline\" or \"none\""),
+            },
+        };
+        let mut from_file: Option<sesa_client::valuefile::FileValue> = None;
         let (generate, value) = match (a.generate, a.value) {
             (Some(g), None) => (Some(g), None),
             (None, Some(v)) => (None, Some(sesa_client::SecretValue::new(v))),
-            (None, None) => (Some(GenSpec::default()), None),
-            _ => unreachable!(),
+            (None, None) if a.value_file.is_none() => (Some(GenSpec::default()), None),
+            _ => (None, None),
         };
         if let Some(g) = &generate
             && let Err(e) = g.validate()
@@ -955,18 +999,54 @@ impl State {
             Ok(c) => c,
             Err(e) => return e,
         };
-        let supplied = value.is_some();
+        let mut value = value;
+        let mut source = None;
+        if let Some(rel) = &a.value_file {
+            let root = match self.file_root().await {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            match sesa_client::valuefile::read_project_file(&root, rel, trim) {
+                Ok(f) => {
+                    value = Some(f.value.clone());
+                    source = Some(SecretSource::File {
+                        path: f.display_path.clone(),
+                    });
+                    from_file = Some(f);
+                }
+                Err(e) => return ToolOut::err(format!("value_file: {e}")),
+            }
+        }
+        let supplied = value.is_some() && source.is_none();
         match c
             .create_secret(sesa_client::CreateSecretParams {
                 target,
                 generate,
                 value,
                 captured: false,
+                source,
                 purpose,
             })
             .await
         {
-            Ok(r) => created_result(&r, supplied),
+            Ok(r) => {
+                let mut out = created_result(&r, supplied);
+                if a.remove_source
+                    && let Some(f) = &from_file
+                {
+                    // Only after the daemon confirmed the durable inbox entry.
+                    let note = match std::fs::remove_file(&f.source) {
+                        Ok(()) => format!(" Source file {} was removed.", f.display_path),
+                        Err(e) => format!(
+                            " The source file {} could not be removed ({}); tell the user.",
+                            f.display_path,
+                            e.kind()
+                        ),
+                    };
+                    out.text.push_str(&note);
+                }
+                out
+            }
             Err(e) => self.cerr(e),
         }
     }
@@ -1109,7 +1189,9 @@ impl State {
             || a.secret.is_some()
             || a.targets.is_some()
             || a.mapping.is_some();
-        if single || (a.grants.is_empty() && a.items.is_empty()) {
+        let capture_only =
+            !single && a.grants.is_empty() && a.items.is_empty() && !a.capture.is_empty();
+        if !capture_only && (single || (a.grants.is_empty() && a.items.is_empty())) {
             let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
             match self.target(
                 a.grant.as_deref(),
@@ -1167,7 +1249,9 @@ impl State {
             });
         }
         let command = ExecCommand::Shell(a.command);
-        let mut spec = if targets.len() == 1 {
+        let mut spec = if capture_only {
+            ExecSpec::capture_only(a.reason, command)
+        } else if targets.len() == 1 {
             match targets.remove(0) {
                 Target::Grant(g) => ExecSpec::for_grant(g, a.reason, command),
                 Target::Item { item, mapping } => ExecSpec::new(item, mapping, a.reason, command),
@@ -1348,9 +1432,11 @@ fn denied(reason: &str) -> ToolOut {
 }
 
 fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
+    // Capture-only runs inject nothing and have no grant of their own.
+    let injected = !o.grants.is_empty();
     let mut data = json!({
         "status": "completed",
-        "grant_id": o.grant_id,
+        "grant_id": injected.then_some(o.grant_id),
         "grant_ids": o.grants.iter().map(|g| g.grant_id).collect::<Vec<_>>(),
         "item": o.item_name,
         "output_mode": o.output_mode.as_str(),
@@ -1442,8 +1528,10 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
-    } else {
+    } else if injected {
         text.push_str(&format!("grant_id: {}. {HANDLE_HINT}", o.grant_id));
+    } else {
+        text.push_str("No secret was injected (capture-only run).");
     }
     ToolOut {
         text,

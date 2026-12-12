@@ -2,7 +2,7 @@
   import { onDestroy, untrack } from 'svelte';
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
-  import type { AccountStatus, ApprovalContext, ListedItem, PendingApproval } from '../lib/types';
+  import type { AccountStatus, AgentInfo, ApprovalContext, ListedItem, PendingApproval } from '../lib/types';
   import { handleText } from '../lib/grants';
   import { parseMapping } from '../lib/grantEdit';
   import { pickComplete, pickDecision, repromptNames, splitParts, type ChosenGroup } from '../lib/pickGroups';
@@ -57,7 +57,13 @@
   const access = $derived(current?.kind.type === 'access' ? current.kind : null);
   const pick = $derived(current?.kind.type === 'pick_item' ? current.kind : null);
   const multi = $derived(current?.kind.type === 'multi' ? current.kind : null);
+  const capture = $derived(current?.kind.type === 'capture_command' ? current.kind : null);
   const req = $derived(access ?? pick ?? multi);
+  // The agent's project root (capture requests only; from the agent list).
+  let agentInfo = $state<AgentInfo | null>(null);
+  const project = $derived(agentInfo?.project ?? agentInfo?.bindings.cwd_prefix ?? null);
+  // A capture run is remembered (exec grant) with any duration but `once`.
+  const remembering = $derived(capture !== null && duration !== 'once');
   const renewing = $derived(access?.why === 'lease_expired');
   const reveal = $derived(req?.mode === 'reveal');
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
@@ -68,7 +74,7 @@
   const extending = $derived(access !== null && !renewing && extendMode === 'extend' && extendId !== '');
   const extendGrant = $derived(existing.find((g) => g.grant_id === extendId));
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
-  const suggestions = $derived(patternSuggestions(req?.command));
+  const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
   const errs = $derived(problems(rows));
   const renewSecs = $derived(parseRenew(renewText));
   const edited = $derived(ctx ? isEdited(rows, ctx.requested) : false);
@@ -86,10 +92,11 @@
     ctx = null;
     error = null;
     shownAt = Date.now();
-    duration = DEFAULT_DURATION;
+    duration = p?.kind.type === 'capture_command' ? 'once' : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
-    patternChoice = 'any';
+    patternChoice = p?.kind.type === 'capture_command' ? 'exact' : 'any';
+    agentInfo = null;
     customPattern = '';
     repromptName = '';
     confirmReveal = false;
@@ -107,6 +114,15 @@
       const h = k.grant && k.why === 'command_not_covered' ? k.existing_grants?.find((g) => g.grant_id === k.grant) : undefined;
       extendId = (h ?? k.existing_grants![0]).grant_id;
       if (h) extendMode = 'extend';
+    }
+    if (p.kind.type === 'capture_command') {
+      const aid = p.kind.agent_id;
+      void api
+        .listAgents()
+        .then((a) => {
+          if (current?.id === p.id) agentInfo = a.find((x) => x.id === aid) ?? null;
+        })
+        .catch(() => {});
     }
     if (p.kind.type === 'pick_item' || p.kind.type === 'multi') {
       void Promise.all([api.listItems(), api.status()])
@@ -161,6 +177,10 @@
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
     }
+    if (capture) {
+      if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
+      if (remembering && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+    }
     if (access && !renewing) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
@@ -194,7 +214,14 @@
             reprompt_names: rpNames.length > 0 ? rpNames : undefined,
             extend_grant: extending ? extendId : undefined,
           }
-        : {}),
+        : capture
+          ? {
+              duration,
+              confirm_unlimited: confirmUnlimited,
+              // exact = no pattern: the daemon remembers the exact command line
+              command_pattern: remembering && patternChoice !== 'exact' ? resolvePattern(patternChoice, capture.command, customPattern) : undefined,
+            }
+          : {}),
     };
     busy = true;
     error = null;
@@ -258,7 +285,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : 'Approval request'}{:else if pick || multi}Approval request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -304,6 +331,22 @@
               <dt>Hint</dt>
               <dd>{clean(multi?.hint ?? pick?.hint)}</dd>
             {/if}
+          {:else if capture}
+            {#if project}
+              <dt>Project</dt>
+              <dd class="mono box">{clean(project)}</dd>
+            {/if}
+            <dt>Directory</dt>
+            <dd class="mono box">{clean(capture.cwd ?? current.caller.cwd ?? 'unknown')}</dd>
+            <dt>Command</dt>
+            <dd class="mono box">{clean(capture.command)}</dd>
+            <dt>Captures</dt>
+            <dd class="mono box">{capture.captures.length === 0 ? '(none named)' : capture.captures.map(clean).join(', ')}</dd>
+            <dt>Reason</dt>
+            <dd class="box">{clean(capture.reason)}</dd>
+            <dd class="span notice" role="note">
+              <strong>Runs outside the agent's sandbox.</strong> No secrets are injected; the output values are captured into the inbox. Approving this never grants access to any vault item.
+            </dd>
           {:else if current.kind.type === 'pairing'}
             {#if current.kind.project}
               <dt>Project</dt>
@@ -439,18 +482,34 @@
             </select>
           </div>
         {/if}
+        {#if capture}
+          <div class="opt">
+            <label for="cdur">Approve</label>
+            <select id="cdur" bind:value={duration}>
+              {#each DURATIONS as d (d.value)}<option value={d.value}>{d.value === 'once' ? 'Once (this run only)' : `Remember for ${d.label.toLowerCase()}`}</option>{/each}
+            </select>
+          </div>
+          <div class="opt">
+            <label for="cpat">Command pattern</label>
+            <select id="cpat" bind:value={patternChoice} disabled={!remembering}>
+              <option value="exact" title={suggestions.exact}>Exactly this command</option>
+              {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
+              <option value="custom">Custom pattern...</option>
+            </select>
+          </div>
+        {/if}
         <div class="opt">
           <label for="renew">Renew interval <span class="muted">(1m to 30d)</span></label>
           <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
         </div>
       </div>
-      {#if grantish && patternChoice === 'custom'}
+      {#if (grantish || remembering) && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
           <input id="cp" type="text" bind:value={customPattern} placeholder="psql *  (* any text, ? one character)" />
         </div>
       {/if}
-      {#if grantish && needsUnlimitedConfirm(duration)}
+      {#if (grantish || capture) && needsUnlimitedConfirm(duration)}
         <label class="check warn">
           <input type="checkbox" bind:checked={confirmUnlimited} />
           I confirm: unlimited access until revoked
@@ -513,6 +572,7 @@
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
   .tag { background: var(--warn-bg); color: var(--warn); border-radius: 4px; padding: 0 .4rem; font-size: .85rem; }
   .remote, .reveal { color: var(--danger); }
+  .notice { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: .35rem .6rem; }
   .code { font-size: 1.4rem; letter-spacing: .2em; }
   .queue { display: flex; align-items: center; gap: .5rem; }
   .btns { display: flex; gap: .75rem; flex-wrap: wrap; }

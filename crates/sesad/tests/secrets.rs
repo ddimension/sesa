@@ -4,12 +4,13 @@ mod common;
 
 use common::*;
 use sesa_backend::VaultBackend;
-use sesa_core::ids::{AccountId, SecretId};
+use sesa_core::duration::GrantDuration;
+use sesa_core::ids::{AccountId, RequestId, SecretId};
 use sesa_core::model::{AuditKind, GrantStatus};
 use sesa_core::policy::GrantRejection;
 use sesa_core::secret::{
     CustomFieldKind, CustomFieldSpec, GenSpec, NewItemKind, NewItemSpec, PlacementHints,
-    SecretFieldDoc, SecretOrigin, SecretTarget,
+    SecretFieldDoc, SecretOrigin, SecretSource, SecretTarget,
 };
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::*;
@@ -57,6 +58,7 @@ async fn create(
             generate,
             value: value.map(SecretValue::new),
             captured,
+            source: None,
             purpose: "integration test".into(),
         })
         .await
@@ -587,6 +589,7 @@ async fn validation_and_reserved_names() {
             generate: gpw(),
             value: None,
             captured: false,
+            source: None,
             purpose: String::new()
         })
         .await,
@@ -738,4 +741,363 @@ async fn place_into_other_account_moves_the_item() {
     h.daemon.flush_mirror().await;
     let r = vals(&agent.access_grant(gid, None, true).await);
     assert_eq!(r[0].1, value);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stdin_and_file_origins_are_recorded_without_content() {
+    let h = H::unlocked().await;
+    let b = h.factory.backend(&alice()).unwrap();
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let mk = |name: &str, source: Option<SecretSource>| Request::CreateSecret {
+        target: new_target(name, "field:token"),
+        generate: None,
+        value: Some(SecretValue::new("dummy-file-value-1")),
+        captured: false,
+        source,
+        purpose: "import".into(),
+    };
+    let r1 = agent
+        .call(mk("from stdin", Some(SecretSource::Stdin)))
+        .await;
+    let r2 = agent
+        .call(mk(
+            "from file",
+            Some(SecretSource::File {
+                path: "secrets/ha_token\nfake: line".into(),
+            }),
+        ))
+        .await;
+    let (s1, _) = created(&r1);
+    let (s2, _) = created(&r2);
+    let find = |n: &str| {
+        b.item_ids()
+            .into_iter()
+            .find(|i| b.item_name(*i).as_deref() == Some(n))
+            .unwrap()
+    };
+    let l1 = b
+        .custom_value(find("from stdin"), "sesa_secret_id")
+        .unwrap();
+    assert!(l1.contains("origin: piped via stdin; not verified whether it was in a model context"));
+    let l2 = b.custom_value(find("from file"), "sesa_secret_id").unwrap();
+    assert!(l2.contains("origin: imported-file"));
+    // control characters of the path are flattened, so it cannot forge further lines
+    assert!(l2.contains("source: secrets/ha_token fake: line"), "{l2}");
+    let doc = SecretFieldDoc::parse(&l2);
+    assert_eq!(doc.lines.len(), 1);
+    assert_eq!(doc.lines[0].origin, Some(SecretOrigin::ImportedFile));
+    let audit = h.daemon.audit_tail(100);
+    let a2 = audit
+        .iter()
+        .find(|e| {
+            e.detail
+                .as_deref()
+                .is_some_and(|d| d.contains(&s2.to_string()))
+        })
+        .unwrap();
+    assert!(
+        a2.detail
+            .as_deref()
+            .unwrap()
+            .contains("source=secrets/ha_token")
+    );
+    assert!(audit.iter().any(|e| {
+        e.detail
+            .as_deref()
+            .is_some_and(|d| d.contains(&s1.to_string()) && d.contains("origin=piped via stdin"))
+    }));
+    assert!(
+        !serde_json::to_string(&audit)
+            .unwrap()
+            .contains("dummy-file-value-1")
+    );
+    let entries = inbox(&mut ap).await;
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.secret.origin == Some(SecretOrigin::ImportedFile))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.secret.origin == Some(SecretOrigin::Stdin))
+    );
+}
+
+fn cap(command: &str, wait: bool) -> Request {
+    Request::CaptureCommand {
+        command: command.into(),
+        cwd: Some("/tmp/project".into()),
+        captures: vec!["ha token".into()],
+        reason: "import the token".into(),
+        wait,
+    }
+}
+
+async fn pending_capture(ap: &mut Client) -> (RequestId, PendingKind) {
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    (requests[0].id, requests[0].kind.clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capture_command_once_denied_and_remembered() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let cmd = "tr -d '\\n' < secrets/ha_token";
+
+    // approved once: ok, but nothing is remembered
+    let first = agent.call(cap(cmd, false)).await;
+    let Response::AccessPending { request_id } = first else {
+        panic!("unexpected {first:?}")
+    };
+    let (id, kind) = pending_capture(&mut ap).await;
+    assert_eq!(id, request_id);
+    let PendingKind::CaptureCommand {
+        command,
+        captures,
+        cwd,
+        ..
+    } = kind
+    else {
+        panic!("{kind:?}")
+    };
+    assert_eq!(command, cmd);
+    assert_eq!(captures, vec!["ha token".to_owned()]);
+    assert_eq!(cwd.as_deref(), Some(std::path::Path::new("/tmp/project")));
+    ap.decide(id, true, GrantDuration::Once, None).await;
+    assert_eq!(
+        agent.call(Request::WaitDecision { request_id }).await,
+        Response::Ok
+    );
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
+        panic!()
+    };
+    assert!(grants.is_empty(), "once creates no grant: {grants:?}");
+    // the same command asks again
+    let Response::AccessPending { request_id } = agent.call(cap(cmd, false)).await else {
+        panic!()
+    };
+    // denied: nothing stored, nothing remembered
+    ap.decide(request_id, false, GrantDuration::Once, None)
+        .await;
+    assert!(matches!(
+        agent.call(Request::WaitDecision { request_id }).await,
+        Response::AccessDenied { .. }
+    ));
+    assert!(matches!(
+        agent.call(Request::ListSecrets).await,
+        Response::Secrets { secrets } if secrets.is_empty()
+    ));
+
+    // remembered with a pattern
+    let Response::AccessPending { request_id } = agent.call(cap(cmd, false)).await else {
+        panic!()
+    };
+    let r = ap
+        .call(Request::Decide {
+            request_id,
+            approve: true,
+            duration: GrantDuration::For(3600),
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: Some("tr -d * < secrets/*".into()),
+            extend_grant: None,
+            item: None,
+            groups: Default::default(),
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
+    assert_eq!(
+        agent.call(Request::WaitDecision { request_id }).await,
+        Response::Ok
+    );
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
+        panic!()
+    };
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].kind, sesa_core::model::GrantKind::Exec);
+    let gid = grants[0].grant_id;
+    // a matching second run needs no prompt (also with wait)
+    assert_eq!(
+        agent
+            .call(cap("tr -d '\\n' < secrets/other_token", true))
+            .await,
+        Response::Ok
+    );
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
+        panic!()
+    };
+    assert!(requests.is_empty());
+    // a non-matching command prompts
+    let Response::AccessPending { request_id: other } =
+        agent.call(cap("cat secrets/ha_token", false)).await
+    else {
+        panic!()
+    };
+    ap.decide(other, false, GrantDuration::Once, None).await;
+    // an exec grant is no secret handle
+    assert!(matches!(
+        agent.access_grant(gid, Some("tr -d x"), false).await,
+        Response::GrantRejected {
+            code: GrantRejection::UnknownGrant,
+            ..
+        }
+    ));
+    // the approver sees it in the grants (kind exec) and can edit and revoke it
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
+        panic!()
+    };
+    let g = grants.iter().find(|g| g.id == gid).unwrap();
+    assert_eq!(g.kind, sesa_core::model::GrantKind::Exec);
+    assert_eq!(g.command_pattern.as_deref(), Some("tr -d * < secrets/*"));
+    assert!(g.uses >= 1);
+    assert!(is_error(
+        &ap.call(Request::UpdateGrant {
+            grant_id: gid,
+            changes: GrantChanges {
+                mapping: Some("A=password".into()),
+                ..Default::default()
+            }
+        })
+        .await,
+        ErrorCode::BadRequest
+    ));
+    let r = ap
+        .call(Request::UpdateGrant {
+            grant_id: gid,
+            changes: GrantChanges {
+                command_pattern: Some(Some("tr -d * < other/*".into())),
+                ..Default::default()
+            },
+        })
+        .await;
+    assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
+    let Response::AccessPending { request_id } = agent
+        .call(cap("tr -d '\\n' < secrets/ha_token", false))
+        .await
+    else {
+        panic!()
+    };
+    ap.decide(request_id, false, GrantDuration::Once, None)
+        .await;
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: gid }).await,
+        Response::Ok
+    );
+    assert_eq!(
+        agent
+            .call(cap("tr -d '\\n' < other/x", false))
+            .await
+            .type_name(),
+        "access_pending"
+    );
+    // nothing of this ever mirrored into the vault
+    let b = h.factory.backend(&alice()).unwrap();
+    for i in b.item_ids() {
+        assert!(
+            !b.custom_value(i, "agent_grants")
+                .unwrap_or_default()
+                .contains("tr -d")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capture_command_needs_a_wildcard_free_command_or_a_pattern() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessPending { request_id } = agent.call(cap("cat secrets/*", false)).await
+    else {
+        panic!()
+    };
+    // remembering without an explicit pattern is refused for a command with wildcards
+    let r = ap
+        .decide_raw(request_id, true, GrantDuration::For(60), None, None, None)
+        .await;
+    assert!(is_error(&r, ErrorCode::BadRequest), "{r:?}");
+    // a pattern that does not match is refused as well
+    let mut d = Request::Decide {
+        request_id,
+        approve: true,
+        duration: GrantDuration::For(60),
+        renew_secs: None,
+        mapping: None,
+        bindings: None,
+        note: None,
+        output_mode: None,
+        command_pattern: Some("rm *".into()),
+        extend_grant: None,
+        item: None,
+        groups: Default::default(),
+    };
+    assert!(is_error(&ap.call(d.clone()).await, ErrorCode::BadRequest));
+    if let Request::Decide {
+        command_pattern, ..
+    } = &mut d
+    {
+        *command_pattern = Some("cat *".into());
+    }
+    assert_eq!(ap.call(d).await, Response::Ok);
+    assert_eq!(
+        agent.call(Request::WaitDecision { request_id }).await,
+        Response::Ok
+    );
+    // empty / oversize commands are rejected
+    assert!(is_error(
+        &agent.call(cap("  ", false)).await,
+        ErrorCode::BadRequest
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn placement_options_list_all_collections_with_reasons() {
+    let h = H::unlocked().await;
+    let b = h.factory.backend(&alice()).unwrap();
+    let org = b.add_org("acme");
+    let rw = b.add_collection(org, "network", true);
+    let ro = b.add_collection(org, "finance", false);
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::Placements { accounts } =
+        ap.call(Request::PlacementOptions { account: None }).await
+    else {
+        panic!()
+    };
+    let cols = &accounts[0].collections;
+    let c_ro = cols.iter().find(|c| c.id == ro).unwrap();
+    assert!(!c_ro.writable && c_ro.reason.is_some());
+    assert!(cols.iter().find(|c| c.id == rw).unwrap().writable);
+    // placing into a read-only collection fails and names the writable ones
+    let r = create(
+        &mut agent,
+        new_target("pl item", "password"),
+        gpw(),
+        None,
+        false,
+    )
+    .await;
+    let (sid, _) = created(&r);
+    let r = ap
+        .call(Request::InboxPlace {
+            secret_id: sid,
+            placement: Placement {
+                org: Some("acme".into()),
+                collections: vec!["finance".into()],
+                ..Default::default()
+            },
+        })
+        .await;
+    let Response::Error { message, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(message.contains("network"), "{message}");
 }

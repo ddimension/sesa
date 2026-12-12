@@ -14,17 +14,18 @@ use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sesa_backend::{BackendStatus, ItemSummary};
+use sesa_core::config::{QuickMethod, UnlockMethod};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, InstanceId, RequestId, SecretId};
 use sesa_core::item_ref::ItemRefInput;
 use sesa_core::mapping::Mapping;
 use sesa_core::model::{
-    AccessMode, AuditEvent, Bindings, CallerContext, Grant, GrantStatus, OutputMode,
+    AccessMode, AuditEvent, Bindings, CallerContext, Grant, GrantKind, GrantStatus, OutputMode,
 };
 use sesa_core::policy::{ApprovalReason, GrantRejection};
 use sesa_core::secret::{
-    CustomFieldSpec, GenSpec, InboxKind, NewItemSpec, PlacementHints, SecretOrigin, SecretTarget,
-    UriSpec,
+    CustomFieldSpec, GenSpec, InboxKind, NewItemSpec, PlacementHints, SecretOrigin, SecretSource,
+    SecretTarget, UriSpec,
 };
 use uuid::Uuid;
 
@@ -222,6 +223,9 @@ pub struct GrantHandle {
     /// Lease expiry of the owning agent.
     #[serde(default)]
     pub lease_expires_at: Option<DateTime<Utc>>,
+    /// `secret` (default) or `exec` (remembered capture-only command approval; no item).
+    #[serde(default, skip_serializing_if = "GrantKind::is_secret")]
+    pub kind: GrantKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +233,52 @@ pub struct AccountStatus {
     pub account: AccountId,
     pub instance: InstanceId,
     pub status: BackendStatus,
+    /// Quick unlock state; `None` when it is not enabled for the account (or from old daemons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_unlock: Option<QuickUnlockInfo>,
+    /// Unlock methods allowed for a full unlock, in the order offered.
+    #[serde(default)]
+    pub unlock_methods: Vec<UnlockMethod>,
+}
+
+/// Quick unlock state of one account (ADR 0010). Never contains key material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickUnlockInfo {
+    pub method: QuickMethod,
+    /// A wrapped key is held in memory: a quick unlock can be tried (when locked).
+    pub available: bool,
+    /// Enabled with a PIN but no wrapped key yet (set the PIN while unlocked).
+    pub needs_pin: bool,
+    /// Maximum lifetime since the last full unlock, seconds.
+    pub lifetime_secs: u64,
+    /// When the quick unlock expires (end of the lifetime), if a key is held.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Failed PIN attempts left before the key is wiped.
+    pub attempts_left: u32,
+}
+
+/// Result of [`Request::QuickUnlock`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum QuickUnlockOutcome {
+    Unlocked,
+    WrongPin {
+        attempts_left: u32,
+    },
+    /// polkit / fingerprint authentication was refused.
+    Denied {
+        message: String,
+    },
+    /// The wrapped key was wiped (too many attempts, lifetime over, session gone): a full
+    /// unlock is required.
+    Wiped {
+        reason: String,
+    },
+    /// Not possible (nothing armed, method unavailable on this system).
+    Unavailable {
+        message: String,
+    },
 }
 
 /// Registered agent as shown to approvers (never the token hash).
@@ -320,6 +370,18 @@ pub enum PendingKind {
         /// True when `pick_targets` is not empty.
         #[serde(default)]
         needs_item_pick: bool,
+    },
+    /// A capture-only command wants to run outside the agent's sandbox (no secret injected).
+    /// Decision: approve once (`duration` once) or remember (`duration` + `command_pattern`
+    /// in the decision options); remembering creates an `exec` grant.
+    CaptureCommand {
+        agent_id: AgentId,
+        command: String,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+        #[serde(default)]
+        captures: Vec<String>,
+        reason: String,
     },
     Pairing {
         /// Six-character code shown by the agent and by the approver.
@@ -418,9 +480,23 @@ pub struct ListedItem {
 pub enum LoginPromptKind {
     MasterPassword,
     Totp,
-    OpenBrowser { url: String },
+    OpenBrowser {
+        url: String,
+    },
+    /// Several unlock methods are allowed: answer with `login_input` `password` or `device`.
+    ChooseMethod {
+        methods: Vec<UnlockMethod>,
+    },
+    /// "Login with device": confirm on the other device that it shows this fingerprint phrase.
+    /// No input is expected; the next prompt is `done` or `failed`. Cancel with `login_cancel`.
+    DeviceApproval {
+        fingerprint: String,
+        timeout_secs: u64,
+    },
     Done,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,8 +697,28 @@ pub enum Request {
         value: Option<SecretValue>,
         #[serde(default)]
         captured: bool,
+        /// Where a given `value` came from (`stdin`, or a project file; additive). Absent: the
+        /// value is `agent-supplied` (it went through the model).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<SecretSource>,
         #[serde(default)]
         purpose: String,
+    },
+    /// Approval of a capture-only command (no secret is injected; the command runs outside
+    /// the agent's sandbox and its output is stored as new secrets). Answered with `ok`
+    /// (approved, or covered by a remembered `exec` grant), `access_pending` or
+    /// `access_denied`; with `wait` the answer is held until decided (otherwise use
+    /// `wait_decision`).
+    CaptureCommand {
+        /// Command line as it will be run.
+        command: String,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+        /// Names of the secrets the run will store (no values).
+        #[serde(default)]
+        captures: Vec<String>,
+        reason: String,
+        wait: bool,
     },
     /// The agent's own secrets (metadata only).
     ListSecrets,
@@ -652,6 +748,29 @@ pub enum Request {
     },
     Lock {
         account: Option<AccountId>,
+    },
+    /// Aborts a running login (e.g. the wait for the other device).
+    LoginCancel {
+        session: Uuid,
+    },
+    /// Enables/disables quick unlock of an unlocked account, changes method or lifetime. With
+    /// method `pin` and `pin` set, the key is wrapped now (the PIN is never stored).
+    SetQuickUnlock {
+        account: AccountId,
+        enable: bool,
+        #[serde(default)]
+        method: Option<QuickMethod>,
+        #[serde(default)]
+        pin: Option<SecretValue>,
+        #[serde(default)]
+        lifetime_secs: Option<u64>,
+    },
+    /// Unlocks a locked account from the wrapped key held in memory. Answered with
+    /// [`Response::QuickUnlock`].
+    QuickUnlock {
+        account: AccountId,
+        #[serde(default)]
+        pin: Option<SecretValue>,
     },
     ListPending,
     Decide {
@@ -743,6 +862,7 @@ impl Request {
             Self::PairStart { .. } => "pair_start",
             Self::PairWait { .. } => "pair_wait",
             Self::CreateSecret { .. } => "create_secret",
+            Self::CaptureCommand { .. } => "capture_command",
             Self::ListSecrets => "list_secrets",
             Self::InboxList => "inbox_list",
             Self::InboxPlace { .. } => "inbox_place",
@@ -752,6 +872,9 @@ impl Request {
             Self::LoginStart { .. } => "login_start",
             Self::LoginInput { .. } => "login_input",
             Self::Lock { .. } => "lock",
+            Self::LoginCancel { .. } => "login_cancel",
+            Self::SetQuickUnlock { .. } => "set_quick_unlock",
+            Self::QuickUnlock { .. } => "quick_unlock",
             Self::ListPending => "list_pending",
             Self::Decide { .. } => "decide",
             Self::ListAgents => "list_agents",
@@ -776,6 +899,7 @@ impl Request {
                 | Self::Renew
                 | Self::ListGrants
                 | Self::CreateSecret { .. }
+                | Self::CaptureCommand { .. }
                 | Self::ListSecrets
                 | Self::PairStart { .. }
                 | Self::PairWait { .. }
@@ -897,6 +1021,10 @@ pub enum Response {
         session: Uuid,
         kind: LoginPromptKind,
     },
+    /// Answer of [`Request::QuickUnlock`].
+    QuickUnlock {
+        outcome: QuickUnlockOutcome,
+    },
     Pending {
         requests: Vec<PendingApproval>,
     },
@@ -961,6 +1089,7 @@ impl Response {
             Self::Paired { .. } => "paired",
             Self::Status { .. } => "status",
             Self::LoginPrompt { .. } => "login_prompt",
+            Self::QuickUnlock { .. } => "quick_unlock",
             Self::Pending { .. } => "pending",
             Self::Agents { .. } => "agents",
             Self::AllGrants { .. } => "all_grants",

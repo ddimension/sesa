@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Api } from '../lib/api';
   import { formatSecs } from '../lib/duration';
-  import type { SettingsView } from '../lib/types';
+  import { quickLabel, validPin } from '../lib/login';
+  import type { AccountStatus, QuickMethod, SettingsView } from '../lib/types';
 
   let { api }: { api: Api } = $props();
   let s = $state<SettingsView | null>(null);
@@ -15,6 +16,42 @@
     }
   }
   void load();
+
+  // --- quick unlock (ADR 0010) ---
+  let accounts = $state<AccountStatus[]>([]);
+  // Per-account form state; the PIN only lives here until it is sent.
+  let form = $state<Record<string, { method: QuickMethod; hours: string; pin: string }>>({});
+  async function loadAccounts() {
+    try {
+      accounts = await api.status();
+      for (const a of accounts) {
+        form[a.account] ??= { method: a.quick_unlock?.method ?? s?.quick_unlock.method ?? 'pin', hours: String(Math.round((a.quick_unlock?.lifetime_secs ?? s?.quick_unlock.lifetime_secs ?? 86400) / 3600)), pin: '' };
+      }
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  void loadAccounts();
+
+  async function quick(a: AccountStatus, enable: boolean) {
+    const f = form[a.account];
+    const hours = Number(f.hours);
+    if (enable && (!Number.isFinite(hours) || hours <= 0)) {
+      error = 'The lifetime must be a positive number of hours.';
+      return;
+    }
+    const pin = f.pin;
+    f.pin = '';
+    try {
+      await api.setQuickUnlock(a.account, enable, f.method, pin !== '' ? pin : undefined, enable ? Math.round(hours * 3600) : undefined);
+      error = null;
+    } catch (err) {
+      error = String(err);
+    }
+    await loadAccounts();
+  }
+  const quickState = (a: AccountStatus) =>
+    !a.quick_unlock ? 'off' : a.quick_unlock.available ? 'armed' : a.quick_unlock.needs_pin ? 'needs a PIN (set it while unlocked)' : 'enabled (armed at the next lock)';
 
   async function toggleAutostart(e: Event) {
     const on = (e.currentTarget as HTMLInputElement).checked;
@@ -56,6 +93,50 @@
       <tr><td>Idle lock</td><td>{secs(s.lock.idle_lock_secs)}</td></tr>
     </tbody>
   </table>
+
+  <h2 style="margin-top: .75rem">Quick unlock</h2>
+  <p class="muted">
+    After a lock (screen lock, sleep, idle or manual) the decrypted key stays in memory, wrapped by a PIN (Argon2id) or released by polkit / fingerprint, so you can unlock without the master
+    password. Limits: {s.quick_unlock.max_pin_attempts} wrong PINs wipe it, it expires {formatSecs(s.quick_unlock.lifetime_secs)} after the last full unlock (default), a daemon restart needs the full
+    login. Without a PIN (polkit / fingerprint) the wrapping key sits in the daemon's memory: this keeps casual access away but not someone who can read that memory (see the threat model).
+  </p>
+  {#if accounts.length === 0}
+    <p class="muted">No accounts configured yet.</p>
+  {:else}
+    <div class="xscroll"><table class="data" style="min-width: 44rem">
+      <thead><tr><th>Account</th><th>State</th><th>Method</th><th>Lifetime (h)</th><th>PIN</th><th class="act"></th></tr></thead>
+      <tbody>
+        {#each accounts as a (a.account)}
+          {@const f = form[a.account]}
+          <tr>
+            <td class="cut" title={a.account}>{a.account}</td>
+            <td>{quickState(a)}</td>
+            <td>
+              <select aria-label="Quick unlock method for {a.account}" bind:value={f.method}>
+                <option value="pin">{quickLabel('pin')}</option>
+                <option value="polkit">{quickLabel('polkit')}</option>
+                <option value="fprint">{quickLabel('fprint')}</option>
+              </select>
+            </td>
+            <td><input type="text" inputmode="numeric" style="width: 4rem" aria-label="Lifetime in hours for {a.account}" bind:value={f.hours} /></td>
+            <td>
+              {#if f.method === 'pin'}
+                <input type="password" autocomplete="off" style="width: 7rem" placeholder="new PIN" aria-label="New PIN for {a.account}" disabled={a.status !== 'unlocked'} bind:value={f.pin} />
+              {:else}-{/if}
+            </td>
+            <td class="act">
+              <button class="small primary" disabled={a.status === 'logged_out' || (f.method === 'pin' && f.pin !== '' && !validPin(f.pin)) || (f.method === 'pin' && f.pin === '' && a.status === 'unlocked' && !a.quick_unlock?.needs_pin && !!a.quick_unlock)} onclick={() => quick(a, true)}>{a.quick_unlock ? 'Apply' : 'Enable'}</button>
+              <button class="small" disabled={!a.quick_unlock} onclick={() => quick(a, false)}>Disable</button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table></div>
+    <p class="muted">A PIN can only be set while the account is unlocked and is never stored. Default for new accounts and the other limits: <span class="mono">[quick_unlock]</span> in the config file.</p>
+  {/if}
+
+  <h2 style="margin-top: .75rem">Login with device</h2>
+  <p class="muted">Accounts can allow unlocking by approval on another logged-in device (<span class="mono">unlock = ["password", "device"]</span> per account). The approval is waited for up to {formatSecs(s.device_login_timeout_secs)}.</p>
 
   <h2 style="margin-top: .75rem">Grant mirror</h2>
   <table class="data">

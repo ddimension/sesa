@@ -275,11 +275,18 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         (None, vec![])
     } else {
         let o = &ap.orgs[vi - 1];
-        let cols: Vec<&sesa_client::CollectionInfo> =
+        let all: Vec<&sesa_client::CollectionInfo> =
             ap.collections.iter().filter(|c| c.org_id == o.id).collect();
+        let cols: Vec<&sesa_client::CollectionInfo> =
+            all.iter().copied().filter(|c| c.writable).collect();
         if cols.is_empty() {
+            let why = all
+                .first()
+                .and_then(|c| c.reason.clone())
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
             return Err(CliError::err(format!(
-                "you cannot write to any collection of {}",
+                "no collections in {} that you can write to{why}",
                 o.name
             )));
         }

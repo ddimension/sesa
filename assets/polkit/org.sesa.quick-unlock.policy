@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<!--
+  polkit action checked by sesad for the quick unlock method "polkit" (ADR 0010).
+  NOT installed by sesa. To use it, copy it as root:
+    install -m 0644 assets/polkit/org.sesa.quick-unlock.policy /usr/share/polkit-1/actions/
+  The user then authenticates through the desktop's polkit agent (password or, with fprintd
+  configured in the PAM stack, a fingerprint) every time sesad releases a quick unlock.
+-->
+<policyconfig>
+  <vendor>sesa</vendor>
+  <vendor_url>https://github.com/</vendor_url>
+  <action id="org.sesa.quick-unlock">
+    <description>Unlock the sesa secret service without the master password</description>
+    <message>Authentication is required to unlock sesa</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <!-- auth_self: the user's own credentials, asked on every use (no "keep") -->
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

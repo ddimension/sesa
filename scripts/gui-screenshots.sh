@@ -43,7 +43,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000)
@@ -84,8 +84,20 @@ for theme in light dark; do
     shot "dash-inbox-place-supplied-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=3&theme=$theme"
     shot "dash-inbox-place-existing-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=4&theme=$theme"
     shot "dash-inbox-place-add-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=5&theme=$theme"
+    # place dialog collection picker (P2.7c): one writable collection among read-only ones, none writable
+    shot "dash-inbox-place-single-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pl=single&theme=$theme"
+    shot "dash-inbox-place-nowritable-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pl=empty&theme=$theme"
     shot "dash-version-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&mismatch&theme=$theme"
+    # quick unlock + login with device (P2.9): PIN prompt (also after a wrong PIN), polkit/fingerprint
+    # prompt (refused), method choice, fingerprint phrase to confirm on the other device, failure
+    shot "dash-login-quick-pin-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=work&theme=$theme"
+    shot "dash-login-quick-wrongpin-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=work&wrongpin&theme=$theme"
+    shot "dash-login-quick-fprint-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=work&qm=fprint&qfail&theme=$theme"
+    shot "dash-login-choose-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=shared&ls=choose&theme=$theme"
+    shot "dash-login-device-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=shared&ls=device&theme=$theme"
+    shot "dash-login-device-failed-$size-$theme" "${size%x*}" "${size#*x}" "page=servers&login=shared&ls=failed&theme=$theme"
     # new grant dialog (empty, and with an item chosen) and duplicate dialog
+    shot "dash-grants-exec-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-6&theme=$theme"
     shot "dash-grants-new-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&theme=$theme"
     shot "dash-grants-new-item-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&pickitem&theme=$theme"
     shot "dash-grants-dup-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&dup=grant-1&theme=$theme"

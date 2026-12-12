@@ -25,6 +25,21 @@ export interface CallerContext {
   remote: boolean;
 }
 
+/**
+ * Capture-only run (P2.7c, `kind.type === 'capture_command'`): the command runs outside the
+ * agent's sandbox, no secret is injected, its output is captured into the inbox. Approving
+ * "once" runs it one time; a duration plus command pattern remembers an `exec` grant.
+ */
+export interface CaptureCommandKind {
+  type: 'capture_command';
+  agent_id: Id;
+  command: string;
+  cwd?: string | null;
+  /** Names of the secrets the run stores (no values). */
+  captures: string[];
+  reason: string;
+}
+
 export type PendingKind =
   | {
       type: 'access';
@@ -45,6 +60,7 @@ export type PendingKind =
     }
   | PickItemKind
   | MultiKind
+  | CaptureCommandKind
   | { type: 'pairing'; code: string; project?: string | null; agent_type?: string | null };
 
 /** Handle of a grant as shown to an agent / in an approval (no values). */
@@ -238,10 +254,34 @@ export interface CreateGrantInput {
   note?: string;
 }
 
+export type QuickMethod = 'pin' | 'polkit' | 'fprint';
+export type UnlockMethod = 'password' | 'device';
+
+/** Quick unlock state of an account (ADR 0010); never contains key material. */
+export interface QuickUnlockInfo {
+  method: QuickMethod;
+  /** A wrapped key is held in memory: a quick unlock can be tried while locked. */
+  available: boolean;
+  /** Enabled with a PIN but no wrapped key yet: set the PIN while the account is unlocked. */
+  needs_pin: boolean;
+  lifetime_secs: number;
+  expires_at?: string | null;
+  attempts_left: number;
+}
+
+export type QuickUnlockOutcome =
+  | { type: 'unlocked' }
+  | { type: 'wrong_pin'; attempts_left: number }
+  | { type: 'denied'; message: string }
+  | { type: 'wiped'; reason: string }
+  | { type: 'unavailable'; message: string };
+
 export interface AccountStatus {
   account: string;
   instance: string;
   status: 'logged_out' | 'locked' | 'unlocked';
+  quick_unlock?: QuickUnlockInfo | null;
+  unlock_methods?: UnlockMethod[];
 }
 
 // --- P2.2 pages -------------------------------------------------------------------------
@@ -272,6 +312,8 @@ export interface Grant {
   status: GrantStatus;
   output_mode: OutputMode;
   command_pattern: string | null;
+  /** `exec`: remembered approval of capture-only commands (no item, no secret access). Absent = `secret`. */
+  kind?: 'secret' | 'exec';
 }
 
 /** Attributes an approver may change on a grant (`update_grant`). Absent = unchanged; `null` clears. */
@@ -357,7 +399,7 @@ export interface ProbeView {
   suggested_id: string;
 }
 
-export type LoginKind = 'master_password' | 'totp' | 'open_browser' | 'done' | 'failed';
+export type LoginKind = 'master_password' | 'totp' | 'open_browser' | 'choose_method' | 'device_approval' | 'done' | 'failed';
 
 export interface LoginEvent {
   account: string;
@@ -365,6 +407,11 @@ export interface LoginEvent {
   session: string | null;
   url: string | null;
   message: string | null;
+  /** `choose_method`: allowed unlock methods. */
+  methods?: string[] | null;
+  /** `device_approval`: fingerprint phrase to compare on the other device. */
+  fingerprint?: string | null;
+  timeout_secs?: number | null;
 }
 
 export interface SettingsView {
@@ -381,6 +428,8 @@ export interface SettingsView {
   };
   mirror: { enabled: boolean; on_revoke: 'status' | 'remove'; throttle_secs: number | null };
   lock: { on_screen_lock: boolean; on_sleep: boolean; idle_lock_secs: number };
+  quick_unlock: { enabled: boolean; method: QuickMethod; lifetime_secs: number; max_pin_attempts: number };
+  device_login_timeout_secs: number;
   autostart: boolean;
   gui_version: string;
   sesad_version: string | null;
@@ -389,7 +438,7 @@ export interface SettingsView {
 
 // --- P2.7b: inbox for agent-created secrets (ADR 0009) -----------------------------------------
 
-export type SecretOrigin = 'generated' | 'captured' | 'agent_supplied';
+export type SecretOrigin = 'generated' | 'captured' | 'agent_supplied' | 'imported_file' | 'stdin';
 export type InboxKind = 'new' | 'existing';
 export type NewItemKind = 'login' | 'secure_note';
 export type UriMatch = 'domain' | 'host' | 'starts_with' | 'exact' | 'regex' | 'never';
@@ -472,7 +521,7 @@ export interface Placement {
 
 export interface FolderInfo { id: Id; name: string }
 export interface OrgInfo { id: Id; name: string }
-export interface CollectionInfo { id: Id; org_id: Id; name: string; writable: boolean }
+export interface CollectionInfo { id: Id; org_id: Id; name: string; writable: boolean; reason?: string | null }
 
 export interface AccountPlacements {
   account: string;

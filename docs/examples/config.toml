@@ -17,6 +17,9 @@ id = "work"
 instance = "work"
 email = "alice@work.example"
 default = true
+# unlock = ["password", "device"]  # allowed unlock methods in the order offered (default ["password"]);
+#                                  # "device" = login with device: approve on another logged-in device
+# quick_unlock = true              # override [quick_unlock] enabled for this account
 
 # Instance without SSO: `auth` defaults to "password" (2FA via TOTP prompt if enabled).
 [[account]]
@@ -43,6 +46,17 @@ on_revoke = "status"          # "status" | "remove"
 on_screen_lock = true         # lock all accounts when the screen/session locks (Linux)
 on_sleep = true               # lock all accounts before suspend (Linux)
 idle_lock_secs = 0            # lock after N seconds without access; 0 = off
+
+# Quick unlock (ADR 0010): after a lock the key stays in memory, wrapped by a PIN or released by
+# polkit / fingerprint. Can also be switched on and off per account at runtime (`sesa quick-unlock`,
+# GUI Settings); runtime changes are stored in the state directory, not in this file.
+# [quick_unlock]
+# enabled = false
+# method = "pin"                # "pin" | "polkit" | "fprint"
+# lifetime_secs = 86400         # maximum age since the last FULL unlock (24 h)
+# max_pin_attempts = 5          # wrong PINs before the wrapped key is wiped
+
+# device_login_timeout_secs = 300   # how long "login with device" waits for the approval
 
 # [inbox]                     # agent-created secrets are staged in the folder "sesa inbox"
 # account = "home"            # account whose PERSONAL vault holds the inbox; default: default account

@@ -285,6 +285,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::Renew
                 | Request::ListGrants
                 | Request::CreateSecret { .. }
+                | Request::CaptureCommand { .. }
                 | Request::ListSecrets
         ),
         Role::Pairing => matches!(req, Request::PairStart { .. } | Request::PairWait { .. }),

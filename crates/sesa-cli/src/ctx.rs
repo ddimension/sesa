@@ -156,7 +156,48 @@ impl Ctx {
         Ok(c)
     }
 
+    /// Credentials of the project paired through `.sesa/agent.toml` (same detection as
+    /// `sesa mcp --agent auto`: `SESA_PROJECT`, else the git root of the working directory),
+    /// used only when no explicit source (`--agent`, `--key-file`, `--token-file`,
+    /// `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN`) is given.
+    fn project_creds(&self, t: &crate::cli::TokenArg) -> Option<sesa_client::AgentCreds> {
+        use sesa_client::project::{self, Pairing, RootInputs};
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        if t.agent.is_some()
+            || t.key_file.is_some()
+            || t.token_file.is_some()
+            || env(sesa_client::ENV_AGENT).is_some()
+            || env(sesa_client::ENV_TOKEN_FILE).is_some()
+            || env(sesa_client::ENV_TOKEN).is_some()
+        {
+            return None;
+        }
+        let det = project::detect_root(&RootInputs {
+            explicit: env(project::ENV_PROJECT).map(PathBuf::from),
+            own_cwd: std::env::current_dir().ok(),
+            home: env("HOME").map(PathBuf::from),
+            ..Default::default()
+        })
+        .ok()?;
+        let Pairing::Paired { name, key_file, .. } =
+            project::lookup(&self.config_dir(), &det.root, "agent")
+        else {
+            return None;
+        };
+        let key = sesa_client::AgentKey::load(&key_file).ok()?;
+        if env("SESA_VERBOSE").is_some() {
+            eprintln!(
+                "sesa: using the agent identity {name} of the project {}",
+                det.root.display()
+            );
+        }
+        Some(sesa_client::AgentCreds::Key(key))
+    }
+
     pub fn creds(&self, t: &crate::cli::TokenArg) -> Res<sesa_client::AgentCreds> {
+        if let Some(c) = self.project_creds(t) {
+            return Ok(c);
+        }
         Ok(sesa_client::load_creds(
             &t.sources(),
             &self.paths.config_file,

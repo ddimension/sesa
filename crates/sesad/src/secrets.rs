@@ -21,7 +21,8 @@ use sesa_core::model::{AuditKind, CallerContext, Grant, GrantStatus, OutputMode,
 use sesa_core::policy::GrantRejection;
 use sesa_core::secret::{
     self, GenSpec, INBOX_FIELD, INBOX_FOLDER, InboxKind, InboxMeta, NewItemKind, NewItemSpec,
-    SECRET_ID_FIELD, STAGED_FIELD, SecretFieldDoc, SecretLine, SecretOrigin, SecretTarget,
+    SECRET_ID_FIELD, STAGED_FIELD, SecretFieldDoc, SecretLine, SecretOrigin, SecretSource,
+    SecretTarget,
 };
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::{
@@ -111,6 +112,20 @@ fn generate_value(spec: &GenSpec) -> Result<String, String> {
     {
         let _ = spec;
         Err("value generation needs the `sdk` feature".into())
+    }
+}
+
+/// Names of the writable collections for error messages (`(none)` when empty).
+fn writable_names(cols: &[sesa_backend::CollectionInfo]) -> String {
+    let v: Vec<&str> = cols
+        .iter()
+        .filter(|c| c.writable)
+        .map(|c| c.name.as_str())
+        .collect();
+    if v.is_empty() {
+        "(none)".to_owned()
+    } else {
+        v.join(", ")
     }
 }
 
@@ -409,6 +424,7 @@ impl Inner {
         generate: Option<GenSpec>,
         value: Option<SecretValue>,
         captured: bool,
+        source: Option<SecretSource>,
         purpose: String,
     ) -> Response {
         let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
@@ -446,10 +462,11 @@ impl Inner {
             }
             (None, Some(v)) => (
                 v.expose().to_owned(),
-                if captured {
-                    SecretOrigin::Captured
-                } else {
-                    SecretOrigin::AgentSupplied
+                match (&source, captured) {
+                    (_, true) => SecretOrigin::Captured,
+                    (Some(SecretSource::File { .. }), _) => SecretOrigin::ImportedFile,
+                    (Some(SecretSource::Stdin), _) => SecretOrigin::Stdin,
+                    (None, _) => SecretOrigin::AgentSupplied,
                 },
                 None,
             ),
@@ -489,6 +506,18 @@ impl Inner {
         line.created = Some(secret::created_text(now, offset, &agent.display_name));
         line.purpose = Some(purpose.clone()).filter(|p| !p.is_empty());
         line.origin = Some(origin);
+        // Path of an imported file (never its content); control characters removed.
+        let source_path = match (&source, captured) {
+            (Some(SecretSource::File { path }), false) => {
+                let p = one_line(path);
+                if p.len() > 512 {
+                    return bad("source path is too long");
+                }
+                line.extra.push(("source".to_owned(), p.clone()));
+                Some(p)
+            }
+            _ => None,
+        };
         let mut meta = InboxMeta {
             kind: InboxKind::New,
             secret_id: id,
@@ -641,6 +670,7 @@ impl Inner {
             output_mode: OutputMode::Masked,
             command_pattern: None,
             secret_id: Some(id),
+            kind: sesa_core::model::GrantKind::Secret,
         };
         if let Err(e) = self.store.put_grant(&grant) {
             return internal(&e);
@@ -656,8 +686,11 @@ impl Inner {
         ev.item = Some(item_name.clone());
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
-            "secret_id={id} selector={sel} origin={origin} kind={detail_kind}{}",
-            spec_text.map(|s| format!(" spec={s}")).unwrap_or_default()
+            "secret_id={id} selector={sel} origin={origin} kind={detail_kind}{}{}",
+            spec_text.map(|s| format!(" spec={s}")).unwrap_or_default(),
+            source_path
+                .map(|p| format!(" source={p}"))
+                .unwrap_or_default()
         ));
         self.audit.record(ev);
         let _ = self.events.send(Event::GrantChanged {
@@ -832,14 +865,8 @@ impl Inner {
             }
             let folders = e.backend.list_folders().await.unwrap_or_default();
             let orgs = e.backend.list_orgs().await.unwrap_or_default();
-            let collections = e
-                .backend
-                .list_collections()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|c| c.writable)
-                .collect();
+            // All collections of the organizations; read-only ones carry the reason.
+            let collections = e.backend.list_collections().await.unwrap_or_default();
             accounts.push(AccountPlacements {
                 account: id,
                 folders,
@@ -868,23 +895,33 @@ impl Inner {
             let Some(org) = find_named(&orgs, o, |x| x.id, |x| &x.name) else {
                 return Err(bad(format!("unknown organization \"{o}\"")));
             };
-            if p.collections.is_empty() {
-                return Err(bad("an organization needs at least one collection"));
-            }
             let cols = backend
                 .list_collections()
                 .await
                 .map_err(|e| backend_err(&e))?;
             let in_org: Vec<_> = cols.into_iter().filter(|c| c.org_id == org.id).collect();
+            if p.collections.is_empty() {
+                return Err(bad(format!(
+                    "an organization needs at least one collection; collections of \"{}\" you can write to: {}",
+                    org.name,
+                    writable_names(&in_org)
+                )));
+            }
             for c in &p.collections {
                 let Some(col) = find_named(&in_org, c, |x| x.id, |x| &x.name) else {
                     return Err(bad(format!(
-                        "unknown collection \"{c}\" in organization \"{}\"",
-                        org.name
+                        "unknown collection \"{c}\" in organization \"{}\"; collections you can write to: {}",
+                        org.name,
+                        writable_names(&in_org)
                     )));
                 };
                 if !col.writable {
-                    return Err(bad(format!("collection \"{}\" is read-only", col.name)));
+                    return Err(bad(format!(
+                        "collection \"{}\" is not writable ({}); collections you can write to: {}",
+                        col.name,
+                        col.reason.as_deref().unwrap_or("read-only"),
+                        writable_names(&in_org)
+                    )));
                 }
                 if !out.collections.iter().any(|(i, _)| *i == col.id) {
                     out.collections.push((col.id, col.name.clone()));

@@ -41,15 +41,20 @@ impl Env {
 
     /// `version`: version the daemon reports (default: the build version).
     async fn start_version(version: Option<&str>) -> Self {
+        Self::start_with(version, MockFactory::new().unlocked()).await
+    }
+
+    async fn start_with(version: Option<&str>, factory: MockFactory) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut opts = DaemonOptions::new(
             Config::from_toml_str(CONFIG).unwrap(),
             dir.path().join("state"),
             dir.path().join("run/sesad.sock"),
-            Arc::new(MockFactory::new().unlocked()),
+            Arc::new(factory),
         );
         opts.pairing_min_interval = Duration::ZERO;
         opts.session_source = None;
+        opts.quick_kdf = sesad::quick::KdfParams::light();
         if let Some(v) = version {
             opts.version = v.to_owned();
         }
@@ -2653,4 +2658,445 @@ async fn daemon_commands_without_a_daemon() {
         "{}",
         text(&o.stderr)
     );
+}
+
+/// Runs `sesa` with `input` on stdin.
+async fn out_stdin(env: &Env, args: &[&str], input: &str) -> Output {
+    let mut c = env.cmd(args);
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let input = input.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut ch = c.spawn().unwrap();
+        ch.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        ch.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_quick_unlock_enable_lock_unlock_and_wrong_pin() {
+    let env = Env::start().await;
+    // PIN too short is refused
+    let o = out_stdin(&env, &["quick-unlock", "enable", "--pin-stdin"], "12\n").await;
+    assert!(!o.status.success());
+    let o = out_stdin(&env, &["quick-unlock", "enable", "--pin-stdin"], "4711\n").await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = env.out(&["quick-unlock", "status"]).await;
+    assert!(
+        text(&o.stdout).contains("alice") && text(&o.stdout).contains("pin (armed)"),
+        "{}",
+        text(&o.stdout)
+    );
+    assert!(env.out(&["lock"]).await.status.success());
+    let o = env.out(&["status"]).await;
+    assert!(
+        text(&o.stdout).contains("locked (quick unlock available: pin)"),
+        "{}",
+        text(&o.stdout)
+    );
+    // wrong PIN: error, still locked
+    let o = out_stdin(&env, &["unlock", "--pin"], "0000\n").await;
+    assert!(!o.status.success());
+    assert!(text(&o.stderr).contains("wrong PIN"), "{}", text(&o.stderr));
+    assert!(text(&env.out(&["status"]).await.stdout).contains("locked"));
+    // right PIN
+    let o = out_stdin(&env, &["unlock", "alice", "--pin"], "4711\n").await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("unlocked (quick unlock)"));
+    assert!(text(&env.out(&["status"]).await.stdout).contains("unlocked"));
+    // disable wipes
+    assert!(env.out(&["quick-unlock", "disable"]).await.status.success());
+    env.out(&["lock"]).await;
+    assert!(!text(&env.out(&["status"]).await.stdout).contains("quick unlock available"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_login_with_device_shows_the_fingerprint() {
+    let env = Env::start_with(None, MockFactory::new().with_device_login(true, 100)).await;
+    // the mock starts locked/logged out: `--device` picks the device method at the choice prompt
+    let o = env.out(&["login", "alice", "--device"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr)
+            .contains("Confirm on your other device; fingerprint: mock-fingerprint-phrase-of-five"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert!(text(&o.stdout).contains("is unlocked"));
+    // denied on the other device
+    let env = Env::start_with(None, MockFactory::new().with_device_login(false, 10)).await;
+    let o = env.out(&["login", "alice", "--device"]).await;
+    assert!(!o.status.success());
+    assert!(text(&o.stderr).contains("denied"), "{}", text(&o.stderr));
+}
+
+async fn mcp_init(env: &Env, args: &[&str]) -> Mcp {
+    let mut m = Mcp::spawn(env, args);
+    m.send(
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+    )
+    .await;
+    let _ = m.recv().await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .await;
+    m
+}
+
+/// Waits for the next pending request and denies it through the CLI.
+async fn deny_next(env: &Env) {
+    let c = env.approver().await;
+    for _ in 0..200 {
+        if let Some(p) = c.list_pending().await.unwrap().first() {
+            let id = p.id.to_string();
+            let o = env.out(&["decide", &id, "--deny"]).await;
+            assert!(o.status.success());
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pending request appeared");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_capture_only_needs_command_approval() {
+    use sesa_client::proto::PendingKind;
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = mcp_init(&env, &["mcp", "--token-file", &t]).await;
+    let ap = env.approver().await;
+    let tok1 = "capture-only-token-aaa-111";
+    let cap = |cmd: &str| {
+        serde_json::json!({"reason":"import the token","command":cmd,
+        "capture":[{"name":"ha token","purpose":"home assistant","extract":"stdout"}]})
+    };
+
+    // approved once: stored in the inbox, nothing injected, value masked and absent
+    m.call(
+        2,
+        "run_with_secrets",
+        cap(&format!("printf '{tok1}\\n'; echo {tok1} >&2")),
+    )
+    .await;
+    env.approve_next(&["--duration", "once"]).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(!r.to_string().contains(tok1), "leak: {r}");
+    assert!(r.to_string().contains("<concealed by sesa>"), "{r}");
+    assert_eq!(
+        r["result"]["structuredContent"]["grant_ids"],
+        serde_json::json!([])
+    );
+    let entries = ap.inbox_list().await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(stored_value(&env, &entries[0]).await, tok1);
+    assert_eq!(
+        entries[0].secret.origin,
+        Some(sesa_core::secret::SecretOrigin::Captured)
+    );
+    // once did not remember anything
+    assert!(
+        ap.list_all_grants()
+            .await
+            .unwrap()
+            .iter()
+            .all(|g| g.kind.is_secret())
+    );
+
+    // the approval shows the command, not a secret access
+    m.call(
+        3,
+        "run_with_secrets",
+        cap("printf 'denied-token-bbb-222\\n'"),
+    )
+    .await;
+    let c2 = env.approver().await;
+    let p = loop {
+        if let Some(p) = c2.list_pending().await.unwrap().first() {
+            break p.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        matches!(&p.kind, PendingKind::CaptureCommand { command, captures, .. }
+            if command.contains("denied-token") && captures.len() == 1),
+        "{p:?}"
+    );
+    deny_next(&env).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(
+        ap.inbox_list().await.unwrap().len(),
+        1,
+        "denied stores nothing"
+    );
+
+    // remembered for a pattern: the next matching run needs no approval
+    m.call(
+        4,
+        "run_with_secrets",
+        cap("printf 'remembered-token-ccc-3\\n'"),
+    )
+    .await;
+    env.approve_next(&["--duration", "1h", "--command-pattern", "printf *"])
+        .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
+    let g = ap
+        .list_all_grants()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|g| !g.kind.is_secret())
+        .expect("exec grant");
+    assert_eq!(g.command_pattern.as_deref(), Some("printf *"));
+    m.call(
+        5,
+        "run_with_secrets",
+        cap("printf 'second-token-ddd-444\\n'"),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "no prompt expected: {r}");
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 3);
+    // list_access shows the exec grant but it is no secret handle
+    m.call(
+        6,
+        "run_with_secrets",
+        serde_json::json!({"grant": g.id, "reason":"x","command":"true"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    // a non-matching command prompts again
+    m.call(7, "run_with_secrets", cap("echo other-token-eee-555"))
+        .await;
+    deny_next(&env).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_value_file_import_is_confined_and_removes_source() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let proj = env.dir.path().join("proj");
+    std::fs::create_dir_all(proj.join("secrets")).unwrap();
+    std::fs::write(proj.join("secrets/ha_token"), "file-token-value-123\n").unwrap();
+    std::fs::write(proj.join("secrets/keep"), "keep-token-value-456\n").unwrap();
+    let outside = env.dir.path().join("outside");
+    std::fs::write(&outside, "outside-token-789").unwrap();
+    std::os::unix::fs::symlink(&outside, proj.join("secrets/link")).unwrap();
+    let mut m = mcp_init(
+        &env,
+        &[
+            "mcp",
+            "--token-file",
+            &t,
+            "--project",
+            proj.to_str().unwrap(),
+        ],
+    )
+    .await;
+    let ap = env.approver().await;
+    for (i, bad) in [
+        "../outside",
+        "/etc/passwd",
+        "secrets/link",
+        "secrets/missing",
+    ]
+    .iter()
+    .enumerate()
+    {
+        m.call(
+            10 + i as u64,
+            "create_secret",
+            serde_json::json!({"name":"bad","purpose":"p","value_file":bad}),
+        )
+        .await;
+        let r = m.recv().await;
+        assert_eq!(r["result"]["isError"], true, "{bad}: {r}");
+    }
+    assert!(ap.inbox_list().await.unwrap().is_empty());
+    m.call(
+        20,
+        "create_secret",
+        serde_json::json!({"name":"ha token","purpose":"import","value_file":"secrets/keep","trim":"none"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(proj.join("secrets/keep").exists(), "no remove_source: kept");
+    m.call(
+        21,
+        "create_secret",
+        serde_json::json!({"name":"ha token 2","purpose":"import","value_file":"secrets/ha_token","remove_source":true}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(!r.to_string().contains("file-token-value-123"), "{r}");
+    assert!(!proj.join("secrets/ha_token").exists(), "source removed");
+    let entries = ap.inbox_list().await.unwrap();
+    assert_eq!(entries.len(), 2);
+    for e in &entries {
+        assert_eq!(
+            e.secret.origin,
+            Some(sesa_core::secret::SecretOrigin::ImportedFile)
+        );
+        let v = stored_value(&env, e).await;
+        assert!(
+            v == "keep-token-value-456\n" || v == "file-token-value-123",
+            "{v:?}"
+        );
+    }
+    // CLI: any readable path, stdin origin, remove_source
+    let f = env.dir.path().join("cli_secret");
+    std::fs::write(&f, "cli-file-value-1\n").unwrap();
+    let o = env
+        .out(&[
+            "secret",
+            "new",
+            "--name",
+            "cli file",
+            "--purpose",
+            "p",
+            "--value-file",
+            f.to_str().unwrap(),
+            "--remove-source",
+            "--token-file",
+            &t,
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(!f.exists());
+    let o = out_stdin(
+        &env,
+        &[
+            "secret",
+            "new",
+            "--name",
+            "cli stdin",
+            "--purpose",
+            "p",
+            "--value-stdin",
+            "--token-file",
+            &t,
+        ],
+        "stdin-value-1\n",
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("piped via stdin"),
+        "{}",
+        text(&o.stdout)
+    );
+    assert!(!text(&o.stderr).contains("agent-supplied"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_run_capture_only_and_project_identity_autodetect() {
+    let env = Env::start().await;
+    // pair an agent with a key and bind it to a temp git project through .sesa/agent.toml
+    let mut pair: Child = env
+        .cmd(&["pair", "--name", "proj-agent"])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    env.approve_next(&["--renew", "1h"]).await;
+    assert!(
+        tokio::task::spawn_blocking(move || pair.wait().unwrap())
+            .await
+            .unwrap()
+            .success()
+    );
+    let proj = env.dir.path().join("proj");
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    std::fs::create_dir_all(proj.join("sub")).unwrap();
+    let key =
+        sesa_client::AgentKey::load(&env.dir.path().join("config/sesa/agents/proj-agent.key"))
+            .unwrap();
+    let pf = sesa_client::project::ProjectFile {
+        name: "proj-agent".into(),
+        agent_id: key.agent_id().expect("agent id in key file"),
+        agent_type: "agent".into(),
+        project_root: proj.clone(),
+        paired_at: chrono::Utc::now(),
+        sesa_version: "0".into(),
+        access: vec![],
+    };
+    pf.save(&proj).unwrap();
+    // no --agent / SESA_AGENT: the project of the working directory (also a subdirectory) is used
+    let run_in = |dir: PathBuf, verbose: bool, args: Vec<&'static str>| {
+        let mut c = env.cmd(&args);
+        c.current_dir(dir);
+        if verbose {
+            c.env("SESA_VERBOSE", "1");
+        }
+        tokio::task::spawn_blocking(move || c.output().unwrap())
+    };
+    let o = run_in(proj.join("sub"), false, vec!["secret", "list"])
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(!text(&o.stderr).contains("agent identity"));
+    let o = run_in(proj.clone(), true, vec!["secret", "list"])
+        .await
+        .unwrap();
+    assert!(
+        text(&o.stderr).contains("agent identity proj-agent"),
+        "{}",
+        text(&o.stderr)
+    );
+    // outside a paired project the old error stays
+    let o = run_in(env.dir.path().to_path_buf(), false, vec!["secret", "list"])
+        .await
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(
+        text(&o.stderr).contains("no agent credentials"),
+        "{}",
+        text(&o.stderr)
+    );
+
+    // `sesa run --capture` without item/grant: capture-only, the command needs approval
+    let mut c = env.cmd(&[
+        "run",
+        "--capture",
+        "cli token",
+        "--reason",
+        "import",
+        "--",
+        "sh",
+        "-c",
+        "printf 'cli-capture-token-1\\n'",
+    ]);
+    c.current_dir(&proj)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = tokio::task::spawn_blocking(move || c.output().unwrap());
+    env.approve_next(&["--duration", "once"]).await;
+    let o = child.await.unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(!text(&o.stdout).contains("cli-capture-token-1"));
+    assert!(
+        text(&o.stdout).contains("<concealed by sesa>"),
+        "{}",
+        text(&o.stdout)
+    );
+    let ap = env.approver().await;
+    let entries = ap.inbox_list().await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(stored_value(&env, &entries[0]).await, "cli-capture-token-1");
 }

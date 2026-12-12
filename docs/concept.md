@@ -87,3 +87,9 @@ The login method is configurable per account (`auth=sso|password|api_key`); the 
 - No server-side service that could read secrets.
 
 Decided: project name `sesa`; revocation is configurable (`[mirror] on_revoke`), default `status: revoked`.
+
+## Quick unlock and login with device (P2.9, ADR 0010)
+
+- **Quick unlock** (optional, off by default): after a full unlock the user can enable it per account or globally. On lock (screen lock, sleep, idle, manual) sesa drops everything as before except the account's decrypted user key, which stays in the daemon's memory only, sealed (XChaCha20-Poly1305) under a key from a PIN (Argon2id) or under a random in-memory key released after polkit or fprintd authentication. The sealed blob is never written to disk; a daemon restart needs the full login. Unlock re-initialises the SDK crypto from the user key and re-syncs; the tokens survive a lock, so no password login (no token request unless the access token expired) is needed. Limits: 5 wrong PINs wipe the key, 24 h maximum since the last full unlock (a quick unlock does not extend it), both configurable.
+- **Login with device** (`unlock = ["password", "device"]` per account): sesa creates an auth request, shows a fingerprint phrase, and waits (default 5 min, cancellable) until another logged-in Bitwarden client approves it. See [spike C](spikes/spike-c-login-with-device.md).
+- The 2FA remember token moved from the 0600 device file to the Secret Service keyring (file fallback, automatic migration).

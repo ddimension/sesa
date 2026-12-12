@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+use sesa_core::config::UnlockMethod;
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemRef, VaultScope};
 use sesa_core::secret::{CustomFieldSpec, NewItemKind, UriSpec};
@@ -98,6 +99,12 @@ pub struct Capabilities {
     pub create_items: bool,
     /// Emits [`BackendEvent`]s without polling.
     pub watch: bool,
+    /// Can export the user key and unlock from it again ([`VaultBackend::export_user_key`]).
+    #[serde(default)]
+    pub quick_unlock: bool,
+    /// Supports "login with device" ([`UnlockMethod::Device`]).
+    #[serde(default)]
+    pub device_login: bool,
 }
 
 /// Callbacks for interactive login; implemented by the daemon (prompting an approver).
@@ -106,6 +113,32 @@ pub trait LoginInteractor: Send + Sync {
     async fn master_password(&self, account: &AccountId) -> Result<SecretString>;
     async fn totp_code(&self, account: &AccountId) -> Result<String>;
     async fn open_browser(&self, url: &str) -> Result<()>;
+
+    /// Which of the allowed unlock methods to use now (only asked when `allowed` has more
+    /// than one entry). Default: the first.
+    async fn choose_unlock_method(
+        &self,
+        _account: &AccountId,
+        allowed: &[UnlockMethod],
+    ) -> Result<UnlockMethod> {
+        allowed
+            .first()
+            .copied()
+            .ok_or_else(|| BackendError::Auth("no unlock method allowed".into()))
+    }
+    /// "Login with device" request created: show the fingerprint phrase; the user compares it
+    /// on the other device and approves there.
+    async fn device_login_started(&self, _account: &AccountId, _fingerprint: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Polled while waiting for the other device; `true` aborts the login.
+    fn device_login_cancelled(&self) -> bool {
+        false
+    }
+    /// How long to wait for the other device.
+    fn device_login_timeout(&self) -> Duration {
+        Duration::from_secs(300)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +207,9 @@ pub struct CollectionInfo {
     pub org_id: Uuid,
     pub name: String,
     pub writable: bool,
+    /// Why the collection is not writable (`None` when it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// An item that carries a `sesa_secret_id` and/or `sesa_inbox` field (raw field text, no values).
@@ -315,6 +351,20 @@ pub trait VaultBackend: Send + Sync {
     }
     /// Deletes an item permanently (not into the trash).
     async fn delete_item_permanent(&self, _id: Uuid) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
+
+    // ---- quick unlock (P2.9, ADR 0010); defaults: `Unsupported` ----
+
+    /// The decrypted user key (base64), for wrapping by the daemon while the account is
+    /// unlocked. The caller must wrap it immediately and zeroize the copy.
+    async fn export_user_key(&self) -> Result<SecretString> {
+        Err(BackendError::Unsupported)
+    }
+    /// Unlocks a locked (but still logged-in) account from the user key without a master
+    /// password and without a login request. `Auth` if the session or the key is not usable
+    /// any more (a full unlock is needed then).
+    async fn unlock_with_user_key(&self, _key: &SecretString) -> Result<()> {
         Err(BackendError::Unsupported)
     }
 }

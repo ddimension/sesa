@@ -265,6 +265,8 @@ pub fn run(background: bool) {
             pages::login_start,
             pages::login_input,
             pages::login_cancel,
+            pages::quick_unlock,
+            pages::set_quick_unlock,
             pages::open_url,
             pages::autostart_get,
             pages::autostart_set,

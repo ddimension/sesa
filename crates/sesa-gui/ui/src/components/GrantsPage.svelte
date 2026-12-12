@@ -124,14 +124,15 @@
               {#if multi}
                 <span class="mono">{r.grant.command_pattern ?? 'any command'}</span>
                 <span class="pill out">{outputLabel(r.grant.output_mode)}</span>
+              {:else if r.exec}<span class="pill exec" title="Remembered approval of capture-only commands: no item, never grants secret access">exec</span> <span class="muted">command only, no secret access</span>
               {:else}{clean(r.item)}{/if}
               <div class="muted">{clean(r.grant.reason)}</div>
             </td>
-            <td class="cut" title="{r.account} ({r.instance})">{r.account}<div class="muted">{r.instance}</div></td>
+            <td class="cut" title="{r.account} ({r.instance})">{#if !r.exec}{r.account}<div class="muted">{r.instance}</div>{/if}</td>
             <td class="mono cut" title={r.targets}>{r.targets}</td>
             <td class="cut" title={expiryText(r.grant)}>{expiryText(r.grant)}</td>
             <td class="cut">{r.leaseExpires ? ts(r.leaseExpires) : ''}</td>
-            <td><span class="pill out" title={r.grant.output_mode.replace(/_/g, ' ')}>{outputLabel(r.grant.output_mode)}</span></td>
+            <td>{#if !r.exec}<span class="pill out" title={r.grant.output_mode.replace(/_/g, ' ')}>{outputLabel(r.grant.output_mode)}</span>{/if}</td>
             <td class="mono cut" title={r.grant.command_pattern ?? 'any'}>{r.grant.command_pattern ?? 'any'}</td>
             <td>{r.grant.uses}</td>
             <td title="Per-grant mirror state is not exposed by the daemon yet; this is the global setting.">
@@ -140,7 +141,7 @@
             <td><span class="pill {statusClass(r.grant.status)}">{r.grant.status}</span></td>
             <td class="act">
               <button class="small" onclick={(e) => { e.stopPropagation(); editing = r.grant.id; }}>{r.grant.status === 'active' || r.grant.status === 'expired' ? 'Edit' : 'View'}</button>
-              <button class="small" onclick={(e) => { e.stopPropagation(); duplicating = r.grant.id; }}>Duplicate</button>
+              {#if !r.exec}<button class="small" onclick={(e) => { e.stopPropagation(); duplicating = r.grant.id; }}>Duplicate</button>{/if}
               {#if r.grant.status === 'active'}
                 <button class="small danger" onclick={(e) => { e.stopPropagation(); toRevoke = r.grant; }}>Revoke</button>
               {/if}
@@ -164,7 +165,9 @@
 {#if toRevoke}
   <ConfirmDialog
     title="Revoke grant"
-    message="Revoke access to “{clean(toRevoke.item.display_name)}”? The agent needs a new approval to use it again."
+    message={toRevoke.kind === 'exec'
+      ? `Revoke the remembered approval of “${clean(toRevoke.command_pattern ?? 'any command')}”? The agent needs a new approval to run it again.`
+      : `Revoke access to “${clean(toRevoke.item.display_name)}”? The agent needs a new approval to use it again.`}
     confirmLabel="Revoke"
     onconfirm={revoke}
     oncancel={() => (toRevoke = null)}
@@ -177,5 +180,6 @@
   tr.grouphead td { background: var(--panel); border-bottom: 1px solid var(--border); padding: .3rem .5rem; }
   tr.child td:first-child { color: var(--muted); padding-left: 1rem; }
   .twisty { border: 0; background: transparent; padding: 0 .25rem; width: 1.5rem; }
+  .pill.exec { font-size: .75rem; padding: 0 .4rem; }
   .pill.out { font-size: .75rem; padding: 0 .4rem; }
 </style>

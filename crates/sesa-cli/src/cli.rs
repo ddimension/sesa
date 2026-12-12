@@ -71,6 +71,15 @@ pub enum Command {
     Status,
     /// Log in to / unlock an account (prompts for master password, TOTP, browser)
     Login(LoginArgs),
+    /// Unlock a locked account: quick unlock (PIN, polkit, fingerprint) if available, else the
+    /// full login
+    Unlock(UnlockArgs),
+    /// Enable, disable or show quick unlock (PIN / polkit / fingerprint after a lock)
+    #[command(name = "quick-unlock")]
+    QuickUnlock {
+        #[command(subcommand)]
+        cmd: QuickUnlockCmd,
+    },
     /// Lock one account or all accounts
     Lock { account: Option<String> },
     /// Interactive approver: decide pending and incoming requests on the terminal; with a
@@ -257,10 +266,21 @@ pub struct SecretNewArgs {
     /// hex/base64: number of random bytes (8-1024, default 32)
     #[arg(long)]
     pub bytes: Option<u16>,
-    /// Use a value read from stdin instead of generating one (flagged "agent-supplied (seen by
-    /// model)"; discouraged)
-    #[arg(long)]
+    /// Use a value read from stdin instead of generating one (origin "piped via stdin; not
+    /// verified whether it was in a model context")
+    #[arg(long, conflicts_with = "value_file")]
     pub value_stdin: bool,
+    /// Import the value from this file (any path you can read; origin "imported-file", the
+    /// path is recorded, never the content)
+    #[arg(long, value_name = "FILE")]
+    pub value_file: Option<PathBuf>,
+    /// With --value-file / --value-stdin: strip one trailing newline (default) or keep the
+    /// content as it is
+    #[arg(long, value_name = "newline|none", default_value = "newline")]
+    pub trim: String,
+    /// With --value-file: delete the file after the secret was stored in the inbox
+    #[arg(long, requires = "value_file")]
+    pub remove_source: bool,
     #[command(flatten)]
     pub token: TokenArg,
 }
@@ -326,6 +346,40 @@ pub struct LoginArgs {
     /// if the account needs one, is read from the second line; for automation)
     #[arg(long)]
     pub password_stdin: bool,
+    /// Use "login with device": approve the login on another logged-in device (phone, desktop
+    /// app) after comparing the fingerprint phrase; no master password is typed
+    #[arg(long, conflicts_with = "password_stdin")]
+    pub device: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct UnlockArgs {
+    /// Account (default: the only locked account)
+    pub account: Option<String>,
+    /// Read the PIN from stdin instead of prompting (automation)
+    #[arg(long)]
+    pub pin: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum QuickUnlockCmd {
+    /// Enable quick unlock for an unlocked account (PIN is prompted, or read with --pin-stdin)
+    Enable {
+        account: Option<String>,
+        /// pin, polkit or fprint (default: the configured method)
+        #[arg(long)]
+        method: Option<String>,
+        /// Maximum age since the last full unlock, e.g. 24h (default: the configured lifetime)
+        #[arg(long)]
+        lifetime: Option<String>,
+        /// Read the PIN from the first line of stdin (automation)
+        #[arg(long)]
+        pin_stdin: bool,
+    },
+    /// Disable quick unlock and wipe the wrapped key
+    Disable { account: Option<String> },
+    /// Show the quick unlock state of the accounts
+    Status,
 }
 
 #[derive(Args, Debug)]
@@ -779,6 +833,12 @@ pub struct RunArgs {
     /// Allow `sshpass -p` (the password would be visible in the process list)
     #[arg(long)]
     pub allow_argv_secret: bool,
+    /// Store the command's output as a NEW secret (login item NAME, field password):
+    /// NAME[=stdout|first-line|regex:RE]; repeatable. Without --item/--map/--grant/--profile
+    /// this is a capture-only run: no secret is injected and an approver must approve the
+    /// COMMAND. The output is buffered and printed masked
+    #[arg(long, value_name = "NAME[=EXTRACT]")]
+    pub capture: Vec<String>,
     /// Command and arguments (after `--`)
     #[arg(last = true, required = true, value_name = "CMD")]
     pub command: Vec<String>,

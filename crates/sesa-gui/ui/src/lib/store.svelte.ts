@@ -8,6 +8,8 @@ export class Store {
   audit = $state<AuditEvent[]>([]);
   /** Open inbox entries (agent-created secrets), kept live via `inbox_changed`. */
   inbox = $state<InboxEntry[]>([]);
+  /** Last error of loading the inbox (e.g. the inbox account is still locked). */
+  inboxError = $state<string | null>(null);
   version = $state<DaemonVersionStatus | null>(null);
   error = $state<string | null>(null);
   private unsubs: Unsubscribe[] = [];
@@ -28,6 +30,8 @@ export class Store {
       await this.api.onEvent((ev) => {
         if (ev.type === 'audit') this.audit = [ev.event, ...this.audit].slice(0, 500);
         if (ev.type === 'inbox_changed') void this.loadInbox();
+        // The inbox lives in a vault: it can only be listed once the inbox account is unlocked.
+        if (ev.type === 'lock_state_changed') void this.loadInbox();
       }),
     );
     this.conn = await this.api.connection();
@@ -39,12 +43,13 @@ export class Store {
     }
   }
 
-  /** Reloads the open inbox entries; errors (e.g. an older daemon) leave the list unchanged. */
+  /** Reloads the open inbox entries; on errors the list is kept and the error is exposed. */
   async loadInbox(): Promise<void> {
     try {
       this.inbox = await this.api.inboxList();
-    } catch {
-      /* the inbox page shows its own error */
+      this.inboxError = null;
+    } catch (e) {
+      this.inboxError = String(e);
     }
   }
 

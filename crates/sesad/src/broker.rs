@@ -136,6 +136,8 @@ pub enum EntryKind {
         agent_id: AgentId,
         parts: Vec<(AccessCtx, Option<GrantId>)>,
     },
+    /// Capture-only command waiting for approval (no secret access).
+    CaptureCommand { agent_id: AgentId, command: String },
     Pairing {
         display_name: String,
         /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
@@ -237,8 +239,10 @@ impl Broker {
             (EntryKind::PickItem { ctx }, Some(a)) if ctx.agent_id != a => None,
             (EntryKind::Multi { ctx }, Some(a)) if ctx.agent_id != a => None,
             (EntryKind::MultiApproved { agent_id, .. }, Some(a)) if *agent_id != a => None,
+            (EntryKind::CaptureCommand { agent_id, .. }, Some(a)) if *agent_id != a => None,
             (
-                EntryKind::Access { .. }
+                EntryKind::CaptureCommand { .. }
+                | EntryKind::Access { .. }
                 | EntryKind::PickItem { .. }
                 | EntryKind::Multi { .. }
                 | EntryKind::MultiApproved { .. },
@@ -309,7 +313,9 @@ fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
         }
         EntryKind::PickItem { ctx } => ev.agent_id = Some(ctx.agent_id),
         EntryKind::Multi { ctx } => ev.agent_id = Some(ctx.agent_id),
-        EntryKind::MultiApproved { agent_id, .. } => ev.agent_id = Some(*agent_id),
+        EntryKind::MultiApproved { agent_id, .. } | EntryKind::CaptureCommand { agent_id, .. } => {
+            ev.agent_id = Some(*agent_id);
+        }
         EntryKind::Pairing { .. } => {}
     }
 }
@@ -405,6 +411,57 @@ impl Inner {
             EntryKind::Access {
                 ctx: Box::new(ctx),
                 why,
+            },
+        );
+        let _ = self.events.send(Event::NewApprovalRequest {
+            pending: Box::new(pending),
+        });
+        self.schedule_timeout(id);
+        id
+    }
+
+    /// Registers a capture-only command approval request and notifies approvers.
+    pub fn submit_capture_command(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        agent_name: &str,
+        a: crate::access::CaptureArgs,
+    ) -> RequestId {
+        let now = self.clock.now();
+        let id = RequestId::new();
+        let pending = PendingApproval {
+            id,
+            agent_name: agent_name.to_owned(),
+            caller: caller.clone(),
+            created_at: now,
+            expires_at: now
+                + chrono::Duration::seconds(
+                    i64::try_from(self.cfg().policy.approval_timeout_secs)
+                        .unwrap_or(i64::MAX / 1000),
+                ),
+            kind: PendingKind::CaptureCommand {
+                agent_id,
+                command: a.command.clone(),
+                cwd: a.cwd.clone(),
+                captures: a.captures.clone(),
+                reason: a.reason.clone(),
+            },
+        };
+        let mut ev = self.ev(AuditKind::ApprovalRequested);
+        ev.agent_id = Some(agent_id);
+        ev.caller = Some(caller.summary());
+        ev.detail = Some(format!(
+            "capture_command captures={}; {}",
+            a.captures.len(),
+            a.captures.join(",")
+        ));
+        self.audit.record(ev);
+        self.broker.insert(
+            pending.clone(),
+            EntryKind::CaptureCommand {
+                agent_id,
+                command: a.command,
             },
         );
         let _ = self.events.send(Event::NewApprovalRequest {
@@ -620,6 +677,7 @@ impl Inner {
             Outcome::Approved { grant_id, .. } => match self.broker.claim(id) {
                 Some(EntryKind::Access { ctx, .. }) => self.serve_approved(&ctx, grant_id).await,
                 Some(EntryKind::MultiApproved { parts, .. }) => self.serve_multi(parts).await,
+                Some(EntryKind::CaptureCommand { .. }) => Response::Ok,
                 _ => Response::AccessDenied {
                     reason: "decision was already delivered".into(),
                 },
@@ -924,6 +982,14 @@ impl Inner {
                     None,
                 )
             }
+            EntryKind::CaptureCommand { agent_id, command } => {
+                match self.approve_capture_command(
+                    id, *agent_id, command, duration, renew_secs, bindings, note, opts, now,
+                ) {
+                    Ok(o) => (o, None),
+                    Err(r) => return r,
+                }
+            }
             EntryKind::MultiApproved { .. } => {
                 return err(ErrorCode::Conflict, "request is already decided");
             }
@@ -934,6 +1000,116 @@ impl Inner {
             outcome: ApprovalOutcome::Approved,
         });
         Response::Ok
+    }
+
+    /// Approves a capture-only command: once (no grant) or remembered as an `exec` grant
+    /// with a command pattern. Never grants access to a secret.
+    #[allow(clippy::too_many_arguments)]
+    fn approve_capture_command(
+        &self,
+        request_id: RequestId,
+        agent_id: AgentId,
+        command: &str,
+        duration: GrantDuration,
+        renew_secs: Option<u64>,
+        bindings: Option<Bindings>,
+        note: Option<String>,
+        opts: ApproverGrantOpts,
+        now: DateTime<Utc>,
+    ) -> Result<Outcome, Response> {
+        let cfg = self.cfg();
+        let Some(mut agent) = self.store.agent(agent_id).ok().flatten() else {
+            return Err(err(
+                ErrorCode::NotFound,
+                "the requesting agent no longer exists",
+            ));
+        };
+        let remember = duration != GrantDuration::Once;
+        let mut pattern = None;
+        if remember {
+            cfg.policy
+                .check_duration(duration)
+                .map_err(|e| bad(e.to_string()))?;
+            let p = crate::access::clean_pattern(opts.command_pattern.clone())?;
+            pattern = Some(match p {
+                Some(p) => p,
+                None if command.contains(['*', '?']) => {
+                    return Err(bad(
+                        "the command contains wildcard characters; give an explicit command pattern",
+                    ));
+                }
+                None if command.len() > MAX_COMMAND_PATTERN || command.contains(['\n', '\r']) => {
+                    return Err(bad(
+                        "the command is too long or has several lines; give an explicit command pattern",
+                    ));
+                }
+                None => command.to_owned(),
+            });
+            if let Some(p) = &pattern
+                && !sesa_core::model::glob_match(p, command)
+            {
+                return Err(bad(
+                    "the command pattern does not match the requested command",
+                ));
+            }
+        }
+        if let Some(r) = renew_secs {
+            agent.renew_interval_secs = r;
+        }
+        if now >= agent.lease_expires_at || renew_secs.is_some() {
+            sesa_core::policy::renew(&mut agent, now);
+            self.store
+                .put_agent(&agent)
+                .map_err(|e| crate::internal(&e))?;
+        }
+        let mut grant_id = None;
+        if let Some(pattern) = pattern {
+            let (once, expires_at) = crate::access::duration_parts(duration, now);
+            let (item, mapping) = Grant::exec_placeholder();
+            let grant = Grant {
+                id: GrantId::new(),
+                agent_id,
+                item,
+                mapping,
+                reason: note
+                    .clone()
+                    .unwrap_or_else(|| "capture-only command".to_owned()),
+                granted_at: now,
+                granted_by: "approver".to_owned(),
+                expires_at,
+                once,
+                uses: 0,
+                last_access_at: None,
+                bindings: bindings.unwrap_or_default(),
+                status: GrantStatus::Active,
+                output_mode: sesa_core::model::OutputMode::Masked,
+                command_pattern: Some(pattern.clone()),
+                secret_id: None,
+                kind: sesa_core::model::GrantKind::Exec,
+            };
+            self.store
+                .put_grant(&grant)
+                .map_err(|e| crate::internal(&e))?;
+            let mut ev = self.ev(AuditKind::ApprovalGranted);
+            ev.agent_id = Some(agent_id);
+            ev.grant_id = Some(grant.id);
+            ev.detail = Some(format!("capture_command remembered pattern={pattern}"));
+            self.audit.record(ev);
+            let _ = self.events.send(Event::GrantChanged {
+                grant_id: grant.id,
+                status: grant.status,
+            });
+            grant_id = Some(grant.id);
+        } else {
+            let mut ev = self.ev(AuditKind::ApprovalGranted);
+            ev.agent_id = Some(agent_id);
+            ev.detail = Some(format!("capture_command once request={request_id}"));
+            self.audit.record(ev);
+        }
+        Ok(Outcome::Approved {
+            grant_id,
+            agent_id: None,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1058,6 +1234,7 @@ impl Inner {
                         output_mode: opts.output_mode,
                         command_pattern: command_pattern.clone(),
                         secret_id: None,
+                        kind: sesa_core::model::GrantKind::Secret,
                     },
                     Cause::Created,
                 ),

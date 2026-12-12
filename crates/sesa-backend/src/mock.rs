@@ -1,10 +1,12 @@
 //! In-memory mock backend for tests (feature `mock`). Uses dummy data only.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use secrecy::{ExposeSecret, SecretString};
+use sesa_core::config::UnlockMethod;
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemKey, ItemRef, VaultScope};
 use sesa_core::selector::FieldSelector;
@@ -115,6 +117,8 @@ pub enum Call {
     Move(Uuid),
     DeletePermanent(Uuid),
     CreateFolder(String),
+    ExportKey,
+    UnlockWithKey,
 }
 
 struct State {
@@ -122,6 +126,10 @@ struct State {
     master_password: String,
     totp: Option<String>,
     sso: bool,
+    /// Offers "login with device": `Some(approves)`.
+    device_login: Option<bool>,
+    /// Milliseconds the simulated other device takes to answer.
+    device_delay_ms: u64,
     items: Vec<(MockItem, chrono::DateTime<Utc>)>,
     calls: Vec<Call>,
     fail_next: Option<BackendError>,
@@ -221,6 +229,8 @@ impl MockBackend {
                 master_password: "mock-master-password".to_owned(),
                 totp: None,
                 sso: false,
+                device_login: None,
+                device_delay_ms: 0,
                 items: Vec::new(),
                 calls: Vec::new(),
                 fail_next: None,
@@ -244,6 +254,16 @@ impl MockBackend {
     /// Requires this TOTP code at login.
     pub fn with_totp(self, code: &str) -> Self {
         self.st().totp = Some(code.to_owned());
+        self
+    }
+    /// Offers "login with device": the simulated other device approves (`true`) or denies after
+    /// `delay_ms`; the fingerprint phrase is `MOCK_FINGERPRINT`.
+    pub fn with_device_login(self, approves: bool, delay_ms: u64) -> Self {
+        {
+            let mut s = self.st();
+            s.device_login = Some(approves);
+            s.device_delay_ms = delay_ms;
+        }
         self
     }
     /// Simulates an SSO instance: login opens the browser first.
@@ -334,6 +354,7 @@ impl MockBackend {
             org_id: org,
             name: name.to_owned(),
             writable,
+            reason: (!writable).then(|| "read-only access to this collection".to_owned()),
         });
         id
     }
@@ -432,6 +453,8 @@ impl VaultBackend for MockBackend {
             write_fields: true,
             create_items: true,
             watch: true,
+            quick_unlock: true,
+            device_login: s.device_login.is_some(),
         }
     }
 
@@ -440,14 +463,49 @@ impl VaultBackend for MockBackend {
     }
 
     async fn login_and_unlock(&self, ui: &dyn LoginInteractor) -> Result<()> {
-        let (sso, master, totp) = {
+        let (sso, master, totp, device, delay) = {
             let mut s = self.st();
             s.calls.push(Call::Login);
             if let Some(e) = s.fail_next.take() {
                 return Err(e);
             }
-            (s.sso, s.master_password.clone(), s.totp.clone())
+            (
+                s.sso,
+                s.master_password.clone(),
+                s.totp.clone(),
+                s.device_login,
+                s.device_delay_ms,
+            )
         };
+        if let Some(approves) = device {
+            let allowed = [UnlockMethod::Password, UnlockMethod::Device];
+            if ui.choose_unlock_method(&self.account, &allowed).await? == UnlockMethod::Device {
+                ui.device_login_started(&self.account, MOCK_FINGERPRINT)
+                    .await?;
+                let deadline = std::time::Instant::now() + ui.device_login_timeout();
+                let answer_at = std::time::Instant::now() + Duration::from_millis(delay);
+                loop {
+                    if ui.device_login_cancelled() {
+                        return Err(BackendError::Auth("device login cancelled".into()));
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(BackendError::Auth("device login timed out".into()));
+                    }
+                    if now >= answer_at {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                if !approves {
+                    return Err(BackendError::Auth(
+                        "device login denied on the other device".into(),
+                    ));
+                }
+                self.st().status = BackendStatus::Unlocked;
+                return Ok(());
+            }
+        }
         if sso {
             ui.open_browser("https://mock.invalid/sso").await?;
         }
@@ -1000,6 +1058,41 @@ impl VaultBackend for MockBackend {
     fn subscribe(&self) -> broadcast::Receiver<BackendEvent> {
         self.tx.subscribe()
     }
+
+    async fn export_user_key(&self) -> Result<SecretString> {
+        let mut s = self.st();
+        s.calls.push(Call::ExportKey);
+        if s.status != BackendStatus::Unlocked {
+            return Err(BackendError::NotUnlocked);
+        }
+        Ok(SecretString::from(mock_user_key(&self.account)))
+    }
+
+    async fn unlock_with_user_key(&self, key: &SecretString) -> Result<()> {
+        {
+            let mut s = self.st();
+            s.calls.push(Call::UnlockWithKey);
+            if let Some(e) = s.fail_next.take() {
+                return Err(e);
+            }
+            if s.status == BackendStatus::LoggedOut {
+                return Err(BackendError::Auth("session expired".into()));
+            }
+            if key.expose_secret() != mock_user_key(&self.account) {
+                return Err(BackendError::Auth("invalid key".into()));
+            }
+            s.status = BackendStatus::Unlocked;
+        }
+        Ok(())
+    }
+}
+
+/// Fingerprint phrase shown by the mock for "login with device".
+pub const MOCK_FINGERPRINT: &str = "mock-fingerprint-phrase-of-five";
+
+/// The mock "user key" of an account (dummy value).
+pub fn mock_user_key(account: &AccountId) -> String {
+    format!("mock-user-key-{account}")
 }
 
 /// Scripted interactor for tests.

@@ -61,6 +61,11 @@ pub enum SecretOrigin {
     Captured,
     /// Passed in by the agent: the model has seen the value.
     AgentSupplied,
+    /// Read from a file inside the project (`value_file`); the path is recorded, the content
+    /// never was in a model context.
+    ImportedFile,
+    /// Piped to `sesa secret new --value-stdin`; whether it was in a model context is unknown.
+    Stdin,
 }
 
 impl SecretOrigin {
@@ -70,6 +75,8 @@ impl SecretOrigin {
             Self::Generated => "generated",
             Self::Captured => "captured",
             Self::AgentSupplied => "agent-supplied (seen by model)",
+            Self::ImportedFile => "imported-file",
+            Self::Stdin => "piped via stdin; not verified whether it was in a model context",
         }
     }
     pub fn from_label(s: &str) -> Option<Self> {
@@ -77,9 +84,24 @@ impl SecretOrigin {
             "generated" => Some(Self::Generated),
             "captured" => Some(Self::Captured),
             "agent-supplied (seen by model)" | "agent-supplied" => Some(Self::AgentSupplied),
+            "imported-file" => Some(Self::ImportedFile),
+            "piped via stdin; not verified whether it was in a model context" | "stdin" => {
+                Some(Self::Stdin)
+            }
             _ => None,
         }
     }
+}
+
+/// Where a plain `value` of `create_secret` came from, when not typed by the agent itself
+/// (set by the client library, not by the model).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SecretSource {
+    /// `--value-stdin`.
+    Stdin,
+    /// `value_file`: path relative to the project root (path only, never content).
+    File { path: String },
 }
 
 impl fmt::Display for SecretOrigin {

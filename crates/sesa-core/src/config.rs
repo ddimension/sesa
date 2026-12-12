@@ -26,6 +26,10 @@ pub enum ConfigError {
     UnknownInstance { account: String, instance: String },
     #[error("account `{0}` uses SSO but its instance has sso = false")]
     SsoNotEnabled(String),
+    #[error("account `{0}`: `unlock` must list at least one method, without duplicates")]
+    BadUnlock(String),
+    #[error("[quick_unlock] max_pin_attempts and lifetime_secs must be greater than 0")]
+    BadQuickUnlock,
     #[error("more than one default account")]
     MultipleDefaults,
     #[error("instance `{0}`: url must start with http:// or https://")]
@@ -45,6 +49,86 @@ pub enum AuthMethod {
     Sso,
     Password,
     ApiKey,
+}
+
+/// How an account is unlocked after a full login (`unlock = ["password", "device"]`; the order
+/// is the order offered to the user).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockMethod {
+    /// Master password (and, for SSO accounts, the SSO login first).
+    Password,
+    /// "Login with device": another logged-in device approves the login (ADR 0010).
+    Device,
+}
+
+fn default_unlock() -> Vec<UnlockMethod> {
+    vec![UnlockMethod::Password]
+}
+
+fn is_default_unlock(v: &[UnlockMethod]) -> bool {
+    v == [UnlockMethod::Password]
+}
+
+/// Mechanism that releases a quick unlock (ADR 0010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickMethod {
+    /// A short PIN; the key material is wrapped with an Argon2id-derived key.
+    #[default]
+    Pin,
+    /// polkit authentication (`pkcheck`, action `org.sesa.quick-unlock`).
+    Polkit,
+    /// Fingerprint reader via `fprintd-verify`.
+    Fprint,
+}
+
+impl QuickMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pin => "pin",
+            Self::Polkit => "polkit",
+            Self::Fprint => "fprint",
+        }
+    }
+}
+
+impl std::str::FromStr for QuickMethod {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "pin" => Ok(Self::Pin),
+            "polkit" => Ok(Self::Polkit),
+            "fprint" | "fprintd" => Ok(Self::Fprint),
+            o => Err(format!(
+                "unknown quick unlock method `{o}` (pin, polkit, fprint)"
+            )),
+        }
+    }
+}
+
+/// Quick unlock after an automatic or manual lock (ADR 0010). Defaults apply to all accounts;
+/// `quick_unlock` of an account overrides `enabled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuickUnlockConfig {
+    pub enabled: bool,
+    pub method: QuickMethod,
+    /// Maximum age of a quick unlock since the last full unlock, in seconds (default 24 h).
+    pub lifetime_secs: u64,
+    /// Failed PIN attempts before the wrapped key is wiped (full unlock required).
+    pub max_pin_attempts: u32,
+}
+
+impl Default for QuickUnlockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            method: QuickMethod::Pin,
+            lifetime_secs: 24 * 3600,
+            max_pin_attempts: 5,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +152,12 @@ pub struct AccountConfig {
     pub auth: Option<AuthMethod>,
     #[serde(default)]
     pub default: bool,
+    /// Allowed unlock methods in the order offered (default: `["password"]`).
+    #[serde(default = "default_unlock", skip_serializing_if = "is_default_unlock")]
+    pub unlock: Vec<UnlockMethod>,
+    /// Overrides `[quick_unlock] enabled` for this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_unlock: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -233,6 +323,9 @@ pub struct Config {
     pub lock: LockConfig,
     pub inbox: InboxConfig,
     pub gui: GuiConfig,
+    pub quick_unlock: QuickUnlockConfig,
+    /// Seconds the other device has to approve a "login with device" request.
+    pub device_login_timeout_secs: u64,
     pub paths: Paths,
 }
 
@@ -247,6 +340,8 @@ impl Default for Config {
             lock: LockConfig::default(),
             inbox: InboxConfig::default(),
             gui: GuiConfig::default(),
+            quick_unlock: QuickUnlockConfig::default(),
+            device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
     }
@@ -318,11 +413,18 @@ impl Config {
             if self.auth_of(a) == AuthMethod::Sso && !inst.sso {
                 return Err(ConfigError::SsoNotEnabled(a.id.to_string()));
             }
+            let mut seen = HashSet::new();
+            if a.unlock.is_empty() || !a.unlock.iter().all(|m| seen.insert(*m)) {
+                return Err(ConfigError::BadUnlock(a.id.to_string()));
+            }
         }
         if self.accounts.iter().filter(|a| a.default).count() > 1 {
             return Err(ConfigError::MultipleDefaults);
         }
         self.policy.validate()?;
+        if self.quick_unlock.max_pin_attempts == 0 || self.quick_unlock.lifetime_secs == 0 {
+            return Err(ConfigError::BadQuickUnlock);
+        }
         if let Some(a) = &self.inbox.account
             && !self.accounts.iter().any(|x| &x.id == a)
         {
@@ -492,5 +594,36 @@ url = "http://b.example"
         let c = Config::from_toml_str("[paths]\nsocket='/x/s.sock'\n").unwrap();
         assert_eq!(c.socket(&d), Path::new("/x/s.sock"));
         assert_eq!(c.state_dir(&d), Path::new("/s/sesa"));
+    }
+
+    #[test]
+    fn unlock_and_quick_unlock_settings() {
+        let c = with("[[account]]\nid='x'\ninstance='b'\nemail='e'\n").unwrap();
+        assert_eq!(c.accounts[0].unlock, vec![UnlockMethod::Password]);
+        assert!(!c.quick_unlock.enabled);
+        assert_eq!(c.quick_unlock.lifetime_secs, 86_400);
+        assert_eq!(c.quick_unlock.max_pin_attempts, 5);
+        assert_eq!(c.device_login_timeout_secs, 300);
+        let c = with(
+            "[quick_unlock]\nenabled=true\nmethod='polkit'\nlifetime_secs=60\n[[account]]\nid='x'\ninstance='b'\nemail='e'\nunlock=['device','password']\nquick_unlock=false\n",
+        )
+        .unwrap();
+        assert_eq!(c.quick_unlock.method, QuickMethod::Polkit);
+        assert_eq!(
+            c.accounts[0].unlock,
+            vec![UnlockMethod::Device, UnlockMethod::Password]
+        );
+        assert_eq!(c.accounts[0].quick_unlock, Some(false));
+        assert!(with("[[account]]\nid='x'\ninstance='b'\nemail='e'\nunlock=[]\n").is_err());
+        assert!(
+            with("[[account]]\nid='x'\ninstance='b'\nemail='e'\nunlock=['device','device']\n")
+                .is_err()
+        );
+        assert!(with("[quick_unlock]\nmax_pin_attempts=0\n").is_err());
+        assert_eq!(
+            "fprintd".parse::<QuickMethod>().unwrap(),
+            QuickMethod::Fprint
+        );
+        assert!("x".parse::<QuickMethod>().is_err());
     }
 }

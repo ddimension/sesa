@@ -100,3 +100,8 @@ SSO interactive login is covered by the backend integration test (`scripts/hostn
 - Without seeding (or browser login) no Vaultwarden user exists.
 - Keycloak users need the realm role `default-roles-sesa` (contains `offline_access`); set in the realm import, for an already imported environment add via the admin API or `--purge`.
 - `--purge` deletes data via a throwaway container (files belong to container UIDs).
+
+## P2.9 tests
+
+- `scripts/hostnet-test.sh sesa-backend-sdk testenv spike_c_device_login` and `spike_c_bob_device_login_2fa` (ignored tests; a second SDK session plays the phone). They need token requests: wait for the rate limit between runs.
+- `scripts/e2e-testenv.sh` section 8b: enable quick unlock with a PIN, lock, wrong PIN, unlock, items readable, and the sesad log shows no new `token request`.

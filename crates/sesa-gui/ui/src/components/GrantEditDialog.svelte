@@ -32,10 +32,11 @@
   const noFields = $derived(fieldsKnown && rows.length > 0 && toEntries(rows).length === 0);
   const effective = $derived(buildChanges(g, { ...form, mapping: mappingEdited ? '\u0000edited' : form.mapping }));
   const dirty = $derived(hasChanges(effective));
-  const canSave = $derived(canEdit && !busy && dirty && !unlimitedBlocked && errs.size === 0 && !noFields && form.reason.trim() !== '');
+  const canSave = $derived(canEdit && !busy && dirty && !unlimitedBlocked && errs.size === 0 && !noFields && form.reason.trim() !== '' && !(row.exec && form.commandPattern.trim() === ''));
 
   // Offer only the fields of the item (if the item can be looked up); else free text.
   void (async () => {
+    if (row.exec) return;
     try {
       const itemId = g.item.item_ref.split('/').pop();
       const items = await api.listItems(row.account);
@@ -97,13 +98,19 @@
     <dl class="info">
       <dt>Agent</dt><dd>{clean(row.agent)}</dd>
       <dt>Project</dt><dd class="mono">{g.bindings.cwd_prefix ? clean(g.bindings.cwd_prefix) : '-'}</dd>
-      <dt>Item</dt><dd>{clean(row.item)}</dd>
-      <dt>Account</dt><dd>{row.account} <span class="muted">({row.instance})</span></dd>
+      {#if row.exec}
+        <dt>Kind</dt><dd><span class="pill">exec</span> <span class="muted">remembered approval of capture-only commands; no item, never grants secret access</span></dd>
+      {:else}
+        <dt>Item</dt><dd>{clean(row.item)}</dd>
+        <dt>Account</dt><dd>{row.account} <span class="muted">({row.instance})</span></dd>
+      {/if}
       <dt>Granted</dt><dd>{ts(g.granted_at)} by {clean(g.granted_by)}</dd>
       <dt>Expires</dt><dd>{expiryText(g)}</dd>
       <dt>Uses</dt><dd>{g.uses}, last access {g.last_access_at ? ts(g.last_access_at) : 'never'}</dd>
       <dt>Lease expires</dt><dd>{row.leaseExpires ? ts(row.leaseExpires) : '-'}</dd>
-      <dt>Mirror</dt><dd>{mirrorOn === null ? '-' : mirrorOn ? 'on' : 'off'} <span class="muted">(global setting)</span></dd>
+      {#if !row.exec}
+        <dt>Mirror</dt><dd>{mirrorOn === null ? '-' : mirrorOn ? 'on' : 'off'} <span class="muted">(global setting)</span></dd>
+      {/if}
     </dl>
 
     <fieldset disabled={!canEdit || busy}>
@@ -119,6 +126,7 @@
         {#if g.status === 'expired' && form.duration !== KEEP}<span class="muted">A new expiry reactivates this grant.</span>{/if}
       </div>
 
+      {#if !row.exec}
       <div class="field">
         <span class="lbl">Fields (mapping)</span>
         {#if fieldsKnown && rows.length > 0}
@@ -129,18 +137,21 @@
         {/if}
       </div>
 
+      {/if}
       <div class="field">
         <label for="ge-reason">Reason</label>
         <input id="ge-reason" type="text" bind:value={form.reason} />
       </div>
+      {#if !row.exec}
       <div class="field">
         <label for="ge-out">Output the agent may see</label>
         <select id="ge-out" bind:value={form.outputMode}>
           {#each OUTPUT_MODES as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
         </select>
       </div>
+      {/if}
       <div class="field">
-        <label for="ge-pat">Allowed commands <span class="muted">(empty = any command)</span></label>
+        <label for="ge-pat">Allowed commands <span class="muted">{row.exec ? '(must not be empty)' : '(empty = any command)'}</span></label>
         <div class="inline">
           <input id="ge-pat" type="text" class="mono" bind:value={form.commandPattern} placeholder="psql *  (* any text, ? one character)" />
           <button type="button" class="small" onclick={() => (form.commandPattern = '')} disabled={form.commandPattern === ''}>Clear</button>

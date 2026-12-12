@@ -68,3 +68,9 @@ The SDK pins `p521 = "=0.14.0"`, which is yanked on crates.io, so a fresh resolu
 | generator | `sesa_backend_sdk::generate(&GenSpec)`: `bitwarden-generators` for password/passphrase, OS RNG for hex/base64, UUID v4 |
 
 The custom text fields `sesa_secret_id` and `sesa_inbox` are kept out of the item model: they are not listed in `ItemSummary`, not expanded by `*` and `field:sesa_*` is `Forbidden` (like `agent_*`); `meta_items()` returns their raw text with the item's folder and organization.
+
+## P2.9: quick unlock, device login, keyring
+
+- `export_user_key` / `unlock_with_user_key`: the SDK backend re-initialises crypto with `InitUserCryptoMethod::DecryptedKey`, re-syncs and rebuilds the cache. Tokens are kept across `lock()`; a token request happens only if the access token has expired.
+- Login with device: see [spike C](spikes/spike-c-login-with-device.md); implemented in `sesa-backend-sdk/src/device_login.rs` (`InitUserCryptoMethod::AuthRequest`).
+- Remember token store: `keyring` crate v3 (Secret Service via libdbus, vendored; MIT/Apache-2.0), file fallback, `SESA_KEYRING=off`.

@@ -1,18 +1,130 @@
 //! Per-account device state: stable device id and the two-factor "remember" token.
 //!
-//! Stored in `<state_dir>/devices/<account>.json` (file mode 0600, directories 0700).
-//! The remember token lets the device skip TOTP on later logins (Vaultwarden validates it
-//! together with the device id). It is stored in plain text for now; moving it into the OS
-//! keyring is a later hardening step (see `docs/security/threat-model.md`).
+//! The device id lives in `<state_dir>/devices/<account>.json` (file mode 0600, directories
+//! 0700). The remember token lets the device skip TOTP on later logins (Vaultwarden validates
+//! it together with the device id); it is kept in the Secret Service keyring (service `sesa`,
+//! user `remember-token:<instance>:<account>`). Without a usable keyring (headless host, no
+//! D-Bus session) it falls back to the 0600 file and logs a warning. A token found in the file
+//! is moved into the keyring on first use and removed from the file after a successful write.
+//! Access to the keyring is lazy: nothing is read before a login actually needs the token, so
+//! starting the daemon never pops up a keyring unlock prompt.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sesa_backend::{BackendError, Result};
 use uuid::Uuid;
+
+/// Why a secret store cannot be used (as opposed to "no entry").
+#[derive(Debug)]
+pub struct StoreUnavailable(pub String);
+
+/// Storage for the remember token. Implementations never log values.
+pub trait SecretStore: Send + Sync {
+    /// `Ok(None)` = no entry; `Err` = the store is unusable (fall back to the file).
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable>;
+    fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable>;
+    /// Removing a missing entry is not an error.
+    fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable>;
+}
+
+/// Secret Service keyring (`keyring` crate, D-Bus).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KeyringStore;
+
+const KEYRING_SERVICE: &str = "sesa";
+
+fn unavailable(e: keyring::Error) -> StoreUnavailable {
+    StoreUnavailable(e.to_string())
+}
+
+impl SecretStore for KeyringStore {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable> {
+        let e = keyring::Entry::new(KEYRING_SERVICE, key).map_err(unavailable)?;
+        match e.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+    fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable> {
+        keyring::Entry::new(KEYRING_SERVICE, key)
+            .and_then(|e| e.set_password(value))
+            .map_err(unavailable)
+    }
+    fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable> {
+        match keyring::Entry::new(KEYRING_SERVICE, key).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+}
+
+/// Always unavailable: forces the 0600 file (used with `SESA_KEYRING=off` and in tests).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoStore;
+
+impl SecretStore for NoStore {
+    fn get(&self, _: &str) -> std::result::Result<Option<String>, StoreUnavailable> {
+        Err(StoreUnavailable("keyring disabled".into()))
+    }
+    fn set(&self, _: &str, _: &str) -> std::result::Result<(), StoreUnavailable> {
+        Err(StoreUnavailable("keyring disabled".into()))
+    }
+    fn delete(&self, _: &str) -> std::result::Result<(), StoreUnavailable> {
+        Err(StoreUnavailable("keyring disabled".into()))
+    }
+}
+
+/// In-memory store for tests (never touches the real keyring).
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    map: Mutex<HashMap<String, String>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl SecretStore for MemoryStore {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable> {
+        Ok(self
+            .map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned())
+    }
+    fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable> {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+    fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable> {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        Ok(())
+    }
+}
+
+/// Store used by the daemon: the keyring, unless `SESA_KEYRING=off` (file only).
+pub fn default_store() -> Arc<dyn SecretStore> {
+    match std::env::var("SESA_KEYRING").as_deref() {
+        Ok("off" | "0" | "false" | "file") => Arc::new(NoStore),
+        _ => Arc::new(KeyringStore),
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct DeviceFile {
@@ -25,14 +137,21 @@ struct DeviceFile {
 pub struct DeviceState {
     path: PathBuf,
     device_id: Uuid,
-    remember_token: Option<SecretString>,
+    /// Keyring key of the remember token.
+    key: String,
+    store: Arc<dyn SecretStore>,
+    /// Token from the file (legacy or fallback), until it was moved to the keyring.
+    file_token: Option<SecretString>,
+    /// Token as seen by the last keyring access / `set_remember_token`.
+    token: Option<SecretString>,
+    loaded: bool,
 }
 
 impl std::fmt::Debug for DeviceState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeviceState")
             .field("device_id", &self.device_id)
-            .field("remember_token", &self.remember_token.is_some())
+            .field("remember_token", &self.token.is_some())
             .finish()
     }
 }
@@ -85,8 +204,19 @@ fn open_private(p: &Path) -> std::io::Result<fs::File> {
 }
 
 impl DeviceState {
-    /// Loads the device file of `account` or creates it with a fresh device id.
+    /// File-only variant (no keyring), see [`Self::load_or_create_with`].
     pub fn load_or_create(state_dir: &Path, account: &str) -> Result<Self> {
+        Self::load_or_create_with(state_dir, "", account, Arc::new(NoStore))
+    }
+
+    /// Loads the device file of `account` or creates it with a fresh device id. `instance`
+    /// scopes the keyring entry. The keyring is not touched here.
+    pub fn load_or_create_with(
+        state_dir: &Path,
+        instance: &str,
+        account: &str,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Self> {
         let dir = state_dir.join("devices");
         create_dir_private(&dir).map_err(io)?;
         let path = dir.join(file_name(account));
@@ -102,7 +232,11 @@ impl DeviceState {
         let s = Self {
             path,
             device_id,
-            remember_token: token.map(SecretString::from),
+            key: format!("remember-token:{instance}:{account}"),
+            store,
+            file_token: token.map(SecretString::from),
+            token: None,
+            loaded: false,
         };
         s.save()?;
         Ok(s)
@@ -112,13 +246,71 @@ impl DeviceState {
         self.device_id
     }
 
-    pub fn remember_token(&self) -> Option<&SecretString> {
-        self.remember_token.as_ref()
+    /// The remember token: from the keyring if usable (moving a token found in the file there),
+    /// else from the file.
+    pub fn remember_token(&mut self) -> Option<SecretString> {
+        if !self.loaded {
+            self.loaded = true;
+            match self.store.get(&self.key) {
+                Ok(Some(v)) => {
+                    self.token = Some(v.into());
+                    if self.file_token.take().is_some() {
+                        let _ = self.save(); // stale copy in the file
+                    }
+                }
+                Ok(None) => {
+                    if let Some(t) = self.file_token.clone() {
+                        // Migration: file -> keyring; the file copy goes only after the write.
+                        match self.store.set(&self.key, t.expose_secret()) {
+                            Ok(()) => {
+                                self.file_token = None;
+                                if let Err(e) = self.save() {
+                                    tracing::warn!("device file update failed: {e}");
+                                }
+                                tracing::info!("remember token moved from file to keyring");
+                            }
+                            Err(e) => tracing::warn!(
+                                "keyring unavailable ({}), keeping the remember token in the 0600 device file",
+                                e.0
+                            ),
+                        }
+                        self.token = Some(t);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "keyring unavailable ({}), using the 0600 device file for the remember token",
+                        e.0
+                    );
+                    self.token = self.file_token.clone();
+                }
+            }
+        }
+        self.token.clone()
     }
 
-    /// Replaces (or clears) the remember token and persists it.
+    /// Replaces (or clears) the remember token: keyring first, file as fallback.
     pub fn set_remember_token(&mut self, t: Option<SecretString>) -> Result<()> {
-        self.remember_token = t;
+        self.loaded = true;
+        self.token = t.clone();
+        match &t {
+            Some(tok) => match self.store.set(&self.key, tok.expose_secret()) {
+                Ok(()) => self.file_token = None,
+                Err(e) => {
+                    tracing::warn!(
+                        "keyring unavailable ({}), storing the remember token in the 0600 device file",
+                        e.0
+                    );
+                    self.file_token = t;
+                }
+            },
+            None => {
+                self.file_token = None;
+                if let Err(e) = self.store.delete(&self.key) {
+                    tracing::debug!("keyring delete skipped: {}", e.0);
+                }
+            }
+        }
         self.save()
     }
 
@@ -126,7 +318,7 @@ impl DeviceState {
         let f = DeviceFile {
             device_id: self.device_id,
             remember_token: self
-                .remember_token
+                .file_token
                 .as_ref()
                 .map(|t| t.expose_secret().to_owned()),
         };
@@ -161,7 +353,7 @@ mod tests {
         let id = a.device_id();
         assert!(a.remember_token().is_none());
         a.set_remember_token(Some("tok".to_owned().into())).unwrap();
-        let b = DeviceState::load_or_create(d.path(), "alice").unwrap();
+        let mut b = DeviceState::load_or_create(d.path(), "alice").unwrap();
         assert_eq!(b.device_id(), id);
         assert_eq!(b.remember_token().unwrap().expose_secret(), "tok");
         assert!(!format!("{b:?}").contains("tok\""));
@@ -178,5 +370,70 @@ mod tests {
         let m = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(m(d.path().join("devices")), 0o700);
         assert_eq!(m(d.path().join("devices/alice.json")), 0o600);
+    }
+
+    fn mem() -> Arc<MemoryStore> {
+        Arc::new(MemoryStore::new())
+    }
+
+    fn file_has_token(dir: &Path) -> bool {
+        let t = fs::read_to_string(dir.join("devices/alice.json")).unwrap();
+        t.contains("remember_token")
+    }
+
+    #[test]
+    fn token_goes_to_keyring_not_to_file() {
+        let d = tempfile::tempdir().unwrap();
+        let st = mem();
+        let mut a = DeviceState::load_or_create_with(d.path(), "vw", "alice", st.clone()).unwrap();
+        a.set_remember_token(Some("tok".to_owned().into())).unwrap();
+        assert!(!file_has_token(d.path()));
+        assert_eq!(
+            st.get("remember-token:vw:alice").unwrap().as_deref(),
+            Some("tok")
+        );
+        let mut b = DeviceState::load_or_create_with(d.path(), "vw", "alice", st.clone()).unwrap();
+        assert_eq!(b.remember_token().unwrap().expose_secret(), "tok");
+        // scoped by instance and account
+        let mut c =
+            DeviceState::load_or_create_with(d.path(), "other", "alice", st.clone()).unwrap();
+        assert!(c.remember_token().is_none());
+        b.set_remember_token(None).unwrap();
+        assert!(st.get("remember-token:vw:alice").unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_file_token_is_migrated() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = DeviceState::load_or_create(d.path(), "alice").unwrap();
+        a.set_remember_token(Some("legacy".to_owned().into()))
+            .unwrap();
+        assert!(file_has_token(d.path()));
+        let st = mem();
+        let mut b = DeviceState::load_or_create_with(d.path(), "vw", "alice", st.clone()).unwrap();
+        assert_eq!(b.remember_token().unwrap().expose_secret(), "legacy");
+        assert_eq!(
+            st.get("remember-token:vw:alice").unwrap().as_deref(),
+            Some("legacy")
+        );
+        assert!(
+            !file_has_token(d.path()),
+            "file copy removed after the keyring write"
+        );
+        assert_eq!(b.device_id(), a.device_id());
+    }
+
+    #[test]
+    fn file_fallback_without_keyring() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a =
+            DeviceState::load_or_create_with(d.path(), "vw", "alice", Arc::new(NoStore)).unwrap();
+        a.set_remember_token(Some("tok".to_owned().into())).unwrap();
+        assert!(file_has_token(d.path()));
+        let mut b =
+            DeviceState::load_or_create_with(d.path(), "vw", "alice", Arc::new(NoStore)).unwrap();
+        assert_eq!(b.remember_token().unwrap().expose_secret(), "tok");
+        b.set_remember_token(None).unwrap();
+        assert!(!file_has_token(d.path()));
     }
 }

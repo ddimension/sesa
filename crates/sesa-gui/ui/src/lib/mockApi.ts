@@ -2,7 +2,7 @@
 // process chains, many rows). Used by scripts/gui-screenshots.sh to check the layout without a
 // daemon. Selected by `VITE_SESA_MOCK` or `?mock` in the URL; no real secrets or hosts here.
 //
-// Query parameters: `view=approval|dashboard`, `kind=access|pairing|reveal|mismatch|notcovered|
+// Query parameters: `view=approval|dashboard`, `kind=access|pairing|capture|reveal|mismatch|notcovered|
 // renew|reprompt|pick|multi|extend|login` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
 import type { AccountInput, Api, Unsubscribe } from './api';
 import type {
@@ -23,13 +23,17 @@ import type {
   GrantChanges,
   GrantHandle,
   ListedItem,
+  LoginEvent,
   PendingApproval,
   PendingKind,
   ServersView,
+  QuickMethod,
+  QuickUnlockOutcome,
   SettingsView,
+  UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -105,6 +109,17 @@ function pending(kind: MockKind): PendingApproval {
       command: 'netboxctl diff --switch core-01 --db "$PGHOST" --config {{file:netboxctl.conf}}',
       renders: ['netboxctl.conf'],
       needs_item_pick: true,
+    };
+    return { ...base, kind: k };
+  }
+  if (kind === 'capture') {
+    const k: PendingKind = {
+      type: 'capture_command',
+      agent_id: AGENT_ID,
+      command: 'kubectl --context prod-eu-central-0042 create token ingestion-pipeline --duration 24h --namespace analytics-platform-ingestion',
+      cwd: PROJECT,
+      captures: ['INGESTION_K8S_TOKEN', 'ingestion-pipeline-service-account-token-with-a-long-name'],
+      reason: 'Create a short-lived service account token for the ingestion pipeline and store it as a new secret; the value must not pass through the model',
     };
     return { ...base, kind: k };
   }
@@ -203,6 +218,17 @@ const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
   command_pattern: i < 4 ? VARIANT_PATTERNS[i] : i % 2 ? LONG_CMD.slice(0, 120) + '*' : null,
 }));
 
+// An `exec` grant (remembered approval of a capture-only command).
+Object.assign(GRANTS[6], {
+  kind: 'exec',
+  item: { item_ref: 'vw://sesa/exec/personal/00000000-0000-0000-0000-000000000000', display_name: '(command only, no secret access)' },
+  mapping: 'SESA_EXEC=password',
+  reason: 'capture-only command',
+  status: 'active',
+  command_pattern: 'kubectl --context prod-eu-central-0042 create token *',
+  output_mode: 'masked',
+});
+
 const KINDS: AuditKind[] = ['access_allowed', 'access_denied', 'approval_requested', 'approval_granted', 'approval_denied', 'grant_revoked', 'lease_renewed'];
 const AUDIT: AuditEvent[] = Array.from({ length: 60 }, (_, i) => ({
   timestamp: new Date(Date.UTC(2026, 11, 10, 9, 0, 0) - i * 60000).toISOString(),
@@ -234,6 +260,8 @@ const SETTINGS: SettingsView = {
   policy: { max_grant_secs: 86400, allow_unlimited: false, require_reason: true, default_renew_secs: 3600, max_renew_secs: 86400, approval_timeout_secs: 300, allow_reveal: true },
   mirror: { enabled: true, on_revoke: 'status', throttle_secs: null },
   lock: { on_screen_lock: true, on_sleep: true, idle_lock_secs: 900 },
+  quick_unlock: { enabled: true, method: 'pin', lifetime_secs: 86400, max_pin_attempts: 5 },
+  device_login_timeout_secs: 300,
   autostart: false,
   gui_version: '0.0.0-mock',
   sesad_version: '0.0.0-mock',
@@ -322,7 +350,7 @@ const PLACEMENTS: AccountPlacements[] = [
       { id: 'c-fro', org_id: 'o-fin', name: 'Audit (read only)', writable: false },
     ],
   },
-  { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org' }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }] },
+  { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org' }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }, { id: 'c-w2', org_id: 'o-work', name: 'Finance', writable: false, reason: 'read-only access to this collection' }] },
 ];
 
 export function mockParams(): { view: 'approval' | 'dashboard'; kind: MockKind; page: string | null; theme: string | null } {
@@ -342,8 +370,18 @@ export class MockApi implements Api {
   private q = new URLSearchParams(location.search);
   private noop = async (): Promise<Unsubscribe> => () => {};
   connection = async (): Promise<ConnState> => ({ state: 'connected' });
+  // Account 0 unlocked (PIN not yet set -> `needs_pin`), 1 locked with a wrapped key, 2 logged out.
+  // `?qm=pin|polkit|fprint` picks the method (default pin); `?noquick` hides quick unlock.
   status = async (): Promise<AccountStatus[]> =>
-    SERVERS.accounts.map((a, i) => ({ account: a.id, instance: a.instance, status: (['unlocked', 'locked', 'logged_out'] as const)[i % 3] }));
+    SERVERS.accounts.map((a, i) => {
+      const st = (['unlocked', 'locked', 'logged_out'] as const)[i % 3];
+      const method = (this.q.get('qm') ?? 'pin') as QuickMethod;
+      const quick = this.q.has('noquick') || i > 1 ? null : { method, available: st === 'locked', needs_pin: st === 'unlocked' && method === 'pin', lifetime_secs: 86400, expires_at: null, attempts_left: this.q.has('wrongpin') ? 3 : 5 };
+      return { account: a.id, instance: a.instance, status: st, quick_unlock: quick, unlock_methods: ['password', 'device'] as UnlockMethod[] };
+    });
+  quickUnlock = async (_account: string, pin: string | null): Promise<QuickUnlockOutcome> =>
+    this.q.has('qfail') && pin === null ? { type: 'denied', message: 'authentication failed' } : this.q.has('wrongpin') && pin !== null ? { type: 'wrong_pin', attempts_left: 2 } : { type: 'unlocked' };
+  setQuickUnlock = async (): Promise<void> => {};
   listPending = async (): Promise<PendingApproval[]> =>
     this.p.view === 'approval' ? [pending(this.p.kind)] : MOCK_KINDS.map(pending);
   approvalContext = async (_id: string): Promise<ApprovalContext> => context(this.p.kind);
@@ -432,7 +470,18 @@ export class MockApi implements Api {
   accountAdd = async (_a: AccountInput): Promise<string> => 'ok';
   accountEdit = async (_a: AccountInput): Promise<string> => 'ok';
   accountRemove = async (): Promise<string> => 'ok';
-  loginStart = async (): Promise<void> => {};
+  // `?login=<account>&ls=choose|device|password|failed` replays the daemon prompts of a login.
+  private loginCb: ((e: LoginEvent) => void) | null = null;
+  loginStart = async (account: string): Promise<void> => {
+    const ls = this.q.get('ls') ?? 'password';
+    const ev = (kind: LoginEvent['kind'], extra: Partial<LoginEvent> = {}): LoginEvent => ({ account, kind, session: 'mock-session', url: null, message: null, ...extra });
+    setTimeout(() => {
+      if (ls === 'choose') this.loginCb?.(ev('choose_method', { methods: ['password', 'device'] }));
+      else if (ls === 'device') this.loginCb?.(ev('device_approval', { fingerprint: 'cherry-lagoon-anvil-meadow-spruce', timeout_secs: 300 }));
+      else if (ls === 'failed') this.loginCb?.(ev('failed', { message: 'device login denied on the other device' }));
+      else this.loginCb?.(ev('master_password'));
+    }, 0);
+  };
   loginInput = async (): Promise<void> => {};
   loginCancel = async (): Promise<void> => {};
   openUrl = async (): Promise<void> => {};
@@ -446,7 +495,17 @@ export class MockApi implements Api {
     this.mismatch = false;
   };
   inboxList = async (): Promise<InboxEntry[]> => (this.q.has('emptyinbox') ? [] : this.inbox.slice());
-  placementOptions = async (account?: string): Promise<AccountPlacements[]> => PLACEMENTS.filter((p) => !account || p.account === account);
+  // `&pl=single` (one writable collection among read-only ones) / `&pl=empty` (only read-only ones)
+  placementOptions = async (account?: string): Promise<AccountPlacements[]> => {
+    const pl = this.q.get('pl');
+    const all = pl
+      ? PLACEMENTS.map((a) => ({
+          ...a,
+          collections: a.collections.map((c) => ({ ...c, writable: pl === 'single' ? c.id === 'c-sw' : false, reason: c.id === 'c-sw' && pl === 'single' ? undefined : 'read-only access to this collection' })),
+        }))
+      : PLACEMENTS;
+    return all.filter((p) => !account || p.account === account);
+  };
   // `?placeerror` makes every placement fail (server error shown inline).
   inboxPlace = async (secretId: string, placement: Placement): Promise<PlacedItem> => {
     if (this.q.has('placeerror')) throw new Error('conflict: collection "Switches" is no longer writable for this account');
@@ -462,6 +521,11 @@ export class MockApi implements Api {
   openApproval = async (): Promise<void> => {};
   onEvent = async (_cb: unknown) => this.noop();
   onPending = async (_cb: unknown) => this.noop();
-  onLogin = async (_cb: unknown) => this.noop();
+  onLogin = async (cb: (e: LoginEvent) => void): Promise<Unsubscribe> => {
+    this.loginCb = cb;
+    return () => {
+      this.loginCb = null;
+    };
+  };
   onConnection = async (_cb: unknown) => this.noop();
 }

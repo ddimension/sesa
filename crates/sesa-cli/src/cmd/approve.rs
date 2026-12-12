@@ -65,7 +65,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         match &p.kind {
             PendingKind::Access { agent_id, .. }
             | PendingKind::PickItem { agent_id, .. }
-            | PendingKind::Multi { agent_id, .. } => agent_id.to_string(),
+            | PendingKind::Multi { agent_id, .. }
+            | PendingKind::CaptureCommand { agent_id, .. } => agent_id.to_string(),
             PendingKind::Pairing { .. } => "new, not yet paired".into(),
         }
     ));
@@ -118,6 +119,42 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             ));
             o.push_str(&format!("Renew interval: {}\n", format_secs(st.renew)));
             o.push_str("\n[a] approve   [d] deny (default)   [r] renew interval   [q] quit\n");
+        }
+        PendingKind::CaptureCommand {
+            command,
+            cwd,
+            captures,
+            reason,
+            ..
+        } => {
+            o.push_str("Request:  run a command OUTSIDE the agent's sandbox and store its output as new secrets (no secret is injected)\n");
+            o.push_str(&format!("Command:  {}\n", clean(command)));
+            o.push_str(&format!(
+                "Run in:   {}\n",
+                clean(
+                    &cwd.as_ref()
+                        .map_or_else(|| "unknown".into(), |e| e.display().to_string())
+                )
+            ));
+            o.push_str(&format!(
+                "Captures: {} ({})\n",
+                captures.len(),
+                clean(&captures.join(", "))
+            ));
+            o.push_str(&format!("Reason:   {}\n", clean(reason)));
+            o.push_str(&format!(
+                "Duration: {}   Renew interval: {}\n",
+                st.duration,
+                format_secs(st.renew)
+            ));
+            o.push_str(&format!(
+                "Command pattern: {}\n",
+                st.command_pattern
+                    .as_deref()
+                    .map_or_else(|| "(this exact command)".to_owned(), clean)
+            ));
+            o.push_str("Once approves only this run; any longer duration remembers the command pattern (an `exec` grant: never grants secret access).\n");
+            o.push_str("\n[a] approve   [d] deny (default)   [t] duration (once = this run only)   [c] command pattern   [r] renew interval   [q] quit\n");
         }
         PendingKind::Access {
             item: iref,
@@ -651,8 +688,8 @@ pub fn pattern_suggestions(command: &str) -> Vec<String> {
     v
 }
 
-fn pick_pattern(command: Option<&str>, current: Option<&str>) -> Res<Option<String>> {
-    let mut items = vec!["any command (no restriction)".to_owned()];
+fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Res<Option<String>> {
+    let mut items = vec![first.to_owned()];
     let sugg = command.map(pattern_suggestions).unwrap_or_default();
     items.extend(sugg.iter().cloned());
     items.push("custom glob...".to_owned());
@@ -687,7 +724,8 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
     let renew = match &p.kind {
         PendingKind::Access { agent_id, .. }
         | PendingKind::PickItem { agent_id, .. }
-        | PendingKind::Multi { agent_id, .. } => c
+        | PendingKind::Multi { agent_id, .. }
+        | PendingKind::CaptureCommand { agent_id, .. } => c
             .list_agents()
             .await
             .ok()
@@ -695,8 +733,14 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             .map_or(3600, |a| a.renew_interval_secs),
         PendingKind::Pairing { .. } => 3600,
     };
+    let is_capture = matches!(&p.kind, PendingKind::CaptureCommand { .. });
     let mut st = State {
-        duration: GrantDuration::For(3600),
+        // A capture-only command is approved for this run only unless the approver chooses more.
+        duration: if is_capture {
+            GrantDuration::Once
+        } else {
+            GrantDuration::For(3600)
+        },
         renew,
         mapping: None,
         output: OutputMode::Masked,
@@ -741,7 +785,8 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     Err(e) => eprintln!("{e}"),
                 }
             }
-            Key::Char('t' | 'T') if is_access && !renewing => match pick_duration() {
+            Key::Char('t' | 'T') if (is_access && !renewing) || is_capture => match pick_duration()
+            {
                 Ok(d) => st.duration = d,
                 Err(e) => eprintln!("{}", e.msg),
             },
@@ -749,14 +794,20 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                 Ok(m) => st.output = m,
                 Err(e) => eprintln!("{}", e.msg),
             },
-            Key::Char('c' | 'C') if is_access && !renewing => {
+            Key::Char('c' | 'C') if (is_access && !renewing) || is_capture => {
                 let cmd = match &p.kind {
+                    PendingKind::CaptureCommand { command, .. } => Some(command.clone()),
                     PendingKind::Access { command, .. }
                     | PendingKind::PickItem { command, .. }
                     | PendingKind::Multi { command, .. } => command.clone(),
                     PendingKind::Pairing { .. } => None,
                 };
-                match pick_pattern(cmd.as_deref(), st.command_pattern.as_deref()) {
+                let first = if is_capture {
+                    "this exact command"
+                } else {
+                    "any command (no restriction)"
+                };
+                match pick_pattern(cmd.as_deref(), st.command_pattern.as_deref(), first) {
                     Ok(v) => st.command_pattern = v,
                     Err(e) => eprintln!("{}", e.msg),
                 }
@@ -929,6 +980,10 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     }
                     send(c, d).await;
                     return Ok(Flow::Next);
+                }
+                if is_capture {
+                    d.duration = st.duration;
+                    d.command_pattern = st.command_pattern.clone();
                 }
                 if let PendingKind::Access { mode, .. } = &p.kind {
                     if !renewing {
@@ -1141,6 +1196,7 @@ mod tests {
             output_mode: OutputMode::ExitCodeOnly,
             command_pattern: cmd.map(str::to_owned),
             lease_expires_at: None,
+            kind: Default::default(),
         }
     }
 

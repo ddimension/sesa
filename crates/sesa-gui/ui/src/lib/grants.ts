@@ -36,6 +36,8 @@ export interface GrantRow {
   instance: string;
   targets: string;
   leaseExpires: string | null;
+  /** Remembered approval of capture-only commands (no item, no secret access). */
+  exec: boolean;
 }
 
 export function grantRows(grants: Grant[], agents: AgentInfo[]): GrantRow[] {
@@ -45,10 +47,11 @@ export function grantRows(grants: Grant[], agents: AgentInfo[]): GrantRow[] {
     return {
       grant: g,
       agent: a?.display_name ?? g.agent_id.slice(0, 8),
-      item: g.item.display_name,
-      ...accountOf(g.item.item_ref),
-      targets: targets(g.mapping),
+      item: g.kind === 'exec' ? 'Command approval' : g.item.display_name,
+      ...(g.kind === 'exec' ? { instance: '', account: '' } : accountOf(g.item.item_ref)),
+      targets: g.kind === 'exec' ? '' : targets(g.mapping),
       leaseExpires: a?.lease_expires_at ?? null,
+      exec: g.kind === 'exec',
     };
   });
 }

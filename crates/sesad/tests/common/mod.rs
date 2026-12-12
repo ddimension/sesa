@@ -54,6 +54,16 @@ impl H {
         factory: MockFactory,
         source: Option<Arc<dyn sesad::session_watch::EventSource>>,
     ) -> Self {
+        Self::start_opts(config_toml, factory, source, |_| {}).await
+    }
+
+    /// Like `start_src`; `tweak` may change the daemon options (quick unlock auth, ...).
+    pub async fn start_opts(
+        config_toml: &str,
+        factory: MockFactory,
+        source: Option<Arc<dyn sesad::session_watch::EventSource>>,
+        tweak: impl FnOnce(&mut DaemonOptions),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
         std::fs::write(&config_path, config_toml).unwrap();
@@ -70,6 +80,8 @@ impl H {
         opts.pairing_min_interval = Duration::ZERO;
         opts.login_timeout = Duration::from_secs(5);
         opts.session_source = source;
+        opts.quick_kdf = sesad::quick::KdfParams::light();
+        tweak(&mut opts);
         let daemon = Daemon::start(opts).await.unwrap();
         Self {
             daemon,

@@ -4,7 +4,8 @@
 
 mod auth;
 mod backend;
-mod device;
+pub mod device;
+mod device_login;
 mod generate;
 mod http;
 mod model;

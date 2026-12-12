@@ -33,6 +33,8 @@ pub struct CollInfo {
     pub name: String,
     pub org_id: Option<Uuid>,
     pub read_only: bool,
+    /// Why it is read-only (`None` when writable).
+    pub reason: Option<String>,
 }
 
 /// Lookup tables used while building items.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isFinished, onLoginEvent, startLogin, submitFailed, submitted, validTotp, waitingSession } from './login';
+import { isFinished, onLoginEvent, quickOutcome, quickSubmitted, startLogin, startQuick, submitFailed, submitted, validPin, validTotp, waitingSession } from './login';
 import type { LoginEvent } from './types';
 
 const ev = (kind: LoginEvent['kind'], extra: Partial<LoginEvent> = {}): LoginEvent => ({
@@ -54,5 +54,46 @@ describe('login dialog state machine', () => {
     expect(validTotp(' 123456 ')).toBe(true);
     expect(validTotp('12345')).toBe(false);
     expect(validTotp('12345a')).toBe(false);
+  });
+
+  it('choose method and device approval prompts carry the session', () => {
+    let s = onLoginEvent(startLogin('alice'), ev('choose_method', { session: 'c1', methods: ['password', 'device', 'bogus'] }));
+    expect(s).toEqual({ phase: 'choose_method', account: 'alice', session: 'c1', methods: ['password', 'device'] });
+    expect(waitingSession(s)).toBe('c1');
+    s = onLoginEvent(startLogin('alice'), ev('device_approval', { session: 'd1', fingerprint: 'a-b-c-d-e', timeout_secs: 120 }));
+    expect(s).toEqual({ phase: 'device_approval', account: 'alice', session: 'd1', fingerprint: 'a-b-c-d-e', timeoutSecs: 120 });
+    expect(waitingSession(s)).toBe('d1'); // closing the dialog cancels the wait
+    expect(onLoginEvent(s, ev('done')).phase).toBe('done');
+    expect(onLoginEvent(startLogin('alice'), ev('device_approval')).phase).toBe('failed');
+    expect(onLoginEvent(startLogin('alice'), ev('choose_method', { session: 'x', methods: [] })).phase).toBe('failed');
+  });
+
+  it('quick unlock outcomes', () => {
+    const q = { method: 'pin', available: true, needs_pin: false, lifetime_secs: 86400, attempts_left: 5 } as const;
+    let s = startQuick('alice', q);
+    expect(s).toMatchObject({ phase: 'quick', method: 'pin', attemptsLeft: 5, submitting: false });
+    s = quickSubmitted(s);
+    expect(s).toMatchObject({ submitting: true });
+    let r = quickOutcome(s, { type: 'wrong_pin', attempts_left: 4 });
+    expect(r.state).toMatchObject({ phase: 'quick', attemptsLeft: 4, submitting: false, message: 'Wrong PIN, 4 attempts left.' });
+    expect(r.fullLogin).toBe(false);
+    expect((quickOutcome(r.state, { type: 'wrong_pin', attempts_left: 1 }).state as { message: string }).message).toBe('Wrong PIN, 1 attempt left.');
+    r = quickOutcome(s, { type: 'denied', message: 'no match' });
+    expect(r.state).toMatchObject({ phase: 'quick', message: 'no match' });
+    expect(quickOutcome(s, { type: 'unlocked' }).state).toEqual({ phase: 'done', account: 'alice' });
+    // wiped / unavailable fall back to the full login, with a notice
+    r = quickOutcome(s, { type: 'wiped', reason: 'too many attempts' });
+    expect(r).toMatchObject({ state: { phase: 'starting', account: 'alice' }, fullLogin: true });
+    expect(r.notice).toContain('too many attempts');
+    expect(quickOutcome(s, { type: 'unavailable', message: 'x' }).fullLogin).toBe(true);
+    // the state never holds the PIN
+    expect(Object.keys(s).sort()).toEqual(['account', 'attemptsLeft', 'message', 'method', 'phase', 'submitting']);
+  });
+
+  it('validates PINs', () => {
+    expect(validPin('1234')).toBe(true);
+    expect(validPin('123')).toBe(false);
+    expect(validPin('x'.repeat(64))).toBe(true);
+    expect(validPin('x'.repeat(65))).toBe(false);
   });
 });

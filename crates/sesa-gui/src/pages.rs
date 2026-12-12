@@ -14,9 +14,14 @@ use serde::Serialize;
 use sesa_client::config_edit::{ConfigFile, reload_daemon};
 use sesa_client::conntest::{self, Probe};
 use sesa_client::profile::{self, Profile};
-use sesa_client::proto::{ListedItem, LoginPromptKind, PROTOCOL_VERSION, SecretValue};
+use sesa_client::proto::{
+    ListedItem, LoginPromptKind, PROTOCOL_VERSION, QuickUnlockOutcome, SecretValue,
+};
 use sesa_client::{LoginStream, Resolved};
-use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, LockConfig, MirrorConfig};
+use sesa_core::config::{
+    AccountConfig, AuthMethod, InstanceConfig, LockConfig, MirrorConfig, QuickMethod,
+    QuickUnlockConfig, UnlockMethod,
+};
 use sesa_core::duration::check_renew;
 use sesa_core::ids::{AccountId, AgentId};
 use sesa_core::item_ref::{ItemKey, ItemRef, ItemRefInput};
@@ -329,11 +334,18 @@ pub async fn account_remove(core: Ctx<'_>, id: String) -> Res<String> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoginEvent {
     pub account: String,
-    /// `master_password`, `totp`, `open_browser`, `done` or `failed`.
+    /// `master_password`, `totp`, `open_browser`, `choose_method`, `device_approval`, `done` or
+    /// `failed`.
     pub kind: &'static str,
     pub session: Option<String>,
     pub url: Option<String>,
     pub message: Option<String>,
+    /// `choose_method`: the allowed unlock methods (`password`, `device`).
+    pub methods: Option<Vec<String>>,
+    /// `device_approval`: fingerprint phrase to compare on the other device.
+    pub fingerprint: Option<String>,
+    /// `device_approval`: how long the daemon waits for the other device.
+    pub timeout_secs: Option<u64>,
 }
 
 impl LoginEvent {
@@ -344,6 +356,9 @@ impl LoginEvent {
             session: None,
             url: None,
             message: None,
+            methods: None,
+            fingerprint: None,
+            timeout_secs: None,
         }
     }
     fn failed(account: &str, message: String) -> Self {
@@ -397,8 +412,33 @@ pub async fn run_login(
             Ok(x) => x,
             Err(e) => return emit(LoginEvent::failed(&account, e.to_string())),
         };
+        let mut methods = None;
         let ask = match kind {
             LoginPromptKind::MasterPassword => Some("master_password"),
+            LoginPromptKind::ChooseMethod { methods: m } => {
+                methods = Some(
+                    m.iter()
+                        .map(|m| match m {
+                            UnlockMethod::Password => "password".to_owned(),
+                            UnlockMethod::Device => "device".to_owned(),
+                        })
+                        .collect(),
+                );
+                Some("choose_method")
+            }
+            LoginPromptKind::DeviceApproval {
+                fingerprint,
+                timeout_secs,
+            } => {
+                // No input expected: the next prompt is `done` or `failed`. The session lets the
+                // dialog cancel the wait.
+                let mut ev = LoginEvent::new(&account, "device_approval");
+                ev.session = Some(session.to_string());
+                ev.fingerprint = Some(fingerprint);
+                ev.timeout_secs = Some(timeout_secs);
+                emit(ev);
+                None
+            }
             LoginPromptKind::Totp => Some("totp"),
             LoginPromptKind::OpenBrowser { url } => {
                 open_url_best_effort(&url);
@@ -417,6 +457,7 @@ pub async fn run_login(
         logins.put(session, tx);
         let mut ev = LoginEvent::new(&account, kind);
         ev.session = Some(session.to_string());
+        ev.methods = methods;
         emit(ev);
         match tokio::time::timeout(LOGIN_INPUT_TIMEOUT, rx).await {
             Ok(Ok(value)) => {
@@ -457,10 +498,56 @@ pub fn login_input(logins: State<'_, Arc<Logins>>, session: Uuid, value: String)
     logins.answer(session, SecretValue::new(value))
 }
 
-/// Abandons a prompt (dialog closed): the login task ends with "login cancelled".
+/// Abandons a prompt (dialog closed): the login task ends with "login cancelled". Also tells the
+/// daemon to stop waiting for the other device ("login with device").
 #[tauri::command]
-pub fn login_cancel(logins: State<'_, Arc<Logins>>, session: Uuid) {
+pub async fn login_cancel(core: Ctx<'_>, logins: State<'_, Arc<Logins>>, session: Uuid) -> Res<()> {
     drop(logins.take(session));
+    if let Ok(c) = core.client() {
+        let _ = c.login_cancel(session).await;
+    }
+    Ok(())
+}
+
+/// Quick unlock of a locked account (PIN, or polkit / fingerprint when `pin` is `None`). The
+/// PIN is wrapped into a zeroizing value at once; the answer carries no key material.
+#[tauri::command]
+pub async fn quick_unlock(
+    core: Ctx<'_>,
+    account: AccountId,
+    pin: Option<String>,
+) -> Res<QuickUnlockOutcome> {
+    core.client()?
+        .quick_unlock(account, pin.map(SecretValue::new))
+        .await
+        .map_err(err)
+}
+
+/// Enables/disables quick unlock, changes method or lifetime; a `pin` wraps the key now.
+#[tauri::command]
+pub async fn set_quick_unlock(
+    core: Ctx<'_>,
+    account: AccountId,
+    enable: bool,
+    method: Option<String>,
+    pin: Option<String>,
+    lifetime_secs: Option<u64>,
+) -> Res<()> {
+    let method = method
+        .as_deref()
+        .map(str::parse::<QuickMethod>)
+        .transpose()
+        .map_err(err)?;
+    core.client()?
+        .set_quick_unlock(
+            account,
+            enable,
+            method,
+            pin.map(SecretValue::new),
+            lifetime_secs,
+        )
+        .await
+        .map_err(err)
 }
 
 /// Opens an http(s) URL in the system browser (`xdg-open` / `open`).
@@ -564,6 +651,8 @@ pub struct SettingsView {
     pub policy: Policy,
     pub mirror: MirrorConfig,
     pub lock: LockConfig,
+    pub quick_unlock: QuickUnlockConfig,
+    pub device_login_timeout_secs: u64,
     pub autostart: bool,
     pub gui_version: &'static str,
     pub sesad_version: Option<String>,
@@ -596,6 +685,8 @@ pub fn settings_info(core: Ctx) -> SettingsView {
         policy: config.policy,
         mirror: config.mirror,
         lock: config.lock,
+        quick_unlock: config.quick_unlock,
+        device_login_timeout_secs: config.device_login_timeout_secs,
         autostart: autostart_get(),
         gui_version: env!("CARGO_PKG_VERSION"),
         sesad_version: sesad_version(),

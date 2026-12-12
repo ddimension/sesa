@@ -1,0 +1,749 @@
+//! Quick unlock (ADR 0010): after a lock the decrypted user key is kept in memory, wrapped, and
+//! released by a PIN or by polkit / fingerprint authentication. Everything else (SDK keys,
+//! item cache) is dropped by the backend as before.
+//!
+//! * PIN: key = Argon2id(PIN, random salt); the user key is sealed with XChaCha20-Poly1305
+//!   (AAD = account id). The PIN and the derived key are never stored; without the PIN the blob
+//!   is useless, an attacker with a memory dump can only guess PINs offline (memory-hard KDF).
+//! * polkit / fprint: the user key is sealed with a random key that lives next to the blob in
+//!   `mlock`ed, zeroized memory. This only keeps casual access away; root or a memory dump of
+//!   the same user recovers the key (see the threat model).
+//! * Limits: `max_pin_attempts` failures wipe the blob, `lifetime_secs` after the last *full*
+//!   unlock the blob is wiped, a daemon restart loses everything (nothing is written to disk
+//!   except the settings in `quick-unlock.json`).
+
+#![allow(unsafe_code)] // mlock/munlock of key buffers
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use async_trait::async_trait;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chrono::{DateTime, Utc};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+use sesa_backend::BackendStatus;
+use sesa_core::config::QuickMethod;
+use sesa_core::ids::AccountId;
+use sesa_core::model::AuditKind;
+use sesa_ipc::proto::{ErrorCode, Event, QuickUnlockInfo, QuickUnlockOutcome, Response};
+use tokio::sync::Mutex;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{Inner, bad, err};
+
+/// polkit action id checked for [`QuickMethod::Polkit`] (shipped in `assets/polkit/`).
+pub const POLKIT_ACTION: &str = "org.sesa.quick-unlock";
+const SETTINGS_FILE: &str = "quick-unlock.json";
+/// Accepted PIN length (characters).
+pub const PIN_LEN: std::ops::RangeInclusive<usize> = 4..=64;
+
+/// Argon2id parameters for the PIN key. Defaults: 64 MiB, 3 passes, 1 lane (about 100-200 ms;
+/// above the OWASP minimum of 19 MiB / 2 passes). Tests use cheaper values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KdfParams {
+    pub m_kib: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl Default for KdfParams {
+    fn default() -> Self {
+        Self {
+            m_kib: 64 * 1024,
+            t: 3,
+            p: 1,
+        }
+    }
+}
+
+impl KdfParams {
+    /// Cheap parameters for tests.
+    pub fn light() -> Self {
+        Self {
+            m_kib: 8,
+            t: 1,
+            p: 1,
+        }
+    }
+
+    fn derive(&self, pin: &[u8], salt: &[u8]) -> Result<LockedKey, String> {
+        let params =
+            Params::new(self.m_kib, self.t, self.p, Some(32)).map_err(|e| e.to_string())?;
+        let a = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+        let mut k = LockedKey::zeroed();
+        a.hash_password_into(pin, salt, &mut k.bytes[..])
+            .map_err(|e| e.to_string())?;
+        Ok(k)
+    }
+}
+
+/// 32 key bytes in `mlock`ed memory (best effort), zeroized on drop.
+pub struct LockedKey {
+    bytes: Box<[u8; 32]>,
+    locked: bool,
+}
+
+impl LockedKey {
+    fn zeroed() -> Self {
+        let bytes = Box::new([0u8; 32]);
+        // SAFETY: the pointer/len describe the live heap allocation owned by `bytes`.
+        let rc = unsafe { libc::mlock(bytes.as_ptr().cast(), bytes.len()) };
+        if rc != 0 {
+            tracing::debug!(
+                "mlock of a quick-unlock key failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Self {
+            bytes,
+            locked: rc == 0,
+        }
+    }
+
+    fn random() -> Self {
+        let mut k = Self::zeroed();
+        rand::fill(&mut k.bytes[..]);
+        k
+    }
+}
+
+impl Drop for LockedKey {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+        if self.locked {
+            // SAFETY: same allocation as in `zeroed`.
+            unsafe { libc::munlock(self.bytes.as_ptr().cast(), self.bytes.len()) };
+        }
+    }
+}
+
+/// A sealed user key.
+struct Sealed {
+    salt: [u8; 16],
+    nonce: [u8; 24],
+    ct: Vec<u8>,
+}
+
+fn seal(key: &LockedKey, plain: &[u8], aad: &[u8], salt: [u8; 16]) -> Result<Sealed, String> {
+    let mut nonce = [0u8; 24];
+    rand::fill(&mut nonce[..]);
+    let cipher = XChaCha20Poly1305::new_from_slice(&key.bytes[..]).expect("32-byte key");
+    let ct = cipher
+        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad })
+        .map_err(|_| "seal failed".to_owned())?;
+    Ok(Sealed { salt, nonce, ct })
+}
+
+fn open(key: &LockedKey, s: &Sealed, aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let cipher = XChaCha20Poly1305::new_from_slice(&key.bytes[..]).expect("32-byte key");
+    cipher
+        .decrypt(&XNonce::from(s.nonce), Payload { msg: &s.ct, aad })
+        .ok()
+        .map(Zeroizing::new)
+}
+
+/// Why a polkit / fingerprint authentication did not succeed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AuthFail {
+    /// The user failed or dismissed the authentication.
+    Denied(String),
+    /// The mechanism cannot be used on this system.
+    Unavailable(String),
+}
+
+/// Authentication that releases a keyless quick unlock (polkit / fingerprint).
+#[async_trait]
+pub trait QuickAuth: Send + Sync {
+    /// Whether `method` can work on this system (checked when enabling).
+    fn check_available(&self, method: QuickMethod) -> Result<(), String>;
+    async fn authenticate(&self, method: QuickMethod, account: &AccountId) -> Result<(), AuthFail>;
+}
+
+/// `pkcheck` (polkit) and `fprintd-verify` (fprintd). Programs can be overridden with
+/// `SESA_PKCHECK` / `SESA_FPRINTD_VERIFY` (tests, unusual installs).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemAuth;
+
+fn program(env: &str, default: &str) -> String {
+    std::env::var(env).unwrap_or_else(|_| default.to_owned())
+}
+
+fn in_path(prog: &str) -> bool {
+    if prog.contains('/') {
+        return Path::new(prog).exists();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+}
+
+#[async_trait]
+impl QuickAuth for SystemAuth {
+    fn check_available(&self, method: QuickMethod) -> Result<(), String> {
+        match method {
+            QuickMethod::Pin => Ok(()),
+            QuickMethod::Polkit => {
+                let p = program("SESA_PKCHECK", "pkcheck");
+                if in_path(&p) {
+                    Ok(())
+                } else {
+                    Err("`pkcheck` (polkit) is not installed".into())
+                }
+            }
+            QuickMethod::Fprint => {
+                let p = program("SESA_FPRINTD_VERIFY", "fprintd-verify");
+                if in_path(&p) {
+                    Ok(())
+                } else {
+                    Err("`fprintd-verify` (fprintd) is not installed".into())
+                }
+            }
+        }
+    }
+
+    async fn authenticate(
+        &self,
+        method: QuickMethod,
+        _account: &AccountId,
+    ) -> Result<(), AuthFail> {
+        let mut cmd = match method {
+            QuickMethod::Pin => return Err(AuthFail::Unavailable("not a keyless method".into())),
+            QuickMethod::Polkit => {
+                let mut c = tokio::process::Command::new(program("SESA_PKCHECK", "pkcheck"));
+                c.args([
+                    "--action-id",
+                    POLKIT_ACTION,
+                    "--process",
+                    &std::process::id().to_string(),
+                    "--allow-user-interaction",
+                ]);
+                c
+            }
+            QuickMethod::Fprint => {
+                tokio::process::Command::new(program("SESA_FPRINTD_VERIFY", "fprintd-verify"))
+            }
+        };
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let child = cmd.spawn().map_err(|e| {
+            AuthFail::Unavailable(format!("cannot run the authentication helper: {e}"))
+        })?;
+        match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
+            .await
+        {
+            Ok(Ok(o)) if o.status.success() => Ok(()),
+            Ok(Ok(o)) => match (method, o.status.code()) {
+                // pkcheck: 1 = not authorized, 2 = dismissed; 3 = error (e.g. no agent)
+                (QuickMethod::Polkit, Some(1 | 2)) | (QuickMethod::Fprint, _) => {
+                    Err(AuthFail::Denied("authentication failed".into()))
+                }
+                (_, c) => Err(AuthFail::Unavailable(format!(
+                    "authentication helper failed (exit {})",
+                    c.map_or_else(|| "signal".into(), |c| c.to_string())
+                ))),
+            },
+            Ok(Err(e)) => Err(AuthFail::Unavailable(e.to_string())),
+            Err(_) => Err(AuthFail::Denied("authentication timed out".into())),
+        }
+    }
+}
+
+/// Persisted per-account overrides of the configuration (set via `set_quick_unlock`).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Settings {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    method: Option<QuickMethod>,
+    #[serde(default)]
+    lifetime_secs: Option<u64>,
+}
+
+struct Slot {
+    method: QuickMethod,
+    sealed: Sealed,
+    /// Random sealing key of the keyless methods.
+    key: Option<LockedKey>,
+    attempts: u32,
+}
+
+#[derive(Default)]
+struct Data {
+    slots: HashMap<AccountId, Slot>,
+    full_unlock: HashMap<AccountId, DateTime<Utc>>,
+    settings: HashMap<AccountId, Settings>,
+}
+
+/// Quick unlock state of the daemon.
+pub struct QuickState {
+    data: Mutex<Data>,
+    path: PathBuf,
+    pub(crate) auth: Arc<dyn QuickAuth>,
+    kdf: KdfParams,
+}
+
+/// Effective settings of an account (config + overrides).
+struct Effective {
+    method: QuickMethod,
+    lifetime_secs: u64,
+    max_attempts: u32,
+}
+
+impl QuickState {
+    pub fn load(state_dir: &Path, auth: Arc<dyn QuickAuth>, kdf: KdfParams) -> Self {
+        let path = state_dir.join(SETTINGS_FILE);
+        let settings = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Self {
+            data: Mutex::new(Data {
+                settings,
+                ..Data::default()
+            }),
+            path,
+            auth,
+            kdf,
+        }
+    }
+
+    fn save(&self, d: &Data) {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let Ok(bytes) = serde_json::to_vec_pretty(&d.settings) else {
+            return;
+        };
+        let tmp = self.path.with_extension("json.tmp");
+        let res = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(&bytes))
+            .and_then(|()| std::fs::rename(&tmp, &self.path));
+        if let Err(e) = res {
+            tracing::warn!("cannot save quick unlock settings: {e}");
+        }
+    }
+
+    /// Forgets everything of an account (account removed from the configuration).
+    pub async fn forget(&self, account: &AccountId) {
+        let mut d = self.data.lock().await;
+        d.slots.remove(account);
+        d.full_unlock.remove(account);
+    }
+}
+
+fn aad(account: &AccountId) -> Vec<u8> {
+    format!("sesa-quick-unlock:{account}").into_bytes()
+}
+
+impl Inner {
+    /// Settings of an account if quick unlock is enabled for it.
+    fn quick_effective(&self, d: &Data, account: &AccountId) -> Option<Effective> {
+        let cfg = self.cfg();
+        let acct = cfg.accounts.iter().find(|a| &a.id == account)?;
+        let st = d.settings.get(account);
+        let enabled = st
+            .and_then(|s| s.enabled)
+            .or(acct.quick_unlock)
+            .unwrap_or(cfg.quick_unlock.enabled);
+        enabled.then(|| Effective {
+            method: st.and_then(|s| s.method).unwrap_or(cfg.quick_unlock.method),
+            lifetime_secs: st
+                .and_then(|s| s.lifetime_secs)
+                .unwrap_or(cfg.quick_unlock.lifetime_secs),
+            max_attempts: cfg.quick_unlock.max_pin_attempts,
+        })
+    }
+
+    fn lifetime_end(d: &Data, account: &AccountId, eff: &Effective) -> Option<DateTime<Utc>> {
+        d.full_unlock.get(account).map(|t| {
+            *t + chrono::Duration::seconds(i64::try_from(eff.lifetime_secs).unwrap_or(i64::MAX / 2))
+        })
+    }
+
+    /// Quick unlock state for `Status` (None = disabled).
+    pub(crate) async fn quick_info(&self, account: &AccountId) -> Option<QuickUnlockInfo> {
+        let d = self.quick.data.lock().await;
+        let eff = self.quick_effective(&d, account)?;
+        let slot = d.slots.get(account);
+        let end = Self::lifetime_end(&d, account, &eff);
+        let live = slot.is_some() && end.is_none_or(|e| self.clock.now() < e);
+        Some(QuickUnlockInfo {
+            method: eff.method,
+            available: live,
+            needs_pin: eff.method == QuickMethod::Pin && slot.is_none(),
+            lifetime_secs: eff.lifetime_secs,
+            expires_at: if slot.is_some() { end } else { None },
+            attempts_left: eff
+                .max_attempts
+                .saturating_sub(slot.map_or(0, |s| s.attempts)),
+        })
+    }
+
+    /// A full unlock succeeded: restarts the lifetime and the attempt counter.
+    pub(crate) async fn quick_full_unlock(&self, account: &AccountId) {
+        let mut d = self.quick.data.lock().await;
+        d.full_unlock.insert(account.clone(), self.clock.now());
+        if let Some(s) = d.slots.get_mut(account) {
+            s.attempts = 0;
+        }
+    }
+
+    /// Called before an account is locked: arms the keyless methods (fresh random key).
+    pub(crate) async fn quick_before_lock(
+        &self,
+        account: &AccountId,
+        backend: &dyn sesa_backend::VaultBackend,
+    ) {
+        let mut d = self.quick.data.lock().await;
+        let Some(eff) = self.quick_effective(&d, account) else {
+            d.slots.remove(account);
+            return;
+        };
+        if eff.method == QuickMethod::Pin {
+            return; // armed when the PIN was set; stays across the lock
+        }
+        let Ok(user_key) = backend.export_user_key().await else {
+            return;
+        };
+        let key = LockedKey::random();
+        match seal(
+            &key,
+            user_key.expose_secret().as_bytes(),
+            &aad(account),
+            [0; 16],
+        ) {
+            Ok(sealed) => {
+                d.full_unlock
+                    .entry(account.clone())
+                    .or_insert_with(|| self.clock.now());
+                d.slots.insert(
+                    account.clone(),
+                    Slot {
+                        method: eff.method,
+                        sealed,
+                        key: Some(key),
+                        attempts: 0,
+                    },
+                );
+            }
+            Err(e) => tracing::warn!(%account, "quick unlock not armed: {e}"),
+        }
+    }
+
+    /// Drops the wrapped key of an account.
+    pub(crate) async fn quick_wipe(&self, account: &AccountId, reason: &str) {
+        let had = self.quick.data.lock().await.slots.remove(account).is_some();
+        if had {
+            tracing::info!(%account, "quick unlock wiped: {reason}");
+            let mut ev = self.ev(AuditKind::Locked);
+            ev.detail = Some(format!("account={account} quick-unlock wiped: {reason}"));
+            self.audit.record(ev);
+        }
+    }
+
+    /// `SetQuickUnlock`: enable/disable, method, lifetime, PIN (account must be unlocked to
+    /// set a PIN).
+    pub(crate) async fn set_quick_unlock(
+        &self,
+        account: AccountId,
+        enable: bool,
+        method: Option<QuickMethod>,
+        pin: Option<SecretString>,
+        lifetime_secs: Option<u64>,
+    ) -> Response {
+        let Some(entry) = self.accounts.get(&account) else {
+            return err(
+                ErrorCode::NotFound,
+                format!("account `{account}` is not configured"),
+            );
+        };
+        if !entry.backend.capabilities().quick_unlock {
+            return err(ErrorCode::Unsupported, "this backend has no quick unlock");
+        }
+        if lifetime_secs == Some(0) {
+            return bad("the lifetime must be greater than 0");
+        }
+        let mut d = self.quick.data.lock().await;
+        let st = d.settings.entry(account.clone()).or_default();
+        if let Some(m) = method {
+            st.method = Some(m);
+        }
+        if let Some(l) = lifetime_secs {
+            st.lifetime_secs = Some(l);
+        }
+        st.enabled = Some(enable);
+        if !enable {
+            d.slots.remove(&account);
+            self.quick.save(&d);
+            self.audit_quick(&account, "disabled");
+            return Response::Ok;
+        }
+        let Some(eff) = self.quick_effective(&d, &account) else {
+            return bad("quick unlock is not enabled");
+        };
+        if let Err(m) = self.quick.auth.check_available(eff.method) {
+            // roll back: do not leave an unusable method enabled
+            if let Some(s) = d.settings.get_mut(&account) {
+                s.enabled = Some(false);
+            }
+            return err(ErrorCode::Unsupported, m);
+        }
+        // method changed or key material invalid: start over
+        if d.slots
+            .get(&account)
+            .is_some_and(|s| s.method != eff.method)
+        {
+            d.slots.remove(&account);
+        }
+        if eff.method == QuickMethod::Pin
+            && let Some(pin) = pin
+        {
+            let n = pin.expose_secret().chars().count();
+            if !PIN_LEN.contains(&n) {
+                return bad(format!(
+                    "the PIN must have {} to {} characters",
+                    PIN_LEN.start(),
+                    PIN_LEN.end()
+                ));
+            }
+            if entry.backend.status().await != BackendStatus::Unlocked {
+                return err(ErrorCode::Locked, "unlock the account before setting a PIN");
+            }
+            let user_key = match entry.backend.export_user_key().await {
+                Ok(k) => k,
+                Err(e) => return err(ErrorCode::Internal, e.to_string()),
+            };
+            let mut salt = [0u8; 16];
+            rand::fill(&mut salt[..]);
+            let kdf = self.quick.kdf;
+            let pin_bytes = Zeroizing::new(pin.expose_secret().as_bytes().to_vec());
+            let key = match tokio::task::spawn_blocking(move || kdf.derive(&pin_bytes, &salt)).await
+            {
+                Ok(Ok(k)) => k,
+                _ => return err(ErrorCode::Internal, "key derivation failed"),
+            };
+            match seal(
+                &key,
+                user_key.expose_secret().as_bytes(),
+                &aad(&account),
+                salt,
+            ) {
+                Ok(sealed) => {
+                    d.full_unlock
+                        .entry(account.clone())
+                        .or_insert_with(|| self.clock.now());
+                    d.slots.insert(
+                        account.clone(),
+                        Slot {
+                            method: QuickMethod::Pin,
+                            sealed,
+                            key: None,
+                            attempts: 0,
+                        },
+                    );
+                }
+                Err(e) => return err(ErrorCode::Internal, e),
+            }
+        }
+        self.quick.save(&d);
+        self.audit_quick(&account, &format!("enabled method={}", eff.method.as_str()));
+        Response::Ok
+    }
+
+    fn audit_quick(&self, account: &AccountId, what: &str) {
+        let mut ev = self.ev(AuditKind::Unlocked);
+        ev.detail = Some(format!("account={account} quick-unlock {what}"));
+        self.audit.record(ev);
+    }
+
+    /// `QuickUnlock`.
+    pub(crate) async fn quick_unlock(
+        &self,
+        account: AccountId,
+        pin: Option<SecretString>,
+    ) -> Response {
+        use QuickUnlockOutcome as O;
+        let out = |o| Response::QuickUnlock { outcome: o };
+        let Some(entry) = self.accounts.get(&account) else {
+            return err(
+                ErrorCode::NotFound,
+                format!("account `{account}` is not configured"),
+            );
+        };
+        let mut d = self.quick.data.lock().await;
+        let Some(eff) = self.quick_effective(&d, &account) else {
+            return out(O::Unavailable {
+                message: "quick unlock is not enabled for this account".into(),
+            });
+        };
+        match entry.backend.status().await {
+            BackendStatus::Unlocked => return out(O::Unlocked),
+            BackendStatus::LoggedOut => {
+                d.slots.remove(&account);
+                return out(O::Wiped {
+                    reason: "the login session is gone; unlock with the full login".into(),
+                });
+            }
+            BackendStatus::Locked => {}
+        }
+        if !d.slots.contains_key(&account) {
+            return out(O::Unavailable {
+                message: if eff.method == QuickMethod::Pin {
+                    "no PIN is armed; unlock with the full login and set the PIN".into()
+                } else {
+                    "quick unlock is not armed; unlock with the full login".into()
+                },
+            });
+        }
+        if Self::lifetime_end(&d, &account, &eff).is_some_and(|e| self.clock.now() >= e) {
+            drop(d);
+            self.quick_wipe(&account, "lifetime over").await;
+            return out(O::Wiped {
+                reason: "the quick unlock lifetime is over; unlock with the full login".into(),
+            });
+        }
+        // Release the sealing key.
+        let slot_method = d
+            .slots
+            .get(&account)
+            .map(|s| s.method)
+            .unwrap_or(eff.method);
+        let derived: Option<LockedKey> = match slot_method {
+            QuickMethod::Pin => {
+                let Some(pin) = pin else {
+                    return bad("a PIN is required");
+                };
+                let salt = d
+                    .slots
+                    .get(&account)
+                    .map(|s| s.sealed.salt)
+                    .unwrap_or([0; 16]);
+                let kdf = self.quick.kdf;
+                let pin_bytes = Zeroizing::new(pin.expose_secret().as_bytes().to_vec());
+                match tokio::task::spawn_blocking(move || kdf.derive(&pin_bytes, &salt)).await {
+                    Ok(Ok(k)) => Some(k),
+                    _ => return err(ErrorCode::Internal, "key derivation failed"),
+                }
+            }
+            m => {
+                if let Err(f) = self.quick.auth.authenticate(m, &account).await {
+                    return match f {
+                        AuthFail::Denied(message) => {
+                            let slot = d.slots.get_mut(&account);
+                            let wiped = slot.is_some_and(|s| {
+                                s.attempts += 1;
+                                s.attempts >= eff.max_attempts
+                            });
+                            drop(d);
+                            if wiped {
+                                self.quick_wipe(&account, "too many failed attempts").await;
+                                return out(O::Wiped {
+                                    reason: "too many failed attempts; unlock with the full login"
+                                        .into(),
+                                });
+                            }
+                            out(O::Denied { message })
+                        }
+                        AuthFail::Unavailable(message) => out(O::Unavailable { message }),
+                    };
+                }
+                None
+            }
+        };
+        let Some(slot) = d.slots.get_mut(&account) else {
+            return out(O::Unavailable {
+                message: "quick unlock was wiped meanwhile".into(),
+            });
+        };
+        let key_ref = derived.as_ref().or(slot.key.as_ref());
+        let plain = key_ref.and_then(|k| open(k, &slot.sealed, &aad(&account)));
+        let Some(plain) = plain else {
+            slot.attempts += 1;
+            let left = eff.max_attempts.saturating_sub(slot.attempts);
+            if left == 0 {
+                drop(d);
+                self.quick_wipe(&account, "too many failed PIN attempts")
+                    .await;
+                return out(O::Wiped {
+                    reason: "too many failed PIN attempts; unlock with the full login".into(),
+                });
+            }
+            return out(O::WrongPin {
+                attempts_left: left,
+            });
+        };
+        let Ok(text) = String::from_utf8(plain.to_vec()) else {
+            return err(ErrorCode::Internal, "corrupt quick unlock key");
+        };
+        let key = SecretString::from(text);
+        match entry.backend.unlock_with_user_key(&key).await {
+            Ok(()) => {
+                if let Some(s) = d.slots.get_mut(&account) {
+                    s.attempts = 0;
+                }
+                drop(d);
+                let mut ev = self.ev(AuditKind::Unlocked);
+                ev.detail = Some(format!(
+                    "account={account} method=quick-{}",
+                    slot_method.as_str()
+                ));
+                self.audit.record(ev);
+                let _ = self.events.send(Event::LockStateChanged {
+                    account,
+                    status: entry.backend.status().await,
+                });
+                out(O::Unlocked)
+            }
+            Err(sesa_backend::BackendError::Auth(m)) => {
+                drop(d);
+                self.quick_wipe(&account, "session no longer valid").await;
+                out(O::Wiped {
+                    reason: format!("{m}; unlock with the full login"),
+                })
+            }
+            Err(e) => err(ErrorCode::Internal, e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seal_roundtrip_and_tamper() {
+        let k = LockedKey::random();
+        let s = seal(&k, b"user-key-b64", b"aad", [1; 16]).unwrap();
+        assert_eq!(&**open(&k, &s, b"aad").unwrap(), b"user-key-b64");
+        assert!(open(&k, &s, b"other").is_none(), "AAD is bound");
+        assert!(open(&LockedKey::random(), &s, b"aad").is_none());
+        let mut t = Sealed {
+            salt: s.salt,
+            nonce: s.nonce,
+            ct: s.ct.clone(),
+        };
+        t.ct[0] ^= 1;
+        assert!(open(&k, &t, b"aad").is_none());
+    }
+
+    #[test]
+    fn pin_key_depends_on_pin_and_salt() {
+        let p = KdfParams::light();
+        let a = p.derive(b"1234", &[1; 16]).unwrap();
+        let b = p.derive(b"1234", &[1; 16]).unwrap();
+        let c = p.derive(b"1235", &[1; 16]).unwrap();
+        let d = p.derive(b"1234", &[2; 16]).unwrap();
+        assert_eq!(a.bytes, b.bytes);
+        assert_ne!(a.bytes, c.bytes);
+        assert_ne!(a.bytes, d.bytes);
+    }
+}

@@ -36,6 +36,18 @@ pub struct AccessArgs {
     pub renders: Vec<String>,
 }
 
+/// Parameters of [`Inner::capture_command`].
+pub struct CaptureArgs {
+    pub command: String,
+    pub cwd: Option<std::path::PathBuf>,
+    pub captures: Vec<String>,
+    pub reason: String,
+    pub wait: bool,
+}
+
+/// Longest accepted command line of a capture-only approval.
+const MAX_CAPTURE_COMMAND: usize = 8192;
+
 /// Limits the render template names shown to the approver and written to the audit log:
 /// at most 16 names of at most 128 printable characters.
 pub(crate) fn clean_renders(r: Vec<String>) -> Vec<String> {
@@ -384,6 +396,73 @@ impl Inner {
         }
     }
 
+    /// Capture-only run (no secret injected): allowed by a live `exec` grant whose command
+    /// pattern matches, else approved by a human (once or remembered as an `exec` grant).
+    pub async fn capture_command(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        mut a: CaptureArgs,
+    ) -> Response {
+        a.command = a.command.trim().to_owned();
+        if a.command.is_empty() || a.command.len() > MAX_CAPTURE_COMMAND {
+            return bad("the command must be non-empty and at most 8 KiB");
+        }
+        if a.command.contains('\0') {
+            return bad("invalid command");
+        }
+        a.reason = a.reason.trim().to_owned();
+        if self.cfg().policy.require_reason && a.reason.is_empty() {
+            return bad("a reason is required");
+        }
+        a.captures = clean_renders(std::mem::take(&mut a.captures));
+        let wait = a.wait;
+        let op = self.op_lock.lock().await;
+        let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
+            return err(ErrorCode::Unauthorized, "agent no longer registered");
+        };
+        let now = self.clock.now();
+        let in_project = agent
+            .project
+            .as_ref()
+            .is_none_or(|p| caller.cwd.as_ref().is_some_and(|c| c.starts_with(p)));
+        if now < agent.lease_expires_at && in_project && agent.bindings.matches(caller) {
+            let grants = self.store.grants_for_agent(agent_id).unwrap_or_default();
+            let covering = grants.into_iter().find(|g| {
+                g.kind == sesa_core::model::GrantKind::Exec
+                    && crate::store::is_live(g, now)
+                    && g.bindings.matches(caller)
+                    && g.command_pattern
+                        .as_deref()
+                        .is_some_and(|p| sesa_core::model::glob_match(p, &a.command))
+            });
+            if let Some(mut g) = covering {
+                g.uses += 1;
+                g.last_access_at = Some(now);
+                if let Err(e) = self.store.put_grant(&g) {
+                    return internal(&e);
+                }
+                let mut ev = self.ev(AuditKind::AccessAllowed);
+                ev.agent_id = Some(agent_id);
+                ev.grant_id = Some(g.id);
+                ev.caller = Some(caller.summary());
+                ev.detail = Some(format!(
+                    "capture_command (exec grant) captures={}",
+                    a.captures.len()
+                ));
+                self.audit.record(ev);
+                return Response::Ok;
+            }
+        }
+        drop(op);
+        let id = self.submit_capture_command(agent_id, caller, &agent.display_name, a);
+        if wait {
+            self.finish_access(agent_id, id).await
+        } else {
+            Response::AccessPending { request_id: id }
+        }
+    }
+
     /// Access by grant handle: exactly that grant (its item, mapping, pattern and output mode)
     /// or a machine-readable rejection.
     async fn access_by_handle(
@@ -401,7 +480,7 @@ impl Inner {
             .grant(gid)
             .ok()
             .flatten()
-            .filter(|g| g.agent_id == agent_id);
+            .filter(|g| g.agent_id == agent_id && g.kind.is_secret());
         let Some(grant) = grant else {
             self.audit_denied(agent_id, caller, None, "unknown grant");
             return rejected(GrantRejection::UnknownGrant);
@@ -428,7 +507,7 @@ impl Inner {
             .grant(gid)
             .ok()
             .flatten()
-            .filter(|g| g.agent_id == agent_id)
+            .filter(|g| g.agent_id == agent_id && g.kind.is_secret())
         else {
             return rejected(GrantRejection::UnknownGrant);
         };
@@ -732,6 +811,7 @@ impl Inner {
             output_mode: n.output_mode.unwrap_or_default(),
             command_pattern: pattern,
             secret_id: None,
+            kind: sesa_core::model::GrantKind::Secret,
         };
         if let Err(e) = self.store.put_grant(&grant) {
             return internal(&e);
@@ -1049,6 +1129,9 @@ impl Inner {
             }
         }
         let mut changed: Vec<&str> = Vec::new();
+        if g.kind == sesa_core::model::GrantKind::Exec && ch.mapping.is_some() {
+            return bad("an exec grant has no mapping; it only holds a command pattern");
+        }
         if let Some(m) = &ch.mapping {
             let Some(entry) = self.accounts.get(&g.item.item_ref.account) else {
                 return bad("the account of this grant is not configured");

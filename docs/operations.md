@@ -145,3 +145,11 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad
 ```
 
 The unit needs `sesad` in `~/bin` (see `scripts/install.sh`). systemd is optional since P2.8: with the unit running, the socket answers and clients never autostart a second daemon (set `autostart_daemon = false` if you want a failing unit to be visible instead of being replaced by an autostarted one). A daemon started by the unit has no display, so the GUI on demand does not apply to it.
+
+## Quick unlock, device login, keyring (P2.9)
+
+- **Quick unlock** (`[quick_unlock]` in `config.toml`, `sesa quick-unlock enable|disable|status`, GUI Settings): `enabled`, `method = pin|polkit|fprint`, `lifetime_secs` (default 86400, counted from the last full unlock), `max_pin_attempts` (default 5). Runtime changes are stored in `<state dir>/quick-unlock.json` (0600; settings only, never keys) and layered over the config. PIN: 4 to 64 characters, Argon2id (m = 64 MiB, t = 3, p = 1, 16-byte random salt), key seals the user key with XChaCha20-Poly1305 (AAD = account id); a derivation takes about 0.2 s. Keys live in mlock'ed memory and are zeroized on drop. A new PIN is needed after a wipe or daemon restart (status: `needs a PIN`, set while unlocked).
+- **polkit:** `pkcheck --action-id org.sesa.quick-unlock --process <sesad pid> --allow-user-interaction`. Ship-only policy file: `assets/polkit/org.sesa.quick-unlock.policy`; install it yourself with `sudo install -m 0644 assets/polkit/org.sesa.quick-unlock.policy /usr/share/polkit-1/actions/` (sesa never does). **fprint:** `fprintd-verify` (fingerprints must be enrolled). Overrides: `SESA_PKCHECK`, `SESA_FPRINTD_VERIFY` (binary names/paths).
+- **Login with device:** `unlock = ["password", "device"]` per account, `device_login_timeout_secs` (default 300) globally.
+- **Keyring:** the remember token is stored in the Secret Service (service `sesa`, key `remember-token:<instance>:<account>`). Without a keyring (headless) it falls back to `devices/<account>.json` with a log warning; an existing file token is migrated and the file copy removed after a successful write. `SESA_KEYRING=off` forces the file (used by the e2e script).
+- Token requests are logged (`token request`, grant type only) to make "no login needed" testable.

@@ -129,6 +129,9 @@ impl PartSpec {
 impl Spec {
     /// What `sesa: requesting ...` names.
     fn subject(&self) -> String {
+        if self.parts.is_empty() {
+            return "approval of a capture-only command".to_owned();
+        }
         self.parts
             .iter()
             .map(PartSpec::subject)
@@ -356,11 +359,68 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
     }
 }
 
+/// `NAME[=stdout|first-line|regex:RE]` of `--capture`.
+fn parse_capture(c: &str, reason: &str) -> Res<exec::CaptureSpec> {
+    let (name, how) = c.split_once('=').unwrap_or((c, "stdout"));
+    let extract = match how {
+        "stdout" => exec::Extract::Stdout,
+        "first-line" | "first_line" => exec::Extract::FirstLine,
+        h => match h.strip_prefix("regex:") {
+            Some(re) => exec::Extract::Regex(re.to_owned()),
+            None => {
+                return Err(CliError::new(
+                    2,
+                    "--capture extract must be stdout, first-line or regex:RE",
+                ));
+            }
+        },
+    };
+    let item = sesa_core::secret::NewItemSpec {
+        name: name.trim().to_owned(),
+        kind: sesa_core::secret::NewItemKind::Login,
+        username: None,
+        uris: vec![],
+        notes: None,
+        fields: vec![],
+        hints: Default::default(),
+    };
+    item.validate()
+        .map_err(|e| CliError::new(2, e.to_string()))?;
+    Ok(exec::CaptureSpec {
+        target: sesa_core::secret::SecretTarget::New {
+            item,
+            field: "password".into(),
+        },
+        extract,
+        purpose: reason.to_owned(),
+    })
+}
+
 pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     if let Err(m) = exec::check_not_nested() {
         return Err(CliError::new(2, m));
     }
-    let s = spec(ctx, &a.access)?;
+    let acc = &a.access;
+    let capture_only = !a.capture.is_empty()
+        && acc.item.is_empty()
+        && acc.map.is_empty()
+        && acc.grant.is_empty()
+        && acc.secret.is_empty()
+        && acc.profile.is_none();
+    let captures = a
+        .capture
+        .iter()
+        .map(|c| parse_capture(c, &acc.reason))
+        .collect::<Res<Vec<_>>>()?;
+    let s = if capture_only {
+        Spec {
+            parts: Vec::new(),
+            hint: None,
+            reason: acc.reason.clone(),
+        }
+    } else {
+        spec(ctx, &a.access)?
+    };
     let renders = a
         .render
         .iter()
@@ -378,7 +438,9 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
         "sesa: requesting {} (waiting for approval if needed)",
         s.subject()
     );
-    let mut es = if s.parts.len() > 1 {
+    let mut es = if capture_only {
+        ExecSpec::capture_only(s.reason.clone(), command)
+    } else if s.parts.len() > 1 {
         ExecSpec::multi(s.wire_parts(), s.reason.clone(), command)
     } else {
         match &s.parts[0] {
@@ -396,6 +458,17 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     es.pty = a.pty;
     es.render = renders;
     es.allow_argv_secret = a.allow_argv_secret;
+    if !captures.is_empty() {
+        // Buffered output (masked, with the captured values), printed after the run.
+        es.capture = true;
+        es.capture_secrets = captures;
+        if a.no_mask || a.pty {
+            return Err(CliError::new(
+                2,
+                "--capture always masks the output; do not combine it with --no-mask or --pty",
+            ));
+        }
+    }
     let res = exec::run_with_secrets(&c, es).await.map_err(|e| match e {
         ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
         ExecError::Client(e) => e.into(),
@@ -404,6 +477,23 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     })?;
     match res {
         ExecResult::Ran(o) => {
+            if !o.captured.is_empty() || o.capture_error.is_some() || capture_only {
+                use std::io::Write as _;
+                let _ = std::io::stdout().write_all(o.stdout.as_bytes());
+                let _ = std::io::stderr().write_all(o.stderr.as_bytes());
+                for c in &o.captured {
+                    eprintln!(
+                        "sesa: captured secret {} (grant {}, {})",
+                        c.secret_id,
+                        c.grant_id,
+                        crate::cmd::secret::status_name(c.status)
+                    );
+                }
+                if let Some(e) = &o.capture_error {
+                    eprintln!("sesa: capture failed: {e}");
+                    return Ok(1);
+                }
+            }
             // The handle goes to stderr only: stdout belongs to the command.
             for w in &o.warnings {
                 eprintln!("sesa: warning: {w}");

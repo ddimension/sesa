@@ -9,7 +9,8 @@
 # state, config, socket and tokens live in a temp dir inside the container.
 # The container installs openssh-client + sshpass (apt, inside the throwaway container only);
 # without network access the sshpass section is skipped.
-# Vaultwarden rate-limits logins (burst 10): the run uses about 4 token requests.
+# Vaultwarden rate-limits logins (burst 10): the run uses about 4 token requests; wait at least
+# 4 minutes between runs.
 set -uo pipefail
 
 if [ -z "${SESA_E2E_INSIDE:-}" ]; then
@@ -46,6 +47,8 @@ mkdir -p "$XDG_CONFIG_HOME/sesa" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR" "$HOME"; c
 export SESA_SOCKET="$XDG_RUNTIME_DIR/sesad.sock" SESA_STATE_DIR="$XDG_STATE_HOME/sesa"
 # This script starts its own daemon (and polls for it): no autostart racing with it.
 export SESA_NO_AUTOSTART=1
+# Never touch a real keyring: the remember token stays in the throwaway state dir.
+export SESA_KEYRING=off
 SESA="$SESA_BINDIR/sesa"; SESAD="$SESA_BINDIR/sesad"
 SESAD_PID=""; MCP_PID=""
 cleanup() {
@@ -352,6 +355,18 @@ exec 3>&-
 GID="$("$SESA" grants 2>/dev/null | awk '/DB prod/{print $1; exit}')"
 check "revoke alice grant" bash -c "[ -n '$GID' ] && '$SESA' revoke '$GID'"
 check "mirror field status: revoked" probe revoked
+
+# 8b. quick unlock (P2.9): enable with a PIN, lock, unlock with the PIN: no token request
+tokreq() { grep -c 'token request' "$W/sesad.log"; }
+check "quick-unlock enable (PIN) for alice" bash -c "printf '%s\n' 4711 | '$SESA' quick-unlock enable alice --pin-stdin"
+TOK0="$(tokreq)"
+check "lock alice" "$SESA" lock alice
+check "status: locked (quick unlock available: pin)" bash -c "'$SESA' status | grep -q 'alice.*locked (quick unlock available: pin)'"
+check "wrong PIN is refused, account stays locked" bash -c "! printf '%s\n' 0000 | '$SESA' unlock alice --pin 2>/dev/null && '$SESA' status | grep -q 'alice.*locked'"
+check "quick unlock with the PIN" bash -c "printf '%s\n' 4711 | '$SESA' unlock alice --pin"
+check "alice items readable again without a login" bash -c "'$SESA' items --account alice | grep -q 'DB prod'"
+check "no token request for lock + quick unlock" bash -c "[ '$(tokreq)' = '$TOK0' ]"
+check "quick-unlock disable" "$SESA" quick-unlock disable alice
 
 # 9. lock and stop
 check "lock all accounts" "$SESA" lock

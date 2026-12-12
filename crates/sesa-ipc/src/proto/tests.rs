@@ -1,7 +1,7 @@
 use chrono::TimeZone;
 use sesa_backend::{FieldDescriptor, ItemKind};
 use sesa_core::item_ref::VaultScope;
-use sesa_core::model::{AgentAuthKind, AuditKind, OutputMode, ResolvedItem};
+use sesa_core::model::{AgentAuthKind, AuditKind, GrantKind, OutputMode, ResolvedItem};
 use sesa_core::selector::FieldSelector;
 use sesa_core::token::TokenHash;
 use tokio::io::duplex;
@@ -114,6 +114,7 @@ fn grant() -> Grant {
         output_mode: OutputMode::ExitCodeOnly,
         command_pattern: Some("npm *".into()),
         secret_id: None,
+        kind: sesa_core::model::GrantKind::Secret,
     }
 }
 
@@ -182,6 +183,20 @@ fn requests() -> Vec<Request> {
         Request::LoginInput {
             session: Uuid::new_v4(),
             value: SecretValue::new("hunter2"),
+        },
+        Request::LoginCancel {
+            session: Uuid::new_v4(),
+        },
+        Request::SetQuickUnlock {
+            account: "alice".into(),
+            enable: true,
+            method: Some(QuickMethod::Pin),
+            pin: Some(SecretValue::new("1234")),
+            lifetime_secs: Some(3600),
+        },
+        Request::QuickUnlock {
+            account: "alice".into(),
+            pin: None,
         },
         Request::Lock { account: None },
         Request::Lock {
@@ -276,7 +291,17 @@ fn requests() -> Vec<Request> {
             generate: Some(sesa_core::secret::GenSpec::default()),
             value: None,
             captured: false,
+            source: Some(sesa_core::secret::SecretSource::File {
+                path: "secrets/x".into(),
+            }),
             purpose: "switch admin".into(),
+        },
+        Request::CaptureCommand {
+            command: "tr -d x < f".into(),
+            cwd: Some("/p".into()),
+            captures: vec!["tok".into()],
+            reason: "import".into(),
+            wait: true,
         },
         Request::ListSecrets,
         Request::InboxList,
@@ -343,6 +368,7 @@ fn responses() -> Vec<Response> {
                 output_mode: OutputMode::None,
                 command_pattern: Some("npm *".into()),
                 lease_expires_at: Some(ts()),
+                kind: GrantKind::Secret,
             }],
         },
         Response::PairPending {
@@ -362,7 +388,37 @@ fn responses() -> Vec<Response> {
                 account: "alice".into(),
                 instance: "home".into(),
                 status: BackendStatus::Locked,
+                quick_unlock: Some(QuickUnlockInfo {
+                    method: QuickMethod::Polkit,
+                    available: true,
+                    needs_pin: false,
+                    lifetime_secs: 86_400,
+                    expires_at: None,
+                    attempts_left: 5,
+                }),
+                unlock_methods: vec![UnlockMethod::Password, UnlockMethod::Device],
             }],
+        },
+        Response::QuickUnlock {
+            outcome: QuickUnlockOutcome::WrongPin { attempts_left: 4 },
+        },
+        Response::QuickUnlock {
+            outcome: QuickUnlockOutcome::Wiped {
+                reason: "too many attempts".into(),
+            },
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::ChooseMethod {
+                methods: vec![UnlockMethod::Password, UnlockMethod::Device],
+            },
+        },
+        Response::LoginPrompt {
+            session: Uuid::new_v4(),
+            kind: LoginPromptKind::DeviceApproval {
+                fingerprint: "a-b-c-d-e".into(),
+                timeout_secs: 300,
+            },
         },
         Response::LoginPrompt {
             session: Uuid::new_v4(),
@@ -649,6 +705,7 @@ fn approver_only_classification() {
                 | "pair_start"
                 | "pair_wait"
                 | "create_secret"
+                | "capture_command"
                 | "list_secrets"
         );
         assert_eq!(r.is_approver_only(), !agent_side, "{}", r.type_name());

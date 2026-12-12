@@ -134,6 +134,12 @@ pub fn device_fields(device_id: Uuid) -> Vec<(&'static str, String)> {
 /// POSTs a form to `/identity/connect/token`.
 pub async fn token_request(http: &Http, form: Vec<(&'static str, String)>) -> Result<TokenResult> {
     let url = http.identity("/connect/token");
+    // Counted by the e2e test (quick unlock must not need a token request); only the grant type.
+    let grant = form
+        .iter()
+        .find(|(k, _)| *k == "grant_type")
+        .map_or("?", |(_, v)| v.as_str());
+    tracing::info!(grant, "token request");
     let resp = http.send(|c| c.post(&url).form(&form)).await?;
     let status = resp.status().as_u16();
     if resp.status().is_success() {

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { AccountInput, Api, Unsubscribe } from './api';
-import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval } from './types';
+import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -47,6 +47,9 @@ export class TauriApi implements Api {
   loginStart = (account: string) => invoke<void>('login_start', { account });
   loginInput = (session: string, value: string) => invoke<void>('login_input', { session, value });
   loginCancel = (session: string) => invoke<void>('login_cancel', { session });
+  quickUnlock = (account: string, pin: string | null) => invoke<QuickUnlockOutcome>('quick_unlock', { account, pin });
+  setQuickUnlock = (account: string, enable: boolean, method?: QuickMethod, pin?: string, lifetimeSecs?: number) =>
+    invoke<void>('set_quick_unlock', { account, enable, method: method ?? null, pin: pin ?? null, lifetimeSecs: lifetimeSecs ?? null });
   openUrl = (url: string) => invoke<void>('open_url', { url });
   settingsInfo = () => invoke<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
   autostartSet = (enabled: boolean) => invoke<void>('autostart_set', { enabled });

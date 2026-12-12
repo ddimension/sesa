@@ -115,6 +115,11 @@ impl Inner {
         let Ok(Some(grant)) = self.store.grant(id) else {
             return;
         };
+        if grant.kind == sesa_core::model::GrantKind::Exec {
+            // Exec grants have no item to mirror into.
+            let _ = self.store.set_mirror(id, "not_mirrored", None);
+            return;
+        }
         let Some(item_id) = item_uuid(&grant) else {
             return;
         };

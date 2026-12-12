@@ -28,7 +28,7 @@ use sesa_backend::{
     FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, OrgInfo, Result, UpdateItem,
     VaultBackend,
 };
-use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig};
+use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemKey, ItemRef};
 use sesa_core::selector::FieldSelector;
@@ -40,7 +40,8 @@ use uuid::Uuid;
 use crate::auth::{
     self, PROVIDER_REMEMBER, PROVIDER_TOTP, TokenFailure, TokenResponse, TokenResult, Tokens,
 };
-use crate::device::DeviceState;
+use crate::device::{DeviceState, SecretStore};
+use crate::device_login;
 use crate::http::{CLIENT_VERSION, Http, map_api_error};
 use crate::model::{CollInfo, Ctx, ItemData};
 use crate::sso;
@@ -54,6 +55,25 @@ const MAX_WRITE_ATTEMPTS: usize = 3;
 const MAX_TOTP_PROMPTS: usize = 3;
 const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn placeholder_kdf() -> Kdf {
+    Kdf::PBKDF2 {
+        iterations: std::num::NonZeroU32::new(600_000).expect("non-zero"),
+    }
+}
+
+/// What unlocks the SDK crypto after the tokens are in place.
+enum UnlockKey {
+    Password(SecretString),
+    /// Answer of an approved auth request: our request private key and the user key encrypted
+    /// to it (both base64/EncString text).
+    Device {
+        private_key: SecretString,
+        protected_key: SecretString,
+    },
+    /// The decrypted user key (base64), e.g. from a quick unlock.
+    UserKey(SecretString),
+}
 
 fn internal(e: impl std::fmt::Display) -> BackendError {
     BackendError::Internal(e.to_string())
@@ -69,6 +89,7 @@ struct Inner {
     account: AccountId,
     email: String,
     auth: AuthMethod,
+    unlock: Vec<UnlockMethod>,
     http: Http,
     device: Mutex<DeviceState>,
     tokens: Mutex<Option<Tokens>>,
@@ -99,18 +120,39 @@ impl SdkBackend {
         account: &AccountConfig,
         state_dir: &Path,
     ) -> Result<Self> {
+        Self::with_store(instance, account, state_dir, crate::device::default_store())
+    }
+
+    /// Like [`Self::new`] with an explicit store for the remember token (tests use an in-memory
+    /// store so the real keyring is never touched).
+    pub fn with_store(
+        instance: &InstanceConfig,
+        account: &AccountConfig,
+        state_dir: &Path,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Self> {
         let auth = account.auth.unwrap_or(if instance.sso {
             AuthMethod::Sso
         } else {
             AuthMethod::Password
         });
-        let device = DeviceState::load_or_create(state_dir, account.id.as_str())?;
+        let device = DeviceState::load_or_create_with(
+            state_dir,
+            instance.id.as_str(),
+            account.id.as_str(),
+            store,
+        )?;
         let (events, _) = broadcast::channel(256);
         Ok(Self {
             inner: Arc::new(Inner {
                 account: account.id.clone(),
                 email: account.email.trim().to_lowercase(),
                 auth,
+                unlock: if account.unlock.is_empty() {
+                    vec![UnlockMethod::Password]
+                } else {
+                    account.unlock.clone()
+                },
                 http: Http::new(&instance.url, false)?,
                 device: Mutex::new(device),
                 tokens: Mutex::new(None),
@@ -152,6 +194,56 @@ impl SdkBackend {
         if let Some(h) = self.inner.watcher.lock().ok().and_then(|mut w| w.take()) {
             h.abort();
         }
+    }
+
+    /// Test support (Spike C): plays the approving device ("phone") of a login with device:
+    /// lists the pending auth requests of the user and answers them (`approve`) with the user
+    /// key encrypted to the requester's public key. Returns the fingerprint phrases handled and
+    /// the key names of the first listed request (shape documentation, no values).
+    #[doc(hidden)]
+    pub async fn __answer_auth_requests(
+        &self,
+        approve: bool,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let i = &self.inner;
+        let sdk = i.sdk()?;
+        let text = i.api_ok(Method::GET, "/auth-requests", None).await?;
+        let v: Value = serde_json::from_str(&text).map_err(internal)?;
+        let shape = v["data"]
+            .get(0)
+            .and_then(Value::as_object)
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        let device_id = i.device.lock().await.device_id();
+        let mut done = Vec::new();
+        for r in device_login::parse_pending(&i.email, &v) {
+            if r.answered {
+                continue;
+            }
+            let pk: bitwarden_encoding::B64 = r.public_key.parse().map_err(internal)?;
+            let key = if approve {
+                let k = sdk.auth().approve_auth_request(pk).map_err(internal)?;
+                serde_json::to_value(&k)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .ok_or_else(|| internal("approved key"))?
+            } else {
+                String::new()
+            };
+            let body = serde_json::json!({
+                "deviceIdentifier": device_id.to_string(),
+                "key": key,
+                "requestApproved": approve,
+            });
+            i.api_ok(
+                Method::PUT,
+                &format!("/auth-requests/{}", r.id),
+                Some(&body),
+            )
+            .await?;
+            done.push(r.fingerprint);
+        }
+        Ok((done, shape))
     }
 
     /// Device id of this account (stable across restarts).
@@ -304,7 +396,7 @@ impl Inner {
         two_factor: bool,
     ) -> Result<()> {
         let remember = if two_factor {
-            self.device.lock().await.remember_token().cloned()
+            self.device.lock().await.remember_token()
         } else {
             None
         };
@@ -421,8 +513,7 @@ impl Inner {
         serde_json::from_str(&text).map_err(|e| internal(format!("sync response: {e}")))
     }
 
-    async fn unlock_crypto(&self, sdk: &Client, sync: &Value, pw: SecretString) -> Result<()> {
-        let kdf = auth::prelogin(&self.http, &self.email).await?;
+    async fn unlock_crypto(&self, sdk: &Client, sync: &Value, key: UnlockKey) -> Result<()> {
         let p = &sync["profile"];
         let user_id =
             serde_json::from_value(p["id"].clone()).map_err(|_| internal("sync: profile id"))?;
@@ -432,28 +523,60 @@ impl Inner {
                 .parse()
                 .map_err(|_| internal(format!("sync: profile.{k} malformed")))
         };
+        let (kdf, method, fail_msg) = match key {
+            UnlockKey::Password(pw) => {
+                let kdf = auth::prelogin(&self.http, &self.email).await?;
+                (
+                    kdf.clone(),
+                    InitUserCryptoMethod::MasterPasswordUnlock {
+                        password: pw.expose_secret().to_owned(),
+                        master_password_unlock: MasterPasswordUnlockData {
+                            kdf: kdf as Kdf,
+                            master_key_wrapped_user_key: enc("key")?,
+                            salt: self.email.clone(),
+                            contained_key_id: None,
+                        },
+                    },
+                    "invalid master password",
+                )
+            }
+            // The KDF parameters are only used for PIN unlocks; no prelogin round trip needed.
+            UnlockKey::Device {
+                private_key,
+                protected_key,
+            } => (
+                placeholder_kdf(),
+                serde_json::from_value(serde_json::json!({
+                    "authRequest": {
+                        "request_private_key": private_key.expose_secret(),
+                        "method": { "userKey": { "protected_user_key": protected_key.expose_secret() } }
+                    }
+                }))
+                .map_err(internal)?,
+                "device login answer could not be decrypted",
+            ),
+            UnlockKey::UserKey(k) => (
+                placeholder_kdf(),
+                InitUserCryptoMethod::DecryptedKey {
+                    decrypted_user_key: k.expose_secret().to_owned(),
+                },
+                "quick unlock key rejected",
+            ),
+        };
         let req = InitUserCryptoRequest {
             user_id: Some(user_id),
-            kdf_params: kdf.clone(),
+            kdf_params: kdf,
             email: self.email.clone(),
             account_cryptographic_state: WrappedAccountCryptographicState::V1 {
                 private_key: enc("privateKey")?,
             },
-            method: InitUserCryptoMethod::MasterPasswordUnlock {
-                password: pw.expose_secret().to_owned(),
-                master_password_unlock: MasterPasswordUnlockData {
-                    kdf: kdf as Kdf,
-                    master_key_wrapped_user_key: enc("key")?,
-                    salt: self.email.clone(),
-                    contained_key_id: None,
-                },
-            },
+            method,
             upgrade_token: None,
         };
         sdk.crypto()
             .initialize_user_crypto(req)
             .await
-            .map_err(|_| BackendError::Auth("invalid master password".into()))?;
+            .map_err(|_| BackendError::Auth(fail_msg.into()))?;
         let mut keys = serde_json::Map::new();
         for o in p["organizations"].as_array().into_iter().flatten() {
             if let (Some(id), Some(k)) = (o["id"].as_str(), o["key"].as_str()) {
@@ -469,6 +592,55 @@ impl Inner {
                 .map_err(|e| internal(format!("org keys: {e}")))?;
         }
         Ok(())
+    }
+
+    /// Device login: creates the auth request, shows the fingerprint, waits for the approval
+    /// and (unless `have_session`) performs the password-less token request.
+    async fn device_login(
+        &self,
+        ui: &dyn LoginInteractor,
+        have_session: bool,
+    ) -> Result<UnlockKey> {
+        let sdk = self.new_sdk();
+        let device_id = self.device.lock().await.device_id();
+        let req = device_login::create(&self.http, &sdk, &self.email, device_id).await?;
+        ui.device_login_started(&self.account, &req.fingerprint)
+            .await?;
+        let protected = device_login::wait(&self.http, &req, ui.device_login_timeout(), || {
+            ui.device_login_cancelled()
+        })
+        .await?;
+        if !have_session {
+            let mut base = vec![
+                ("grant_type", "password".to_owned()),
+                ("username", self.email.clone()),
+                ("password", req.access_code.expose_secret().to_owned()),
+                ("authRequest", req.id.to_string()),
+                ("scope", "api offline_access".to_owned()),
+                ("client_id", "cli".to_owned()),
+            ];
+            base.extend(self.device_fields().await);
+            // The approval stays valid for a while (Vaultwarden: 15 min): if the login rate limit
+            // hits now, wait instead of throwing the approval away.
+            let mut attempt = 0;
+            loop {
+                match self.token_flow(ui, base.clone(), true).await {
+                    Err(BackendError::RateLimited { .. }) if attempt < 4 => {
+                        attempt += 1;
+                        tracing::warn!(account = %self.account, "login rate limit, retrying the device login token request");
+                        tokio::time::sleep(Duration::from_secs(20)).await;
+                        if ui.device_login_cancelled() {
+                            return Err(BackendError::Auth("device login cancelled".into()));
+                        }
+                    }
+                    r => break r?,
+                }
+            }
+        }
+        Ok(UnlockKey::Device {
+            private_key: req.private_key,
+            protected_key: protected,
+        })
     }
 
     fn build_ctx(sdk: &Client, sync: &Value) -> Ctx {
@@ -506,6 +678,7 @@ impl Inner {
                     name,
                     org_id,
                     read_only,
+                    reason: read_only.then(|| "read-only access to this collection".to_owned()),
                 },
             );
         }
@@ -540,8 +713,85 @@ impl Inner {
         Ok(ItemData::from_view(&view, raw.clone(), ctx))
     }
 
+    /// Organization owners/admins (and managers) may see and use collections that `/api/sync`
+    /// does not list for them; merge `/api/organizations/{id}/collections`. Failures are
+    /// logged and leave the sync data as it is.
+    async fn merge_admin_collections(&self, sdk: &Client, sync: &Value, ctx: &mut Ctx) {
+        let client = CollectionsClient::from_client(sdk);
+        for o in sync["profile"]["organizations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            // Organization user types: 0 owner, 1 admin, 2 user, 3 manager.
+            let ty = o["type"].as_i64().unwrap_or(2);
+            let Some(org) = o["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            let admin = ty <= 1;
+            if !(admin || ty == 3 || o["permissions"]["editAnyCollection"].as_bool() == Some(true))
+            {
+                continue;
+            }
+            let (st, text) = match self
+                .api(
+                    Method::GET,
+                    &format!("/organizations/{org}/collections"),
+                    None,
+                )
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(account = %self.account, "organization collections: {e}");
+                    continue;
+                }
+            };
+            if !(200..300).contains(&st) {
+                tracing::debug!(account = %self.account, status = st, "organization collections not available");
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            for c in v["data"].as_array().into_iter().flatten() {
+                let Some(id) = c["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                    continue;
+                };
+                if ctx.collections.contains_key(&id) {
+                    continue;
+                }
+                // The admin listing has no per-user flags: owners and admins can write to
+                // every collection, managers only to those the sync lists.
+                let mut j = c.clone();
+                j["readOnly"] = false.into();
+                j["hidePasswords"] = false.into();
+                j["manage"] = true.into();
+                let name = serde_json::from_value::<CollectionDetailsResponseModel>(j)
+                    .ok()
+                    .and_then(|m| Collection::try_from(m).ok())
+                    .and_then(|col| client.decrypt(col).ok())
+                    .map(|v| v.name)
+                    .unwrap_or_else(|| id.to_string());
+                ctx.collections.insert(
+                    id,
+                    CollInfo {
+                        name,
+                        org_id: Some(org),
+                        read_only: !admin,
+                        reason: (!admin).then(|| {
+                            "you are not assigned to this collection (organization manager)"
+                                .to_owned()
+                        }),
+                    },
+                );
+            }
+        }
+    }
+
     async fn rebuild_cache(&self, sdk: &Client, sync: &Value) -> Result<()> {
-        let ctx = Self::build_ctx(sdk, sync);
+        let mut ctx = Self::build_ctx(sdk, sync);
+        self.merge_admin_collections(sdk, sync, &mut ctx).await;
         let mut items = HashMap::new();
         for raw in sync["ciphers"].as_array().into_iter().flatten() {
             match Self::decrypt_cipher(sdk, raw, &ctx).await {
@@ -896,6 +1146,8 @@ impl VaultBackend for SdkBackend {
             write_fields: true,
             create_items: true,
             watch: true,
+            quick_unlock: true,
+            device_login: true,
         }
     }
 
@@ -920,9 +1172,8 @@ impl VaultBackend for SdkBackend {
         if i.sdk().is_ok() {
             return Ok(());
         }
-        let mut password: Option<SecretString> = None;
         // Reuse a refresh token kept across lock().
-        let mut have_session = {
+        let have_session = {
             let mut g = i.tokens.lock().await;
             if g.as_ref().is_some_and(|t| t.refresh.is_some()) {
                 match i.refresh_locked(&mut g).await {
@@ -934,26 +1185,39 @@ impl VaultBackend for SdkBackend {
                 false
             }
         };
-        if !have_session {
-            match i.auth {
-                AuthMethod::Password => {
-                    let pw = ui.master_password(&i.account).await?;
-                    i.password_login(ui, &pw).await?;
-                    password = Some(pw);
-                }
-                AuthMethod::Sso => i.sso_login(ui).await?,
-                AuthMethod::ApiKey => return Err(BackendError::Unsupported),
-            }
-            have_session = true;
+        let method = match i.unlock.as_slice() {
+            [m] => *m,
+            allowed => ui.choose_unlock_method(&i.account, allowed).await?,
+        };
+        if !i.unlock.contains(&method) {
+            return Err(BackendError::Auth(
+                "this unlock method is not allowed for the account".into(),
+            ));
         }
-        debug_assert!(have_session);
-        let pw = match password {
-            Some(p) => p,
-            None => ui.master_password(&i.account).await?,
+        let key = match method {
+            UnlockMethod::Password => {
+                let mut password: Option<SecretString> = None;
+                if !have_session {
+                    match i.auth {
+                        AuthMethod::Password => {
+                            let pw = ui.master_password(&i.account).await?;
+                            i.password_login(ui, &pw).await?;
+                            password = Some(pw);
+                        }
+                        AuthMethod::Sso => i.sso_login(ui).await?,
+                        AuthMethod::ApiKey => return Err(BackendError::Unsupported),
+                    }
+                }
+                UnlockKey::Password(match password {
+                    Some(p) => p,
+                    None => ui.master_password(&i.account).await?,
+                })
+            }
+            UnlockMethod::Device => i.device_login(ui, have_session).await?,
         };
         let sync = i.fetch_sync().await?;
         let sdk = i.new_sdk();
-        i.unlock_crypto(&sdk, &sync, pw).await?;
+        i.unlock_crypto(&sdk, &sync, key).await?;
         i.rebuild_cache(&sdk, &sync).await?;
         *i.sdk.write().map_err(|_| internal("poisoned"))? = Some(sdk);
         start_watcher(i);
@@ -963,6 +1227,39 @@ impl VaultBackend for SdkBackend {
 
     async fn lock(&self) -> Result<()> {
         self.inner.teardown(Some(BackendEvent::Locked)).await;
+        Ok(())
+    }
+
+    async fn export_user_key(&self) -> Result<SecretString> {
+        let sdk = self.inner.sdk()?;
+        let k = sdk
+            .crypto()
+            .get_user_encryption_key()
+            .await
+            .map_err(|e| internal(format!("user key: {e}")))?;
+        Ok(SecretString::from(k.to_string()))
+    }
+
+    /// Re-initializes the SDK crypto from the user key. Needs the tokens kept across `lock()`;
+    /// the access token is only refreshed if it expired, so there is normally no token request.
+    async fn unlock_with_user_key(&self, key: &SecretString) -> Result<()> {
+        let i = &self.inner;
+        let _g = i.login_lock.lock().await;
+        if i.sdk().is_ok() {
+            return Ok(());
+        }
+        if i.tokens.lock().await.is_none() {
+            return Err(BackendError::Auth("session expired".into()));
+        }
+        let sync = i.fetch_sync().await?;
+        let sdk = i.new_sdk();
+        i.unlock_crypto(&sdk, &sync, UnlockKey::UserKey(key.clone()))
+            .await?;
+        // A wrong key would only fail later at decryption: make sure the account really opens.
+        i.rebuild_cache(&sdk, &sync).await?;
+        *i.sdk.write().map_err(|_| internal("poisoned"))? = Some(sdk);
+        start_watcher(i);
+        tracing::info!(account = %i.account, "unlocked (quick unlock)");
         Ok(())
     }
 
@@ -1176,6 +1473,7 @@ impl VaultBackend for SdkBackend {
                     org_id: i.org_id?,
                     name: i.name.clone(),
                     writable: !i.read_only,
+                    reason: i.reason.clone().filter(|_| i.read_only),
                 })
             })
             .collect();

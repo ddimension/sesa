@@ -8,17 +8,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
+use sesa_core::config::QuickMethod;
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
 use sesa_core::policy::GrantRejection;
-use sesa_core::secret::{GenSpec, SecretOrigin, SecretTarget};
+use sesa_core::secret::{GenSpec, SecretOrigin, SecretSource, SecretTarget};
 use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
     AccessPart, AccountPlacements, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind,
     ClientProof, Event, GrantChanges, GrantHandle, GrantedPart, HelloReply, InboxEntry, ListedItem,
-    LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement, Request,
-    RequestEnvelope, Response, Role, SecretInfo, SecretStatus, SecretValue, ServerMessage,
+    LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement, QuickUnlockOutcome,
+    Request, RequestEnvelope, Response, Role, SecretInfo, SecretStatus, SecretValue, ServerMessage,
     read_frame, write_frame,
 };
 use tokio::net::UnixStream;
@@ -53,7 +54,22 @@ pub struct CreateSecretParams {
     pub value: Option<SecretValue>,
     /// The value is the output of a command (set by [`crate::exec`]).
     pub captured: bool,
+    /// Where a plain `value` came from (stdin, project file); `None` = typed by the agent.
+    pub source: Option<SecretSource>,
     pub purpose: String,
+}
+
+/// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureApproval {
+    /// Approved once, or covered by a remembered `exec` grant.
+    Approved,
+    Pending {
+        request_id: RequestId,
+    },
+    Denied {
+        reason: String,
+    },
 }
 
 /// Answer of [`Client::create_secret`] (ids only).
@@ -549,6 +565,54 @@ impl Client {
         Ok(out)
     }
 
+    fn capture_outcome(r: Response) -> Result<CaptureApproval> {
+        match check(r)? {
+            Response::Ok => Ok(CaptureApproval::Approved),
+            Response::AccessPending { request_id } => Ok(CaptureApproval::Pending { request_id }),
+            Response::AccessDenied { reason } => Ok(CaptureApproval::Denied { reason }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Asks for the approval of a capture-only command (no secret is injected). With `wait`
+    /// the daemon holds the answer until decided.
+    pub async fn capture_command(
+        &self,
+        command: String,
+        cwd: Option<std::path::PathBuf>,
+        captures: Vec<String>,
+        reason: String,
+        wait: bool,
+    ) -> Result<CaptureApproval> {
+        Self::capture_outcome(
+            self.call(Request::CaptureCommand {
+                command,
+                cwd,
+                captures,
+                reason,
+                wait,
+            })
+            .await?,
+        )
+    }
+
+    /// Like [`Client::capture_command`], waiting for the decision (loops over `wait_decision`).
+    pub async fn capture_command_blocking(
+        &self,
+        command: String,
+        cwd: Option<std::path::PathBuf>,
+        captures: Vec<String>,
+        reason: String,
+    ) -> Result<CaptureApproval> {
+        let mut out = self
+            .capture_command(command, cwd, captures, reason, true)
+            .await?;
+        while let CaptureApproval::Pending { request_id } = out {
+            out = Self::capture_outcome(self.call(Request::WaitDecision { request_id }).await?)?;
+        }
+        Ok(out)
+    }
+
     pub async fn renew(&self) -> Result<DateTime<Utc>> {
         match self.call(Request::Renew).await? {
             Response::Renewed { lease_expires_at } => Ok(lease_expires_at),
@@ -637,6 +701,42 @@ impl Client {
 
     pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
         self.call_ok(Request::Lock { account }).await
+    }
+
+    /// Aborts a running login (e.g. the wait for approval on the other device).
+    pub async fn login_cancel(&self, session: Uuid) -> Result<()> {
+        self.call_ok(Request::LoginCancel { session }).await
+    }
+
+    /// Enables/disables quick unlock; with a `pin` the key is wrapped now (account unlocked).
+    pub async fn set_quick_unlock(
+        &self,
+        account: AccountId,
+        enable: bool,
+        method: Option<QuickMethod>,
+        pin: Option<SecretValue>,
+        lifetime_secs: Option<u64>,
+    ) -> Result<()> {
+        self.call_ok(Request::SetQuickUnlock {
+            account,
+            enable,
+            method,
+            pin,
+            lifetime_secs,
+        })
+        .await
+    }
+
+    /// Unlocks a locked account from the key held in memory (PIN, or polkit / fingerprint).
+    pub async fn quick_unlock(
+        &self,
+        account: AccountId,
+        pin: Option<SecretValue>,
+    ) -> Result<QuickUnlockOutcome> {
+        match self.call(Request::QuickUnlock { account, pin }).await? {
+            Response::QuickUnlock { outcome } => Ok(outcome),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
     }
 
     pub async fn list_pending(&self) -> Result<Vec<PendingApproval>> {
@@ -751,6 +851,7 @@ impl Client {
                 generate: p.generate,
                 value: p.value,
                 captured: p.captured,
+                source: p.source,
                 purpose: p.purpose,
             })
             .await?

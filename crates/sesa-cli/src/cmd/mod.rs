@@ -18,6 +18,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
     match cli.command {
         Command::Status => approver::status(&ctx).await,
         Command::Login(a) => approver::login(&ctx, a).await,
+        Command::Unlock(a) => approver::unlock(&ctx, a).await,
+        Command::QuickUnlock { cmd } => approver::quick_unlock(&ctx, cmd).await,
         Command::Lock { account } => approver::lock(&ctx, account).await,
         Command::Approve(a) if a.request_id.is_some() => approver::approve_headless(&ctx, a).await,
         Command::Approve(_) => approve::run(&ctx).await,
