@@ -36,6 +36,8 @@ e2e_containers_host() {
   fi
   local BIN="$CARGO_TARGET_DIR/$PROFILE" W P
   [ -x "$BIN/sesa" ] && [ -x "$BIN/sesad" ] || { cskip "binaries missing in $BIN"; cdone; return; }
+  # daemons of an earlier, interrupted run of this phase (only this phase's own socket pattern)
+  pkill -u "$(id -u)" -f "sesad --mock --foreground --socket ${TMPDIR:-/tmp}/sesa-e2e-ct\." 2>/dev/null || true
   W="$(mktemp -d "${TMPDIR:-/tmp}/sesa-e2e-ct.XXXXXX")"; chmod 700 "$W"
   mkdir -p "$W/config/sesa" "$W/state" "$W/run" "$W/home" "$W/proj"; chmod 700 "$W/run"
   P="$(cd "$W/proj" && pwd -P)"
@@ -69,8 +71,10 @@ cli_presence = "off"
 inspect = "auto"
 TOML
   chmod 600 "$W/config/sesa/config.toml"
-  ct_env "$SESAD" --mock --foreground --socket "$W/run/sesad.sock" >"$W/sesad.log" 2>&1 &
+  # started directly (not through ct_env): $! must be the daemon itself, not a subshell
+  "$SESAD" --mock --foreground --socket "$W/run/sesad.sock" >"$W/sesad.log" 2>&1 &
   PIDS="$!"
+  trap 'ct_cleanup; exit 130' INT TERM
   local i up=0
   for i in $(seq 100); do ct_env "$SESA" status >/dev/null 2>&1 && { up=1; break; }; sleep 0.1; done
   if [ "$up" = 0 ]; then cfail "test sesad did not start"; tail -5 "$W/sesad.log"; ct_cleanup; cdone; return; fi
@@ -188,6 +192,7 @@ TOML
   cchk "audit has approver_session_denied (container)" bash -c "'$SESA' log -n 200 2>/dev/null | grep approver_session_denied | grep -qi container"
   cchk "audit lines carry the container" bash -c "'$SESA' log -n 200 --container shop 2>/dev/null | grep -q ."
   cchk "no secret value in the daemon log" bash -c "! grep -q 'demo-user\|s3cr3t-demo-pw' '$W/sesad.log'"
+  trap - INT TERM
   ct_cleanup
   cdone
 }
