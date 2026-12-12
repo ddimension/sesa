@@ -33,6 +33,9 @@ pub fn parse_origin(s: &str) -> Option<SecretOrigin> {
         "agent-supplied" => Some(SecretOrigin::AgentSupplied),
         "imported-file" | "imported" => Some(SecretOrigin::ImportedFile),
         "stdin" => Some(SecretOrigin::Stdin),
+        "docker-login" => Some(SecretOrigin::DockerLogin),
+        "git-credential" => Some(SecretOrigin::GitCredential),
+        "docker-config-import" => Some(SecretOrigin::DockerConfigImport),
         _ => None,
     }
 }
@@ -330,6 +333,9 @@ fn origin_label(o: Option<SecretOrigin>) -> String {
         Some(SecretOrigin::Stdin) => "stdin".into(),
         Some(SecretOrigin::Generated) => "generated".into(),
         Some(SecretOrigin::Captured) => "captured".into(),
+        Some(SecretOrigin::DockerLogin) => "docker-login".into(),
+        Some(SecretOrigin::GitCredential) => "git-credential".into(),
+        Some(SecretOrigin::DockerConfigImport) => "docker-config-import".into(),
         None => "unknown".into(),
     }
 }

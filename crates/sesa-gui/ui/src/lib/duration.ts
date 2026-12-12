@@ -17,6 +17,8 @@ export const DURATIONS: DurationOption[] = [
 ];
 
 export const DEFAULT_DURATION = '1h';
+/** Suggested duration of docker / git credential-helper requests (docker asks per image pull). */
+export const HELPER_DURATION = '8h';
 export const MIN_RENEW_SECS = 60;
 export const MAX_RENEW_SECS = 30 * 24 * 3600;
 

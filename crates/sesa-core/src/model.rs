@@ -436,6 +436,9 @@ pub enum AuditKind {
     /// A connection forwarded by an ssh client did not start with a valid relay hello and was
     /// rejected (detail: peer exe and pid, reason; no secrets).
     RelayBypassRejected,
+    /// A docker / git credential helper request (detail: helper, op, target host, outcome;
+    /// never values or paths with tokens).
+    CredentialHelper,
 }
 
 /// Audit log entry. Never contains secret values.

@@ -93,6 +93,8 @@ pub struct AccessCtx {
     pub renders: Vec<String>,
     /// Set for ssh-agent signature requests (ADR 0012).
     pub ssh: Option<Box<sesa_ipc::proto::SshSignInfo>>,
+    /// Set for docker / git credential-helper requests (ADR 0017).
+    pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -112,6 +114,8 @@ pub struct PickCtx {
     pub dry_run: bool,
     pub created_at: DateTime<Utc>,
     pub renders: Vec<String>,
+    /// Set for docker / git credential-helper requests (ADR 0017).
+    pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
 }
 
 /// One part of a multi-part request.
@@ -440,6 +444,7 @@ impl Inner {
                 existing_grants: self.existing_handles(&ctx),
                 renders: ctx.renders.clone(),
                 ssh: ctx.ssh.clone(),
+                helper: ctx.helper.clone(),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -576,6 +581,7 @@ impl Inner {
                 command: ctx.command.clone(),
                 needs_item_pick: true,
                 renders: ctx.renders.clone(),
+                helper: ctx.helper.clone(),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -1569,6 +1575,7 @@ impl Inner {
                 grant: None,
                 renders: p.renders.clone(),
                 ssh: None,
+                helper: p.helper.clone(),
             });
         }
         for t in &p.targets {

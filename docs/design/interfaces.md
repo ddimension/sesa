@@ -165,6 +165,7 @@ See `docs/examples/config.toml`. Unknown keys are rejected.
 | `[ssh_agent]` (P2.10) | `enabled` (false), `socket` (default `ssh-agent.sock` in the directory of the daemon socket), `expose` = `granted` (default)\|`all_in_scope`\|`list`, `keys` (item references, for `list`), `known_hosts` (files; default `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`) |
 | `[limits]` (P2.11) | `attachment_max_bytes` (default 10485760 = 10 MiB, valid 1..16 MiB = 16777216; larger attachments are refused with an error naming the limit) |
 | `[send]` (P2.12) | `allowed` (default false: sharing through Sends must be enabled), `max_expiry` (default `7d`, valid 1m..30d), `max_access_count` (cap for the maximum access count, default 10, valid 1..100), `url_to_agent` (default false: the agent never receives the URL) |
+| `[credential_helpers]` (C2) | `store` = `inbox` (default)\|`refuse`, `list` = `empty` (default)\|`granted`, `allow_http` (false), `[[credential_helpers.docker]]` (`server`, `item`, `username`, `secret`), `[[credential_helpers.git]]` (`host`, `path_prefix`, `item`, `username`, `secret`) |
 | `[relay]` (P3.1) | presence = this host is a relay: the CLI autostarts `sesad --relay`. `upstream` (default `upstream.sock` next to the local socket), `host` (name shown to the approver, default system host name) |
 | `[paths]` | `state_dir`, `socket` |
 
@@ -237,6 +238,16 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - **Events and audit.** `Event::UnlockNeeded { account, reason }` (see above; also starts `sesa-gui` when no approver listens). Audit kind `ssh_sign` with `detail = "outcome=<signed|denied|timed_out|unknown_key|denied_by_policy|<error>> fingerprint=... host=... hostkey=... kind=... [namespace=...]"`, item = key name. Grants, approvals, revocations are audited as for other grants.
 - **Mirror.** The grant's field shows `fields: SSH_SIGN=ssh.sign` and, when a host pattern is set, `command: ssh-sign ...` ([grant-field-format.md](../grant-field-format.md)).
 - `Config::ssh_socket(daemon_socket)` resolves the socket path; `sesa ssh-agent env` uses it without a daemon. Decision: [ADR 0012](../adr/0012-ssh-agent.md).
+
+## Credential helpers (C2, additive, protocol stays v2)
+
+- **Auth and role.** New handshake auth `ClientAuth::Helper { helper }` (`docker` or `git`) gives the role `helper`, which may ONLY send `helper_credential`. Agents (token/key) may send the same request. Decision: [ADR 0017](../adr/0017-credential-helpers.md), guide: [../integration/credential-helpers.md](../integration/credential-helpers.md).
+- **Request.** `helper_credential { helper: docker|git, op: get|store|erase|list, target, protocol?, path?, username?, secret?, import? }`. **Answer** `Response::Helper { outcome: found|not_found|stored|unchanged|erased|listed, server, username?, secret?, item_name?, list[] }`; `secret` only for `found`, only to the helper process.
+- **`get` is an access request** (mode `exec`, mapping `USERNAME=<sel>,SECRET=<sel>`, reason `docker credential (<registry>)` / `git credential (<host>)`, command `docker-credential get <registry>` / `git-credential get <protocol>://<host>/<path>`), so `command_pattern`, grants, leases, scope restriction, once-grants and lock state apply unchanged. `PendingKind::Access` and `PickItem` get an optional `helper` block (helper, op, target, protocol, path, command, process_chain).
+- **Attribution.** Project pairing / `SESA_TOKEN*` / `SESA_AGENT`, else peer credentials and process chain, else the pseudo agents `docker client` (`docker-client`) / `git client` (`git-client`).
+- **`store`** creates an inbox entry (ADR 0009 machinery; origin `docker-login`, `git-credential` or `docker-config-import` for `import`); duplicates and credentials the daemon just served (in-memory hashes, limited time) are skipped (`unchanged`). **`erase`** is audited only. **`list`** follows `[credential_helpers] list`.
+- **Audit** kind `credential_helper`: helper, op, target host, outcome, item name, agent; never values.
+- **Config** `[credential_helpers]`: `store` = `inbox` (default) | `refuse`, `list` = `empty` (default) | `granted`, `allow_http` (default false), `[[credential_helpers.docker]]` (`server`, `item`, `username`, `secret`) and `[[credential_helpers.git]]` (`host`, `path_prefix`, `item`, `username`, `secret`); see [../examples/config.toml](../examples/config.toml).
 
 ## Attachments and file delivery (P2.11, additive, protocol stays v2)
 

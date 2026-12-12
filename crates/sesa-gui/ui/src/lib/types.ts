@@ -140,6 +140,20 @@ export interface SendResult {
   password?: string | null;
 }
 
+/** What a docker / git credential-helper request is about (ADR 0017; metadata only). */
+export interface HelperInfo {
+  helper: 'docker' | 'git';
+  op: 'get' | 'store' | 'erase' | 'list';
+  /** Normalised registry or host (`host[:port]`). */
+  target: string;
+  protocol?: string | null;
+  path?: string | null;
+  /** The string a remembered grant is matched against: `docker-credential get <registry>`. */
+  command: string;
+  /** Executables of the requesting process chain, innermost first. */
+  process_chain?: string[];
+}
+
 /** What an ssh signature request is about (metadata only). */
 export interface SshSignInfo {
   key_name: string;
@@ -195,6 +209,8 @@ export type PendingKind =
       renders?: string[];
       /** Set for ssh-agent signature requests (ADR 0012): the fields are fixed (`ssh.sign`). */
       ssh?: SshSignInfo | null;
+      /** Set for docker / git credential-helper requests (ADR 0017). */
+      helper?: HelperInfo | null;
     }
   | PickItemKind
   | MultiKind
@@ -243,6 +259,8 @@ export interface PickItemKind {
   mode: AccessMode;
   command: string | null;
   needs_item_pick: true;
+  /** Set for docker / git credential-helper requests (ADR 0017). */
+  helper?: HelperInfo | null;
   /** Template names of the files the command renders (`--render`); names only. */
   renders?: string[];
   /** `uri:` request: the URL as given (control characters removed). */
@@ -621,7 +639,15 @@ export interface SettingsView {
 
 // --- P2.7b: inbox for agent-created secrets (ADR 0009) -----------------------------------------
 
-export type SecretOrigin = 'generated' | 'captured' | 'agent_supplied' | 'imported_file' | 'stdin';
+export type SecretOrigin =
+  | 'generated'
+  | 'captured'
+  | 'agent_supplied'
+  | 'imported_file'
+  | 'stdin'
+  | 'docker_login'
+  | 'git_credential'
+  | 'docker_config_import';
 export type InboxKind = 'new' | 'existing';
 export type NewItemKind = 'login' | 'secure_note';
 export type UriMatch = 'domain' | 'host' | 'starts_with' | 'exact' | 'regex' | 'never';

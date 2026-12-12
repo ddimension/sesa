@@ -4,7 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Done
 
-Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send) and Phase 3.1 (remote agents through `sesad --relay`). Details: [CHANGELOG](../CHANGELOG.md).
+Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send, credential helpers for docker and git (C2)) and Phase 3.1 (remote agents through `sesad --relay`). Details: [CHANGELOG](../CHANGELOG.md).
 
 ## Platforms (agreed 2026-12-11, not started)
 
@@ -40,7 +40,7 @@ Open before M1/W2: build and test machines (macOS and Windows hosts or CI runner
 - Small gaps: `uri:` in `sesa pick`/`sesa grants create`; `--pty` consumes a once-grant before the output mode check; use counting for multi-part runs; `--map` must precede `--file`; attachment placement into organizations untested; test seeding not idempotent; Send access id in the audit.
 - ssh-agent through the relay; destination constraints (`ssh-add -h`).
 - Agent authentication: OIDC workload identity, mTLS/SPIFFE, MCP OAuth, delegation to sub-agents ([agent-auth.md](agent-auth.md)).
-- Phase 4: hub mode with web UI, `bw` CLI backend, helper shims (git, docker, AWS `credential_process`, HTTP header helpers), `aac` adapter, optional freedesktop Secret Service.
+- Phase 4: hub mode with web UI, `bw` CLI backend, helper shims (git and docker are done, C2; AWS `credential_process`, HTTP header helpers remain), `aac` adapter, optional freedesktop Secret Service.
 
 ## Open decisions
 

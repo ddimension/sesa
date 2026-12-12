@@ -35,6 +35,7 @@ pub use frame::{FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, wri
 pub use relay::{
     MAX_RELAY_CHAIN, RELAY_DOMAIN, RelayHello, RelayPeer, RelayProc, key_fingerprint, relay_message,
 };
+pub use sesa_core::credential::{HelperKind, HelperOp};
 
 /// Current protocol version. Version 2 adds the Ed25519 challenge-response handshake
 /// ([`ClientAuth::Ed25519`], [`HelloReply::Challenge`], [`ClientProof`]); version 1 clients
@@ -140,6 +141,10 @@ pub enum ClientAuth {
     /// Paired agent with an Ed25519 key (protocol v2): the server answers with a
     /// [`HelloReply::Challenge`] and expects a [`ClientProof`].
     Ed25519 { agent_id: AgentId },
+    /// A docker / git credential helper without an agent identity (ADR 0017): the daemon
+    /// attributes the caller itself (registered agent by binding, else a pseudo agent). The
+    /// role may only send [`Request::HelperCredential`].
+    Helper { helper: HelperKind },
     /// A paired relay forwarding the connection of a remote agent (ADR 0016): the server
     /// answers with a [`HelloReply::Challenge`] and expects a [`ClientProof`] over
     /// [`relay_message`]. After `Accepted` the connection carries the agent's own
@@ -172,6 +177,8 @@ pub enum Role {
     },
     Approver,
     Pairing,
+    /// Credential helper (ADR 0017): attributed per request, only `helper_credential` allowed.
+    Helper,
     /// Authenticated relay; the next frame is the forwarded agent's [`ClientHello`].
     Relay {
         relay_id: AgentId,
@@ -449,6 +456,50 @@ pub struct SshIdentityInfo {
     pub exposed: bool,
 }
 
+/// What a credential-helper request is about (ADR 0017). Metadata only, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperInfo {
+    pub helper: HelperKind,
+    pub op: HelperOp,
+    /// Normalised registry or host (`host[:port]`).
+    pub target: String,
+    /// git: protocol and repository path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The command string a remembered grant is matched against.
+    pub command: String,
+    /// Executables of the requesting process chain, innermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_chain: Vec<String>,
+}
+
+/// Outcome of a credential-helper request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperOutcome {
+    /// `get`: username and secret are set.
+    Found,
+    /// `get`: no item matches.
+    NotFound,
+    /// `store`: an inbox entry was created.
+    Stored,
+    /// `store`: nothing changed (credential already served by sesa, or already in the inbox).
+    Unchanged,
+    /// `erase`: audited, nothing deleted.
+    Erased,
+    /// `list`: `list` is set.
+    Listed,
+}
+
+/// One entry of a `list` answer: registry and user name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperListEntry {
+    pub server: String,
+    pub username: String,
+}
+
 // ---------------------------------------------------------------------------------------------
 // Sends (P2.12, ADR 0015)
 
@@ -576,6 +627,9 @@ pub enum PendingKind {
         /// key (`ssh.sign`), no value is ever returned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ssh: Option<Box<SshSignInfo>>,
+        /// Set for docker / git credential-helper requests (ADR 0017).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<Box<HelperInfo>>,
     },
     /// The agent asked for access without naming an item: the approver picks the item and
     /// maps every target to a field (`Decide::item` + `Decide::mapping`).
@@ -604,6 +658,9 @@ pub enum PendingKind {
         /// Template names of the files the command wants rendered (`--render`); names only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         renders: Vec<String>,
+        /// Set for docker / git credential-helper requests (ADR 0017).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<Box<HelperInfo>>,
     },
     /// One combined approval for a request with several parts (`sesa run --grant G1 --grant
     /// G2`, repeated `--item/--map`). `parts` lists every part that names an item or a grant
@@ -963,6 +1020,33 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         renders: Vec<String>,
     },
+    /// Docker / git credential helper request (ADR 0017); allowed for the `helper` role and
+    /// for agents. The daemon resolves the item (configured entry or URI match), runs the
+    /// normal access flow (policy, grants, approval; waits for the decision) and answers with
+    /// [`Response::Helper`]. `target` is the docker server (any form) or the git host;
+    /// `store` carries the credential to keep (`secret` never leaves the daemon again).
+    HelperCredential {
+        helper: HelperKind,
+        op: HelperOp,
+        /// docker: server as given by docker; git: `host`. Empty for `list`.
+        #[serde(default)]
+        target: String,
+        /// git: `protocol` and `path` of the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// git `get`: a user name given by git (only items with this user match);
+        /// `store`/`erase`: the user name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        /// `store`: the secret to keep.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<SecretValue>,
+        /// `store` by `sesa docker import` (origin `docker-config-import`).
+        #[serde(default, skip_serializing_if = "is_false")]
+        import: bool,
+    },
     /// Wait for a pending access decision.
     WaitDecision {
         request_id: RequestId,
@@ -1268,6 +1352,7 @@ impl Request {
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Access { .. } => "access",
+            Self::HelperCredential { .. } => "helper_credential",
             Self::WaitDecision { .. } => "wait_decision",
             Self::Renew => "renew",
             Self::ListGrants => "list_grants",
@@ -1317,6 +1402,7 @@ impl Request {
         !matches!(
             self,
             Self::Access { .. }
+                | Self::HelperCredential { .. }
                 | Self::WaitDecision { .. }
                 | Self::Renew
                 | Self::ListGrants
@@ -1422,6 +1508,21 @@ pub enum Response {
         /// as files; empty for requests without attachments.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         binary: Vec<String>,
+    },
+    /// Answer of `helper_credential` (ADR 0017). `secret` is set for `found` only.
+    Helper {
+        outcome: HelperOutcome,
+        /// Normalised registry / host.
+        #[serde(default)]
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<SecretValue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        list: Vec<HelperListEntry>,
     },
     /// The grant handle of an access request cannot be used; `code` is machine-readable
     /// (`unknown_grant`, `revoked`, `expired`, `consumed`): request access again.
@@ -1567,6 +1668,7 @@ impl Response {
             Self::Ok => "ok",
             Self::Error { .. } => "error",
             Self::AccessGranted { .. } => "access_granted",
+            Self::Helper { .. } => "helper",
             Self::GrantRejected { .. } => "grant_rejected",
             Self::AccessPending { .. } => "access_pending",
             Self::AccessDenied { .. } => "access_denied",

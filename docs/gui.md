@@ -63,6 +63,10 @@ The footer offers the usual **Duration** (once, 15 min, ..., unlimited with its 
 
 Grants with the field `ssh.sign` are listed on the **Grants** page with `ssh.sign` as the fields; the *Command / host* column holds the host pattern (empty = any host). The edit dialog shows the fixed field and no output mode; the host pattern can be changed or cleared.
 
+### Credential helper requests (C2, [ADR 0017](adr/0017-credential-helpers.md))
+
+An `access` or `pick_item` request with a `helper` block (docker or git credential helper) shows the helper kind, the registry/host (and path for git), the item, the fields (`USERNAME`, `SECRET`, names only), the process chain and the agent. The duration defaults to 8 h instead of once, because docker asks per image/layer pull. **Limit to** can send a command pattern such as `docker-credential get *.example.org`. When several items match the URI the approver picks one (item picker). A locked account triggers the unlock notice as for the ssh-agent.
+
 ### Unlock needed (P2.10)
 
 When an ssh client asks for a key of a locked account, the daemon sends `unlock_needed` (at most one per minute). The GUI shows a best-effort desktop notification "sesa: unlock needed" ("An ssh client asked for a key of account <account>"; control characters replaced) and a dismissible banner on the dashboard with a shortcut to *Servers & Accounts*. The banner disappears when the account is unlocked, on dismissal or after five minutes.
@@ -93,6 +97,8 @@ Below the grants table: the Sends created through sesa (`list_sends`, newest fir
 
 ### Agents
 Name, short id, auth (`ed25519` key pairing or `bearer` token), renew interval, lease expiry, number of active grants. *Last seen* is shown as n/a: the daemon does not record it. **Renew interval** opens a dialog (`<n>[smhd]`, 1 minute to 30 days, presets 5m/15m/1h/4h/1d/7d/30d; the policy maximum is enforced by the daemon). **Remove** revokes all grants of the agent (daemon semantics, mirror updated) after a confirmation. The page shows the pairing hint `sesa pair --name <name>`.
+
+The built-in pseudo agents `docker client` and `git client` (C2) appear here like `ssh client`; they have no token or key and are created on first use.
 
 Relay records (P3.1, [ADR 0016](adr/0016-ssh-relay.md)) are marked as relays (host, user); agents bound to a host show the host. Removing a relay record revokes the relay.
 
@@ -191,6 +197,8 @@ Dashboard page **Inbox** (P2.7b; reference behaviour `sesa inbox`, [cli.md](cli.
   - **Bulk discard** asks in a confirmation dialog that lists the count and the names; the result ("N discarded, M failed (reason)") is shown as a banner and failed entries stay selected.
 - **Discard** (list and dialog) asks for confirmation: the staged value is deleted permanently and the agent's grants for it are revoked.
 - Rust commands (module `commands.rs`): `inbox_list`, `placement_options`, `inbox_place`, `inbox_discard` (thin wrappers over `sesa-client`). Logic (labels, diff text, form prefill/validation/request building) is in `ui/src/lib/inbox.ts` with vitest tests. A new inbox entry (`inbox_changed` with an unseen secret id) triggers a desktop notification "sesa: new secret in inbox (<agent>)" (agent name only, never a value); the tray tooltip appends the number of open inbox entries.
+
+Origin pills also include `docker-login` and `git-credential` (created by the credential helper `store`) and `docker-config-import` (from `sesa docker import`); like other agent-created entries they are not usable before they are placed.
 
 ## Daemon version banner
 

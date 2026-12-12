@@ -149,6 +149,7 @@ fn authenticate(
                 .ok_or_else(unauthorized)
         }
         ClientAuth::Pairing { .. } => Ok(Role::Pairing),
+        ClientAuth::Helper { .. } => Ok(Role::Helper),
         // Handled by the relay handshake in `connection`.
         ClientAuth::Relay { .. } => Err(unauthorized()),
         // Handled by the challenge-response handshake in `connection`.
@@ -409,6 +410,17 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
             return;
         }
     }
+    if matches!(hello.auth, ClientAuth::Helper { .. }) && caller.remote {
+        let _ = write_frame(
+            &mut wr,
+            &HelloReply::Rejected {
+                code: ErrorCode::Forbidden,
+                message: "credential helpers are local only".to_owned(),
+            },
+        )
+        .await;
+        return;
+    }
     let auth_result = match &hello.auth {
         ClientAuth::Ed25519 { agent_id } if hello.version >= 2 => {
             ed25519_handshake(&inner, *agent_id, socket_inode, &mut rd, &mut wr).await
@@ -487,6 +499,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
         Role::Agent { .. } => matches!(
             req,
             Request::Access { .. }
+                | Request::HelperCredential { .. }
                 | Request::WaitDecision { .. }
                 | Request::Renew
                 | Request::ListGrants
@@ -496,6 +509,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::ListSecrets
                 | Request::SearchItems { .. }
         ),
+        Role::Helper => matches!(req, Request::HelperCredential { .. }),
         Role::Pairing => matches!(req, Request::PairStart { .. } | Request::PairWait { .. }),
         // A relay connection only carries the handshake; requests come from the forwarded role.
         Role::Relay { .. } => false,

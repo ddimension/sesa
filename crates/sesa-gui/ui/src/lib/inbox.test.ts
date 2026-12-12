@@ -42,6 +42,12 @@ describe('originInfo', () => {
     expect(originInfo('agent_supplied').tone).toBe('warn');
     expect(originInfo('agent_supplied').hint).toContain('model context');
   });
+  it('credential helper origins are labelled and not a warning', () => {
+    for (const o of ['docker_login', 'git_credential', 'docker_config_import'] as const) {
+      expect(originInfo(o).tone).toBe('ok');
+      expect(originInfo(o).label).not.toContain('unknown');
+    }
+  });
 });
 
 describe('diff', () => {

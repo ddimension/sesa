@@ -430,6 +430,7 @@ impl Inner {
         source: Option<SecretSource>,
         purpose: String,
         binary: bool,
+        origin_override: Option<SecretOrigin>,
     ) -> Response {
         let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
             return err(ErrorCode::Unauthorized, "agent no longer registered");
@@ -467,6 +468,9 @@ impl Inner {
             (None, Some(v)) => (
                 v.expose().to_owned(),
                 match (&source, captured) {
+                    _ if origin_override.is_some() => {
+                        origin_override.unwrap_or(SecretOrigin::AgentSupplied)
+                    }
                     (_, true) => SecretOrigin::Captured,
                     (Some(SecretSource::File { .. }), _) => SecretOrigin::ImportedFile,
                     (Some(SecretSource::Stdin), _) => SecretOrigin::Stdin,

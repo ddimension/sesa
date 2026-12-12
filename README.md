@@ -62,6 +62,8 @@ All commands: [docs/cli.md](docs/cli.md).
 
 Agents on a remote host (build server, dev VM over SSH) can use the vault on your laptop through `sesad --relay` and an SSH-forwarded socket: approval and secrets stay on the laptop, the approval shows `remote: <host>`, see [remote guide](docs/integration/remote-ssh.md) and [ADR 0016](docs/adr/0016-ssh-relay.md).
 
+docker (and Podman, Buildah, Skopeo, Helm, oras, crane) and git over HTTPS get registry/host credentials from sesa through credential helpers (`docker-credential-sesa`, `git-credential-sesa`, symlinks to `sesa`; `sesa docker setup`, `sesa git setup`): every use needs a grant or an approval and the value goes only to the docker/git process, never to the agent, see [credential helper guide](docs/integration/credential-helpers.md) and [ADR 0017](docs/adr/0017-credential-helpers.md).
+
 ## Documentation
 
 - [Concept](docs/concept.md)
@@ -72,7 +74,7 @@ Agents on a remote host (build server, dev VM over SSH) can use the vault on you
 - [Vaultwarden backends](docs/vaultwarden-backends.md)
 - [Local test environment](docs/test-environment.md) (Vaultwarden + Keycloak, `testenv/up.sh`)
 - [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
-- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
+- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [docker/git credential helpers](docs/integration/credential-helpers.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
 - [CLI reference](docs/cli.md)
 - [Roadmap](docs/roadmap.md) (platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)

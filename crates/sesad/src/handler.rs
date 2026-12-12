@@ -75,6 +75,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     agent_id,
                     &conn.caller,
                     AccessArgs {
+                        helper: None,
                         item,
                         mapping,
                         reason,
@@ -186,6 +187,36 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 }
                 Err(e) => internal(&e),
             }
+        }
+        Request::HelperCredential {
+            helper,
+            op,
+            target,
+            protocol,
+            path,
+            username,
+            secret,
+            import,
+        } => {
+            if !matches!(conn.role, Role::Agent { .. } | Role::Helper) {
+                return err(ErrorCode::Forbidden, "helpers and agents only");
+            }
+            inner
+                .helper_credential(
+                    &conn.role,
+                    &conn.caller,
+                    crate::helper::HelperRequest {
+                        helper,
+                        op,
+                        target,
+                        protocol,
+                        path,
+                        username,
+                        secret,
+                        import,
+                    },
+                )
+                .await
         }
         // ---- pairing ----
         Request::PairStart {
@@ -569,6 +600,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     source,
                     purpose,
                     binary,
+                    None,
                 )
                 .await
         }

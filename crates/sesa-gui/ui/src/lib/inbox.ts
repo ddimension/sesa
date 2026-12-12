@@ -30,6 +30,12 @@ export function originInfo(o: SecretOrigin | null | undefined): OriginInfo {
       return { label: 'imported file', tone: 'ok', hint: 'Imported from a file by sesa; the value was never in the model context.' };
     case 'stdin':
       return { label: 'stdin', tone: 'warn', hint: 'Piped via stdin; not verified whether it was in a model context.' };
+    case 'docker_login':
+      return { label: 'docker login', tone: 'ok', hint: 'Stored by `docker login` through the sesa credential helper; the value went from docker to sesa, never through an agent.' };
+    case 'git_credential':
+      return { label: 'git credential', tone: 'ok', hint: 'Stored by git through the sesa credential helper; the value went from git to sesa, never through an agent.' };
+    case 'docker_config_import':
+      return { label: 'docker config import', tone: 'ok', hint: 'Moved out of the Docker config file by `sesa docker import`; the value was never in a model context.' };
     case 'agent_supplied':
       return { label: 'agent-supplied', tone: 'warn', hint: 'Warning: the agent supplied this value, so it was in the model context.' };
     default:

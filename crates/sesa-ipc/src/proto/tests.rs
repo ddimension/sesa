@@ -51,6 +51,7 @@ fn access_pending() -> PendingApproval {
         existing_grants: vec![],
         renders: vec!["app.conf".into()],
         ssh: None,
+        helper: None,
     })
 }
 
@@ -80,6 +81,7 @@ fn ssh_pending() -> PendingApproval {
             process_chain: vec!["/usr/bin/ssh".into()],
             command: "ssh-sign host.example SHA256:abc".into(),
         })),
+        helper: None,
     })
 }
 
@@ -118,6 +120,7 @@ fn pick_pending() -> PendingApproval {
         command: None,
         needs_item_pick: true,
         renders: vec![],
+        helper: None,
     })
 }
 
@@ -1187,4 +1190,64 @@ fn relay_hello_validation_and_fingerprint() {
     let rc = relay_hello().remote_caller(AgentId::new());
     assert_eq!(rc.relay_host, "build-1");
     assert_eq!(rc.chain.len(), 1);
+}
+
+#[test]
+fn helper_messages_roundtrip_and_stay_additive() {
+    let req = Request::HelperCredential {
+        helper: HelperKind::Docker,
+        op: HelperOp::Get,
+        target: "registry.example.org".into(),
+        protocol: None,
+        path: None,
+        username: None,
+        secret: None,
+        import: false,
+    };
+    let j = serde_json::to_string(&req).unwrap();
+    assert_eq!(
+        j,
+        r#"{"type":"helper_credential","helper":"docker","op":"get","target":"registry.example.org"}"#
+    );
+    assert_eq!(serde_json::from_str::<Request>(&j).unwrap(), req);
+    let hello = ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Cli,
+        auth: ClientAuth::Helper {
+            helper: HelperKind::Git,
+        },
+    };
+    let j = serde_json::to_string(&hello).unwrap();
+    assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), hello);
+    let r = Response::Helper {
+        outcome: HelperOutcome::Found,
+        server: "r".into(),
+        username: Some("u".into()),
+        secret: Some(SecretValue::new("dummy-secret")),
+        item_name: None,
+        list: vec![],
+    };
+    // Debug output never shows the secret
+    assert!(!format!("{r:?}").contains("dummy-secret"));
+    let j = serde_json::to_string(&r).unwrap();
+    assert_eq!(serde_json::from_str::<Response>(&j).unwrap(), r);
+    assert!(
+        !Request::HelperCredential {
+            helper: HelperKind::Git,
+            op: HelperOp::Erase,
+            target: String::new(),
+            protocol: None,
+            path: None,
+            username: None,
+            secret: None,
+            import: false
+        }
+        .is_approver_only()
+    );
+    // the plain access pending form omits the helper block
+    assert!(
+        !serde_json::to_string(&access_pending())
+            .unwrap()
+            .contains("helper")
+    );
 }

@@ -176,6 +176,39 @@ pub enum Command {
     /// ssh-agent served by sesad (SSH-key items, per-use approval): status, env, keys
     #[command(name = "ssh-agent", subcommand)]
     SshAgent(SshAgentCmd),
+    /// Docker / podman credential helper (`docker-credential-sesa`): setup, status, import of
+    /// plaintext `auths`. The helper is found by docker on PATH (`scripts/install.sh` links it
+    /// into ~/bin)
+    #[command(subcommand)]
+    Docker(DockerCmd),
+    /// git credential helper (`git-credential-sesa`): setup and status. git resolves
+    /// `credential.helper sesa` to the executable `git-credential-sesa` on PATH
+    #[command(subcommand)]
+    Git(GitCmd),
+    /// Run a docker / git credential helper action (what `docker-credential-sesa` and
+    /// `git-credential-sesa` do; reads stdin, writes the protocol answer to stdout)
+    #[command(name = "credential-helper", hide = true)]
+    CredentialHelper {
+        #[arg(value_enum)]
+        helper: HelperArg,
+        /// get, store, erase or list
+        action: String,
+    },
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum HelperArg {
+    Docker,
+    Git,
+}
+
+impl HelperArg {
+    pub fn into_proto(self) -> sesa_client::proto::HelperKind {
+        match self {
+            Self::Docker => sesa_client::proto::HelperKind::Docker,
+            Self::Git => sesa_client::proto::HelperKind::Git,
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -1346,4 +1379,75 @@ mod tests {
             Cli::try_parse_from(["sesa", "approve", "r", "--password", "--no-password"]).is_err()
         );
     }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DockerCmd {
+    /// Register sesa as credential helper in docker's config.json (per registry or for all)
+    Setup(DockerSetupArgs),
+    /// Show helper configuration, PATH check and the number of plaintext auths (no values)
+    Status {
+        /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
+        #[arg(long, value_name = "DIR")]
+        config_dir: Option<PathBuf>,
+    },
+    /// Move plaintext `auths` entries of config.json into the sesa inbox
+    Import(DockerImportArgs),
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).multiple(false).args(["registry", "all"])))]
+pub struct DockerSetupArgs {
+    /// Registry host to use sesa for (`credHelpers`); repeatable (Docker Hub: docker.io)
+    #[arg(long, value_name = "HOST")]
+    pub registry: Vec<String>,
+    /// Use sesa for every registry (`credsStore`)
+    #[arg(long)]
+    pub all: bool,
+    /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
+    #[arg(long, value_name = "DIR", conflicts_with = "podman")]
+    pub config_dir: Option<PathBuf>,
+    /// Configure podman (`${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`) instead
+    #[arg(long)]
+    pub podman: bool,
+    /// Replace a different existing helper
+    #[arg(long)]
+    pub force: bool,
+    /// Show what would change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct DockerImportArgs {
+    /// List what would be imported, do not contact the daemon or change the file
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
+    #[arg(long, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GitCmd {
+    /// Set `credential.helper sesa` (or `credential.https://HOST.helper`) through `git config`
+    Setup(GitSetupArgs),
+    /// Show the configured git credential helpers and the PATH check
+    Status,
+}
+
+#[derive(Args, Debug)]
+pub struct GitSetupArgs {
+    /// Only for this host (`credential.https://HOST.helper`); repeatable
+    #[arg(long, value_name = "HOST")]
+    pub host: Vec<String>,
+    /// Write to the global configuration (default)
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Write to the configuration of the current repository
+    #[arg(long)]
+    pub local: bool,
+    /// Replace other configured helpers (e.g. `store`)
+    #[arg(long)]
+    pub force: bool,
 }

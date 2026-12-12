@@ -10,7 +10,7 @@
   import { describe } from '../lib/mapping';
   import PickPanel from './PickPanel.svelte';
   import { filterCandidates } from '../lib/itemKind';
-  import { DEFAULT_DURATION, DURATIONS, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew } from '../lib/duration';
+  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
   import { type PatternChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
@@ -93,6 +93,8 @@
   const ssh = $derived(access?.ssh ?? null);
   // a remembered ssh approval (any duration but `once`) can be limited to a host
   const rememberingSsh = $derived(ssh !== null && !renewing && duration !== 'once');
+  // docker / git credential-helper requests (ADR 0017): the value goes to that process only
+  const helperInfo = $derived(access?.helper ?? pick?.helper ?? null);
   const reveal = $derived(req?.mode === 'reveal' && !ssh);
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
   const grantish = $derived((access !== null && !renewing) || pick !== null || multi !== null);
@@ -121,7 +123,8 @@
     ctx = null;
     error = null;
     shownAt = Date.now();
-    duration = p?.kind.type === 'capture_command' ? 'once' : DEFAULT_DURATION;
+    const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
+    duration = p?.kind.type === 'capture_command' ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
     patternChoice = p?.kind.type === 'capture_command' ? 'exact' : 'any';
@@ -414,6 +417,16 @@
         <dl>
           <dt>Agent</dt>
           <dd><strong>{clean(current.agent_name)}</strong></dd>
+          {#if helperInfo}
+            <dt>Credential helper</dt>
+            <dd>
+              <strong>{helperInfo.helper === 'docker' ? 'Docker registry login' : 'Git credential'}</strong>
+              for <span class="mono">{#if helperInfo.helper === 'git'}{clean(helperInfo.protocol ?? 'https')}://{/if}{clean(helperInfo.target)}{#if helperInfo.path}/{clean(helperInfo.path)}{/if}</span>
+              <div class="muted">The value goes to the {helperInfo.helper} process only, never to an agent.</div>
+            </dd>
+            <dt>Process{remote ? ' (reported)' : ''}</dt>
+            <dd class="mono box">{#if (helperInfo.process_chain?.length ?? 0) > 0}{helperInfo.process_chain!.map(clean).join('\n ← ')}{:else}{anchorLabel(current.caller)}{/if}</dd>
+          {/if}
           {#if access && ssh}
             <dt>SSH key</dt>
             <dd>

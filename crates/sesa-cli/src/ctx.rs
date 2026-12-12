@@ -160,7 +160,10 @@ impl Ctx {
     /// `sesa mcp --agent auto`: `SESA_PROJECT`, else the git root of the working directory),
     /// used only when no explicit source (`--agent`, `--key-file`, `--token-file`,
     /// `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN`) is given.
-    fn project_creds(&self, t: &crate::cli::TokenArg) -> Option<sesa_client::AgentCreds> {
+    pub(crate) fn project_creds(
+        &self,
+        t: &crate::cli::TokenArg,
+    ) -> Option<sesa_client::AgentCreds> {
         use sesa_client::project::{self, Pairing, RootInputs};
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         if t.agent.is_some()

@@ -18,7 +18,8 @@ sesa-mcp = { path = "../sesa-mcp" }
 sesa-render = { path = "../sesa-render" }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+base64.workspace = true
 toml.workspace = true
 chrono.workspace = true
 uuid.workspace = true
@@ -34,7 +35,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", 
 sesad = { path = "../sesad" }
 sesa-backend = { workspace = true, features = ["mock"] }
 tempfile = "3"
-base64.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 libc = "0.2"

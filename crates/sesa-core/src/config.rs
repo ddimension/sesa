@@ -42,6 +42,8 @@ pub enum ConfigError {
     BadSend,
     #[error("[send] max_access_count must be between 1 and 100")]
     BadSendAccess,
+    #[error("invalid [credential_helpers]: {0}")]
+    BadCredentialHelper(String),
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
     #[error("neither $HOME nor an XDG variable is set")]
@@ -366,6 +368,132 @@ impl Default for SshAgentConfig {
     }
 }
 
+/// What `store` of a credential helper does with a new credential (ADR 0017).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperStore {
+    /// Create an agent-created secret in the inbox (default).
+    #[default]
+    Inbox,
+    /// Refuse: `store` fails.
+    Refuse,
+}
+
+/// What `docker-credential-sesa list` returns (ADR 0017).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperList {
+    /// `{}` (default).
+    #[default]
+    Empty,
+    /// Registries for which the attributed caller has a live grant.
+    Granted,
+}
+
+/// Explicit item for a Docker registry (`[[credential_helpers.docker]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerHelperEntry {
+    /// `host[:port]`, `*.example.org` allowed.
+    pub server: String,
+    /// Any item reference (name, UUID, `vw://...`, `uri:...`).
+    pub item: String,
+    /// Field selector or `literal:<value>` (default `username`); `<token>` for identity tokens.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Field selector (default `password`).
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+/// Explicit item for a git host (`[[credential_helpers.git]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHelperEntry {
+    /// `host[:port]`, `*.example.org` allowed.
+    pub host: String,
+    /// Only repositories whose path starts with this prefix.
+    #[serde(default)]
+    pub path_prefix: Option<String>,
+    pub item: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+/// Docker and git credential helpers (ADR 0017).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CredentialHelpersConfig {
+    pub store: HelperStore,
+    pub list: HelperList,
+    /// Serve credentials for `protocol=http` as well (default false).
+    pub allow_http: bool,
+    pub docker: Vec<DockerHelperEntry>,
+    pub git: Vec<GitHelperEntry>,
+}
+
+impl CredentialHelpersConfig {
+    /// Entry of the configuration for a normalised docker server.
+    pub fn docker_entry(&self, server: &str) -> Option<&DockerHelperEntry> {
+        self.docker
+            .iter()
+            .find(|e| crate::credential::server_matches(&e.server, server))
+    }
+
+    /// Entry for a git host (normalised `host[:port]`) and repository path.
+    pub fn git_entry(&self, server: &str, path: Option<&str>) -> Option<&GitHelperEntry> {
+        self.git.iter().find(|e| {
+            crate::credential::server_matches(&e.host, server)
+                && e.path_prefix.as_deref().is_none_or(|p| {
+                    path.is_some_and(|x| {
+                        x.trim_start_matches('/')
+                            .starts_with(p.trim_start_matches('/'))
+                    })
+                })
+        })
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        use crate::credential::{CredField, validate_server_pattern};
+        let bad = |m: String| ConfigError::BadCredentialHelper(m);
+        for e in &self.docker {
+            validate_server_pattern(&e.server).map_err(|x| bad(x.0))?;
+            if e.item.trim().is_empty() {
+                return Err(bad(format!("docker entry `{}` has no item", e.server)));
+            }
+            for f in [&e.username, &e.secret].into_iter().flatten() {
+                CredField::parse(f).map_err(|x| bad(x.0))?;
+            }
+            if let Some(f) = &e.secret
+                && matches!(CredField::parse(f), Ok(CredField::Literal(_)))
+            {
+                return Err(bad(
+                    "`secret` must be a field selector, not a literal".into()
+                ));
+            }
+        }
+        for e in &self.git {
+            validate_server_pattern(&e.host).map_err(|x| bad(x.0))?;
+            if e.item.trim().is_empty() {
+                return Err(bad(format!("git entry `{}` has no item", e.host)));
+            }
+            for f in [&e.username, &e.secret].into_iter().flatten() {
+                CredField::parse(f).map_err(|x| bad(x.0))?;
+            }
+            if let Some(f) = &e.secret
+                && matches!(CredField::parse(f), Ok(CredField::Literal(_)))
+            {
+                return Err(bad(
+                    "`secret` must be a field selector, not a literal".into()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Relay mode on a remote host (`sesad --relay`, ADR 0016). Present = this host is a relay:
 /// the CLI autostarts `sesad --relay` instead of a full daemon.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +612,8 @@ pub struct Config {
     pub gui: GuiConfig,
     pub quick_unlock: QuickUnlockConfig,
     pub ssh_agent: SshAgentConfig,
+    /// Docker / git credential helpers (ADR 0017).
+    pub credential_helpers: CredentialHelpersConfig,
     pub limits: LimitsConfig,
     pub send: SendConfig,
     /// Relay mode (remote host); `None` = normal daemon.
@@ -508,6 +638,7 @@ impl Default for Config {
             gui: GuiConfig::default(),
             quick_unlock: QuickUnlockConfig::default(),
             ssh_agent: SshAgentConfig::default(),
+            credential_helpers: CredentialHelpersConfig::default(),
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
             relay: None,
@@ -561,6 +692,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.credential_helpers.validate()?;
         if self.limits.attachment_max_bytes == 0
             || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
         {

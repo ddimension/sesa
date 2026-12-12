@@ -76,6 +76,10 @@ An approver places an entry (`sesa inbox place`): account, vault (personal or or
 
 `sesad` can serve the OpenSSH agent protocol on a second socket (`ssh-agent.sock` next to `sesad.sock`, off by default, `[ssh_agent]`). Identities are the SSH-key items of unlocked accounts; the private key never leaves the daemon. Every signature is an access request for the pseudo field `ssh.sign` and goes through the normal grant model (grants, durations, bindings, lease, approval, audit `ssh_sign`). The approval shows key, destination host key (and, best effort, host name), forwarding state, what is signed (ssh login, or SSHSIG with namespace such as `git`) and the process chain. A registered agent is recognised by its binding/project, every other ssh client appears as the built-in agent `ssh client`. Which keys are listed is set by `expose` (`granted`, `all_in_scope`, `list`). Grants can be limited to hosts with a command pattern such as `ssh-sign *.example.org *`. The agent is read only (no keys can be added). Guide: [integration/ssh-agent.md](integration/ssh-agent.md); decision: [ADR 0012](adr/0012-ssh-agent.md).
 
+## Credential helpers: docker and git (C2, ADR 0017)
+
+docker (and Podman, Buildah, Skopeo, Helm, oras, crane through the Docker config) and git over HTTPS can fetch registry/host credentials from sesa through their credential helper protocol (`docker-credential-sesa`, `git-credential-sesa`, symlinks to `sesa`). Each `get` is a normal access request without reveal to the agent: grants, approvals and audit apply, the value travels only on the pipe to the docker/git process. Guide: [integration/credential-helpers.md](integration/credential-helpers.md).
+
 ## Renewal semantics
 
 - Every token has a lease with the agent's renewal interval.

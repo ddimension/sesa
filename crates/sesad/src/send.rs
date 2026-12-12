@@ -230,6 +230,7 @@ impl Inner {
                 agent_id,
                 caller,
                 AccessArgs {
+                    helper: None,
                     item: Some(a.item.clone()),
                     mapping,
                     reason: reason.clone(),

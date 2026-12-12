@@ -3,7 +3,10 @@
 mod agent;
 mod approve;
 mod approver;
+pub(crate) mod credhelper;
 mod daemon_cmd;
+mod docker_cmd;
+mod git_cmd;
 mod inbox;
 mod inbox_bulk;
 mod pick;
@@ -64,6 +67,11 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Sends { cmd } => share::sends(&ctx, cmd).await,
         Command::Inbox(c) => inbox::run(&ctx, c).await,
         Command::SshAgent(c) => ssh_agent::run(&ctx, c).await,
+        Command::Docker(c) => docker_cmd::run(&ctx, c).await,
+        Command::Git(c) => git_cmd::run(&ctx, c),
+        Command::CredentialHelper { helper, action } => {
+            Ok(credhelper::run(&ctx, helper.into_proto(), &action).await)
+        }
     }
 }
 

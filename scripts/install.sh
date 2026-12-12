@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs sesa, sesad and (if built, see build-gui.sh) sesa-gui from $SESA_RELEASE_ROOT/latest to ~/bin (atomic).
+# Installs sesa (plus the docker-credential-sesa / git-credential-sesa links), sesad and (if built, see build-gui.sh) sesa-gui from $SESA_RELEASE_ROOT/latest to ~/bin (atomic).
 # Usage: scripts/install.sh [--ci] [--desktop]
 #   --desktop  also installs the desktop entry (~/.local/share/applications/sesa-gui.desktop) and the
 #              icon (~/.local/share/icons/hicolor/scalable/apps/sesa.svg); nothing is written there otherwise
@@ -32,6 +32,13 @@ for bin in sesa sesad sesa-gui; do
   chmod 755 "$DEST/.$bin.tmp.$$"
   mv -f "$DEST/.$bin.tmp.$$" "$DEST/$bin"
   [ "$CI" -eq 1 ] || echo "installed: $DEST/$bin" >&2
+done
+
+# Credential helpers (ADR 0017): `sesa` dispatches on its file name. Relative links, replaced atomically.
+for helper in docker-credential-sesa git-credential-sesa; do
+  ln -sfn sesa "$DEST/.$helper.tmp.$$"
+  mv -fT "$DEST/.$helper.tmp.$$" "$DEST/$helper"
+  [ "$CI" -eq 1 ] || echo "installed: $DEST/$helper -> sesa" >&2
 done
 
 if [ "$DESKTOP" -eq 1 ]; then

@@ -47,6 +47,40 @@ pub struct State {
     pub send: Option<super::share::SendEdit>,
 }
 
+/// Lines describing a docker / git credential-helper request (metadata only).
+fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
+    let mut o = String::new();
+    let (what, target) = match i.helper {
+        sesa_client::proto::HelperKind::Docker => ("docker registry login", clean(&i.target)),
+        sesa_client::proto::HelperKind::Git => (
+            "git credential",
+            format!(
+                "{}://{}{}",
+                clean(i.protocol.as_deref().unwrap_or("https")),
+                clean(&i.target),
+                i.path
+                    .as_deref()
+                    .map(|p| format!("/{}", clean(p)))
+                    .unwrap_or_default()
+            ),
+        ),
+    };
+    o.push_str(&format!("Helper:   {what} for {target}\n"));
+    if !i.process_chain.is_empty() {
+        o.push_str(&format!(
+            "Process:  {}\n",
+            i.process_chain
+                .iter()
+                .map(|p| clean(p))
+                .collect::<Vec<_>>()
+                .join(" < ")
+        ));
+    }
+    o.push_str(&format!("Command:  {}\n", clean(&i.command)));
+    o.push_str("The value goes to the docker/git process only, never to an agent.\n");
+    o
+}
+
 /// Lines describing an ssh signature request (metadata only).
 fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
     let mut o = String::new();
@@ -297,6 +331,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             existing_grants,
             renders,
             ssh,
+            helper,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -311,6 +346,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             o.push_str(&format!("Item:     {}{acct}{rep}\n", clean(&name)));
             if let Some(i) = ssh {
                 o.push_str(&ssh_lines(i));
+            }
+            if let Some(i) = helper {
+                o.push_str(&helper_lines(i));
             }
             let m = st.mapping.as_ref().unwrap_or(mapping);
             o.push_str(&format!(
@@ -391,8 +429,12 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             mode,
             command,
             renders,
+            helper,
             ..
         } => {
+            if let Some(i) = helper {
+                o.push_str(&helper_lines(i));
+            }
             o.push_str(&renders_line(renders));
             match uri {
                 Some(u) => o.push_str(&format!(
@@ -1395,6 +1437,7 @@ mod tests {
                 existing_grants: vec![],
                 renders: vec![],
                 ssh: None,
+                helper: None,
             },
         }
     }
@@ -1477,6 +1520,7 @@ mod tests {
             command: Some("curl x".into()),
             needs_item_pick: true,
             renders: vec![],
+            helper: None,
         };
         let mut st = state();
         let s = render_request(&p, &st, None);

@@ -130,6 +130,18 @@ pub struct CreatedSecret {
     pub origin: SecretOrigin,
 }
 
+/// Parameters of [`Client::helper_credential`].
+pub struct HelperParams {
+    pub helper: sesa_ipc::proto::HelperKind,
+    pub op: sesa_ipc::proto::HelperOp,
+    pub target: String,
+    pub protocol: Option<String>,
+    pub path: Option<String>,
+    pub username: Option<String>,
+    pub secret: Option<SecretString>,
+    pub import: bool,
+}
+
 /// Connection to the daemon. Cheap to clone; all clones share the connection and may issue
 /// requests concurrently.
 #[derive(Clone)]
@@ -481,6 +493,16 @@ impl Client {
         }
     }
 
+    /// Connects as a credential helper without an agent identity (ADR 0017): the daemon
+    /// attributes the caller itself.
+    pub async fn connect_helper(
+        socket: &Path,
+        helper: sesa_ipc::proto::HelperKind,
+        kind: ClientKind,
+    ) -> Result<Self> {
+        Self::connect(socket, Self::hello(kind, ClientAuth::Helper { helper })).await
+    }
+
     /// Connects as a not yet paired agent.
     pub async fn connect_pairing(socket: &Path, name: &str, kind: ClientKind) -> Result<Self> {
         Self::connect(
@@ -751,6 +773,22 @@ impl Client {
             }
             r => Err(Error::Unexpected(r.type_name())),
         }
+    }
+
+    /// Docker / git credential helper request (ADR 0017); waits for an approval if needed.
+    /// The answer is [`Response::Helper`]; a denial is [`Response::AccessDenied`].
+    pub async fn helper_credential(&self, p: HelperParams) -> Result<Response> {
+        self.call(Request::HelperCredential {
+            helper: p.helper,
+            op: p.op,
+            target: p.target,
+            protocol: p.protocol,
+            path: p.path,
+            username: p.username,
+            secret: p.secret.map(|s| SecretValue::new(s.expose_secret())),
+            import: p.import,
+        })
+        .await
     }
 
     pub async fn list_grants(&self) -> Result<Vec<GrantHandle>> {

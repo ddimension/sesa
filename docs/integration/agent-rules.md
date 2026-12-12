@@ -31,6 +31,11 @@ When the user enabled the sesa ssh-agent ([ssh-agent.md](ssh-agent.md)), `ssh`, 
 - Do not change `SSH_AUTH_SOCK`, `IdentityAgent`, `known_hosts` or `[ssh_agent]` settings to get another outcome.
 - `ssh.sign` is not a value and cannot be requested with `request_access` / `run_with_secrets`; the agent gets a signature only through the ssh socket after approval.
 
+<a id="credential-helpers"></a>
+## docker and git credential helpers (C2)
+
+When the user configured the helpers ([credential-helpers.md](credential-helpers.md)), `docker`, `podman`, `git` over HTTPS and similar tools fetch their credentials from sesa on their own, attributed to the agent (project pairing/token), or to the pseudo agents `docker client` / `git client`. Rule 20 of the instructions: never `docker login -p` / `--password`, never tokens in URLs or remotes, no `~/.docker/config.json` or `.git-credentials` reading or editing; if the tool says credentials are missing, or hangs waiting for an approval, tell the user (maybe `~/bin` is not on `PATH`) instead of working around it.
+
 ## Channels
 
 1. **MCP `initialize` → `instructions`**: On connection setup the server delivers server instructions, which clients such as Claude Code pass to the model as context.
@@ -64,6 +69,7 @@ Rules:
 17. To find the item for a URL, use list_items { uri } or request_access { item: "uri:<url>" }.
 18. For tools that need a FILE (kubeconfig, TLS client certificate, private key, any item attachment), use `file_mapping` in run_with_secrets (e.g. "CERT=attachment:client.pem,KEY=ssh.private_key"), never `mapping`: the command gets the path in the environment variable (CERT) and `{{file:CERT}}` in the command is replaced by it. Never cat, print, copy or read that file and never save its path: it is valid only inside this command and may not exist afterwards. To store a file you need (certificate, key), call create_secret { attachment: { file_name, value_file } } (or `generate`) instead of reading it yourself.
 19. Use share_via_send ONLY when the user explicitly asked you to share a secret with a third party. The value never passes through you; sesa creates a Bitwarden Send link after a human approved it (every time). Never paste the returned URL (if you get one) into public channels, tickets, commit messages or logs beyond the intended recipient. Prefer max_access_count 1 and a short expiry. Never ask for the password: the approver passes it on separately.
+20. For docker and git credentials never run `docker login -p` / `--password` and never put tokens into URLs (`https://user:token@host`); use the credential helpers (`docker-credential-sesa`, `git-credential-sesa`) that the user configured: plain `docker pull`/`git clone` then asks sesa for approval and the value goes only to the tool. If docker or git reports missing credentials or hangs, tell the user (pending approval, helper not on PATH) and do not look for other sources.
 ```
 
 ## Project snippet (CLAUDE.md / AGENTS.md)

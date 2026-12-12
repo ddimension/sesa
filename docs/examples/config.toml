@@ -96,6 +96,25 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # upstream = "/run/user/1001/sesa/upstream.sock"   # default: upstream.sock next to the local socket
 # host = "build-1"                                  # name shown in approvals; default: system host name
 
+# Credential helpers for docker and git (ADR 0017, docs/integration/credential-helpers.md).
+# [credential_helpers]
+# store = "inbox"         # "inbox" (default): `store` creates an inbox entry; "refuse": exit 1
+# list = "empty"          # "empty" (default) or "granted" (registries with a live grant)
+# allow_http = false      # serve git protocol=http too (default: https only)
+#
+# [[credential_helpers.docker]]
+# server = "registry.gitlab.example"   # host[:port]; wildcard *.example.org (subdomains only)
+# item = "registry login"              # any item reference (name, UUID, vw://..., uri:...)
+# username = "username"                # selector, "literal:<value>" or "<token>" (identity token)
+# secret = "password"                  # selector, e.g. "field:deploy_token"
+#
+# [[credential_helpers.git]]
+# host = "gitlab.example"
+# path_prefix = "group/"               # optional
+# item = "gitlab token"
+# username = "username"
+# secret = "password"
+
 # [paths]
 # state_dir = "/var/lib/sesa"
 # socket = "/run/user/1000/sesa/sesad.sock"

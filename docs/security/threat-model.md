@@ -131,6 +131,15 @@
 - **Not supported.** Passphrase-protected private keys; ssh-agent destination constraints (`ssh-add -h`, planned), so the agent cannot limit a key to hosts by itself; the host pattern of the grant does that.
 - **Audit.** `ssh_sign` events record outcome, fingerprint, host, host key, data kind and namespace, never the signed data or key material. Unlock notices (`unlock_needed`) are limited to one per minute per account.
 
+## Credential helpers (C2, ADR 0017)
+
+- **The helper is an authority for any process of the user.** Any same-uid process can run `docker-credential-sesa` / `git-credential-sesa` and ask for a credential. Containment: every `get` is an access request (mode `exec`) that needs a grant or an approval; the approval shows registry/host, item, fields, the process chain and the agent.
+- **The value never reaches the agent.** It goes from `sesad` to the helper and from there to the docker/git process through the helper's stdout only, never through argv, logs or audit. The audit kind `credential_helper` records helper, op, target host, outcome, item name and agent, no values and no paths with tokens. Agents must not use `docker login -p` or tokens in URLs ([agent-rules.md](../integration/agent-rules.md#credential-helpers)).
+- **Pseudo-agent attribution is by process, not by authentication.** `docker client` / `git client` have no token or key; a grant for them covers every docker/git process of the user unless limited by `command_pattern` or host binding. The `helper` role can only send `helper_credential`.
+- **`store` and `import` create inbox entries** (agent-created secrets, ADR 0009): unusable until an approver places them. `erase` never deletes anything in the vault. The `store` dedupe compares in-memory hashes of recently served values; it is not an oracle for vault content.
+- **PATH lookup.** docker/git find the helper through `PATH`; a modified `PATH` can substitute another program, which is a same-uid attack outside sesa's control (it could also read the plaintext config instead).
+- **Local only.** Helper requests over the ssh relay are not supported.
+
 ## Attachments and file delivery (P2.11, ADR 0014)
 
 - **Where the bytes are.** Attachment bytes pass the daemon and the client process memory: `Zeroizing` buffers with best-effort `mlock` (`sesa_ipc::secmem::LockedBytes`; `EPERM`/`ENOMEM` only logged at debug level), the base64 wire string is a zeroized `SecretString` (not mlocked). sesa never writes the bytes to disk except in `tmpfs` mode (and then on tmpfs). Swap is therefore a residual risk where `mlock` fails. Core dumps: the daemon sets `PR_SET_DUMPABLE=0`, the client process (`sesa run`, `sesa mcp`) does not; a core dump of the client during a run can contain the content. Not mitigated.

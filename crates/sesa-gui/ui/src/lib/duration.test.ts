@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DURATIONS, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from './duration';
+import { DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from './duration';
 
 describe('durations', () => {
   it('offers the documented choices, unlimited last', () => {
     expect(DURATIONS.map((d) => d.value)).toEqual(['once', '15m', '1h', '8h', '1d', '7d', '30d', 'unlimited']);
+  });
+  it('suggests 8 hours for credential helper requests, an offered choice', () => {
+    expect(DURATIONS.map((d) => d.value)).toContain(HELPER_DURATION);
+    expect(HELPER_DURATION).toBe('8h');
   });
   it('only unlimited needs the extra confirmation', () => {
     expect(DURATIONS.filter((d) => needsUnlimitedConfirm(d.value)).map((d) => d.value)).toEqual(['unlimited']);

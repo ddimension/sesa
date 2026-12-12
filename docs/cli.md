@@ -119,6 +119,23 @@ sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
 
 Grants for signing use the normal commands: `sesa grants add --agent "ssh client" --item "deploy key" --map SSH_SIGN=ssh.sign [--command-pattern 'ssh-sign *.example.org *']`, `sesa grants edit`, `sesa revoke`. The pseudo agent `ssh client` appears in `sesa agents`.
 
+### Credential helpers (`sesa docker`, `sesa git`, `sesa credential-helper`, C2)
+
+docker and git get registry/host credentials from sesa through credential helpers ([integration/credential-helpers.md](integration/credential-helpers.md), [ADR 0017](adr/0017-credential-helpers.md)). All commands accept `--json`.
+
+| Command | Description |
+|---|---|
+| `docker setup [--registry HOST]... [--all] [--config-dir DIR] [--podman] [--force] [--dry-run]` | writes `credHelpers` entries (per registry) or `credsStore: "sesa"` (`--all`) into `$DOCKER_CONFIG/config.json` (default `~/.docker/config.json`) atomically with a `.bak` backup, keeping all other keys; `--podman` writes `credHelpers` into `${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`; `--config-dir .sesa/docker` gives a project its own `DOCKER_CONFIG`; refuses to replace a different helper without `--force`; warns if `docker-credential-sesa` is not on `PATH` |
+| `docker status` | helpers configured, `PATH` check, number of plaintext `auths` entries (no values) |
+| `docker import [--dry-run]` | moves base64 `auths` entries from `config.json` into the inbox (origin `docker-config-import`); each entry is removed only after the inbox write succeeded; never prints values |
+| `git setup [--host HOST]... [--global \| --local] [--force]` | sets `credential.helper sesa` (or `credential.https://HOST.helper sesa`) through `git config` (respects `GIT_CONFIG_GLOBAL`) |
+| `git status` | shows the configured git helpers |
+| `credential-helper docker <get\|store\|erase\|list>` / `credential-helper git <get\|store\|erase>` | hidden; the protocol entry points for tests and setups without symlinks |
+
+**argv0 dispatch.** When the executable file name is `docker-credential-sesa` or `git-credential-sesa` (also with `.exe`), `sesa` runs the helper protocol directly (`scripts/install.sh` creates both as symlinks in `~/bin`). docker and git find them only on `PATH`.
+
+**Helper exit codes** (differ from the table above). docker: 0 ok; `get` without credential prints exactly `credentials not found in native keychain` to stdout and exits 1; other failures: one-line stderr message, exit 1. git: `get` without credential prints nothing and exits 0; failures exit non-zero with a one-line stderr message. A locked account prints `sesa: account locked - run "sesa unlock"` on stderr. stderr never contains values.
+
 ### Interactive approver (`sesa approve`)
 
 Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For a `uri:` request with several matches the header reads `URI <uri>: N matching items; you pick one of them` and `p` offers only the candidates; the item chooser shows the item type (`(login)`, `(card)`, ...). For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). Keys are ignored for 1 s after a request is displayed. For ssh signature requests (P2.10) it shows an ssh block (key, host and host key, a `Forwarded: YES` warning for `ssh -A`, what is signed, the process chain, the host pattern a remembered grant would carry, e.g. `ssh-sign *.example.org *`); editing the fields (`e`) is refused, the other keys work as usual. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.

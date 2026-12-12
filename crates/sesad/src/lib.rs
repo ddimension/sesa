@@ -9,6 +9,7 @@
 pub mod access;
 pub mod accounts;
 pub mod approver;
+pub mod attribution;
 pub mod audit;
 pub mod broker;
 pub mod clock;
@@ -16,6 +17,7 @@ pub mod error;
 pub mod gui_launch;
 pub mod handler;
 pub mod hardening;
+pub mod helper;
 pub mod login;
 pub mod mirror;
 pub mod multi;
@@ -159,6 +161,8 @@ pub struct Inner {
     pub(crate) version: String,
     pub(crate) gui: gui_launch::GuiOnDemand,
     pub(crate) ssh: sshagent::SshState,
+    /// Credential helper state (ADR 0017).
+    pub(crate) helper: helper::HelperState,
     /// Path of the daemon socket (the ssh-agent socket defaults to its directory).
     pub(crate) daemon_socket: PathBuf,
 }
@@ -246,6 +250,7 @@ impl Daemon {
             version: opts.version,
             gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
             ssh: sshagent::SshState::default(),
+            helper: helper::HelperState::default(),
             daemon_socket: opts.socket.clone(),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);

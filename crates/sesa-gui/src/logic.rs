@@ -407,6 +407,19 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
     let agent = clean(&p.agent_name);
     match &p.kind {
         PendingKind::Access {
+            helper: Some(info), ..
+        }
+        | PendingKind::PickItem {
+            helper: Some(info), ..
+        } => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} wants the {} credential for {}",
+                info.helper,
+                clean(&info.target)
+            ),
+        ),
+        PendingKind::Access {
             ssh: Some(info), ..
         } => (
             "sesa approval request".into(),
@@ -613,6 +626,7 @@ mod tests {
                 existing_grants: vec![],
                 renders: vec![],
                 ssh: None,
+                helper: None,
             },
         }
     }
@@ -741,6 +755,27 @@ mod tests {
         assert_eq!(
             unlock_needed_text("al\x07ice").1,
             "An ssh client asked for a key of account al?ice"
+        );
+    }
+
+    #[test]
+    fn helper_requests_have_their_own_notification() {
+        let mut p = pending(ApprovalReason::NoGrant);
+        p.agent_name = "docker client".into();
+        if let PendingKind::Access { helper, .. } = &mut p.kind {
+            *helper = Some(Box::new(sesa_client::proto::HelperInfo {
+                helper: sesa_core::credential::HelperKind::Docker,
+                op: sesa_core::credential::HelperOp::Get,
+                target: "registry.exam\x1bple.org".into(),
+                protocol: None,
+                path: None,
+                command: "docker-credential get registry.example.org".into(),
+                process_chain: vec![],
+            }));
+        }
+        assert_eq!(
+            notification_text(&p).1,
+            "docker client wants the docker credential for registry.exam?ple.org"
         );
     }
 

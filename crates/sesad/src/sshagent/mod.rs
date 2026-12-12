@@ -20,12 +20,9 @@ use sesa_core::config::SshExpose;
 use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
 use sesa_core::item_ref::{ItemKey, ItemRef, ItemRefInput};
 use sesa_core::mapping::Mapping;
-use sesa_core::model::{
-    AccessMode, AccessRequest, Agent, AgentAuthKind, AuditKind, Bindings, CallerContext,
-};
+use sesa_core::model::{AccessMode, AccessRequest, Agent, AuditKind, CallerContext};
 use sesa_core::policy::Decision;
 use sesa_core::selector::FieldSelector;
-use sesa_core::token::TokenHash;
 use sesa_ipc::peer::{PeerCred, ProcessInfo};
 use sesa_ipc::proto::{Event, Response, SshIdentityInfo, SshSignInfo};
 use tokio::net::{UnixListener, UnixStream};
@@ -84,7 +81,7 @@ pub struct SshState {
     listening: Mutex<Option<Listening>>,
     cache: Mutex<HashMap<(AccountId, Uuid), CachedKey>>,
     notices: Mutex<HashMap<AccountId, Instant>>,
-    pseudo: tokio::sync::Mutex<()>,
+    pub(crate) pseudo: tokio::sync::Mutex<()>,
 }
 
 impl SshState {
@@ -293,7 +290,7 @@ impl Inner {
 
     /// Emits "unlock needed" at most once per minute and account when a locked account would
     /// have contributed identities.
-    fn ssh_unlock_notice(&self, account: &AccountId, why: &str) {
+    pub(crate) fn ssh_unlock_notice(&self, account: &AccountId, why: &str) {
         let mut n = self.ssh.notices.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         if n.get(account)
@@ -328,62 +325,13 @@ impl Inner {
 
     /// A registered agent whose binding or project matches the caller (the most specific wins).
     fn ssh_registered_agent(&self, caller: &CallerContext) -> Option<Agent> {
-        let mut best: Option<(usize, Agent)> = None;
-        for a in self.store.agents().ok()? {
-            if a.agent_type.as_deref() == Some(SSH_CLIENT_TYPE) {
-                continue;
-            }
-            let bound = !a.bindings.is_empty() || a.project.is_some();
-            let project_ok = a
-                .project
-                .as_ref()
-                .is_none_or(|p| caller.cwd.as_ref().is_some_and(|c| c.starts_with(p)));
-            if bound && project_ok && a.bindings.matches(caller) {
-                let weight = a
-                    .bindings
-                    .cwd_prefix
-                    .as_ref()
-                    .or(a.project.as_ref())
-                    .map_or(0, |p| p.components().count());
-                if best.as_ref().is_none_or(|(w, _)| weight > *w) {
-                    best = Some((weight, a));
-                }
-            }
-        }
-        best.map(|(_, a)| a)
+        self.registered_agent_for(caller)
     }
 
     /// The built-in "ssh client" pseudo agent (created on first use; it cannot authenticate
     /// over IPC: no token, no key).
     async fn ssh_client_agent(&self) -> Option<Agent> {
-        let _g = self.ssh.pseudo.lock().await;
-        if let Some(a) = self
-            .store
-            .agents()
-            .ok()?
-            .into_iter()
-            .find(|a| a.agent_type.as_deref() == Some(SSH_CLIENT_TYPE))
-        {
-            return Some(a);
-        }
-        let now = self.clock.now();
-        let secs = 3600;
-        let a = Agent {
-            id: AgentId::new(),
-            display_name: SSH_CLIENT_NAME.to_owned(),
-            renew_interval_secs: secs,
-            token_hash: None::<TokenHash>,
-            lease_expires_at: now + chrono::Duration::seconds(3600),
-            created_at: now,
-            bindings: Bindings::default(),
-            auth: AgentAuthKind::BearerToken,
-            project: None,
-            agent_type: Some(SSH_CLIENT_TYPE.to_owned()),
-            scope: Default::default(),
-            relay: None,
-        };
-        self.store.put_agent(&a).ok()?;
-        Some(a)
+        self.pseudo_agent(SSH_CLIENT_TYPE, SSH_CLIENT_NAME).await
     }
 
     // ---------------------------------------------------------------- info
@@ -552,7 +500,7 @@ impl Inner {
             .flatten()
             .ok_or_else(|| "agent no longer registered".to_owned())?;
         let now = self.clock.now();
-        if agent.agent_type.as_deref() == Some(SSH_CLIENT_TYPE) {
+        if crate::attribution::is_pseudo(&agent) {
             // The pseudo identity has no lease of its own.
             sesa_core::policy::renew(&mut agent, now);
             let _ = self.store.put_agent(&agent);
@@ -609,6 +557,7 @@ impl Inner {
                     req: req.clone(),
                     renders: Vec::new(),
                     ssh: Some(Box::new(info.clone())),
+                    helper: None,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 self.ssh_after_approval(id, &ident, agent.id, data, flags, &req, &info)

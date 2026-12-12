@@ -35,6 +35,8 @@ pub struct AccessArgs {
     pub parts: Vec<sesa_ipc::proto::AccessPart>,
     /// Template names of the files to render (`--render`).
     pub renders: Vec<String>,
+    /// Set for docker / git credential-helper requests (ADR 0017; shown to the approver).
+    pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
 }
 
 /// Parameters of [`Inner::capture_command`].
@@ -443,6 +445,7 @@ impl Inner {
         }
         let wait = a.wait;
         let dry_run = a.dry_run;
+        let helper = a.helper.clone();
         let p = match self.prepare(agent_id, caller, a, &item).await {
             Ok(p) => p,
             Err(r) => {
@@ -519,6 +522,7 @@ impl Inner {
                     req: p.req,
                     renders,
                     ssh: None,
+                    helper,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -754,6 +758,7 @@ impl Inner {
                             req,
                             renders: a_renders,
                             ssh: None,
+                            helper: None,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {
@@ -898,6 +903,7 @@ impl Inner {
             dry_run: a.dry_run,
             created_at: self.clock.now(),
             renders: a.renders,
+            helper: a.helper,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -945,6 +951,7 @@ impl Inner {
             dry_run: a.dry_run,
             created_at: self.clock.now(),
             renders: a.renders,
+            helper: a.helper,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {

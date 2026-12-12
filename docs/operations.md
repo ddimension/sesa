@@ -169,6 +169,10 @@ expose = "granted"             # "granted" | "all_in_scope" | "list"
 - **Troubleshooting:** see the table in [integration/ssh-agent.md](integration/ssh-agent.md#troubleshooting); audit entries are `ssh_sign` (`sesa log`).
 - **Build notes:** new dependencies `ssh-key`, `rsa`, `hmac`, `sha1`; the root `Cargo.toml` raises the optimisation level of `num-bigint-dig`, `rsa`, `num-integer` and `num-traits` in `[profile.dev.package.*]` because RSA key generation in the tests is far too slow unoptimised.
 
+## Credential helpers (C2)
+
+`scripts/install.sh` also creates the symlinks `~/bin/docker-credential-sesa` and `~/bin/git-credential-sesa` pointing to `sesa`. docker and git find them only through `PATH`, so `~/bin` must be on the `PATH` of the processes that run docker/git, including non-interactive agent shells. Configure the tools with `sesa docker setup` and `sesa git setup`; options in `[credential_helpers]` ([integration/credential-helpers.md](integration/credential-helpers.md), [ADR 0017](adr/0017-credential-helpers.md)).
+
 ## Sharing through Bitwarden Sends (P2.12)
 
 Agents can ask to share a secret with a third party through a Send ([ADR 0015](adr/0015-share-via-send.md)). The feature is **off by default**.

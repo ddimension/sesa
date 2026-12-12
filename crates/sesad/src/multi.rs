@@ -114,6 +114,7 @@ impl Inner {
                 }
                 (None, Some(item)) => {
                     let pa = AccessArgs {
+                        helper: None,
                         item: Some(item.clone()),
                         mapping: part.mapping.clone(),
                         reason: a.reason.clone(),
@@ -225,6 +226,7 @@ impl Inner {
                             req: p.req,
                             renders: renders.clone(),
                             ssh: None,
+                            helper: None,
                         },
                         backend: p.backend,
                         summary: p.summary,
@@ -325,6 +327,7 @@ impl Inner {
                             req,
                             renders: renders.clone(),
                             ssh: None,
+                            helper: None,
                         },
                         backend,
                         summary,
@@ -401,6 +404,7 @@ impl Inner {
             dry_run,
             created_at: now,
             renders: renders.clone(),
+            helper: None,
         });
         let ctx = MultiCtx {
             id: combined_id,

@@ -171,7 +171,7 @@ The approver (`sesa approve`: keys `o`, `c`; or `sesa decide --output-mode M --c
 
 ## Later
 
-Helper shims: git-credential, docker-credential, AWS `credential_process`, Claude `headersHelper`, Codex `http_headers_helper`; optionally an egress proxy with placeholders.
+Credential helpers for docker and git exist: [credential-helpers.md](credential-helpers.md). Further helper shims: AWS `credential_process`, Claude `headersHelper`, Codex `http_headers_helper`; optionally an egress proxy with placeholders.
 
 Handling rules for agents (MCP instructions, snippets): see [agent-rules.md](agent-rules.md).
 

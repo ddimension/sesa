@@ -66,6 +66,12 @@ pub enum SecretOrigin {
     ImportedFile,
     /// Piped to `sesa secret new --value-stdin`; whether it was in a model context is unknown.
     Stdin,
+    /// Stored by `docker login` through `docker-credential-sesa store` (ADR 0017).
+    DockerLogin,
+    /// Stored by git through `git-credential-sesa store` (ADR 0017).
+    GitCredential,
+    /// Moved out of `~/.docker/config.json` by `sesa docker import` (ADR 0017).
+    DockerConfigImport,
 }
 
 impl SecretOrigin {
@@ -77,6 +83,9 @@ impl SecretOrigin {
             Self::AgentSupplied => "agent-supplied (seen by model)",
             Self::ImportedFile => "imported-file",
             Self::Stdin => "piped via stdin; not verified whether it was in a model context",
+            Self::DockerLogin => "docker-login",
+            Self::GitCredential => "git-credential",
+            Self::DockerConfigImport => "docker-config-import",
         }
     }
     pub fn from_label(s: &str) -> Option<Self> {
@@ -88,6 +97,9 @@ impl SecretOrigin {
             "piped via stdin; not verified whether it was in a model context" | "stdin" => {
                 Some(Self::Stdin)
             }
+            "docker-login" => Some(Self::DockerLogin),
+            "git-credential" => Some(Self::GitCredential),
+            "docker-config-import" => Some(Self::DockerConfigImport),
             _ => None,
         }
     }
