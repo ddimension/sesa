@@ -1,0 +1,212 @@
+//! `sesa integrate terraform|docker|git|--list` (ADR 0026): set up tools to use sesa.
+
+use std::path::{Path, PathBuf};
+
+use crate::cli::{DockerCmd, GitCmd, IntegrateCmd, TerraformArgs};
+use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
+
+pub const SNIPPET_FILE: &str = "sesa_vault.tf";
+const MARK: &str = "# Managed by `sesa integrate terraform`";
+const IGNORE: [&str; 2] = [".sesa/", "*.vault-token"];
+
+pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
+    match (list, cmd) {
+        (true, _) | (false, None) => {
+            list_integrations();
+            Ok(EXIT_OK)
+        }
+        (false, Some(IntegrateCmd::Terraform(a))) => terraform(ctx, &a),
+        (false, Some(IntegrateCmd::Docker(a))) => {
+            super::docker_cmd::run(ctx, DockerCmd::Setup(a)).await
+        }
+        (false, Some(IntegrateCmd::Git(a))) => super::git_cmd::run(ctx, GitCmd::Setup(a)),
+    }
+}
+
+fn list_integrations() {
+    println!(
+        "terraform   Vault API provider snippet; values via `sesa run --vault -- terraform ...`"
+    );
+    println!("docker      registry logins through docker-credential-sesa (= `sesa docker setup`)");
+    println!("git         git credential helper (= `sesa git setup`)");
+}
+
+/// The managed Terraform file for `socket`.
+pub fn snippet(socket: &Path) -> String {
+    format!(
+        r#"{MARK} (re-run it to update; do not put secrets here).
+# sesa serves a read-only Vault-compatible API on a Unix socket. Get the token with
+#   sesa run --vault -- terraform plan
+# which sets VAULT_ADDR and VAULT_TOKEN for that command only.
+provider "vault" {{
+  address          = "unix://{socket}"
+  skip_child_token = true
+}}
+
+# Recommended: an ephemeral resource keeps the value out of the plan and the state
+# (Terraform >= 1.10, a vault provider version with ephemeral resources; check the
+# provider changelog). The path is sesa/data/<instance>/<account>/<scope>/<item name>.
+#
+# ephemeral "vault_kv_secret_v2" "example" {{
+#   mount = "sesa"
+#   name  = "home/alice/personal/my-item"
+# }}
+#
+# Data sources work too, but then the value is stored in the Terraform state:
+#
+# data "vault_kv_secret_v2" "example" {{
+#   mount = "sesa"
+#   name  = "home/alice/personal/my-item"
+# }}
+"#,
+        socket = socket.display()
+    )
+}
+
+/// Lines of `new` that differ from `old`, as a small diff (no external tool).
+fn diff(old: &str, new: &str) -> String {
+    let o: Vec<&str> = old.lines().collect();
+    let n: Vec<&str> = new.lines().collect();
+    let mut out = String::new();
+    for l in &o {
+        if !n.contains(l) {
+            out.push_str(&format!("- {l}\n"));
+        }
+    }
+    for l in &n {
+        if !o.contains(l) {
+            out.push_str(&format!("+ {l}\n"));
+        }
+    }
+    out
+}
+
+/// Missing ignore patterns for a `.gitignore` content.
+pub fn missing_ignores(content: &str) -> Vec<&'static str> {
+    IGNORE
+        .iter()
+        .copied()
+        .filter(|p| !content.lines().any(|l| l.trim() == *p))
+        .collect()
+}
+
+fn in_git_repo(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join(".git").exists())
+}
+
+fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
+    let (enabled, sock, relay) = super::vault_cmd::endpoint(ctx)?;
+    let want = snippet(&sock);
+    if a.print {
+        print!("{want}");
+        return Ok(EXIT_OK);
+    }
+    if !enabled {
+        eprintln!(
+            "sesa: warning: the Vault API is not enabled ({}); the snippet is written anyway",
+            if relay {
+                "relay host: `vault_api = true` in [relay]"
+            } else {
+                "`enabled = true` in [vault_api]"
+            }
+        );
+    }
+    let dir: PathBuf = a.dir.clone();
+    if !dir.is_dir() {
+        return Err(CliError::err(format!(
+            "{} is not a directory",
+            dir.display()
+        )));
+    }
+    let tf = dir.join(SNIPPET_FILE);
+    let old = std::fs::read_to_string(&tf).ok();
+    if let Some(o) = &old
+        && !o.starts_with(MARK)
+    {
+        return Err(CliError::err(format!(
+            "{} exists and is not managed by sesa; move it away or remove it",
+            tf.display()
+        )));
+    }
+    let gi = dir.join(".gitignore");
+    let gi_old = std::fs::read_to_string(&gi).unwrap_or_default();
+    let miss = if in_git_repo(&dir) {
+        missing_ignores(&gi_old)
+    } else {
+        Vec::new()
+    };
+    if old.as_deref() == Some(want.as_str()) && miss.is_empty() {
+        println!("{} is up to date", tf.display());
+        usage(&sock);
+        return Ok(EXIT_OK);
+    }
+    if old.as_deref() != Some(want.as_str()) {
+        println!("{}:", tf.display());
+        print!("{}", diff(old.as_deref().unwrap_or(""), &want));
+    }
+    for m in &miss {
+        println!("{}: + {m}", gi.display());
+    }
+    if !a.yes {
+        if !ctx.interactive() {
+            return Err(CliError::err("not applied (no terminal)")
+                .hint("re-run with --yes to apply, or --print to only show the snippet"));
+        }
+        let ok = dialoguer::Confirm::new()
+            .with_prompt("Apply these changes?")
+            .default(true)
+            .interact()?;
+        if !ok {
+            println!("nothing changed");
+            return Ok(EXIT_OK);
+        }
+    }
+    if old.as_deref() != Some(want.as_str()) {
+        std::fs::write(&tf, &want)?;
+    }
+    if !miss.is_empty() {
+        let mut s = gi_old;
+        if !s.is_empty() && !s.ends_with('\n') {
+            s.push('\n');
+        }
+        for m in &miss {
+            s.push_str(m);
+            s.push('\n');
+        }
+        std::fs::write(&gi, s)?;
+    }
+    println!("written");
+    usage(&sock);
+    Ok(EXIT_OK)
+}
+
+fn usage(sock: &Path) {
+    println!("use:   sesa run --vault -- terraform plan");
+    println!(
+        "note:  data sources store the values in the Terraform state; prefer ephemeral resources"
+    );
+    println!("addr:  unix://{}", sock.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippet_has_socket_and_no_token() {
+        let s = snippet(Path::new("/run/user/1000/sesa/vault.sock"));
+        assert!(s.starts_with(MARK));
+        assert!(s.contains(r#"address          = "unix:///run/user/1000/sesa/vault.sock""#));
+        assert!(s.contains("skip_child_token = true"));
+        assert!(!s.contains("\n  token"));
+    }
+
+    #[test]
+    fn ignores_and_diff() {
+        assert_eq!(missing_ignores(""), IGNORE.to_vec());
+        assert!(missing_ignores(".sesa/\n*.vault-token\n").is_empty());
+        assert_eq!(missing_ignores(".sesa/"), vec!["*.vault-token"]);
+        assert_eq!(diff("a\nb\n", "a\nc\n"), "- b\n+ c\n");
+        assert_eq!(diff("a\n", "a\n"), "");
+    }
+}

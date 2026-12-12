@@ -93,6 +93,18 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
+        Request::VaultToken { ttl_secs } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.vault_issue_token(agent_id, &conn.caller, ttl_secs)
+        }
+        Request::VaultTokenRevoke { token } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.vault_revoke_token(agent_id, token.expose())
+        }
         Request::VerifySecret {
             item,
             grant,

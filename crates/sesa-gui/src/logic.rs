@@ -437,6 +437,18 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
         }
         | PendingKind::PickItem {
             helper: Some(info), ..
+        } if info.helper == sesa_core::credential::HelperKind::Vault => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} reads {} through the Vault API",
+                clean(&info.target)
+            ),
+        ),
+        PendingKind::Access {
+            helper: Some(info), ..
+        }
+        | PendingKind::PickItem {
+            helper: Some(info), ..
         } => (
             "sesa approval request".into(),
             format!(

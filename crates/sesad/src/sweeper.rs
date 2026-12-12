@@ -68,6 +68,7 @@ impl Inner {
             self.mirror(MirrorJob::grant(id, Cause::Changed));
         }
         self.broker.prune(now, KEEP_RESOLVED);
+        self.vault.prune(now);
         self.pair_limiter
             .lock()
             .unwrap_or_else(|e| e.into_inner())

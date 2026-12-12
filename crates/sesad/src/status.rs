@@ -9,7 +9,7 @@ use sesa_core::config::AuthMethod;
 use sesa_core::model::HOST_ANY;
 use sesa_ipc::proto::{
     AccountReport, AgentReport, CountersReport, DaemonReport, EndpointsReport, PROTOCOL_VERSION,
-    RelayReport, Response, SshEndpointReport, StatusReport, StatusWindow,
+    RelayReport, Response, SshEndpointReport, StatusReport, StatusWindow, VaultEndpointReport,
 };
 
 use crate::{Inner, internal};
@@ -109,6 +109,18 @@ impl Inner {
                     .display()
                     .to_string(),
                 identities: count(identities),
+            },
+            vault_api: VaultEndpointReport {
+                enabled: cfg.vault_api.enabled,
+                running: self.vault.socket().is_some(),
+                socket: self
+                    .vault
+                    .socket()
+                    .unwrap_or_else(|| cfg.vault_socket(&self.daemon_socket))
+                    .display()
+                    .to_string(),
+                tcp: self.vault.tcp().map(|a| a.to_string()),
+                active_tokens: count(self.vault_active_tokens()),
             },
             docker_entries: count(cfg.credential_helpers.docker.len()),
             git_entries: count(cfg.credential_helpers.git.len()),

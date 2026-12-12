@@ -428,3 +428,16 @@ SESA_TOKEN_FILE=/run/user/1000/sesa-ci.token sesa run --item db --map PGPASSWORD
 - `sesa unlock [ACCOUNT] [--pin]`: tries quick unlock first (PIN from the tty or stdin with `--pin`; polkit/fprint authenticate through their own prompt), then falls back to the full login. Status shows `locked (quick unlock available: pin|polkit|fprint)`.
 - `sesa quick-unlock enable [ACCOUNT] [--method pin|polkit|fprint] [--lifetime HOURS] [--pin-stdin]`, `sesa quick-unlock disable [ACCOUNT]` (wipes the key), `sesa quick-unlock status`.
 - `sesa login ACCOUNT --device` (conflicts with `--password-stdin`): login with device; prints `Confirm on your other device; fingerprint: <phrase>` and waits. Ctrl-C cancels. With several allowed methods an interactive login asks which one to use.
+
+### Vault API (`sesa vault`, `sesa run --vault`, `sesa integrate`, H4a)
+
+Read-only Vault-compatible API for tools such as Terraform ([integration/vault-api.md](integration/vault-api.md), [ADR 0026](adr/0026-vault-api-subset.md)).
+
+| Command | Meaning |
+|---|---|
+| `vault token [--ttl DURATION] [agent options]` | prints a short-lived token to stdout (for piping; a warning is printed when stdout is a terminal); the lifetime is capped by `[vault_api] token_ttl` (default 1h). Needs `[vault_api] enabled = true` (relay host: `[relay] vault_api = true`) |
+| `vault status` | enabled or not, socket path and the `VAULT_ADDR` line; reads `config.toml` only |
+| `run --vault [agent options] -- CMD` | runs CMD with `VAULT_ADDR=unix://<socket>`, `VAULT_TOKEN` and (if unset) `VAULT_CLIENT_TIMEOUT=300` in ITS environment only and revokes the token afterwards; no `--item/--map`; the output is not masked; conflicts with `--no-mask`, `--pty`, `--render`, `--file`, `--capture` |
+| `integrate terraform [--dir DIR] [--print] [--yes]` | writes the managed `sesa_vault.tf` (provider `vault`, `address = "unix://..."`, `skip_child_token = true`; recommends ephemeral resources, warns that data sources put values into the state), shows a diff, asks (`--yes` for scripts, `--print` only prints), ensures `.sesa/` and `*.vault-token` are git-ignored, idempotent; on a relay host uses the relay socket ([integration/terraform.md](integration/terraform.md)) |
+| `integrate docker\|git [options]` | aliases of `docker setup` and `git setup` |
+| `integrate --list` | lists the integrations |

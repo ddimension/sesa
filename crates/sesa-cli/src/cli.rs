@@ -217,6 +217,18 @@ pub enum Command {
     /// `credential.helper sesa` to the executable `git-credential-sesa` on PATH
     #[command(subcommand)]
     Git(GitCmd),
+    /// Vault-compatible read-only API (Terraform `vault` provider and other Vault clients):
+    /// token, status. Use `sesa run --vault -- CMD` to run a tool with a short-lived token
+    #[command(subcommand)]
+    Vault(VaultCmd),
+    /// Set up a tool to use sesa: `terraform` (Vault API snippet), `docker`, `git`; `--list`
+    Integrate {
+        /// List the available integrations
+        #[arg(long)]
+        list: bool,
+        #[command(subcommand)]
+        cmd: Option<IntegrateCmd>,
+    },
     /// Run a docker / git credential helper action (what `docker-credential-sesa` and
     /// `git-credential-sesa` do; reads stdin, writes the protocol answer to stdout)
     #[command(name = "credential-helper", hide = true)]
@@ -1446,6 +1458,10 @@ pub struct RunArgs {
     /// Fifo mode: how many readers are served before the fifo disappears
     #[arg(long, value_name = "N", default_value_t = 1)]
     pub file_max_reads: u32,
+    /// Run CMD with a short-lived Vault API token (VAULT_ADDR=unix://..., VAULT_TOKEN only in
+    /// the command's environment, revoked afterwards); no --item/--map. The output is NOT masked
+    #[arg(long, conflicts_with_all = ["no_mask", "pty", "render", "file", "capture"])]
+    pub vault: bool,
     /// Allow `sshpass -p` (the password would be visible in the process list)
     #[arg(long)]
     pub allow_argv_secret: bool,
@@ -1745,6 +1761,44 @@ pub struct DockerImportArgs {
     /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
     #[arg(long, value_name = "DIR")]
     pub config_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VaultCmd {
+    /// Print a short-lived token of the Vault API (for piping; it is not shown on a terminal
+    /// without a warning). Prefer `sesa run --vault -- CMD`
+    Token {
+        /// Lifetime (e.g. 30m; capped by [vault_api] token_ttl, default 1h)
+        #[arg(long, value_name = "DURATION")]
+        ttl: Option<String>,
+        #[command(flatten)]
+        token: TokenArg,
+    },
+    /// Show whether the Vault API is enabled and where its socket is
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IntegrateCmd {
+    /// Write the Terraform `vault` provider snippet (`sesa_vault.tf`) into a directory
+    Terraform(TerraformArgs),
+    /// Same as `sesa docker setup`
+    Docker(DockerSetupArgs),
+    /// Same as `sesa git setup`
+    Git(GitSetupArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct TerraformArgs {
+    /// Terraform directory
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub dir: PathBuf,
+    /// Only print the snippet, change nothing
+    #[arg(long)]
+    pub print: bool,
+    /// Apply without asking
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Subcommand, Debug)]

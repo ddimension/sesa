@@ -163,7 +163,7 @@ export interface SendResult {
 
 /** What a docker / git credential-helper request is about (ADR 0017; metadata only). */
 export interface HelperInfo {
-  helper: 'docker' | 'git';
+  helper: 'docker' | 'git' | 'vault';
   op: 'get' | 'store' | 'erase' | 'list';
   /** Normalised registry or host (`host[:port]`). */
   target: string;
@@ -958,6 +958,8 @@ export interface DeliveryCounts {
   run: number;
   ssh_sign: number;
   credential_helper: number;
+  /** Reads through the Vault-compatible API (ADR 0026); absent in reports of an older daemon. */
+  vault_api?: number;
   verify: number;
   send: number;
   files: number;
@@ -997,6 +999,8 @@ export interface StatusReport {
   counters: { window: StatusWindow; since: string; deliveries: DeliveryCounts; problems: ProblemCounts };
   endpoints: {
     ssh_agent: { enabled: boolean; running: boolean; socket: string; identities: number };
+    /** Vault-compatible API (ADR 0026); absent in reports of an older daemon. */
+    vault_api?: { enabled: boolean; running: boolean; socket: string; tcp?: string | null; active_tokens: number };
     docker_entries: number;
     git_entries: number;
     pending_approvals: number;

@@ -10,6 +10,7 @@ mod docker_cmd;
 mod git_cmd;
 mod inbox;
 mod inbox_bulk;
+mod integrate;
 mod pick;
 pub(crate) mod presence;
 mod profile_cmd;
@@ -20,6 +21,7 @@ mod server;
 mod share;
 mod ssh_agent;
 mod status;
+mod vault_cmd;
 mod verify;
 
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
@@ -87,6 +89,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::SshAgent(c) => ssh_agent::run(&ctx, c).await,
         Command::Docker(c) => docker_cmd::run(&ctx, c).await,
         Command::Git(c) => git_cmd::run(&ctx, c),
+        Command::Vault(c) => vault_cmd::run(&ctx, c).await,
+        Command::Integrate { list, cmd } => integrate::run(&ctx, list, cmd).await,
         Command::CredentialHelper { helper, action } => {
             Ok(credhelper::run(&ctx, helper.into_proto(), &action).await)
         }

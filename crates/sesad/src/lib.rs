@@ -39,6 +39,7 @@ pub mod status;
 pub mod store;
 pub mod sweeper;
 pub mod transport;
+pub mod vault_api;
 pub mod verify;
 
 use std::collections::{HashMap, HashSet};
@@ -182,6 +183,8 @@ pub struct Inner {
     pub(crate) version: String,
     pub(crate) gui: gui_launch::GuiOnDemand,
     pub(crate) ssh: sshagent::SshState,
+    /// Vault-compatible API: tokens and listeners (ADR 0026).
+    pub(crate) vault: vault_api::VaultState,
     /// Credential helper state (ADR 0017).
     pub(crate) helper: helper::HelperState,
     /// Path of the daemon socket (the ssh-agent socket defaults to its directory).
@@ -253,6 +256,7 @@ impl Inner {
             report.failed.push(id.to_string());
         }
         inner.ssh_reconcile(&self.daemon_socket).await;
+        inner.vault_reconcile(&self.daemon_socket).await;
         report
     }
 }
@@ -334,6 +338,7 @@ impl Daemon {
             version: opts.version,
             gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
             ssh: sshagent::SshState::default(),
+            vault: vault_api::VaultState::default(),
             helper: helper::HelperState::default(),
             daemon_socket: opts.socket.clone(),
             started_at,
@@ -445,6 +450,7 @@ impl Daemon {
         let _ = self.inner.lock_accounts(None).await;
         let _ = self.shutdown_tx.send(true);
         self.inner.ssh.stop();
+        self.inner.vault.stop();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
         for t in tasks {

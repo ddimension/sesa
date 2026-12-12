@@ -457,12 +457,20 @@
           <dt>Agent</dt>
           <dd><strong>{clean(current.agent_name)}</strong></dd>
           {#if helperInfo}
+            {#if helperInfo.helper === 'vault'}
+              <dt>Vault API</dt>
+              <dd>
+                <strong>Read</strong> <span class="mono">{clean(helperInfo.target)}</span>
+                <div class="muted">Values handed to the requesting tool (e.g. terraform) via the Vault API; they never go to an agent or model.</div>
+              </dd>
+            {:else}
             <dt>Credential helper</dt>
             <dd>
               <strong>{helperInfo.helper === 'docker' ? 'Docker registry login' : 'Git credential'}</strong>
               for <span class="mono">{#if helperInfo.helper === 'git'}{clean(helperInfo.protocol ?? 'https')}://{/if}{clean(helperInfo.target)}{#if helperInfo.path}/{clean(helperInfo.path)}{/if}</span>
               <div class="muted">The value goes to the {helperInfo.helper} process only, never to an agent.</div>
             </dd>
+            {/if}
             <dt>Process{remote ? ' (reported)' : ''}</dt>
             <dd class="mono box">{#if (helperInfo.process_chain?.length ?? 0) > 0}{helperInfo.process_chain!.map(clean).join('\n ← ')}{:else}{anchorLabel(current.caller)}{/if}</dd>
           {/if}

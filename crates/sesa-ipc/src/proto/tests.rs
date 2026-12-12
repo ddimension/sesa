@@ -1410,3 +1410,29 @@ fn ssh_agent_relay_variants_roundtrip() {
     let r = serde_json::to_string(&Role::SshAgent).unwrap();
     assert_eq!(r, "{\"type\":\"ssh_agent\"}");
 }
+
+#[test]
+fn vault_api_variants_roundtrip() {
+    let h = ClientHello {
+        version: PROTOCOL_VERSION,
+        client: ClientKind::Relay,
+        auth: ClientAuth::VaultApi,
+        hints: None,
+    };
+    let j = serde_json::to_string(&h).unwrap();
+    assert!(j.contains("\"type\":\"vault_api\""));
+    assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), h);
+    assert_eq!(
+        serde_json::to_string(&Role::VaultApi).unwrap(),
+        "{\"type\":\"vault_api\"}"
+    );
+    roundtrip(&Request::VaultToken { ttl_secs: Some(60) });
+    roundtrip(&Request::VaultToken { ttl_secs: None });
+    roundtrip(&Request::VaultTokenRevoke {
+        token: SecretValue::new("sesa_dummy".to_owned()),
+    });
+    assert_eq!(
+        Request::VaultToken { ttl_secs: None }.type_name(),
+        "vault_token"
+    );
+}

@@ -157,7 +157,7 @@ fn authenticate(
         // Handled by the challenge-response handshake in `connection`.
         ClientAuth::Ed25519 { .. } => Err(unauthorized()),
         // Handled in `connection` (after a relay hello only).
-        ClientAuth::SshAgent => Err(unauthorized()),
+        ClientAuth::SshAgent | ClientAuth::VaultApi => Err(unauthorized()),
     }
 }
 
@@ -460,6 +460,40 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         crate::sshagent::serve_relayed(inner, stream, caller, relay_chain).await;
         return;
     }
+    if matches!(hello.auth, ClientAuth::VaultApi) {
+        // Only behind a verified relay hello; the connection then speaks HTTP (ADR 0026).
+        let refusal = if !caller.remote || caller.relay.is_none() {
+            Some("the Vault API hello is only valid after a relay hello")
+        } else if !inner.cfg().vault_api.enabled {
+            Some("the Vault API is not enabled on the desktop ([vault_api] enabled = true)")
+        } else {
+            None
+        };
+        if let Some(m) = refusal {
+            let _ = write_frame(
+                &mut wr,
+                &HelloReply::Rejected {
+                    code: ErrorCode::Forbidden,
+                    message: m.to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
+        let ok = HelloReply::Accepted(ServerHello {
+            version: PROTOCOL_VERSION,
+            role: Role::VaultApi,
+            daemon_version: Some(inner.version.clone()),
+            relay_trust: None,
+            relay_trust_legacy: false,
+        });
+        if write_frame(&mut wr, &ok).await.is_err() {
+            return;
+        }
+        let Ok(stream) = rd.reunite(wr) else { return };
+        crate::vault_api::serve_relayed(inner, stream, caller).await;
+        return;
+    }
     if matches!(hello.auth, ClientAuth::Helper { .. }) && caller.remote {
         let _ = write_frame(
             &mut wr,
@@ -482,6 +516,10 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred) {
         ClientAuth::SshAgent => Err((
             ErrorCode::Forbidden,
             "unexpected ssh-agent authentication".to_owned(),
+        )),
+        ClientAuth::VaultApi => Err((
+            ErrorCode::Forbidden,
+            "unexpected Vault API authentication".to_owned(),
         )),
         ClientAuth::Ed25519 { .. } => Err((
             ErrorCode::VersionMismatch,
@@ -621,6 +659,8 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::HelperCredential { .. }
                 | Request::WaitDecision { .. }
                 | Request::Renew
+                | Request::VaultToken { .. }
+                | Request::VaultTokenRevoke { .. }
                 | Request::ListGrants
                 | Request::CreateSecret { .. }
                 | Request::CaptureCommand { .. }
@@ -635,6 +675,6 @@ fn allowed(role: &Role, req: &Request) -> bool {
             Request::PairStart { .. } | Request::PairWait { .. } | Request::DesktopInfo
         ),
         // A relay connection only carries the handshake; requests come from the forwarded role.
-        Role::Relay { .. } | Role::SshAgent => false,
+        Role::Relay { .. } | Role::SshAgent | Role::VaultApi => false,
     }
 }

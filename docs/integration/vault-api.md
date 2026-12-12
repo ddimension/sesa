@@ -1,0 +1,53 @@
+# Vault-compatible API
+
+sesa serves a read-only subset of the HashiCorp Vault HTTP API so that tools which can read secrets from Vault (Terraform `vault` provider, the Vault CLI, later GitLab `secrets: vault:` and Ansible `community.hashi_vault`) use your Vaultwarden items without sesa code in the tool. Decisions: [ADR 0026](../adr/0026-vault-api-subset.md).
+
+## Enable
+```toml
+[vault_api]
+enabled = true            # default false
+# socket = "/run/user/1000/sesa/vault.sock"   # default: vault.sock next to the daemon socket
+# tcp = "127.0.0.1:8200"  # opt-in, loopback only (warned about; see below)
+# token_ttl = "1h"        # default 1h, 1m..24h
+```
+Changing `enabled`, `socket`, `tcp` or a longer `token_ttl` is a guarded setting (an approver confirms it, ADR 0024). `sesa vault status` shows the socket.
+
+## Use
+```bash
+sesa run --vault -- terraform plan        # VAULT_ADDR=unix://..., VAULT_TOKEN only for this command, revoked afterwards
+sesa vault token --ttl 30m | some-tool   # token on stdout (a terminal gets a warning)
+```
+The first read of an item opens an approval ("values handed to terraform via the Vault API", process chain, target `sesa/data/...`); a grant covers later reads. A grant can be limited to this delivery with the command pattern `vault-api read *`. `sesa run --vault` sets `VAULT_CLIENT_TIMEOUT=300` (the Vault default of 60 s is shorter than an approval); set it yourself when you launch a tool differently. The output of a `--vault` command is NOT masked (the daemon reads the values, the client does not know them).
+
+## Paths
+KV v2 mount `sesa/`:
+
+| Path | Meaning |
+|---|---|
+| `sesa/data/<instance>/<account>/personal/<item name>` | personal item |
+| `sesa/data/<instance>/<account>/org:<org>[/col:<collection>]/<item name>` | organization item |
+| `sesa/data/id/<secret id, vw:// reference or item uuid>` | by stable id |
+
+Add `?fields=username,password` (provider: not available, use the full path; curl: query) to restrict the request and the grant. Keys returned: `username`, `password`, `totp`, `uri`/`uris`, custom fields by name, card and ssh selectors with `.` replaced by `_`. Never: notes (only with `?fields=notes`, granted separately), attachments, `agent_*` mirror fields, `sesa_*` policy fields.
+
+## Endpoints
+`GET /v1/sys/health`, `/v1/sys/seal-status` (unsealed = an account is unlocked), `/v1/sys/mounts`, `/v1/sys/internal/ui/mounts/<path>`, `GET /v1/sesa/data/<path>`, `GET /v1/sesa/metadata/<path>` (existence, only for items in the agent's search scope), `GET /v1/auth/token/lookup-self`, `POST /v1/auth/token/renew-self`, `POST /v1/auth/token/revoke-self`. `LIST`, writes and deletes: 405. `POST /v1/auth/token/create`: 403 (use `skip_child_token = true`). `auth/*/login`: 501 (JWT/OIDC login follows in H2). Errors are `{"errors":[...]}`.
+
+## Sockets and TCP
+Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
+
+| Tool | `unix://` |
+|---|---|
+| curl (`--unix-socket`) | works (verified by the e2e test) |
+| Vault Go client / CLI | documented (`VAULT_ADDR=unix:///path`), not run here |
+| Terraform `vault` provider | uses the Go client; NOT verified here (no Terraform in the test environment) |
+| Ansible `community.hashi_vault` (hvac / requests) | not supported: needs `tcp` |
+| GitLab runner `secrets: vault:` | the server side of the job is a GitLab server, needs a TCP-reachable URL; H2/H4b |
+
+`tcp = "127.0.0.1:8200"` is an explicit opt-in: every local process can connect (the approval shows "tcp <peer> (process unknown)"), tokens still need approval. Never bind a non-loopback address (refused at load).
+
+## Remote hosts
+On a relay host set `[relay] vault_api = true` (and `[vault_api] enabled = true` on the desktop). The relay serves `vault.sock` next to its agent socket and forwards the HTTP bytes over the existing `ssh -R` upstream; approvals show the remote host, grants are bound to it (shared relays: once/short grants only). See [remote-ssh](remote-ssh.md). `sesa run --vault` and `sesa vault token` work on the relay host.
+
+## Not supported
+Writes, KV v1, listing, dynamic secrets, namespaces, wrapping, child tokens, TLS.

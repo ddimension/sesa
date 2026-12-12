@@ -146,3 +146,12 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [paths]
 # state_dir = "/var/lib/sesa"
 # socket = "/run/user/1000/sesa/sesad.sock"
+
+# Vault-compatible read-only API for Terraform and other Vault clients (H4a, ADR 0026).
+# Guarded: enabling it, a new socket, a TCP address and a longer token_ttl need an approver's confirmation.
+# [vault_api]
+# enabled = false                       # default
+# socket = "/run/user/1000/sesa/vault.sock"   # default: vault.sock next to the daemon socket
+# tcp = "127.0.0.1:8200"                # opt-in, loopback only, warned about
+# token_ttl = "1h"                      # 1m..24h
+# On a relay host: [relay] vault_api = true

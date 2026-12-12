@@ -244,8 +244,15 @@ pub fn render(r: &StatusReport) -> String {
     let dl = &c.deliveries;
     let _ = writeln!(
         o,
-        "  deliveries   access {}, run {}, ssh signatures {}, credential helper {}, verify {}, sends {}, files {}",
-        dl.access, dl.run, dl.ssh_sign, dl.credential_helper, dl.verify, dl.send, dl.files
+        "  deliveries   access {}, run {}, ssh signatures {}, vault api {}, credential helper {}, verify {}, sends {}, files {}",
+        dl.access,
+        dl.run,
+        dl.ssh_sign,
+        dl.vault_api,
+        dl.credential_helper,
+        dl.verify,
+        dl.send,
+        dl.files
     );
     let p = &c.problems;
     let _ = writeln!(
@@ -272,6 +279,19 @@ pub fn render(r: &StatusReport) -> String {
         e.ssh_agent.identities,
         e.ssh_agent.socket
     );
+    let v = &e.vault_api;
+    let _ = writeln!(
+        o,
+        "  vault api    {} ({}), {} active tokens, {}{}",
+        if v.enabled { "enabled" } else { "disabled" },
+        if v.running { "running" } else { "not running" },
+        v.active_tokens,
+        v.socket,
+        v.tcp
+            .as_deref()
+            .map(|t| format!(", WARNING: tcp listener {t} (any local process can connect)"))
+            .unwrap_or_default()
+    );
     let _ = writeln!(
         o,
         "  credential helpers  {} docker entries, {} git entries",
@@ -297,7 +317,7 @@ mod tests {
     use super::*;
     use sesa_client::proto::{
         AccountReport, AgentReport, CountersReport, DaemonReport, DeliveryCounts, EndpointsReport,
-        ProblemCounts, RelayReport, SshEndpointReport,
+        ProblemCounts, RelayReport, SshEndpointReport, VaultEndpointReport,
     };
     use sesa_core::ids::AgentId;
 
@@ -373,6 +393,13 @@ mod tests {
                     socket: "/run/user/1000/sesa/ssh-agent.sock".into(),
                     identities: 2,
                 },
+                vault_api: VaultEndpointReport {
+                    enabled: true,
+                    running: true,
+                    socket: "/run/user/1000/sesa/vault.sock".into(),
+                    tcp: Some("127.0.0.1:8200".into()),
+                    active_tokens: 3,
+                },
                 docker_entries: 1,
                 git_entries: 0,
                 pending_approvals: 1,
@@ -415,6 +442,8 @@ mod tests {
             "denied 2",
             "Endpoints",
             "2 identities",
+            "vault api    enabled (running), 3 active tokens",
+            "WARNING: tcp listener 127.0.0.1:8200",
             "pending approvals 1, inbox 4",
         ] {
             assert!(out.contains(needle), "missing `{needle}` in:\n{out}");

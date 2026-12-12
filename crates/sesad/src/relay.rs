@@ -68,6 +68,10 @@ pub struct RelayOptions {
     pub machine_id: String,
     /// Also serve an ssh-agent socket here (ADR 0022); `None` = no ssh-agent.
     pub ssh_socket: Option<PathBuf>,
+    /// Also serve the Vault-compatible API here (ADR 0026); `None` = no Vault API.
+    pub vault_socket: Option<PathBuf>,
+    /// Opt-in loopback listener of the relay's Vault API.
+    pub vault_tcp: Option<std::net::SocketAddr>,
     /// `/proc` and socket access of the session mapping (replaced in tests).
     pub env: Arc<dyn ProcEnv + Send + Sync>,
 }
@@ -92,6 +96,8 @@ impl RelayOptions {
             user,
             machine_id,
             ssh_socket: None,
+            vault_socket: None,
+            vault_tcp: None,
             env: Arc::new(RealProcEnv),
         }
     }
@@ -158,9 +164,11 @@ struct Shared {
 pub struct Relay {
     socket: PathBuf,
     ssh_socket: Option<PathBuf>,
+    vault_socket: Option<PathBuf>,
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     ssh_task: Option<tokio::task::JoinHandle<()>>,
+    vault_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Relay {
@@ -179,6 +187,24 @@ impl Relay {
             Some(p) => Some(crate::transport::bind(p).await?),
             None => None,
         };
+        let vault_socket = opts.vault_socket.clone();
+        let vault_listener = match &vault_socket {
+            Some(p) => Some(crate::transport::bind(p).await?),
+            None => None,
+        };
+        let vault_tcp = match opts.vault_tcp {
+            Some(a) if vault_socket.is_some() => match tokio::net::TcpListener::bind(a).await {
+                Ok(l) => {
+                    tracing::warn!(%a, "relay Vault API TCP listener enabled: any process on this host can connect, the token is the only protection; prefer the Unix socket");
+                    Some(l)
+                }
+                Err(e) => {
+                    tracing::error!("cannot listen on {a} for the Vault API: {e}");
+                    None
+                }
+            },
+            _ => None,
+        };
         let shared = Arc::new(Shared {
             opts,
             inode,
@@ -187,19 +213,41 @@ impl Relay {
         });
         let ssh_task = ssh_listener
             .map(|l| tokio::spawn(serve_ssh_agent(shared.clone(), l, shutdown_rx.clone())));
+        let mut vault_tasks = Vec::new();
+        if let Some(l) = vault_listener {
+            vault_tasks.push(tokio::spawn(serve_vault_unix(
+                shared.clone(),
+                l,
+                shutdown_rx.clone(),
+            )));
+        }
+        if let Some(l) = vault_tcp {
+            vault_tasks.push(tokio::spawn(serve_vault_tcp(
+                shared.clone(),
+                l,
+                shutdown_rx.clone(),
+            )));
+        }
         let task = tokio::spawn(serve(shared, listener, shutdown_rx));
         Ok(Self {
             socket,
             ssh_socket,
+            vault_socket,
             shutdown_tx,
             task,
             ssh_task,
+            vault_tasks,
         })
     }
 
     /// Path of the ssh-agent socket, if the relay serves one.
     pub fn ssh_socket_path(&self) -> Option<&Path> {
         self.ssh_socket.as_deref()
+    }
+
+    /// Path of the Vault API socket, if the relay serves one.
+    pub fn vault_socket_path(&self) -> Option<&Path> {
+        self.vault_socket.as_deref()
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -214,6 +262,12 @@ impl Relay {
             t.abort();
         }
         if let Some(p) = &self.ssh_socket {
+            let _ = std::fs::remove_file(p);
+        }
+        for t in &self.vault_tasks {
+            t.abort();
+        }
+        if let Some(p) = &self.vault_socket {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -826,6 +880,149 @@ async fn forward_ssh_agent(shared: Arc<Shared>, mut agent: UnixStream, peer: Pee
                 if wire::write_frame(&mut agent, &[wire::FAILURE])
                     .await
                     .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------------- Vault API (ADR 0026)
+
+async fn serve_vault_unix(
+    shared: Arc<Shared>,
+    listener: UnixListener,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let own_uid = hardening::own_uid();
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            acc = listener.accept() => match acc {
+                Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+                    Ok(peer) if hardening::uid_allowed(peer.uid, own_uid) => {
+                        let shared = shared.clone();
+                        tokio::spawn(async move {
+                            let pid = peer.pid;
+                            let chain = tokio::task::spawn_blocking(move || process_chain(pid))
+                                .await
+                                .unwrap_or_default();
+                            forward_vault(shared, stream, peer.pid, peer.uid, chain).await;
+                        });
+                    }
+                    Ok(peer) => tracing::warn!(uid = peer.uid, "relay Vault API: rejecting a different uid"),
+                    Err(e) => tracing::warn!("relay Vault API: peer identification failed: {e}"),
+                },
+                Err(e) => {
+                    tracing::warn!("relay Vault API: accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+}
+
+async fn serve_vault_tcp(
+    shared: Arc<Shared>,
+    listener: tokio::net::TcpListener,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            acc = listener.accept() => match acc {
+                Ok((stream, peer)) if peer.ip().is_loopback() => {
+                    // The client process is unknown (no peer credentials on TCP); the approver
+                    // is told.
+                    let label = format!("tcp {peer} (process unknown)");
+                    let chain = vec![ProcessInfo {
+                        pid: 0,
+                        ppid: 0,
+                        uid: hardening::own_uid(),
+                        exe: Some(PathBuf::from(label)),
+                        cmdline: Vec::new(),
+                        cwd: None,
+                        start_time_ticks: 0,
+                    }];
+                    tokio::spawn(forward_vault(shared.clone(), stream, 0, hardening::own_uid(), chain));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("relay Vault API: tcp accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+}
+
+/// Opens the desktop connection of one Vault API client: relay hello, then the Vault API hello.
+async fn open_vault_upstream(
+    shared: &Arc<Shared>,
+    pid: u32,
+    uid: u32,
+    chain: &[ProcessInfo],
+) -> std::result::Result<UnixStream, (ErrorCode, String)> {
+    let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
+    // An HTTP client cannot carry hints: session ancestry, the explicit upstream or the single
+    // personal desktop decide (ADR 0018).
+    let sel = shared.select(None, pid).await?;
+    let hello = shared.hello(Some(peer_info(pid, uid, chain)), None);
+    let mut up = open_upstream(shared, &sel, hello, None).await?;
+    let step = async {
+        write_frame(
+            &mut up,
+            &ClientHello {
+                version: PROTOCOL_VERSION,
+                client: ClientKind::Relay,
+                auth: ClientAuth::VaultApi,
+                hints: None,
+            },
+        )
+        .await
+        .map_err(|_| unavailable("the upstream closed the connection"))?;
+        match read_frame::<_, HelloReply>(&mut up)
+            .await
+            .map_err(|_| unavailable("the upstream closed the connection"))?
+        {
+            HelloReply::Accepted(h) if h.role == Role::VaultApi => Ok(()),
+            HelloReply::Rejected { code, message } => Err((code, message)),
+            _ => Err(unavailable("unexpected answer of the upstream")),
+        }
+    };
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, step).await {
+        Ok(Ok(())) => Ok(up),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(unavailable("the upstream did not answer in time")),
+    }
+}
+
+async fn forward_vault<S>(
+    shared: Arc<Shared>,
+    mut client: S,
+    pid: u32,
+    uid: u32,
+    chain: Vec<ProcessInfo>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use crate::vault_api::http;
+    match open_vault_upstream(&shared, pid, uid, &chain).await {
+        Ok(mut up) => {
+            // HTTP is passed on unchanged; the desktop parses it and enforces its limits.
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
+        }
+        Err((_, message)) => {
+            tracing::info!(pid, "relay Vault API: {message}");
+            // No desktop: every request fails with a readable error.
+            let mut rd = tokio::io::BufReader::new(&mut client);
+            while let http::Next::Request(req) = http::read_request(&mut rd).await {
+                let resp = http::Response::error(503, &message);
+                if http::write_response(rd.get_mut(), &resp, req.method == "HEAD", req.close)
+                    .await
+                    .is_err()
+                    || req.close
                 {
                     break;
                 }

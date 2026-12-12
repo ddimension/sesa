@@ -246,6 +246,7 @@
         <li title="Uses injected into a command (sesa run)"><b>{report.counters.deliveries.run}</b><span>run</span></li>
         <li><b>{report.counters.deliveries.ssh_sign}</b><span>ssh signatures</span></li>
         <li><b>{report.counters.deliveries.credential_helper}</b><span>credential helper</span></li>
+        <li title="Reads through the Vault-compatible API (Terraform and other Vault clients)"><b>{report.counters.deliveries.vault_api ?? 0}</b><span>vault api</span></li>
         <li title="Compares with a stored field (match / no match)"><b>{report.counters.deliveries.verify}</b><span>verify</span></li>
         <li><b>{report.counters.deliveries.send}</b><span>sends</span></li>
         <li title="Deliveries that carried an attachment (included in access / run)"><b>{report.counters.deliveries.files}</b><span>files</span></li>
@@ -274,6 +275,16 @@
           {report.endpoints.ssh_agent.identities} {report.endpoints.ssh_agent.identities === 1 ? 'key' : 'keys'}
           <div class="mono muted">{clean(report.endpoints.ssh_agent.socket)}</div>
         </dd>
+        {#if report.endpoints.vault_api}
+          {@const v = report.endpoints.vault_api}
+          <dt>Vault API</dt>
+          <dd>
+            <span class="pill {v.running ? 'ok' : ''}">{v.enabled ? (v.running ? 'listening' : 'enabled, not listening') : 'disabled'}</span>
+            {v.active_tokens} active {v.active_tokens === 1 ? 'token' : 'tokens'}
+            <div class="mono muted">{clean(v.socket)}</div>
+            {#if v.tcp}<div class="warnline">TCP listener on {clean(v.tcp)}: any local process can reach it (tokens still need approval).</div>{/if}
+          </dd>
+        {/if}
         <dt>Credential helpers</dt><dd>{report.endpoints.docker_entries} docker, {report.endpoints.git_entries} git entries in the config <span class="muted">(lookup by URI works without entries)</span></dd>
         <dt>Pending approvals</dt><dd>{report.endpoints.pending_approvals}</dd>
         <dt>Inbox</dt><dd>{report.endpoints.inbox}</dd>

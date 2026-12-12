@@ -176,6 +176,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "The ssh-agent served by the daemon. Every signature needs an approval.",
     },
     SectionInfo {
+        id: "vault_api",
+        title: "Vault API",
+        help: "Read-only, Vault-compatible API for tools such as Terraform. Every read needs an approval or a grant.",
+    },
+    SectionInfo {
         id: "ssh_forward",
         title: "SSH forwarding",
         help: "Hardening of connections forwarded to a remote host.",
@@ -391,6 +396,13 @@ fn k_helper_list() -> SettingKind {
             ("empty", "list nothing"),
             ("granted", "registries with a live grant"),
         ]),
+    }
+}
+fn k_vault_ttl() -> SettingKind {
+    SettingKind::Duration {
+        min: crate::config::MIN_VAULT_TOKEN_TTL_SECS,
+        max: crate::config::MAX_VAULT_TOKEN_TTL_SECS,
+        allow_once: false,
     }
 }
 fn k_path() -> SettingKind {
@@ -694,6 +706,31 @@ const DEFS: &[Def] = &[
         k_paths,
         "known_hosts files used to name the destination host of a signature request (read only).",
     ),
+    // vault api
+    def(
+        "vault_api.enabled",
+        k_bool,
+        "Serve the Vault-compatible read-only API (Unix socket vault.sock).",
+    ),
+    def(
+        "vault_api.socket",
+        k_path,
+        "Socket path of the Vault API.",
+    )
+    .null("vault.sock next to the daemon socket")
+    .restart(),
+    def(
+        "vault_api.tcp",
+        k_text,
+        "Opt-in loopback listener `127.0.0.1:<port>` for tools that cannot use a Unix socket (any local process can reach it; prefer the socket).",
+    )
+    .null("off (Unix socket only)")
+    .restart(),
+    def(
+        "vault_api.token_ttl",
+        k_vault_ttl,
+        "Lifetime of a Vault token (1m to 24h); also the upper bound of a requested lifetime and of a renewal.",
+    ),
     // ssh forward
     def(
         "ssh_forward.ssh_clients",
@@ -772,6 +809,12 @@ const DEFS: &[Def] = &[
         "relay.ssh_agent",
         k_bool,
         "Also serve an ssh-agent socket whose requests go to the desktop's ssh-agent.",
+    )
+    .relay(),
+    def(
+        "relay.vault_api",
+        k_bool,
+        "Also serve the Vault-compatible API on this host and forward it to the desktop daemon.",
     )
     .relay(),
 ];
@@ -1127,6 +1170,7 @@ pub fn example_value(s: &SettingSchema) -> Value {
         SettingKind::Path => {
             Value::String(format!("/tmp/sesa-example/{}", s.key.replace('.', "-")))
         }
+        SettingKind::Text if s.key == "vault_api.tcp" => Value::String("127.0.0.1:8200".to_owned()),
         SettingKind::Text => Value::String("example".to_owned()),
         SettingKind::StringList => json!(["alpha", "beta"]),
         SettingKind::PathList => json!(["/tmp/sesa-example/one", "/tmp/sesa-example/two"]),

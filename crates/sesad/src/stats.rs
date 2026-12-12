@@ -31,6 +31,7 @@ pub enum Class {
     Access,
     Run,
     SshSign,
+    VaultApi,
     CredentialHelper,
     Verify,
     Send,
@@ -43,7 +44,7 @@ pub enum Class {
     RateLimited,
 }
 
-const N_CLASSES: usize = 13;
+const N_CLASSES: usize = 14;
 
 /// Value of `key=value` in a free-form audit detail (first whitespace-separated match).
 fn token<'a>(detail: &'a str, key: &str) -> Option<&'a str> {
@@ -60,7 +61,7 @@ pub fn classify(ev: &AuditEvent) -> Vec<Class> {
         AuditKind::AccessAllowed => {
             let mut v = Vec::new();
             match token(d, "mode") {
-                Some("helper") => return v,
+                Some("helper" | "vault_api") => return v,
                 Some("exec") => v.push(Class::Run),
                 _ if d.starts_with("capture_command") => v.push(Class::Run),
                 _ => v.push(Class::Access),
@@ -79,6 +80,12 @@ pub fn classify(ev: &AuditEvent) -> Vec<Class> {
             Some("denied" | "denied_by_policy" | "unknown_key") => vec![Class::Denied],
             Some("timed_out") => vec![Class::TimedOut],
             _ => vec![Class::Errors],
+        },
+        AuditKind::VaultApiRead => match outcome {
+            Some("read") => vec![Class::VaultApi],
+            // denied / timed out reads are counted by the access and approval events
+            Some("error") => vec![Class::Errors],
+            _ => Vec::new(),
         },
         AuditKind::CredentialHelper => match (token(d, "op"), outcome) {
             (Some("get"), Some("found")) => vec![Class::CredentialHelper],
@@ -108,7 +115,12 @@ pub fn classify(ev: &AuditEvent) -> Vec<Class> {
 fn is_delivery(c: Class) -> bool {
     matches!(
         c,
-        Class::Access | Class::Run | Class::SshSign | Class::CredentialHelper | Class::Verify
+        Class::Access
+            | Class::Run
+            | Class::SshSign
+            | Class::VaultApi
+            | Class::CredentialHelper
+            | Class::Verify
     )
 }
 
@@ -210,6 +222,7 @@ impl Stats {
                 access: g(Class::Access),
                 run: g(Class::Run),
                 ssh_sign: g(Class::SshSign),
+                vault_api: g(Class::VaultApi),
                 credential_helper: g(Class::CredentialHelper),
                 verify: g(Class::Verify),
                 send: g(Class::Send),

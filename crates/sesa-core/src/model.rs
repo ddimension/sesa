@@ -583,6 +583,9 @@ pub enum AuditKind {
     /// An approver changed the trust level of a paired relay (detail: relay host, old and new
     /// level).
     RelayTrustChanged,
+    /// A read through the Vault-compatible API (ADR 0026; detail: `outcome=read|denied|...`,
+    /// path and field names, never values).
+    VaultApiRead,
     /// A docker / git credential helper request (detail: helper, op, target host, outcome;
     /// never values or paths with tokens).
     CredentialHelper,

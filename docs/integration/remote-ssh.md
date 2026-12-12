@@ -265,3 +265,6 @@ The relay logs to `<state dir>/sesad.log` when started by the CLI (connection pr
 - The relay's ssh-agent socket is opt-in (`[relay] ssh_agent`); `SSH_AUTH_SOCK` is not set automatically; the remote user's `known_hosts` is not sent to the desktop.
 - The relay keeps no state: nothing works while the forward is down, there is no queue or cache.
 - No idle timeout on relayed connections (approval waits can be long); connect timeout 5 s, handshake timeout 10 s.
+
+## Vault API on a remote host (H4a)
+`[relay] vault_api = true` (plus `[vault_api] enabled = true` on the desktop) makes the relay serve a Vault-compatible API socket (`vault.sock` next to the agent socket) and forward the HTTP bytes over the existing upstream with a second hello (`ClientAuth::VaultApi`), exactly like the ssh-agent socket. On the remote host `sesa run --vault -- terraform plan` or `sesa integrate terraform` works as locally; the approval on the desktop shows the remote host and the reported process chain, grants are bound to the relay host and a `shared` relay gets only once/short grants. Tokens issued through a relay are valid only there. See [vault-api.md](vault-api.md).

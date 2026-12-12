@@ -437,6 +437,9 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     if let Err(m) = exec::check_not_nested() {
         return Err(CliError::new(2, m));
     }
+    if a.vault {
+        return crate::cmd::vault_cmd::run_vault(ctx, &a).await;
+    }
     let acc = &a.access;
     let capture_only = !a.capture.is_empty()
         && a.file.is_empty()

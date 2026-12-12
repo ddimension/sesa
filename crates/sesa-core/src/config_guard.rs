@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::config::{
     ApproverConfig, AuthMethod, CliPresence, Config, CredentialHelpersConfig, HelperList,
     HelperStore, LimitsConfig, LockConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig,
-    SshAgentConfig, SshExpose, SshForwardConfig,
+    SshAgentConfig, SshExpose, SshForwardConfig, VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -67,6 +67,10 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_agent.expose",
     "ssh_agent.keys",
     "ssh_agent.known_hosts",
+    "vault_api.enabled",
+    "vault_api.socket",
+    "vault_api.tcp",
+    "vault_api.token_ttl",
     "credential_helpers.store",
     "credential_helpers.list",
     "credential_helpers.allow_http",
@@ -78,6 +82,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "relay.host",
     "relay.forward_dir",
     "relay.ssh_agent",
+    "relay.vault_api",
     "ssh_forward.ssh_clients",
     "device_login_timeout",
     "inbox.account",
@@ -144,6 +149,7 @@ pub struct GuardedSettings {
     pub mirror_enabled: bool,
     pub send: SendConfig,
     pub ssh_agent: SshAgentConfig,
+    pub vault_api: VaultApiConfig,
     pub credential_helpers: CredentialHelpersConfig,
     pub limits: LimitsConfig,
     /// `[relay]`, `None` normalized to the default section.
@@ -174,6 +180,7 @@ impl GuardedSettings {
             mirror_enabled: c.mirror.enabled,
             send: c.send.clone(),
             ssh_agent: c.ssh_agent.clone(),
+            vault_api: c.vault_api.clone(),
             credential_helpers: c.credential_helpers.clone(),
             limits: c.limits.clone(),
             relay: c.relay.clone().unwrap_or_default(),
@@ -696,6 +703,41 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         },
     );
 
+    // vault api: enabling it, adding a TCP listener or a longer token lifetime is weaker
+    let va = &mut c.vault_api;
+    hold(
+        out,
+        "vault_api.enabled",
+        &a.vault_api.enabled,
+        &mut va.enabled,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "vault_api.socket",
+        &a.vault_api.socket,
+        &mut va.socket,
+        cmp_changed,
+        show_path,
+    );
+    hold(
+        out,
+        "vault_api.tcp",
+        &a.vault_api.tcp,
+        &mut va.tcp,
+        |a, r| r.is_some() && a != r,
+        show_opt,
+    );
+    hold(
+        out,
+        "vault_api.token_ttl",
+        &a.vault_api.token_ttl_secs,
+        &mut va.token_ttl_secs,
+        cmp_higher,
+        show_secs,
+    );
+
     // credential helpers
     let ch = &mut c.credential_helpers;
     let ach = &a.credential_helpers;
@@ -792,6 +834,14 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         "relay.ssh_agent",
         &a.relay.ssh_agent,
         &mut rel.ssh_agent,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "relay.vault_api",
+        &a.relay.vault_api,
+        &mut rel.vault_api,
         cmp_permissive_on,
         show_bool,
     );
@@ -1199,6 +1249,44 @@ mod tests {
         let a = acc(&format!("{ACC}quick_unlock = true\n"));
         let (_, w) = guard(&a, &cfg(&format!("{ACC}quick_unlock = false\n")));
         assert!(w.is_empty());
+    }
+
+    #[test]
+    fn vault_api_comparators() {
+        let a = GuardedSettings::default();
+        // enabling, a TCP listener, a longer token lifetime and the relay switch are weaker
+        let (e, w) = guard(
+            &a,
+            &cfg(
+                "[vault_api]\nenabled = true\ntcp = \"127.0.0.1:8200\"\ntoken_ttl = \"2h\"\nsocket = \"/tmp/v.sock\"\n[relay]\nvault_api = true\n",
+            ),
+        );
+        assert_eq!(
+            keys(&w),
+            [
+                "vault_api.enabled",
+                "vault_api.socket",
+                "vault_api.tcp",
+                "vault_api.token_ttl",
+                "relay.vault_api"
+            ]
+        );
+        assert!(!e.vault_api.enabled && e.vault_api.tcp.is_none());
+        assert_eq!(e.vault_api.token_ttl_secs, 3600);
+        // stricter or equal changes apply at once
+        let on = acc("[vault_api]\nenabled = true\ntcp = \"127.0.0.1:8200\"\ntoken_ttl = \"2h\"\n");
+        let (e, w) = guard(
+            &on,
+            &cfg("[vault_api]\nenabled = false\ntoken_ttl = \"30m\"\n"),
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert!(!e.vault_api.enabled && e.vault_api.tcp.is_none());
+        // another TCP address is a new exposure
+        let (_, w) = guard(
+            &on,
+            &cfg("[vault_api]\nenabled = true\ntcp = \"127.0.0.1:9\"\ntoken_ttl = \"2h\"\n"),
+        );
+        assert_eq!(keys(&w), ["vault_api.tcp"]);
     }
 
     #[test]

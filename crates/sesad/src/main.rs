@@ -174,6 +174,8 @@ async fn run_relay(
     );
     opts.upstream_explicit = upstream_explicit;
     opts.ssh_socket = config.relay_ssh_socket(&opts.socket);
+    opts.vault_socket = config.relay_vault_socket(&opts.socket);
+    opts.vault_tcp = config.relay_vault_tcp();
     if let Some(d) = config.relay.as_ref().and_then(|r| r.forward_dir.clone()) {
         opts.forward_dir = d;
     }
@@ -186,7 +188,7 @@ async fn run_relay(
     let relay = sesad::relay::Relay::start(opts)
         .await
         .map_err(|e| e.to_string())?;
-    tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), ssh_agent = ?relay.ssh_socket_path(), "sesad relay started");
+    tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), ssh_agent = ?relay.ssh_socket_path(), vault_api = ?relay.vault_socket_path(), "sesad relay started");
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
     tokio::select! {

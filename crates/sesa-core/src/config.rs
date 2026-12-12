@@ -44,6 +44,8 @@ pub enum ConfigError {
     BadSend,
     #[error("[send] max_access_count must be between 1 and 100")]
     BadSendAccess,
+    #[error("[vault_api] {0}")]
+    BadVaultApi(String),
     #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
     BadSharedMaxGrant,
     #[error("invalid [credential_helpers]: {0}")]
@@ -511,6 +513,66 @@ impl Default for SshAgentConfig {
     }
 }
 
+/// Default `[vault_api] token_ttl`: 1 hour.
+pub const DEFAULT_VAULT_TOKEN_TTL_SECS: u64 = 3600;
+/// Longest `[vault_api] token_ttl`: 24 hours.
+pub const MAX_VAULT_TOKEN_TTL_SECS: u64 = 86_400;
+/// Shortest `[vault_api] token_ttl`.
+pub const MIN_VAULT_TOKEN_TTL_SECS: u64 = 60;
+
+/// Vault-compatible read-only API served by `sesad` and `sesad --relay` (ADR 0026). Disabled
+/// by default; a Unix socket is always preferred, TCP on loopback is an explicit opt-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VaultApiConfig {
+    pub enabled: bool,
+    /// Socket path; default `vault.sock` next to the daemon (or relay) socket.
+    pub socket: Option<PathBuf>,
+    /// Optional loopback listener `127.0.0.1:<port>` for tools that cannot use a Unix socket.
+    pub tcp: Option<String>,
+    /// Lifetime of a Vault token (`<n>[smhd]`, 1m to 24h, default 1h); also the upper bound of
+    /// `sesa vault token --ttl` and of a renewal.
+    #[serde(rename = "token_ttl", with = "dur_str")]
+    pub token_ttl_secs: u64,
+}
+
+impl Default for VaultApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            socket: None,
+            tcp: None,
+            token_ttl_secs: DEFAULT_VAULT_TOKEN_TTL_SECS,
+        }
+    }
+}
+
+impl VaultApiConfig {
+    /// Parses `tcp`: only a loopback IP address with a port is accepted.
+    pub fn tcp_addr(&self) -> Result<Option<std::net::SocketAddr>, ConfigError> {
+        let Some(t) = &self.tcp else { return Ok(None) };
+        let a: std::net::SocketAddr = t.trim().parse().map_err(|_| {
+            ConfigError::BadVaultApi("tcp must be `127.0.0.1:<port>` (loopback only)".into())
+        })?;
+        if !a.ip().is_loopback() {
+            return Err(ConfigError::BadVaultApi(
+                "tcp must be a loopback address (127.0.0.1 or ::1)".into(),
+            ));
+        }
+        Ok(Some(a))
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        self.tcp_addr()?;
+        if !(MIN_VAULT_TOKEN_TTL_SECS..=MAX_VAULT_TOKEN_TTL_SECS).contains(&self.token_ttl_secs) {
+            return Err(ConfigError::BadVaultApi(
+                "token_ttl must be between 1m and 24h".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// What `store` of a credential helper does with a new credential (ADR 0017).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -660,6 +722,10 @@ pub struct RelayConfig {
     /// `ssh-agent.sock` next to the local socket) whose requests go to the desktop daemon's
     /// ssh-agent (ADR 0022). Opt-in, default off.
     pub ssh_agent: bool,
+    /// RELAY side: also serve the Vault-compatible API (`[vault_api] socket`, default
+    /// `vault.sock` next to the local socket) and forward it to the desktop daemon (ADR 0026).
+    /// Opt-in, default off.
+    pub vault_api: bool,
 }
 
 /// Default of `[relay] shared_max_grant`.
@@ -802,6 +868,8 @@ pub struct Config {
     /// Approver role outside the GUI (ADR 0023).
     pub approver: ApproverConfig,
     pub ssh_agent: SshAgentConfig,
+    /// Vault-compatible read-only API (ADR 0026).
+    pub vault_api: VaultApiConfig,
     /// Docker / git credential helpers (ADR 0017).
     pub credential_helpers: CredentialHelpersConfig,
     pub limits: LimitsConfig,
@@ -829,6 +897,7 @@ impl Default for Config {
             quick_unlock: QuickUnlockConfig::default(),
             approver: ApproverConfig::default(),
             ssh_agent: SshAgentConfig::default(),
+            vault_api: VaultApiConfig::default(),
             credential_helpers: CredentialHelpersConfig::default(),
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
@@ -885,6 +954,7 @@ impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.credential_helpers.validate()?;
         self.shared_max_grant_secs()?;
+        self.vault_api.validate()?;
         if self.limits.attachment_max_bytes == 0
             || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
         {
@@ -962,6 +1032,30 @@ impl Config {
     pub fn relay_ssh_socket(&self, local_socket: &Path) -> Option<PathBuf> {
         (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.ssh_agent))
             .then(|| self.ssh_socket(local_socket))
+    }
+
+    /// Vault API socket path (override, else `vault.sock` next to the daemon / relay socket).
+    pub fn vault_socket(&self, local_socket: &Path) -> PathBuf {
+        self.vault_api.socket.clone().unwrap_or_else(|| {
+            local_socket
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("vault.sock")
+        })
+    }
+
+    /// Vault API socket a relay serves (`[relay] vault_api = true`), `None` if not asked for.
+    pub fn relay_vault_socket(&self, local_socket: &Path) -> Option<PathBuf> {
+        (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.vault_api))
+            .then(|| self.vault_socket(local_socket))
+    }
+
+    /// Loopback listener of the relay's Vault API (`[vault_api] tcp`), only with the relay
+    /// switch on.
+    pub fn relay_vault_tcp(&self) -> Option<std::net::SocketAddr> {
+        (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.vault_api))
+            .then(|| self.vault_api.tcp_addr().ok().flatten())
+            .flatten()
     }
 
     /// True if this host runs as a relay (`[relay]` present, except the laptop-only form).
@@ -1058,6 +1152,31 @@ url = "http://b.example"
         // no relay section: no relay agent, whatever `[ssh_agent]` says
         let c = Config::from_toml_str("[ssh_agent]\nenabled = true\n").unwrap();
         assert_eq!(c.relay_ssh_socket(sock), None);
+    }
+
+    #[test]
+    fn vault_api_defaults_and_validation() {
+        let c = Config::from_toml_str("").unwrap();
+        assert!(!c.vault_api.enabled && c.vault_api.tcp.is_none());
+        assert_eq!(c.vault_api.token_ttl_secs, 3600);
+        let sock = Path::new("/run/u/sesa/sesad.sock");
+        assert_eq!(
+            c.vault_socket(sock),
+            PathBuf::from("/run/u/sesa/vault.sock")
+        );
+        let c = Config::from_toml_str(
+            "[vault_api]\nenabled = true\ntcp = \"127.0.0.1:8200\"\ntoken_ttl = \"2h\"\n[relay]\nvault_api = true\n",
+        )
+        .unwrap();
+        assert_eq!(c.vault_api.token_ttl_secs, 7200);
+        assert!(c.vault_api.tcp_addr().unwrap().unwrap().ip().is_loopback());
+        assert!(c.relay.as_ref().unwrap().vault_api);
+        // loopback only, bounded ttl, no unknown keys
+        assert!(Config::from_toml_str("[vault_api]\ntcp = \"0.0.0.0:8200\"\n").is_err());
+        assert!(Config::from_toml_str("[vault_api]\ntcp = \"localhost:8200\"\n").is_err());
+        assert!(Config::from_toml_str("[vault_api]\ntoken_ttl = \"30s\"\n").is_err());
+        assert!(Config::from_toml_str("[vault_api]\ntoken_ttl = \"2d\"\n").is_err());
+        assert!(Config::from_toml_str("[vault_api]\nbogus = 1\n").is_err());
     }
 
     #[test]

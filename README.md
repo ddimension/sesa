@@ -10,6 +10,8 @@ Agents can create secrets without seeing them (generated or captured values, `se
 
 Files stored as Vaultwarden attachments (kubeconfigs, TLS client certificates, key files) and any secret field can be handed to a command as a file with `sesa run --file NAME=attachment:client.pem` (memfd, fifo or tmpfs, the path in `NAME` and `{{file:NAME}}`); the agent never receives the bytes, see [ADR 0014](docs/adr/0014-attachments-and-file-delivery.md).
 
+Tools that speak the HashiCorp Vault API (Terraform `vault` provider, later GitLab and Ansible) can read items through a read-only Vault-compatible API on a Unix socket, also on remote hosts through the relay, without sesa code in the tool: `sesa run --vault -- terraform plan`, `sesa integrate terraform`, see [Vault API](docs/integration/vault-api.md), [Terraform](docs/integration/terraform.md) and [ADR 0026](docs/adr/0026-vault-api-subset.md).
+
 SSH keys stored in Vaultwarden can be used through an optional ssh-agent served by `sesad` (`sesa ssh-agent enable`): the private key never leaves the daemon and every signature needs a grant or an approval that shows the key, host and requesting process, see [ssh-agent guide](docs/integration/ssh-agent.md) and [ADR 0012](docs/adr/0012-ssh-agent.md).
 
 An agent can check whether a deployed value still matches the vault without seeing it (`sesa verify`, MCP `verify_secret`: only match / no match, [ADR 0019](docs/adr/0019-verify-and-secret-ids.md)); items carry a stable `secret_id` the agent can remember, and an item that is not found makes the user pick it.
@@ -80,7 +82,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 - [Vaultwarden backends](docs/vaultwarden-backends.md)
 - [Local test environment](docs/test-environment.md) (Vaultwarden + Keycloak, `testenv/up.sh`)
 - [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
-- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [docker/git credential helpers](docs/integration/credential-helpers.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
+- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [docker/git credential helpers](docs/integration/credential-helpers.md), [Vault API](docs/integration/vault-api.md), [Terraform](docs/integration/terraform.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
 - [CLI reference](docs/cli.md)
 - [Roadmap](docs/roadmap.md) (platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)

@@ -60,7 +60,7 @@ import type {
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -146,7 +146,7 @@ function pending(kind: MockKind): PendingApproval {
   const base = {
     id: `req-${kind}`,
     agent_name: 'claude-code-in-customer-analytics-platform-ingestion-pipeline-session-with-long-name',
-    caller: caller(kind === 'reveal' || kind === 'remote' || kind === 'sshremote'),
+    caller: caller(kind === 'reveal' || kind === 'remote' || kind === 'sshremote' || kind === 'vaultremote'),
     created_at: '2026-12-10T09:00:00Z',
     expires_at: '2026-12-10T09:05:00Z',
   };
@@ -282,6 +282,27 @@ function pending(kind: MockKind): PendingApproval {
       ssh: sshInfo(kind),
     };
     return { ...base, caller: { ...base.caller, exe: SSH_CHAIN[0], cwd: kind === 'sshsig' ? `${PROJECT}/services/ingestion-pipeline` : base.caller.cwd }, kind: k };
+  }
+  if (kind === 'vault' || kind === 'vaultremote') {
+    const k: PendingKind = {
+      type: 'access',
+      agent_id: AGENT_ID,
+      item: `vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10`,
+      item_display: 'Terraform state backend credentials',
+      mapping: 'USERNAME=username,PASSWORD=password,API_TOKEN=api_token',
+      reason: 'Vault API read',
+      mode: 'exec',
+      why: 'no_grant',
+      command: 'vault-api read vw://vault.example.invalid/personal-account-with-long-id/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
+      helper: {
+        helper: 'vault',
+        op: 'get',
+        target: 'sesa/data/vault.example.invalid/personal-account-with-long-id/personal/terraform-state-backend',
+        command: 'vault-api read vw://vault.example.invalid/personal-account-with-long-id/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
+        process_chain: ['/usr/bin/terraform', '/usr/bin/bash'],
+      },
+    };
+    return { ...base, kind: k };
   }
   const extra: Partial<Extract<PendingKind, { type: 'access' }>> =
     kind === 'verify' || kind === 'verifymany'
@@ -845,10 +866,10 @@ function statusReport(win: StatusWindow, empty: boolean, held = false): StatusRe
     counters: {
       window: win,
       since: ago(win === '1h' ? 3600 : win === '24h' ? 86400 : 7 * 86400),
-      deliveries: { access: 2 * scale, run: 12 * scale, ssh_sign: 5 * scale, credential_helper: 3 * scale, verify: scale, send: 1, files: 2 },
+      deliveries: { access: 2 * scale, run: 12 * scale, ssh_sign: 5 * scale, credential_helper: 3 * scale, vault_api: 4 * scale, verify: scale, send: 1, files: 2 },
       problems: empty ? { denied: 0, timed_out: 0, errors: 0, relay_bypass_rejected: 0, mirror_failed: 0, rate_limited: 0 } : { denied: 3 * scale, timed_out: 1, errors: scale > 1 ? 2 : 0, relay_bypass_rejected: scale > 14 ? 4 : 0, mirror_failed: 0, rate_limited: 1 },
     },
-    endpoints: { ssh_agent: { enabled: true, running: true, socket: `${LONG_PATH}/run/sesa/ssh-agent.sock`, identities: 2 }, docker_entries: 2, git_entries: 1, pending_approvals: 3, inbox: 5 },
+    endpoints: { vault_api: { enabled: true, running: true, socket: `${LONG_PATH}/run/sesa/vault.sock`, tcp: empty ? null : '127.0.0.1:8200', active_tokens: 2 }, ssh_agent: { enabled: true, running: true, socket: `${LONG_PATH}/run/sesa/ssh-agent.sock`, identities: 2 }, docker_entries: 2, git_entries: 1, pending_approvals: 3, inbox: 5 },
     config: { pending: held ? MOCK_PENDING_CONFIG.weakenings.length : 0, pending_keys: held ? MOCK_PENDING_CONFIG.weakenings.map((w) => w.key) : [], accept_flag: empty },
     approver: {
       cli_enabled: true,

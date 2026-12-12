@@ -102,7 +102,7 @@ pub fn helper_command(
 ) -> String {
     let target = match kind {
         HelperKind::Docker => server.to_owned(),
-        HelperKind::Git => {
+        HelperKind::Git | HelperKind::Vault => {
             let mut t = format!("{}://{server}", protocol.unwrap_or("https"));
             if let Some(p) = path.filter(|p| !p.is_empty()) {
                 t.push('/');
@@ -160,7 +160,7 @@ fn make_plan(
             .credential_helpers
             .docker_entry(server)
             .map(|e| (e.item.clone(), e.username.clone(), e.secret.clone())),
-        HelperKind::Git => cfg
+        HelperKind::Git | HelperKind::Vault => cfg
             .credential_helpers
             .git_entry(server, path)
             .map(|e| (e.item.clone(), e.username.clone(), e.secret.clone())),
@@ -177,7 +177,7 @@ fn make_plan(
     let (mapping, _) = plan_fields(None, None)?;
     let url = match kind {
         HelperKind::Docker => docker_uri(server).map_err(|e| e.0)?,
-        HelperKind::Git => {
+        HelperKind::Git | HelperKind::Vault => {
             let mut u = format!("{protocol}://{server}");
             if let Some(p) = path.filter(|p| !p.is_empty()) {
                 u.push('/');
@@ -202,6 +202,9 @@ impl Inner {
         caller: &CallerContext,
         r: HelperRequest,
     ) -> Response {
+        if r.helper == HelperKind::Vault {
+            return bad("the Vault API is not a credential helper");
+        }
         self.helper_dispatch(role, caller, &r).await
     }
 
@@ -411,7 +414,7 @@ impl Inner {
             mapping: plan.mapping.clone(),
             reason: match kind {
                 HelperKind::Docker => format!("docker credential ({server})"),
-                HelperKind::Git => format!("git credential ({server})"),
+                HelperKind::Git | HelperKind::Vault => format!("git credential ({server})"),
             },
             mode: AccessMode::Exec,
             wait: true,
@@ -544,7 +547,7 @@ impl Inner {
         let cfg = self.cfg();
         match r.helper {
             HelperKind::Docker => cfg.credential_helpers.docker_entry(server).is_none(),
-            HelperKind::Git => cfg
+            HelperKind::Git | HelperKind::Vault => cfg
                 .credential_helpers
                 .git_entry(server, r.path.as_deref())
                 .is_none(),
@@ -686,7 +689,7 @@ impl Inner {
         }
         let uri = match kind {
             HelperKind::Docker => format!("https://{server}"),
-            HelperKind::Git => {
+            HelperKind::Git | HelperKind::Vault => {
                 let mut u = format!("{protocol}://{server}");
                 if let Some(p) = r.path.as_deref().filter(|p| !p.is_empty()) {
                     u.push('/');
@@ -698,7 +701,7 @@ impl Inner {
         let origin = match (kind, r.import) {
             (HelperKind::Docker, true) => SecretOrigin::DockerConfigImport,
             (HelperKind::Docker, false) => SecretOrigin::DockerLogin,
-            (HelperKind::Git, _) => SecretOrigin::GitCredential,
+            (HelperKind::Git | HelperKind::Vault, _) => SecretOrigin::GitCredential,
         };
         let target = SecretTarget::New {
             item: NewItemSpec {
@@ -717,7 +720,7 @@ impl Inner {
         };
         let purpose = match kind {
             HelperKind::Docker => format!("credential for the registry {server}"),
-            HelperKind::Git => format!("credential for the git host {server}"),
+            HelperKind::Git | HelperKind::Vault => format!("credential for the git host {server}"),
         };
         let resp = self
             .create_secret(

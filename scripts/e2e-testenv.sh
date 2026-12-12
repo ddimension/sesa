@@ -45,6 +45,11 @@ for l in sys.stdin:
     && ! docker exec sesa-testenv-sshd sh -c 'command -v ssh-add >/dev/null'; then
     docker exec -u root sesa-testenv-sshd apk add --no-cache openssh-client-default >/dev/null 2>&1 || true
   fi
+  # curl in the sshd container (H4a: the relay's Vault API test reads through `curl --unix-socket`).
+  if docker ps --format '{{.Names}}' | grep -qx sesa-testenv-sshd \
+    && ! docker exec sesa-testenv-sshd sh -c 'command -v curl >/dev/null'; then
+    docker exec -u root sesa-testenv-sshd apk add --no-cache curl >/dev/null 2>&1 || true
+  fi
   # `sesa remote add` test (R1b): the static musl binaries are mounted read-only, the sshd container is the remote host.
   STATIC_DIR="$(ls -dt "$SESA_RELEASE_ROOT"/*/linux-x86_64-musl 2>/dev/null | head -1 || true)"
   REMOTE_ENV=()
@@ -143,6 +148,10 @@ enabled = true
 expose = "list"
 keys = ["testenv-ssh-key"]
 known_hosts = ["$W/known_hosts"]
+
+# Vault-compatible API (H4a, ADR 0026): Unix socket next to the daemon socket.
+[vault_api]
+enabled = true
 
 # Sends (P2.12): off by default; the e2e run enables them and lets the agent receive the URL.
 [send]
@@ -740,12 +749,41 @@ approve_capture() {
   done
   return 1
 }
+# Vault-compatible API (H4a, ADR 0026). `sesa run --vault` puts VAULT_ADDR/VAULT_TOKEN into the child's
+# environment only; the child reads the dummy value from the KV v2 path through curl (the token header
+# goes through stdin, never through argv). The value is only compared (grep -q), never printed.
+VAULT_CURL='printf "X-Vault-Token: %s\n" "$VAULT_TOKEN" | curl -s --unix-socket "${VAULT_ADDR#unix://}" -H @-'
+e2e_vault() {
+  if ! command -v curl >/dev/null 2>&1; then
+    apt-get install -y -qq --no-install-recommends curl >/dev/null 2>&1 || true
+  fi
+  command -v curl >/dev/null 2>&1 || { skip "vault api: curl not available"; return 0; }
+  local VS="$XDG_RUNTIME_DIR/vault.sock" P="http://sesa/v1/sesa/data/vw-sso/alice/personal/testenv-ssh"
+  check "vault api: socket exists (0600)" bash -c "[ -S '$VS' ] && [ \"\$(stat -c %a '$VS')\" = 600 ]"
+  check "vault api: sys/health reports unsealed, no token needed" bash -c "curl -s --unix-socket '$VS' http://sesa/v1/sys/health | grep -q '\"sealed\":false'"
+  check "vault api: no token is refused (403)" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' --unix-socket '$VS' $P)\" = 403 ]"
+  check "sesa vault status names the socket" bash -c "'$SESA' vault status | grep -q 'unix://$VS'"
+  "$SESA" run --vault --agent e2e-agent -- sh -c "$VAULT_CURL $P" >"$W/vault1.out" 2>"$W/vault1.err" &
+  local vp=$!
+  check "vault api: the read needs an approval; it names the Vault API, the target path and the curl process" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/vault-pending.json' && j=\$(tr -d ' \n' <'$W/vault-pending.json') && echo \"\$j\" | grep -q '\"helper\":\"vault\"' && echo \"\$j\" | grep -q 'sesa/data/vw-sso/alice/personal/testenv-ssh' && echo \"\$j\" | grep -q 'curl'"
+  wait "$vp"
+  check "vault api: the response carries the KV v2 data (dummy password) and no notes" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$W/vault1.out' && grep -q '\"username\":\"sesa\"' '$W/vault1.out' && ! grep -q '\"notes\"' '$W/vault1.out'"
+  check "vault api: the token is not in the sesa output or the logs" bash -c "! grep -q 'sesa_' '$W/vault1.err'"
+  "$SESA" run --vault --agent e2e-agent -- sh -c "$VAULT_CURL -o /dev/null -w '%{http_code}' $P" >"$W/vault2.out" 2>"$W/vault2.err"
+  check "vault api: the second read is covered by the grant (no approval)" bash -c "grep -q '^200' '$W/vault2.out'"
+  "$SESA" run --vault --agent e2e-agent -- sh -c "$VAULT_CURL -o /dev/null -w '%{http_code}' -X POST http://sesa/v1/auth/token/create -d '{}'" >"$W/vault3.out" 2>&1
+  check "vault api: child token creation is refused (403)" bash -c "grep -q '403' '$W/vault3.out'"
+  check "vault api: audit has vault_api_read (outcome=read), no value" bash -c "'$SESA' log -n 100 | grep vault_api_read | grep -q 'outcome=read' && ! '$SESA' log -n 200 | grep -q '$SSH_PW'"
+  check "vault api: the status report counts the read" bash -c "'$SESA' status --json | tr -d ' \n' | grep -q '\"vault_api\":[1-9]'"
+  check "vault api: sesa integrate terraform --print shows the provider with the socket" bash -c "'$SESA' integrate terraform --print | grep -q 'address .*unix://$VS'"
+  mkdir -p "$W/tf" && check "vault api: sesa integrate terraform --yes writes the managed file (idempotent)" bash -c "cd '$W/tf' && '$SESA' integrate terraform --yes >/dev/null && grep -q skip_child_token sesa_vault.tf && '$SESA' integrate terraform --yes | grep -q 'up to date'"
+}
 e2e_relay() {
   local R=/tmp/sesa-relay
   export SSHPASS="$SSH_PW"
   rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 "$@"; }
   rssh "mkdir -p $R/run/sesa $R/cfg/sesa $R/state $R/home && chmod 700 $R/run $R/run/sesa && chmod +x $R/bin/*
-    printf '[relay]\nhost = \"e2e-remote\"\nssh_agent = true\n' > $R/cfg/sesa/config.toml
+    printf '[relay]\nhost = \"e2e-remote\"\nssh_agent = true\nvault_api = true\n' > $R/cfg/sesa/config.toml
     cat > $R/env.sh <<'EOS'
 R=/tmp/sesa-relay
 export XDG_CONFIG_HOME=\$R/cfg XDG_STATE_HOME=\$R/state XDG_RUNTIME_DIR=\$R/run HOME=\$R/home SESA_NO_AUTOSTART=1 SESA_KEYRING=off
@@ -831,6 +869,18 @@ EOS" >/dev/null 2>&1
     check "relay ssh-agent: audit has ssh_sign events with remote=e2e-remote" bash -c "'$SESA' log -n 100 | grep ssh_sign | grep -q 'outcome=signed.*remote=e2e-remote' && '$SESA' log -n 100 | grep ssh_sign | grep -q 'outcome=denied.*remote=e2e-remote'"
     check "relay ssh-agent: the signature is counted as ssh in the status report" bash -c "'$SESA' status --json | tr -d ' \n' | grep -q '\"ssh_sign\":[1-9]'"
   }
+  e2e_relay_vault() {
+    rssh "command -v curl >/dev/null" || { skip "relay vault api: no curl in the sshd container"; return 0; }
+    local VSOCK="$R/run/sesa/vault.sock" RP="http://sesa/v1/sesa/data/vw-sso/alice/personal/testenv-ssh"
+    check "relay vault api: the relay serves the socket (0600)" rssh "test -S $VSOCK && [ \"\$(stat -c %a $VSOCK)\" = 600 ]"
+    check "relay vault api: sys/health is answered through the forward (unsealed)" rssh "curl -s --unix-socket $VSOCK http://sesa/v1/sys/health | grep -q '\"sealed\":false'"
+    rssh ". $R/env.sh; sesa run --vault --agent relay-agent -- sh -c '$VAULT_CURL $RP'" >"$W/rvault1.out" 2>"$W/rvault1.err" &
+    local vp=$!
+    check "relay vault api: the approval shows the remote host and the Vault API" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/rvault.json' && j=\$(tr -d ' \n' <'$W/rvault.json') && echo \"\$j\" | grep -q '\"remote\":true' && echo \"\$j\" | grep -q '\"relay_host\":\"e2e-remote\"' && echo \"\$j\" | grep -q '\"helper\":\"vault\"'"
+    wait "$vp"
+    check "relay vault api: the remote tool got the dummy password through the relay" bash -c "grep -q '\"password\":\"$SSH_PW\"' '$W/rvault1.out'"
+  }
+  e2e_relay_vault
   e2e_relay_ssh
   # shared trust: requests through the relay get only once/short grants (ADR 0018)
   check "relay: switch the relay to shared (agents set --relay-trust)" "$SESA" agents set relay:e2e-remote --relay-trust shared
@@ -843,6 +893,7 @@ EOS" >/dev/null 2>&1
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
   rssh "pkill -f '[s]esad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
+e2e_vault
 if [ -n "${SESA_E2E_RELAY:-}" ] && have_sshpass; then e2e_relay; else skip "relay section (sshd test container or openssh-client missing)"; fi
 
 # ---------------- `sesa remote add|list|status|upgrade|remove` (R1b) ----------------

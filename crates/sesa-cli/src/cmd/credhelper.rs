@@ -184,6 +184,10 @@ pub async fn run(ctx: &Ctx, kind: HelperKind, action: &str) -> u8 {
     match kind {
         HelperKind::Docker => docker(ctx, op).await,
         HelperKind::Git => git(ctx, op).await,
+        HelperKind::Vault => {
+            eprintln!("sesa: the Vault API is not a credential helper");
+            1
+        }
     }
 }
 

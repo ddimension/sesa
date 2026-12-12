@@ -56,6 +56,11 @@
       "help": "The ssh-agent served by the daemon. Every signature needs an approval."
     },
     {
+      "id": "vault_api",
+      "title": "Vault API",
+      "help": "Read-only, Vault-compatible API for tools such as Terraform. Every read needs an approval or a grant."
+    },
+    {
       "id": "ssh_forward",
       "title": "SSH forwarding",
       "help": "Hardening of connections forwarded to a remote host."
@@ -825,6 +830,73 @@
       "relay_only": false
     },
     {
+      "key": "vault_api.enabled",
+      "section": "vault_api",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Serve the Vault-compatible read-only API (Unix socket vault.sock).",
+      "guarded": true,
+      "guard_key": "vault_api.enabled",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "vault_api.socket",
+      "section": "vault_api",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "vault.sock next to the daemon socket",
+      "unit": null,
+      "help": "Socket path of the Vault API.",
+      "guarded": true,
+      "guard_key": "vault_api.socket",
+      "restart": true,
+      "relay_only": false
+    },
+    {
+      "key": "vault_api.tcp",
+      "section": "vault_api",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "off (Unix socket only)",
+      "unit": null,
+      "help": "Opt-in loopback listener `127.0.0.1:<port>` for tools that cannot use a Unix socket (any local process can reach it; prefer the socket).",
+      "guarded": true,
+      "guard_key": "vault_api.tcp",
+      "restart": true,
+      "relay_only": false
+    },
+    {
+      "key": "vault_api.token_ttl",
+      "section": "vault_api",
+      "kind": {
+        "type": "duration",
+        "min": 60,
+        "max": 86400,
+        "allow_once": false
+      },
+      "default": "1h",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Lifetime of a Vault token (1m to 24h); also the upper bound of a requested lifetime and of a renewal.",
+      "guarded": true,
+      "guard_key": "vault_api.token_ttl",
+      "restart": false,
+      "relay_only": false
+    },
+    {
       "key": "ssh_forward.ssh_clients",
       "section": "ssh_forward",
       "kind": {
@@ -1112,6 +1184,22 @@
       "help": "Also serve an ssh-agent socket whose requests go to the desktop's ssh-agent.",
       "guarded": true,
       "guard_key": "relay.ssh_agent",
+      "restart": false,
+      "relay_only": true
+    },
+    {
+      "key": "relay.vault_api",
+      "section": "relay",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Also serve the Vault-compatible API on this host and forward it to the desktop daemon.",
+      "guarded": true,
+      "guard_key": "relay.vault_api",
       "restart": false,
       "relay_only": true
     }

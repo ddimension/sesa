@@ -163,6 +163,10 @@ pub enum ClientAuth {
     /// carries raw OpenSSH agent protocol frames (4-byte length + payload) in both directions;
     /// no sesa requests are possible on it.
     SshAgent,
+    /// Only valid as the hello that follows an accepted relay hello (ADR 0026): the relay
+    /// forwards one client of its Vault API socket. After `Accepted` with [`Role::VaultApi`]
+    /// the connection carries raw HTTP/1.1 in both directions; no sesa requests are possible.
+    VaultApi,
 }
 
 /// Second client frame of the Ed25519 handshake.
@@ -227,6 +231,8 @@ pub enum Role {
     },
     /// A relayed ssh-agent client (ADR 0022): the connection speaks the OpenSSH agent protocol.
     SshAgent,
+    /// A relayed Vault API client (ADR 0026): the connection speaks HTTP/1.1.
+    VaultApi,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +513,9 @@ pub struct DeliveryCounts {
     /// Uses injected into a command (`sesa run`, exec mode).
     pub run: u64,
     pub ssh_sign: u64,
+    /// Reads through the Vault-compatible API (ADR 0026) answered with values.
+    #[serde(default)]
+    pub vault_api: u64,
     /// docker / git credential helper `get` requests answered with a credential.
     pub credential_helper: u64,
     /// Compares (`sesa verify`) that completed with `match` or `no_match`.
@@ -548,9 +557,24 @@ pub struct SshEndpointReport {
     pub identities: u32,
 }
 
+/// State of the Vault-compatible API (ADR 0026).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultEndpointReport {
+    pub enabled: bool,
+    pub running: bool,
+    pub socket: String,
+    /// Opt-in loopback listener, if configured (the GUI shows a warning).
+    #[serde(default)]
+    pub tcp: Option<String>,
+    /// Tokens that are valid now.
+    pub active_tokens: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointsReport {
     pub ssh_agent: SshEndpointReport,
+    #[serde(default)]
+    pub vault_api: VaultEndpointReport,
     /// Configured `[[credential_helpers.docker]]` entries.
     pub docker_entries: u32,
     /// Configured `[[credential_helpers.git]]` entries.
@@ -1524,6 +1548,16 @@ pub enum Request {
     WaitDecision {
         request_id: RequestId,
     },
+    /// Issue a short-lived Vault token bound to this agent (ADR 0026). `ttl_secs` is clamped
+    /// to `[vault_api] token_ttl`.
+    VaultToken {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_secs: Option<u64>,
+    },
+    /// Revoke a Vault token of this agent (`sesa run --vault` after the command).
+    VaultTokenRevoke {
+        token: SecretValue,
+    },
     /// Extend the lease.
     Renew,
     /// Own grants (handles only).
@@ -1884,6 +1918,8 @@ impl Request {
             Self::HelperCredential { .. } => "helper_credential",
             Self::WaitDecision { .. } => "wait_decision",
             Self::Renew => "renew",
+            Self::VaultToken { .. } => "vault_token",
+            Self::VaultTokenRevoke { .. } => "vault_token_revoke",
             Self::ListGrants => "list_grants",
             Self::PairStart { .. } => "pair_start",
             Self::PairWait { .. } => "pair_wait",
@@ -1944,6 +1980,8 @@ impl Request {
                 | Self::HelperCredential { .. }
                 | Self::WaitDecision { .. }
                 | Self::Renew
+                | Self::VaultToken { .. }
+                | Self::VaultTokenRevoke { .. }
                 | Self::ListGrants
                 | Self::CreateSecret { .. }
                 | Self::CaptureCommand { .. }
@@ -2096,6 +2134,17 @@ pub enum Response {
     },
     Renewed {
         lease_expires_at: DateTime<Utc>,
+    },
+    /// Answer of `vault_token` (ADR 0026). The token is shown once; the daemon keeps only its
+    /// hash.
+    VaultToken {
+        token: SecretValue,
+        expires_at: DateTime<Utc>,
+        ttl_secs: u64,
+        /// Socket of the Vault API this token is for, as the client sees it (`None`: the
+        /// endpoint is not enabled here, the token is useless until it is).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        socket: Option<String>,
     },
     Grants {
         grants: Vec<GrantHandle>,
@@ -2261,6 +2310,7 @@ impl Response {
             Self::AccessPending { .. } => "access_pending",
             Self::AccessDenied { .. } => "access_denied",
             Self::Renewed { .. } => "renewed",
+            Self::VaultToken { .. } => "vault_token",
             Self::Grants { .. } => "grants",
             Self::PairPending { .. } => "pair_pending",
             Self::Paired { .. } => "paired",

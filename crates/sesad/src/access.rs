@@ -47,14 +47,17 @@ pub(crate) enum Via {
     Exec,
     /// docker / git credential helper (counted by its own audit event).
     Helper,
+    /// Vault-compatible API read (counted by `vault_api_read`, ADR 0026).
+    VaultApi,
 }
 
 impl Via {
-    pub(crate) fn of(mode: AccessMode, helper: bool) -> Self {
+    pub(crate) fn of(mode: AccessMode, helper: Option<&sesa_ipc::proto::HelperInfo>) -> Self {
         match (helper, mode) {
-            (true, _) => Self::Helper,
-            (false, AccessMode::Exec) => Self::Exec,
-            (false, _) => Self::Reveal,
+            (Some(h), _) if h.helper == sesa_core::credential::HelperKind::Vault => Self::VaultApi,
+            (Some(_), _) => Self::Helper,
+            (None, AccessMode::Exec) => Self::Exec,
+            (None, _) => Self::Reveal,
         }
     }
 
@@ -63,6 +66,7 @@ impl Via {
             Self::Reveal => "reveal",
             Self::Exec => "exec",
             Self::Helper => "helper",
+            Self::VaultApi => "vault_api",
         }
     }
 }
@@ -613,7 +617,7 @@ impl Inner {
                         grant_id,
                         &p.req.mapping,
                         caller,
-                        Via::of(p.req.mode, helper.is_some()),
+                        Via::of(p.req.mode, helper.as_deref()),
                     )
                     .await;
                 drop(op);
@@ -873,7 +877,7 @@ impl Inner {
                                 gid,
                                 &grant.mapping,
                                 caller,
-                                Via::of(a.mode, false),
+                                Via::of(a.mode, None),
                             )
                             .await;
                         drop(op);
@@ -1396,7 +1400,7 @@ impl Inner {
             gid,
             &entries,
             &ctx.req.caller,
-            Via::of(ctx.req.mode, ctx.helper.is_some()),
+            Via::of(ctx.req.mode, ctx.helper.as_deref()),
         )
         .await
     }

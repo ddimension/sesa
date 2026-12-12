@@ -60,7 +60,28 @@ fn shared_limit(c: &sesa_core::model::CallerContext) -> Option<u64> {
 /// Lines describing a docker / git credential-helper request (metadata only).
 fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
     let mut o = String::new();
+    if i.helper == sesa_client::proto::HelperKind::Vault {
+        let mut o = String::new();
+        o.push_str(&format!(
+            "Vault API: read {} (values go to the requesting tool, e.g. terraform)\n",
+            clean(&i.target)
+        ));
+        if !i.process_chain.is_empty() {
+            o.push_str(&format!(
+                "Process:  {}\n",
+                i.process_chain
+                    .iter()
+                    .map(|p| clean(p))
+                    .collect::<Vec<_>>()
+                    .join(" < ")
+            ));
+        }
+        o.push_str(&format!("Command:  {}\n", clean(&i.command)));
+        o.push_str("The value goes to the tool process through the Vault API, never to an agent or model.\n");
+        return o;
+    }
     let (what, target) = match i.helper {
+        sesa_client::proto::HelperKind::Vault => unreachable!("handled above"),
         sesa_client::proto::HelperKind::Docker => ("docker registry login", clean(&i.target)),
         sesa_client::proto::HelperKind::Git => (
             "git credential",

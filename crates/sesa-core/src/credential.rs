@@ -34,12 +34,16 @@ fn bad<T>(m: impl Into<String>) -> Result<T, CredError> {
 // ---------------------------------------------------------------------------------------------
 // Kinds and operations
 
-/// The two protocols the helpers speak.
+/// The protocols the helpers speak, plus the Vault-compatible API (ADR 0026), which reuses the
+/// request description (`HelperInfo`) of an approval but is not a credential helper: the
+/// values go to the tool that asked through the Vault API, never to a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelperKind {
     Docker,
     Git,
+    /// A read through the Vault-compatible API (`HelperInfo.target` is the path).
+    Vault,
 }
 
 impl HelperKind {
@@ -47,6 +51,7 @@ impl HelperKind {
         match self {
             Self::Docker => "docker",
             Self::Git => "git",
+            Self::Vault => "vault",
         }
     }
     /// Name of the pseudo agent used when no registered agent matches.
@@ -54,6 +59,7 @@ impl HelperKind {
         match self {
             Self::Docker => "docker client",
             Self::Git => "git client",
+            Self::Vault => "vault client",
         }
     }
     /// `Agent::agent_type` of the pseudo agent.
@@ -61,6 +67,7 @@ impl HelperKind {
         match self {
             Self::Docker => "docker-client",
             Self::Git => "git-client",
+            Self::Vault => "vault-client",
         }
     }
     /// Command prefix a remembered grant's `command_pattern` is matched against.
@@ -68,6 +75,7 @@ impl HelperKind {
         match self {
             Self::Docker => "docker-credential",
             Self::Git => "git-credential",
+            Self::Vault => "vault-api",
         }
     }
     pub fn from_pseudo_type(t: &str) -> Option<Self> {
