@@ -78,6 +78,16 @@ impl MockItem {
             attachments: Vec::new(),
         }
     }
+    /// An SSH-key item (cipher type 5): OpenSSH private key text and public key line.
+    pub fn ssh_key(name: &str, private_openssh: &str, public_openssh: &str) -> Self {
+        let mut i = Self::login(name, "", "");
+        i.kind = ItemKind::SshKey;
+        i.values = vec![
+            (FieldSelector::SshPrivateKey, private_openssh.to_owned()),
+            (FieldSelector::SshPublicKey, public_openssh.to_owned()),
+        ];
+        i
+    }
     /// Puts the item into a personal folder.
     pub fn in_folder(mut self, folder: Uuid) -> Self {
         self.folder = Some(folder);

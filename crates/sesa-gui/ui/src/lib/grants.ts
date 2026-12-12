@@ -10,6 +10,11 @@ export function targets(mapping: string): string {
     .join(', ');
 }
 
+/** A grant for ssh signatures (field `ssh.sign`, ADR 0012); its pattern is a host pattern. */
+export function isSshGrant(mapping: string): boolean {
+  return mapping.split(',').some((e) => e.slice(e.indexOf('=') + 1).trim() === 'ssh.sign');
+}
+
 /** Account and instance of a `vw://instance/account/...` reference. */
 export function accountOf(itemRef: string): { instance: string; account: string } {
   const m = /^vw:\/\/([^/]+)\/([^/]+)\//.exec(itemRef);
@@ -49,7 +54,7 @@ export function grantRows(grants: Grant[], agents: AgentInfo[]): GrantRow[] {
       agent: a?.display_name ?? g.agent_id.slice(0, 8),
       item: g.kind === 'exec' ? 'Command approval' : g.item.display_name,
       ...(g.kind === 'exec' ? { instance: '', account: '' } : accountOf(g.item.item_ref)),
-      targets: g.kind === 'exec' ? '' : targets(g.mapping),
+      targets: g.kind === 'exec' ? '' : isSshGrant(g.mapping) ? 'ssh.sign' : targets(g.mapping),
       leaseExpires: a?.lease_expires_at ?? null,
       exec: g.kind === 'exec',
     };

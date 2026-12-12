@@ -373,6 +373,9 @@ pub enum AuditKind {
     ItemsListed,
     /// An approver changed the search scope or its options of an agent.
     ScopeChanged,
+    /// The ssh-agent signed (or refused to sign) a request (detail: key fingerprint, host,
+    /// outcome; never the data).
+    SshSign,
 }
 
 /// Audit log entry. Never contains secret values.

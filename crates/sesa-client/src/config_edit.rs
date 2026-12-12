@@ -175,6 +175,19 @@ impl ConfigFile {
         toml::from_str(&self.text()).unwrap_or_default()
     }
 
+    /// Sets `[ssh_agent] enabled` (ADR 0012), keeping comments and other keys.
+    pub fn set_ssh_agent_enabled(&mut self, enabled: bool) -> Res<()> {
+        let t = self
+            .doc
+            .as_table_mut()
+            .entry("ssh_agent")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| Error::Config("`ssh_agent` in the config file is not a table".into()))?;
+        t["enabled"] = value(enabled);
+        Ok(())
+    }
+
     /// Validates, then atomically writes the file (mode 0600).
     pub fn save(&self) -> Res<()> {
         self.config()?;
@@ -231,6 +244,23 @@ mod tests {
         std::fs::write(&p, text).unwrap();
         let c = ConfigFile::load(&p).unwrap();
         (d, c)
+    }
+
+    #[test]
+    fn ssh_agent_switch_keeps_other_keys() {
+        let (_d, mut c) = file(&format!(
+            "{SAMPLE}\n[ssh_agent]\nexpose = \"list\" # mine\n"
+        ));
+        c.set_ssh_agent_enabled(true).unwrap();
+        c.save().unwrap();
+        let out = std::fs::read_to_string(&c.path).unwrap();
+        assert!(out.contains("# mine") && out.contains("enabled = true"));
+        let cfg = ConfigFile::load(&c.path).unwrap().config().unwrap();
+        assert!(cfg.ssh_agent.enabled);
+        // Without a section the table is created.
+        let (_d2, mut c2) = file(SAMPLE);
+        c2.set_ssh_agent_enabled(false).unwrap();
+        assert!(c2.text().contains("[ssh_agent]"));
     }
 
     #[test]

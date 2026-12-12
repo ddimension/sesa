@@ -102,7 +102,7 @@
     <thead>
       <tr>
         <th>Agent</th><th>Item</th><th>Account</th><th>Targets</th><th>Expires</th><th>Lease expires</th>
-        <th>Output</th><th>Command</th><th>Uses</th><th>Mirror</th><th>Status</th><th class="act"></th>
+        <th>Output</th><th>Command / host</th><th>Uses</th><th>Mirror</th><th>Status</th><th class="act"></th>
       </tr>
     </thead>
     <tbody>

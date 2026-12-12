@@ -49,7 +49,51 @@ fn access_pending() -> PendingApproval {
         grant: Some(GrantId::new()),
         existing_grants: vec![],
         renders: vec!["app.conf".into()],
+        ssh: None,
     })
+}
+
+fn ssh_pending() -> PendingApproval {
+    pending(PendingKind::Access {
+        agent_id: AgentId::new(),
+        item: "vw://home/alice/deploy-key".parse().unwrap(),
+        item_display: Some("deploy key".into()),
+        mapping: "SSH_SIGN=ssh.sign".parse().unwrap(),
+        reason: "ssh sign".into(),
+        mode: AccessMode::Exec,
+        why: ApprovalReason::NoGrant,
+        command: Some("ssh-sign host.example SHA256:abc".into()),
+        grant: None,
+        existing_grants: vec![],
+        renders: vec![],
+        ssh: Some(Box::new(SshSignInfo {
+            key_name: "deploy key".into(),
+            fingerprint: "SHA256:xyz".into(),
+            key_type: "ssh-ed25519".into(),
+            host: Some("host.example".into()),
+            host_key: Some("SHA256:abc".into()),
+            forwarded: Some(false),
+            data_kind: "ssh_userauth".into(),
+            user: Some("sesa".into()),
+            namespace: None,
+            process_chain: vec!["/usr/bin/ssh".into()],
+            command: "ssh-sign host.example SHA256:abc".into(),
+        })),
+    })
+}
+
+#[test]
+fn ssh_pending_roundtrips_and_old_form_still_parses() {
+    let p = ssh_pending();
+    let j = serde_json::to_string(&p).unwrap();
+    assert_eq!(serde_json::from_str::<PendingApproval>(&j).unwrap(), p);
+    // An approver that predates the field sees `ssh` absent and the daemon omits it when unset.
+    let plain = serde_json::to_string(&access_pending()).unwrap();
+    assert!(!plain.contains("\"ssh\""));
+    assert_eq!(
+        serde_json::to_string(&Request::SshAgentInfo).unwrap(),
+        r#"{"type":"ssh_agent_info"}"#
+    );
 }
 
 fn pick_pending() -> PendingApproval {

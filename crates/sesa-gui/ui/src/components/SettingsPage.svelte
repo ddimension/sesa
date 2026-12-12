@@ -2,7 +2,9 @@
   import type { Api } from '../lib/api';
   import { formatSecs } from '../lib/duration';
   import { quickLabel, validPin } from '../lib/login';
-  import type { AccountStatus, QuickMethod, SettingsView } from '../lib/types';
+  import { clean } from '../lib/format';
+  import { envLine } from '../lib/ssh';
+  import type { AccountStatus, QuickMethod, SettingsView, SshAgentStatus } from '../lib/types';
 
   let { api }: { api: Api } = $props();
   let s = $state<SettingsView | null>(null);
@@ -62,6 +64,42 @@
       error = String(err);
     }
     await load();
+  }
+  // --- ssh-agent (ADR 0012) ---
+  let sshInfo = $state<SshAgentStatus | null>(null);
+  let sshNote = $state<string | null>(null);
+  let copied = $state(false);
+  async function loadSsh() {
+    try {
+      sshInfo = await api.sshAgentInfo();
+    } catch {
+      sshInfo = null; // daemon not reachable: only the settings are shown
+    }
+  }
+  void loadSsh();
+  // layout harness: `?mock&scroll=ssh` brings the section into view
+  $effect(() => {
+    if (s && new URLSearchParams(location.search).get('scroll') === 'ssh') document.getElementById('ssh-agent')?.scrollIntoView();
+  });
+  async function toggleSsh(e: Event) {
+    const on = (e.currentTarget as HTMLInputElement).checked;
+    try {
+      sshNote = await api.sshAgentSetEnabled(on);
+      error = null;
+    } catch (err) {
+      error = String(err);
+    }
+    await load();
+    await loadSsh();
+  }
+  async function copyEnv() {
+    try {
+      await navigator.clipboard.writeText(envLine(s!.ssh_agent.socket));
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    } catch (e) {
+      error = `Clipboard not available: ${e}`;
+    }
   }
   const yn = (b: boolean) => (b ? 'yes' : 'no');
   const secs = (n: number | null) => (n === null ? 'no limit' : n === 0 ? 'off' : formatSecs(n));
@@ -135,6 +173,44 @@
     <p class="muted">A PIN can only be set while the account is unlocked and is never stored. Default for new accounts and the other limits: <span class="mono">[quick_unlock]</span> in the config file.</p>
   {/if}
 
+  <h2 id="ssh-agent" style="margin-top: .75rem">SSH agent</h2>
+  <label>
+    <input type="checkbox" checked={s.ssh_agent.enabled} onchange={toggleSsh} />
+    Serve an ssh-agent on a separate socket
+  </label>
+  {#if sshNote}<p class="muted">{clean(sshNote)}</p>{/if}
+  <table class="data">
+    <tbody>
+      <tr><td>State</td><td>{s.ssh_agent.enabled ? (sshInfo ? (sshInfo.running ? 'enabled, listening' : 'enabled, not listening (reload or restart sesad)') : 'enabled') : 'disabled'}</td></tr>
+      <tr><td>Socket</td><td class="mono wrap">{s.ssh_agent.socket}</td></tr>
+      <tr><td>Listed keys (expose)</td><td>{s.ssh_agent.expose} <span class="muted">(<span class="mono">[ssh_agent] expose</span> in the config file)</span></td></tr>
+    </tbody>
+  </table>
+  <div class="copyrow">
+    <input type="text" class="mono" readonly aria-label="Shell command to use the ssh-agent" value={envLine(s.ssh_agent.socket)} />
+    <button class="small" onclick={copyEnv}>{copied ? 'Copied' : 'Copy'}</button>
+  </div>
+  <p class="muted">Every signature needs your approval, like a secret access. Be careful with <span class="mono">ssh -A</span> (agent forwarding): a forwarded connection lets the remote host ask for signatures; the approval window shows when a request is forwarded.</p>
+  {#if sshInfo}
+    {#if sshInfo.identities.length === 0}
+      <p class="muted">No SSH-key items in the unlocked accounts.</p>
+    {:else}
+      <div class="xscroll"><table class="data" style="min-width: 36rem">
+        <thead><tr><th>Name</th><th>Type</th><th>Fingerprint</th><th>Listed</th></tr></thead>
+        <tbody>
+          {#each sshInfo.identities as i (i.item_id)}
+            <tr>
+              <td class="cut" title={clean(i.item_name)}>{clean(i.item_name)}<div class="muted">{i.account}</div></td>
+              <td class="mono">{clean(i.key_type)}</td>
+              <td class="mono cut" title={clean(i.fingerprint)}>{clean(i.fingerprint)}</td>
+              <td>{yn(i.exposed)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table></div>
+    {/if}
+  {/if}
+
   <h2 style="margin-top: .75rem">Login with device</h2>
   <p class="muted">Accounts can allow unlocking by approval on another logged-in device (<span class="mono">unlock = ["password", "device"]</span> per account). The approval is waited for up to {formatSecs(s.device_login_timeout_secs)}.</p>
 
@@ -165,3 +241,10 @@
 {:else if !error}
   <p class="muted">Loading…</p>
 {/if}
+
+<style>
+  .wrap { overflow-wrap: anywhere; }
+  .copyrow { display: flex; gap: .4rem; align-items: center; margin: .5rem 0; }
+  .copyrow input { flex: 1; min-width: 0; font-size: .85rem; padding: .3rem .4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; }
+  td.cut { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>

@@ -644,6 +644,22 @@ pub fn autostart_set(enabled: bool) -> Res<()> {
     }
 }
 
+/// `[ssh_agent]` as shown in the settings (ADR 0012).
+#[derive(Debug, Serialize)]
+pub struct SshAgentView {
+    pub enabled: bool,
+    /// Effective socket path.
+    pub socket: String,
+    pub expose: String,
+}
+
+/// Enables or disables the ssh-agent in the config file and reloads the daemon; returns a note
+/// about the reload.
+#[tauri::command]
+pub async fn ssh_agent_set_enabled(core: Ctx<'_>, enabled: bool) -> Res<String> {
+    edit_config(&core, |cf| cf.set_ssh_agent_enabled(enabled)).await
+}
+
 #[derive(Debug, Serialize)]
 pub struct SettingsView {
     pub config_file: String,
@@ -652,6 +668,7 @@ pub struct SettingsView {
     pub mirror: MirrorConfig,
     pub lock: LockConfig,
     pub quick_unlock: QuickUnlockConfig,
+    pub ssh_agent: SshAgentView,
     pub device_login_timeout_secs: u64,
     pub autostart: bool,
     pub gui_version: &'static str,
@@ -679,6 +696,11 @@ pub fn settings_info(core: Ctx) -> SettingsView {
         Ok(c) => (c, None),
         Err(e) => (sesa_core::config::Config::default(), Some(e.to_string())),
     };
+    let ssh_agent = SshAgentView {
+        enabled: config.ssh_agent.enabled,
+        socket: config.ssh_socket(&core.paths.socket).display().to_string(),
+        expose: config.ssh_agent.expose.as_str().to_owned(),
+    };
     SettingsView {
         config_file: core.paths.config_file.display().to_string(),
         config_error,
@@ -686,6 +708,7 @@ pub fn settings_info(core: Ctx) -> SettingsView {
         mirror: config.mirror,
         lock: config.lock,
         quick_unlock: config.quick_unlock,
+        ssh_agent,
         device_login_timeout_secs: config.device_login_timeout_secs,
         autostart: autostart_get(),
         gui_version: env!("CARGO_PKG_VERSION"),

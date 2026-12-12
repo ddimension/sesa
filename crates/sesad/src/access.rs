@@ -116,6 +116,16 @@ pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(
         {
             continue;
         }
+        if *sel == FieldSelector::SshSign {
+            // `ssh.sign` is a capability of SSH-key items, not a readable field.
+            if summary.kind != sesa_backend::ItemKind::SshKey {
+                return Err(format!(
+                    "\"ssh.sign\" needs an SSH-key item; \"{}\" is not one",
+                    summary.name
+                ));
+            }
+            continue;
+        }
         if !summary.fields.iter().any(|d| &d.selector == sel) {
             return Err(format!(
                 "field \"{sel}\" is empty or does not exist on item \"{}\"",
@@ -270,6 +280,13 @@ impl Inner {
         }
         let mapping = Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
             .map_err(|e| bad(format!("invalid mapping: {e}")))?;
+        if mapping.selectors().any(|s| *s == FieldSelector::SshSign) {
+            return Err(Response::AccessDenied {
+                reason:
+                    "ssh.sign is only used through the ssh-agent socket, it cannot be requested"
+                        .to_owned(),
+            });
+        }
         // Fail early (before any approval prompt) if a requested field is not usable on the item.
         check_fields(&mapping, &summary).map_err(|reason| Response::AccessDenied { reason })?;
         let req = AccessRequest {
@@ -388,6 +405,7 @@ impl Inner {
                     grant: None,
                     req: p.req,
                     renders,
+                    ssh: None,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -622,6 +640,7 @@ impl Inner {
                             grant: Some(gid),
                             req,
                             renders: a_renders,
+                            ssh: None,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {

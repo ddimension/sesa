@@ -159,6 +159,23 @@ pub enum Command {
     /// Inbox of agent-created secrets: list, show, place, discard
     #[command(subcommand)]
     Inbox(InboxCmd),
+    /// ssh-agent served by sesad (SSH-key items, per-use approval): status, env, keys
+    #[command(name = "ssh-agent", subcommand)]
+    SshAgent(SshAgentCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SshAgentCmd {
+    /// Show whether the ssh-agent socket is enabled/listening, the socket path and expose mode
+    Status,
+    /// Print `SSH_AUTH_SOCK=...; export SSH_AUTH_SOCK;` (for `eval "$(sesa ssh-agent env)"`)
+    Env,
+    /// List the SSH-key items: name, fingerprint, public key, and whether they are exposed
+    Keys,
+    /// Enable the ssh-agent in the configuration and reload sesad
+    Enable,
+    /// Disable the ssh-agent in the configuration and reload sesad
+    Disable,
 }
 
 #[derive(Subcommand, Debug)]

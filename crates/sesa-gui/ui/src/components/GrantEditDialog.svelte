@@ -3,7 +3,7 @@
   import type { Api } from '../lib/api';
   import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
   import { KEEP, buildChanges, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
-  import { expiryText, type GrantRow } from '../lib/grants';
+  import { expiryText, isSshGrant, type GrantRow } from '../lib/grants';
   import { OUTPUT_MODES, clean, ts } from '../lib/format';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import type { Grant } from '../lib/types';
@@ -26,6 +26,7 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
+  const sshGrant = isSshGrant(g.mapping);
   const errs = $derived(problems(rows));
   const mappingEdited = $derived(fieldsKnown && isEdited(rows, parseMapping(g.mapping)));
   const unlimitedBlocked = $derived(needsUnlimitedConfirm(form.duration) && !confirmUnlimited);
@@ -36,7 +37,7 @@
 
   // Offer only the fields of the item (if the item can be looked up); else free text.
   void (async () => {
-    if (row.exec) return;
+    if (row.exec || sshGrant) return;
     try {
       const itemId = g.item.item_ref.split('/').pop();
       const items = await api.listItems(row.account);
@@ -129,7 +130,10 @@
       {#if !row.exec}
       <div class="field">
         <span class="lbl">Fields (mapping)</span>
-        {#if fieldsKnown && rows.length > 0}
+        {#if sshGrant}
+          <span class="mono">ssh.sign</span>
+          <span class="muted">Signing with the SSH key (no value is released). The fields cannot be edited; the pattern below restricts the host (<span class="mono">ssh-sign &lt;host&gt; &lt;host key&gt;</span>, empty = any host).</span>
+        {:else if fieldsKnown && rows.length > 0}
           <MappingEditor bind:rows />
         {:else}
           <input type="text" class="mono" aria-label="Mapping" bind:value={form.mapping} placeholder="TARGET=selector,..." />
@@ -142,7 +146,7 @@
         <label for="ge-reason">Reason</label>
         <input id="ge-reason" type="text" bind:value={form.reason} />
       </div>
-      {#if !row.exec}
+      {#if !row.exec && !sshGrant}
       <div class="field">
         <label for="ge-out">Output the agent may see</label>
         <select id="ge-out" bind:value={form.outputMode}>
@@ -151,7 +155,7 @@
       </div>
       {/if}
       <div class="field">
-        <label for="ge-pat">Allowed commands <span class="muted">{row.exec ? '(must not be empty)' : '(empty = any command)'}</span></label>
+        <label for="ge-pat">{sshGrant ? 'Allowed hosts' : 'Allowed commands'} <span class="muted">{row.exec ? '(must not be empty)' : sshGrant ? '(empty = any host)' : '(empty = any command)'}</span></label>
         <div class="inline">
           <input id="ge-pat" type="text" class="mono" bind:value={form.commandPattern} placeholder="psql *  (* any text, ? one character)" />
           <button type="button" class="small" onclick={() => (form.commandPattern = '')} disabled={form.commandPattern === ''}>Clear</button>

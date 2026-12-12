@@ -78,6 +78,8 @@ status: active
 | `host` | Caller's host | no | `laptop-av` |
 | `status` | `active` or `revoked` | yes | `active` |
 
+ssh-agent grants (P2.10, [ADR 0012](adr/0012-ssh-agent.md)) are ordinary grants on an SSH-key item: the `fields` line shows the pseudo selector (`fields: SSH_SIGN=ssh.sign`) and a host binding is the command pattern, shown as `command:` (for example `command: ssh-sign *.example.org *`; the signed command string is `ssh-sign <host|-> <hostkey-fingerprint|->`). A grant with `ssh.private_key` or `*` in `fields` also covers signing. The mirror never contains keys or the data to sign.
+
 Time format (decided): `YYYY-MM-DD HH:MM±HH:MM` in the local UTC offset of the writing host (e.g. `2026-12-10 14:03+01:00`), minute precision.
 
 Value details (decided):

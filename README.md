@@ -8,6 +8,8 @@ Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); deskto
 
 Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md).
 
+SSH keys stored in Vaultwarden can be used through an optional ssh-agent served by `sesad` (`sesa ssh-agent enable`): the private key never leaves the daemon and every signature needs a grant or an approval that shows the key, host and requesting process, see [ssh-agent guide](docs/integration/ssh-agent.md) and [ADR 0012](docs/adr/0012-ssh-agent.md).
+
 ## Quick start
 
 ```bash
@@ -64,7 +66,7 @@ All commands: [docs/cli.md](docs/cli.md).
 - [Vaultwarden backends](docs/vaultwarden-backends.md)
 - [Local test environment](docs/test-environment.md) (Vaultwarden + Keycloak, `testenv/up.sh`)
 - [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
-- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini)
+- [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md)
 - [CLI reference](docs/cli.md)
 - [Operations](docs/operations.md)
 - [Threat model](docs/security/threat-model.md)

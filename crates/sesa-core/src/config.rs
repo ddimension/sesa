@@ -236,6 +236,57 @@ impl Default for InboxConfig {
     }
 }
 
+/// Which SSH keys the ssh-agent lists (ADR 0012).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshExpose {
+    /// SSH-key items for which an ssh signing grant exists (default).
+    #[default]
+    Granted,
+    /// Every SSH-key item of the unlocked accounts; for a connection attributed to a registered
+    /// agent only those inside that agent's search scope (ADR 0011).
+    AllInScope,
+    /// Exactly the items named in `keys`.
+    List,
+}
+
+impl SshExpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Granted => "granted",
+            Self::AllInScope => "all_in_scope",
+            Self::List => "list",
+        }
+    }
+}
+
+/// ssh-agent served by `sesad` (ADR 0012). Disabled by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SshAgentConfig {
+    pub enabled: bool,
+    /// Socket path; default `ssh-agent.sock` next to the daemon socket.
+    pub socket: Option<PathBuf>,
+    pub expose: SshExpose,
+    /// Item references (`name`, `uuid`, `sesa://...`) listed with `expose = "list"`.
+    pub keys: Vec<String>,
+    /// `known_hosts` files used to put a name to the destination host key of a signature
+    /// request (read only). Default: `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`.
+    pub known_hosts: Vec<PathBuf>,
+}
+
+impl Default for SshAgentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            socket: None,
+            expose: SshExpose::Granted,
+            keys: Vec::new(),
+            known_hosts: Vec::new(),
+        }
+    }
+}
+
 /// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -324,6 +375,7 @@ pub struct Config {
     pub inbox: InboxConfig,
     pub gui: GuiConfig,
     pub quick_unlock: QuickUnlockConfig,
+    pub ssh_agent: SshAgentConfig,
     /// Seconds the other device has to approve a "login with device" request.
     pub device_login_timeout_secs: u64,
     pub paths: Paths,
@@ -341,6 +393,7 @@ impl Default for Config {
             inbox: InboxConfig::default(),
             gui: GuiConfig::default(),
             quick_unlock: QuickUnlockConfig::default(),
+            ssh_agent: SshAgentConfig::default(),
             device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
@@ -441,6 +494,16 @@ impl Config {
             .unwrap_or_else(|| d.state_dir.clone())
     }
 
+    /// ssh-agent socket path (override, else `ssh-agent.sock` next to the daemon socket).
+    pub fn ssh_socket(&self, daemon_socket: &Path) -> PathBuf {
+        self.ssh_agent.socket.clone().unwrap_or_else(|| {
+            daemon_socket
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("ssh-agent.sock")
+        })
+    }
+
     /// Daemon socket path (override or XDG default).
     pub fn socket(&self, d: &Dirs) -> PathBuf {
         self.paths
@@ -479,6 +542,23 @@ url = "http://b.example"
         )
         .unwrap();
         assert!(!c.autostart_daemon && !c.gui.autostart_on_approval);
+    }
+
+    #[test]
+    fn ssh_agent_defaults_and_parse() {
+        let c = Config::from_toml_str("").unwrap();
+        assert!(!c.ssh_agent.enabled);
+        assert_eq!(c.ssh_agent.expose, SshExpose::Granted);
+        let c = Config::from_toml_str(
+            "[ssh_agent]\nenabled = true\nexpose = \"list\"\nkeys = [\"deploy key\"]\n",
+        )
+        .unwrap();
+        assert!(c.ssh_agent.enabled && c.ssh_agent.keys == ["deploy key"]);
+        assert_eq!(
+            c.ssh_socket(Path::new("/run/u/sesa/sesad.sock")),
+            Path::new("/run/u/sesa/ssh-agent.sock")
+        );
+        assert!(Config::from_toml_str("[ssh_agent]\nexpose = \"x\"").is_err());
     }
 
     #[test]

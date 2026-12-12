@@ -19,6 +19,8 @@ pub enum FieldSelector {
     Custom(String),
     SshPrivateKey,
     SshPublicKey,
+    /// Signing with the SSH key through the ssh-agent (never returns key material).
+    SshSign,
     CardNumber,
     CardCode,
     CardExpiry,
@@ -82,6 +84,7 @@ impl fmt::Display for FieldSelector {
             }
             Self::SshPrivateKey => f.write_str("ssh.private_key"),
             Self::SshPublicKey => f.write_str("ssh.public_key"),
+            Self::SshSign => f.write_str("ssh.sign"),
             Self::CardNumber => f.write_str("card.number"),
             Self::CardCode => f.write_str("card.code"),
             Self::CardExpiry => f.write_str("card.expiry"),
@@ -144,6 +147,7 @@ impl FromStr for FieldSelector {
             "uri" => Self::Uri(0),
             "ssh.private_key" => Self::SshPrivateKey,
             "ssh.public_key" => Self::SshPublicKey,
+            "ssh.sign" => Self::SshSign,
             "card.number" => Self::CardNumber,
             "card.code" => Self::CardCode,
             "card.expiry" => Self::CardExpiry,
@@ -176,6 +180,7 @@ mod tests {
             Custom("q\"uote\\".into()),
             SshPrivateKey,
             SshPublicKey,
+            SshSign,
             CardNumber,
             CardCode,
             CardExpiry,

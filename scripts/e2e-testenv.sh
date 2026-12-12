@@ -112,6 +112,13 @@ id = "bob"
 instance = "vw-plain"
 email = "bob@sesa.test"
 auth = "password"
+
+# ssh-agent (P2.10): the seeded SSH-key item of alice is the only listed identity.
+[ssh_agent]
+enabled = true
+expose = "list"
+keys = ["testenv-ssh-key"]
+known_hosts = ["$W/known_hosts"]
 TOML
 chmod 600 "$XDG_CONFIG_HOME/sesa/config.toml"
 
@@ -283,6 +290,79 @@ e2e_pty() {
   fi
 }
 
+# ssh-agent (P2.10): the sesa agent socket serves the vault's SSH key; `ssh` logs in to the test sshd
+# (public key auth, authorized_keys written by `seed`); every signature needs an approval.
+pending_json() { "$SESA" pending --json 2>/dev/null | tr -d ' \n'; }
+# approve_ssh DURATION [PATTERN]: waits for a pending ssh request, keeps its JSON in $W/ssh-pending.json.
+approve_ssh() {
+  local i id j
+  for ((i = 0; i < 300; i++)); do
+    j="$(pending_json)"
+    id="$(printf '%s' "$j" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+    if [ -n "$id" ]; then
+      printf '%s' "$j" >"$W/ssh-pending.json"
+      if [ "$1" = deny ]; then "$SESA" decide "$id" --deny >/dev/null 2>&1; return $?; fi
+      if [ -n "${2:-}" ]; then "$SESA" decide "$id" --approve --duration "$1" --renew 1h --command-pattern "$2" >/dev/null 2>&1
+      else "$SESA" decide "$id" --approve --duration "$1" --renew 1h >/dev/null 2>&1; fi
+      return $?
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+e2e_ssh_agent() {
+  local OPTS="-o IdentitiesOnly=no -o PreferredAuthentications=publickey -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$W/known_hosts -o HashKnownHosts=yes -p 18022"
+  local PUB; PUB="$(cut -d' ' -f2 /data/ssh/authorized_keys 2>/dev/null)"
+  [ -n "$PUB" ] || { skip "ssh-agent: /data/ssh/authorized_keys missing (run seed)"; return 0; }
+  command -v ssh-keygen >/dev/null 2>&1 || { skip "ssh-agent: ssh-keygen missing"; return 0; }
+  eval "$("$SESA" ssh-agent env)"
+  check "sesa ssh-agent env points to the daemon's agent socket" bash -c "[ '$SSH_AUTH_SOCK' = '$XDG_RUNTIME_DIR/ssh-agent.sock' ] && [ -S '$SSH_AUTH_SOCK' ]"
+  check "sesa ssh-agent status: enabled and listening" bash -c "'$SESA' ssh-agent status | grep -q 'enabled (listening)'"
+  check "sesa ssh-agent keys lists the vault key" bash -c "'$SESA' ssh-agent keys | grep -q testenv-ssh-key"
+  check "ssh-add -L lists the vault key (no private key in the agent output)" bash -c "ssh-add -L | grep -q '$PUB' && ! ssh-add -L | grep -q PRIVATE"
+  check "ssh-add cannot add keys to the read-only agent" bash -c "ssh-keygen -q -t ed25519 -N '' -f '$W/other' && ! ssh-add '$W/other' 2>/dev/null"
+  # 1. first login, approved once
+  # shellcheck disable=SC2086
+  ssh $OPTS sesa@127.0.0.1 'echo ssh-agent-ok' >"$W/ssha1.out" 2>"$W/ssha1.err" &
+  local sp=$!
+  check "ssh login: approval request appears and is approved once" approve_ssh once
+  wait "$sp"; local rc=$?
+  check "ssh login through the sesa agent succeeds" bash -c "[ $rc -eq 0 ] && grep -q ssh-agent-ok '$W/ssha1.out'"
+  check "approval shows key, fingerprint, ssh_userauth with user sesa and a verified host key" bash -c "grep -q '\"key_name\":\"testenv-ssh-key\"' '$W/ssh-pending.json' && grep -q '\"fingerprint\":\"SHA256:' '$W/ssh-pending.json' && grep -q '\"data_kind\":\"ssh_userauth\"' '$W/ssh-pending.json' && grep -q '\"user\":\"sesa\"' '$W/ssh-pending.json' && grep -q '\"host_key\":\"SHA256:' '$W/ssh-pending.json'"
+  check "approval request names the ssh client process chain" bash -c "grep -q '\"process_chain\":\[\"[^\"]*/ssh\"' '$W/ssh-pending.json'"
+  # 2. once is consumed: asks again; the host name now comes from known_hosts (hashed entry)
+  # shellcheck disable=SC2086
+  ssh $OPTS sesa@127.0.0.1 true >"$W/ssha2.out" 2>"$W/ssha2.err" &
+  sp=$!
+  check "second login asks again; remembered for 1h for this host only" approve_ssh 1h 'ssh-sign 127.0.0.1 *'
+  wait "$sp"; rc=$?
+  check "second login succeeds; host name resolved from known_hosts" bash -c "[ $rc -eq 0 ] && grep -q '\"host\":\"127.0.0.1\"' '$W/ssh-pending.json'"
+  # 3. remembered grant: no approval needed
+  # shellcheck disable=SC2086
+  timeout 30 ssh $OPTS sesa@127.0.0.1 true >"$W/ssha3.out" 2>"$W/ssha3.err"; rc=$?
+  check "third login succeeds without an approval (remembered host-bound grant)" bash -c "[ $rc -eq 0 ] && [ \$(printf '%s' \"\$('$SESA' pending --json 2>/dev/null)\" | grep -c '\"id\"') -eq 0 ]"
+  # 4. denial
+  for g in $("$SESA" grants 2>/dev/null | awk '/testenv-ssh-key/{print $1}'); do "$SESA" revoke "$g" >/dev/null 2>&1; done
+  # shellcheck disable=SC2086
+  ssh $OPTS sesa@127.0.0.1 true >"$W/ssha4.out" 2>"$W/ssha4.err" &
+  sp=$!
+  approve_ssh deny
+  wait "$sp"; rc=$?
+  check "denied approval: ssh login fails" bash -c "[ $rc -ne 0 ]"
+  # 5. git-style signature (SSHSIG) through the same socket, verified with the public key
+  printf 'signed by the sesa agent\n' >"$W/msg.txt"
+  printf '%s sesa-testenv\n' "$(cut -d' ' -f1-2 /data/ssh/authorized_keys)" >"$W/key.pub"
+  printf 'tester %s\n' "$(cut -d' ' -f1-2 /data/ssh/authorized_keys)" >"$W/allowed_signers"
+  (cd "$W" && ssh-keygen -Y sign -U -f key.pub -n git msg.txt >"$W/sig.out" 2>&1) &
+  sp=$!
+  check "ssh-keygen -Y sign: approval shows the SSHSIG namespace" bash -c "$(declare -f approve_ssh pending_json); SESA='$SESA'; W='$W'; approve_ssh once && grep -q '\"data_kind\":\"sshsig\"' '$W/ssh-pending.json' && grep -q '\"namespace\":\"git\"' '$W/ssh-pending.json'"
+  wait "$sp"
+  check "SSHSIG signature verifies with ssh-keygen -Y verify" bash -c "cd '$W' && ssh-keygen -Y verify -f allowed_signers -I tester -n git -s msg.txt.sig <msg.txt"
+  check "audit log has ssh_sign events (signed and denied)" bash -c "'$SESA' log -n 100 | grep ssh_sign | grep -q 'outcome=signed' && '$SESA' log -n 100 | grep ssh_sign | grep -q 'outcome=denied'"
+  check "no private key material in the daemon log or the audit log" bash -c "! grep -q 'OPENSSH PRIVATE KEY' '$W/sesad.log' '$XDG_STATE_HOME/sesa/audit.jsonl'"
+  unset SSH_AUTH_SOCK
+}
+
 # 7. dry run via MCP request_access consumes nothing, MCP run
 mkfifo "$W/mcp.in"
 "$SESA" mcp --agent e2e-agent <"$W/mcp.in" >"$W/mcp.out" 2>"$W/mcp.err" &
@@ -309,6 +389,7 @@ fi
 e2e_multi_items
 e2e_render
 e2e_pty
+if have_sshpass; then e2e_ssh_agent; else skip "ssh-agent section (openssh-client not installable in the container)"; fi
 
 SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"
 # 7c. agent-created secrets (P2.7a): create (MCP + CLI), use, place into org/collection,

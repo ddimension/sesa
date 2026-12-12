@@ -14,7 +14,7 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::commands;
 use crate::core::{ConnState, Core, UiSink};
-use crate::logic::{notification_text, pending_label, tooltip};
+use crate::logic::{notification_text, pending_label, tooltip, unlock_needed_text};
 use crate::pages::{self, Logins};
 use crate::windows;
 
@@ -169,6 +169,17 @@ impl UiSink for TauriSink {
         if matches!(ev, Event::InboxChanged) {
             self.check_inbox(true);
         }
+        if let Event::UnlockNeeded { account, .. } = ev {
+            // Best effort, like the other notifications.
+            let (title, body) = unlock_needed_text(account.as_str());
+            let _ = self
+                .app
+                .notification()
+                .builder()
+                .title(title)
+                .body(body)
+                .show();
+        }
     }
 }
 
@@ -225,6 +236,7 @@ pub fn run(background: bool) {
             commands::list_pending,
             commands::approval_context,
             commands::decide,
+            commands::ssh_agent_info,
             commands::list_grants,
             commands::revoke,
             commands::update_grant,
@@ -274,6 +286,7 @@ pub fn run(background: bool) {
             pages::autostart_get,
             pages::autostart_set,
             pages::settings_info,
+            pages::ssh_agent_set_enabled,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -20,6 +20,7 @@ pub mod quick;
 pub mod scope;
 pub mod secrets;
 pub mod session_watch;
+pub mod sshagent;
 pub mod store;
 pub mod sweeper;
 pub mod transport;
@@ -152,6 +153,9 @@ pub struct Inner {
     pub(crate) last_activity: Mutex<Instant>,
     pub(crate) version: String,
     pub(crate) gui: gui_launch::GuiOnDemand,
+    pub(crate) ssh: sshagent::SshState,
+    /// Path of the daemon socket (the ssh-agent socket defaults to its directory).
+    pub(crate) daemon_socket: PathBuf,
 }
 
 impl Inner {
@@ -236,6 +240,8 @@ impl Daemon {
             last_activity: Mutex::new(Instant::now()),
             version: opts.version,
             gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
+            ssh: sshagent::SshState::default(),
+            daemon_socket: opts.socket.clone(),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![
@@ -347,6 +353,7 @@ impl Daemon {
             tracing::error!(account = %id, "cannot create backend: {msg}");
             report.failed.push(id.to_string());
         }
+        inner.ssh_reconcile(&self.socket).await;
         report
     }
 
@@ -371,6 +378,7 @@ impl Daemon {
     pub async fn shutdown(&self) {
         let _ = self.inner.lock_accounts(None).await;
         let _ = self.shutdown_tx.send(true);
+        self.inner.ssh.stop();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
         for t in tasks {

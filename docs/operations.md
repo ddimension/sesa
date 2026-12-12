@@ -146,6 +146,29 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad
 
 The unit needs `sesad` in `~/bin` (see `scripts/install.sh`). systemd is optional since P2.8: with the unit running, the socket answers and clients never autostart a second daemon (set `autostart_daemon = false` if you want a failing unit to be visible instead of being replaced by an autostarted one). A daemon started by the unit has no display, so the GUI on demand does not apply to it.
 
+## ssh-agent (P2.10)
+
+`sesad` can serve SSH keys from Vaultwarden over the OpenSSH agent protocol ([integration/ssh-agent.md](integration/ssh-agent.md), [ADR 0012](adr/0012-ssh-agent.md)).
+
+```toml
+[ssh_agent]
+enabled = true                 # default false
+# socket = "/run/user/1000/sesa/ssh-agent.sock"   # default: ssh-agent.sock next to sesad.sock
+expose = "granted"             # "granted" | "all_in_scope" | "list"
+# keys = ["deploy key"]        # only with expose = "list"
+# known_hosts = ["/home/me/.ssh/known_hosts"]     # default ~/.ssh/known_hosts and /etc/ssh/ssh_known_hosts
+```
+
+- **Enable/disable:** edit `config.toml` and send `SIGHUP`, or `sesa ssh-agent enable|disable` (edits the file and reloads). The socket is created in the directory of `sesad.sock` (`$XDG_RUNTIME_DIR/sesa/`, directory 0700, socket 0600), removed on disable and on daemon stop. A path in `socket` replaces the default; a missing directory is created with mode 0700. Check with `sesa ssh-agent status`.
+- **Shell:** `eval "$(sesa ssh-agent env)"` (works from the configuration alone, without a running daemon) or `export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/sesa/ssh-agent.sock"`. For one host: `IdentityAgent <socket>` in `~/.ssh/config`.
+- **systemd user units and the desktop session:** `~/.config/environment.d/50-sesa-ssh.conf` with `SSH_AUTH_SOCK=%t/sesa/ssh-agent.sock`, or `systemctl --user set-environment SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/sesa/ssh-agent.sock` (affects units started afterwards).
+- **git commit signing:** `git config gpg.format ssh`, `git config user.signingkey "key::<public key>"` (or `gpg.ssh.defaultKeyCommand "ssh-add -L"`); every commit needs a grant or an approval for the key (namespace `git`).
+- **Conflicts:** another agent that already exports `SSH_AUTH_SOCK` (gnome-keyring, a running `ssh-agent`, gpg-agent) wins until the variable is overridden; sesa never touches `~/.ssh`.
+- **Approvals:** the ssh client waits for the decision up to `[policy] approval_timeout_secs` (default 120 s); with no approver connected `sesa-gui` is started on demand like for any pending approval. When an ssh client asks for a key of a locked account, `sesad` emits an unlock notice (at most once per minute and account) and starts the GUI the same way.
+- **First key:** with `expose = "granted"` a key is listed only after a grant exists: create one with `sesa grants add --agent "ssh client" --item <key item> --map SSH_SIGN=ssh.sign` or switch to `list`/`all_in_scope` for the first approval.
+- **Troubleshooting:** see the table in [integration/ssh-agent.md](integration/ssh-agent.md#troubleshooting); audit entries are `ssh_sign` (`sesa log`).
+- **Build notes:** new dependencies `ssh-key`, `rsa`, `hmac`, `sha1`; the root `Cargo.toml` raises the optimisation level of `num-bigint-dig`, `rsa`, `num-integer` and `num-traits` in `[profile.dev.package.*]` because RSA key generation in the tests is far too slow unoptimised.
+
 ## Quick unlock, device login, keyring (P2.9)
 
 - **Quick unlock** (`[quick_unlock]` in `config.toml`, `sesa quick-unlock enable|disable|status`, GUI Settings): `enabled`, `method = pin|polkit|fprint`, `lifetime_secs` (default 86400, counted from the last full unlock), `max_pin_attempts` (default 5). Runtime changes are stored in `<state dir>/quick-unlock.json` (0600; settings only, never keys) and layered over the config. PIN: 4 to 64 characters, Argon2id (m = 64 MiB, t = 3, p = 1, 16-byte random salt), key seals the user key with XChaCha20-Poly1305 (AAD = account id); a derivation takes about 0.2 s. Keys live in mlock'ed memory and are zeroized on drop. A new PIN is needed after a wipe or daemon restart (status: `needs a PIN`, set while unlocked).

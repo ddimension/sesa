@@ -337,6 +337,8 @@ impl ItemData {
             }
             FieldSelector::SshPrivateKey => clone(&self.ssh_private),
             FieldSelector::SshPublicKey => clone(&self.ssh_public),
+            // Signing happens in the daemon; there is no value to read.
+            FieldSelector::SshSign => Err(BackendError::Forbidden),
             FieldSelector::CardNumber => clone(&self.card_number),
             FieldSelector::CardCode => clone(&self.card_code),
             FieldSelector::CardExpiry => from_str(&self.card_expiry),
@@ -418,7 +420,7 @@ impl ItemData {
                 FieldSelector::CardCode => ("Card security code".into(), true),
                 FieldSelector::CardExpiry => ("Card expiry".into(), false),
                 FieldSelector::CardHolder => ("Card holder".into(), false),
-                FieldSelector::All => continue,
+                FieldSelector::All | FieldSelector::SshSign => continue,
             };
             fields.push(FieldDescriptor {
                 selector: s,

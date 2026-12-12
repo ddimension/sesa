@@ -55,3 +55,13 @@ bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "e7
 bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-generators = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+
+# RSA key generation in the ssh-agent tests is far too slow without optimisation.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-integer]
+opt-level = 3
+[profile.dev.package.num-traits]
+opt-level = 3

@@ -27,7 +27,7 @@ See [Interfaces](design/interfaces.md) for the binding trait, protocol and gramm
 | `sesa-core` | implemented (P1.1) | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine |
 | `sesa-backend` | trait + mock (P1.1) | Trait `VaultBackend`, mock (feature `mock`), implementations as feature crates |
 | `sesa-ipc` | peer module (Linux), `proto` (P1.1) | Protocol (length-prefixed JSON, decided), UDS/named pipe, peer credentials, process tree |
-| `sesad` | implemented (P1.3, mock backend) | Daemon: account management, approval broker, token/grant store (SQLite, hashes/metadata only), audit, GrantMirror |
+| `sesad` | implemented (P1.3, mock backend) | Daemon: account management, approval broker, token/grant store (SQLite, hashes/metadata only), audit, GrantMirror, optional ssh-agent socket (`sshagent`, P2.10) |
 | `sesa-cli` | skeleton | Binary `sesa`: `login`, `unlock`, `lock`, `status`, `agents`, `grants`, `approve`/`deny`, `run`, `mcp`, `log` (planned) |
 | `sesa-mcp` | implemented (P1.5) | stdio MCP server (`sesa mcp`), no values in MCP messages |
 | `sesa-gui` | foundation (P2.1) | Tauri v2: tray, notifications, approval window, dashboard skeleton; own workspace, built in a container |
@@ -44,6 +44,10 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 ## Agent-created secrets (P2.7a)
 
 `sesa_core::secret` holds specs, limits, reserved names, TOTP validation and the `sesa_secret_id`/`sesa_inbox` parsers; `sesa_backend_sdk` generates values (Bitwarden SDK generator) and implements create/share/folder/permanent-delete; `sesad` keeps the secret index, creates the automatic grant, places and discards inbox entries and emits `inbox_changed`. The inbox is a folder in Vaultwarden, not local state. See [ADR 0009](adr/0009-agent-created-secrets-and-inbox.md) and [interfaces](design/interfaces.md).
+
+## ssh-agent (P2.10)
+
+`sesad` serves the OpenSSH agent protocol on a second Unix socket (default `ssh-agent.sock` beside `sesad.sock`, mode 0600 in a 0700 directory) when `[ssh_agent] enabled = true`. Peer identification and process chain are the same as on the main socket, but the connection has no role and no token: the caller is attributed to a registered agent by binding/project or to the built-in pseudo agent `ssh client`. A sign request becomes an `AccessRequest` for the item with mapping `SSH_SIGN=ssh.sign` and goes through `Policy::evaluate` and, without a grant, the approval broker (`PendingKind::Access` with `ssh` info). Only after allow/approval is the private key read from the backend, parsed, used and dropped. See [integration/ssh-agent.md](integration/ssh-agent.md) and [ADR 0012](adr/0012-ssh-agent.md).
 
 ## IPC and peer identification
 
@@ -76,6 +80,7 @@ Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-p
 | `broker` | pending requests (in memory), `Decide`, timeouts, pairing; waiters observe a `watch` channel per request |
 | `login` | `LoginStart` runs `login_and_unlock` with a channel-backed `LoginInteractor`; prompts are responses with the `LoginStart` request id on the approver connection, answered by `LoginInput` |
 | `mirror` | background task writing one `agent_<name>_<grant id>` field per grant (`format: sesa/1`, migration of legacy per-agent fields) via `write_agent_fields`; backend watchers + 5 min check for the reverse direction |
+| `sshagent` | optional OpenSSH agent protocol on `ssh-agent.sock` (P2.10, [ADR 0012](adr/0012-ssh-agent.md)): `wire` (framing, message codec, `session-bind`, classification of the data to sign), `keys` (public key metadata, bind verification, signing with zeroizing key types; `ssh-key`, `rsa`), `known_hosts` (best-effort host name, hashed entries via `hmac`+`sha1`), `mod` (listener, identities per `expose`, attribution to a registered agent or the pseudo agent `ssh client`, sign = access request for `ssh.sign` through the policy and the broker, `UnlockNeeded`, audit `ssh_sign`). Started/stopped by `Inner::ssh_reconcile` on startup and reload |
 | `sweeper` | every 30 s: expire grants, report lapsed leases once, prune consumed grants (1 h after last use) and resolved approvals, requeue outstanding mirror writes |
 | `accounts` | `AccountManager` (one `Arc<dyn VaultBackend>` per account) and `BackendFactory`; `MockFactory` (feature `mock`); the SDK factory (feature `sdk`, P1.2) is a marked TODO |
 | `store` | SQLite `state_dir/sesa.db` (`schema_migrations`, `agents`, `grants`, `meta`); hashes and metadata only |

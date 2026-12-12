@@ -170,7 +170,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
     let mut rx = inner.events.subscribe();
     loop {
         match rx.recv().await {
-            Ok(Event::NewApprovalRequest { .. }) => {
+            Ok(Event::NewApprovalRequest { .. } | Event::UnlockNeeded { .. }) => {
                 let enabled = inner.cfg().gui.autostart_on_approval;
                 inner.gui.on_pending(enabled, Instant::now());
             }

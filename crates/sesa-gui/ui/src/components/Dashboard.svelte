@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
+  import { clean } from '../lib/format';
   import ApprovalsPage from './ApprovalsPage.svelte';
   import ActivityPage from './ActivityPage.svelte';
   import InboxPage from './InboxPage.svelte';
@@ -88,6 +89,14 @@
         <button onclick={restartDaemon} disabled={restarting}>{restarting ? 'Restarting…' : 'Restart daemon'}</button>
         {#if restartError}<span role="alert">{restartError}</span>{/if}
         <div class="muted">Restarting locks all accounts: unlock them again afterwards (Servers &amp; Accounts).</div>
+      </div>
+    {/if}
+    {#if store.unlockNeeded}
+      <div class="banner warn" role="status">
+        <strong>Unlock needed.</strong>
+        An ssh client asked for a key of account {clean(store.unlockNeeded.account)}. Unlock it on the Servers &amp; Accounts page.
+        <button class="small" onclick={() => (page = 'servers')}>Open</button>
+        <button class="small" onclick={() => (store.unlockNeeded = null)}>Dismiss</button>
       </div>
     {/if}
     <div class="page">

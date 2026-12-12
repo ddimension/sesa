@@ -15,8 +15,8 @@ use tauri::{AppHandle, State};
 
 use crate::core::{ConnState, Core};
 use crate::logic::{
-    self, DecideInput, MapEntry, check_reprompt, check_reprompt_all, chosen_items, find_item,
-    find_sesad, is_renewal,
+    self, DecideInput, MapEntry, check_reprompt, check_reprompt_all, check_ssh_decision,
+    chosen_items, find_item, find_sesad, is_renewal,
 };
 use crate::windows;
 
@@ -121,7 +121,13 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
             params.mapping = None;
             params.output_mode = None;
             params.command_pattern = None;
-        } else if let PendingKind::Access { mode, .. } = &p.kind {
+        } else if let PendingKind::Access { mode, ssh, .. } = &p.kind {
+            if ssh.is_some() {
+                check_ssh_decision(p, &input)?;
+                // Fixed fields, no output: nothing the approver may change.
+                params.mapping = None;
+                params.output_mode = None;
+            }
             if *mode == AccessMode::Reveal && confirm_reveal != Some(true) {
                 return Err("reveal requests need an explicit confirmation".into());
             }
@@ -146,6 +152,12 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
         }
     }
     core.client()?.decide(params).await.map_err(err)
+}
+
+/// State of the ssh-agent and its keys (ADR 0012; metadata and public keys only).
+#[tauri::command]
+pub async fn ssh_agent_info(core: Ctx<'_>) -> Res<sesa_client::SshAgentStatus> {
+    core.client()?.ssh_agent_info().await.map_err(err)
 }
 
 #[tauri::command]

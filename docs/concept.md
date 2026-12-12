@@ -54,6 +54,10 @@ Every such secret field gets a `secret_id` (UUID v7, custom field `sesa_secret_i
 
 An approver places an entry (`sesa inbox place`): account, vault (personal or organization), collections, folder and final name/fields for a new item (moving to an organization re-encrypts with the org key); for an existing target the value is written into the field (old password goes to the password history). Discarding deletes the inbox cipher permanently and revokes its grants. A value passed by the agent itself is allowed but flagged `agent-supplied (seen by model)`. Format: [grant-field-format.md](grant-field-format.md#secret-field-sesa_secret_id).
 
+## ssh-agent (P2.10, ADR 0012)
+
+`sesad` can serve the OpenSSH agent protocol on a second socket (`ssh-agent.sock` next to `sesad.sock`, off by default, `[ssh_agent]`). Identities are the SSH-key items of unlocked accounts; the private key never leaves the daemon. Every signature is an access request for the pseudo field `ssh.sign` and goes through the normal grant model (grants, durations, bindings, lease, approval, audit `ssh_sign`). The approval shows key, destination host key (and, best effort, host name), forwarding state, what is signed (ssh login, or SSHSIG with namespace such as `git`) and the process chain. A registered agent is recognised by its binding/project, every other ssh client appears as the built-in agent `ssh client`. Which keys are listed is set by `expose` (`granted`, `all_in_scope`, `list`). Grants can be limited to hosts with a command pattern such as `ssh-sign *.example.org *`. The agent is read only (no keys can be added). Guide: [integration/ssh-agent.md](integration/ssh-agent.md); decision: [ADR 0012](adr/0012-ssh-agent.md).
+
 ## Renewal semantics
 
 - Every token has a lease with the agent's renewal interval.
@@ -62,7 +66,7 @@ An approver places an entry (`sesa inbox place`): account, vault (personal or or
 
 ## Field selection and field picker
 
-Selectors: `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `card.number`, etc.; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
+Selectors: `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `ssh.sign` (signing through the ssh-agent only, never a value), `card.number`, etc.; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
 
 Field picker:
 - **GUI/web UI:** tree of instance, account, vault/org/collection, item, field, with search. Values hidden, only name and type. Click or drag and drop onto target names, suggestions (`username` to `*_USER`, `password` to `*_PASS`), preview of the mapping or the `sesa run` command, save as profile.

@@ -40,6 +40,42 @@ export interface CaptureCommandKind {
   reason: string;
 }
 
+/** What an ssh signature request is about (metadata only). */
+export interface SshSignInfo {
+  key_name: string;
+  fingerprint: string;
+  key_type: string;
+  host?: string | null;
+  host_key?: string | null;
+  forwarded?: boolean | null;
+  data_kind: 'ssh_userauth' | 'sshsig' | 'unknown' | string;
+  user?: string | null;
+  namespace?: string | null;
+  /** Executables of the requesting process chain, innermost first. */
+  process_chain?: string[];
+  /** The string a remembered grant is matched against: `ssh-sign <host|-> <hostkey|->`. */
+  command: string;
+}
+
+export interface SshIdentityInfo {
+  account: string;
+  item_id: Id;
+  item_name: string;
+  key_type: string;
+  fingerprint: string;
+  public_key: string;
+  granted: boolean;
+  exposed: boolean;
+}
+
+export interface SshAgentStatus {
+  enabled: boolean;
+  running: boolean;
+  socket: string;
+  expose: string;
+  identities: SshIdentityInfo[];
+}
+
 export type PendingKind =
   | {
       type: 'access';
@@ -57,6 +93,8 @@ export type PendingKind =
       existing_grants?: GrantHandle[];
       /** Template names of the files the command renders (`--render`); names only. */
       renders?: string[];
+      /** Set for ssh-agent signature requests (ADR 0012): the fields are fixed (`ssh.sign`). */
+      ssh?: SshSignInfo | null;
     }
   | PickItemKind
   | MultiKind
@@ -220,7 +258,8 @@ export type DaemonEvent =
   | { type: 'grant_changed'; grant_id: Id; status: string }
   | { type: 'lock_state_changed'; account: string; status: string }
   | { type: 'audit'; event: AuditEvent }
-  | { type: 'inbox_changed' };
+  | { type: 'inbox_changed' }
+  | { type: 'unlock_needed'; account: string; reason: string };
 
 export type ConnState =
   | { state: 'connecting' }
@@ -446,6 +485,7 @@ export interface SettingsView {
   mirror: { enabled: boolean; on_revoke: 'status' | 'remove'; throttle_secs: number | null };
   lock: { on_screen_lock: boolean; on_sleep: boolean; idle_lock_secs: number };
   quick_unlock: { enabled: boolean; method: QuickMethod; lifetime_secs: number; max_pin_attempts: number };
+  ssh_agent: { enabled: boolean; socket: string; expose: string };
   device_login_timeout_secs: number;
   autostart: boolean;
   gui_version: string;

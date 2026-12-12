@@ -353,6 +353,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
+        Request::SshAgentInfo => inner.ssh_agent_info().await,
         Request::ScopeCatalog => inner.scope_catalog().await,
         Request::ScopePreview { entries, limit } => inner.scope_preview(entries, limit).await,
         Request::ScopeResolve {

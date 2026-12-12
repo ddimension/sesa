@@ -77,10 +77,11 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 | `inbox_place{secret_id, placement}` | approver | `placed{account, item_id, item_name}`; `Placement{account?, org?, collections[], folder?, create_folder, edits: ItemEdits{name?, username?, notes?, uris?, set_fields[]}}` (names or ids; for an existing target only the confirmation matters) |
 | `inbox_discard{secret_id}` | approver | `ok` |
 | `placement_options{account?}` | approver | `placements{accounts[{account, folders, orgs, collections}]}`; collections: ALL collections of the organizations with `writable` and, when not writable, a `reason` (owners/admins also get collections that `/api/sync` does not list, merged from `/api/organizations/{id}/collections`); placing into a non-writable or unknown collection fails with an error that lists the writable ones |
+| `ssh_agent_info` (P2.10, additive) | approver | `ssh_agent_info{enabled, running, socket, expose, identities[SshIdentityInfo]}`; `SshIdentityInfo{account, item_id, item_name, key_type, fingerprint, public_key, granted, exposed}`: every SSH-key item of the unlocked accounts (public data only), `exposed` = currently listed to ssh clients, `granted` = a live grant covers `ssh.sign` |
 
 Bulk review (P2.13c) adds no request: clients (GUI bulk dialog, `sesa inbox place|discard --all|--filter`) call `inbox_place` / `inbox_discard` once per entry and strictly one after the other (the daemon serializes them with its operation lock; several field updates of one target item work in sequence, covered by a `sesad` test).
 
-Any request may be answered with `error{code, message}`. Pushed events: `new_approval_request`, `approval_resolved{outcome}`, `grant_changed`, `lock_state_changed`, `audit`, `inbox_changed` (P2.7a: entry added, placed or discarded; approvers refresh `inbox_list`).
+Any request may be answered with `error{code, message}`. Pushed events: `new_approval_request`, `approval_resolved{outcome}`, `grant_changed`, `lock_state_changed`, `audit`, `inbox_changed` (P2.7a: entry added, placed or discarded; approvers refresh `inbox_list`), `unlock_needed{account, reason}` (P2.10: an ssh client asked for a key of a locked account, at most one per minute and account).
 `item` (string) is an `ItemRefInput`, `mapping` (string) follows the mapping grammar below; the server parses and validates.
 
 ## Decision rules (`Policy::evaluate`)
@@ -115,6 +116,7 @@ selector  = "username" | "password" | "totp" | "notes"
           | "uri" | "uri[" n "]"            (* "uri" = uri[0] *)
           | "field:" name
           | "ssh.private_key" | "ssh.public_key"
+          | "ssh.sign"                      (* signing through the ssh-agent, never a value *)
           | "card.number" | "card.code" | "card.expiry" | "card.holder"
           | "*" ;                           (* all fields except agent_* *)
 name      = plain | quoted ;
@@ -122,7 +124,7 @@ plain     = { letter | digit | "_" | "." | "-" } ;
 quoted    = '"' { char | "\\" char } '"' ;  (* may contain "," and "=" *)
 ```
 
-Auto targets (`prefix` = slugified item name: uppercase, non-alphanumerics to `_`): `_USER`, `_PASS`, `_TOTP`, `_NOTES`, `_URI` / `_URI_n`, `_<NAME>` for custom fields, `_SSH_PRIVATE_KEY`, `_SSH_PUBLIC_KEY`, `_CARD_NUMBER|CODE|EXPIRY|HOLDER`; `*` uses the prefix itself. Duplicate targets are an error; `suggest_mapping` appends `_2`, `_3`, ... instead. `Mapping::covers`: every selector of the request is present in the grant, or the grant has `*`; `agent_*` fields are never covered.
+Auto targets (`prefix` = slugified item name: uppercase, non-alphanumerics to `_`): `_USER`, `_PASS`, `_TOTP`, `_NOTES`, `_URI` / `_URI_n`, `_<NAME>` for custom fields, `_SSH_PRIVATE_KEY`, `_SSH_PUBLIC_KEY`, `_SSH_SIGN`, `_CARD_NUMBER|CODE|EXPIRY|HOLDER`; `*` uses the prefix itself. Duplicate targets are an error; `suggest_mapping` appends `_2`, `_3`, ... instead. `Mapping::covers`: every selector of the request is present in the grant, or the grant has `*`; `agent_*` fields are never covered. Exception (P2.10): a grant holding `ssh.private_key` also covers `ssh.sign`. `ssh.sign` (`FieldSelector::SshSign`) is a capability of SSH-key items, not a readable field: it is valid only on SSH-key items (`check_fields`) and normal `access` requests for it are refused (`access_denied`: "ssh.sign is only used through the ssh-agent socket, it cannot be requested").
 
 ## ItemRef URI
 
@@ -147,6 +149,7 @@ See `docs/examples/config.toml`. Unknown keys are rejected.
 | `[policy]` | `max_grant_secs`, `allow_unlimited`, `require_reason`, `default_renew_secs`, `max_renew_secs`, `approval_timeout_secs`, `allow_reveal` |
 | `[mirror]` | `enabled` (true), `on_revoke` = `status`\|`remove`, `throttle_secs` (default: agent renew interval) |
 | `[inbox]` (P2.7a) | `account` (default: default account; must be a configured account; its PERSONAL vault holds the folder `sesa inbox`), `max_open_per_agent` (default 20) |
+| `[ssh_agent]` (P2.10) | `enabled` (false), `socket` (default `ssh-agent.sock` in the directory of the daemon socket), `expose` = `granted` (default)\|`all_in_scope`\|`list`, `keys` (item references, for `list`), `known_hosts` (files; default `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`) |
 | `[paths]` | `state_dir`, `socket` |
 
 Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/sesa/`, socket `$XDG_RUNTIME_DIR/sesa/sesad.sock` (fallback `<state>/run/sesad.sock`). Validation: unique ids, account to existing instance, `sso` auth needs `sso = true`, at most one default account, valid policy bounds.
@@ -198,3 +201,13 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - Pairing: `PairStart.scope: [string]` (entry syntax, validated; at most 50), `PendingKind::Pairing.proposed_scope` / `proposed_unresolved`, `Decide.scope: Option<[ScopeEntry]>` (`None` = apply the proposal, `Some` = exactly these, empty = none).
 - `restrict_requests_to_scope`: checked in `prepare` (item and `secret:` references), for grant handles (single and multi-part), when the approver picks an item for an item-less request (`bad_request`), and at once for item-less requests of an agent with an empty scope.
 - Decision: [ADR 0011](../adr/0011-agent-search-scope.md). MCP tool `list_items`: [generic.md](../integration/generic.md#mcp-server-sesa-mcp).
+
+## ssh-agent (P2.10, additive, protocol stays v2)
+
+- **Second socket.** `[ssh_agent] enabled = true` makes `sesad` listen on `ssh-agent.sock` (OpenSSH agent protocol, see [../integration/ssh-agent.md](../integration/ssh-agent.md)). It is not part of the JSON protocol above: no handshake, no roles. The caller is identified by peer credentials and process chain and attributed to a registered agent (binding/project match, most specific wins) or to the pseudo agent `ssh client` (`Agent.agent_type = "ssh-client"`, created on first use, no token).
+- **A sign request is an access request** for the SSH-key item with mapping `SSH_SIGN=ssh.sign`, reason `ssh signature (<kind>)`, mode `exec` and `command = "ssh-sign <host|-> <hostkey-fingerprint|->"`. It is evaluated by `Policy::evaluate` like any request (grants of the attributed agent, bindings, project, lease; `command_pattern` is the host pattern). Without a covering grant `PendingKind::Access` is created with the additive field `ssh: SshSignInfo` (skipped when absent).
+- `SshSignInfo { key_name, fingerprint, key_type, host?, host_key?, forwarded?, data_kind, user?, namespace?, process_chain[], command }`: metadata only, never the data to sign. `data_kind` is `ssh_userauth` (+`user`), `sshsig` (+`namespace`) or `unknown`; `host_key` is the verified `session-bind` host key fingerprint, `host` the name found in `known_hosts`, `forwarded` the bind's forwarding flag.
+- `decide` for an ssh request: `mapping` is rejected (`bad_request`: the fields cannot be changed); `command_pattern`, if given, must match `SshSignInfo.command` ("the host pattern does not match this request"); duration, renew interval and bindings work as usual. After the approval the signature is produced inside `sesad` (key read, parsed, used, dropped); there is no response carrying a value.
+- **Events and audit.** `Event::UnlockNeeded { account, reason }` (see above; also starts `sesa-gui` when no approver listens). Audit kind `ssh_sign` with `detail = "outcome=<signed|denied|timed_out|unknown_key|denied_by_policy|<error>> fingerprint=... host=... hostkey=... kind=... [namespace=...]"`, item = key name. Grants, approvals, revocations are audited as for other grants.
+- **Mirror.** The grant's field shows `fields: SSH_SIGN=ssh.sign` and, when a host pattern is set, `command: ssh-sign ...` ([grant-field-format.md](../grant-field-format.md)).
+- `Config::ssh_socket(daemon_socket)` resolves the socket path; `sesa ssh-agent env` uses it without a daemon. Decision: [ADR 0012](../adr/0012-ssh-agent.md).

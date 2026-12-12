@@ -44,7 +44,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000)
@@ -106,6 +106,10 @@ for theme in light dark; do
     # agent search scope editor (P2.13): nested collections/folders, recursive indicator, preview
     shot "dash-agents-scope-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&scope=0&theme=$theme"
     shot "dash-agents-scope-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=agents&scope=3&theme=$theme"
+    # ssh-agent (P2.10, ADR 0012): ssh signing grant dialog, "unlock needed" banner
+    shot "dash-grants-ssh-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-7&theme=$theme"
+    shot "dash-settings-ssh-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&scroll=ssh&theme=$theme"
+    shot "dash-unlock-needed-$size-$theme" "${size%x*}" "${size#*x}" "page=approvals&unlock&theme=$theme"
     # new grant dialog (empty, and with an item chosen) and duplicate dialog
     shot "dash-grants-exec-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-6&theme=$theme"
     shot "dash-grants-new-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&theme=$theme"

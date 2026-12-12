@@ -59,6 +59,8 @@ export class TauriApi implements Api {
   openUrl = (url: string) => invoke<void>('open_url', { url });
   settingsInfo = () => invoke<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
   autostartSet = (enabled: boolean) => invoke<void>('autostart_set', { enabled });
+  sshAgentSetEnabled = (enabled: boolean) => invoke<string>('ssh_agent_set_enabled', { enabled });
+  sshAgentInfo = () => invoke<Awaited<ReturnType<Api['sshAgentInfo']>>>('ssh_agent_info');
   startDaemon = () => invoke<void>('start_sesad');
   daemonVersionStatus = () => invoke<DaemonVersionStatus>('daemon_version_status');
   restartDaemon = () => invoke<void>('restart_daemon');

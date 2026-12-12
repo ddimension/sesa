@@ -81,13 +81,21 @@ pub async fn serve(inner: Arc<Inner>, listener: UnixListener, mut shutdown: watc
 }
 
 async fn caller_context(peer: &PeerCred, hostname: Option<String>) -> CallerContext {
+    caller_with_chain(peer, hostname).await.0
+}
+
+/// Caller context and the process chain it was derived from (innermost first).
+pub(crate) async fn caller_with_chain(
+    peer: &PeerCred,
+    hostname: Option<String>,
+) -> (CallerContext, Vec<sesa_ipc::peer::ProcessInfo>) {
     let pid = peer.pid;
     let chain = tokio::task::spawn_blocking(move || process_chain(pid))
         .await
         .unwrap_or_default();
     let rules = AnchorRule::defaults();
     let anchor = find_anchor(&chain, &rules).and_then(|i| chain.get(i));
-    CallerContext {
+    let ctx = CallerContext {
         pid,
         uid: peer.uid,
         exe: chain.first().and_then(|p| p.exe.clone()),
@@ -96,7 +104,8 @@ async fn caller_context(peer: &PeerCred, hostname: Option<String>) -> CallerCont
         anchor_label: anchor.and_then(|p| anchor_label(p, &rules)),
         host: hostname,
         remote: false,
-    }
+    };
+    (ctx, chain)
 }
 
 fn authenticate(

@@ -78,6 +78,8 @@ pub struct AccessCtx {
     pub grant: Option<GrantId>,
     /// Template names of the files to render (`--render`); names only.
     pub renders: Vec<String>,
+    /// Set for ssh-agent signature requests (ADR 0012).
+    pub ssh: Option<Box<sesa_ipc::proto::SshSignInfo>>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -231,7 +233,7 @@ impl Broker {
     }
 
     /// Receiver for the outcome; `owner` must match for access requests (pairing: any).
-    fn subscribe(
+    pub(crate) fn subscribe(
         &self,
         id: RequestId,
         owner: Option<AgentId>,
@@ -266,7 +268,7 @@ impl Broker {
     }
 
     /// First caller wins; an approved decision is delivered once.
-    fn claim(&self, id: RequestId) -> Option<EntryKind> {
+    pub(crate) fn claim(&self, id: RequestId) -> Option<EntryKind> {
         let mut m = self.m();
         let e = m.get_mut(&id)?;
         if e.claimed {
@@ -286,7 +288,7 @@ impl Broker {
     }
 }
 
-async fn wait_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Outcome {
+pub(crate) async fn wait_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Outcome {
     loop {
         let cur = rx.borrow().clone();
         if let Some(o) = cur {
@@ -402,6 +404,7 @@ impl Inner {
                 grant: ctx.grant,
                 existing_grants: self.existing_handles(&ctx),
                 renders: ctx.renders.clone(),
+                ssh: ctx.ssh.clone(),
             },
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -1142,6 +1145,20 @@ impl Inner {
     ) -> Result<Outcome, Response> {
         let cfg = self.cfg();
         let command_pattern = crate::access::clean_pattern(opts.command_pattern.clone())?;
+        if let Some(info) = &ctx.ssh {
+            // ssh signature requests are approved as they are: the field stays `ssh.sign` and a
+            // host pattern must fit the request it is approved for.
+            if mapping.is_some() {
+                return Err(bad(
+                    "the fields of an ssh signature request cannot be changed",
+                ));
+            }
+            if let Some(p) = &command_pattern
+                && !sesa_core::model::glob_match(p, &info.command)
+            {
+                return Err(bad("the host pattern does not match this request"));
+            }
+        }
         let Some(mut agent) = self.store.agent(ctx.req.agent_id).ok().flatten() else {
             return Err(err(
                 ErrorCode::NotFound,
@@ -1431,6 +1448,7 @@ impl Inner {
                 dry_run: p.dry_run,
                 grant: None,
                 renders: p.renders.clone(),
+                ssh: None,
             });
         }
         for t in &p.targets {

@@ -14,6 +14,7 @@ import type {
   ProfileView,
   ServersView,
   SettingsView,
+  SshAgentStatus,
   AccountPlacements,
   ApprovalContext,
   DaemonVersionStatus,
@@ -96,6 +97,10 @@ export interface Api {
   openUrl(url: string): Promise<void>;
   settingsInfo(): Promise<SettingsView>;
   autostartSet(enabled: boolean): Promise<void>;
+  /** Enables/disables the ssh-agent in the config file and reloads the daemon (ADR 0012); resolves with a note. */
+  sshAgentSetEnabled(enabled: boolean): Promise<string>;
+  /** State and keys of the ssh-agent (read only, public data). */
+  sshAgentInfo(): Promise<SshAgentStatus>;
   startDaemon(): Promise<void>;
   /** Version of the running daemon against this GUI (P2.8); `mismatch` shows the banner. */
   daemonVersionStatus(): Promise<DaemonVersionStatus>;

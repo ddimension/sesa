@@ -10,6 +10,7 @@ mod pick;
 mod profile_cmd;
 mod secret;
 mod server;
+mod ssh_agent;
 
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
@@ -57,6 +58,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Mcp(t) => mcp(&ctx, t).await,
         Command::Secret(c) => secret::run(&ctx, c).await,
         Command::Inbox(c) => inbox::run(&ctx, c).await,
+        Command::SshAgent(c) => ssh_agent::run(&ctx, c).await,
     }
 }
 

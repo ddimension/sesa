@@ -102,6 +102,7 @@ fn suffix(sel: &FieldSelector) -> String {
         FieldSelector::Custom(n) => env_slug(n),
         FieldSelector::SshPrivateKey => "SSH_PRIVATE_KEY".into(),
         FieldSelector::SshPublicKey => "SSH_PUBLIC_KEY".into(),
+        FieldSelector::SshSign => "SSH_SIGN".into(),
         FieldSelector::CardNumber => "CARD_NUMBER".into(),
         FieldSelector::CardCode => "CARD_CODE".into(),
         FieldSelector::CardExpiry => "CARD_EXPIRY".into(),
@@ -184,7 +185,14 @@ impl Mapping {
     pub fn covers(&self, other: &Mapping) -> bool {
         let has_all = self.selectors().any(|s| *s == FieldSelector::All);
         other.selectors().all(|want| {
-            !want.touches_agent_field() && (has_all || self.selectors().any(|h| h == want))
+            !want.touches_agent_field()
+                && (has_all
+                    || self.selectors().any(|h| {
+                        h == want
+                            // Access to the private key includes signing with it.
+                            || (*want == FieldSelector::SshSign
+                                && *h == FieldSelector::SshPrivateKey)
+                    }))
         })
     }
 }

@@ -1,0 +1,180 @@
+# ssh-agent: SSH keys from Vaultwarden with approval per use (P2.10)
+
+`sesad` can serve the OpenSSH agent protocol on a second Unix socket. `ssh`, `git`, `ssh-keygen -Y sign`, `scp`, `rsync` and every other client that honours `SSH_AUTH_SOCK` can then use the **SSH-key items** of your unlocked Vaultwarden accounts without the private key ever leaving the daemon. Every signature is an access request for the pseudo field `ssh.sign` and goes through the normal grant model: a live grant allows it, otherwise you see an approval (GUI or `sesa approve`) that names the key, the destination host, the process that asks and what is being signed. Decision: [ADR 0012](../adr/0012-ssh-agent.md); threat model: [threat-model.md](../security/threat-model.md#ssh-agent-p210-adr-0012).
+
+Why: keys stay in the vault (no `~/.ssh/id_*` files, no passphrase typing), every use is visible and revocable, and AI agents that run `ssh` or `git` get no standing access: they are attributed, shown in the approval and limited by their grants.
+
+## Enable
+
+The agent is **off by default**.
+
+```bash
+sesa ssh-agent enable              # sets [ssh_agent] enabled = true in config.toml and reloads sesad
+sesa ssh-agent status              # enabled/listening, socket, expose mode, key counts
+eval "$(sesa ssh-agent env)"       # exports SSH_AUTH_SOCK for this shell (works without a running daemon)
+ssh-add -L                         # lists the exposed public keys
+```
+
+or in `config.toml` (applied on `SIGHUP`, `sesa ssh-agent enable|disable` and `sesa daemon restart`):
+
+```toml
+[ssh_agent]
+enabled = true
+# socket = "/run/user/1000/sesa/ssh-agent.sock"   # default: ssh-agent.sock next to sesad.sock
+# expose = "granted"                              # "granted" | "all_in_scope" | "list"
+# keys = ["deploy key"]                           # item references, only with expose = "list"
+# known_hosts = ["/home/me/.ssh/known_hosts"]     # default: ~/.ssh/known_hosts, /etc/ssh/ssh_known_hosts
+```
+
+The socket lives in the same directory as `sesad.sock` (`$XDG_RUNTIME_DIR/sesa/`, directory mode 0700, socket mode 0600). Connections from another uid are dropped. Disabling the agent (or removing the section and sending `SIGHUP`) closes the socket and removes the file.
+
+`sesa ssh-agent env` prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;` (the path is single-quoted when needed) and a warning on stderr if the agent is not enabled. `--json` is supported by `status` and `keys`.
+
+## Which keys are listed (`expose`)
+
+Identities are the items of type **SSH key** (Vaultwarden cipher type 5, fields `ssh.private_key` and `ssh.public_key`) of **unlocked** accounts. The fingerprint is computed from the public key. Public key metadata is cached per item revision and survives locking (public keys only; nothing is listed from a locked account).
+
+| `expose` | Listed keys | Use |
+|---|---|---|
+| `granted` (default) | SSH-key items with a live grant that covers `ssh.sign` (for any agent identity) | Nothing is visible until you have granted something |
+| `all_in_scope` | All SSH-key items of the unlocked accounts. For a connection attributed to a registered agent only the items inside its search scope ([ADR 0011](../adr/0011-agent-search-scope.md)); an agent without a scope sees no keys | Convenient: `ssh-add -L` shows everything, every use still needs approval |
+| `list` | Exactly the items named in `keys` (name, uuid or `sesa://` reference, optionally with account) | Explicit allow-list |
+
+**First approval caveat.** With `granted` a key is only listed once a grant exists, but a grant is normally created by approving a request, and a request needs the key to be listed. So the first approval needs either `expose = "list"` / `"all_in_scope"` (at least temporarily) or a grant that you create beforehand as approver:
+
+```bash
+sesa grants add --agent "ssh client" --item "deploy key" --map SSH_SIGN=ssh.sign \
+    --expires 8h --command-pattern 'ssh-sign *.example.org *'
+```
+
+(`ssh client` is the built-in identity described below; it exists after the first ssh request, or use the name of a registered agent.) Listing a key exposes only public information.
+
+`sesa ssh-agent keys` shows every SSH-key item of the unlocked accounts with account, name, type, fingerprint, whether it is currently listed, whether a signing grant exists and the public key.
+
+## Using it
+
+```bash
+# ssh, scp, rsync
+export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/sesa/ssh-agent.sock"      # or: eval "$(sesa ssh-agent env)"
+ssh user@host.example.org
+
+# a single host only, without touching the environment (~/.ssh/config)
+Host build.example.org
+    IdentityAgent /run/user/1000/sesa/ssh-agent.sock
+    ForwardAgent no
+
+# git commit signing with a key from the vault
+git config gpg.format ssh
+git config user.signingkey "key::ssh-ed25519 AAAA..."            # public key (see: sesa ssh-agent keys)
+git config gpg.ssh.defaultKeyCommand "ssh-add -L"                # alternative: first listed key
+git commit -S -m "signed"
+
+# sign a file (SSHSIG)
+ssh-keygen -Y sign -f <public key file> -n file document.txt
+```
+
+systemd user services and desktop sessions: set `SSH_AUTH_SOCK=%t/sesa/ssh-agent.sock` in `~/.config/environment.d/50-sesa-ssh.conf`, or for the running session `systemctl --user set-environment SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/sesa/ssh-agent.sock`.
+
+**Conflicts.** A session that already exports `SSH_AUTH_SOCK` (gnome-keyring, a running `ssh-agent`, `gpg-agent --enable-ssh-support`, the desktop's agent) keeps using it until you override the variable. Use `eval "$(sesa ssh-agent env)"` in the shell you want, or `IdentityAgent` per host. Both agents can exist side by side; only one is addressed by `SSH_AUTH_SOCK`.
+
+## What sesa supports
+
+`sesad` implements the needed subset of the agent protocol itself (draft-miller-ssh-agent):
+
+| Message | Behaviour |
+|---|---|
+| `REQUEST_IDENTITIES` | the exposed keys (comment = item name) |
+| `SIGN_REQUEST` | ed25519; RSA with `rsa-sha2-256` / `rsa-sha2-512` according to the request flags (the legacy SHA-1 `ssh-rsa` signature is refused); ECDSA `nistp256` / `nistp384` |
+| `ADD_IDENTITY`, `REMOVE_IDENTITY`, `REMOVE_ALL`, `LOCK`, `UNLOCK`, smartcard messages | answer `FAILURE`: the agent is **read only** (`ssh-add key`, `ssh-add -d`, `ssh-add -D`, `ssh-add -x` fail) |
+| extension `session-bind@openssh.com` | parsed and the host-key signature over the session id is verified; unverifiable binds are ignored; never an error for the client |
+| extension `query` | answers with the supported extensions |
+
+Keys that are protected by a passphrase inside the vault item are refused (sesa does not ask for passphrases); store unencrypted OpenSSH-format keys (the vault protects them). Destination constraints (`ssh-add -h`) are not supported (planned).
+
+## Who is asking: attribution
+
+The daemon identifies the connecting process like it does on the main socket (peer credentials, pidfd where available, process chain, working directory).
+
+- If a **registered agent**'s binding (`cwd_prefix`, anchor executable, host) or project matches the caller, the request is attributed to it (the most specific match wins). Its grants, bindings, project and lease apply.
+- Otherwise it is attributed to the built-in pseudo agent **`ssh client`** (agent type `ssh-client`). It is created on first use, has no token and no key (it cannot authenticate on the main socket), its lease is refreshed on every request and it shows up in `sesa agents`. Its grants work like any other grant.
+
+## The approval
+
+A sign request appears like any access request (GUI window, notification, `sesa approve`, [gui.md](../gui.md)), with:
+
+- the agent name, the executable chain of the process that asked (up to six entries), its working directory;
+- the key: item name, key type, `SHA256:` fingerprint;
+- the destination host key fingerprint and, best effort, the host name (see below), the user (`ssh login as <user>`);
+- a **forwarded** warning when OpenSSH says the agent connection is forwarded (`ssh -A`);
+- for SSHSIG signatures (git, `ssh-keygen -Y sign`) the namespace, e.g. `git`; these are not bound to a host;
+- the reason `ssh signature (<kind>)` and the host pattern the approval would remember.
+
+In `sesa approve`:
+
+```
+Item:     deploy key  [account home]
+SSH key:  deploy key  ssh-ed25519  SHA256:...
+Host:     build.example.org  (host key SHA256:...)
+Signs:    ssh login as deploy
+Process:  /usr/bin/ssh < /usr/bin/bash < /usr/bin/claude
+Mode:     ssh signature (the private key never leaves the daemon)
+Host pattern for a remembered grant matches "ssh-sign build.example.org SHA256:..." (e.g. "ssh-sign *.example.org *").
+```
+
+The fields of an ssh approval cannot be edited (`e` is refused). Durations are as usual: once, 15m, 1h, ..., unlimited (unlimited needs the extra confirmation). `once` is consumed by the signature. A registered agent with an expired lease gets the "renew lease" prompt. Without a decision the request is denied after `[policy] approval_timeout_secs` (default 120); the ssh client waits that long.
+
+## Host patterns
+
+A remembered grant can be limited to hosts. sesa reuses the grant's `command_pattern`. For ssh requests the request's command is
+
+```
+ssh-sign <host|-> <hostkey-fingerprint|->
+```
+
+(`-` = unknown; whitespace is removed, at most 255 characters per part). A grant matches when its glob matches this string; no pattern = any host.
+
+| Pattern | Allows |
+|---|---|
+| (none) | every host and every signature (including git signing) |
+| `ssh-sign build.example.org *` | exactly that host name |
+| `ssh-sign *.example.org *` | host names below `example.org` |
+| `ssh-sign * SHA256:abc...` | exactly that host key, whatever its name (preferred: the key is verified, the name is not) |
+| `ssh-sign - -` | requests without a host (git/`ssh-keygen -Y sign`) |
+
+The daemon refuses to approve a pattern that does not match the request it approves ("the host pattern does not match this request"). Edit patterns later with `sesa grants edit --command-pattern`. The mirror in the vault item shows `fields: SSH_SIGN=ssh.sign` and the pattern as `command:` line ([grant-field-format.md](../grant-field-format.md)).
+
+### How the host name is derived
+
+OpenSSH's `session-bind` carries only the host KEY (and the session id), not the name. sesad verifies the signature of the bind with that key and then looks the key up in `known_hosts` (read only; `[ssh_agent] known_hosts`, default `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`). A plain entry gives the name. Hashed entries (`|1|salt|hash`) are matched only against candidate names taken from the command line of the requesting `ssh` process, so a client cannot make the daemon display a name that `known_hosts` does not attest for this host key. The session id inside the signed login data is matched to the verified bind, so with several binds on one connection the right host is shown.
+
+Without a bind (`ssh-keygen -Y sign`, `git` signing, old clients) there is no host (`-`). Treat the name as a hint and the host key fingerprint as the fact.
+
+## Locked accounts
+
+A locked account lists no identities and signing fails (`FAILURE`; ssh falls back to other methods or reports `Permission denied`). When an ssh client asks while an account is locked and that account would contribute identities (it has cached keys, or `expose = "list"`), sesad emits an `unlock_needed` event (at most once per minute and account) and starts `sesa-gui` like for a pending approval; the GUI shows a notification so that you can unlock and retry.
+
+## Audit
+
+Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|unknown_key|denied_by_policy|<error> fingerprint=... host=... hostkey=... kind=ssh_userauth|sshsig|unknown [namespace=...]`, item = key name. Never the signed data, never key material. Approvals and grants appear as for other grants.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `ssh-add -L`: `Could not open a connection to your authentication agent` | `SSH_AUTH_SOCK` not set or pointing to another agent; `sesa ssh-agent status`; `ls -l $XDG_RUNTIME_DIR/sesa/`; the agent must be enabled and `sesad` running (any `sesa` command starts it, see [operations.md](../operations.md#ssh-agent-p210); the ssh socket exists only while `enabled = true` is loaded) |
+| `The agent has no identities` | Account locked (`sesa status`), or `expose = "granted"` with no grant yet (see the first approval caveat), or `list` with names that do not match (`sesa ssh-agent keys`) |
+| `Permission denied (publickey)` right after the command | Signing failed: denied, timed out, account locked, passphrase-protected key, or a grant whose host pattern does not match; see `sesa log` (`ssh_sign`) |
+| ssh seems to hang | It waits for the approval (up to `approval_timeout_secs`). Open the GUI or `sesa approve`; with no approver connected the GUI is started if a display is available |
+| `Connection refused` / socket missing | The socket is removed on `sesad` stop and recreated on start when enabled; check `sesa ssh-agent status` and the daemon log |
+| The key is listed but another key is offered first | `ssh -v`; use `IdentitiesOnly yes` with `IdentityFile <public key file>` to select the key |
+| Approval shows `unknown name` | The host key is not in `known_hosts` or the entry is hashed and the host is not on the command line (ProxyJump, `ssh -J`, config aliases); use the host key fingerprint |
+| `ssh-add key` fails | By design: the agent is read only; add the key to Vaultwarden instead |
+
+## Limits and security notes
+
+- The socket is an authority: any process of your uid can connect. That is why every use needs a grant or an approval and the approval shows the process chain.
+- **Do not use `ssh -A` / `ForwardAgent yes` with this socket.** A forwarded agent is just OpenSSH relaying requests to this socket; root on the remote host and anything that can use the forwarded connection can ask for signatures. sesa cannot prevent forwarding but shows `forwarded` in the approval. Treat it as a high-risk case, prefer `ForwardAgent no` and `ProxyJump`, and if you remember such a grant, bind it to the host key and use a short duration.
+- `session-bind` binds a signature to the verified host key, so a signature obtained for host A cannot be replayed against host B. It does not prove the host name.
+- SSHSIG signatures (git commit signing, `ssh-keygen -Y sign`) are not host bound; the namespace is shown. A grant without a pattern covers them.
+- `ssh.private_key` or `*` grants also cover signing. `ssh.sign` never returns key material and cannot be requested through `sesa run`, `request_access` or `access` ("ssh.sign is only used through the ssh-agent socket").
+- See also [agent-rules.md](agent-rules.md#ssh) for what AI agents may do.

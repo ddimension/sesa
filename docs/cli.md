@@ -105,9 +105,22 @@ sesa agents scope add switches-agent 'collection:alice/Ops/Infra/Switches'
 sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
 ```
 
+### ssh-agent (`sesa ssh-agent`, P2.10)
+
+`sesad` can serve the OpenSSH agent protocol on a second socket; every signature needs a grant or an approval ([integration/ssh-agent.md](integration/ssh-agent.md), [ADR 0012](adr/0012-ssh-agent.md)).
+
+| Command | Description |
+|---|---|
+| `ssh-agent status` | enabled/disabled, listening or not, socket path, `expose` mode, number of SSH-key items and how many are listed to ssh clients (approver; `--json`: `enabled`, `running`, `socket`, `expose`, `identities`) |
+| `ssh-agent env` | prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;` for `eval "$(sesa ssh-agent env)"`; reads `config.toml` only, so it works without a running daemon; warns on stderr if the agent is not enabled |
+| `ssh-agent keys` | SSH-key items of the unlocked accounts: account, name, type, fingerprint, `LISTED` (currently exposed to ssh clients), `GRANT` (a live grant covers `ssh.sign`), public key (approver; `--json` prints the identity list) |
+| `ssh-agent enable` / `disable` | sets `[ssh_agent] enabled` in `config.toml` (comments preserved) and reloads `sesad` |
+
+Grants for signing use the normal commands: `sesa grants add --agent "ssh client" --item "deploy key" --map SSH_SIGN=ssh.sign [--command-pattern 'ssh-sign *.example.org *']`, `sesa grants edit`, `sesa revoke`. The pseudo agent `ssh client` appears in `sesa agents`.
+
 ### Interactive approver (`sesa approve`)
 
-Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). Keys are ignored for 1 s after a request is displayed. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
+Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command, its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). Keys are ignored for 1 s after a request is displayed. For ssh signature requests (P2.10) it shows an ssh block (key, host and host key, a `Forwarded: YES` warning for `ssh -A`, what is signed, the process chain, the host pattern a remembered grant would carry, e.g. `ssh-sign *.example.org *`); editing the fields (`e`) is refused, the other keys work as usual. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
 
 ## Field picker and profiles
 

@@ -19,6 +19,16 @@ Instructions to the model are **hints, not a security boundary**. Everything tha
 | Provide a reason | Tool schema (`reason` required field) | Policy can reject requests without a reason |
 | On denial/expiry do not work around it (do not look for other sources, do not ask for the password) | MCP instructions | Audit log, display in the GUI |
 
+<a id="ssh"></a>
+## ssh through the sesa ssh-agent (P2.10)
+
+When the user enabled the sesa ssh-agent ([ssh-agent.md](ssh-agent.md)), `ssh`, `git` signing and `ssh-keygen -Y sign` run by an agent are attributed to that agent (by directory/project binding) or to the pseudo agent `ssh client`, and each use is approved by the user per grant or per signature (the approval shows the process chain). Rules for agents (hints; enforced by sesa, not by this text):
+
+- Do not try to bypass the approval: do not look for other keys (`~/.ssh`, key files, `ssh-add` of other keys, other agents, environment), do not retry in a loop while an approval is pending and do not ask the user to paste a private key. A signing failure (`Permission denied (publickey)`, a timeout) can mean "denied" or "pending": tell the user.
+- Do not use `ssh -A` / `ForwardAgent yes` and do not point `SSH_AUTH_SOCK` of a remote or forwarded session at the sesa socket; forwarding hands the socket to the remote host. Use `ProxyJump` where a hop is needed. The approval marks forwarded requests.
+- Do not change `SSH_AUTH_SOCK`, `IdentityAgent`, `known_hosts` or `[ssh_agent]` settings to get another outcome.
+- `ssh.sign` is not a value and cannot be requested with `request_access` / `run_with_secrets`; the agent gets a signature only through the ssh socket after approval.
+
 ## Channels
 
 1. **MCP `initialize` → `instructions`**: On connection setup the server delivers server instructions, which clients such as Claude Code pass to the model as context.

@@ -19,6 +19,7 @@ import type {
   AuditKind,
   CallerContext,
   ConnState,
+  DaemonEvent,
   CreateGrantInput,
   Grant,
   GrantChanges,
@@ -36,10 +37,12 @@ import type {
   QuickMethod,
   QuickUnlockOutcome,
   SettingsView,
+  SshAgentStatus,
+  SshSignInfo,
   UnlockMethod,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -79,6 +82,30 @@ const HANDLES: GrantHandle[] = ['psql *', null, 'pg_dump --schema-only *'].map((
   command_pattern: pat,
 }));
 HANDLES[1].grant_id = 'grant-1';
+
+const SSH_ITEM_ID = '5c1d9e07-77aa-4b1c-8f3e-2a9d4c6b1e20';
+const SSH_CHAIN = ['/usr/bin/ssh', '/usr/bin/git', `${LONG_PATH}/node_modules/.bin/some-agent-runtime-with-a-long-binary-name`, '/usr/bin/bash'];
+/** ssh signature requests: `ssh` (session-bind, known host, user login), `sshsig` (ssh-keygen -Y sign, no host), `sshfwd` (forwarded, ssh -A). */
+function sshInfo(kind: 'ssh' | 'sshsig' | 'sshfwd'): SshSignInfo {
+  const base = {
+    key_name: 'Deploy key for the production database cluster (ed25519, rotated 2026-11)',
+    fingerprint: 'SHA256:3b1ZlCqW0bq4wH8x2nB7yq0Y0uV8d3E5mQ1mRk2aL9Y',
+    key_type: 'ssh-ed25519',
+  };
+  if (kind === 'sshsig') {
+    return { ...base, data_kind: 'sshsig', namespace: 'git', process_chain: ['/usr/bin/ssh-keygen', '/usr/bin/git', ...SSH_CHAIN.slice(2)], command: 'ssh-sign - -' };
+  }
+  return {
+    ...base,
+    host: 'db-primary.warehouse.internal.example.invalid',
+    host_key: 'SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
+    forwarded: kind === 'sshfwd',
+    data_kind: 'ssh_userauth',
+    user: 'deploy',
+    process_chain: SSH_CHAIN,
+    command: 'ssh-sign db-primary.warehouse.internal.example.invalid SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
+  };
+}
 
 function pending(kind: MockKind): PendingApproval {
   const base = {
@@ -145,6 +172,21 @@ function pending(kind: MockKind): PendingApproval {
     };
     return { ...base, kind: k };
   }
+  if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd') {
+    const k: PendingKind = {
+      type: 'access',
+      agent_id: AGENT_ID,
+      item: `vw://vault.example.invalid/personal-account-with-long-id/personal/${SSH_ITEM_ID}`,
+      item_display: 'Deploy key for the production database cluster',
+      mapping: 'SSH_SIGN=ssh.sign',
+      reason: 'ssh signature',
+      mode: 'exec',
+      why: 'no_grant',
+      command: null,
+      ssh: sshInfo(kind),
+    };
+    return { ...base, caller: { ...base.caller, exe: SSH_CHAIN[0], cwd: kind === 'sshsig' ? `${PROJECT}/services/ingestion-pipeline` : base.caller.cwd }, kind: k };
+  }
   const why = kind === 'extend' ? 'command_not_covered' : kind === 'mismatch' ? 'binding_mismatch' : kind === 'notcovered' ? 'command_not_covered' : kind === 'renew' ? 'lease_expired' : 'no_grant';
   const k: PendingKind = {
     type: 'access',
@@ -181,6 +223,10 @@ const ITEM: ListedItem = {
 };
 
 function context(kind: MockKind): ApprovalContext {
+  if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd') {
+    const item: ListedItem = { account: 'personal-account-with-long-id', item: { id: SSH_ITEM_ID, name: 'Deploy key for the production database cluster', scope: 'personal', kind: 'ssh_key', reprompt: false, writable: true, revision: '1', fields: [] } };
+    return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, reprompt: false };
+  }
   if (kind === 'pick' || kind === 'multi') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
   const requested = [
     { target: 'PGUSER', selector: 'username' },
@@ -303,6 +349,15 @@ const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
   command_pattern: i < 4 ? VARIANT_PATTERNS[i] : i % 2 ? LONG_CMD.slice(0, 120) + '*' : null,
 }));
 
+// An ssh signing grant, limited to one host (ADR 0012).
+Object.assign(GRANTS[7], {
+  item: { item_ref: `vw://vault.example.invalid/personal-account-with-long-id/personal/${SSH_ITEM_ID}`, display_name: 'Deploy key for the production database cluster' },
+  mapping: 'SSH_SIGN=ssh.sign',
+  reason: 'ssh signature',
+  status: 'active',
+  command_pattern: 'ssh-sign db-primary.warehouse.internal.example.invalid *',
+});
+
 // An `exec` grant (remembered approval of a capture-only command).
 Object.assign(GRANTS[6], {
   kind: 'exec',
@@ -347,6 +402,7 @@ const SETTINGS: SettingsView = {
   lock: { on_screen_lock: true, on_sleep: true, idle_lock_secs: 900 },
   quick_unlock: { enabled: true, method: 'pin', lifetime_secs: 86400, max_pin_attempts: 5 },
   device_login_timeout_secs: 300,
+  ssh_agent: { enabled: true, socket: '/run/user/1000/sesa/ssh-agent-with-a-rather-long-socket-name-for-testing/ssh-agent.sock', expose: 'granted' },
   autostart: false,
   gui_version: '0.0.0-mock',
   sesad_version: '0.0.0-mock',
@@ -618,6 +674,20 @@ export class MockApi implements Api {
   openUrl = async (): Promise<void> => {};
   settingsInfo = async (): Promise<SettingsView> => SETTINGS;
   autostartSet = async (): Promise<void> => {};
+  sshAgentSetEnabled = async (enabled: boolean): Promise<string> => {
+    SETTINGS.ssh_agent.enabled = enabled;
+    return 'sesad reloaded';
+  };
+  sshAgentInfo = async (): Promise<SshAgentStatus> => ({
+    enabled: SETTINGS.ssh_agent.enabled,
+    running: SETTINGS.ssh_agent.enabled,
+    socket: SETTINGS.ssh_agent.socket,
+    expose: SETTINGS.ssh_agent.expose,
+    identities: [
+      { account: 'personal-account-with-long-id', item_id: SSH_ITEM_ID, item_name: 'Deploy key for the production database cluster (ed25519, rotated 2026-11)', key_type: 'ssh-ed25519', fingerprint: sshInfo('ssh').fingerprint, public_key: 'ssh-ed25519 AAAA', granted: true, exposed: true },
+      { account: 'personal-account-with-long-id', item_id: 'b2', item_name: 'Core switch', key_type: 'ssh-rsa', fingerprint: 'SHA256:Zk9wQ3mV1nX5cLr7TgYb2HsPj4dEu8oAi6fNe0KtWvM', public_key: 'ssh-rsa AAAA', granted: false, exposed: false },
+    ],
+  });
   startDaemon = async (): Promise<void> => {};
   // `?mismatch` shows the version banner; restarting clears it.
   private mismatch = new URLSearchParams(location.search).has('mismatch');
@@ -651,7 +721,11 @@ export class MockApi implements Api {
   };
   openDashboard = async (): Promise<void> => {};
   openApproval = async (): Promise<void> => {};
-  onEvent = async (_cb: unknown) => this.noop();
+  // `?unlock` replays an "unlock needed" event (ssh client asked for a key of a locked account).
+  onEvent = async (cb: (ev: DaemonEvent) => void) => {
+    if (this.q.has('unlock')) setTimeout(() => cb({ type: 'unlock_needed', account: 'work', reason: 'ssh key requested' }), 50);
+    return this.noop();
+  };
   onPending = async (_cb: unknown) => this.noop();
   onLogin = async (cb: (e: LoginEvent) => void): Promise<Unsubscribe> => {
     this.loginCb = cb;

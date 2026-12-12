@@ -372,6 +372,56 @@ pub struct SearchHit {
     pub uri_hosts: Vec<String>,
 }
 
+/// What an ssh-agent signature request is about (ADR 0012). Metadata only: never the data to
+/// sign, never key material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshSignInfo {
+    pub key_name: String,
+    /// `SHA256:...` fingerprint of the key.
+    pub fingerprint: String,
+    /// `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, ...
+    pub key_type: String,
+    /// Destination host name, when `known_hosts` attests one for the verified host key of the
+    /// session-bind (plain entry, or hashed entry matched against the client's command line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// `SHA256:...` fingerprint of the destination host key (verified `session-bind`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
+    /// The agent connection was forwarded (`ssh -A`) according to `session-bind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded: Option<bool>,
+    /// `ssh_userauth`, `sshsig` or `unknown`.
+    pub data_kind: String,
+    /// SSH user name (`ssh_userauth`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// SSHSIG namespace (`git`, `file`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// Executables of the requesting process chain, innermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_chain: Vec<String>,
+    /// The command string a remembered grant is matched against (`ssh-sign <host> <hostkey>`).
+    pub command: String,
+}
+
+/// One identity the ssh-agent exposes (or could expose), see `Request::SshAgentInfo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshIdentityInfo {
+    pub account: AccountId,
+    pub item_id: Uuid,
+    pub item_name: String,
+    pub key_type: String,
+    pub fingerprint: String,
+    /// Public key as an OpenSSH line without comment.
+    pub public_key: String,
+    /// An ssh signing grant exists for this item.
+    pub granted: bool,
+    /// The identity is currently listed to ssh clients (depends on `expose`).
+    pub exposed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -398,6 +448,10 @@ pub enum PendingKind {
         /// Template names of the files the command wants rendered (`--render`); names only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         renders: Vec<String>,
+        /// Set for ssh-agent signature requests (ADR 0012): the request is for signing with the
+        /// key (`ssh.sign`), no value is ever returned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ssh: Option<Box<SshSignInfo>>,
     },
     /// The agent asked for access without naming an item: the approver picks the item and
     /// maps every target to a field (`Decide::item` + `Decide::mapping`).
@@ -905,6 +959,8 @@ pub enum Request {
         scope: Option<Vec<ScopeEntry>>,
     },
     ListAgents,
+    /// State of the ssh-agent and the identities of all unlocked accounts (ADR 0012).
+    SshAgentInfo,
     /// Names and placement of all items per unlocked account, for the scope picker.
     ScopeCatalog,
     /// Items covered by the given entries (count and the first `limit` names).
@@ -994,6 +1050,7 @@ impl Request {
             Self::CaptureCommand { .. } => "capture_command",
             Self::ListSecrets => "list_secrets",
             Self::SearchItems { .. } => "search_items",
+            Self::SshAgentInfo => "ssh_agent_info",
             Self::ScopeCatalog => "scope_catalog",
             Self::ScopePreview { .. } => "scope_preview",
             Self::ScopeResolve { .. } => "scope_resolve",
@@ -1218,6 +1275,15 @@ pub enum Response {
     ScopeCatalog {
         accounts: Vec<CatalogAccount>,
     },
+    /// Answer of `ssh_agent_info`.
+    SshAgentInfo {
+        enabled: bool,
+        /// The socket is currently listening.
+        running: bool,
+        socket: String,
+        expose: String,
+        identities: Vec<SshIdentityInfo>,
+    },
     ScopePreview {
         total: usize,
         items: Vec<ScopePreviewItem>,
@@ -1256,6 +1322,7 @@ impl Response {
             Self::Placed { .. } => "placed",
             Self::Placements { .. } => "placements",
             Self::SearchResults { .. } => "search_results",
+            Self::SshAgentInfo { .. } => "ssh_agent_info",
             Self::ScopeCatalog { .. } => "scope_catalog",
             Self::ScopePreview { .. } => "scope_preview",
             Self::ScopeResolved { .. } => "scope_resolved",
@@ -1293,6 +1360,12 @@ pub enum Event {
     },
     /// The inbox changed (entry added, placed or discarded); approvers refresh their list.
     InboxChanged,
+    /// An ssh client asked for a key of a locked account (ADR 0012). At most one per minute;
+    /// approvers show a notice so the user can unlock.
+    UnlockNeeded {
+        account: AccountId,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -1304,6 +1377,7 @@ impl Event {
             Self::LockStateChanged { .. } => "lock_state_changed",
             Self::Audit { .. } => "audit",
             Self::InboxChanged => "inbox_changed",
+            Self::UnlockNeeded { .. } => "unlock_needed",
         }
     }
 }

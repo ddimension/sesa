@@ -56,6 +56,15 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # lifetime_secs = 86400         # maximum age since the last FULL unlock (24 h)
 # max_pin_attempts = 5          # wrong PINs before the wrapped key is wiped
 
+# ssh-agent (ADR 0012): sesad serves the OpenSSH agent protocol on a second socket
+# (default: ssh-agent.sock next to the daemon socket). Every signature needs an approval.
+# [ssh_agent]
+# enabled = false
+# socket = "/run/user/1000/sesa/ssh-agent.sock"   # default: next to the daemon socket
+# expose = "granted"            # "granted" | "all_in_scope" | "list"
+# keys = ["deploy key"]         # item references, only with expose = "list"
+# known_hosts = ["/home/me/.ssh/known_hosts"]   # default: ~/.ssh/known_hosts, /etc/ssh/ssh_known_hosts
+
 # device_login_timeout_secs = 300   # how long "login with device" waits for the approval
 
 # [inbox]                     # agent-created secrets are staged in the folder "sesa inbox"

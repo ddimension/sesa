@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
-mkdir -p "$DATA/vw-data" "$DATA/vw-nosso-data" "$DATA/kc-data"
+mkdir -p "$DATA/vw-data" "$DATA/vw-nosso-data" "$DATA/kc-data" "$DATA/ssh"
 chmod 777 "$DATA/kc-data"   # Keycloak container runs as uid 1000
 [ -f "$ENV_FILE" ] || { cp "$TE_DIR/.env.example" "$ENV_FILE"; echo "Dummy .env created: $ENV_FILE"; }
 for p in 18080 18081 18082 18022; do

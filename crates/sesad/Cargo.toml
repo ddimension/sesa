@@ -39,6 +39,14 @@ futures-util.workspace = true
 zeroize.workspace = true
 argon2.workspace = true
 chacha20poly1305.workspace = true
+# ssh-agent (ADR 0012): key parsing, signatures (licenses: MIT / Apache-2.0).
+ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ed25519", "p256", "p384", "rsa", "encryption", "rand_core", "getrandom"] }
+signature = "2"
+hmac = "0.12"
+sha1 = "0.10"
+ssh-encoding = { version = "0.2", features = ["alloc"] }
+rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

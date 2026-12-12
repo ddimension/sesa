@@ -1,0 +1,138 @@
+//! `sesa ssh-agent status|env|keys|enable|disable` (ADR 0012).
+
+use sesa_client::config_edit::{ConfigFile, reload_daemon};
+
+use super::print_json;
+use crate::cli::SshAgentCmd;
+use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
+use crate::fmt::table;
+
+pub async fn run(ctx: &Ctx, cmd: SshAgentCmd) -> Res<u8> {
+    match cmd {
+        SshAgentCmd::Status => status(ctx).await,
+        SshAgentCmd::Env => env(ctx),
+        SshAgentCmd::Keys => keys(ctx).await,
+        SshAgentCmd::Enable => set_enabled(ctx, true).await,
+        SshAgentCmd::Disable => set_enabled(ctx, false).await,
+    }
+}
+
+/// Socket path from the configuration (works without a running daemon).
+fn socket_from_config(ctx: &Ctx) -> Res<(bool, std::path::PathBuf)> {
+    let cfg = ConfigFile::load(&ctx.paths.config_file)?.config()?;
+    Ok((cfg.ssh_agent.enabled, cfg.ssh_socket(&ctx.paths.socket)))
+}
+
+/// Single-quotes a path for a POSIX shell.
+fn sh_quote(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c))
+    {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+fn env(ctx: &Ctx) -> Res<u8> {
+    let (enabled, sock) = socket_from_config(ctx)?;
+    if !enabled {
+        eprintln!(
+            "sesa: warning: the ssh-agent is not enabled in {} (`sesa ssh-agent enable`)",
+            ctx.paths.config_file.display()
+        );
+    }
+    println!(
+        "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
+        sh_quote(&sock.display().to_string())
+    );
+    Ok(EXIT_OK)
+}
+
+async fn status(ctx: &Ctx) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let s = c.ssh_agent_info().await?;
+    if ctx.json {
+        return print_json(&s);
+    }
+    println!(
+        "ssh-agent: {} ({})",
+        if s.enabled { "enabled" } else { "disabled" },
+        if s.running {
+            "listening"
+        } else {
+            "not listening"
+        }
+    );
+    println!("socket:    {}", s.socket);
+    println!("expose:    {}", s.expose);
+    let exposed = s.identities.iter().filter(|i| i.exposed).count();
+    println!(
+        "keys:      {} SSH-key item(s), {exposed} listed to ssh clients",
+        s.identities.len()
+    );
+    if s.enabled {
+        println!("use:       eval \"$(sesa ssh-agent env)\"");
+    }
+    Ok(EXIT_OK)
+}
+
+async fn keys(ctx: &Ctx) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let s = c.ssh_agent_info().await?;
+    if ctx.json {
+        return print_json(&s.identities);
+    }
+    let mut rows = vec![vec![
+        "ACCOUNT".into(),
+        "NAME".into(),
+        "TYPE".into(),
+        "FINGERPRINT".into(),
+        "LISTED".into(),
+        "GRANT".into(),
+        "PUBLIC KEY".into(),
+    ]];
+    for i in &s.identities {
+        rows.push(vec![
+            i.account.to_string(),
+            crate::cmd::approve::clean(&i.item_name),
+            i.key_type.clone(),
+            i.fingerprint.clone(),
+            if i.exposed { "yes" } else { "no" }.into(),
+            if i.granted { "yes" } else { "no" }.into(),
+            i.public_key.clone(),
+        ]);
+    }
+    print!("{}", table(&rows));
+    if s.identities.is_empty() {
+        println!("(no SSH-key items in the unlocked accounts)");
+    }
+    Ok(EXIT_OK)
+}
+
+async fn set_enabled(ctx: &Ctx, enabled: bool) -> Res<u8> {
+    let mut f = ConfigFile::load(&ctx.paths.config_file).map_err(CliError::from)?;
+    f.set_ssh_agent_enabled(enabled)?;
+    f.save()?;
+    let note = reload_daemon(&ctx.paths.socket).await;
+    println!(
+        "ssh-agent {} in {}; {note}",
+        if enabled { "enabled" } else { "disabled" },
+        ctx.paths.config_file.display()
+    );
+    Ok(EXIT_OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sh_quote;
+
+    #[test]
+    fn quotes_socket_paths() {
+        assert_eq!(
+            sh_quote("/run/user/1000/sesa/ssh-agent.sock"),
+            "/run/user/1000/sesa/ssh-agent.sock"
+        );
+        assert_eq!(sh_quote("/tmp/a b/it's"), "'/tmp/a b/it'\\''s'");
+    }
+}

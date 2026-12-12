@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use spike_a_sdk::*;
 
 const EMAIL: &str = "alice@sesa.test";
+const SSH_KEY_ITEM: &str = "testenv-ssh-key";
 
 async fn register(h: &reqwest::Client, email: &str, pw: &str) -> Result<()> {
     let sdk = sdk_client();
@@ -146,10 +147,13 @@ async fn seed_sso(env: &Env) -> Result<()> {
 
     // existing items (decrypted names)
     let mut have: Vec<String> = vec![];
+    let mut ssh_public: Option<String> = None;
     for c in s["ciphers"].as_array().unwrap() {
         let cm: bitwarden_api_api::models::CipherDetailsResponseModel = serde_json::from_value(c.clone())?;
         let cipher = bitwarden_vault::Cipher::try_from(cm)?;
-        have.push(sdk.vault().ciphers().decrypt(cipher).await?.name);
+        let view = sdk.vault().ciphers().decrypt(cipher).await?;
+        if view.name == SSH_KEY_ITEM { ssh_public = view.ssh_key.as_ref().map(|k| k.public_key.clone()); }
+        have.push(view.name);
     }
     println!("  existing items: {have:?}");
 
@@ -174,6 +178,29 @@ async fn seed_sso(env: &Env) -> Result<()> {
         let r = create(&sdk, &h, &tok, v, None).await?;
         println!("  ssh login created: {}", r["id"]);
     } else { println!("  testenv-ssh exists"); }
+    // SSH-key item (cipher type 5) for the ssh-agent e2e test (P2.10). The key pair is generated here
+    // (throwaway, dummy); its public half goes to .testenv/ssh/authorized_keys of the sshd test server.
+    if !have.iter().any(|n| n == SSH_KEY_ITEM) {
+        use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, rand_core::OsRng};
+        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)?;
+        let private = key.to_openssh(LineEnding::LF)?.to_string();
+        let public = key.public_key().to_openssh()?;
+        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+        let v = view(SSH_KEY_ITEM, 5, json!({
+            "sshKey": {"privateKey": private, "publicKey": public, "fingerprint": fingerprint},
+        }));
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  ssh key item created: {} ({fingerprint})", r["id"]);
+        ssh_public = Some(public);
+    } else { println!("  {SSH_KEY_ITEM} exists"); }
+    if let Some(public) = ssh_public {
+        // Re-written on every run, so a purged `.testenv/ssh` is restored from the vault item.
+        let data = std::path::Path::new(&std::env::var("SESA_ENV_FILE").unwrap_or_else(|_| "/data/.env".into()))
+            .parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| "/data".into());
+        std::fs::create_dir_all(data.join("ssh"))?;
+        std::fs::write(data.join("ssh/authorized_keys"), format!("{public} sesa-testenv\n"))?;
+        println!("  authorized_keys for the sshd test server written to {}", data.join("ssh/authorized_keys").display());
+    }
     if !have.iter().any(|n| n == "Note (test)") {
         let v = view("Note (test)", 2, json!({"notes": "Line 1\nLine 2 (dummy)", "secureNote": {"type": 0}}));
         let r = create(&sdk, &h, &tok, v, None).await?;

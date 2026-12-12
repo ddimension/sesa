@@ -45,6 +45,47 @@ pub struct State {
     pub more: Vec<(String, String, Mapping)>,
 }
 
+/// Lines describing an ssh signature request (metadata only).
+fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
+    let mut o = String::new();
+    o.push_str(&format!(
+        "SSH key:  {}  {}  {}\n",
+        clean(&i.key_name),
+        clean(&i.key_type),
+        clean(&i.fingerprint)
+    ));
+    let host = match (&i.host, &i.host_key) {
+        (Some(h), Some(k)) => format!("{}  (host key {})", clean(h), clean(k)),
+        (None, Some(k)) => format!("unknown name  (host key {})", clean(k)),
+        _ => "unknown (no session-bind: not an ssh login)".to_owned(),
+    };
+    o.push_str(&format!("Host:     {host}\n"));
+    if i.forwarded == Some(true) {
+        o.push_str("Forwarded: YES - the agent connection is forwarded (ssh -A)\n");
+    }
+    let what = match (i.data_kind.as_str(), &i.user, &i.namespace) {
+        ("ssh_userauth", Some(u), _) => format!("ssh login as {}", clean(u)),
+        ("sshsig", _, Some(n)) => format!("signature, namespace \"{}\"", clean(n)),
+        _ => "unknown data".to_owned(),
+    };
+    o.push_str(&format!("Signs:    {what}\n"));
+    if !i.process_chain.is_empty() {
+        o.push_str(&format!(
+            "Process:  {}\n",
+            i.process_chain
+                .iter()
+                .map(|p| clean(p))
+                .collect::<Vec<_>>()
+                .join(" < ")
+        ));
+    }
+    o.push_str(&format!(
+        "Host pattern for a remembered grant matches \"{}\" (e.g. \"ssh-sign *.example.org *\").\n",
+        clean(&i.command)
+    ));
+    o
+}
+
 /// Replaces control characters (terminal escape injection by an agent-supplied string).
 pub fn clean(s: &str) -> String {
     s.chars()
@@ -181,6 +222,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             grant,
             existing_grants,
             renders,
+            ssh,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -193,6 +235,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 ""
             };
             o.push_str(&format!("Item:     {}{acct}{rep}\n", clean(&name)));
+            if let Some(i) = ssh {
+                o.push_str(&ssh_lines(i));
+            }
             let m = st.mapping.as_ref().unwrap_or(mapping);
             o.push_str(&format!(
                 "Mapping:  {}{}\n",
@@ -203,7 +248,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     ""
                 }
             ));
-            if *mode == AccessMode::Reveal {
+            if ssh.is_some() {
+                o.push_str("Mode:     ssh signature (the private key never leaves the daemon)\n");
+            } else if *mode == AccessMode::Reveal {
                 o.push_str("Mode:     REVEAL - the agent receives the plain values!\n");
             } else {
                 o.push_str("Mode:     exec (values go into a child process)\n");
@@ -242,9 +289,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 o.push_str(&format!(
                     "Output:   {}   Command pattern: {}\n",
                     st.output,
-                    st.command_pattern
-                        .as_deref()
-                        .map_or_else(|| "(any command)".to_owned(), clean)
+                    st.command_pattern.as_deref().map_or_else(
+                        || {
+                            if ssh.is_some() {
+                                "(any host)".to_owned()
+                            } else {
+                                "(any command)".to_owned()
+                            }
+                        },
+                        clean
+                    )
                 ));
                 let extend_key = if existing_grants.is_empty() {
                     ""
@@ -1056,11 +1110,16 @@ fn edit_mapping(p: &PendingApproval, item: Option<&ListedItem>, st: &mut State) 
     let PendingKind::Access {
         mapping,
         item_display,
+        ssh,
         ..
     } = &p.kind
     else {
         return Ok(());
     };
+    if ssh.is_some() {
+        println!("The fields of an ssh signature request cannot be edited.");
+        return Ok(());
+    }
     let current = st.mapping.as_ref().unwrap_or(mapping);
     let prefix = item_display.clone().unwrap_or_default();
     let new = if let Some(li) = item {
@@ -1194,6 +1253,7 @@ mod tests {
                 grant: None,
                 existing_grants: vec![],
                 renders: vec![],
+                ssh: None,
             },
         }
     }

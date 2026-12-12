@@ -12,6 +12,9 @@ export class Store {
   inboxError = $state<string | null>(null);
   version = $state<DaemonVersionStatus | null>(null);
   error = $state<string | null>(null);
+  /** An ssh client asked for a key of a locked account (ADR 0012); shown as a dismissible banner. */
+  unlockNeeded = $state<{ account: string } | null>(null);
+  private unlockTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubs: Unsubscribe[] = [];
 
   constructor(private api: Api) {}
@@ -30,6 +33,8 @@ export class Store {
       await this.api.onEvent((ev) => {
         if (ev.type === 'audit') this.audit = [ev.event, ...this.audit].slice(0, 500);
         if (ev.type === 'inbox_changed') void this.loadInbox();
+        if (ev.type === 'unlock_needed') this.showUnlockNeeded(ev.account);
+        if (ev.type === 'lock_state_changed' && ev.status === 'unlocked' && this.unlockNeeded?.account === ev.account) this.unlockNeeded = null;
         // The inbox lives in a vault: it can only be listed once the inbox account is unlocked.
         if (ev.type === 'lock_state_changed') void this.loadInbox();
       }),
@@ -41,6 +46,12 @@ export class Store {
       await this.loadInbox();
       await this.loadVersion();
     }
+  }
+
+  showUnlockNeeded(account: string): void {
+    this.unlockNeeded = { account };
+    clearTimeout(this.unlockTimer);
+    this.unlockTimer = setTimeout(() => (this.unlockNeeded = null), 5 * 60_000);
   }
 
   /** Reloads the open inbox entries; on errors the list is kept and the error is exposed. */
@@ -70,6 +81,7 @@ export class Store {
   }
 
   stop(): void {
+    clearTimeout(this.unlockTimer);
     this.unsubs.forEach((u) => u());
     this.unsubs = [];
   }

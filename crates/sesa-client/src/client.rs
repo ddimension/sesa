@@ -904,6 +904,26 @@ impl Client {
         }
     }
 
+    /// State of the ssh-agent and its identities (approver).
+    pub async fn ssh_agent_info(&self) -> Result<SshAgentStatus> {
+        match self.call(Request::SshAgentInfo).await? {
+            Response::SshAgentInfo {
+                enabled,
+                running,
+                socket,
+                expose,
+                identities,
+            } => Ok(SshAgentStatus {
+                enabled,
+                running,
+                socket,
+                expose,
+                identities,
+            }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
     pub async fn scope_catalog(&self) -> Result<Vec<sesa_ipc::proto::CatalogAccount>> {
         match self.call(Request::ScopeCatalog).await? {
             Response::ScopeCatalog { accounts } => Ok(accounts),
@@ -1056,4 +1076,14 @@ impl Client {
         self.call_ok(Request::Subscribe).await?;
         Ok(rx)
     }
+}
+
+/// Answer of [`Client::ssh_agent_info`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SshAgentStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub socket: String,
+    pub expose: String,
+    pub identities: Vec<sesa_ipc::proto::SshIdentityInfo>,
 }

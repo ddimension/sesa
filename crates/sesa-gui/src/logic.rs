@@ -13,7 +13,7 @@ use sesa_core::duration::{GrantDuration, check_renew};
 use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::item_ref::ItemKey;
 use sesa_core::mapping::{EnvName, Mapping, MappingEntry, env_slug, suggest_mapping};
-use sesa_core::model::OutputMode;
+use sesa_core::model::{OutputMode, glob_match};
 use sesa_core::policy::ApprovalReason;
 use sesa_core::selector::FieldSelector;
 
@@ -120,6 +120,39 @@ impl DecideInput {
             .filter(|p| !p.is_empty());
         Ok(d)
     }
+}
+
+/// Re-validation of a decision on an ssh signature request (ADR 0012): the mapping is fixed
+/// (`SSH_SIGN=ssh.sign`) and must not be edited; a command pattern (host restriction) has to
+/// match the request's own `ssh.command`, otherwise the grant would never apply.
+pub fn check_ssh_decision(p: &PendingApproval, input: &DecideInput) -> Result<(), String> {
+    let PendingKind::Access {
+        ssh: Some(info), ..
+    } = &p.kind
+    else {
+        return Ok(());
+    };
+    if input
+        .mapping
+        .as_deref()
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Err("the fields of an ssh signature request cannot be edited".into());
+    }
+    if let Some(pat) = input
+        .command_pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !glob_match(pat, &info.command)
+    {
+        return Err(format!(
+            "the host pattern \"{}\" does not match this request (\"{}\")",
+            clean(pat),
+            clean(&info.command)
+        ));
+    }
+    Ok(())
 }
 
 /// Finds the vault item a pending access request refers to (same matching as `sesa approve`).
@@ -312,6 +345,19 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
     let agent = clean(&p.agent_name);
     match &p.kind {
         PendingKind::Access {
+            ssh: Some(info), ..
+        } => (
+            "sesa approval request".into(),
+            format!(
+                "{agent} wants to sign with the ssh key {}{}",
+                clean(&info.key_name),
+                info.host
+                    .as_deref()
+                    .map(|h| format!(" for {}", clean(h)))
+                    .unwrap_or_default()
+            ),
+        ),
+        PendingKind::Access {
             item, item_display, ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| item.to_string());
@@ -366,6 +412,18 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
             },
         ),
     }
+}
+
+/// Notification text for `Event::UnlockNeeded` (an ssh client asked for a key of a locked
+/// account); control characters are replaced.
+pub fn unlock_needed_text(account: &str) -> (String, String) {
+    (
+        "sesa: unlock needed".into(),
+        format!(
+            "An ssh client asked for a key of account {}",
+            clean(account)
+        ),
+    )
 }
 
 /// Replaces control characters in agent-supplied strings.
@@ -479,8 +537,30 @@ mod tests {
                 grant: None,
                 existing_grants: vec![],
                 renders: vec![],
+                ssh: None,
             },
         }
+    }
+
+    fn ssh_pending() -> PendingApproval {
+        let mut p = pending(ApprovalReason::NoGrant);
+        if let PendingKind::Access { ssh, mapping, .. } = &mut p.kind {
+            *mapping = "SSH_SIGN=ssh.sign".parse().unwrap();
+            *ssh = Some(Box::new(sesa_client::proto::SshSignInfo {
+                key_name: "deploy\x1bkey".into(),
+                fingerprint: "SHA256:abc".into(),
+                key_type: "ssh-ed25519".into(),
+                host: Some("host.example".into()),
+                host_key: Some("SHA256:hk".into()),
+                forwarded: Some(false),
+                data_kind: "ssh_userauth".into(),
+                user: Some("root".into()),
+                namespace: None,
+                process_chain: vec![],
+                command: "ssh-sign host.example SHA256:hk".into(),
+            }));
+        }
+        p
     }
 
     fn input(approve: bool) -> DecideInput {
@@ -548,6 +628,44 @@ mod tests {
 
         let d = input(false).into_params().unwrap();
         assert!(!d.approve && d.mapping.is_none() && d.output_mode.is_none());
+    }
+
+    #[test]
+    fn ssh_decisions_are_revalidated() {
+        let p = ssh_pending();
+        let mut i = input(true);
+        i.command_pattern = None;
+        assert!(check_ssh_decision(&p, &i).is_ok());
+        for ok in [
+            "ssh-sign host.example *",
+            "ssh-sign * SHA256:hk",
+            " ssh-sign * * ",
+        ] {
+            i.command_pattern = Some(ok.into());
+            assert!(check_ssh_decision(&p, &i).is_ok(), "{ok}");
+        }
+        for bad in ["ssh-sign other.example *", "ssh-sign * SHA256:zz", "psql *"] {
+            i.command_pattern = Some(bad.into());
+            assert!(check_ssh_decision(&p, &i).is_err(), "{bad}");
+        }
+        i.command_pattern = None;
+        i.mapping = Some("X=password".into());
+        assert!(check_ssh_decision(&p, &i).is_err());
+        i.mapping = Some("  ".into());
+        assert!(check_ssh_decision(&p, &i).is_ok());
+        // Other requests are not affected.
+        i.mapping = Some("X=password".into());
+        i.command_pattern = Some("psql *".into());
+        assert!(check_ssh_decision(&pending(ApprovalReason::NoGrant), &i).is_ok());
+        // Texts: control characters are replaced.
+        assert_eq!(
+            notification_text(&p).1,
+            "ag?[2Jent wants to sign with the ssh key deploy?key for host.example"
+        );
+        assert_eq!(
+            unlock_needed_text("al\x07ice").1,
+            "An ssh client asked for a key of account al?ice"
+        );
     }
 
     #[test]

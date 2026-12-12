@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, targets } from './grants';
+import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, isSshGrant, targets } from './grants';
 import type { AgentInfo, Grant } from './types';
 
 const g = (id: string, agent: string, status: Grant['status'], name: string): Grant => ({
@@ -68,5 +68,14 @@ describe('exec grants', () => {
     expect(r.targets).toBe('');
     expect(r.account).toBe('');
     expect(grantRows([g('s1', 'a1', 'active', 'x')], agents)[0].exec).toBe(false);
+  });
+});
+
+describe('ssh grants', () => {
+  it('recognises ssh.sign mappings and shows them as such', () => {
+    expect(isSshGrant('SSH_SIGN=ssh.sign')).toBe(true);
+    expect(isSshGrant('A=username,B=field:key')).toBe(false);
+    const gr = { ...g('s', 'a1', 'active', 'deploy key'), mapping: 'SSH_SIGN=ssh.sign', command_pattern: 'ssh-sign host.example *' };
+    expect(grantRows([gr], [])[0].targets).toBe('ssh.sign');
   });
 });

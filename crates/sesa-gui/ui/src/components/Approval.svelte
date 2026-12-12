@@ -11,6 +11,7 @@
   import PickPanel from './PickPanel.svelte';
   import { DEFAULT_DURATION, DURATIONS, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
+  import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
   import { type PatternChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
   import { OUTPUT_MODES, anchorLabel, clean, ts, whyText } from '../lib/format';
   import type { OutputMode } from '../lib/types';
@@ -35,6 +36,8 @@
   let repromptName = $state('');
   let confirmReveal = $state(false);
   let showEditor = $state(false);
+  // ssh signature requests: host restriction of a remembered approval
+  let sshLimit = $state<SshLimit>('any');
   // item-less / multi-part requests
   let items = $state<ListedItem[]>([]);
   let accounts = $state<AccountStatus[]>([]);
@@ -70,13 +73,17 @@
   // A capture run is remembered (exec grant) with any duration but `once`.
   const remembering = $derived(capture !== null && duration !== 'once');
   const renewing = $derived(access?.why === 'lease_expired');
-  const reveal = $derived(req?.mode === 'reveal');
+  // ssh signature requests (ADR 0012): fixed fields (`ssh.sign`), nothing to edit, nothing revealed
+  const ssh = $derived(access?.ssh ?? null);
+  // a remembered ssh approval (any duration but `once`) can be limited to a host
+  const rememberingSsh = $derived(ssh !== null && !renewing && duration !== 'once');
+  const reveal = $derived(req?.mode === 'reveal' && !ssh);
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
   const grantish = $derived((access !== null && !renewing) || pick !== null || multi !== null);
   const pickTargets = $derived(pick?.targets ?? multi?.pick_targets ?? []);
   const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
   const existing = $derived(access?.existing_grants ?? []);
-  const extending = $derived(access !== null && !renewing && extendMode === 'extend' && extendId !== '');
+  const extending = $derived(access !== null && !ssh && !renewing && extendMode === 'extend' && extendId !== '');
   const extendGrant = $derived(existing.find((g) => g.grant_id === extendId));
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
@@ -106,6 +113,7 @@
     repromptName = '';
     confirmReveal = false;
     showEditor = false;
+    sshLimit = p?.kind.type === 'access' && p.kind.ssh ? defaultLimit(p.kind.ssh) : 'any';
     groups = [];
     typedNames = {};
     items = [];
@@ -187,13 +195,13 @@
     }
     if (grantish) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
-      if (patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+      if (!ssh && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
     }
     if (capture) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (remembering && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
     }
-    if (access && !renewing) {
+    if (access && !renewing && !ssh) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
       if (ctx?.reprompt && repromptName !== ctx.item?.item.name) out.push('reprompt');
@@ -220,8 +228,8 @@
         ? {
             duration,
             confirm_unlimited: confirmUnlimited,
-            output_mode: outputMode,
-            command_pattern: resolvePattern(patternChoice, req?.command, customPattern),
+            output_mode: ssh ? undefined : outputMode,
+            command_pattern: ssh ? (rememberingSsh ? sshPattern(sshLimit, ssh) : undefined) : resolvePattern(patternChoice, req?.command, customPattern),
             reprompt_name: access && ctx?.reprompt ? repromptName : undefined,
             reprompt_names: rpNames.length > 0 ? rpNames : undefined,
             extend_grant: extending ? extendId : undefined,
@@ -241,7 +249,7 @@
     error = null;
     try {
       let mapping: string | undefined;
-      if (access && !renewing && edited) mapping = await api.mappingBuild(toEntries(rows));
+      if (access && !renewing && !ssh && edited) mapping = await api.mappingBuild(toEntries(rows));
       const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
       await api.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
@@ -299,7 +307,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -317,7 +325,38 @@
         <dl>
           <dt>Agent</dt>
           <dd><strong>{clean(current.agent_name)}</strong></dd>
-          {#if access}
+          {#if access && ssh}
+            <dt>SSH key</dt>
+            <dd>
+              <strong>{clean(ssh.key_name)}</strong>
+              {#if ctx?.item}<span class="muted">[account {ctx.item.account}]</span>{/if}
+              {#if ctx?.reprompt}<span class="tag">master password re-prompt item</span>{/if}
+            </dd>
+            <dt>Key type</dt>
+            <dd class="mono">{clean(ssh.key_type)}</dd>
+            <dt>Fingerprint</dt>
+            <dd class="mono">{clean(ssh.fingerprint)}</dd>
+            <dt>Signs</dt>
+            <dd><strong>{signText(ssh)}</strong></dd>
+            <dt>Destination</dt>
+            <dd>
+              <span class:unknown={!ssh.host && !ssh.host_key}>{hostText(ssh)}</span>
+              {#if ssh.host_key}<div class="mono muted">host key {clean(ssh.host_key)}</div>{/if}
+            </dd>
+            {#if ssh.forwarded}
+              <dd class="span notice forwarded" role="alert">
+                <strong>Agent forwarding (ssh -A):</strong> the signature is requested on behalf of a forwarded connection. Anyone with access to the remote host can use this key while the connection is open.
+              </dd>
+            {/if}
+            <dt>Process</dt>
+            <dd class="mono box">{#if (ssh.process_chain?.length ?? 0) > 0}{ssh.process_chain!.map(clean).join('\n ← ')}{:else}{anchorLabel(current.caller)}{/if}</dd>
+            <dt>Directory</dt>
+            <dd class="mono box">{clean(current.caller.cwd ?? 'unknown')}</dd>
+            {#if renewing}
+              <dt>Why asked</dt>
+              <dd>{whyText(access.why)}</dd>
+            {/if}
+          {:else if access}
             <dt>Item</dt>
             <dd>
               <strong>{clean(access.item_display ?? access.item)}</strong>
@@ -430,7 +469,7 @@
         <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups />
       {/if}
 
-      {#if access && !renewing && existing.length > 0}
+      {#if access && !ssh && !renewing && existing.length > 0}
         <fieldset class="card extend">
           <legend>Grant to create</legend>
           <label class="radio"><input type="radio" name="gmode" value="new" bind:group={extendMode} /> Create a new grant</label>
@@ -474,7 +513,7 @@
         </dl>
       </details>
 
-      {#if access && !renewing}
+      {#if access && !ssh && !renewing}
         <details class="card" bind:open={showEditor}>
           <summary>
             <span class="sum">Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
@@ -499,6 +538,14 @@
               {#each DURATIONS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
             </select>
           </div>
+          {#if ssh}
+            <div class="opt">
+              <label for="slim">Limit to <span class="muted">(remembered approvals)</span></label>
+              <select id="slim" bind:value={sshLimit} disabled={duration === 'once'}>
+                {#each availableLimits(ssh) as l (l)}<option value={l} title={limitLabel(l, ssh)}>{limitLabel(l, ssh)}</option>{/each}
+              </select>
+            </div>
+          {:else}
           <div class="opt">
             <label for="out">Output the agent may see</label>
             <select id="out" bind:value={outputMode}>
@@ -514,6 +561,7 @@
               <option value="custom">Custom pattern...</option>
             </select>
           </div>
+          {/if}
         {/if}
         {#if capture}
           <div class="opt">
@@ -536,7 +584,7 @@
           <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
         </div>
       </div>
-      {#if (grantish || remembering) && patternChoice === 'custom'}
+      {#if (grantish || remembering) && !ssh && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
           <input id="cp" type="text" bind:value={customPattern} placeholder="psql *  (* any text, ? one character)" />
@@ -605,6 +653,8 @@
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
   .tag { background: var(--warn-bg); color: var(--warn); border-radius: 4px; padding: 0 .4rem; font-size: .85rem; }
   .remote, .reveal { color: var(--danger); }
+  .unknown { color: var(--warn); }
+  .notice.forwarded { grid-column: 1 / -1; background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger); }
   .notice { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: .35rem .6rem; }
   .code { font-size: 1.4rem; letter-spacing: .2em; }
   .queue { display: flex; align-items: center; gap: .5rem; }
