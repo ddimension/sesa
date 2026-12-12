@@ -105,6 +105,10 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features
 
 Open: `cargo-deny`, `cargo-about`, `cargo audit` (not installed, phase 0).
 
+### CI (GitHub Actions)
+
+`.github/workflows/ci.yml` runs fmt, clippy (`-D warnings`), `scripts/test.sh`, the GUI frontend checks and the GUI Rust checks on every push to `main` and every pull request; `.github/workflows/release.yml` builds and publishes a prerelease on a `v*` tag. CI sets `SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa`, so `scripts/env.sh` works unchanged (no path below `/vol/release` is used); `scripts/build-gui.sh` (Docker) is not used there, the workflow calls npm and cargo directly. Tests that need the test environment are `#[ignore]`d and stay skipped. Details and the release procedure: [docs/release.md](release.md). `scripts/check-version.sh [TAG]` and `scripts/changelog-notes.sh VERSION` are the helpers the release workflow uses.
+
 ## Running the daemon (`sesad`)
 
 ```

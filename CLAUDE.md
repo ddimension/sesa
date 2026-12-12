@@ -6,7 +6,7 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 
 ## Storage rules
 
-- Code, docs, configuration, notes and test data live only in this folder (`this repository`).
+- Code, docs, configuration, notes and test data live only in this folder (this repository).
 - Exceptions:
   - Builds, build cache and release artifacts: `/vol/release/sesa` (`cache/target`, `cache/sccache`, `cache/pnpm-store`, `<version>/<platform>/`, symlink `latest`).
   - Installed binaries: `~/bin` (only via `scripts/install.sh`).

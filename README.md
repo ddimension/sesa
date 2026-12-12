@@ -76,6 +76,10 @@ Changes of `config.toml` that make a security setting weaker (`allow_reveal`, `c
 
 The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-approver-presence.md)): the sesa GUI is recognized by its executable; the CLI approver (`sesa decide`, `approve`, `grants`, ...) needs a presence check on a terminal (`sesa approver unlock`: PIN, master password, polkit, fingerprint), and `[approver] cli = false` disables it. An agent that reads `approver.key` or runs `sesa` without a terminal cannot approve; item browsing is GUI only (`sesa items`/`sesa pick` need an agent identity and show its search scope). Test setups use `[approver] cli_presence = "off"` (reported loudly).
 
+## Releases and CI
+
+GitHub Actions (private repository `ddimension/sesa`): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb` and `.AppImage`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Current version: 0.1.0.
+
 ## Documentation
 
 - [Concept](docs/concept.md)
@@ -90,6 +94,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 - [CLI reference](docs/cli.md)
 - [Roadmap](docs/roadmap.md) (current status and how to resume, open decisions, platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)
+- [Releases and CI](docs/release.md)
 - [Threat model](docs/security/threat-model.md)
 Items and grants can ask for a fresh confirmation on every use (`sesa items policy <item> --confirm always`, `--confirm-each-use`), and the inbox review can create new folders/collections while placing ([ADR 0020](docs/adr/0020-always-confirm-and-placement-targets.md)).
 

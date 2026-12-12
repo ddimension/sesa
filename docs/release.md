@@ -1,0 +1,56 @@
+# Releases and CI
+
+The repository is private (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-24.04` runners. No secrets are used: the workflows only need the automatic `GITHUB_TOKEN`, and the `bitwarden/sdk-internal` git dependency is public.
+
+## CI (`.github/workflows/ci.yml`)
+
+Runs on pushes to `main` and on pull requests (a newer run of the same ref cancels the older one).
+
+| Job | What it runs |
+|---|---|
+| `lint` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` |
+| `test` | `scripts/test.sh` (cargo-nextest from `taiki-e/install-action` plus doctests; GitLab template check) |
+| `gui` | `npm ci`, `svelte-check`, `vitest`, `vite build` in `crates/sesa-gui/ui`; then in `crates/sesa-gui` `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (Tauri Linux libraries installed with apt) |
+| `version` | `scripts/check-version.sh` (all version declarations agree); reports a missing CHANGELOG section as a notice only |
+
+Design notes:
+
+- The toolchain comes from `rust-toolchain.toml` (`rustup toolchain install`), so CI and local builds use the same compiler.
+- The scripts keep all build output below `$SESA_RELEASE_ROOT` (default `/vol/release/sesa`). CI sets `SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa` through `$GITHUB_ENV`, so `scripts/env.sh` and `scripts/test.sh` work unchanged; the target directories below it (`cache/target`, `cache/target-gui`) are cached with `Swatinem/rust-cache` (one shared key per job, saved only on `main`). The npm cache comes from `actions/setup-node`.
+- The GUI uses npm (`ui/package-lock.json`), not pnpm. CI calls cargo and npm directly instead of `scripts/build-gui.sh`, which builds in a Docker container (`contrib/build/Dockerfile.gui`, Debian trixie) for local use; the GitHub runner has the Tauri libraries from apt.
+- Tests that need the Vaultwarden/Keycloak test environment are `#[ignore = "needs the test environment ..."]` and therefore skipped by nextest and `cargo test` without any CI-specific switch (13 skipped, all in `crates/sesa-backend-sdk/tests/testenv.rs`, plus one benchmark). `scripts/e2e-testenv.sh` is not run in CI.
+- There is no `cargo-deny` job because the repository has no `deny.toml` yet.
+
+## Cutting a release
+
+1. Pick the version `X.Y.Z` and change it in all four places (they must agree; `scripts/check-version.sh` checks this):
+   - `Cargo.toml` (`[workspace.package] version`)
+   - `crates/sesa-gui/Cargo.toml`
+   - `crates/sesa-gui/tauri.conf.json`
+   - `crates/sesa-gui/ui/package.json` (and the two `version` entries at the top of `ui/package-lock.json`)
+2. Refresh the lock files: `source scripts/env.sh && cargo metadata --format-version 1 >/dev/null && (cd crates/sesa-gui && cargo metadata --format-version 1 >/dev/null)` (updates `Cargo.lock` and `crates/sesa-gui/Cargo.lock`).
+3. In `CHANGELOG.md` rename `## [Unreleased]` content into `## [X.Y.Z] - YYYY-MM-DD` and keep an empty `## [Unreleased]` above it. The section text becomes the release notes (`scripts/changelog-notes.sh X.Y.Z`).
+4. Run the local checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `scripts/test.sh`, `scripts/build-gui.sh --debug --ci`, `scripts/e2e-testenv.sh`.
+5. Commit, push to `main`, wait for CI to be green.
+6. Tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+## Release workflow (`.github/workflows/release.yml`)
+
+Triggered by a pushed tag `v*`. It fails in the first job unless the tag (without `v`) equals the workspace version and all other version declarations, and unless `CHANGELOG.md` has a non-empty section for it. Tags such as `v0.2.0-rc1` therefore only work if the declared version is `0.2.0-rc1`.
+
+| Job | Output |
+|---|---|
+| `verify` | version check, release notes from the CHANGELOG section |
+| `build-gnu` | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (`sesa`, `sesad`, `LICENSE`, `README.md`) built with `scripts/build.sh --release --no-static --ci`; needs the glibc of Ubuntu 24.04 (2.39) or newer |
+| `build-musl` | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz`, fully static, built with `scripts/build-static.sh --release --ci` in the Alpine container (the script fails if a binary is not static); runs on any Linux x86_64 and is what `sesa remote add` copies to remote hosts |
+| `build-gui` | `sesa-gui_X.Y.Z_amd64.deb` and `sesa-gui_X.Y.Z_amd64.AppImage` with `tauri build --config tauri.release.conf.json --bundles deb,appimage` (npm frontend build first). `tauri.release.conf.json` switches bundling on (it is off in `tauri.conf.json` for the plain `cargo build`) and names the binary and package `sesa-gui` so it cannot clash with the CLI `sesa` |
+| `sbom` | CycloneDX JSON bills of materials `sesa-X.Y.Z.cdx.json` (CLI), `sesad-X.Y.Z.cdx.json`, `sesa-gui-X.Y.Z.cdx.json` from `cargo-cyclonedx` |
+| `release` | `SHA256SUMS` over all assets; creates the GitHub Release as a **prerelease** with `gh release create` (or edits and re-uploads with `--clobber` if it exists, so a failed run can be re-run) |
+
+Only the `release` job has `permissions: contents: write`; all other jobs are read-only. The built binaries carry the short commit id in their version (`0.1.0+<id>`, `SESA_BUILD_ID`), like local builds.
+
+Check a downloaded release: `sha256sum -c SHA256SUMS --ignore-missing`.
+
+## Not verified locally
+
+The workflows cannot run outside GitHub. Locally verified: `actionlint` (v1.7.12) is clean, `scripts/check-version.sh` and `scripts/changelog-notes.sh`, the commands of the lint, test and GUI jobs, and the `cargo cyclonedx` invocation. Not run: the hosted-runner steps themselves (rust-cache paths, `taiki-e/install-action`, `tauri build` bundling for `.deb`/`.AppImage`, the Docker static build on a runner, `gh release create`). Expect to adjust them on the first runs.

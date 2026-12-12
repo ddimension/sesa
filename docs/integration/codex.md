@@ -16,6 +16,8 @@ args = ["mcp", "--token-file", "/home/me/.config/sesa/codex.token"]
 ```toml
 # ~/.codex/config.toml
 [mcp_servers.sesa]
+# "sesa" must be on the PATH of Codex; TOML does not expand "~", so use an absolute path
+# such as "/home/<user>/bin/sesa" if it is not.
 command = "sesa"
 args = ["mcp", "--agent", "auto"]
 ```
