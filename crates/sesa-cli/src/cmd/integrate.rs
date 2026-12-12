@@ -31,35 +31,47 @@ fn list_integrations() {
     println!("git         git credential helper (= `sesa git setup`)");
 }
 
-/// The managed Terraform file for `socket`.
-pub fn snippet(socket: &Path) -> String {
+/// The managed Terraform/OpenTofu file. It has no `address`: the provider takes `VAULT_ADDR`
+/// (set by `sesa run --vault-tcp`). The provider cannot use `unix://` (verified with
+/// OpenTofu 1.13.11 and hashicorp/vault 4.8, 5.0, 5.14).
+pub fn snippet() -> String {
     format!(
         r#"{MARK} (re-run it to update; do not put secrets here).
-# sesa serves a read-only Vault-compatible API on a Unix socket. Get the token with
-#   sesa run --vault -- terraform plan
-# which sets VAULT_ADDR and VAULT_TOKEN for that command only.
+# sesa serves a read-only Vault-compatible API on a Unix socket. The vault provider cannot use
+# it (`unix://` fails with "non-transport transport"), so run
+#   sesa run --vault-tcp -- tofu plan      (or terraform)
+# `sesa run` then opens a loopback bridge (127.0.0.1, random port) that lives only while the
+# command runs, and sets VAULT_ADDR and VAULT_TOKEN for that command only.
+terraform {{
+  required_providers {{
+    vault = {{
+      source  = "hashicorp/vault"
+      version = "~> 5.14"
+    }}
+  }}
+}}
+
 provider "vault" {{
-  address          = "unix://{socket}"
-  skip_child_token = true
+  skip_child_token = true # sesa does not create child tokens
 }}
 
 # Recommended: an ephemeral resource keeps the value out of the plan and the state
-# (Terraform >= 1.10, a vault provider version with ephemeral resources; check the
-# provider changelog). The path is sesa/data/<instance>/<account>/<scope>/<item name>.
+# (OpenTofu >= 1.11 or Terraform >= 1.10). The path is
+# sesa/data/<instance>/<account>/<scope>/<item name>. Use the value only where ephemeral
+# values are allowed (provider configuration, write-only arguments, provisioner environment).
 #
 # ephemeral "vault_kv_secret_v2" "example" {{
 #   mount = "sesa"
 #   name  = "home/alice/personal/my-item"
 # }}
 #
-# Data sources work too, but then the value is stored in the Terraform state:
+# Data sources work too, but then the value is stored in the state:
 #
 # data "vault_kv_secret_v2" "example" {{
 #   mount = "sesa"
 #   name  = "home/alice/personal/my-item"
 # }}
-"#,
-        socket = socket.display()
+"#
     )
 }
 
@@ -96,7 +108,7 @@ fn in_git_repo(dir: &Path) -> bool {
 
 fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
     let (enabled, sock, relay) = super::vault_cmd::endpoint(ctx)?;
-    let want = snippet(&sock);
+    let want = snippet();
     if a.print {
         print!("{want}");
         return Ok(EXIT_OK);
@@ -181,11 +193,16 @@ fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
 }
 
 fn usage(sock: &Path) {
-    println!("use:   sesa run --vault -- terraform plan");
+    println!(
+        "use:   sesa run --vault-tcp -- terraform plan   (or tofu; ephemeral loopback bridge)"
+    );
     println!(
         "note:  data sources store the values in the Terraform state; prefer ephemeral resources"
     );
-    println!("addr:  unix://{}", sock.display());
+    println!(
+        "note:  the vault provider cannot use unix://{}; the bridge forwards 127.0.0.1 to it",
+        sock.display()
+    );
 }
 
 #[cfg(test)]
@@ -193,10 +210,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snippet_has_socket_and_no_token() {
-        let s = snippet(Path::new("/run/user/1000/sesa/vault.sock"));
+    fn snippet_has_no_address_and_no_token() {
+        let s = snippet();
         assert!(s.starts_with(MARK));
-        assert!(s.contains(r#"address          = "unix:///run/user/1000/sesa/vault.sock""#));
+        assert!(!s.contains("address"));
+        assert!(s.contains(r#"version = "~> 5.14""#));
         assert!(s.contains("skip_child_token = true"));
         assert!(!s.contains("\n  token"));
     }

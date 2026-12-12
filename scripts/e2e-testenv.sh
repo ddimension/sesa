@@ -56,7 +56,14 @@ for l in sys.stdin:
   if [ -n "$STATIC_DIR" ] && docker ps --format '{{.Names}}' | grep -qx sesa-testenv-sshd; then
     REMOTE_ENV=(-e SESA_E2E_REMOTE=1 -v "$STATIC_DIR:/static:ro")
   fi
-  exec docker run --rm --network host "${RELAY_ENV[@]}" "${REMOTE_ENV[@]}" \
+  # OpenTofu (H4a: the vault provider check): the host binary (static Go) and a read-only copy source of
+  # the provider plugin cache; without tofu the check is skipped.
+  TOFU_ENV=()
+  if command -v tofu >/dev/null 2>&1; then
+    mkdir -p "$SESA_RELEASE_ROOT/cache/tofu-plugins"
+    TOFU_ENV=(-v "$(command -v tofu):/usr/local/bin/tofu:ro" -v "$SESA_RELEASE_ROOT/cache/tofu-plugins:/tofu-plugins-ro:ro")
+  fi
+  exec docker run --rm --network host "${RELAY_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
@@ -776,8 +783,87 @@ e2e_vault() {
   check "vault api: child token creation is refused (403)" bash -c "grep -q '403' '$W/vault3.out'"
   check "vault api: audit has vault_api_read (outcome=read), no value" bash -c "'$SESA' log -n 100 | grep vault_api_read | grep -q 'outcome=read' && ! '$SESA' log -n 200 | grep -q '$SSH_PW'"
   check "vault api: the status report counts the read" bash -c "'$SESA' status --json | tr -d ' \n' | grep -q '\"vault_api\":[1-9]'"
-  check "vault api: sesa integrate terraform --print shows the provider with the socket" bash -c "'$SESA' integrate terraform --print | grep -q 'address .*unix://$VS'"
+  check "vault api: sesa integrate terraform --print shows the provider (no address, pinned version)" bash -c "'$SESA' integrate terraform --print | grep -q 'skip_child_token' && '$SESA' integrate terraform --print | grep -q '~> 5.14' && ! '$SESA' integrate terraform --print | grep -q 'address *='"
   mkdir -p "$W/tf" && check "vault api: sesa integrate terraform --yes writes the managed file (idempotent)" bash -c "cd '$W/tf' && '$SESA' integrate terraform --yes >/dev/null && grep -q skip_child_token sesa_vault.tf && '$SESA' integrate terraform --yes | grep -q 'up to date'"
+}
+# OpenTofu with the hashicorp/vault provider against the Vault API (H4a). The provider cannot use
+# `unix://` ("non-transport transport", verified with provider 4.8/5.0/5.14), so this runs through the
+# ephemeral loopback bridge of `sesa run --vault-tcp` (no daemon TCP listener). Proof without printing the value: an
+# ephemeral resource is used in a provisioner environment; the shell compares sha256 against a
+# variable and prints only "proof-ok". The state must not contain the dummy value; the data-source
+# variant must (documented warning). State files are removed right after the check.
+tofu_dump() { # diagnostics on failure (value masked)
+  local f; for f in "$@"; do [ -f "$f" ] && { echo "--- $f"; tail -c 2500 "$f" | sed "s/$SSH_PW/<dummy>/g"; }; done
+}
+e2e_vault_tofu() {
+  command -v tofu >/dev/null 2>&1 || { skip "vault api: tofu not available"; return 0; }
+  local T="$W/tf" D="$W/tf-data" exp TOFU_FAILS0=$FAILS
+  exp="$(printf %s "$SSH_PW" | sha256sum | cut -d' ' -f1)"
+  mkdir -p "$W/plugcache" "$D" "$T"
+  [ -d /tofu-plugins-ro ] && cp -a /tofu-plugins-ro/. "$W/plugcache/" 2>/dev/null
+  # Offline, deterministic init: the copied plugin cache is a filesystem mirror for hashicorp/vault.
+  cat >"$W/tofurc" <<RC
+provider_installation {
+  filesystem_mirror {
+    path    = "$W/plugcache"
+    include = ["registry.opentofu.org/hashicorp/vault"]
+  }
+  direct {
+    exclude = ["registry.opentofu.org/hashicorp/vault"]
+  }
+}
+RC
+  export TF_CLI_CONFIG_FILE="$W/tofurc" TF_IN_AUTOMATION=1 TF_INPUT=0 CHECKPOINT_DISABLE=1 TF_VAR_expect_sha256="$exp"
+  cat >"$T/proof.tf" <<'TF'
+variable "expect_sha256" {
+  type = string
+}
+ephemeral "vault_kv_secret_v2" "item" {
+  mount = "sesa"
+  name  = "vw-sso/alice/personal/testenv-ssh"
+}
+resource "terraform_data" "proof" {
+  provisioner "local-exec" {
+    command = "test \"$(printf %s \"$PW\" | sha256sum | cut -d' ' -f1)\" = \"$EXPECT\" && echo proof-ok"
+    environment = {
+      PW     = ephemeral.vault_kv_secret_v2.item.data["password"]
+      EXPECT = var.expect_sha256
+    }
+  }
+}
+TF
+  [ -f "$T/sesa_vault.tf" ] || ( cd "$T" && "$SESA" integrate terraform --yes >/dev/null )
+  cp "$T/sesa_vault.tf" "$D/sesa_vault.tf"
+  cat >"$D/data.tf" <<'TF'
+data "vault_kv_secret_v2" "item" {
+  mount = "sesa"
+  name  = "vw-sso/alice/personal/testenv-ssh"
+}
+output "length" {
+  sensitive = true
+  value     = length(data.vault_kv_secret_v2.item.data["password"])
+}
+TF
+  # The earlier checks left a grant for this item: revoke it so that the tofu read needs an approval.
+  for g in $("$SESA" grants 2>/dev/null | awk '/testenv-ssh/ && !/testenv-ssh-key/{print $1}'); do "$SESA" revoke "$g" >/dev/null 2>&1; done
+  local R="$SESA run --vault-tcp --agent e2e-agent --"
+  check "tofu: init downloads/uses hashicorp/vault ~> 5.14 (through sesa run --vault-tcp)" bash -c "cd '$T' && $R tofu init -no-color >'$W/tofu-init.out' 2>&1 && grep -q 'hashicorp/vault' '$W/tofu-init.out'"
+  ( cd "$T" && $R tofu plan -no-color >"$W/tofu-plan.out" 2>"$W/tofu-plan.err" ) &
+  local tp=$!
+  check "tofu: the ephemeral read needs an approval (helper vault, attributed to the sesa run process)" bash -c "$(declare -f approve_capture); SESA='$SESA'; approve_capture '$W/tofu-pending.json' && j=\$(tr -d ' \n' <'$W/tofu-pending.json') && echo \"\$j\" | grep -q '\"helper\":\"vault\"' && echo \"\$j\" | grep -q 'testenv-ssh' && echo \"\$j\" | grep -q '/sesa' && ! echo \"\$j\" | grep -q 'process unknown'"
+  wait "$tp"; local prc=$?
+  check "tofu: plan succeeds with the ephemeral resource" bash -c "[ $prc -eq 0 ] && grep -q 'Plan: 1 to add' '$W/tofu-plan.out'"
+  ( cd "$T" && $R tofu apply -auto-approve -no-color >"$W/tofu-apply.out" 2>"$W/tofu-apply.err" ); local arc=$?
+  check "tofu: apply succeeds and the provisioner proves the value arrived (sha256 matches)" bash -c "[ $arc -eq 0 ] && grep -q 'proof-ok' '$W/tofu-apply.out'"
+  check "tofu: the ephemeral value is not in stdout, stderr or the state" bash -c "cd '$T' && ! grep -rqF -- '$SSH_PW' '$W'/tofu-*.out '$W'/tofu-*.err terraform.tfstate* && [ -f terraform.tfstate ]"
+  ( cd "$D" && $R tofu init -no-color >"$W/tofu-d-init.out" 2>&1 && $R tofu apply -auto-approve -no-color >"$W/tofu-d-apply.out" 2>"$W/tofu-d-apply.err" ); local drc=$?
+  check "tofu: the data source works (deprecated warning is fine)" bash -c "[ $drc -eq 0 ] && grep -q 'Apply complete' '$W/tofu-d-apply.out'"
+  check "tofu: the data source DOES store the value in the state (documented warning); not in stdout/stderr" bash -c "grep -qF -- '$SSH_PW' '$D/terraform.tfstate' && ! grep -qF -- '$SSH_PW' '$W/tofu-d-apply.out' '$W/tofu-d-apply.err'"
+  if [ "$FAILS" -gt "${TOFU_FAILS0:-0}" ]; then tofu_dump "$W"/tofu-pending.json "$W"/tofu-init.out "$W"/tofu-plan.out "$W"/tofu-plan.err "$W"/tofu-apply.out "$W"/tofu-apply.err "$W"/tofu-d-init.out "$W"/tofu-d-apply.err; fi
+  rm -f "$D"/terraform.tfstate* "$T"/terraform.tfstate*
+  local bo; bo="$("$SESA" run --vault-tcp --agent e2e-agent -- sh -c 'echo "$VAULT_ADDR"' 2>/dev/null)"
+  check "tofu: the loopback bridge is gone after the command (127.0.0.1 only, random port)" bash -c "a='$bo'; case \"\$a\" in http://127.0.0.1:*) ;; *) exit 1;; esac; p=\${a##*:}; ! (exec 3<>/dev/tcp/127.0.0.1/\$p) 2>/dev/null"
+  check "tofu: audit shows vault_api_read for the agent, without the value" bash -c "'$SESA' log -n 300 | grep vault_api_read | grep 'testenv-ssh' | grep -q 'outcome=read' && ! '$SESA' log -n 300 | grep -qF -- '$SSH_PW'"
 }
 # ---------------- hub mode (H1a, ADR 0027) ----------------
 # A second daemon `sesad --hub` (own config/state/socket below $W/hub, account alice) opens the tunnel
@@ -1067,6 +1153,7 @@ EOS" >/dev/null 2>&1
   rssh "pkill -f '[s]esad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 e2e_vault
+e2e_vault_tofu
 if [ -n "${SESA_E2E_RELAY:-}" ] && have_sshpass; then e2e_relay; else skip "relay section (sshd test container or openssh-client missing)"; fi
 
 # ---------------- `sesa remote add|list|status|upgrade|remove` (R1b) ----------------

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use sesa_client::config_edit::ConfigFile;
 use sesa_client::proto::{Request, Response};
 
+use super::vault_bridge::Bridge;
 use crate::cli::{RunArgs, TokenArg, VaultCmd};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 
@@ -93,6 +94,9 @@ fn status(ctx: &Ctx) -> Res<u8> {
     );
     println!("socket:    {}", sock.display());
     println!("VAULT_ADDR=unix://{}", sock.display());
+    println!(
+        "tcp tools: `sesa run --vault-tcp -- CMD` bridges to 127.0.0.1 while the command runs"
+    );
     if enabled {
         println!("use:       sesa run --vault -- terraform plan");
     }
@@ -102,9 +106,26 @@ fn status(ctx: &Ctx) -> Res<u8> {
 /// `sesa run --vault -- CMD`: token only in the child's environment, revoked afterwards.
 pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
     let (token, _ttl, sock) = issue(ctx, None, &a.access.token).await?;
+    // --vault-tcp: an ephemeral loopback bridge that lives as long as the child.
+    let bridge = if a.vault_tcp {
+        match Bridge::start(sock.clone()).await {
+            Ok(b) => Some(b),
+            Err(e) => {
+                revoke(ctx, a, &token).await;
+                return Err(CliError::err(format!(
+                    "cannot open the loopback bridge: {e}"
+                )));
+            }
+        }
+    } else {
+        None
+    };
+    let addr = bridge
+        .as_ref()
+        .map_or_else(|| format!("unix://{}", sock.display()), Bridge::url);
     let mut cmd = tokio::process::Command::new(&a.command[0]);
     cmd.args(&a.command[1..])
-        .env("VAULT_ADDR", format!("unix://{}", sock.display()))
+        .env("VAULT_ADDR", addr)
         .env("VAULT_TOKEN", token.expose())
         .env(sesa_client::exec::ENV_RUN_DEPTH, "1");
     if std::env::var_os("VAULT_CLIENT_TIMEOUT").is_none() {
@@ -130,6 +151,9 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
             ));
         }
     };
+    if let Some(b) = bridge {
+        b.close().await;
+    }
     revoke(ctx, a, &token).await;
     Ok(status)
 }

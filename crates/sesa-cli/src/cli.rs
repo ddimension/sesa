@@ -1531,6 +1531,12 @@ pub struct RunArgs {
     /// the command's environment, revoked afterwards); no --item/--map. The output is NOT masked
     #[arg(long, conflicts_with_all = ["no_mask", "pty", "render", "file", "capture"])]
     pub vault: bool,
+    /// Implies --vault. For tools that cannot use a Unix socket (the Terraform/OpenTofu `vault`
+    /// provider): `sesa run` opens an ephemeral 127.0.0.1 listener on a random port that lives
+    /// only while the command runs and forwards to the Vault API socket; VAULT_ADDR is
+    /// http://127.0.0.1:PORT. The token is still required on every request
+    #[arg(long, conflicts_with_all = ["no_mask", "pty", "render", "file", "capture"])]
+    pub vault_tcp: bool,
     /// Allow `sshpass -p` (the password would be visible in the process list)
     #[arg(long)]
     pub allow_argv_secret: bool,

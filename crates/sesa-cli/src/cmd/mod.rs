@@ -22,6 +22,7 @@ mod server;
 mod share;
 mod ssh_agent;
 mod status;
+mod vault_bridge;
 mod vault_cmd;
 mod verify;
 
