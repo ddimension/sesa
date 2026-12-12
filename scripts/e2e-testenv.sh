@@ -956,7 +956,7 @@ TOML
     setsid /usr/sbin/sshd -f $D/sshd_config -E $D/sshd.log </dev/null >/dev/null 2>&1; sleep 1" >/dev/null 2>&1
   local FP; FP="$(rssh "ssh-keygen -lf $D/hostkey.pub" 2>/dev/null | awk '{print $2}')"
   check "hub: the gateway sshd answers on 18023 (host key fingerprint known)" bash -c "case '$FP' in SHA256:*) true;; *) false;; esac"
-  rssh "pkill -f '[s]esad --relay'; sleep 1; rm -rf $R/cfg/sesa/relays $R/cfg/sesa/agents $R/cfg/sesa/relay.key $R/state/sesa /tmp/sesa-sesa; mkdir -m 700 /tmp/sesa-sesa
+  rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; sleep 1; rm -rf $R/cfg/sesa/relays $R/cfg/sesa/agents $R/cfg/sesa/relay.key $R/state/sesa /tmp/sesa-sesa; mkdir -m 700 /tmp/sesa-sesa
     printf '[relay]\nhost = \"e2e-hub-gw\"\nvault_api = true\n' > $R/cfg/sesa/config.toml
     . $R/env.sh; setsid nohup $R/lib/ld-linux-x86-64.so.2 --library-path $R/lib $R/bin/sesad \"--relay\" >$R/hub-relay.log 2>&1 </dev/null &" >/dev/null 2>&1
 
@@ -1150,7 +1150,7 @@ EOS" >/dev/null 2>&1
   check "relay ssh-agent without the ssh forward: the agent answers FAILURE (ssh-add -L fails, no key)" bash -c "export SSHPASS='$SSH_PW'; ! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"SSH_AUTH_SOCK=$R/run/sesa/ssh-agent.sock ssh-add -L\" 2>&1 | grep -q 'ssh-ed25519\\|ssh-rsa'"
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
   e2e_hub
-  rssh "pkill -f '[s]esad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
+  rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 e2e_vault
 e2e_vault_tofu
@@ -1179,7 +1179,7 @@ Host e2e-box
     PubkeyAuthentication no
 EOC
   export SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force SESA_REMOTE_NO_BATCH=1 SESA_REMOTE_BIN_DIR=/static
-  rssh "pkill -f '[s]esad --relay'; rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
+  rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay' >/dev/null || break; sleep 0.5; done; rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
   flat() { tr -d ' \n' <"$1"; }
   radd() { "$SESA" --json remote add e2e-box --ssh-config "$CFG" --forward-dir "$FWD" "$@"; }
   c_dry() { radd --dry-run >"$W/radd-dry.json" && grep -q '"ssh_include"' "$W/radd-dry.json" && grep -q '"remote_config"' "$W/radd-dry.json" && [ ! -e "$MANAGED" ] && ! rssh 'test -e ~/.local/bin/sesad'; }
@@ -1235,7 +1235,7 @@ EOC
   check "remote upgrade --all: nothing to do" c_upgrade
   check "remote remove --uninstall: block, record and remote binaries gone" c_remove
   check "remote remove: the relay was revoked on the desktop" c_revoked
-  rssh "pkill -f '[s]esad --relay'; rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
+  rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
   unset SSH_ASKPASS SSH_ASKPASS_REQUIRE SESA_REMOTE_NO_BATCH SESA_REMOTE_BIN_DIR
 }
 if [ -n "${SESA_E2E_REMOTE:-}" ] && have_sshpass; then e2e_remote; else skip "remote add section (static binaries, sshd test container or openssh-client missing)"; fi
