@@ -164,10 +164,16 @@ impl Spec {
 /// The `--item` / `--map` / `--grant` tokens in command line order. Without a recorded order
 /// (programmatic parsing) the i-th `--map` follows the i-th `--item`.
 fn tokens(a: &AccessArgs) -> Vec<Tok> {
-    if a.order.len() == a.item.len() + a.map.len() + a.grant.len() && !a.order.is_empty() {
+    if a.order.len() == a.item.len() + a.map.len() + a.grant.len() + a.secret.len()
+        && !a.order.is_empty()
+    {
         return a.order.clone();
     }
     let mut v: Vec<Tok> = a.grant.iter().cloned().map(Tok::Grant).collect();
+    for sid in &a.secret {
+        v.push(Tok::Secret(sid.clone()));
+        v.extend(a.map.first().cloned().map(Tok::Map));
+    }
     for i in 0..a.item.len().max(a.map.len()) {
         v.extend(a.item.get(i).cloned().map(Tok::Item));
         v.extend(a.map.get(i).cloned().map(Tok::Map));
@@ -218,6 +224,13 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
             parts.push(PartSpec::Item { item, map });
             Ok(())
         }
+        Some((item, None)) if item.starts_with("secret:") => {
+            parts.push(PartSpec::Item {
+                item,
+                map: "SECRET".into(),
+            });
+            Ok(())
+        }
         Some((item, None)) => Err(CliError::err(format!(
             "--item {item} needs a --map (e.g. --map NAME=password) right after it"
         ))),
@@ -236,6 +249,13 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
             Tok::Item(i) => {
                 flush(&mut open, &mut parts)?;
                 open = Some((i, None));
+            }
+            Tok::Secret(id) => {
+                flush(&mut open, &mut parts)?;
+                let id = id.trim().strip_prefix("secret:").unwrap_or(id.trim());
+                id.parse::<sesa_core::ids::SecretId>()
+                    .map_err(|_| CliError::err("--secret needs a secret id (a UUID)"))?;
+                open = Some((format!("secret:{id}"), None));
             }
             Tok::Map(m) => match &mut open {
                 Some((_, slot @ None)) => *slot = Some(m),

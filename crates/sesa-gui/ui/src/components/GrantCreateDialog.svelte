@@ -1,0 +1,192 @@
+<script lang="ts">
+  // "New grant" (item chosen with the ItemPicker) and "Duplicate grant" (prefilled from an
+  // existing grant): both end in `create_grant`, a grant without an approval request.
+  import { untrack } from 'svelte';
+  import type { Api } from '../lib/api';
+  import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
+  import { OUTPUT_MODES, clean } from '../lib/format';
+  import { blankForm, createInput, differences, duplicateForm } from '../lib/grantCreate';
+  import { parseMapping } from '../lib/grantEdit';
+  import type { GrantRow } from '../lib/grants';
+  import { initRows, problems, toEntries, type Row } from '../lib/mapping';
+  import { pickableFields } from '../lib/tree';
+  import type { AccountStatus, AgentInfo, Grant, ListedItem, MapEntry } from '../lib/types';
+  import ItemPicker from './ItemPicker.svelte';
+  import MappingEditor from './MappingEditor.svelte';
+
+  let {
+    api,
+    agents,
+    source = null,
+    onclose,
+    oncreated,
+  }: { api: Api; agents: AgentInfo[]; source?: GrantRow | null; onclose: () => void; oncreated: (g: Grant) => void } = $props();
+
+  const orig = untrack(() => source?.grant ?? null);
+  let agentId = $state(untrack(() => orig?.agent_id ?? agents[0]?.id ?? ''));
+  let form = $state(orig ? duplicateForm(orig) : blankForm());
+  let confirmUnlimited = $state(false);
+  let items = $state<ListedItem[]>([]);
+  let accounts = $state<AccountStatus[]>([]);
+  let query = $state('');
+  let chosen = $state<ListedItem | null>(null);
+  let rows = $state<Row[]>([]);
+  let fieldsKnown = $state(false);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+
+  const itemRef = $derived(orig ? orig.item.item_ref : chosen ? chosen.item.id : '');
+  const itemName = $derived(orig ? source!.item : chosen ? chosen.item.name : '');
+  const errs = $derived(problems(rows));
+  const mappingText = $derived(fieldsKnown ? toEntries(rows).map((e) => `${e.target}=${e.selector}`).join(',') : form.mapping.trim());
+  const diff = $derived(orig ? differences(orig, { ...form, mapping: mappingText }) : []);
+  const canSave = $derived(
+    !busy && agentId !== '' && itemRef !== '' && mappingText !== '' && errs.size === 0 && form.reason.trim() !== '' && (!needsUnlimitedConfirm(form.duration) || confirmUnlimited),
+  );
+
+  async function loadFields(li: ListedItem, requested: ReturnType<typeof parseMapping>) {
+    const selectors = pickableFields(li.item.fields).map((f) => f.selector);
+    const suggested: MapEntry[] = await api.mappingSuggest(li.item.name, selectors).catch(() => []);
+    rows = initRows(selectors, requested, suggested.concat(requested));
+    fieldsKnown = true;
+  }
+
+  void (async () => {
+    try {
+      [items, accounts] = await Promise.all([api.listItems(), api.status()]);
+      if (orig) {
+        const id = orig.item.item_ref.split('/').pop();
+        const li = items.find((i) => i.item.id === id);
+        if (li) await loadFields(li, parseMapping(orig.mapping));
+      }
+    } catch (e) {
+      error = String(e);
+    }
+  })();
+
+  async function choose(li: ListedItem) {
+    chosen = li;
+    rows = [];
+    fieldsKnown = false;
+    await loadFields(li, []);
+  }
+
+  async function save() {
+    if (!canSave) return;
+    busy = true;
+    error = null;
+    try {
+      const mapping = fieldsKnown ? await api.mappingBuild(toEntries(rows)) : form.mapping;
+      oncreated(await api.createGrant(createInput(agentId, itemRef, { ...form, mapping })));
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Screenshot harness: `&pickitem` (mock only) chooses an item right away.
+  if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('pickitem') && !orig) {
+    setTimeout(() => {
+      const li = items.find((i) => i.item.name.startsWith('NetBox'));
+      if (li) void choose(li);
+    }, 400);
+  }
+
+  function reveal(node: HTMLElement) {
+    node.scrollIntoView({ block: 'nearest' });
+  }
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') onclose();
+  }
+</script>
+
+<div class="overlay" role="presentation">
+  <div class="modal create" role="dialog" aria-modal="true" aria-label={orig ? 'Duplicate grant' : 'New grant'} tabindex="-1" onkeydown={onKey}>
+    <h2>{orig ? 'Duplicate grant' : 'New grant'}</h2>
+    <p class="muted note">
+      {orig ? 'Creates an additional grant with the settings below; the original stays as it is.' : 'Creates a grant for an agent without an approval request.'}
+    </p>
+    <fieldset disabled={busy}>
+      <div class="field">
+        <label for="gc-agent">Agent</label>
+        <select id="gc-agent" bind:value={agentId}>
+          {#each agents as a (a.id)}<option value={a.id}>{clean(a.display_name)}</option>{/each}
+        </select>
+      </div>
+
+      <div class="field">
+        <span class="lbl">Item</span>
+        {#if orig || chosen}
+          <div class="chosen">
+            <strong>{clean(itemName)}</strong>{#if chosen} <span class="muted">[{chosen.account}]</span>{/if}
+            {#if !orig}<button type="button" class="small" onclick={() => { chosen = null; rows = []; fieldsKnown = false; }}>Change</button>{/if}
+          </div>
+        {:else}
+          <div class="treebox">
+            <ItemPicker {items} {accounts} bind:query showFields={false} onselect={(li) => void choose(li)} />
+          </div>
+        {/if}
+      </div>
+
+      {#if orig || chosen}
+        <div class="field">
+          <span class="lbl">Fields (mapping)</span>
+          {#if fieldsKnown && rows.length > 0}
+            <MappingEditor bind:rows />
+          {:else}
+            <input type="text" class="mono" aria-label="Mapping" bind:value={form.mapping} placeholder="TARGET=selector,..." />
+            <span class="muted">The item's fields are not available; the mapping is validated by the daemon.</span>
+          {/if}
+        </div>
+      {/if}
+
+      <div class="field">
+        <label for="gc-reason">Reason</label>
+        <input id="gc-reason" type="text" bind:value={form.reason} />
+      </div>
+      <div class="field">
+        <label for="gc-dur">Duration</label>
+        <select id="gc-dur" bind:value={form.duration}>
+          {#each DURATIONS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
+        </select>
+        {#if needsUnlimitedConfirm(form.duration)}
+          <label class="check warn"><input type="checkbox" bind:checked={confirmUnlimited} /> I confirm: unlimited access until revoked</label>
+        {/if}
+      </div>
+      <div class="field">
+        <label for="gc-out">Output the agent may see</label>
+        <select id="gc-out" bind:value={form.outputMode}>
+          {#each OUTPUT_MODES as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
+        </select>
+      </div>
+      <div class="field">
+        <label for="gc-pat">Allowed commands <span class="muted">(empty = any command)</span></label>
+        <input id="gc-pat" type="text" class="mono" bind:value={form.commandPattern} placeholder="psql *  (* any text, ? one character)" />
+      </div>
+      <div class="field">
+        <label for="gc-cwd">Working directory prefix <span class="muted">(empty = any)</span></label>
+        <input id="gc-cwd" type="text" class="mono" bind:value={form.cwdPrefix} />
+      </div>
+    </fieldset>
+
+    {#if orig && diff.length > 0}<p class="muted note">Differs from the original: {diff.join(', ')}.</p>{/if}
+    {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
+    <div class="actions">
+      <button type="button" onclick={onclose}>Cancel</button>
+      <button type="button" class="primary" onclick={save} disabled={!canSave}>{busy ? 'Creating…' : 'Create grant'}</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .create { width: min(44rem, 94vw); min-width: 0; }
+  .note { margin: 0 0 .5rem; font-size: .9rem; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .lbl { font-weight: 500; }
+  .chosen { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+  .treebox { max-height: 14rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; min-width: 0; }
+  .check { display: flex; gap: .5rem; align-items: center; }
+  .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
+  .field input[type='text'], .field select { width: 100%; }
+</style>

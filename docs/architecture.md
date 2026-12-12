@@ -41,6 +41,10 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 
 `VaultBackend`: `login(SSO+PKCE | API key | password+2FA)`, `unlock`, `lock`, `sync`, `watch`, `list(scope)`, `get(item_ref, selectors)`, `upsert_custom_field`, `remove_custom_field`, `capabilities`. For variants see [Vaultwarden backends](vaultwarden-backends.md).
 
+## Agent-created secrets (P2.7a)
+
+`sesa_core::secret` holds specs, limits, reserved names, TOTP validation and the `sesa_secret_id`/`sesa_inbox` parsers; `sesa_backend_sdk` generates values (Bitwarden SDK generator) and implements create/share/folder/permanent-delete; `sesad` keeps the secret index, creates the automatic grant, places and discards inbox entries and emits `inbox_changed`. The inbox is a folder in Vaultwarden, not local state. See [ADR 0009](adr/0009-agent-created-secrets-and-inbox.md) and [interfaces](design/interfaces.md).
+
 ## IPC and peer identification
 
 - Unix domain socket (Linux/macOS), named pipe (Windows).

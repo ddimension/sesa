@@ -43,7 +43,7 @@ for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2
 BASE="http://127.0.0.1:$PORT/index.html"
 
 PAGES=(approvals grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000)
@@ -78,6 +78,10 @@ for theme in light dark; do
     # grant edit dialog: plain, and with the server error of the mock API (empty username field)
     shot "dash-grants-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-1&theme=$theme"
     shot "dash-grants-edit-error-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-3&autosave&theme=$theme"
+    # new grant dialog (empty, and with an item chosen) and duplicate dialog
+    shot "dash-grants-new-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&theme=$theme"
+    shot "dash-grants-new-item-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&new&pickitem&theme=$theme"
+    shot "dash-grants-dup-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&dup=grant-1&theme=$theme"
   done
 done
 echo "Screenshots: $OUT"

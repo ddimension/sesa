@@ -15,6 +15,7 @@ pub mod hardening;
 pub mod login;
 pub mod mirror;
 pub mod multi;
+pub mod secrets;
 pub mod session_watch;
 pub mod store;
 pub mod sweeper;
@@ -109,6 +110,7 @@ pub struct Inner {
     config_path: Option<PathBuf>,
     pub(crate) state_dir: PathBuf,
     pub(crate) store: Store,
+    pub(crate) secrets: secrets::SecretIndex,
     pub(crate) audit: Audit,
     pub(crate) accounts: AccountManager,
     factory: Arc<dyn BackendFactory>,
@@ -182,6 +184,7 @@ impl Daemon {
             config_path: opts.config_path,
             state_dir: opts.state_dir,
             store,
+            secrets: secrets::SecretIndex::default(),
             audit,
             accounts: AccountManager::default(),
             factory: opts.factory,

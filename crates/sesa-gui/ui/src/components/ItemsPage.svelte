@@ -4,8 +4,9 @@
   import { addEmptyRow, addField, assign, emptyBuilder, isValid, problems, removeRow, rename, toEntries, type Builder } from '../lib/builder';
   import { onDaemonEvents } from '../lib/live';
   import { loadProfile, saveProfile, type Selection } from '../lib/pick';
-  import { buildTree, filterTree, pickableFields, fieldType, type TreeNode } from '../lib/tree';
+  import { pickableFields, fieldType } from '../lib/tree';
   import type { AccountStatus, ListedItem, MapEntry, PickOutput } from '../lib/types';
+  import ItemPicker from './ItemPicker.svelte';
   import LoginDialog from './LoginDialog.svelte';
 
   let { api }: { api: Api } = $props();
@@ -14,12 +15,8 @@
   let accounts = $state<AccountStatus[]>([]);
   let error = $state<string | null>(null);
   let query = $state('');
-  let open = $state(new Set<string>());
   let loginFor = $state<string | null>(null);
 
-  const tree = $derived(buildTree(items, accounts));
-  const shownTree = $derived(filterTree(tree, query));
-  const searching = $derived(query.trim() !== '');
 
   let sel = $state<Selection | null>(null);
   let builder = $state<Builder>(emptyBuilder());
@@ -72,14 +69,6 @@
     await select(li);
     builder = addField(builder, selector, suggested);
   }
-
-  function toggle(id: string) {
-    const n = new Set(open);
-    if (n.has(id)) n.delete(id);
-    else n.add(id);
-    open = n;
-  }
-  const isOpen = (id: string) => searching || open.has(id);
 
   // Preview texts from Rust (validated, canonical); stale answers are dropped.
   let seq = 0;
@@ -183,48 +172,16 @@
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
 <div class="split grow">
   <section class="pane" aria-label="Item tree">
-    <div class="toolbar">
-      <input type="search" placeholder="Search servers, accounts, items, fields…" aria-label="Search tree" bind:value={query} style="flex: 1" />
-      <button class="small" onclick={load}>Refresh</button>
-    </div>
-    {#snippet node(n: TreeNode, depth: number)}
-      <li>
-        <div class="row" style="padding-left: {depth * 1}rem">
-          {#if n.kind === 'field'}
-            <span class="spacer"></span>
-            <button
-              class="fieldbtn"
-              onclick={() => n.item && n.field && void clickField(n.item, n.field.selector)}
-              title="Click to add to the mapping"
-            >{n.label} <span class="muted">{n.note}</span></button>
-          {:else}
-            <button class="twisty" aria-expanded={isOpen(n.id)} aria-label="Toggle {n.label}" onclick={() => toggle(n.id)} disabled={n.children.length === 0}>
-              {n.children.length === 0 ? '·' : isOpen(n.id) ? '▾' : '▸'}
-            </button>
-            {#if n.kind === 'item' && n.item}
-              <button class="itembtn" class:active={sel?.itemId === n.item.item.id && sel?.account === n.item.account} onclick={() => n.item && select(n.item)}>{n.label}</button>
-              {#if n.item.item.reprompt}<span class="pill warn" title="Master password re-prompt required">re-prompt</span>{/if}
-            {:else}
-              <span class:muted={n.kind !== 'account'}>{n.label}</span>
-            {/if}
-            {#if n.kind === 'account'}
-              <span class="pill {n.status === 'unlocked' ? 'ok' : n.status === 'locked' ? 'warn' : 'bad'}">{n.note}</span>
-              {#if n.status !== 'unlocked' && n.account}
-                <button class="small primary" onclick={() => (loginFor = n.account!)}>Log in</button>
-              {/if}
-            {/if}
-          {/if}
-        </div>
-        {#if n.kind !== 'field' && isOpen(n.id) && n.children.length > 0}
-          <ul>{#each n.children as c (c.id)}{@render node(c, depth + 1)}{/each}</ul>
-        {/if}
-      </li>
-    {/snippet}
-    {#if shownTree.length === 0}
-      <p class="muted">{tree.length === 0 ? 'No accounts yet. Add one under Servers & Accounts.' : 'Nothing matches.'}</p>
-    {:else}
-      <ul class="tree">{#each shownTree as n (n.id)}{@render node(n, 0)}{/each}</ul>
-    {/if}
+    <ItemPicker
+      {items}
+      {accounts}
+      bind:query
+      selected={sel}
+      onselect={(li) => void select(li)}
+      onfield={(li, selector) => void clickField(li, selector)}
+      onlogin={(a) => (loginFor = a)}
+      onrefresh={load}
+    />
   </section>
 
   <section class="pane" aria-label="Mapping builder">
@@ -314,12 +271,6 @@
 <style>
   .split { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: .75rem; align-items: stretch; }
   .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: .6rem .8rem; min-width: 0; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  .row { display: flex; align-items: center; gap: .35rem; padding: .05rem 0; flex-wrap: wrap; min-width: 0; }
-  .twisty { border: 0; background: transparent; padding: 0 .25rem; width: 1.5rem; }
-  .spacer { width: 1.5rem; display: inline-block; }
-  .itembtn, .fieldbtn { border: 0; background: transparent; padding: .1rem .3rem; text-align: left; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-  .itembtn.active { font-weight: 600; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
   .chip { border-radius: 999px; padding: .15rem .6rem; cursor: grab; }
   .chip.used { opacity: .55; }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { outputLabel, accountOf, filterGrants, grantCounts, grantRows, targets } from './grants';
+import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, targets } from './grants';
 import type { AgentInfo, Grant } from './types';
 
 const g = (id: string, agent: string, status: Grant['status'], name: string): Grant => ({
@@ -48,5 +48,14 @@ describe('outputLabel', () => {
     expect(outputLabel('exit_code_only')).toBe('exit');
     expect(outputLabel('masked')).toBe('masked');
     expect(outputLabel('none')).toBe('none');
+  });
+});
+
+describe('groupRows', () => {
+  it('puts grants of one agent and item next to each other', () => {
+    const mk = (id: string, agent: string, ref: string) =>
+      ({ grant: { id, agent_id: agent, item: { item_ref: ref, display_name: ref } }, agent, item: ref }) as never;
+    const g = groupRows([mk('1', 'a', 'x'), mk('2', 'a', 'y'), mk('3', 'a', 'x'), mk('4', 'b', 'x')]);
+    expect(g.map((x) => x.rows.map((r) => r.grant.id))).toEqual([['1', '3'], ['2'], ['4']]);
   });
 });

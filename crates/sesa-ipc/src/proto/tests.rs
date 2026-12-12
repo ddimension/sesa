@@ -113,6 +113,7 @@ fn grant() -> Grant {
         status: GrantStatus::Active,
         output_mode: OutputMode::ExitCodeOnly,
         command_pattern: Some("npm *".into()),
+        secret_id: None,
     }
 }
 
@@ -259,6 +260,38 @@ fn requests() -> Vec<Request> {
         Request::ListItems { account: None },
         Request::AuditTail { n: 50 },
         Request::Subscribe,
+        Request::CreateSecret {
+            target: sesa_core::secret::SecretTarget::New {
+                item: sesa_core::secret::NewItemSpec {
+                    name: "sw1 admin".into(),
+                    kind: Default::default(),
+                    username: Some("admin".into()),
+                    uris: vec![],
+                    notes: None,
+                    fields: vec![],
+                    hints: Default::default(),
+                },
+                field: "password".into(),
+            },
+            generate: Some(sesa_core::secret::GenSpec::default()),
+            value: None,
+            captured: false,
+            purpose: "switch admin".into(),
+        },
+        Request::ListSecrets,
+        Request::InboxList,
+        Request::InboxPlace {
+            secret_id: sesa_core::ids::SecretId::new(),
+            placement: Placement {
+                org: Some("Ops".into()),
+                collections: vec!["Net".into()],
+                ..Default::default()
+            },
+        },
+        Request::InboxDiscard {
+            secret_id: sesa_core::ids::SecretId::new(),
+        },
+        Request::PlacementOptions { account: None },
     ]
 }
 
@@ -608,7 +641,14 @@ fn approver_only_classification() {
     for r in requests() {
         let agent_side = matches!(
             r.type_name(),
-            "access" | "wait_decision" | "renew" | "list_grants" | "pair_start" | "pair_wait"
+            "access"
+                | "wait_decision"
+                | "renew"
+                | "list_grants"
+                | "pair_start"
+                | "pair_wait"
+                | "create_secret"
+                | "list_secrets"
         );
         assert_eq!(r.is_approver_only(), !agent_side, "{}", r.type_name());
     }

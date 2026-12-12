@@ -237,12 +237,21 @@ impl Inner {
         &self,
         agent_id: AgentId,
         caller: &CallerContext,
-        a: AccessArgs,
+        mut a: AccessArgs,
         item: &str,
     ) -> Result<Prepared, Response> {
-        let input: ItemRefInput = item
-            .parse()
-            .map_err(|e| bad(format!("invalid item reference: {e}")))?;
+        let input: ItemRefInput = match sesa_core::secret::parse_secret_ref(item) {
+            // `secret:<id>`: resolved through the secret index (ADR 0009).
+            Some(Ok(sid)) => {
+                let (input, mapping) = self.resolve_secret_ref(sid, &a.mapping).await?;
+                a.mapping = mapping;
+                input
+            }
+            Some(Err(e)) => return Err(bad(e.0)),
+            None => item
+                .parse()
+                .map_err(|e| bad(format!("invalid item reference: {e}")))?,
+        };
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
         let mapping = Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
             .map_err(|e| bad(format!("invalid mapping: {e}")))?;
@@ -396,6 +405,13 @@ impl Inner {
         let Some(grant) = grant else {
             self.audit_denied(agent_id, caller, None, "unknown grant");
             return rejected(GrantRejection::UnknownGrant);
+        };
+        let grant = match self.refresh_secret_grant(grant).await {
+            Ok(g) => g,
+            Err(code) => {
+                self.audit_denied(agent_id, caller, None, code.as_str());
+                return rejected(code);
+            }
         };
         let entry = self.accounts.get(&grant.item.item_ref.account);
         let unlocked = match &entry {
@@ -715,6 +731,7 @@ impl Inner {
             status: GrantStatus::Active,
             output_mode: n.output_mode.unwrap_or_default(),
             command_pattern: pattern,
+            secret_id: None,
         };
         if let Err(e) = self.store.put_grant(&grant) {
             return internal(&e);

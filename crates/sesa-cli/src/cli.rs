@@ -54,6 +54,7 @@ fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
         ("item", Tok::Item as fn(String) -> Tok),
         ("map", Tok::Map),
         ("grant", Tok::Grant),
+        ("secret", Tok::Secret),
     ] {
         if let (Some(idx), Some(vals)) = (m.indices_of(id), m.get_many::<String>(id)) {
             v.extend(idx.zip(vals).map(|(i, val)| (i, mk(val.clone()))));
@@ -137,6 +138,181 @@ pub enum Command {
     MyGrants(TokenArg),
     /// Run the stdio MCP server for AI agents (values never reach the model)
     Mcp(McpArgs),
+    /// Create secrets that sesa generates (agent) and list them
+    #[command(subcommand)]
+    Secret(SecretCmd),
+
+    // ---- approver ----
+    /// Inbox of agent-created secrets: list, show, place, discard
+    #[command(subcommand)]
+    Inbox(InboxCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SecretCmd {
+    /// Create a new secret: sesa generates the value (it is never printed)
+    New(Box<SecretNewArgs>),
+    /// List the secrets of this agent (ids and status, no values)
+    List(TokenOnly),
+}
+
+#[derive(Args, Debug)]
+pub struct TokenOnly {
+    #[command(flatten)]
+    pub token: TokenArg,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum GenKind {
+    Password,
+    Passphrase,
+    Hex,
+    Base64,
+    Uuid,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum ItemTypeArg {
+    Login,
+    Note,
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("dest").required(true).args(["name", "existing"])))]
+pub struct SecretNewArgs {
+    /// Name of the NEW item
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Add/overwrite a field of this EXISTING item instead (name, UUID, vw:// reference or
+    /// secret:ID); the item is not changed until an approver places the entry
+    #[arg(long, value_name = "ITEM", conflicts_with_all = ["name", "type_", "username", "uri", "notes", "field", "bool_field"])]
+    pub existing: Option<String>,
+    /// Type of the new item
+    #[arg(long = "type", value_enum, default_value = "login")]
+    pub type_: ItemTypeArg,
+    #[arg(long)]
+    pub username: Option<String>,
+    /// URI of the new item, optionally `URL=match` (domain, host, starts_with, exact, regex,
+    /// never); repeatable
+    #[arg(long, value_name = "URL[=MATCH]")]
+    pub uri: Vec<String>,
+    #[arg(long)]
+    pub notes: Option<String>,
+    /// Non-secret text custom field NAME=VALUE; repeatable
+    #[arg(long = "field", value_name = "NAME=VALUE")]
+    pub field: Vec<String>,
+    /// Non-secret boolean custom field NAME=true|false; repeatable
+    #[arg(long = "bool", value_name = "NAME=true|false")]
+    pub bool_field: Vec<String>,
+    /// Field that receives the value: password, username, totp, notes or field:NAME
+    #[arg(long, value_name = "SELECTOR", default_value = "password")]
+    pub target_field: String,
+    /// What the secret is for (shown to the approver, recorded in the item)
+    #[arg(long, default_value = "")]
+    pub purpose: String,
+    /// Placement hint: account for the approver
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Placement hint: organization
+    #[arg(long)]
+    pub org: Option<String>,
+    /// Placement hint: collection (repeatable)
+    #[arg(long)]
+    pub collection: Vec<String>,
+    /// Placement hint: folder
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// Generator
+    #[arg(long = "gen", value_enum, default_value = "password")]
+    pub gen_kind: GenKind,
+    /// Password length (5-128, default 24)
+    #[arg(long)]
+    pub length: Option<u8>,
+    #[arg(long)]
+    pub no_lower: bool,
+    #[arg(long)]
+    pub no_upper: bool,
+    #[arg(long)]
+    pub no_digits: bool,
+    /// Include special characters (! @ # $ % ^ & *)
+    #[arg(long)]
+    pub symbols: bool,
+    /// Avoid ambiguous characters (I O l 0 1)
+    #[arg(long)]
+    pub avoid_ambiguous: bool,
+    /// Passphrase: number of words (3-20, default 5)
+    #[arg(long)]
+    pub words: Option<u8>,
+    #[arg(long)]
+    pub separator: Option<String>,
+    #[arg(long)]
+    pub capitalize: bool,
+    /// Passphrase: include a number
+    #[arg(long = "number")]
+    pub include_number: bool,
+    /// hex/base64: number of random bytes (8-1024, default 32)
+    #[arg(long)]
+    pub bytes: Option<u16>,
+    /// Use a value read from stdin instead of generating one (flagged "agent-supplied (seen by
+    /// model)"; discouraged)
+    #[arg(long)]
+    pub value_stdin: bool,
+    #[command(flatten)]
+    pub token: TokenArg,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum InboxCmd {
+    /// List the inbox entries (no values)
+    List,
+    /// Show one entry: proposal, hints, provenance
+    Show { secret_id: String },
+    /// Place an entry into the vault (new item: choose vault/org/collections/folder;
+    /// existing target: write the field)
+    Place(Box<InboxPlaceArgs>),
+    /// Permanently delete an entry and revoke its grants
+    Discard {
+        secret_id: String,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Args, Debug, Default)]
+pub struct InboxPlaceArgs {
+    pub secret_id: String,
+    /// Target account (default: the inbox account)
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Organization (name or id)
+    #[arg(long)]
+    pub org: Option<String>,
+    /// Collection of that organization (name or id); repeatable
+    #[arg(long)]
+    pub collection: Vec<String>,
+    /// Folder (name or id)
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// Create the folder if it does not exist
+    #[arg(long)]
+    pub create_folder: bool,
+    /// Personal vault, no folder (explicit default placement)
+    #[arg(long, conflicts_with_all = ["org", "collection"])]
+    pub personal: bool,
+    /// Final item name
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub username: Option<String>,
+    #[arg(long)]
+    pub notes: Option<String>,
+    /// Replace the URIs (`URL[=MATCH]`, repeatable)
+    #[arg(long, value_name = "URL[=MATCH]")]
+    pub uri: Vec<String>,
+    /// Set a non-secret text field NAME=VALUE (repeatable)
+    #[arg(long = "field", value_name = "NAME=VALUE")]
+    pub field: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -523,6 +699,8 @@ pub enum Tok {
     Item(String),
     Map(String),
     Grant(String),
+    /// `--secret ID`: like `--item secret:ID`.
+    Secret(String),
 }
 
 #[derive(Args, Debug)]
@@ -532,6 +710,10 @@ pub struct AccessArgs {
     /// --map
     #[arg(long)]
     pub item: Vec<String>,
+    /// A secret created by an agent (secret id, same as `--item secret:ID`); the following
+    /// --map is just the environment variable name (default SECRET). `sesa run` accepts several
+    #[arg(long, value_name = "SECRET_ID")]
+    pub secret: Vec<String>,
     /// Mapping, e.g. DB_USER=username,DB_PASS=password; without --item only the target names
     /// (DB_USER,DB_PASS or DB_PASS=password as a field hint). Binds to the preceding --item
     #[arg(long = "map")]
@@ -551,7 +733,7 @@ pub struct AccessArgs {
     pub reason: String,
     #[command(flatten)]
     pub token: TokenArg,
-    /// Command line order of --item/--map/--grant (filled by [`Cli::parse_ordered`]).
+    /// Command line order of --item/--map/--grant/--secret (filled by [`Cli::parse_ordered`]).
     #[arg(skip)]
     pub order: Vec<Tok>,
 }

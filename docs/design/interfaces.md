@@ -31,6 +31,8 @@ One instance per account; the daemon holds `Box<dyn VaultBackend>` (object safe 
 | `upsert_text_field`, `remove_field` | only names starting with `agent_` (else `Forbidden`); read-only items give `Forbidden` |
 | `subscribe()` | `broadcast::Receiver<BackendEvent>`: `ItemChanged`, `ItemDeleted`, `FullSyncRequired`, `LoggedOut`, `Locked` |
 
+P2.7a additions (all default to `Unsupported`; `Capabilities.create_items`): `meta_items()` (items with `sesa_secret_id`/`sesa_inbox`: raw field text, folder, org), `list_folders`, `create_folder(name)`, `list_orgs`, `list_collections` (with `writable`), `create_item(CreateItem)` (personal item; secret value, non-secret fields, meta fields, folder), `update_item(id, UpdateItem)`, `write_secret_field(id, selector, value)` (add/overwrite `password`/`username`/`totp`/`notes`/`field:<name>` hidden; replaced password or hidden value goes to the password history; reserved names `Forbidden`), `set_meta_field(id, name, Option<value>)` (`sesa_secret_id`/`sesa_inbox` text fields), `move_item(id, MoveItem{org?, collections, folder: None=unchanged\|Some(None)=no folder\|Some(Some(id))})` (org: SDK share, re-encrypts with the org key), `read_proposal(id)` (non-secret data as `NewItemSpec`), `delete_item_permanent(id)` (not trash). `read_fields` never returns `sesa_secret_id`/`sesa_inbox` (`FieldSelector::touches_agent_field` is true for them; `*` skips them).
+
 Errors: `NotUnlocked, NotFound` (item only)`, FieldUnavailable{field, reason: Missing|Empty}` (item exists, field absent or empty string; message never contains values)`, Ambiguous, Forbidden, Conflict, TwoFactorRequired, Auth, Network, RateLimited{retry_after}, Unsupported, Internal`.
 
 `ItemSummary.fields` (and `*` expansion) list only non-empty fields, so pickers and `suggest_mapping` offer usable fields only. `sesad` reports `FieldUnavailable` on access as `AccessDenied` with `field "<selector>" is empty|does not exist on item "<item name>"`. Before any approval, `sesad` checks every mapped selector against `ItemSummary.fields` and denies immediately with `field "<selector>" is empty or does not exist on item "<name>"`.
@@ -48,7 +50,7 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 
 | Request (`type`) | Role | Response |
 |---|---|---|
-| `access{item?, mapping, reason, mode, wait, command?, dry_run?, grant?, hint?}` (P2.6b: `grant` = access by handle: the daemon uses exactly that grant, `item`/`mapping` may be omitted; without `item` and `grant` the request is item-less: `mapping` lists targets (`DB_USER,DB_PASS=password`) and `hint` is a search string, the approver picks item and fields; `dry_run`, default false: full policy evaluation and approval, the grant is created/updated, but no value is read, no use counted, a `once` grant not consumed; answer `access_granted` with empty `values`; used by MCP `request_access`) | agent | `access_granted{grant_id, item_name?, values[(target, secret)], lease_expires_at, output_mode}` (`grant_id` is always set, also when an existing grant matched), `access_pending{request_id}`, `access_denied{reason}`, `grant_rejected{code, reason}` (handle access only; `code` = `unknown_grant\|revoked\|expired\|consumed\|lease_expired\|command_not_covered\|binding_mismatch`; the agent should call `request_access` again) |
+| `access{item?, mapping, reason, mode, wait, command?, dry_run?, grant?, hint?}` (P2.6b: `grant` = access by handle: the daemon uses exactly that grant, `item`/`mapping` may be omitted; without `item` and `grant` the request is item-less: `mapping` lists targets (`DB_USER,DB_PASS=password`) and `hint` is a search string, the approver picks item and fields; `dry_run`, default false: full policy evaluation and approval, the grant is created/updated, but no value is read, no use counted, a `once` grant not consumed; answer `access_granted` with empty `values`; used by MCP `request_access`) | agent | `access_granted{grant_id, item_name?, values[(target, secret)], lease_expires_at, output_mode}` (`grant_id` is always set, also when an existing grant matched), `access_pending{request_id}`, `access_denied{reason}`, `grant_rejected{code, reason}` (handle access only; `code` = `unknown_grant\|unknown_secret\|revoked\|expired\|consumed\|lease_expired\|command_not_covered\|binding_mismatch`; the agent should call `request_access` again) |
 | `wait_decision{request_id}` | agent | as `access` |
 | `renew` | agent | `renewed{lease_expires_at}` |
 | `list_grants` | agent | `grants{grants[GrantHandle]}` (no values; handle: `grant_id, item, item_name, targets, mapping, expires_at, once, status, output_mode, command_pattern, lease_expires_at`) |
@@ -68,8 +70,14 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 | `list_items{account?}` | approver | `items{items[{account, item: ItemSummary}]}` |
 | `audit_tail{n}` | approver | `audit{events}` |
 | `subscribe` | approver | `ok`, then pushed events |
+| `create_secret{target, generate?, value?, captured?, purpose}` (P2.7a, additive) | agent | `secret_created{secret_id, grant_id, selector, item_name, status: inbox\|placed, origin}`; exactly one of `generate` (`GenSpec`) or `value`; `target` = `new{item: NewItemSpec, field}` or `existing{item, field}` (`item` may be `secret:<id>`); `captured` (set by the client library) marks command output, a plain `value` is `agent-supplied`; no approval; errors: `bad_request` (validation, reserved names, limits, bad TOTP seed), `rate_limited` (open-entry cap), `locked` (inbox account), `not_found` |
+| `list_secrets` | agent | `secrets{secrets[SecretInfo]}`: own secrets (`secret_id, selector, account, item_id, item_name, status, origin, purpose, created, grant_id`), no values |
+| `inbox_list` | approver | `inbox{entries[InboxEntry]}`: `secret`, `kind: new\|existing`, `agent_id/agent_name`, `hints`, `target`/`target_item`/`target_field` (existing), `proposal` (non-secret `NewItemSpec`) |
+| `inbox_place{secret_id, placement}` | approver | `placed{account, item_id, item_name}`; `Placement{account?, org?, collections[], folder?, create_folder, edits: ItemEdits{name?, username?, notes?, uris?, set_fields[]}}` (names or ids; for an existing target only the confirmation matters) |
+| `inbox_discard{secret_id}` | approver | `ok` |
+| `placement_options{account?}` | approver | `placements{accounts[{account, folders, orgs, collections}]}`; collections: only those the user can write to |
 
-Any request may be answered with `error{code, message}`. Pushed events: `new_approval_request`, `approval_resolved{outcome}`, `grant_changed`, `lock_state_changed`, `audit`.
+Any request may be answered with `error{code, message}`. Pushed events: `new_approval_request`, `approval_resolved{outcome}`, `grant_changed`, `lock_state_changed`, `audit`, `inbox_changed` (P2.7a: entry added, placed or discarded; approvers refresh `inbox_list`).
 `item` (string) is an `ItemRefInput`, `mapping` (string) follows the mapping grammar below; the server parses and validates.
 
 ## Decision rules (`Policy::evaluate`)
@@ -135,6 +143,7 @@ See `docs/examples/config.toml`. Unknown keys are rejected.
 | `[[account]]` | `id` (alias `alias`), `instance`, `email`, `auth` = `sso`\|`password`\|`api_key` (default from instance), `default` |
 | `[policy]` | `max_grant_secs`, `allow_unlimited`, `require_reason`, `default_renew_secs`, `max_renew_secs`, `approval_timeout_secs`, `allow_reveal` |
 | `[mirror]` | `enabled` (true), `on_revoke` = `status`\|`remove`, `throttle_secs` (default: agent renew interval) |
+| `[inbox]` (P2.7a) | `account` (default: default account; must be a configured account; its PERSONAL vault holds the folder `sesa inbox`), `max_open_per_agent` (default 20) |
 | `[paths]` | `state_dir`, `socket` |
 
 Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/sesa/`, socket `$XDG_RUNTIME_DIR/sesa/sesad.sock` (fallback `<state>/run/sesad.sock`). Validation: unique ids, account to existing instance, `sso` auth needs `sso = true`, at most one default account, valid policy bounds.
@@ -161,6 +170,13 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - **Optional token hash (P2.2).** `Agent.token_hash` is `Option<TokenHash>` with `#[serde(default)]`: only bearer agents have a hash; key-paired (Ed25519) agents store none (the `agents.token_hash` column holds an empty string for them). Existing rows keep loading unchanged. The bearer handshake matches only agents with `auth = bearer_token` and `Some(hash)`; the hash is never part of `AgentInfo`.
 
 - **Project pairing (P2.4).** `Agent.project`/`agent_type` (`serde(default)`); policy returns `NeedApproval(BindingMismatch)` for a project agent whose caller cwd is outside the project; the grant mirror gets a `project:` line. MCP: tool `pair_project`, server-to-client `roots/list`.
+
+## Agent-created secrets (P2.7a, additive, protocol stays v2)
+
+- `Grant.secret_id: Option<SecretId>` (`#[serde(default)]`): set for the automatic grant of a created secret. On `access{grant}` the daemon re-resolves the secret through its index (`secret_id -> account, item, field`), repairs the grant's item reference/selector if the item was renamed or moved and answers `grant_rejected{unknown_secret}` when the `sesa_secret_id` line is gone.
+- `item = "secret:<id>"` in `access` (and parts, renders) is rewritten by the daemon to the current item; the mapping then lists targets only (`DB_PASS`), the selector comes from the secret. Without a covering grant the normal approval flow applies.
+- The index is built from `meta_items()` at unlock/sync and updated on `ItemChanged`/`ItemDeleted`/`FullSyncRequired`.
+- Config `[inbox]`, audit kinds `secret_created`, `secret_captured`, `secret_placed`, `secret_discarded` (names only), event `inbox_changed`. Formats: [grant-field-format.md](../grant-field-format.md). Decision: [ADR 0009](../adr/0009-agent-created-secrets-and-inbox.md).
 
 ## Multi-part requests, renders (P2.6c, additive, protocol stays v2)
 

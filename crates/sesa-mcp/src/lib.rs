@@ -1,4 +1,5 @@
-//! stdio MCP server (`sesa mcp`): `list_access`, `request_access`, `run_with_secrets`.
+#![recursion_limit = "512"]
+//! stdio MCP server (`sesa mcp`): `list_access`, `request_access`, `run_with_secrets`, `create_secret`.
 //!
 //! Minimal hand-written JSON-RPC 2.0 (newline-delimited) for `initialize`, `tools/list`,
 //! `tools/call` and `ping`. The server never puts secret values into any message: values only
@@ -38,7 +39,9 @@ Rules:
 10. If you do not know which item holds a secret, call request_access (or run_with_secrets) without item, with targets (the environment variable names you need) and a hint (what the item is about); the user picks the item and the fields and the result gives you the grant id and the item name.
 11. Several secrets for one command (e.g. an API token from one item and a password from another): pass them all in ONE run_with_secrets call: `grants` (several grant ids) and/or `items` ([{item, mapping}, ...]). Never nest run_with_secrets or `sesa run` inside another one; a nested call is refused.
 12. For config files that need secret values, use `files` ([{template, target}]): sesa renders the template (`{{ NAME }}`, filters `| json`, `| yaml`, `| shell`, `| url`) into a private temporary file and replaces `{{file:NAME}}` in the command by its path. Never write secrets into files yourself.
-13. For sshpass use `sshpass -e` (password from the SSHPASS environment variable, mapped via the grant/mapping); `sshpass -p` is refused because it exposes the password in the process list.";
+13. For sshpass use `sshpass -e` (password from the SSHPASS environment variable, mapped via the grant/mapping); `sshpass -p` is refused because it exposes the password in the process list.
+14. If you need a NEW secret (password, token, key), do not invent or pass a value: call create_secret, which makes sesa GENERATE it (the value never reaches you), or use `capture` in run_with_secrets when a command prints it (the output is stored and masked). Pass `value` only if there is no other way; it is flagged as seen by the model.
+15. A new secret lands in the user's sesa inbox and the user places it later (organization, collection, folder) or discards it. You can use it at once: remember only the secret_id and grant_id, address it as `secret` (`secret:<secret_id>`) in run_with_secrets / request_access, and never print the value. Reserved field names (agent_*, sesa_secret_id) cannot be set.";
 
 /// Where to find the daemon and the agent token.
 #[derive(Debug, Clone, Default)]

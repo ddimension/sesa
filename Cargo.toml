@@ -50,3 +50,4 @@ bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "e
 bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+bitwarden-generators = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }

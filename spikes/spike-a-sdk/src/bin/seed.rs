@@ -211,6 +211,29 @@ async fn seed_sso(env: &Env) -> Result<()> {
     let col = s["collections"].as_array().unwrap().iter().find(|c| c["organizationId"] == org_id.as_str()).cloned();
     let col_id = col.map(|c| c["id"].as_str().unwrap().to_string());
     println!("  collection (encrypted) id: {col_id:?}");
+    // second collection `lab` (P2.7a: placing into one of several collections)
+    {
+        use bitwarden_collections::collection::{Collection, CollectionType, CollectionView};
+        use bitwarden_collections::collection_client::CollectionsClient;
+        use bitwarden_core::FromClient;
+        let cc = CollectionsClient::from_client(&sdk);
+        let mut names = vec![];
+        for c in s["collections"].as_array().unwrap().iter().filter(|c| c["organizationId"] == org_id.as_str()) {
+            let m: bitwarden_api_api::models::CollectionDetailsResponseModel = serde_json::from_value(c.clone())?;
+            names.push(cc.decrypt(Collection::try_from(m)?)?.name);
+        }
+        if names.iter().any(|n| n == "lab") { println!("  collection lab exists"); } else {
+            let view = CollectionView {
+                id: None, organization_id: bitwarden_core::OrganizationId::new(org_id.parse()?), name: "lab".into(),
+                external_id: None, hide_passwords: false, read_only: false, manage: true,
+                r#type: CollectionType::SharedCollection, has_enabled_access_rule: None,
+            };
+            let enc = cc.encrypt(view)?;
+            let r = api_ok(&h, &tok, Method::POST, &format!("/organizations/{org_id}/collections"),
+                Some(&json!({"name": enc.name.to_string(), "groups": [], "users": [], "externalId": null}))).await?;
+            println!("  collection lab created: {}", r["id"]);
+        }
+    }
     let has_org_item = s["ciphers"].as_array().unwrap().iter().any(|c| c["organizationId"] == org_id.as_str());
     if !has_org_item {
         let v = view("Org-Login (test)", 1, json!({

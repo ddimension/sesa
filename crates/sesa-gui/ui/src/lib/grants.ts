@@ -1,5 +1,5 @@
 // Grants and agents table helpers.
-import type { AgentInfo, Grant } from './types';
+import type { AgentInfo, Grant, GrantHandle } from './types';
 
 /** Targets of a mapping string: `A=username,B=field:x` -> `A, B`. */
 export function targets(mapping: string): string {
@@ -74,4 +74,35 @@ export function grantCounts(grants: Grant[]): Map<string, number> {
 /** Short label for the narrow Output column (the full text goes into the tooltip). */
 export function outputLabel(mode: string): string {
   return mode === 'exit_code_only' ? 'exit' : mode;
+}
+
+export interface GrantGroup {
+  key: string;
+  agent: string;
+  item: string;
+  rows: GrantRow[];
+}
+
+/**
+ * Groups rows by agent + item (several grants on one item are adjacent, in order of the first
+ * occurrence); the original order is kept inside a group.
+ */
+export function groupRows(rows: GrantRow[]): GrantGroup[] {
+  const groups = new Map<string, GrantGroup>();
+  for (const r of rows) {
+    const key = `${r.grant.agent_id}\u0000${r.grant.item.item_ref}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, agent: r.agent, item: r.item, rows: [] };
+      groups.set(key, g);
+    }
+    g.rows.push(r);
+  }
+  return [...groups.values()];
+}
+
+/** One-line description of a grant handle (existing grant offered for "extend"). */
+export function handleText(h: GrantHandle): string {
+  const exp = h.once ? 'once' : h.expires_at === null ? 'unlimited' : `until ${new Date(h.expires_at).toLocaleString()}`;
+  return `${h.targets.join(', ')} · ${h.command_pattern ?? 'any command'} · ${outputLabel(h.output_mode)} · ${exp}`;
 }

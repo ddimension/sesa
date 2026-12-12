@@ -3,7 +3,7 @@
 // daemon. Selected by `VITE_SESA_MOCK` or `?mock` in the URL; no real secrets or hosts here.
 //
 // Query parameters: `view=approval|dashboard`, `kind=access|pairing|reveal|mismatch|notcovered|
-// renew|reprompt|login` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
+// renew|reprompt|pick|multi|extend|login` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
 import type { AccountInput, Api, Unsubscribe } from './api';
 import type {
   AccountStatus,
@@ -16,6 +16,7 @@ import type {
   CreateGrantInput,
   Grant,
   GrantChanges,
+  GrantHandle,
   ListedItem,
   PendingApproval,
   PendingKind,
@@ -23,7 +24,7 @@ import type {
   SettingsView,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -47,6 +48,21 @@ function caller(remote = false): CallerContext {
   };
 }
 
+const AGENT_ID = '0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10';
+const HANDLES: GrantHandle[] = ['psql *', null, 'pg_dump --schema-only *'].map((pat, i) => ({
+  grant_id: `grant-${i}0aa7c2e-0000-4000-8000-000000000000`,
+  item: 'vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
+  item_name: LONG_NAME,
+  targets: ['PGUSER', 'PGPASSWORD', 'PGHOST'],
+  mapping: 'PGUSER=username,PGPASSWORD=password,PGHOST=field:db_host_primary_eu_central',
+  expires_at: i === 1 ? null : '2026-12-11T08:00:00Z',
+  once: false,
+  status: 'active',
+  output_mode: i === 2 ? 'exit_code_only' : 'masked',
+  command_pattern: pat,
+}));
+HANDLES[1].grant_id = 'grant-1';
+
 function pending(kind: MockKind): PendingApproval {
   const base = {
     id: `req-${kind}`,
@@ -55,11 +71,43 @@ function pending(kind: MockKind): PendingApproval {
     created_at: '2026-12-10T09:00:00Z',
     expires_at: '2026-12-10T09:05:00Z',
   };
+  if (kind === 'pick') {
+    const k: PendingKind = {
+      type: 'pick_item',
+      agent_id: AGENT_ID,
+      targets: [{ target: 'NETBOX_USER' }, { target: 'NETBOX_TOKEN', selector: 'field:token' }],
+      hint: 'netbox',
+      reason: 'Sync the device inventory from NetBox into the monitoring system',
+      mode: 'exec',
+      command: 'netboxctl sync --all --config {{file:netboxctl.conf}}',
+      needs_item_pick: true,
+      renders: ['netboxctl.conf', 'netbox-ca-bundle-with-a-rather-long-template-name.pem'],
+    };
+    return { ...base, kind: k };
+  }
+  if (kind === 'multi') {
+    const k: PendingKind = {
+      type: 'multi',
+      agent_id: AGENT_ID,
+      parts: [
+        { item: 'vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10', item_display: LONG_NAME, mapping: 'PGUSER=username,PGPASSWORD=password', grant: 'grant-0', why: null },
+        { item: 'Core switch', item_display: 'Core switch', mapping: 'SW_PASS=password', why: 'no_grant' },
+      ],
+      pick_targets: [{ target: 'NETBOX_USER' }, { target: 'NETBOX_TOKEN', selector: 'field:token' }],
+      hint: 'netbox',
+      reason: 'Compare the switch configuration with the NetBox source of truth and the inventory database',
+      mode: 'exec',
+      command: 'netboxctl diff --switch core-01 --db "$PGHOST" --config {{file:netboxctl.conf}}',
+      renders: ['netboxctl.conf'],
+      needs_item_pick: true,
+    };
+    return { ...base, kind: k };
+  }
   if (kind === 'pairing') {
     const k: PendingKind = { type: 'pairing', code: 'WOLF-LAMP-93', project: PROJECT, agent_type: 'claude-code' };
     return { ...base, kind: k };
   }
-  const why = kind === 'mismatch' ? 'binding_mismatch' : kind === 'notcovered' ? 'command_not_covered' : kind === 'renew' ? 'lease_expired' : 'no_grant';
+  const why = kind === 'extend' ? 'command_not_covered' : kind === 'mismatch' ? 'binding_mismatch' : kind === 'notcovered' ? 'command_not_covered' : kind === 'renew' ? 'lease_expired' : 'no_grant';
   const k: PendingKind = {
     type: 'access',
     agent_id: '0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
@@ -70,6 +118,7 @@ function pending(kind: MockKind): PendingApproval {
     mode: kind === 'reveal' ? 'reveal' : 'exec',
     why,
     command: LONG_CMD,
+    ...(kind === 'extend' ? { grant: 'grant-1', existing_grants: HANDLES } : {}),
   };
   return { ...base, kind: k };
 }
@@ -94,6 +143,7 @@ const ITEM: ListedItem = {
 };
 
 function context(kind: MockKind): ApprovalContext {
+  if (kind === 'pick' || kind === 'multi') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
   const requested = [
     { target: 'PGUSER', selector: 'username' },
     { target: 'PGPASSWORD', selector: 'password' },
@@ -123,12 +173,16 @@ const AGENTS: AgentInfo[] = Array.from({ length: 5 }, (_, i) => ({
   agent_type: 'claude-code',
 }));
 
+// Grants 0-3 are variants of one agent and item (different command patterns / output modes),
+// 4-5 two variants of another pair; the others are single grants.
+const itemNo = (i: number) => (i < 4 ? 0 : i < 6 ? 4 : i);
+const VARIANT_PATTERNS = [null, 'psql *', 'pg_dump --schema-only *', 'psql -c "SELECT count(*) FROM customers" *'];
 const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
   id: `grant-${i}`,
-  agent_id: AGENTS[i % AGENTS.length].id,
+  agent_id: AGENTS[i < 4 ? 0 : i < 6 ? 1 : i % AGENTS.length].id,
   item: {
-    item_ref: `vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b1${i}`,
-    display_name: i % 2 ? `Item ${i}` : LONG_NAME,
+    item_ref: `vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b1${itemNo(i)}`,
+    display_name: itemNo(i) % 2 ? `Item ${itemNo(i)}` : LONG_NAME,
   },
   mapping: 'PGUSER=username,PGPASSWORD=password,PGHOST=field:db_host_primary_eu_central,PGSSLCERT=field:client_certificate_pem_base64',
   reason: 'Nightly export of the customer table to the analytics bucket; rerun with the corrected date range after two failures',
@@ -141,7 +195,7 @@ const GRANTS: Grant[] = Array.from({ length: 12 }, (_, i) => ({
   bindings: { cwd_prefix: PROJECT, anchor_exe: CHAIN[0], host: null },
   status: i < 8 ? 'active' : i < 10 ? 'revoked' : 'expired',
   output_mode: i % 2 ? 'masked' : 'exit_code_only',
-  command_pattern: i % 2 ? LONG_CMD.slice(0, 120) + '*' : null,
+  command_pattern: i < 4 ? VARIANT_PATTERNS[i] : i % 2 ? LONG_CMD.slice(0, 120) + '*' : null,
 }));
 
 const KINDS: AuditKind[] = ['access_allowed', 'access_denied', 'approval_requested', 'approval_granted', 'approval_denied', 'grant_revoked', 'lease_renewed'];
@@ -204,15 +258,19 @@ export class MockApi implements Api {
   decide = async (): Promise<void> => {};
   auditTail = async (_n: number): Promise<AuditEvent[]> => AUDIT.slice().reverse();
   // The first items match the grants' item ids (so the edit dialog can offer their fields).
-  listItems = async (): Promise<ListedItem[]> =>
-    Array.from({ length: 14 }, (_, i) => ({
-      account: i < GRANTS.length ? ITEM.account : SERVERS.accounts[i % 2].id,
-      item: {
-        ...ITEM.item,
-        id: i < GRANTS.length ? GRANTS[i].item.item_ref.split('/').pop()! : `item-${i}`,
-        name: i % 3 === 0 ? LONG_NAME : `Item number ${i}`,
-      },
+  listItems = async (): Promise<ListedItem[]> => {
+    const ids = [...new Set(GRANTS.map((g) => g.item.item_ref.split('/').pop()!))];
+    const out: ListedItem[] = Array.from({ length: 14 }, (_, i) => ({
+      account: i < ids.length ? ITEM.account : SERVERS.accounts[i % 2].id,
+      item: { ...ITEM.item, id: i < ids.length ? ids[i] : `item-${i}`, name: i % 3 === 0 ? LONG_NAME : `Item number ${i}` },
     }));
+    const f = (selector: string, secret = false) => ({ selector, label: selector, secret });
+    out.push(
+      { account: ITEM.account, item: { ...ITEM.item, id: 'nb-1', name: 'NetBox (production)', fields: [f('username'), f('password', true), f('field:token', true), f('field:base_url')] } },
+      { account: 'work', item: { ...ITEM.item, id: 'sw-1', name: 'Core switch', fields: [f('username'), f('password', true)] } },
+    );
+    return out;
+  };
   lock = async (): Promise<void> => {};
   mappingBuild = async (entries: { target: string; selector: string }[]): Promise<string> => entries.map((e) => `${e.target}=${e.selector}`).join(',');
   mappingSuggest = async (_p: string, selectors: string[]) => selectors.map((s) => ({ target: s.replace(/\W+/g, '_').toUpperCase(), selector: s }));
@@ -247,7 +305,7 @@ export class MockApi implements Api {
       ...base,
       id: `grant-new-${GRANTS.length + 1}`,
       agent_id: i.agent_id,
-      item: { ...base.item, display_name: i.item },
+      item: { item_ref: i.item.startsWith('vw://') ? i.item : `vw://vault.example.invalid/personal-account-with-long-id/personal/${i.item}`, display_name: i.item.startsWith('vw://') ? base.item.display_name : i.item },
       mapping: i.mapping,
       reason: i.reason ?? 'created by approver',
       uses: 0,

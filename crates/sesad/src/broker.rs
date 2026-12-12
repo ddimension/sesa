@@ -1057,6 +1057,7 @@ impl Inner {
                         status: GrantStatus::Active,
                         output_mode: opts.output_mode,
                         command_pattern: command_pattern.clone(),
+                        secret_id: None,
                     },
                     Cause::Created,
                 ),

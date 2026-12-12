@@ -14,6 +14,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemRef, VaultScope};
+use sesa_core::secret::{CustomFieldSpec, NewItemKind, UriSpec};
 use sesa_core::selector::FieldSelector;
 use uuid::Uuid;
 
@@ -92,6 +93,9 @@ pub struct Capabilities {
     pub totp_2fa: bool,
     /// Can write custom fields (needed for the grant mirror).
     pub write_fields: bool,
+    /// Supports the agent-created secrets operations (P2.7a).
+    #[serde(default)]
+    pub create_items: bool,
     /// Emits [`BackendEvent`]s without polling.
     pub watch: bool,
 }
@@ -149,6 +153,83 @@ pub enum BackendEvent {
     Locked,
 }
 
+/// A personal folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderInfo {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// An organization the account belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgInfo {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// A collection of an organization. `writable` = the user may add items to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionInfo {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub name: String,
+    pub writable: bool,
+}
+
+/// An item that carries a `sesa_secret_id` and/or `sesa_inbox` field (raw field text, no values).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaItem {
+    pub id: Uuid,
+    pub name: String,
+    /// Personal folder id (inbox detection), if any.
+    pub folder: Option<Uuid>,
+    /// Org id for organization items.
+    pub org: Option<Uuid>,
+    pub secret_ids: Option<String>,
+    pub inbox: Option<String>,
+}
+
+/// Data of a new item. The secret value goes to `secret_selector`; `meta` are the text fields
+/// `sesa_secret_id` / `sesa_inbox`.
+#[derive(Debug, Clone)]
+pub struct CreateItem {
+    pub name: String,
+    pub kind: NewItemKind,
+    pub username: Option<String>,
+    pub uris: Vec<UriSpec>,
+    pub notes: Option<String>,
+    /// Non-secret custom fields.
+    pub fields: Vec<CustomFieldSpec>,
+    pub secret_selector: FieldSelector,
+    pub secret_value: SecretString,
+    /// `(name, value)` text custom fields (only `sesa_secret_id`, `sesa_inbox` are accepted).
+    pub meta: Vec<(String, String)>,
+    /// Personal folder (only for personal items).
+    pub folder: Option<Uuid>,
+}
+
+/// Edits of an existing item (`None` = unchanged). Secret fields are never touched.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateItem {
+    pub name: Option<String>,
+    pub username: Option<String>,
+    pub notes: Option<String>,
+    pub uris: Option<Vec<UriSpec>>,
+    /// Non-secret custom fields to add or overwrite by name.
+    pub set_fields: Vec<CustomFieldSpec>,
+}
+
+/// Where an item moves.
+#[derive(Debug, Clone, Default)]
+pub struct MoveItem {
+    /// Share into this organization (re-encrypts with the org key); requires `collections`.
+    pub org: Option<Uuid>,
+    pub collections: Vec<Uuid>,
+    /// Folder of the user: `None` = leave unchanged, `Some(None)` = no folder (removes the item
+    /// from its current folder), `Some(Some(id))` = that folder.
+    pub folder: Option<Option<Uuid>>,
+}
+
 /// Access to one Vaultwarden account.
 ///
 /// Write operations are restricted to the grant mirror: `upsert_text_field` and
@@ -179,4 +260,61 @@ pub trait VaultBackend: Send + Sync {
     /// Removes a custom field named `agent_*`.
     async fn remove_field(&self, item_id: Uuid, name: &str) -> Result<()>;
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent>;
+
+    // ---- agent-created secrets and inbox (P2.7a); defaults: `Unsupported` ----
+
+    /// All items with a `sesa_secret_id` or `sesa_inbox` field (from the decrypted cache).
+    async fn meta_items(&self) -> Result<Vec<MetaItem>> {
+        Err(BackendError::Unsupported)
+    }
+    async fn list_folders(&self) -> Result<Vec<FolderInfo>> {
+        Err(BackendError::Unsupported)
+    }
+    async fn create_folder(&self, _name: &str) -> Result<FolderInfo> {
+        Err(BackendError::Unsupported)
+    }
+    async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
+        Err(BackendError::Unsupported)
+    }
+    /// Collections the user can see, with write permission.
+    async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {
+        Err(BackendError::Unsupported)
+    }
+    /// Creates a personal item; returns its id. Emits `ItemChanged`.
+    async fn create_item(&self, _item: CreateItem) -> Result<Uuid> {
+        Err(BackendError::Unsupported)
+    }
+    /// Edits non-secret data of an item.
+    async fn update_item(&self, _id: Uuid, _edit: UpdateItem) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
+    /// Adds or overwrites a secret field (`password`, `username`, `totp`, `notes`,
+    /// `field:<name>` = hidden custom field). A replaced password (or hidden field value) is
+    /// appended to the password history like Bitwarden clients do. `agent_*`, `sesa_*`
+    /// names give `Forbidden`.
+    async fn write_secret_field(
+        &self,
+        _id: Uuid,
+        _sel: &FieldSelector,
+        _value: SecretString,
+    ) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
+    /// Sets (`Some`) or removes (`None`) the text custom field `sesa_secret_id` or `sesa_inbox`.
+    async fn set_meta_field(&self, _id: Uuid, _name: &str, _value: Option<&str>) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
+    /// Moves an item: share into an organization with collections and/or set the folder.
+    async fn move_item(&self, _id: Uuid, _to: MoveItem) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
+    /// Non-secret data of an item as a proposal (name, type, username, URIs, notes, text and
+    /// boolean custom fields except `agent_*`/`sesa_*`; hidden fields and values are omitted).
+    async fn read_proposal(&self, _id: Uuid) -> Result<sesa_core::secret::NewItemSpec> {
+        Err(BackendError::Unsupported)
+    }
+    /// Deletes an item permanently (not into the trash).
+    async fn delete_item_permanent(&self, _id: Uuid) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
 }

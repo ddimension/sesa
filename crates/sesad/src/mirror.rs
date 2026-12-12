@@ -266,6 +266,7 @@ impl Inner {
             loop {
                 match rx.recv().await {
                     Ok(BackendEvent::ItemChanged(id)) => {
+                        me.refresh_secrets(&acc).await;
                         if debounce.schedule(id) {
                             let (me, acc, debounce) = (me.clone(), acc.clone(), debounce.clone());
                             tokio::spawn(async move {
@@ -276,6 +277,7 @@ impl Inner {
                         }
                     }
                     Ok(BackendEvent::ItemDeleted(id)) => {
+                        me.refresh_secrets(&acc).await;
                         let grants = me
                             .store
                             .active_grants_for_item(acc.as_str(), id)
@@ -292,6 +294,7 @@ impl Inner {
                     }
                     Ok(BackendEvent::FullSyncRequired)
                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        me.refresh_secrets(&acc).await;
                         me.check_account(&acc).await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

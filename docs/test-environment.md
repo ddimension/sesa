@@ -46,7 +46,7 @@ The values do not come from the user profile or real systems.
 
 ## Seeding (Spike A)
 
-Creating `alice@sesa.test` (master password `VW_ALICE_MASTER_PASSWORD`, dummy) together with test data is done by the seeding binary from `spikes/spike-a-sdk/` via the Bitwarden SDK (idempotent): login "DB prod (test)" (username, password, uri, totp, fields `api_secret`/`region`), secure note "Note (test)", login "testenv-ssh" (sshd test server, see above), organization `sesa-test-org` with collection `agents` and an org login.
+Creating `alice@sesa.test` (master password `VW_ALICE_MASTER_PASSWORD`, dummy) together with test data is done by the seeding binary from `spikes/spike-a-sdk/` via the Bitwarden SDK (idempotent): login "DB prod (test)" (username, password, uri, totp, fields `api_secret`/`region`), secure note "Note (test)", login "testenv-ssh" (sshd test server, see above), organization `sesa-test-org` with the collections `agents` and `lab` (P2.7a, created idempotently by `seed`) and an org login. The test `alice_agent_secrets_create_place_delete` additionally creates the personal folder `sesa inbox` of alice (reused afterwards) and removes its own test items (`sesa-it-*`).
 
 ```bash
 source scripts/env.sh

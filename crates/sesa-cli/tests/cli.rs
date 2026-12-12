@@ -704,10 +704,16 @@ async fn mcp_server_never_leaks_values() {
             "pair_project",
             "list_access",
             "request_access",
+            "create_secret",
             "run_with_secrets"
         ]
     );
-    for t in &tools[2..] {
+    for t in tools.iter().filter(|t| {
+        matches!(
+            t["name"].as_str(),
+            Some("request_access" | "run_with_secrets")
+        )
+    }) {
         assert!(
             t["inputSchema"]["required"]
                 .as_array()
@@ -2307,4 +2313,277 @@ async fn nested_run_is_detected_through_the_process_chain() {
         .unwrap();
     assert!(text(&o.stdout).contains("rc=2"), "{}", text(&o.stdout));
     assert!(text(&o.stderr).contains("nested sesa run is not supported"));
+}
+
+/// Value of the staged/new secret read from the backend (test oracle only).
+async fn stored_value(env: &Env, entry: &sesa_client::proto::InboxEntry) -> String {
+    use secrecy::ExposeSecret;
+    let backend = env
+        .daemon
+        .accounts()
+        .get(&entry.secret.account)
+        .expect("account")
+        .backend;
+    let sel = entry
+        .secret
+        .selector
+        .parse::<sesa_core::selector::FieldSelector>()
+        .unwrap();
+    let sel = if entry.kind == sesa_core::secret::InboxKind::Existing {
+        sesa_core::selector::FieldSelector::Custom(sesa_core::secret::STAGED_FIELD.into())
+    } else {
+        sel
+    };
+    let v = backend
+        .read_fields(entry.secret.item_id, &[sel])
+        .await
+        .unwrap();
+    v[0].1.expose_secret().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+    m.send(
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+    )
+    .await;
+    let _ = m.recv().await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .await;
+
+    // create_secret: generated, no approval, ids only
+    m.call(
+        2,
+        "create_secret",
+        serde_json::json!({"name":"sw1 admin","username":"admin","purpose":"switch admin",
+        "uris":[{"uri":"https://sw1","match":"host"}],"fields":[{"name":"site","value":"dc1"}],
+        "placement":{"org":"acme"},"generate":{"kind":"password","length":32}}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let sc = r["result"]["structuredContent"].clone();
+    assert_eq!(sc["placement"], "inbox", "{r}");
+    let sid = sc["secret_id"].as_str().unwrap().to_owned();
+    let gid = sc["grant_id"].as_str().unwrap().to_owned();
+    let ap = env.approver().await;
+    let entries = ap.inbox_list().await.unwrap();
+    assert_eq!(entries.len(), 1);
+    let value = stored_value(&env, &entries[0]).await;
+    assert_eq!(value.len(), 32);
+    assert!(!r.to_string().contains(&value), "create result leaks");
+
+    // usable at once through the secret id and through the grant id; output masked
+    m.call(
+        3,
+        "run_with_secrets",
+        serde_json::json!({"secret": sid, "mapping":"SW_PASS","reason":"login to sw1",
+        "command":"echo $SW_PASS; echo done"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(r.to_string().contains("<concealed by sesa>"), "{r}");
+    assert!(!r.to_string().contains(&value), "run result leaks");
+    m.call(
+        4,
+        "run_with_secrets",
+        serde_json::json!({"grant": gid, "reason":"again","command":"echo set-ok"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert!(r.to_string().contains("set-ok"), "{r}");
+
+    // reserved names and bad input are refused before reaching the daemon
+    m.call(
+        5,
+        "create_secret",
+        serde_json::json!({"name":"x","purpose":"p","fields":[{"name":"agent_x","value":"1"}]}),
+    )
+    .await;
+    assert_eq!(m.recv().await["result"]["isError"], true);
+    m.call(
+        6,
+        "create_secret",
+        serde_json::json!({"name":"x","purpose":"p","field":"totp","value":"not-base32!"}),
+    )
+    .await;
+    assert_eq!(m.recv().await["result"]["isError"], true);
+
+    // capture: the command's stdout becomes a secret and is masked in the result
+    let token = "cap-token-value-xyz-123";
+    m.call(
+        7,
+        "run_with_secrets",
+        serde_json::json!({"item":"demo-login","mapping":"DB_PASS=password","reason":"get a token",
+        "command": format!("printf '{token}\\n'; echo err-{token} >&2"),
+        "capture":[{"name":"netbox api token","field":"field:token","purpose":"netbox","extract":"first_line"}]}),
+    )
+    .await;
+    env.approve_next(&["--duration", "1h"]).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(!r.to_string().contains(token), "capture leaks: {r}");
+    assert!(r.to_string().contains("<concealed by sesa>"), "{r}");
+    let cap = &r["result"]["structuredContent"]["captured"][0];
+    assert_eq!(cap["placement"], "inbox", "{r}");
+    let entries = ap.inbox_list().await.unwrap();
+    assert_eq!(entries.len(), 2);
+    let e = entries
+        .iter()
+        .find(|e| e.secret.secret_id.to_string() == cap["secret_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(stored_value(&env, e).await, token);
+    // later output containing the captured value is masked as well
+    m.call(
+        8,
+        "run_with_secrets",
+        serde_json::json!({"secret": cap["secret_id"], "mapping":"TOK","reason":"use",
+        "command":"echo \"$TOK\""}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert!(!r.to_string().contains(token), "{r}");
+
+    // failed extraction: nothing is stored
+    m.call(
+        9,
+        "run_with_secrets",
+        serde_json::json!({"grant": sid_grant(&ap).await, "reason":"x",
+        "command":"echo nothing-here",
+        "capture":[{"name":"n2","purpose":"p","extract":{"regex":"token=(\\w+)"}}]}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert!(
+        r["result"]["structuredContent"]["capture_error"].is_string(),
+        "{r}"
+    );
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
+}
+
+async fn sid_grant(ap: &Client) -> String {
+    ap.list_all_grants()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|g| g.item.display_name == "demo-login")
+        .unwrap()
+        .id
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_secret_new_list_and_inbox_commands() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let o = env
+        .out(&[
+            "--json",
+            "secret",
+            "new",
+            "--name",
+            "cli item",
+            "--purpose",
+            "cli test",
+            "--gen",
+            "hex",
+            "--bytes",
+            "16",
+            "--token-file",
+            &t,
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let sid = j["secret_id"].as_str().unwrap().to_owned();
+    assert_eq!(j["status"], "inbox");
+    let ap = env.approver().await;
+    let value = stored_value(&env, &ap.inbox_list().await.unwrap()[0]).await;
+    assert_eq!(value.len(), 32);
+    assert!(!text(&o.stdout).contains(&value) && !text(&o.stderr).contains(&value));
+
+    let o = env.out(&["secret", "list", "--token-file", &t]).await;
+    assert!(text(&o.stdout).contains(&sid) && text(&o.stdout).contains("inbox"));
+
+    // run with --secret, value masked
+    let o = env
+        .out(&[
+            "run",
+            "--secret",
+            &sid,
+            "--map",
+            "CLI_SECRET",
+            "--reason",
+            "cli",
+            "--token-file",
+            &t,
+            "--",
+            "sh",
+            "-c",
+            "echo $CLI_SECRET",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("<concealed by sesa>"));
+    assert!(!text(&o.stdout).contains(&value));
+
+    let o = env.out(&["inbox", "list"]).await;
+    assert!(text(&o.stdout).contains(&sid), "{}", text(&o.stdout));
+    let o = env.out(&["inbox", "show", &sid]).await;
+    assert!(text(&o.stdout).contains("cli item") && !text(&o.stdout).contains(&value));
+    // no terminal and no flags: error with the proposal
+    let o = env.out(&["inbox", "place", &sid]).await;
+    assert!(!o.status.success());
+    assert!(text(&o.stderr).contains("cli item"), "{}", text(&o.stderr));
+    let o = env.out(&["inbox", "place", &sid, "--personal"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(ap.inbox_list().await.unwrap().is_empty());
+    // still usable after placing
+    let o = env
+        .out(&[
+            "run",
+            "--secret",
+            &sid,
+            "--map",
+            "X",
+            "--reason",
+            "cli",
+            "--token-file",
+            &t,
+            "--",
+            "sh",
+            "-c",
+            "test -n \"$X\"",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+
+    // discard
+    let o = env
+        .out(&[
+            "secret",
+            "new",
+            "--name",
+            "gone",
+            "--purpose",
+            "p",
+            "--token-file",
+            &t,
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let id2 = ap.inbox_list().await.unwrap()[0]
+        .secret
+        .secret_id
+        .to_string();
+    let o = env.out(&["inbox", "discard", &id2]).await;
+    assert!(!o.status.success(), "needs --yes without a terminal");
+    let o = env.out(&["inbox", "discard", &id2, "--yes"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(ap.inbox_list().await.unwrap().is_empty());
 }

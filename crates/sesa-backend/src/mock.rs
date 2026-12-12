@@ -11,9 +11,15 @@ use sesa_core::selector::FieldSelector;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use sesa_core::secret::{
+    CustomFieldKind, CustomFieldSpec, NewItemKind, NewItemSpec, PlacementHints, UriSpec,
+    is_meta_field,
+};
+
 use crate::{
-    BackendError, BackendEvent, BackendStatus, Capabilities, FieldDescriptor,
-    FieldUnavailableReason, ItemKind, ItemSummary, LoginInteractor, Result, VaultBackend,
+    BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
+    FieldDescriptor, FieldUnavailableReason, FolderInfo, ItemKind, ItemSummary, LoginInteractor,
+    MetaItem, MoveItem, OrgInfo, Result, UpdateItem, VaultBackend,
 };
 
 /// A custom field of a mock item.
@@ -22,6 +28,8 @@ pub struct MockCustomField {
     pub name: String,
     pub value: String,
     pub hidden: bool,
+    /// Boolean custom field (`true`/`false`).
+    pub boolean: bool,
 }
 
 /// A stored item with values. `Debug` is intentionally not derived.
@@ -36,6 +44,13 @@ pub struct MockItem {
     pub custom: Vec<MockCustomField>,
     pub writable: bool,
     pub reprompt: bool,
+    /// Personal folder.
+    pub folder: Option<Uuid>,
+    /// Organization (set by `move_item`).
+    pub org_id: Option<Uuid>,
+    pub collection_ids: Vec<Uuid>,
+    /// Replaced password / hidden field values (password history).
+    pub history: Vec<String>,
 }
 
 impl MockItem {
@@ -52,6 +67,10 @@ impl MockItem {
             custom: Vec::new(),
             writable: true,
             reprompt: false,
+            folder: None,
+            org_id: None,
+            collection_ids: Vec::new(),
+            history: Vec::new(),
         }
     }
     pub fn in_scope(mut self, scope: VaultScope) -> Self {
@@ -67,6 +86,7 @@ impl MockItem {
             name: name.to_owned(),
             value: value.to_owned(),
             hidden,
+            boolean: false,
         });
         self
     }
@@ -88,6 +108,13 @@ pub enum Call {
     AgentFields(Uuid),
     Upsert(Uuid, String),
     Remove(Uuid, String),
+    CreateItem(String),
+    UpdateItem(Uuid),
+    WriteSecret(Uuid, String),
+    SetMeta(Uuid, String),
+    Move(Uuid),
+    DeletePermanent(Uuid),
+    CreateFolder(String),
 }
 
 struct State {
@@ -99,6 +126,9 @@ struct State {
     calls: Vec<Call>,
     fail_next: Option<BackendError>,
     stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
+    folders: Vec<FolderInfo>,
+    orgs: Vec<OrgInfo>,
+    collections: Vec<CollectionInfo>,
 }
 
 pub struct MockBackend {
@@ -118,6 +148,11 @@ fn secret_selector(s: &FieldSelector) -> bool {
     )
 }
 
+/// `agent_*` and `sesa_*` meta fields are never listed or readable.
+fn hidden_name(n: &str) -> bool {
+    FieldSelector::is_agent_field(n) || is_meta_field(n)
+}
+
 fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
     let mut fields: Vec<FieldDescriptor> = item
         .values
@@ -132,7 +167,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
     fields.extend(
         item.custom
             .iter()
-            .filter(|c| !FieldSelector::is_agent_field(&c.name) && !c.value.is_empty())
+            .filter(|c| !hidden_name(&c.name) && !c.value.is_empty())
             .map(|c| FieldDescriptor {
                 selector: FieldSelector::Custom(c.name.clone()),
                 label: c.name.clone(),
@@ -190,6 +225,9 @@ impl MockBackend {
                 calls: Vec::new(),
                 fail_next: None,
                 stale_agent_fields: Vec::new(),
+                folders: Vec::new(),
+                orgs: Vec::new(),
+                collections: Vec::new(),
             }),
             tx,
         }
@@ -262,12 +300,102 @@ impl MockBackend {
                         name: name.to_owned(),
                         value: v.to_owned(),
                         hidden: false,
+                        boolean: false,
                     });
                 }
                 *rev = Utc::now();
             }
         }
         self.emit(BackendEvent::ItemChanged(id));
+    }
+
+    // ---- test setup and introspection for agent-created secrets (P2.7a) ----
+
+    pub fn add_folder(&self, name: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        self.st().folders.push(FolderInfo {
+            id,
+            name: name.to_owned(),
+        });
+        id
+    }
+    pub fn add_org(&self, name: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        self.st().orgs.push(OrgInfo {
+            id,
+            name: name.to_owned(),
+        });
+        id
+    }
+    pub fn add_collection(&self, org: Uuid, name: &str, writable: bool) -> Uuid {
+        let id = Uuid::new_v4();
+        self.st().collections.push(CollectionInfo {
+            id,
+            org_id: org,
+            name: name.to_owned(),
+            writable,
+        });
+        id
+    }
+    pub fn has_item(&self, id: Uuid) -> bool {
+        self.st().items.iter().any(|(i, _)| i.id == id)
+    }
+    pub fn item_ids(&self) -> Vec<Uuid> {
+        self.st().items.iter().map(|(i, _)| i.id).collect()
+    }
+    pub fn item_name(&self, id: Uuid) -> Option<String> {
+        self.peek(id, |i| i.name.clone())
+    }
+    pub fn item_folder(&self, id: Uuid) -> Option<Uuid> {
+        self.peek(id, |i| i.folder).flatten()
+    }
+    pub fn item_org(&self, id: Uuid) -> Option<Uuid> {
+        self.peek(id, |i| i.org_id).flatten()
+    }
+    pub fn item_collections(&self, id: Uuid) -> Vec<Uuid> {
+        self.peek(id, |i| i.collection_ids.clone())
+            .unwrap_or_default()
+    }
+    /// Raw custom field text (also `sesa_*` / `agent_*`), for tests.
+    pub fn custom_value(&self, id: Uuid, name: &str) -> Option<String> {
+        self.peek(id, |i| {
+            i.custom
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.value.clone())
+        })
+        .flatten()
+    }
+    /// Raw standard value (password, username, ...), for tests.
+    pub fn value_of(&self, id: Uuid, sel: &FieldSelector) -> Option<String> {
+        self.peek(id, |i| match sel {
+            FieldSelector::Custom(n) => i
+                .custom
+                .iter()
+                .find(|c| &c.name == n)
+                .map(|c| c.value.clone()),
+            o => i
+                .values
+                .iter()
+                .find(|(k, _)| k == o)
+                .map(|(_, v)| v.clone()),
+        })
+        .flatten()
+    }
+    pub fn password_history_len(&self, id: Uuid) -> usize {
+        self.peek(id, |i| i.history.len()).unwrap_or(0)
+    }
+    fn peek<T>(&self, id: Uuid, f: impl FnOnce(&MockItem) -> T) -> Option<T> {
+        self.st()
+            .items
+            .iter()
+            .find(|(i, _)| i.id == id)
+            .map(|(i, _)| f(i))
+    }
+    /// Simulates somebody deleting the item in Vaultwarden (emits `ItemDeleted`).
+    pub fn external_delete(&self, id: Uuid) {
+        self.st().items.retain(|(i, _)| i.id != id);
+        self.emit(BackendEvent::ItemDeleted(id));
     }
 
     pub fn emit(&self, e: BackendEvent) {
@@ -302,6 +430,7 @@ impl VaultBackend for MockBackend {
             api_key: false,
             totp_2fa: s.totp.is_some(),
             write_fields: true,
+            create_items: true,
             watch: true,
         }
     }
@@ -424,9 +553,7 @@ impl VaultBackend for MockBackend {
                     .chain(
                         item.custom
                             .iter()
-                            .filter(|c| {
-                                !FieldSelector::is_agent_field(&c.name) && !c.value.is_empty()
-                            })
+                            .filter(|c| !hidden_name(&c.name) && !c.value.is_empty())
                             .map(|c| (FieldSelector::Custom(c.name.clone()), c.value.clone())),
                     );
                 out.extend(all.map(|(k, v)| (k, SecretString::from(v))));
@@ -486,6 +613,7 @@ impl VaultBackend for MockBackend {
                     name: name.to_owned(),
                     value: value.to_owned(),
                     hidden: false,
+                    boolean: false,
                 }),
             }
             *rev = Utc::now();
@@ -516,6 +644,356 @@ impl VaultBackend for MockBackend {
             *rev = Utc::now();
         }
         self.emit(BackendEvent::ItemChanged(item_id));
+        Ok(())
+    }
+
+    async fn meta_items(&self) -> Result<Vec<MetaItem>> {
+        let s = self.begin(Call::ListItems)?;
+        let get = |i: &MockItem, n: &str| {
+            i.custom
+                .iter()
+                .find(|c| c.name == n)
+                .map(|c| c.value.clone())
+        };
+        Ok(s.items
+            .iter()
+            .filter_map(|(i, _)| {
+                let secret_ids = get(i, sesa_core::secret::SECRET_ID_FIELD);
+                let inbox = get(i, sesa_core::secret::INBOX_FIELD);
+                (secret_ids.is_some() || inbox.is_some()).then(|| MetaItem {
+                    id: i.id,
+                    name: i.name.clone(),
+                    folder: i.folder,
+                    org: i.org_id,
+                    secret_ids,
+                    inbox,
+                })
+            })
+            .collect())
+    }
+
+    async fn list_folders(&self) -> Result<Vec<FolderInfo>> {
+        Ok(self.begin(Call::ListItems)?.folders.clone())
+    }
+
+    async fn create_folder(&self, name: &str) -> Result<FolderInfo> {
+        let mut s = self.begin(Call::CreateFolder(name.to_owned()))?;
+        let f = FolderInfo {
+            id: Uuid::new_v4(),
+            name: name.to_owned(),
+        };
+        s.folders.push(f.clone());
+        Ok(f)
+    }
+
+    async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
+        Ok(self.begin(Call::ListItems)?.orgs.clone())
+    }
+
+    async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {
+        Ok(self.begin(Call::ListItems)?.collections.clone())
+    }
+
+    async fn create_item(&self, item: CreateItem) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        {
+            let mut s = self.begin(Call::CreateItem(item.name.clone()))?;
+            let mut m = MockItem::login(&item.name, "", "");
+            m.id = id;
+            m.values.clear();
+            m.kind = match item.kind {
+                NewItemKind::Login => ItemKind::Login,
+                NewItemKind::SecureNote => ItemKind::SecureNote,
+            };
+            if let Some(u) = &item.username {
+                m.values.push((FieldSelector::Username, u.clone()));
+            }
+            for (n, u) in item.uris.iter().enumerate() {
+                m.values.push((FieldSelector::Uri(n), u.uri.clone()));
+            }
+            if let Some(n) = &item.notes {
+                m.values.push((FieldSelector::Notes, n.clone()));
+            }
+            for f in &item.fields {
+                m.custom.push(MockCustomField {
+                    name: f.name.clone(),
+                    value: f.value.clone(),
+                    hidden: false,
+                    boolean: f.kind == CustomFieldKind::Boolean,
+                });
+            }
+            let v = item.secret_value.expose_secret().to_owned();
+            match &item.secret_selector {
+                FieldSelector::Custom(n) => m.custom.push(MockCustomField {
+                    name: n.clone(),
+                    value: v,
+                    hidden: true,
+                    boolean: false,
+                }),
+                other => m.values.push((other.clone(), v)),
+            }
+            for (n, v) in &item.meta {
+                if !is_meta_field(n) {
+                    return Err(BackendError::Forbidden);
+                }
+                m.custom.push(MockCustomField {
+                    name: n.clone(),
+                    value: v.clone(),
+                    hidden: false,
+                    boolean: false,
+                });
+            }
+            m.folder = item.folder;
+            s.items.push((m, Utc::now()));
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(id)
+    }
+
+    async fn update_item(&self, id: Uuid, edit: UpdateItem) -> Result<()> {
+        {
+            let mut s = self.begin(Call::UpdateItem(id))?;
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == id)
+                .ok_or(BackendError::NotFound)?;
+            if !m.writable {
+                return Err(BackendError::Forbidden);
+            }
+            if let Some(n) = edit.name {
+                m.name = n;
+            }
+            let set = |m: &mut MockItem, sel: FieldSelector, v: String| {
+                m.values.retain(|(k, _)| k != &sel);
+                m.values.push((sel, v));
+            };
+            if let Some(u) = edit.username {
+                set(m, FieldSelector::Username, u);
+            }
+            if let Some(n) = edit.notes {
+                set(m, FieldSelector::Notes, n);
+            }
+            if let Some(uris) = edit.uris {
+                m.values
+                    .retain(|(k, _)| !matches!(k, FieldSelector::Uri(_)));
+                for (n, u) in uris.into_iter().enumerate() {
+                    m.values.push((FieldSelector::Uri(n), u.uri));
+                }
+            }
+            for f in edit.set_fields {
+                if hidden_name(&f.name) {
+                    return Err(BackendError::Forbidden);
+                }
+                m.custom.retain(|c| c.name != f.name);
+                m.custom.push(MockCustomField {
+                    boolean: f.kind == CustomFieldKind::Boolean,
+                    name: f.name,
+                    value: f.value,
+                    hidden: false,
+                });
+            }
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn write_secret_field(
+        &self,
+        id: Uuid,
+        sel: &FieldSelector,
+        value: SecretString,
+    ) -> Result<()> {
+        {
+            let mut s = self.begin(Call::WriteSecret(id, sel.to_string()))?;
+            if sel.touches_agent_field() {
+                return Err(BackendError::Forbidden);
+            }
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == id)
+                .ok_or(BackendError::NotFound)?;
+            if !m.writable {
+                return Err(BackendError::Forbidden);
+            }
+            let v = value.expose_secret().to_owned();
+            match sel {
+                FieldSelector::Custom(n) => match m.custom.iter().position(|c| &c.name == n) {
+                    Some(i) => {
+                        let old = std::mem::replace(&mut m.custom[i].value, v.clone());
+                        m.custom[i].hidden = true;
+                        if !old.is_empty() && old != v {
+                            m.history.push(old);
+                        }
+                    }
+                    None => m.custom.push(MockCustomField {
+                        name: n.clone(),
+                        value: v,
+                        hidden: true,
+                        boolean: false,
+                    }),
+                },
+                FieldSelector::Password
+                | FieldSelector::Username
+                | FieldSelector::Totp
+                | FieldSelector::Notes => match m.values.iter().position(|(k, _)| k == sel) {
+                    Some(i) => {
+                        let old = std::mem::replace(&mut m.values[i].1, v.clone());
+                        if *sel == FieldSelector::Password && !old.is_empty() && old != v {
+                            m.history.push(old);
+                        }
+                    }
+                    None => m.values.push((sel.clone(), v)),
+                },
+                _ => return Err(BackendError::Unsupported),
+            }
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn set_meta_field(&self, id: Uuid, name: &str, value: Option<&str>) -> Result<()> {
+        {
+            let mut s = self.begin(Call::SetMeta(id, name.to_owned()))?;
+            if !is_meta_field(name) {
+                return Err(BackendError::Forbidden);
+            }
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == id)
+                .ok_or(BackendError::NotFound)?;
+            if !m.writable {
+                return Err(BackendError::Forbidden);
+            }
+            m.custom.retain(|c| c.name != name);
+            if let Some(v) = value {
+                m.custom.push(MockCustomField {
+                    name: name.to_owned(),
+                    value: v.to_owned(),
+                    hidden: false,
+                    boolean: false,
+                });
+            }
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn move_item(&self, id: Uuid, to: MoveItem) -> Result<()> {
+        {
+            let mut s = self.begin(Call::Move(id))?;
+            let (orgs, colls) = (s.orgs.clone(), s.collections.clone());
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == id)
+                .ok_or(BackendError::NotFound)?;
+            if let Some(org) = to.org {
+                let o = orgs
+                    .iter()
+                    .find(|o| o.id == org)
+                    .ok_or(BackendError::NotFound)?;
+                if to.collections.is_empty() {
+                    return Err(BackendError::Forbidden);
+                }
+                let mut first = None;
+                for c in &to.collections {
+                    let ci = colls
+                        .iter()
+                        .find(|x| x.id == *c && x.org_id == org)
+                        .ok_or(BackendError::NotFound)?;
+                    if !ci.writable {
+                        return Err(BackendError::Forbidden);
+                    }
+                    first.get_or_insert(ci.name.clone());
+                }
+                m.org_id = Some(org);
+                m.collection_ids = to.collections.clone();
+                m.scope = VaultScope::Org {
+                    org: o.name.clone(),
+                    collection: first,
+                };
+            }
+            if let Some(f) = to.folder {
+                m.folder = f;
+            }
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn read_proposal(&self, id: Uuid) -> Result<NewItemSpec> {
+        let s = self.begin(Call::ListItems)?;
+        let (m, _) = s
+            .items
+            .iter()
+            .find(|(i, _)| i.id == id)
+            .ok_or(BackendError::NotFound)?;
+        let val = |sel: &FieldSelector| {
+            m.values
+                .iter()
+                .find(|(k, _)| k == sel)
+                .map(|(_, v)| v.clone())
+        };
+        let mut uris: Vec<(usize, String)> = m
+            .values
+            .iter()
+            .filter_map(|(k, v)| match k {
+                FieldSelector::Uri(n) => Some((*n, v.clone())),
+                _ => None,
+            })
+            .collect();
+        uris.sort();
+        Ok(NewItemSpec {
+            name: m.name.clone(),
+            kind: if m.kind == ItemKind::SecureNote {
+                NewItemKind::SecureNote
+            } else {
+                NewItemKind::Login
+            },
+            username: val(&FieldSelector::Username),
+            uris: uris
+                .into_iter()
+                .map(|(_, uri)| UriSpec {
+                    uri,
+                    match_type: None,
+                })
+                .collect(),
+            notes: val(&FieldSelector::Notes),
+            fields: m
+                .custom
+                .iter()
+                .filter(|c| !c.hidden && !hidden_name(&c.name))
+                .map(|c| CustomFieldSpec {
+                    name: c.name.clone(),
+                    value: c.value.clone(),
+                    kind: if c.boolean {
+                        CustomFieldKind::Boolean
+                    } else {
+                        CustomFieldKind::Text
+                    },
+                })
+                .collect(),
+            hints: PlacementHints::default(),
+        })
+    }
+
+    async fn delete_item_permanent(&self, id: Uuid) -> Result<()> {
+        {
+            let mut s = self.begin(Call::DeletePermanent(id))?;
+            let n = s.items.len();
+            s.items.retain(|(i, _)| i.id != id);
+            if s.items.len() == n {
+                return Err(BackendError::NotFound);
+            }
+        }
+        self.emit(BackendEvent::ItemDeleted(id));
         Ok(())
     }
 

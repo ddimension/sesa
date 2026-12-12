@@ -6,6 +6,8 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); desktop GUI (P2.1/P2.2, `docs/gui.md`): tray, approvals, grants, agents, item field picker, servers/accounts with login dialog, settings; click-through on a desktop session pending. For details on the phases see the plan in `docs/concept.md` and `docs/architecture.md`.
 
+Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md).
+
 ## Quick start
 
 ```bash

@@ -50,3 +50,21 @@ Behaviour notes:
 ### Lockfile and the yanked `p521`
 
 The SDK pins `p521 = "=0.14.0"`, which is yanked on crates.io, so a fresh resolution fails. Cargo keeps a yanked version that is already in `Cargo.lock`. Therefore the `[[package]] name = "p521" version = "0.14.0"` entry (with its checksum) was copied from `spikes/spike-a-sdk/Cargo.lock` into the root `Cargo.lock` before the first resolution; cargo then resolved the rest. Rules: always commit `Cargo.lock`; never run `cargo update` blindly (it can drop the entry and break resolution); when bumping the SDK rev, copy the new `p521` entry from the SDK's `Cargo.lock` (same rev) first, and re-check this section. All SDK crates are declared once in the root `Cargo.toml` (`[workspace.dependencies]`) with the same rev.
+
+### Agent-created secrets (P2.7a)
+
+`SdkBackend` implements the write side for the inbox (ADR 0009). Verified against Vaultwarden 1.37.5 (`alice_agent_secrets_create_place_delete` in `crates/sesa-backend-sdk/tests/testenv.rs`):
+
+| Operation | API |
+|---|---|
+| create item | SDK `ciphers().encrypt` of a `CipherView` built from JSON (login or secure note, URIs with `match`, text/boolean/hidden fields, `folderId`), `POST /api/ciphers` |
+| create folder | `POST /api/folders {name: <EncString>}` (name encrypted with the user key) |
+| share into org | `view.move_to_organization` + collection ids, re-encrypt (item key re-wrapped with the org key), `PUT /api/ciphers/{id}/share {cipher, collectionIds}` |
+| folder change | `PUT /api/ciphers/{id}/partial {folderId: <uuid>\|null, favorite}`; the folder is per user, also for organization items; `null` removes the item from its folder (applied as a separate step after the share) |
+| overwrite a field | fresh `GET /api/ciphers/{id}`, change, `PUT /api/ciphers/{id}` with `lastKnownRevisionDate` (retry on conflict) |
+| password history | built like Bitwarden clients: the replaced password and the old value of a changed hidden field (`name: value`) are prepended, at most 5 entries; creating a field adds none |
+| permanent delete | `DELETE /api/ciphers/{id}` (the trash is `PUT /api/ciphers/{id}/delete`); a deleted cipher then answers `GET` with 400 (Vaultwarden) |
+| folders / orgs / collections | from `/api/sync` (`folders` names decrypted with the user key, collection names with the org keys); collection `writable = !readOnly` |
+| generator | `sesa_backend_sdk::generate(&GenSpec)`: `bitwarden-generators` for password/passphrase, OS RNG for hex/base64, UUID v4 |
+
+The custom text fields `sesa_secret_id` and `sesa_inbox` are kept out of the item model: they are not listed in `ItemSummary`, not expanded by `*` and `field:sesa_*` is `Forbidden` (like `agent_*`); `meta_items()` returns their raw text with the item's folder and organization.

@@ -18,13 +18,14 @@ use bitwarden_core::key_management::crypto::{
 };
 use bitwarden_core::{Client, ClientSettings, DeviceType, FromClient};
 use bitwarden_crypto::{EncString, Kdf};
-use bitwarden_vault::{Cipher, CipherView, FieldType, FieldView, VaultClientExt};
+use bitwarden_vault::{Cipher, CipherView, FieldType, FieldView, Folder, VaultClientExt};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use sesa_backend::{
-    BackendError, BackendEvent, BackendStatus, Capabilities, ItemSummary, LoginInteractor, Result,
+    BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
+    FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, OrgInfo, Result, UpdateItem,
     VaultBackend,
 };
 use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig};
@@ -136,6 +137,13 @@ impl SdkBackend {
             .await
             .map_err(internal)?;
         Ok(view.password_history.map_or(0, |h| h.len()))
+    }
+
+    /// Test support: HTTP status of an authenticated `GET /api<path>` (e.g. 404 after a
+    /// permanent delete; a trashed cipher would still answer 200).
+    #[doc(hidden)]
+    pub async fn __api_status(&self, path: &str) -> Result<u16> {
+        Ok(self.inner.api(Method::GET, path, None).await?.0)
     }
 
     /// Test support: stops the notification watcher without locking.
@@ -489,7 +497,29 @@ impl Inner {
                 .and_then(|col| client.decrypt(col).ok())
                 .map(|v| v.name)
                 .unwrap_or_else(|| id.to_string());
-            ctx.collections.insert(id, CollInfo { name, read_only });
+            let org_id = c["organizationId"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok());
+            ctx.collections.insert(
+                id,
+                CollInfo {
+                    name,
+                    org_id,
+                    read_only,
+                },
+            );
+        }
+        #[allow(deprecated)]
+        for f in sync["folders"].as_array().into_iter().flatten() {
+            let Some(id) = f["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            let name = serde_json::from_value::<Folder>(f.clone())
+                .ok()
+                .and_then(|fo| sdk.vault().folders().decrypt(fo).ok())
+                .map(|v| v.name)
+                .unwrap_or_else(|| id.to_string());
+            ctx.folders.insert(id, name);
         }
         ctx
     }
@@ -604,15 +634,15 @@ impl Inner {
 
     // ---- field writes ----
 
-    async fn mutate_agent_fields(
+    /// Revision-checked read-modify-write of one cipher. `change` edits the decrypted view and
+    /// returns whether anything changed; `history` appends replaced passwords / hidden field
+    /// values to the password history like Bitwarden clients do.
+    async fn mutate_cipher(
         &self,
         id: Uuid,
-        name: &str,
-        change: impl Fn(&mut Vec<FieldView>) -> Result<bool>,
+        history: bool,
+        change: impl Fn(&mut CipherView) -> Result<bool>,
     ) -> Result<()> {
-        if !FieldSelector::is_agent_field(name) {
-            return Err(BackendError::Forbidden);
-        }
         let sdk = self.sdk()?;
         self.with_item(id, |i| {
             if i.writable {
@@ -625,25 +655,15 @@ impl Inner {
         // when the server copy is more than ~1 s newer, so a cached copy could silently overwrite
         // a recent change of another client. The retry covers races between GET and PUT.
         for attempt in 0..MAX_WRITE_ATTEMPTS {
-            let text = self
-                .api_ok(Method::GET, &format!("/ciphers/{id}"), None)
-                .await?;
-            let raw: Value = serde_json::from_str(&text).map_err(internal)?;
-            let model: CipherDetailsResponseModel =
-                serde_json::from_value(raw.clone()).map_err(internal)?;
-            let cipher = Cipher::try_from(model).map_err(internal)?;
-            let mut view: CipherView = sdk
-                .vault()
-                .ciphers()
-                .decrypt(cipher)
-                .await
-                .map_err(internal)?;
+            let (raw, original) = self.fetch_view(&sdk, id).await?;
             let rev = raw["revisionDate"].clone();
-            let mut fields = view.fields.take().unwrap_or_default();
-            if !change(&mut fields)? {
+            let mut view = original.clone();
+            if !change(&mut view)? {
                 return Ok(());
             }
-            view.fields = Some(fields);
+            if history {
+                crate::model::apply_history(&mut view, &original);
+            }
             let ctx = sdk
                 .vault()
                 .ciphers()
@@ -669,6 +689,85 @@ impl Inner {
             }
         }
         Err(BackendError::Conflict)
+    }
+
+    /// Fresh `GET /ciphers/{id}`, decrypted. Returns the raw JSON and the view.
+    async fn fetch_view(&self, sdk: &Client, id: Uuid) -> Result<(Value, CipherView)> {
+        let text = self
+            .api_ok(Method::GET, &format!("/ciphers/{id}"), None)
+            .await?;
+        let raw: Value = serde_json::from_str(&text).map_err(internal)?;
+        let model: CipherDetailsResponseModel =
+            serde_json::from_value(raw.clone()).map_err(internal)?;
+        let cipher = Cipher::try_from(model).map_err(internal)?;
+        let view = sdk
+            .vault()
+            .ciphers()
+            .decrypt(cipher)
+            .await
+            .map_err(internal)?;
+        Ok((raw, view))
+    }
+
+    async fn mutate_fields(
+        &self,
+        id: Uuid,
+        change: impl Fn(&mut Vec<FieldView>) -> Result<bool>,
+    ) -> Result<()> {
+        self.mutate_cipher(id, false, |view| {
+            let mut fields = view.fields.take().unwrap_or_default();
+            let r = change(&mut fields);
+            view.fields = Some(fields);
+            r
+        })
+        .await
+    }
+
+    async fn mutate_agent_fields(
+        &self,
+        id: Uuid,
+        name: &str,
+        change: impl Fn(&mut Vec<FieldView>) -> Result<bool>,
+    ) -> Result<()> {
+        if !FieldSelector::is_agent_field(name) {
+            return Err(BackendError::Forbidden);
+        }
+        self.mutate_fields(id, change).await
+    }
+
+    /// Encrypts `view` and sends it with `method` to `path`; `wrap` builds the body from the
+    /// request model (e.g. the share envelope).
+    async fn send_view(
+        &self,
+        sdk: &Client,
+        view: CipherView,
+        method: Method,
+        path: &str,
+        rev: Option<Value>,
+        wrap: impl Fn(Value) -> Value,
+    ) -> Result<String> {
+        let ctx = sdk
+            .vault()
+            .ciphers()
+            .encrypt(view)
+            .await
+            .map_err(internal)?;
+        let req: CipherRequestModel = ctx.into();
+        let mut body = serde_json::to_value(&req).map_err(internal)?;
+        if let Some(r) = rev {
+            body["lastKnownRevisionDate"] = r;
+        }
+        self.api_ok(method, path, Some(&wrap(body))).await
+    }
+
+    fn meta_name(name: &str) -> Result<&'static str> {
+        if name.eq_ignore_ascii_case(sesa_core::secret::SECRET_ID_FIELD) {
+            Ok(sesa_core::secret::SECRET_ID_FIELD)
+        } else if name.eq_ignore_ascii_case(sesa_core::secret::INBOX_FIELD) {
+            Ok(sesa_core::secret::INBOX_FIELD)
+        } else {
+            Err(BackendError::Forbidden)
+        }
     }
 
     // ---- watcher ----
@@ -789,6 +888,7 @@ impl VaultBackend for SdkBackend {
             api_key: false,
             totp_2fa: true,
             write_fields: true,
+            create_items: true,
             watch: true,
         }
     }
@@ -965,5 +1065,303 @@ impl VaultBackend for SdkBackend {
 
     fn subscribe(&self) -> broadcast::Receiver<BackendEvent> {
         self.inner.events.subscribe()
+    }
+
+    async fn meta_items(&self) -> Result<Vec<MetaItem>> {
+        self.inner.sdk()?;
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        let mut v: Vec<MetaItem> = c
+            .items
+            .values()
+            .filter(|i| i.secret_ids.is_some() || i.inbox.is_some())
+            .map(|i| MetaItem {
+                id: i.id,
+                name: i.name.clone(),
+                folder: i.folder_id,
+                org: i.org_id,
+                secret_ids: i.secret_ids.clone(),
+                inbox: i.inbox.clone(),
+            })
+            .collect();
+        v.sort_by_key(|m| m.id);
+        Ok(v)
+    }
+
+    async fn list_folders(&self) -> Result<Vec<FolderInfo>> {
+        self.inner.sdk()?;
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        let mut v: Vec<FolderInfo> = c
+            .ctx
+            .folders
+            .iter()
+            .map(|(id, name)| FolderInfo {
+                id: *id,
+                name: name.clone(),
+            })
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(v)
+    }
+
+    #[allow(deprecated)]
+    async fn create_folder(&self, name: &str) -> Result<FolderInfo> {
+        let sdk = self.inner.sdk()?;
+        if name.trim().is_empty() || name.len() > 256 {
+            return Err(BackendError::Internal("invalid folder name".into()));
+        }
+        let enc = sdk
+            .vault()
+            .folders()
+            .encrypt(bitwarden_vault::FolderView {
+                id: None,
+                name: name.to_owned(),
+                revision_date: chrono::Utc::now(),
+            })
+            .map_err(internal)?;
+        let body = serde_json::json!({ "name": enc.name.to_string() });
+        let text = self
+            .inner
+            .api_ok(Method::POST, "/folders", Some(&body))
+            .await?;
+        let v: Value = serde_json::from_str(&text).map_err(internal)?;
+        let id = v["id"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| internal("folder response without id"))?;
+        self.inner
+            .cache
+            .write()
+            .map_err(|_| internal("poisoned"))?
+            .ctx
+            .folders
+            .insert(id, name.to_owned());
+        Ok(FolderInfo {
+            id,
+            name: name.to_owned(),
+        })
+    }
+
+    async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
+        self.inner.sdk()?;
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        let mut v: Vec<OrgInfo> = c
+            .ctx
+            .orgs
+            .iter()
+            .map(|(id, name)| OrgInfo {
+                id: *id,
+                name: name.clone(),
+            })
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(v)
+    }
+
+    async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {
+        self.inner.sdk()?;
+        let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
+        let mut v: Vec<CollectionInfo> = c
+            .ctx
+            .collections
+            .iter()
+            .filter_map(|(id, i)| {
+                Some(CollectionInfo {
+                    id: *id,
+                    org_id: i.org_id?,
+                    name: i.name.clone(),
+                    writable: !i.read_only,
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(v)
+    }
+
+    async fn create_item(&self, item: CreateItem) -> Result<Uuid> {
+        let i = &self.inner;
+        let sdk = i.sdk()?;
+        let json = crate::model::new_view_json(&item)?;
+        let view: CipherView =
+            serde_json::from_value(json).map_err(|e| internal(format!("new item view: {e}")))?;
+        let ctx = sdk
+            .vault()
+            .ciphers()
+            .encrypt(view)
+            .await
+            .map_err(internal)?;
+        let req: CipherRequestModel = ctx.into();
+        let body = serde_json::to_value(&req).map_err(internal)?;
+        let text = i.api_ok(Method::POST, "/ciphers", Some(&body)).await?;
+        let v: Value = serde_json::from_str(&text).map_err(internal)?;
+        let id = v["id"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| internal("cipher response without id"))?;
+        let ev = i.refresh_cipher(id).await?;
+        i.emit(ev);
+        Ok(id)
+    }
+
+    async fn update_item(&self, id: Uuid, edit: UpdateItem) -> Result<()> {
+        for f in &edit.set_fields {
+            sesa_core::secret::validate_custom_name(&f.name)
+                .map_err(|_| BackendError::Forbidden)?;
+        }
+        self.inner
+            .mutate_cipher(id, false, |view| crate::model::apply_update(view, &edit))
+            .await
+    }
+
+    async fn write_secret_field(
+        &self,
+        id: Uuid,
+        sel: &FieldSelector,
+        value: SecretString,
+    ) -> Result<()> {
+        if let FieldSelector::Custom(n) = sel
+            && sesa_core::secret::is_reserved_field_name(n)
+        {
+            return Err(BackendError::Forbidden);
+        }
+        self.inner
+            .mutate_cipher(id, true, |view| {
+                crate::model::apply_secret(view, sel, value.expose_secret())
+            })
+            .await
+    }
+
+    async fn set_meta_field(&self, id: Uuid, name: &str, value: Option<&str>) -> Result<()> {
+        let name = Inner::meta_name(name)?;
+        self.inner
+            .mutate_fields(id, |fields| {
+                let pos = fields.iter().position(|f| {
+                    f.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                });
+                match (pos, value) {
+                    (Some(p), Some(v)) => {
+                        let f = &mut fields[p];
+                        if f.r#type == FieldType::Text && f.value.as_deref() == Some(v) {
+                            return Ok(false);
+                        }
+                        f.value = Some(v.to_owned());
+                        f.r#type = FieldType::Text;
+                        Ok(true)
+                    }
+                    (None, Some(v)) => {
+                        fields.push(FieldView {
+                            name: Some(name.to_owned()),
+                            value: Some(v.to_owned()),
+                            r#type: FieldType::Text,
+                            linked_id: None,
+                        });
+                        Ok(true)
+                    }
+                    (Some(p), None) => {
+                        fields.remove(p);
+                        Ok(true)
+                    }
+                    (None, None) => Ok(false),
+                }
+            })
+            .await
+    }
+
+    async fn move_item(&self, id: Uuid, to: MoveItem) -> Result<()> {
+        let i = &self.inner;
+        let sdk = i.sdk()?;
+        i.with_item(id, |it| {
+            if it.writable {
+                Ok(())
+            } else {
+                Err(BackendError::Forbidden)
+            }
+        })?;
+        if let Some(org) = to.org {
+            if to.collections.is_empty() {
+                return Err(BackendError::Internal(
+                    "sharing into an organization needs at least one collection".into(),
+                ));
+            }
+            let mut done = false;
+            for attempt in 0..MAX_WRITE_ATTEMPTS {
+                let (raw, mut view) = i.fetch_view(&sdk, id).await?;
+                if view.organization_id.is_some() {
+                    return Err(BackendError::Internal(
+                        "item already belongs to an organization".into(),
+                    ));
+                }
+                crate::model::prepare_share(&mut view, org, &to.collections)?;
+                let cols = to.collections.clone();
+                match i
+                    .send_view(
+                        &sdk,
+                        view,
+                        Method::PUT,
+                        &format!("/ciphers/{id}/share"),
+                        Some(raw["revisionDate"].clone()),
+                        |cipher| serde_json::json!({ "cipher": cipher, "collectionIds": cols }),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        done = true;
+                        break;
+                    }
+                    Err(BackendError::Conflict) => {
+                        tracing::debug!(%id, attempt, "stale revision during share, retrying");
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if !done {
+                return Err(BackendError::Conflict);
+            }
+            let ev = i.refresh_cipher(id).await?;
+            i.emit(ev);
+        }
+        if let Some(folder) = to.folder {
+            let current = i.with_item(id, |it| Ok(it.folder_id))?;
+            if current != folder {
+                let body = serde_json::json!({ "folderId": folder, "favorite": false });
+                i.api_ok(Method::PUT, &format!("/ciphers/{id}/partial"), Some(&body))
+                    .await?;
+                let ev = i.refresh_cipher(id).await?;
+                i.emit(ev);
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_proposal(&self, id: Uuid) -> Result<sesa_core::secret::NewItemSpec> {
+        let sdk = self.inner.sdk()?;
+        let raw = self.inner.with_item(id, |i| Ok(i.raw.clone()))?;
+        let model: CipherDetailsResponseModel = serde_json::from_value(raw).map_err(internal)?;
+        let cipher = Cipher::try_from(model).map_err(internal)?;
+        let view = sdk
+            .vault()
+            .ciphers()
+            .decrypt(cipher)
+            .await
+            .map_err(internal)?;
+        Ok(crate::model::proposal_of(&view))
+    }
+
+    async fn delete_item_permanent(&self, id: Uuid) -> Result<()> {
+        let i = &self.inner;
+        i.with_item(id, |it| {
+            if it.writable {
+                Ok(())
+            } else {
+                Err(BackendError::Forbidden)
+            }
+        })?;
+        // DELETE /ciphers/{id} removes permanently; the trash is PUT /ciphers/{id}/delete.
+        i.api_ok(Method::DELETE, &format!("/ciphers/{id}"), None)
+            .await?;
+        i.remove_item(id);
+        i.emit(BackendEvent::ItemDeleted(id));
+        Ok(())
     }
 }

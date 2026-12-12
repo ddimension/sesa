@@ -3492,6 +3492,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bitwarden-api-api",
+ "bitwarden-collections",
  "bitwarden-core",
  "bitwarden-crypto",
  "bitwarden-encoding",

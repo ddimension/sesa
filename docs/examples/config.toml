@@ -44,6 +44,10 @@ on_screen_lock = true         # lock all accounts when the screen/session locks 
 on_sleep = true               # lock all accounts before suspend (Linux)
 idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 
+# [inbox]                     # agent-created secrets are staged in the folder "sesa inbox"
+# account = "home"            # account whose PERSONAL vault holds the inbox; default: default account
+# max_open_per_agent = 20     # open (not yet placed) inbox entries per agent
+
 # [paths]
 # state_dir = "/var/lib/sesa"
 # socket = "/run/user/1000/sesa/sesad.sock"

@@ -247,6 +247,8 @@ pub enum GrantRejection {
     Revoked,
     Expired,
     Consumed,
+    /// The grant belongs to an agent-created secret whose `sesa_secret_id` line was deleted.
+    UnknownSecret,
 }
 
 impl GrantRejection {
@@ -256,6 +258,7 @@ impl GrantRejection {
             Self::Revoked => "revoked",
             Self::Expired => "expired",
             Self::Consumed => "consumed",
+            Self::UnknownSecret => "unknown_secret",
         }
     }
     /// Human-readable sentence (no details about other agents' grants).
@@ -265,6 +268,7 @@ impl GrantRejection {
             Self::Revoked => "the grant was revoked",
             Self::Expired => "the grant has expired",
             Self::Consumed => "the single-use grant has been used up",
+            Self::UnknownSecret => "the secret no longer exists (its secret id was removed)",
         }
     }
 }

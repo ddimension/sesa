@@ -632,3 +632,419 @@ async fn probe_grant_mirror() {
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
+
+/// P2.7a probe for scripts/e2e-testenv.sh: reads back an item created through sesad.
+/// `SESA_PROBE_MODE`: `org` (item in org `SESA_PROBE_ORG` / collection `SESA_PROBE_COLLECTION`,
+/// carries a secret line, no inbox field), `existing` (password changed from
+/// `SESA_PROBE_OLD`-independent check: history grew, secret line `SESA_PROBE_SECRET` present),
+/// `gone` (no item named `SESA_PROBE_ITEM`, no inbox entry for `SESA_PROBE_SECRET`).
+/// Prints facts without values.
+#[tokio::test]
+#[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
+async fn probe_secret_item() {
+    let env = Env::load();
+    let get = |k: &str| std::env::var(k).unwrap_or_default();
+    let (mode, item) = (get("SESA_PROBE_MODE"), get("SESA_PROBE_ITEM"));
+    let d = tempfile::tempdir().unwrap();
+    let a = SdkBackend::new(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+    a.login_and_unlock(&ui).await.unwrap();
+    let items = a.list_items().await.unwrap();
+    let metas = a.meta_items().await.unwrap();
+    let secret = get("SESA_PROBE_SECRET");
+    if mode == "gone" {
+        assert!(
+            items.iter().all(|i| i.name != item),
+            "item {item} still exists"
+        );
+        assert!(
+            metas
+                .iter()
+                .all(|m| m.inbox.is_none() || !m.inbox.as_deref().unwrap_or("").contains(&secret)),
+            "inbox entry still exists"
+        );
+        println!("PROBE-OK gone");
+        return;
+    }
+    let it = items
+        .iter()
+        .find(|i| i.name == item)
+        .unwrap_or_else(|| panic!("item {item} not found"));
+    let m = metas
+        .iter()
+        .find(|m| m.id == it.id)
+        .expect("item has no sesa fields");
+    assert!(m.inbox.is_none(), "sesa_inbox still present");
+    assert!(
+        m.secret_ids.as_deref().unwrap_or("").contains(&secret),
+        "secret line missing"
+    );
+    match mode.as_str() {
+        "org" => {
+            let want = (get("SESA_PROBE_ORG"), get("SESA_PROBE_COLLECTION"));
+            match &it.scope {
+                VaultScope::Org { org, collection } => {
+                    assert_eq!(org, &want.0);
+                    assert_eq!(collection.as_deref(), Some(want.1.as_str()));
+                }
+                other => panic!("not an org item: {other:?}"),
+            }
+            assert!(m.folder.is_none(), "still in a folder");
+            println!("PROBE-OK org item with secret line, inbox field removed");
+        }
+        "existing" => {
+            let h = a.__password_history_len(it.id).await.unwrap();
+            assert!(h >= 1, "password history empty");
+            println!("PROBE-OK existing item: password history {h}, secret line present");
+        }
+        other => panic!("unknown SESA_PROBE_MODE {other}"),
+    }
+}
+
+/// P2.7a: agent-created secrets on the real backend: generate, create in the "sesa inbox"
+/// folder, meta fields, share into the org with two collections, overwrite with password
+/// history, folder moves, permanent delete. One login only (Vaultwarden rate-limits logins).
+#[tokio::test]
+#[ignore = "needs the test environment"]
+async fn alice_agent_secrets_create_place_delete() {
+    use sesa_backend::{CreateItem, MoveItem, UpdateItem};
+    use sesa_core::secret::{
+        CustomFieldKind, CustomFieldSpec, GenSpec, INBOX_FIELD, NewItemKind, SECRET_ID_FIELD,
+        UriMatch, UriSpec,
+    };
+
+    let env = Env::load();
+    let d = tempfile::tempdir().unwrap();
+    let a = SdkBackend::new(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui {
+        password: env.get("VW_ALICE_MASTER_PASSWORD"),
+        ..Default::default()
+    };
+    a.login_and_unlock(&ui).await.unwrap();
+    let mut rx = a.subscribe();
+    // leftovers of aborted runs
+    for i in a.list_items().await.unwrap() {
+        if i.name.starts_with("sesa-it-") {
+            a.delete_item_permanent(i.id).await.unwrap();
+        }
+    }
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+
+    // folder "sesa inbox" (created on demand, reused by later runs)
+    let folders = a.list_folders().await.unwrap();
+    let inbox = match folders.iter().find(|f| f.name == "sesa inbox") {
+        Some(f) => f.clone(),
+        None => a.create_folder("sesa inbox").await.unwrap(),
+    };
+    assert!(
+        a.list_folders()
+            .await
+            .unwrap()
+            .iter()
+            .any(|f| f.id == inbox.id)
+    );
+
+    // generate + create a NEW login in the inbox folder
+    let pw = sesa_backend_sdk::generate(&GenSpec::default()).unwrap();
+    let pw_s = pw.expose_secret().to_owned();
+    assert_eq!(pw_s.len(), 24);
+    let name = format!("sesa-it-{suffix}");
+    let sid = "0198aaaa-0000-7000-8000-000000000001";
+    let id = a
+        .create_item(CreateItem {
+            name: name.clone(),
+            kind: NewItemKind::Login,
+            username: Some("admin".into()),
+            uris: vec![UriSpec {
+                uri: "https://sw1.test".into(),
+                match_type: Some(UriMatch::Host),
+            }],
+            notes: Some("proposal note".into()),
+            fields: vec![CustomFieldSpec {
+                name: "site".into(),
+                value: "dc1".into(),
+                kind: CustomFieldKind::Text,
+            }],
+            secret_selector: FieldSelector::Password,
+            secret_value: pw.clone(),
+            meta: vec![
+                (SECRET_ID_FIELD.into(), format!("{sid}: password")),
+                (INBOX_FIELD.into(), "kind: new".into()),
+            ],
+            folder: Some(inbox.id),
+        })
+        .await
+        .unwrap();
+    expect_event(&mut rx, BackendEvent::ItemChanged(id)).await;
+    assert_eq!(read(&a, id, FieldSelector::Password).await, pw_s);
+    let sum = a
+        .resolve(&name_ref("alice", VaultScope::Personal, &name))
+        .await
+        .unwrap();
+    assert_eq!(sum.id, id);
+    assert!(!format!("{sum:?}").contains("sesa_secret_id"));
+    // meta fields never leave the backend
+    let all = a.read_fields(id, &[FieldSelector::All]).await.unwrap();
+    assert!(all.iter().all(|(s, _)| !s.to_string().contains("sesa_")));
+    assert!(
+        a.read_fields(id, &[FieldSelector::Custom(SECRET_ID_FIELD.into())])
+            .await
+            .is_err()
+    );
+    let metas = a.meta_items().await.unwrap();
+    let m = metas.iter().find(|m| m.id == id).expect("meta item");
+    assert_eq!(m.folder, Some(inbox.id));
+    assert_eq!(
+        m.secret_ids.as_deref(),
+        Some(format!("{sid}: password").as_str())
+    );
+    assert_eq!(m.inbox.as_deref(), Some("kind: new"));
+    let prop = a.read_proposal(id).await.unwrap();
+    assert_eq!(prop.name, name);
+    assert_eq!(prop.username.as_deref(), Some("admin"));
+    assert_eq!(prop.uris[0].match_type, Some(UriMatch::Host));
+    assert!(prop.fields.iter().any(|f| f.name == "site"));
+    assert!(prop.fields.iter().all(|f| !f.name.starts_with("sesa_")));
+
+    // org, collections (owner: all writable), share with two collections, folder removed
+    let org = a
+        .list_orgs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|o| o.name == "sesa-test-org")
+        .expect("seeded org");
+    let cols: Vec<_> = a
+        .list_collections()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.org_id == org.id)
+        .collect();
+    let cid = |n: &str| {
+        cols.iter()
+            .find(|c| c.name == n)
+            .unwrap_or_else(|| panic!("collection {n} (run seed)"))
+            .clone()
+    };
+    let (agents, lab) = (cid("agents"), cid("lab"));
+    assert!(agents.writable && lab.writable);
+    a.move_item(
+        id,
+        MoveItem {
+            org: Some(org.id),
+            collections: vec![agents.id, lab.id],
+            folder: Some(None),
+        },
+    )
+    .await
+    .unwrap();
+    a.set_meta_field(id, INBOX_FIELD, None).await.unwrap();
+    a.set_meta_field(id, INBOX_FIELD, None).await.unwrap(); // idempotent
+    a.sync().await.unwrap(); // fresh state from the server
+    let m = a
+        .meta_items()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap();
+    assert_eq!(
+        (m.org, m.folder, m.inbox.clone()),
+        (Some(org.id), None, None)
+    );
+    assert!(m.secret_ids.is_some());
+    let sum = a
+        .resolve(&ItemRef {
+            instance: "test".into(),
+            account: "alice".into(),
+            scope: VaultScope::Org {
+                org: "sesa-test-org".into(),
+                collection: Some("lab".into()),
+            },
+            item: ItemKey::Id(id),
+        })
+        .await
+        .unwrap();
+    assert!(sum.writable);
+    assert_eq!(
+        read(&a, id, FieldSelector::Password).await,
+        pw_s,
+        "readable after re-encryption"
+    );
+    assert_eq!(read(&a, id, FieldSelector::Username).await, "admin");
+
+    // overwrite: password history grows, hidden custom field is created then overwritten
+    let h0 = a.__password_history_len(id).await.unwrap();
+    a.write_secret_field(
+        id,
+        &FieldSelector::Password,
+        "new-dummy-pw-1".to_owned().into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read(&a, id, FieldSelector::Password).await,
+        "new-dummy-pw-1"
+    );
+    assert_eq!(a.__password_history_len(id).await.unwrap(), h0 + 1);
+    let tok = FieldSelector::Custom("api_token".into());
+    a.write_secret_field(id, &tok, "tok-1".to_owned().into())
+        .await
+        .unwrap();
+    assert_eq!(
+        a.__password_history_len(id).await.unwrap(),
+        h0 + 1,
+        "creation: no history"
+    );
+    a.write_secret_field(id, &tok, "tok-2".to_owned().into())
+        .await
+        .unwrap();
+    assert_eq!(read(&a, id, tok.clone()).await, "tok-2");
+    assert_eq!(a.__password_history_len(id).await.unwrap(), h0 + 2);
+    for bad in ["agent_x", "sesa_secret_id"] {
+        assert!(matches!(
+            a.write_secret_field(
+                id,
+                &FieldSelector::Custom(bad.into()),
+                "x".to_owned().into()
+            )
+            .await,
+            Err(BackendError::Forbidden)
+        ));
+    }
+    // totp seed, notes, rename + non-secret field
+    a.write_secret_field(
+        id,
+        &FieldSelector::Totp,
+        "JBSWY3DPEHPK3PXP".to_owned().into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&a, id, FieldSelector::Totp).await.len(), 6);
+    a.update_item(
+        id,
+        UpdateItem {
+            name: Some(format!("{name}-renamed")),
+            set_fields: vec![CustomFieldSpec {
+                name: "site".into(),
+                value: "dc2".into(),
+                kind: CustomFieldKind::Text,
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        a.read_proposal(id).await.unwrap().name,
+        format!("{name}-renamed")
+    );
+    assert!(
+        a.read_proposal(id)
+            .await
+            .unwrap()
+            .fields
+            .iter()
+            .any(|f| f.value == "dc2")
+    );
+
+    // staged value of an existing-item target: secure note with hidden field, folder moves
+    let note = a
+        .create_item(CreateItem {
+            name: format!("{name}-staged"),
+            kind: NewItemKind::SecureNote,
+            username: None,
+            uris: vec![],
+            notes: None,
+            fields: vec![],
+            secret_selector: FieldSelector::Custom("value".into()),
+            secret_value: "staged-dummy".to_owned().into(),
+            meta: vec![(
+                SECRET_ID_FIELD.into(),
+                "0198aaaa-0000-7000-8000-000000000002: field:value".into(),
+            )],
+            folder: Some(inbox.id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&a, note, FieldSelector::Custom("value".into())).await,
+        "staged-dummy"
+    );
+    a.move_item(
+        note,
+        MoveItem {
+            org: None,
+            collections: vec![],
+            folder: Some(None),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        a.meta_items()
+            .await
+            .unwrap()
+            .iter()
+            .find(|m| m.id == note)
+            .unwrap()
+            .folder,
+        None
+    );
+    a.move_item(
+        note,
+        MoveItem {
+            org: None,
+            collections: vec![],
+            folder: Some(Some(inbox.id)),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        a.meta_items()
+            .await
+            .unwrap()
+            .iter()
+            .find(|m| m.id == note)
+            .unwrap()
+            .folder,
+        Some(inbox.id)
+    );
+
+    // permanent delete: gone from the server (a trashed cipher would still answer 200; Vaultwarden says 400 for a missing one)
+    for x in [id, note] {
+        a.delete_item_permanent(x).await.unwrap();
+        expect_event(&mut rx, BackendEvent::ItemDeleted(x)).await;
+        // Vaultwarden answers 400 ("Cipher doesn't exist"), other servers 404.
+        let st = a.__api_status(&format!("/ciphers/{x}")).await.unwrap();
+        assert!(st == 400 || st == 404, "status {st}");
+    }
+    a.sync().await.unwrap();
+    assert!(
+        a.meta_items()
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| m.id != id && m.id != note)
+    );
+    assert!(matches!(
+        a.delete_item_permanent(id).await,
+        Err(BackendError::NotFound)
+    ));
+    a.lock().await.unwrap();
+}

@@ -50,7 +50,7 @@ impl FieldSelector {
 
     /// True if this selector names a reserved `agent_*` field.
     pub fn touches_agent_field(&self) -> bool {
-        matches!(self, Self::Custom(n) if Self::is_agent_field(n))
+        matches!(self, Self::Custom(n) if Self::is_agent_field(n) || crate::secret::is_meta_field(n))
     }
 }
 

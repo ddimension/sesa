@@ -38,6 +38,14 @@ export function toggle(rows: Row[], selector: string): Row[] {
   return rows.map((r) => (r.selector === selector ? { ...r, included: !r.included } : r));
 }
 
+/** Assigns a field to a fixed target (`''` = not used); the target moves away from another field. */
+export function assignTarget(rows: Row[], selector: string, target: string): Row[] {
+  return rows.map((r) => {
+    if (r.selector === selector) return { ...r, target: target === '' ? r.target : target, included: target !== '' };
+    return target !== '' && r.included && r.target === target ? { ...r, included: false } : r;
+  });
+}
+
 export function rename(rows: Row[], selector: string, target: string): Row[] {
   return rows.map((r) => (r.selector === selector ? { ...r, target } : r));
 }

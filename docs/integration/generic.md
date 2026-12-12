@@ -91,7 +91,25 @@ Tools (no reveal tool):
 |---|---|---|
 | `list_access` | - | own grants as handles: `grant_id`, item name, target names, status, expiry, lease expiry, `output_mode`, `command_pattern`; with `--agent auto` also the grant ids remembered in `.sesa/agent.toml` (`project`, with status) |
 | `request_access` | `grant` (alias `grant_id`) or `item`+`mapping` or `profile` or (no item) `targets`+`hint?`, `reason` (required), `command?`, `wait?` | `status` granted / pending / denied / grant_rejected, `grant_id`, `item`, `output_mode`, hint ("remember only the grant id"). A `once` approval is consumed by this call: for single-use access call `run_with_secrets` directly |
-| `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, optionally `grants: [..]`, `items: [{item, mapping}, ..]` (several secrets, one call, one approval), `files: [{template, target?}]` (rendered config files, `{{file:NAME}}` in the command), `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
+| `create_secret` | `name` (+ `item_type`, `username`, `uris: [{uri, match?}]`, `notes`, `fields: [{name, value, type: text\|boolean}]`, `placement: {account?, org?, collections?, folder?}` hints, `field` (default `password`; `username`, `totp`, `notes`, `field:<name>`)) or `existing: {item, field}`, `generate: {kind: password\|passphrase\|hex\|base64\|uuid, length?, lowercase?, uppercase?, digits?, symbols?, avoid_ambiguous?, words?, separator?, capitalize?, include_number?, bytes?}` (default password, 24 characters), `value?` (agent-supplied: allowed, flagged, discouraged), `purpose` (required) | `secret_id`, `grant_id`, `field`, `item`, `placement` (`inbox`), `origin`; never a value. No approval; the entry waits in the user's inbox and is usable at once |
+| `run_with_secrets` | `grant` (alias `grant_id`) or `profile` or `item`+`mapping` or `targets`+`hint?`, optionally `grants: [..]`, `items: [{item, mapping}, ..]` (several secrets, one call, one approval), `files: [{template, target?}]` (rendered config files, `{{file:NAME}}` in the command), `secret` (a `secret_id`; `mapping` is then the variable name, default `SECRET`; also in `items[]` and `request_access`), `capture: [{name.../existing, field?, purpose, extract: "stdout"\|"first_line"\|{regex}}]` (store the command's stdout as a new secret; see below), `command` (run as `sh -c`), `reason` (required), `cwd?`, `timeout_secs?` (default 120, max 900) | exit code and masked stdout/stderr (each cut at 32 KiB, `truncated` says so) as text and `structuredContent`; pending approval is not an error, denied/expired is (`isError`), both tell the model to inform the user and not to look for other sources |
+
+Examples (MCP):
+
+```jsonc
+// Generate a switch admin password: the agent never sees it
+{"tool": "create_secret", "arguments": {"name": "sw1 admin", "username": "admin", "uris": [{"uri": "https://sw1.lab", "match": "host"}],
+  "placement": {"org": "Ops", "collections": ["Network"]}, "purpose": "admin password for sw1", "generate": {"kind": "password", "length": 32, "symbols": true}}}
+// -> {"secret_id": "019e...", "grant_id": "019e...", "placement": "inbox", ...}
+{"tool": "run_with_secrets", "arguments": {"secret": "019e...", "mapping": "SW_PASS", "reason": "set the admin password", "command": "set-switch-password sw1 \"$SW_PASS\""}}
+
+// Capture a NetBox API token that a command prints: stored in the inbox, masked in the result
+{"tool": "run_with_secrets", "arguments": {"item": "netbox admin", "mapping": "NB_PASS=password", "reason": "create an API token",
+  "command": "netbox-cli token create --user automation --password-env NB_PASS --print-key",
+  "capture": [{"name": "netbox api token", "field": "field:token", "purpose": "NetBox automation", "extract": "first_line"}]}}
+```
+
+`capture` keeps the command's stdout out of the stream: it is collected, the value is extracted (`stdout` = whole output without trailing newline, `first_line`, or the first group of `{regex}`), stored through `sesad` (origin `captured`) and added to the masker before any output is returned. If the command exits non-zero, the output is too large (64 KiB) or the extraction finds nothing (or less than 4 characters), nothing is stored and the result says so (`capture_error`, no values). Several `capture` entries may extract different values from the same output.
 
 The waiting time for an approval is bounded by the daemon (`policy.approval_timeout_secs`). `SESA_TOKEN*` are removed from the command's environment.
 

@@ -1,0 +1,115 @@
+<script lang="ts">
+  // Item-less targets of a request: choose an item (shared ItemPicker, the agent's hint is the
+  // initial search), then map the open targets to that item's fields. Targets may come from
+  // several items (groups). Names only, never values.
+  import { untrack } from 'svelte';
+  import type { Api } from '../lib/api';
+  import { clean } from '../lib/format';
+  import { problems, type Row } from '../lib/mapping';
+  import { groupFrom, groupSummary, initPickRows, unmappedTargets, type ChosenGroup, type PickTarget } from '../lib/pickGroups';
+  import { pickableFields } from '../lib/tree';
+  import type { AccountStatus, ListedItem } from '../lib/types';
+  import ItemPicker from './ItemPicker.svelte';
+  import MappingEditor from './MappingEditor.svelte';
+
+  let {
+    api,
+    targets,
+    hint,
+    items,
+    accounts,
+    groups = $bindable(),
+  }: { api: Api; targets: PickTarget[]; hint: string | null | undefined; items: ListedItem[]; accounts: AccountStatus[]; groups: ChosenGroup[] } = $props();
+
+  let query = $state(untrack(() => clean(hint ?? '')));
+  let cur = $state<ListedItem | null>(null);
+  let rows = $state<Row[]>([]);
+
+  const open = $derived(unmappedTargets(targets, groups));
+  const errs = $derived(problems(rows));
+  const used = $derived(rows.filter((r) => r.included).length);
+  const mappedBy = (t: string) => {
+    for (const g of groups) {
+      const e = g.entries.find((x) => x.target === t);
+      if (e) return `${g.itemName}: ${e.selector}`;
+    }
+    return null;
+  };
+
+  async function choose(li: ListedItem) {
+    cur = li;
+    const selectors = pickableFields(li.item.fields).map((f) => f.selector);
+    const suggested = await api.mappingSuggest(li.item.name, selectors).catch(() => []);
+    if (cur !== li) return;
+    rows = initPickRows(li, open, suggested);
+  }
+
+  function use() {
+    if (!cur || used === 0 || errs.size > 0) return;
+    groups = [...groups.filter((g) => !(g.account === cur!.account && g.itemId === cur!.item.id)), groupFrom(cur, rows)];
+    cur = null;
+    rows = [];
+  }
+
+  function remove(g: ChosenGroup) {
+    groups = groups.filter((x) => x !== g);
+  }
+</script>
+
+<section class="card pick" aria-label="Choose items for the targets">
+  <h2>Choose the item for each target</h2>
+  <p class="muted note">The agent did not name an item. Pick one and map the targets to its fields; targets may come from different items.</p>
+  <ul class="targets">
+    {#each targets as t (t.target)}
+      {@const m = mappedBy(t.target)}
+      <li>
+        <span class="mono">{clean(t.target)}</span>
+        {#if t.selector}<span class="muted">(wants {clean(t.selector)})</span>{/if}
+        {#if m}<span class="pill ok">{clean(m)}</span>{:else}<span class="pill warn">needs an item</span>{/if}
+      </li>
+    {/each}
+  </ul>
+
+  {#if groups.length > 0}
+    <ul class="groups" aria-label="Chosen items">
+      {#each groups as g (g.account + g.itemId)}
+        <li>
+          <strong>{clean(g.itemName)}</strong> <span class="muted">[{g.account}]</span>
+          <span class="mono">{clean(groupSummary(g))}</span>
+          <button type="button" class="small" onclick={() => remove(g)} aria-label="Remove {g.itemName}">Remove</button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if open.length > 0}
+    {#if !cur}
+      <p class="lbl">Open: <span class="mono">{open.map((t) => clean(t.target)).join(', ')}</span></p>
+      <div class="treebox">
+        <ItemPicker {items} {accounts} bind:query showFields={false} selected={null} onselect={(li) => void choose(li)} />
+      </div>
+    {:else}
+      <p class="lbl">Fields of <strong>{clean(cur.item.name)}</strong> <span class="muted">[{cur.account}]</span></p>
+      {#if rows.length === 0}
+        <p class="muted">This item has no non-empty fields.</p>
+      {:else}
+        <MappingEditor bind:rows targets={open.map((t) => t.target)} />
+      {/if}
+      <div class="actions">
+        <button type="button" class="small" onclick={() => (cur = null)}>Other item</button>
+        <button type="button" class="small primary" onclick={use} disabled={used === 0 || errs.size > 0}>Use these fields</button>
+      </div>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .pick { display: grid; gap: .35rem; min-width: 0; }
+  h2 { margin: 0; font-size: 1rem; }
+  .note { margin: 0; font-size: .85rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .targets li, .groups li { display: flex; flex-wrap: wrap; gap: .4rem; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
+  .lbl { margin: .25rem 0 0; }
+  .treebox { max-height: 13rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; min-width: 0; }
+  .actions { display: flex; gap: .5rem; justify-content: flex-end; }
+</style>

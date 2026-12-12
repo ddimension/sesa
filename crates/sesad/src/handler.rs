@@ -326,6 +326,41 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::AuditTail { n } => Response::Audit {
             events: inner.audit.tail(n.min(10_000)),
         },
+        Request::CreateSecret {
+            target,
+            generate,
+            value,
+            captured,
+            purpose,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .create_secret(
+                    agent_id,
+                    &conn.caller,
+                    target,
+                    generate,
+                    value,
+                    captured,
+                    purpose,
+                )
+                .await
+        }
+        Request::ListSecrets => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.list_secrets(agent_id).await
+        }
+        Request::InboxList => inner.inbox_list().await,
+        Request::InboxPlace {
+            secret_id,
+            placement,
+        } => inner.inbox_place(secret_id, placement).await,
+        Request::InboxDiscard { secret_id } => inner.inbox_discard(secret_id).await,
+        Request::PlacementOptions { account } => inner.placement_options(account).await,
         Request::Subscribe => {
             let mut rx = inner.events.subscribe();
             let out = conn.out.clone();

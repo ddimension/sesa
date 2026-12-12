@@ -78,6 +78,13 @@ impl Inner {
                         self.audit_denied(agent_id, caller, None, "unknown grant");
                         return rejected(GrantRejection::UnknownGrant);
                     };
+                    let grant = match self.refresh_secret_grant(grant).await {
+                        Ok(g) => g,
+                        Err(code) => {
+                            self.audit_denied(agent_id, caller, None, code.as_str());
+                            return rejected(code);
+                        }
+                    };
                     let Some(entry) = self.accounts.get(&grant.item.item_ref.account) else {
                         return Response::AccessDenied {
                             reason: format!(

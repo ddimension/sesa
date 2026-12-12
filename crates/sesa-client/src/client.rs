@@ -9,15 +9,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
 use sesa_core::duration::GrantDuration;
-use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
+use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
 use sesa_core::policy::GrantRejection;
+use sesa_core::secret::{GenSpec, SecretOrigin, SecretTarget};
 use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
-    AccessPart, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event,
-    GrantChanges, GrantHandle, GrantedPart, HelloReply, ListedItem, LoginPromptKind,
-    PROTOCOL_VERSION, PendingApproval, PickGroup, Request, RequestEnvelope, Response, Role,
-    SecretValue, ServerMessage, read_frame, write_frame,
+    AccessPart, AccountPlacements, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind,
+    ClientProof, Event, GrantChanges, GrantHandle, GrantedPart, HelloReply, InboxEntry, ListedItem,
+    LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement, Request,
+    RequestEnvelope, Response, Role, SecretInfo, SecretStatus, SecretValue, ServerMessage,
+    read_frame, write_frame,
 };
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
@@ -41,6 +43,28 @@ impl Shared {
     fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Parameters of [`Client::create_secret`].
+#[derive(Debug, Clone)]
+pub struct CreateSecretParams {
+    pub target: SecretTarget,
+    pub generate: Option<GenSpec>,
+    pub value: Option<SecretValue>,
+    /// The value is the output of a command (set by [`crate::exec`]).
+    pub captured: bool,
+    pub purpose: String,
+}
+
+/// Answer of [`Client::create_secret`] (ids only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedSecret {
+    pub secret_id: SecretId,
+    pub grant_id: GrantId,
+    pub selector: String,
+    pub item_name: String,
+    pub status: SecretStatus,
+    pub origin: SecretOrigin,
 }
 
 /// Connection to the daemon. Cheap to clone; all clones share the connection and may issue
@@ -690,6 +714,90 @@ impl Client {
     pub async fn audit_tail(&self, n: usize) -> Result<Vec<AuditEvent>> {
         match self.call(Request::AuditTail { n }).await? {
             Response::Audit { events } => Ok(events),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    // --- agent-created secrets and inbox (P2.7a) ---
+
+    /// Creates a secret (no approval). Exactly one of `generate` / `value`. The answer carries
+    /// ids only, never the value.
+    pub async fn create_secret(&self, p: CreateSecretParams) -> Result<CreatedSecret> {
+        match self
+            .call(Request::CreateSecret {
+                target: p.target,
+                generate: p.generate,
+                value: p.value,
+                captured: p.captured,
+                purpose: p.purpose,
+            })
+            .await?
+        {
+            Response::SecretCreated {
+                secret_id,
+                grant_id,
+                selector,
+                item_name,
+                status,
+                origin,
+            } => Ok(CreatedSecret {
+                secret_id,
+                grant_id,
+                selector,
+                item_name,
+                status,
+                origin,
+            }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// The agent's own secrets (metadata only).
+    pub async fn list_secrets(&self) -> Result<Vec<SecretInfo>> {
+        match self.call(Request::ListSecrets).await? {
+            Response::Secrets { secrets } => Ok(secrets),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn inbox_list(&self) -> Result<Vec<InboxEntry>> {
+        match self.call(Request::InboxList).await? {
+            Response::Inbox { entries } => Ok(entries),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn inbox_place(
+        &self,
+        secret_id: SecretId,
+        placement: Placement,
+    ) -> Result<(AccountId, Uuid, String)> {
+        match self
+            .call(Request::InboxPlace {
+                secret_id,
+                placement,
+            })
+            .await?
+        {
+            Response::Placed {
+                account,
+                item_id,
+                item_name,
+            } => Ok((account, item_id, item_name)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn inbox_discard(&self, secret_id: SecretId) -> Result<()> {
+        self.call_ok(Request::InboxDiscard { secret_id }).await
+    }
+
+    pub async fn placement_options(
+        &self,
+        account: Option<AccountId>,
+    ) -> Result<Vec<AccountPlacements>> {
+        match self.call(Request::PlacementOptions { account }).await? {
+            Response::Placements { accounts } => Ok(accounts),
             r => Err(Error::Unexpected(r.type_name())),
         }
     }

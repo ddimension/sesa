@@ -15,13 +15,17 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sesa_backend::{BackendStatus, ItemSummary};
 use sesa_core::duration::GrantDuration;
-use sesa_core::ids::{AccountId, AgentId, GrantId, InstanceId, RequestId};
+use sesa_core::ids::{AccountId, AgentId, GrantId, InstanceId, RequestId, SecretId};
 use sesa_core::item_ref::ItemRefInput;
 use sesa_core::mapping::Mapping;
 use sesa_core::model::{
     AccessMode, AuditEvent, Bindings, CallerContext, Grant, GrantStatus, OutputMode,
 };
 use sesa_core::policy::{ApprovalReason, GrantRejection};
+use sesa_core::secret::{
+    CustomFieldSpec, GenSpec, InboxKind, NewItemSpec, PlacementHints, SecretOrigin, SecretTarget,
+    UriSpec,
+};
 use uuid::Uuid;
 
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
@@ -425,6 +429,112 @@ pub enum ApprovalOutcome {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Agent-created secrets and inbox (P2.7a, additive)
+
+/// Where a secret currently is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretStatus {
+    /// Staged in the inbox, waiting for an approver.
+    Inbox,
+    /// Lives in a regular item.
+    Placed,
+}
+
+/// Metadata of one agent-created secret (never a value).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretInfo {
+    pub secret_id: SecretId,
+    /// Field selector inside its item (`password`, `field:token`, ...). For a staged
+    /// existing-item target this is the target field, not the staging field.
+    pub selector: String,
+    pub account: AccountId,
+    pub item_id: uuid::Uuid,
+    pub item_name: String,
+    pub status: SecretStatus,
+    #[serde(default)]
+    pub origin: Option<SecretOrigin>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    /// `<time> by <agent>`.
+    #[serde(default)]
+    pub created: Option<String>,
+    /// The automatic grant of the creating agent, if it still exists.
+    #[serde(default)]
+    pub grant_id: Option<GrantId>,
+}
+
+/// An inbox entry for approvers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxEntry {
+    pub secret: SecretInfo,
+    pub kind: InboxKind,
+    #[serde(default)]
+    pub agent_id: Option<AgentId>,
+    pub agent_name: String,
+    #[serde(default)]
+    pub hints: PlacementHints,
+    /// Existing-item target: display text (`<item name> / <field>`) and the item reference.
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub target_item: Option<String>,
+    #[serde(default)]
+    pub target_field: Option<String>,
+    /// New-item proposal (non-secret data of the staged cipher).
+    #[serde(default)]
+    pub proposal: Option<NewItemSpec>,
+}
+
+/// Edits of the proposal made by the approver when placing a new item (absent = keep).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemEdits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uris: Option<Vec<UriSpec>>,
+    /// Non-secret custom fields to add or overwrite.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_fields: Vec<CustomFieldSpec>,
+}
+
+/// The approver's decision where a new item goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
+    /// Target account (default: the inbox account; another account moves the item there).
+    #[serde(default)]
+    pub account: Option<AccountId>,
+    /// Organization name or id; absent = personal vault.
+    #[serde(default)]
+    pub org: Option<String>,
+    /// Collection names or ids of that organization (needs `org`).
+    #[serde(default)]
+    pub collections: Vec<String>,
+    /// Folder name or id (personal folders).
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Create the folder if it does not exist.
+    #[serde(default)]
+    pub create_folder: bool,
+    #[serde(default)]
+    pub edits: ItemEdits,
+}
+
+/// Folders, organizations and collections of one account (picker data).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlacements {
+    pub account: AccountId,
+    pub folders: Vec<sesa_backend::FolderInfo>,
+    pub orgs: Vec<sesa_backend::OrgInfo>,
+    /// Only collections the user can write to.
+    pub collections: Vec<sesa_backend::CollectionInfo>,
+}
+
+// ---------------------------------------------------------------------------------------------
 // Requests
 
 /// Client request. Agent requests first, then approver requests.
@@ -497,8 +607,38 @@ pub enum Request {
     PairWait {
         request_id: RequestId,
     },
+    /// Agent-created secret (P2.7a): exactly one of `generate` or `value`. No approval needed;
+    /// answered with `secret_created`. `captured` marks values taken from command output
+    /// (set by the client library); otherwise a given `value` is `agent-supplied`.
+    CreateSecret {
+        target: SecretTarget,
+        #[serde(default)]
+        generate: Option<GenSpec>,
+        #[serde(default)]
+        value: Option<SecretValue>,
+        #[serde(default)]
+        captured: bool,
+        #[serde(default)]
+        purpose: String,
+    },
+    /// The agent's own secrets (metadata only).
+    ListSecrets,
 
     // --- approver role ---
+    InboxList,
+    InboxPlace {
+        secret_id: SecretId,
+        #[serde(default)]
+        placement: Placement,
+    },
+    InboxDiscard {
+        secret_id: SecretId,
+    },
+    /// Folders/orgs/collections for the place dialog (`account` absent = all unlocked accounts).
+    PlacementOptions {
+        #[serde(default)]
+        account: Option<AccountId>,
+    },
     Status,
     LoginStart {
         account: AccountId,
@@ -599,6 +739,12 @@ impl Request {
             Self::ListGrants => "list_grants",
             Self::PairStart { .. } => "pair_start",
             Self::PairWait { .. } => "pair_wait",
+            Self::CreateSecret { .. } => "create_secret",
+            Self::ListSecrets => "list_secrets",
+            Self::InboxList => "inbox_list",
+            Self::InboxPlace { .. } => "inbox_place",
+            Self::InboxDiscard { .. } => "inbox_discard",
+            Self::PlacementOptions { .. } => "placement_options",
             Self::Status => "status",
             Self::LoginStart { .. } => "login_start",
             Self::LoginInput { .. } => "login_input",
@@ -626,6 +772,8 @@ impl Request {
                 | Self::WaitDecision { .. }
                 | Self::Renew
                 | Self::ListGrants
+                | Self::CreateSecret { .. }
+                | Self::ListSecrets
                 | Self::PairStart { .. }
                 | Self::PairWait { .. }
         )
@@ -769,6 +917,30 @@ pub enum Response {
     Audit {
         events: Vec<AuditEvent>,
     },
+    /// Answer of `create_secret`: ids only, never the value.
+    SecretCreated {
+        secret_id: SecretId,
+        grant_id: GrantId,
+        selector: String,
+        item_name: String,
+        status: SecretStatus,
+        origin: SecretOrigin,
+    },
+    Secrets {
+        secrets: Vec<SecretInfo>,
+    },
+    Inbox {
+        entries: Vec<InboxEntry>,
+    },
+    /// Answer of `inbox_place`.
+    Placed {
+        account: AccountId,
+        item_id: uuid::Uuid,
+        item_name: String,
+    },
+    Placements {
+        accounts: Vec<AccountPlacements>,
+    },
 }
 
 impl Response {
@@ -793,6 +965,11 @@ impl Response {
             Self::GrantCreated { .. } => "grant_created",
             Self::Items { .. } => "items",
             Self::Audit { .. } => "audit",
+            Self::SecretCreated { .. } => "secret_created",
+            Self::Secrets { .. } => "secrets",
+            Self::Inbox { .. } => "inbox",
+            Self::Placed { .. } => "placed",
+            Self::Placements { .. } => "placements",
         }
     }
 }
@@ -825,6 +1002,8 @@ pub enum Event {
     Audit {
         event: AuditEvent,
     },
+    /// The inbox changed (entry added, placed or discarded); approvers refresh their list.
+    InboxChanged,
 }
 
 impl Event {
@@ -835,6 +1014,7 @@ impl Event {
             Self::GrantChanged { .. } => "grant_changed",
             Self::LockStateChanged { .. } => "lock_state_changed",
             Self::Audit { .. } => "audit",
+            Self::InboxChanged => "inbox_changed",
         }
     }
 }

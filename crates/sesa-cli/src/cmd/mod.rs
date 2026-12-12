@@ -3,8 +3,10 @@
 mod agent;
 mod approve;
 mod approver;
+mod inbox;
 mod pick;
 mod profile_cmd;
+mod secret;
 mod server;
 
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
@@ -46,6 +48,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Renew(t) => agent::renew(&ctx, t).await,
         Command::MyGrants(t) => agent::my_grants(&ctx, t).await,
         Command::Mcp(t) => mcp(&ctx, t).await,
+        Command::Secret(c) => secret::run(&ctx, c).await,
+        Command::Inbox(c) => inbox::run(&ctx, c).await,
     }
 }
 

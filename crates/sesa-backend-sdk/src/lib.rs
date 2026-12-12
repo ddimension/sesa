@@ -5,10 +5,12 @@
 mod auth;
 mod backend;
 mod device;
+mod generate;
 mod http;
 mod model;
 mod sso;
 mod watch;
 
 pub use backend::SdkBackend;
+pub use generate::generate;
 pub use http::{CLIENT_NAME, CLIENT_VERSION, DEVICE_TYPE};

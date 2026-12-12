@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use sesa_core::ids::{GrantId, RequestId};
+use sesa_core::ids::{GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, OutputMode};
+use sesa_core::secret::SecretTarget;
+use sesa_ipc::proto::SecretStatus;
 use sesa_ipc::proto::{AccessPart, GrantedPart};
 use sesa_render::{RenderSpec, Rendered};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -62,6 +64,55 @@ pub fn shell_join(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// How the value is taken from the command's standard output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Extract {
+    /// The whole stdout (trailing newlines removed).
+    Stdout,
+    /// The first line of stdout.
+    FirstLine,
+    /// First capture group of the regex (the whole match without a group).
+    Regex(String),
+}
+
+/// A secret whose value is the command's output (`capture`). The command's stdout is never
+/// streamed; the value is stored through the daemon and masked from all output.
+#[derive(Debug, Clone)]
+pub struct CaptureSpec {
+    pub target: SecretTarget,
+    pub extract: Extract,
+    pub purpose: String,
+}
+
+/// A stored captured secret (ids only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedSecret {
+    pub secret_id: SecretId,
+    pub grant_id: GrantId,
+    pub status: SecretStatus,
+    pub selector: String,
+    pub item_name: String,
+}
+
+/// Maximum size of raw stdout that is searched for a captured value.
+pub const MAX_CAPTURE_STDOUT: usize = 64 * 1024;
+
+/// Extracts the value; `None` = failure (no match, empty, not UTF-8, too short to mask).
+/// Never includes the value in an error.
+pub fn extract_value(how: &Extract, stdout: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let v = match how {
+        Extract::Stdout => text.trim_end_matches(['\n', '\r']).to_owned(),
+        Extract::FirstLine => text.lines().next()?.trim_end_matches('\r').to_owned(),
+        Extract::Regex(re) => {
+            let re = regex::Regex::new(re).ok()?;
+            let c = re.captures(text)?;
+            c.get(1).or_else(|| c.get(0))?.as_str().to_owned()
+        }
+    };
+    (v.len() >= crate::masker::MIN_LEN).then_some(v)
+}
+
 #[derive(Debug, Clone)]
 pub struct ExecSpec {
     /// `None` with a `grant` handle or for an item-less request.
@@ -98,6 +149,8 @@ pub struct ExecSpec {
     pub pty: bool,
     /// Allow `sshpass -p` (password in the process list) in the command line.
     pub allow_argv_secret: bool,
+    /// Store the command's output as new secrets (needs `capture = true`).
+    pub capture_secrets: Vec<CaptureSpec>,
 }
 
 impl ExecSpec {
@@ -120,6 +173,7 @@ impl ExecSpec {
             render: Vec::new(),
             pty: false,
             allow_argv_secret: false,
+            capture_secrets: Vec::new(),
         }
     }
 
@@ -178,6 +232,10 @@ pub struct ExecOutcome {
     pub output_mode: OutputMode,
     /// Values shorter than the masker minimum, which are not masked.
     pub unmasked_short: usize,
+    /// Secrets stored from the command's output (capture).
+    pub captured: Vec<CapturedSecret>,
+    /// Why nothing was captured (no values), if a capture was requested and failed.
+    pub capture_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +360,30 @@ fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
             ));
         }
     }
+    if !spec.capture_secrets.is_empty() {
+        if !spec.capture {
+            return Err(ExecError::Usage(
+                "capturing secrets needs buffered output (capture mode)".into(),
+            ));
+        }
+        if spec.pty {
+            return Err(ExecError::Usage(
+                "capturing secrets cannot be combined with --pty".into(),
+            ));
+        }
+        if !spec.mask {
+            return Err(ExecError::Usage(
+                "capturing secrets always masks the output".into(),
+            ));
+        }
+        for c in &spec.capture_secrets {
+            if let Extract::Regex(re) = &c.extract
+                && regex::Regex::new(re).is_err()
+            {
+                return Err(ExecError::Usage("invalid capture regex".into()));
+            }
+        }
+    }
     for r in &spec.render {
         if let Err(e) = std::fs::metadata(&r.template) {
             return Err(ExecError::Usage(format!(
@@ -387,7 +469,11 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                 spec.command = substitute_command(&spec.command, &r);
                 rendered = Some(r);
             }
-            let res = execute(&spec, grant_id, &values, output_mode).await;
+            let res = if spec.capture_secrets.is_empty() {
+                execute(&spec, grant_id, &values, output_mode).await
+            } else {
+                execute_capturing(client, &spec, grant_id, &values, output_mode).await
+            };
             // Remove files and links on every path (the guard also covers panics).
             drop(rendered);
             let mut o = res?;
@@ -547,6 +633,180 @@ async fn execute(
         timed_out,
         output_mode: mode,
         unmasked_short,
+        captured: Vec::new(),
+        capture_error: None,
+    })
+}
+
+/// Runs the command with raw (unmasked, in-memory) output, stores the captured secrets and only
+/// then masks the output with the granted AND the captured values. Nothing is stored when the
+/// command fails or an extraction fails.
+async fn execute_capturing(
+    client: &Client,
+    spec: &ExecSpec,
+    grant_id: GrantId,
+    values: &[(String, crate::SecretValue)],
+    mode: OutputMode,
+) -> Result<ExecOutcome, ExecError> {
+    use zeroize::Zeroize;
+    let (mut cmd, name) = make_command(spec);
+    for (k, v) in values {
+        cmd.env(k, v.expose());
+    }
+    cmd.kill_on_drop(true).process_group(0).stdin(Stdio::null());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|source| ExecError::Spawn {
+        program: name,
+        source,
+    })?;
+    let read_all = |r: Option<Box<dyn AsyncRead + Unpin + Send>>, cap: usize| {
+        tokio::spawn(async move {
+            let mut kept = Vec::new();
+            let mut over = false;
+            if let Some(mut r) = r {
+                let mut buf = vec![0u8; 16 * 1024];
+                loop {
+                    let n = r.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    if kept.len() + n > cap {
+                        over = true;
+                    } else {
+                        kept.extend_from_slice(&buf[..n]);
+                    }
+                }
+                buf.zeroize();
+            }
+            (kept, over)
+        })
+    };
+    let so = child
+        .stdout
+        .take()
+        .map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
+    let se = child
+        .stderr
+        .take()
+        .map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
+    let (h_out, h_err) = (
+        read_all(so, MAX_CAPTURE_STDOUT),
+        read_all(se, MAX_CAPTURE_STDOUT),
+    );
+    let pid = child.id();
+    let (status, timed_out) = wait_child(&mut child, pid, spec).await?;
+    let join = |h: tokio::task::JoinHandle<(Vec<u8>, bool)>| async move {
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    };
+    let (mut out_raw, out_over) = join(h_out).await;
+    let (mut err_raw, _) = join(h_err).await;
+    let raw_code = exit_code(status);
+    let mut captured_values: Vec<String> = Vec::new();
+    let mut captured = Vec::new();
+    let mut capture_error = None;
+    if timed_out || raw_code != 0 {
+        capture_error = Some(format!(
+            "the command failed (exit code {raw_code}); nothing was stored"
+        ));
+    } else if out_over {
+        capture_error = Some("the command output is too large; nothing was stored".into());
+    } else {
+        for (i, c) in spec.capture_secrets.iter().enumerate() {
+            match extract_value(&c.extract, &out_raw) {
+                Some(v) => captured_values.push(v),
+                None => {
+                    capture_error = Some(format!(
+                        "could not extract the value for capture #{} (no match, empty, or shorter than {} bytes); nothing was stored",
+                        i + 1,
+                        crate::masker::MIN_LEN
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    // Mask first: even if storing fails halfway, the output never shows a value.
+    if capture_error.is_none() {
+        for (c, v) in spec.capture_secrets.iter().zip(&captured_values) {
+            match client
+                .create_secret(crate::CreateSecretParams {
+                    target: c.target.clone(),
+                    generate: None,
+                    value: Some(crate::SecretValue::new(v.as_str())),
+                    captured: true,
+                    purpose: c.purpose.clone(),
+                })
+                .await
+            {
+                Ok(r) => captured.push(CapturedSecret {
+                    secret_id: r.secret_id,
+                    grant_id: r.grant_id,
+                    status: r.status,
+                    selector: r.selector,
+                    item_name: r.item_name,
+                }),
+                Err(e) => {
+                    capture_error = Some(format!(
+                        "storing capture #{} failed: {e}",
+                        captured.len() + 1
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    let mask_all = |raw: &[u8]| -> (String, bool) {
+        let mut m = Masker::new(
+            values
+                .iter()
+                .map(|(_, v)| v.expose())
+                .chain(captured_values.iter().map(String::as_str)),
+        );
+        let mut masked = m.feed(raw);
+        masked.extend(m.finish());
+        let cut = masked.len() > spec.max_output;
+        masked.truncate(spec.max_output);
+        (String::from_utf8_lossy(&masked).into_owned(), cut)
+    };
+    let show = mode == OutputMode::Masked;
+    let (stdout, t1) = if show {
+        mask_all(&out_raw)
+    } else {
+        (String::new(), false)
+    };
+    let (stderr, t2) = if show {
+        mask_all(&err_raw)
+    } else {
+        (String::new(), false)
+    };
+    out_raw.zeroize();
+    err_raw.zeroize();
+    for v in &mut captured_values {
+        v.zeroize();
+    }
+    let exit_code = if mode == OutputMode::None {
+        i32::from(raw_code != 0)
+    } else {
+        raw_code
+    };
+    Ok(ExecOutcome {
+        grant_id,
+        grants: Vec::new(),
+        item_name: None,
+        warnings: Vec::new(),
+        exit_code,
+        stdout,
+        stderr,
+        truncated: t1 || t2,
+        timed_out,
+        output_mode: mode,
+        unmasked_short: 0,
+        captured,
+        capture_error,
     })
 }
 
@@ -621,6 +881,8 @@ async fn execute_pty(
         timed_out: out.timed_out,
         output_mode: mode,
         unmasked_short,
+        captured: Vec::new(),
+        capture_error: None,
     })
 }
 
@@ -962,5 +1224,47 @@ mod argv_tests {
     fn nesting_env_is_refused() {
         // Only the pure helper is testable without touching the process environment.
         assert!(!is_sesa_run_or_mcp(std::process::id()));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn extraction_modes() {
+        let out = b"tok_abcdef123\nsecond line\n";
+        assert_eq!(
+            extract_value(&Extract::FirstLine, out).as_deref(),
+            Some("tok_abcdef123")
+        );
+        assert_eq!(
+            extract_value(&Extract::Stdout, b"abcdef\n\n").as_deref(),
+            Some("abcdef")
+        );
+        assert_eq!(
+            extract_value(
+                &Extract::Regex(r#""token":\s*"(\w+)""#.into()),
+                br#"{"token": "abc123xyz"}"#
+            )
+            .as_deref(),
+            Some("abc123xyz")
+        );
+        assert_eq!(
+            extract_value(&Extract::Regex(r"tok_\w+".into()), out).as_deref(),
+            Some("tok_abcdef123")
+        );
+    }
+
+    #[test]
+    fn extraction_failures() {
+        assert!(extract_value(&Extract::Stdout, b"").is_none());
+        assert!(extract_value(&Extract::Stdout, b"\n").is_none());
+        assert!(extract_value(&Extract::FirstLine, b"").is_none());
+        assert!(extract_value(&Extract::Regex("x(\\d+)".into()), b"nothing").is_none());
+        assert!(extract_value(&Extract::Regex("(".into()), b"x").is_none());
+        assert!(extract_value(&Extract::Stdout, &[0xff, 0xfe, 0x41, 0x42, 0x43]).is_none());
+        // too short to be masked reliably
+        assert!(extract_value(&Extract::Stdout, b"abc\n").is_none());
     }
 }

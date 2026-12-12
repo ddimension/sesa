@@ -36,6 +36,14 @@ Security behavior: the default action is "Deny", buttons become active only afte
 
 Approver channels: Tauri window, OS notification plus tray badge, `sesa approve` on the TTY, web UI. The approver role verifies the executable and signature of the GUI or CLI and requires its own approver secret.
 
+## Agent-created secrets and the inbox
+
+Agents can create credentials without seeing them (ADR [0009](adr/0009-agent-created-secrets-and-inbox.md)). The agent asks sesa to generate a value (password, passphrase, hex, base64, uuid; Bitwarden SDK generator) or to capture a command's output (masked from the agent), and names a NEW item (proposal incl. placement hints) or an EXISTING item and field. No approval is needed to create. The secret first lands in the **inbox**, the folder `sesa inbox` in the personal vault of the inbox account (`[inbox] account`): a real, durable Vaultwarden cipher; an existing target is not modified until an approver places it.
+
+Every such secret field gets a `secret_id` (UUID v7, custom field `sesa_secret_id` on the item) and the creating agent an automatic unlimited masked grant that follows the secret. The agent can use it immediately (`secret:<secret_id>` anywhere an item and field can be given, or the `grant_id`) and remembers only the two ids. Status: `inbox` or `placed`.
+
+An approver places an entry (`sesa inbox place`): account, vault (personal or organization), collections, folder and final name/fields for a new item (moving to an organization re-encrypts with the org key); for an existing target the value is written into the field (old password goes to the password history). Discarding deletes the inbox cipher permanently and revokes its grants. A value passed by the agent itself is allowed but flagged `agent-supplied (seen by model)`. Format: [grant-field-format.md](grant-field-format.md#secret-field-sesa_secret_id).
+
 ## Renewal semantics
 
 - Every token has a lease with the agent's renewal interval.

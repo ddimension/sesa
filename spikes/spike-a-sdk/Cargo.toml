@@ -13,6 +13,7 @@ bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78
 bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 bitwarden-encoding = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "http2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

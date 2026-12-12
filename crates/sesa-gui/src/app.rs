@@ -31,6 +31,8 @@ struct TauriSink {
     tray: Mutex<Option<TrayParts>>,
     connected: AtomicBool,
     pending: AtomicUsize,
+    /// (pending, connected) last applied to the tray; updates only on real changes.
+    shown: Mutex<Option<(usize, bool)>>,
 }
 
 fn log(msg: &str) {
@@ -43,6 +45,12 @@ impl TauriSink {
         let Some(t) = guard.as_ref() else { return };
         let n = self.pending.load(Ordering::SeqCst);
         let connected = self.connected.load(Ordering::SeqCst);
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        if *shown == Some((n, connected)) {
+            return;
+        }
+        *shown = Some((n, connected));
+        drop(shown);
         let _ = t.tray.set_tooltip(Some(tooltip(n, connected)));
         let _ = t.pending_item.set_text(pending_label(n));
         let _ = t.reopen_item.set_enabled(n > 0);
@@ -206,6 +214,7 @@ pub fn run(background: bool) {
                 tray: Mutex::new(None),
                 connected: AtomicBool::new(false),
                 pending: AtomicUsize::new(0),
+                shown: Mutex::new(None),
             });
             // The tray is optional (GNOME without the AppIndicator extension, no D-Bus):
             // notification and windows work without it.

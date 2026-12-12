@@ -14,7 +14,8 @@ use tauri::{AppHandle, State};
 
 use crate::core::{ConnState, Core};
 use crate::logic::{
-    self, DecideInput, MapEntry, check_reprompt, find_item, find_sesad, is_renewal,
+    self, DecideInput, MapEntry, check_reprompt, check_reprompt_all, chosen_items, find_item,
+    find_sesad, is_renewal,
 };
 use crate::windows;
 
@@ -126,6 +127,21 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
             let client = core.client()?;
             let items = client.list_items(None).await.unwrap_or_default();
             params.note = check_reprompt(find_item(&items, p), input.reprompt_name.as_deref())?;
+        } else if matches!(
+            &p.kind,
+            PendingKind::PickItem { .. } | PendingKind::Multi { .. }
+        ) {
+            let mode = match &p.kind {
+                PendingKind::PickItem { mode, .. } | PendingKind::Multi { mode, .. } => *mode,
+                _ => AccessMode::Exec,
+            };
+            if mode == AccessMode::Reveal && confirm_reveal != Some(true) {
+                return Err("reveal requests need an explicit confirmation".into());
+            }
+            let client = core.client()?;
+            let items = client.list_items(None).await.unwrap_or_default();
+            let chosen = chosen_items(&items, p, &input);
+            params.note = check_reprompt_all(&chosen, &input.reprompt_names)?;
         }
     }
     core.client()?.decide(params).await.map_err(err)
@@ -142,11 +158,7 @@ pub async fn revoke(core: Ctx<'_>, grant_id: GrantId) -> Res<()> {
 }
 
 #[tauri::command]
-pub async fn update_grant(
-    core: Ctx<'_>,
-    grant_id: GrantId,
-    changes: GrantChanges,
-) -> Res<Grant> {
+pub async fn update_grant(core: Ctx<'_>, grant_id: GrantId, changes: GrantChanges) -> Res<Grant> {
     core.client()?
         .update_grant(grant_id, changes)
         .await

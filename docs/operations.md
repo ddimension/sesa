@@ -80,6 +80,19 @@ State directory (mode 0700):
 
 The socket is created with mode 0600 inside a 0700 directory. A stale socket file is removed only if nothing answers on it; a second daemon on the same socket refuses to start. Connections from another uid are dropped.
 
+### Inbox for agent-created secrets (P2.7a)
+
+```toml
+[inbox]
+account = "home"          # default: the default account; its PERSONAL vault holds the folder
+max_open_per_agent = 20   # open (not yet placed) entries per agent
+```
+
+- The folder `sesa inbox` is created in the personal vault of the inbox account on first use. Creating a secret needs that account unlocked; otherwise `create_secret` fails with `locked` (no entry is written).
+- Entries are ordinary Vaultwarden ciphers: list and place them with `sesa inbox list|place|discard` ([cli.md](cli.md)). Anything you place by hand in another client must remove the `sesa_inbox` field.
+- Clean-up of stale entries: `sesa inbox list` shows agent and age; `sesa inbox discard <id>` deletes the cipher permanently and revokes its grants. A full per-agent inbox answers `rate_limited`.
+- Changes apply on `SIGHUP` like the rest of the configuration.
+
 ### Quickstart from zero (real Vaultwarden)
 
 ```bash

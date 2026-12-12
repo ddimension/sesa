@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { blankForm, createInput, differences, duplicateForm } from './grantCreate';
+import type { Grant } from './types';
+
+const grant = (over: Partial<Grant> = {}): Grant => ({
+  id: 'g1',
+  agent_id: 'a1',
+  item: { item_ref: 'vw://i/a/personal/u1', display_name: 'Item' },
+  mapping: 'U=username,P=password',
+  reason: 'why',
+  granted_at: '2026-01-01T00:00:00Z',
+  granted_by: 'gui',
+  expires_at: '2026-01-02T00:00:00Z',
+  once: false,
+  uses: 0,
+  last_access_at: null,
+  bindings: { cwd_prefix: '/p', anchor_exe: null, host: null },
+  status: 'active',
+  output_mode: 'exit_code_only',
+  command_pattern: 'psql *',
+  ...over,
+});
+
+describe('create grant input', () => {
+  it('blank form uses defaults and omits empty optionals', () => {
+    const f = { ...blankForm(), mapping: ' A=password ', reason: ' r ' };
+    expect(createInput('a1', 'u1', f)).toEqual({ agent_id: 'a1', item: 'u1', mapping: 'A=password', reason: 'r', expires: '1h', output_mode: 'masked' });
+  });
+  it('duplicate copies everything and the change set shows differences', () => {
+    const g = grant();
+    const f = duplicateForm(g);
+    expect(createInput('a1', g.item.item_ref, f)).toEqual({
+      agent_id: 'a1',
+      item: g.item.item_ref,
+      mapping: g.mapping,
+      reason: 'why',
+      expires: '1h',
+      output_mode: 'exit_code_only',
+      command_pattern: 'psql *',
+      cwd_prefix: '/p',
+    });
+    expect(differences(g, f)).toEqual([]);
+    expect(differences(g, { ...f, commandPattern: 'psql -c *', mapping: 'U=username' })).toEqual(['fields', 'command pattern']);
+    expect(differences(g, { ...f, commandPattern: '' })).toEqual(['command pattern']);
+  });
+  it('keeps once and unlimited durations', () => {
+    expect(duplicateForm(grant({ once: true, expires_at: null })).duration).toBe('once');
+    expect(duplicateForm(grant({ expires_at: null })).duration).toBe('unlimited');
+  });
+});

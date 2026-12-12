@@ -54,6 +54,10 @@ pub struct DecideInput {
     /// Item-less request with several targets: one item per group of targets.
     #[serde(default)]
     pub groups: Vec<PickGroupInput>,
+    /// Names of the re-prompt items typed by the user (item-less and multi-part requests,
+    /// where several items may be involved).
+    #[serde(default)]
+    pub reprompt_names: Vec<String>,
 }
 
 /// One item of a decision on an item-less request with several targets.
@@ -121,15 +125,71 @@ pub fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a
     else {
         return None;
     };
+    find_ref(items, item, item_display.as_deref())
+}
+
+fn find_ref<'a>(
+    items: &'a [ListedItem],
+    item: &sesa_core::item_ref::ItemRefInput,
+    display: Option<&str>,
+) -> Option<&'a ListedItem> {
     items.iter().find(|li| {
         let key = match &item.item {
             ItemKey::Id(u) => li.item.id == *u,
-            ItemKey::Name(n) => {
-                li.item.name == *n || item_display.as_deref() == Some(li.item.name.as_str())
-            }
+            ItemKey::Name(n) => li.item.name == *n || display == Some(li.item.name.as_str()),
         };
         key && item.account.as_ref().is_none_or(|a| a == &li.account)
     })
+}
+
+/// Items an approval of an item-less or multi-part request would hand out: the items chosen
+/// in `input` (`item` / `groups`) plus the parts of a multi-part request that need approval.
+pub fn chosen_items<'a>(
+    items: &'a [ListedItem],
+    p: &PendingApproval,
+    input: &DecideInput,
+) -> Vec<&'a ListedItem> {
+    let mut out: Vec<&ListedItem> = Vec::new();
+    let mut add = |r: &str| {
+        if let Ok(parsed) = r.trim().parse::<sesa_core::item_ref::ItemRefInput>()
+            && let Some(li) = find_ref(items, &parsed, None)
+        {
+            out.push(li);
+        }
+    };
+    if let Some(i) = &input.item {
+        add(i);
+    }
+    for g in &input.groups {
+        add(&g.item);
+    }
+    if let PendingKind::Multi { parts, .. } = &p.kind {
+        for part in parts.iter().filter(|x| x.why.is_some()) {
+            if let Some(li) = find_ref(items, &part.item, part.item_display.as_deref()) {
+                out.push(li);
+            }
+        }
+    }
+    out
+}
+
+/// Re-prompt rule for several items: every re-prompt item among `items` needs its exact name
+/// in `typed`. Returns the note to send, or `None` if no item needs a confirmation.
+pub fn check_reprompt_all(
+    items: &[&ListedItem],
+    typed: &[String],
+) -> Result<Option<String>, String> {
+    let mut note = None;
+    for li in items.iter().filter(|i| i.item.reprompt) {
+        if !typed.contains(&li.item.name) {
+            return Err(format!(
+                "type the item name \"{}\" to approve a re-prompt item",
+                li.item.name
+            ));
+        }
+        note = Some(REPROMPT_NOTE.to_owned());
+    }
+    Ok(note)
 }
 
 /// Re-prompt rule: approving a re-prompt item requires typing its exact name. Returns the
@@ -425,6 +485,7 @@ mod tests {
             extend_grant: None,
             groups: vec![],
             item: None,
+            reprompt_names: vec![],
         }
     }
 
@@ -522,6 +583,17 @@ mod tests {
             Some(REPROMPT_NOTE)
         );
         assert_eq!(check_reprompt(None, None).unwrap(), None);
+
+        // several items: every re-prompt item needs its name
+        assert!(check_reprompt_all(&[&li], &[]).is_err());
+        assert!(check_reprompt_all(&[&li], &["other".into()]).is_err());
+        assert_eq!(
+            check_reprompt_all(&[&li], &["Prod DB".into()])
+                .unwrap()
+                .as_deref(),
+            Some(REPROMPT_NOTE)
+        );
+        assert_eq!(check_reprompt_all(&[], &[]).unwrap(), None);
     }
 
     #[test]

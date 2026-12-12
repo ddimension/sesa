@@ -33,6 +33,7 @@ bitwarden-crypto.workspace = true
 bitwarden-vault.workspace = true
 bitwarden-api-api.workspace = true
 bitwarden-collections.workspace = true
+bitwarden-generators.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util"] }

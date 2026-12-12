@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use bitwarden_vault::{CipherType, CipherView, FieldType};
+use bitwarden_vault::{CipherType, CipherView, FieldType, FieldView, PasswordHistoryView};
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
@@ -31,6 +31,7 @@ pub struct CustomField {
 #[derive(Debug, Clone)]
 pub struct CollInfo {
     pub name: String,
+    pub org_id: Option<Uuid>,
     pub read_only: bool,
 }
 
@@ -39,6 +40,8 @@ pub struct CollInfo {
 pub struct Ctx {
     pub orgs: HashMap<Uuid, String>,
     pub collections: HashMap<Uuid, CollInfo>,
+    /// Personal folders (decrypted names).
+    pub folders: HashMap<Uuid, String>,
 }
 
 /// One decrypted item. Secret values are `SecretString` (zeroized on drop).
@@ -47,6 +50,10 @@ pub struct ItemData {
     pub name: String,
     pub org_id: Option<Uuid>,
     pub org_name: Option<String>,
+    pub folder_id: Option<Uuid>,
+    /// Raw text of the `sesa_secret_id` / `sesa_inbox` fields (never delivered).
+    pub secret_ids: Option<String>,
+    pub inbox: Option<String>,
     pub collection_ids: Vec<Uuid>,
     /// Collection names, sorted.
     pub collections: Vec<String>,
@@ -123,6 +130,8 @@ impl ItemData {
         };
         let mut custom = Vec::new();
         let mut agent = Vec::new();
+        let mut secret_ids = None;
+        let mut inbox = None;
         for f in v.fields.iter().flatten() {
             let Some(name) = f.name.clone().filter(|n| !n.is_empty()) else {
                 continue;
@@ -131,6 +140,16 @@ impl ItemData {
             if FieldSelector::is_agent_field(&name) {
                 if f.r#type == FieldType::Text {
                     agent.push((name, value));
+                }
+                continue;
+            }
+            if sesa_core::secret::is_meta_field(&name) {
+                if f.r#type == FieldType::Text {
+                    if name.eq_ignore_ascii_case(sesa_core::secret::SECRET_ID_FIELD) {
+                        secret_ids = Some(value);
+                    } else {
+                        inbox = Some(value);
+                    }
                 }
                 continue;
             }
@@ -159,6 +178,9 @@ impl ItemData {
             name: v.name.clone(),
             org_id,
             org_name: org_id.map(|o| ctx.orgs.get(&o).cloned().unwrap_or_else(|| o.to_string())),
+            folder_id: v.folder_id.map(Uuid::from),
+            secret_ids,
+            inbox,
             collection_ids,
             collections,
             kind,
@@ -288,7 +310,7 @@ impl ItemData {
             }
             FieldSelector::Uri(n) => check(self.uris.get(*n).map(String::as_str)),
             FieldSelector::Custom(name) => {
-                if FieldSelector::is_agent_field(name) {
+                if sesa_core::secret::is_reserved_field_name(name) {
                     return Err(BackendError::Forbidden);
                 }
                 check(
@@ -374,6 +396,367 @@ impl ItemData {
     }
 }
 
+// ---- write helpers (pure functions on decrypted views) ----
+
+const MAX_HISTORY: usize = 5;
+
+/// Appends replaced passwords / hidden field values of `original` to the history of `view`
+/// (same rules as the Bitwarden clients: newest first, at most five entries).
+pub fn apply_history(view: &mut CipherView, original: &CipherView) {
+    let now = Utc::now();
+    let mut changes: Vec<PasswordHistoryView> = Vec::new();
+    let old_pw = original
+        .login
+        .as_ref()
+        .and_then(|l| l.password.as_deref())
+        .unwrap_or("");
+    let new_pw = view
+        .login
+        .as_ref()
+        .and_then(|l| l.password.as_deref())
+        .unwrap_or("");
+    if !old_pw.is_empty() && old_pw != new_pw {
+        changes.push(PasswordHistoryView {
+            password: old_pw.to_owned(),
+            last_used_date: now,
+        });
+    }
+    let hidden = |v: &CipherView| -> Vec<(String, String)> {
+        v.fields
+            .iter()
+            .flatten()
+            .filter(|f| f.r#type == FieldType::Hidden)
+            .filter_map(|f| match (&f.name, &f.value) {
+                (Some(n), Some(x)) if !n.is_empty() && !x.is_empty() => {
+                    Some((n.clone(), x.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let current = hidden(view);
+    for (n, old) in hidden(original) {
+        if !current.iter().any(|(cn, cv)| *cn == n && *cv == old) {
+            changes.push(PasswordHistoryView {
+                password: format!("{n}: {old}"),
+                last_used_date: now,
+            });
+        }
+    }
+    if changes.is_empty() {
+        return;
+    }
+    let hist: Vec<PasswordHistoryView> = changes
+        .into_iter()
+        .rev()
+        .chain(original.password_history.iter().flatten().cloned())
+        .take(MAX_HISTORY)
+        .collect();
+    view.password_history = Some(hist);
+}
+
+fn field_json(name: &str, value: &str, kind: u8) -> Value {
+    serde_json::json!({ "name": name, "value": value, "type": kind })
+}
+
+fn match_num(m: sesa_core::secret::UriMatch) -> u8 {
+    use sesa_core::secret::UriMatch::*;
+    match m {
+        Domain => 0,
+        Host => 1,
+        StartsWith => 2,
+        Exact => 3,
+        Regex => 4,
+        Never => 5,
+    }
+}
+
+fn uris_json(uris: &[sesa_core::secret::UriSpec]) -> Value {
+    Value::Array(
+        uris.iter()
+            .map(|u| match u.match_type {
+                Some(m) => serde_json::json!({ "uri": u.uri, "match": match_num(m) }),
+                None => serde_json::json!({ "uri": u.uri }),
+            })
+            .collect(),
+    )
+}
+
+fn custom_kind(k: sesa_core::secret::CustomFieldKind) -> u8 {
+    match k {
+        sesa_core::secret::CustomFieldKind::Text => 0,
+        sesa_core::secret::CustomFieldKind::Boolean => 2,
+    }
+}
+
+/// JSON of the `CipherView` for a new item (deserialized by the caller).
+pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
+    use sesa_core::secret::NewItemKind;
+    for f in &item.fields {
+        sesa_core::secret::validate_custom_name(&f.name).map_err(|_| BackendError::Forbidden)?;
+    }
+    if item
+        .meta
+        .iter()
+        .any(|(n, _)| !sesa_core::secret::is_meta_field(n))
+    {
+        return Err(BackendError::Forbidden);
+    }
+    let secret = item.secret_value.expose_secret();
+    let mut fields: Vec<Value> = item
+        .fields
+        .iter()
+        .map(|f| field_json(&f.name, &f.value, custom_kind(f.kind)))
+        .collect();
+    fields.extend(item.meta.iter().map(|(n, v)| field_json(n, v, 0)));
+    let mut notes = item.notes.clone();
+    let mut username = item.username.clone();
+    let mut password = None;
+    let mut totp = None;
+    match &item.secret_selector {
+        FieldSelector::Password if item.kind == sesa_core::secret::NewItemKind::Login => {
+            password = Some(secret.to_owned())
+        }
+        FieldSelector::Totp if item.kind == NewItemKind::Login => totp = Some(secret.to_owned()),
+        FieldSelector::Username if item.kind == NewItemKind::Login => {
+            username = Some(secret.to_owned())
+        }
+        FieldSelector::Notes => notes = Some(secret.to_owned()),
+        FieldSelector::Custom(n) => {
+            sesa_core::secret::validate_custom_name(n).map_err(|_| BackendError::Forbidden)?;
+            fields.push(field_json(n, secret, 1));
+        }
+        _ => return Err(BackendError::Unsupported),
+    }
+    let mut v = serde_json::json!({
+        "collectionIds": [], "name": item.name, "favorite": false, "reprompt": 0,
+        "organizationUseTotp": false, "edit": true, "viewPassword": true,
+        "creationDate": Utc::now(), "revisionDate": Utc::now(),
+        "fields": fields,
+    });
+    if let Some(n) = notes {
+        v["notes"] = n.into();
+    }
+    if let Some(f) = item.folder {
+        v["folderId"] = f.to_string().into();
+    }
+    match item.kind {
+        NewItemKind::Login => {
+            v["type"] = 1.into();
+            v["login"] = serde_json::json!({
+                "username": username, "password": password, "totp": totp,
+                "uris": uris_json(&item.uris),
+            });
+        }
+        NewItemKind::SecureNote => {
+            v["type"] = 2.into();
+            v["secureNote"] = serde_json::json!({ "type": 0 });
+        }
+    }
+    Ok(v)
+}
+
+/// Sets one secret field. `Ok(false)` = unchanged.
+pub fn apply_secret(view: &mut CipherView, sel: &FieldSelector, value: &str) -> Result<bool> {
+    let login = |view: &mut CipherView| -> Result<()> {
+        if view.login.is_none() {
+            return Err(BackendError::Unsupported);
+        }
+        Ok(())
+    };
+    match sel {
+        FieldSelector::Password => {
+            login(view)?;
+            let l = view.login.as_mut().ok_or(BackendError::Unsupported)?;
+            if l.password.as_deref() == Some(value) {
+                return Ok(false);
+            }
+            l.password = Some(value.to_owned());
+            l.password_revision_date = Some(Utc::now());
+        }
+        FieldSelector::Totp => {
+            login(view)?;
+            let l = view.login.as_mut().ok_or(BackendError::Unsupported)?;
+            if l.totp.as_deref() == Some(value) {
+                return Ok(false);
+            }
+            l.totp = Some(value.to_owned());
+        }
+        FieldSelector::Username => {
+            login(view)?;
+            let l = view.login.as_mut().ok_or(BackendError::Unsupported)?;
+            if l.username.as_deref() == Some(value) {
+                return Ok(false);
+            }
+            l.username = Some(value.to_owned());
+        }
+        FieldSelector::Notes => {
+            if view.notes.as_deref() == Some(value) {
+                return Ok(false);
+            }
+            view.notes = Some(value.to_owned());
+        }
+        FieldSelector::Custom(n) => {
+            let fields = view.fields.get_or_insert_with(Vec::new);
+            match fields
+                .iter_mut()
+                .find(|f| f.name.as_deref() == Some(n.as_str()) && f.r#type != FieldType::Linked)
+            {
+                Some(f) => {
+                    if f.r#type == FieldType::Hidden && f.value.as_deref() == Some(value) {
+                        return Ok(false);
+                    }
+                    f.value = Some(value.to_owned());
+                    f.r#type = FieldType::Hidden;
+                }
+                None => fields.push(FieldView {
+                    name: Some(n.clone()),
+                    value: Some(value.to_owned()),
+                    r#type: FieldType::Hidden,
+                    linked_id: None,
+                }),
+            }
+        }
+        _ => return Err(BackendError::Unsupported),
+    }
+    Ok(true)
+}
+
+/// Applies non-secret edits. `Ok(false)` = unchanged.
+pub fn apply_update(view: &mut CipherView, e: &sesa_backend::UpdateItem) -> Result<bool> {
+    let mut changed = false;
+    if let Some(n) = &e.name
+        && view.name != *n
+    {
+        view.name = n.clone();
+        changed = true;
+    }
+    if let Some(n) = &e.notes
+        && view.notes.as_deref() != Some(n.as_str())
+    {
+        view.notes = Some(n.clone());
+        changed = true;
+    }
+    if let Some(u) = &e.username {
+        let l = view.login.as_mut().ok_or(BackendError::Unsupported)?;
+        if l.username.as_deref() != Some(u.as_str()) {
+            l.username = Some(u.clone());
+            changed = true;
+        }
+    }
+    if let Some(uris) = &e.uris {
+        let l = view.login.as_mut().ok_or(BackendError::Unsupported)?;
+        l.uris = serde_json::from_value(uris_json(uris)).ok();
+        changed = true;
+    }
+    for f in &e.set_fields {
+        let fields = view.fields.get_or_insert_with(Vec::new);
+        let kind = if custom_kind(f.kind) == 2 {
+            FieldType::Boolean
+        } else {
+            FieldType::Text
+        };
+        match fields
+            .iter_mut()
+            .find(|x| x.name.as_deref() == Some(f.name.as_str()))
+        {
+            Some(x) => {
+                if x.r#type == FieldType::Hidden {
+                    return Err(BackendError::Forbidden);
+                }
+                if x.value.as_deref() != Some(f.value.as_str()) || x.r#type != kind {
+                    x.value = Some(f.value.clone());
+                    x.r#type = kind;
+                    changed = true;
+                }
+            }
+            None => {
+                fields.push(FieldView {
+                    name: Some(f.name.clone()),
+                    value: Some(f.value.clone()),
+                    r#type: kind,
+                    linked_id: None,
+                });
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Puts a personal view into an organization with collections (before encrypting for the
+/// share call; the item key is re-wrapped with the org key at encrypt time).
+pub fn prepare_share(view: &mut CipherView, org: Uuid, collections: &[Uuid]) -> Result<()> {
+    view.move_to_organization(bitwarden_core::OrganizationId::new(org))
+        .map_err(|e| BackendError::Internal(format!("share: {e}")))?;
+    view.collection_ids = collections
+        .iter()
+        .map(|c| bitwarden_collections::collection::CollectionId::new(*c))
+        .collect();
+    Ok(())
+}
+
+/// Non-secret data of a view as a proposal (no hidden fields, no reserved fields).
+pub fn proposal_of(v: &CipherView) -> sesa_core::secret::NewItemSpec {
+    use sesa_core::secret::{
+        CustomFieldKind, CustomFieldSpec, NewItemKind, NewItemSpec, UriMatch, UriSpec,
+    };
+    let login = v.login.as_ref();
+    NewItemSpec {
+        name: v.name.clone(),
+        kind: if v.r#type == CipherType::SecureNote {
+            NewItemKind::SecureNote
+        } else {
+            NewItemKind::Login
+        },
+        username: login.and_then(|l| plain(&l.username)),
+        uris: login
+            .and_then(|l| l.uris.as_ref())
+            .map(|u| {
+                u.iter()
+                    .filter_map(|x| {
+                        Some(UriSpec {
+                            uri: plain(&x.uri)?,
+                            match_type: x.r#match.and_then(|m| match m as u8 {
+                                0 => Some(UriMatch::Domain),
+                                1 => Some(UriMatch::Host),
+                                2 => Some(UriMatch::StartsWith),
+                                3 => Some(UriMatch::Exact),
+                                4 => Some(UriMatch::Regex),
+                                5 => Some(UriMatch::Never),
+                                _ => None,
+                            }),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        notes: plain(&v.notes),
+        fields: v
+            .fields
+            .iter()
+            .flatten()
+            .filter(|f| matches!(f.r#type, FieldType::Text | FieldType::Boolean))
+            .filter_map(|f| {
+                let name = f.name.clone().filter(|n| !n.is_empty())?;
+                if sesa_core::secret::is_reserved_field_name(&name) {
+                    return None;
+                }
+                Some(CustomFieldSpec {
+                    name,
+                    value: f.value.clone().unwrap_or_default(),
+                    kind: if f.r#type == FieldType::Boolean {
+                        CustomFieldKind::Boolean
+                    } else {
+                        CustomFieldKind::Text
+                    },
+                })
+            })
+            .collect(),
+        hints: Default::default(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_item(name: &str) -> ItemData {
     ItemData {
@@ -381,6 +764,9 @@ pub(crate) fn test_item(name: &str) -> ItemData {
         name: name.to_owned(),
         org_id: None,
         org_name: None,
+        folder_id: None,
+        secret_ids: None,
+        inbox: None,
         collection_ids: vec![],
         collections: vec![],
         kind: ItemKind::Login,
@@ -512,6 +898,162 @@ mod tests {
                 .any(|f| f.selector == FieldSelector::Username)
         );
         assert!(i.read_many(&[FieldSelector::All]).is_ok());
+    }
+
+    #[test]
+    fn meta_fields_are_never_readable() {
+        let mut i = test_item("DB");
+        i.secret_ids = Some("x".into());
+        i.inbox = Some("y".into());
+        for n in ["sesa_secret_id", "SESA_INBOX"] {
+            assert!(matches!(
+                i.read_many(&[FieldSelector::Custom(n.into())]),
+                Err(BackendError::Forbidden)
+            ));
+        }
+        let all = i.read_many(&[FieldSelector::All]).unwrap();
+        assert!(all.iter().all(|(s, _)| !s.to_string().contains("sesa_")));
+        assert!(!format!("{:?}", i.summary()).contains("sesa_"));
+    }
+
+    fn new_item(
+        sel: FieldSelector,
+        kind: sesa_core::secret::NewItemKind,
+    ) -> sesa_backend::CreateItem {
+        sesa_backend::CreateItem {
+            name: "sw1".into(),
+            kind,
+            username: Some("admin".into()),
+            uris: vec![sesa_core::secret::UriSpec {
+                uri: "https://sw1".into(),
+                match_type: Some(sesa_core::secret::UriMatch::Host),
+            }],
+            notes: None,
+            fields: vec![sesa_core::secret::CustomFieldSpec {
+                name: "site".into(),
+                value: "dc1".into(),
+                kind: sesa_core::secret::CustomFieldKind::Text,
+            }],
+            secret_selector: sel,
+            secret_value: "p4ss-dummy".to_owned().into(),
+            meta: vec![("sesa_secret_id".into(), "x: password".into())],
+            folder: None,
+        }
+    }
+
+    fn view_of(i: &sesa_backend::CreateItem) -> CipherView {
+        serde_json::from_value(new_view_json(i).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn new_view_for_login_and_note() {
+        use sesa_core::secret::NewItemKind::*;
+        let v = view_of(&new_item(FieldSelector::Password, Login));
+        let l = v.login.as_ref().unwrap();
+        assert_eq!(l.password.as_deref(), Some("p4ss-dummy"));
+        assert_eq!(l.username.as_deref(), Some("admin"));
+        assert_eq!(l.uris.as_ref().unwrap().len(), 1);
+        assert!(
+            v.fields
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|f| f.name.as_deref() == Some("sesa_secret_id"))
+        );
+        let v = view_of(&new_item(FieldSelector::Custom("token".into()), SecureNote));
+        assert!(v.login.is_none());
+        let f = v.fields.unwrap();
+        let t = f
+            .iter()
+            .find(|f| f.name.as_deref() == Some("token"))
+            .unwrap();
+        assert_eq!(
+            (t.r#type, t.value.as_deref()),
+            (FieldType::Hidden, Some("p4ss-dummy"))
+        );
+        // note + password is not possible; reserved names are refused
+        assert!(new_view_json(&new_item(FieldSelector::Password, SecureNote)).is_err());
+        assert!(matches!(
+            new_view_json(&new_item(FieldSelector::Custom("agent_x".into()), Login)),
+            Err(BackendError::Forbidden)
+        ));
+        let mut bad = new_item(FieldSelector::Password, Login);
+        bad.meta = vec![("other".into(), "x".into())];
+        assert!(matches!(new_view_json(&bad), Err(BackendError::Forbidden)));
+    }
+
+    #[test]
+    fn password_and_hidden_field_history() {
+        use sesa_core::secret::NewItemKind::Login;
+        let orig = view_of(&new_item(FieldSelector::Password, Login));
+        let mut v = orig.clone();
+        assert!(!apply_secret(&mut v, &FieldSelector::Password, "p4ss-dummy").unwrap());
+        assert!(apply_secret(&mut v, &FieldSelector::Password, "n3w").unwrap());
+        apply_history(&mut v, &orig);
+        let h = v.password_history.clone().unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].password, "p4ss-dummy");
+        // hidden field created, then overwritten: history gets "name: old"
+        let mut v2 = v.clone();
+        let base = v.clone();
+        assert!(apply_secret(&mut v2, &FieldSelector::Custom("tok".into()), "t1").unwrap());
+        apply_history(&mut v2, &base);
+        assert_eq!(
+            v2.password_history.as_ref().unwrap().len(),
+            1,
+            "creation adds no history"
+        );
+        let base2 = v2.clone();
+        assert!(apply_secret(&mut v2, &FieldSelector::Custom("tok".into()), "t2").unwrap());
+        apply_history(&mut v2, &base2);
+        let h = v2.password_history.unwrap();
+        assert_eq!(h[0].password, "tok: t1");
+        assert_eq!(h.len(), 2);
+        // limited to five
+        let mut v3 = base2;
+        for i in 0..8 {
+            let o = v3.clone();
+            apply_secret(&mut v3, &FieldSelector::Password, &format!("pw{i}")).unwrap();
+            apply_history(&mut v3, &o);
+        }
+        assert_eq!(v3.password_history.unwrap().len(), 5);
+        // password on a note is unsupported
+        let mut note = view_of(&new_item(
+            FieldSelector::Custom("t".into()),
+            sesa_core::secret::NewItemKind::SecureNote,
+        ));
+        assert!(apply_secret(&mut note, &FieldSelector::Password, "x").is_err());
+    }
+
+    #[test]
+    fn update_and_proposal() {
+        use sesa_core::secret::NewItemKind::Login;
+        let mut v = view_of(&new_item(FieldSelector::Password, Login));
+        let e = sesa_backend::UpdateItem {
+            name: Some("sw1-admin".into()),
+            notes: Some("n".into()),
+            set_fields: vec![sesa_core::secret::CustomFieldSpec {
+                name: "site".into(),
+                value: "dc2".into(),
+                kind: sesa_core::secret::CustomFieldKind::Text,
+            }],
+            ..Default::default()
+        };
+        assert!(apply_update(&mut v, &e).unwrap());
+        assert!(!apply_update(&mut v, &e).unwrap());
+        let p = proposal_of(&v);
+        assert_eq!(p.name, "sw1-admin");
+        assert_eq!(
+            p.uris[0].match_type,
+            Some(sesa_core::secret::UriMatch::Host)
+        );
+        assert_eq!(
+            p.fields.len(),
+            1,
+            "meta and hidden fields are not part of a proposal"
+        );
+        assert_eq!(p.fields[0].value, "dc2");
+        assert!(!format!("{p:?}").contains("p4ss-dummy"));
     }
 
     #[test]

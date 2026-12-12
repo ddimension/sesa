@@ -8,7 +8,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sesa_client::exec::{
-    DEFAULT_MAX_OUTPUT, ExecCommand, ExecError, ExecResult, ExecSpec, run_with_secrets,
+    CaptureSpec, DEFAULT_MAX_OUTPUT, ExecCommand, ExecError, ExecResult, ExecSpec, Extract,
+    run_with_secrets,
 };
 use sesa_client::project::{
     self, AnchorInfo, Pairing, ProjectFile, RootInputs, agent_type_for_label, ensure_gitignore,
@@ -20,6 +21,10 @@ use sesa_client::{
 use sesa_core::ids::GrantId;
 use sesa_core::model::{AccessMode, GrantStatus, OutputMode};
 use sesa_core::policy::GrantRejection;
+use sesa_core::secret::{
+    self, CustomFieldKind, CustomFieldSpec, GenSpec, NewItemKind, NewItemSpec, PlacementHints,
+    SecretTarget, UriMatch, UriSpec,
+};
 use tokio::sync::{Mutex, watch};
 
 use crate::McpOptions;
@@ -32,6 +37,7 @@ const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. T
 const UNPAIRED: &str =
     "This project is not paired with sesa. Call pair_project (the user must approve it in sesa).";
 const DOC_HINT: &str = "After the user approved: add or update a short section \"Credentials via sesa\" in this project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Do not commit the .sesa/ directory.";
+const SECRET_HINT: &str = "Remember only the secret_id and grant_id, never values. The secret is in the user's sesa inbox until the user places it; you can use it at once: run_with_secrets { secret: \"<secret_id>\", mapping: \"ENV_NAME\", command } or { grant: \"<grant_id>\", command }. Never print the value.";
 const HANDLE_HINT: &str = "Remember only the grant_id: reuse it with run_with_secrets { grant, command } while it is valid. Values were not stored.";
 const REJECT_HINT: &str = "The grant cannot be used (any more): call request_access again, with the item or with targets and a hint. Do not look for other sources of the secret.";
 const WAIT_HINT: &str = "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
@@ -100,7 +106,8 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference. Not needed with `profile`, `grant` or `targets`."},
+                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference (or secret:<secret_id>). Not needed with `profile`, `grant` or `targets`."},
+                    "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` is then the environment variable name."},
                     "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_USER=username,DB_PASS=password (selectors: username, password, totp, uri, notes, field:<name>). Not needed with `profile`, `grant` or `targets`."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
                     "grant": {"type": "string", "description": "A grant_id you got earlier: use exactly that grant."},
@@ -116,19 +123,55 @@ pub fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "create_secret",
+            "title": "Create a secret",
+            "description": "Create a NEW secret that sesa generates itself: the value never reaches you. Default: a 24 character password for a new item (`name`, optional username/uris/notes/fields/placement hints); or add/overwrite a field of an `existing` item. `generate` selects the generator: {kind: password (length 5-128, lowercase, uppercase, digits, symbols, avoid_ambiguous), passphrase (words 3-20, separator, capitalize, include_number), hex|base64 (bytes), uuid}. No approval is needed; the entry lands in the user's sesa inbox (the user places it into an organization/collection/folder or discards it) and you can use it immediately. Result: secret_id and grant_id (remember only these; use `secret:<secret_id>` or the grant with run_with_secrets). Prefer `generate` (or `capture` in run_with_secrets) over `value`. `value` lets you pass a value you already know; it is allowed but flagged in the inbox and audit as agent-supplied (seen by the model) - never use it for existing secrets. You never receive the value; never print it. Field names agent_* and sesa_secret_id are reserved.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Name of the new item (for a new item target)."},
+                    "item_type": {"type": "string", "enum": ["login", "secure_note"], "description": "Type of the new item (default login)."},
+                    "username": {"type": "string", "description": "Username of the new item (not secret)."},
+                    "uris": {"type": "array", "items": {"type": "object", "properties": {"uri": {"type": "string"}, "match": {"type": "string", "enum": ["domain", "host", "starts_with", "exact", "regex", "never"]}}, "required": ["uri"], "additionalProperties": false}, "description": "URIs of the new item with optional match type."},
+                    "notes": {"type": "string", "description": "Notes of the new item (not secret)."},
+                    "fields": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "value": {"type": "string"}, "type": {"type": "string", "enum": ["text", "boolean"]}}, "required": ["name", "value"], "additionalProperties": false}, "description": "Non-secret custom fields (text or boolean). Names starting with agent_ and sesa_secret_id are reserved."},
+                    "placement": {"type": "object", "properties": {"account": {"type": "string"}, "org": {"type": "string"}, "collections": {"type": "array", "items": {"type": "string"}}, "folder": {"type": "string"}}, "additionalProperties": false, "description": "Placement HINTS for the user (account, organization, collections, folder); the user decides."},
+                    "field": {"type": "string", "description": "Field of the new item that receives the value: password (default), username, totp, notes or field:<name> (hidden custom field). A TOTP seed must be base32 or an otpauth:// URI."},
+                    "existing": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference of an EXISTING item."}, "field": {"type": "string", "description": "password, totp, field:<name>, ..."}}, "required": ["item", "field"], "additionalProperties": false, "description": "Instead of a new item: add or overwrite a field of an existing item. The existing item is NOT changed until the user places the entry."},
+                    "purpose": {"type": "string", "description": "What the secret is for (shown to the user and recorded in the item)."},
+                    "generate": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["password", "passphrase", "hex", "base64", "uuid"]}, "length": {"type": "integer"}, "lowercase": {"type": "boolean"}, "uppercase": {"type": "boolean"}, "digits": {"type": "boolean"}, "symbols": {"type": "boolean"}, "avoid_ambiguous": {"type": "boolean"}, "words": {"type": "integer"}, "separator": {"type": "string"}, "capitalize": {"type": "boolean"}, "include_number": {"type": "boolean"}, "bytes": {"type": "integer"}}, "required": ["kind"], "description": "How sesa generates the value (default: password, 24 characters)."},
+                    "value": {"type": "string", "description": "Discouraged: a value you already know. Flagged as agent-supplied (seen by the model)."}
+                },
+                "required": ["purpose"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        },
+        {
             "name": "run_with_secrets",
             "title": "Run a command with secrets",
-            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused.",
+            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused. A secret you created (create_secret) is addressed with `secret` (its secret_id) + `mapping` (an environment variable name). `capture` stores a command's output as a NEW secret (e.g. an API token the command prints): the output is never shown to you and is masked; if the command fails or the extraction finds nothing, nothing is stored; the result lists the new secret_id/grant_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "grant": {"type": "string", "description": "grant_id from an earlier request_access / run_with_secrets / list_access result: uses exactly that grant (item, fields, command pattern, output mode). `item` and `mapping` are then not needed."},
                     "grants": {"type": "array", "items": {"type": "string"}, "description": "Several grant_ids for ONE command: all their values are injected. Combine with `items`/`grant` as needed; environment variable names must be unique across all of them."},
-                    "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference."}, "mapping": {"type": "string", "description": "Environment mapping, e.g. NETBOX_TOKEN=password."}}, "required": ["item", "mapping"], "additionalProperties": false}, "description": "Several items for ONE command, each with its own mapping (one combined approval)."},
+                    "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference."}, "secret": {"type": "string", "description": "A secret_id instead of `item`."}, "mapping": {"type": "string", "description": "Environment mapping, e.g. NETBOX_TOKEN=password (variable name for a secret)."}}, "required": ["mapping"], "additionalProperties": false}, "description": "Several items for ONE command, each with its own mapping (one combined approval)."},
                     "files": {"type": "array", "items": {"type": "object", "properties": {"template": {"type": "string", "description": "Path of a template file; `{{ NAME }}` (NAME = a mapped environment variable) is replaced by the value, optional filter `{{ NAME | json }}` (json, yaml, shell, url); `{{{{` and `}}}}` are literal braces."}, "target": {"type": "string", "description": "Optional path where a symlink to the rendered file is created for the command (an existing regular file is never overwritten)."}}, "required": ["template"], "additionalProperties": false}, "description": "Config files to render from templates; the command refers to them as `{{file:NAME}}` (NAME = template file name, or the target's file name). Removed after the command ended."},
                     "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
-                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference."},
-                    "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_PASS=password."},
+                    "item": {"type": "string", "description": "Item name, UUID or vw:// reference (or secret:<secret_id>)."},
+                    "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` then names the environment variable (default SECRET)."},
+                    "mapping": {"type": "string", "description": "Environment mapping, e.g. DB_PASS=password; for `secret` just the variable name."},
+                    "capture": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "Name of the new item (for a new item target)."},
+                    "item_type": {"type": "string", "enum": ["login", "secure_note"], "description": "Type of the new item (default login)."},
+                    "username": {"type": "string", "description": "Username of the new item (not secret)."},
+                    "uris": {"type": "array", "items": {"type": "object", "properties": {"uri": {"type": "string"}, "match": {"type": "string", "enum": ["domain", "host", "starts_with", "exact", "regex", "never"]}}, "required": ["uri"], "additionalProperties": false}, "description": "URIs of the new item with optional match type."},
+                    "notes": {"type": "string", "description": "Notes of the new item (not secret)."},
+                    "fields": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "value": {"type": "string"}, "type": {"type": "string", "enum": ["text", "boolean"]}}, "required": ["name", "value"], "additionalProperties": false}, "description": "Non-secret custom fields (text or boolean). Names starting with agent_ and sesa_secret_id are reserved."},
+                    "placement": {"type": "object", "properties": {"account": {"type": "string"}, "org": {"type": "string"}, "collections": {"type": "array", "items": {"type": "string"}}, "folder": {"type": "string"}}, "additionalProperties": false, "description": "Placement HINTS for the user (account, organization, collections, folder); the user decides."},
+                    "field": {"type": "string", "description": "Field of the new item that receives the value: password (default), username, totp, notes or field:<name> (hidden custom field). A TOTP seed must be base32 or an otpauth:// URI."},
+                    "existing": {"type": "object", "properties": {"item": {"type": "string", "description": "Item name, UUID or vw:// reference of an EXISTING item."}, "field": {"type": "string", "description": "password, totp, field:<name>, ..."}}, "required": ["item", "field"], "additionalProperties": false, "description": "Instead of a new item: add or overwrite a field of an existing item. The existing item is NOT changed until the user places the entry."},
+                    "purpose": {"type": "string", "description": "What the secret is for (shown to the user and recorded in the item)."}, "extract": {"description": "What of the command's stdout is the value: \"stdout\" (default), \"first_line\" or {\"regex\": \"...\"} (first capture group, else the whole match)."}}, "additionalProperties": false}, "description": "Store the command's output as new secrets (see above). Needs exit code 0."},
                     "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: the environment variable names you need (`DB_USER`, or `DB_PASS=password` with a field hint). The user picks the item and maps the fields."},
                     "hint": {"type": "string", "description": "Item-less request: what the item is about (shown to the user)."},
                     "command": {"type": "string", "description": "Shell command line; the secrets are available as the mapped environment variables."},
@@ -147,6 +190,7 @@ pub fn tool_definitions() -> Value {
 #[derive(Deserialize)]
 struct RequestArgs {
     item: Option<String>,
+    secret: Option<String>,
     mapping: Option<String>,
     profile: Option<String>,
     grant: Option<String>,
@@ -167,8 +211,11 @@ struct RunArgs {
     items: Vec<ItemArg>,
     #[serde(default)]
     files: Vec<FileArg>,
+    #[serde(default)]
+    capture: Vec<CaptureArg>,
     profile: Option<String>,
     item: Option<String>,
+    secret: Option<String>,
     mapping: Option<String>,
     targets: Option<Vec<String>>,
     hint: Option<String>,
@@ -181,8 +228,140 @@ struct RunArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemArg {
-    item: String,
+    item: Option<String>,
+    secret: Option<String>,
     mapping: String,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct UriArg {
+    uri: String,
+    #[serde(rename = "match")]
+    match_type: Option<UriMatch>,
+}
+
+#[derive(Deserialize, Clone)]
+struct FieldArg {
+    name: String,
+    value: String,
+    #[serde(rename = "type", default)]
+    kind: CustomFieldKind,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct PlacementArg {
+    account: Option<String>,
+    org: Option<String>,
+    #[serde(default)]
+    collections: Vec<String>,
+    folder: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+struct ExistingArg {
+    item: String,
+    field: String,
+}
+
+/// Target of a new secret (shared by `create_secret` and `capture`).
+#[derive(Deserialize, Default, Clone)]
+struct SecretSpecArgs {
+    name: Option<String>,
+    item_type: Option<String>,
+    username: Option<String>,
+    #[serde(default)]
+    uris: Vec<UriArg>,
+    notes: Option<String>,
+    #[serde(default)]
+    fields: Vec<FieldArg>,
+    placement: Option<PlacementArg>,
+    field: Option<String>,
+    existing: Option<ExistingArg>,
+    purpose: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateArgs {
+    #[serde(flatten)]
+    spec: SecretSpecArgs,
+    generate: Option<GenSpec>,
+    value: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum ExtractArg {
+    Name(String),
+    Regex { regex: String },
+}
+
+#[derive(Deserialize, Clone)]
+struct CaptureArg {
+    #[serde(flatten)]
+    spec: SecretSpecArgs,
+    extract: Option<ExtractArg>,
+}
+
+/// Builds the daemon-side target from tool arguments; messages never contain values.
+fn build_target(a: &SecretSpecArgs) -> Result<SecretTarget, String> {
+    if let Some(e) = &a.existing {
+        secret::parse_target_selector(&e.field).map_err(|e| e.to_string())?;
+        return Ok(SecretTarget::Existing {
+            item: e.item.clone(),
+            field: e.field.clone(),
+        });
+    }
+    let name = a
+        .name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .ok_or("`name` (new item) or `existing` {item, field} is required")?;
+    let kind = match a.item_type.as_deref() {
+        None | Some("login") => NewItemKind::Login,
+        Some("secure_note" | "note") => NewItemKind::SecureNote,
+        Some(o) => return Err(format!("unknown item_type `{o}` (login or secure_note)")),
+    };
+    let field = a.field.clone().unwrap_or_else(|| "password".into());
+    secret::parse_target_selector(&field).map_err(|e| e.to_string())?;
+    let p = a.placement.clone().unwrap_or_default();
+    let item = NewItemSpec {
+        name,
+        kind,
+        username: a.username.clone(),
+        uris: a
+            .uris
+            .iter()
+            .map(|u| UriSpec {
+                uri: u.uri.clone(),
+                match_type: u.match_type,
+            })
+            .collect(),
+        notes: a.notes.clone(),
+        fields: a
+            .fields
+            .iter()
+            .map(|f| CustomFieldSpec {
+                name: f.name.clone(),
+                value: f.value.clone(),
+                kind: f.kind,
+            })
+            .collect(),
+        hints: PlacementHints {
+            account: p.account,
+            org: p.org,
+            collections: p.collections,
+            folder: p.folder,
+        },
+    };
+    item.validate().map_err(|e| e.to_string())?;
+    Ok(SecretTarget::New { item, field })
+}
+
+fn secret_item(secret: Option<&str>, item: Option<String>) -> Option<String> {
+    match (secret, item) {
+        (Some(s), _) => Some(format!("{}{}", secret::SECRET_REF_PREFIX, s.trim())),
+        (None, i) => i,
+    }
 }
 
 #[derive(Deserialize)]
@@ -614,7 +793,12 @@ impl State {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> Option<Value> {
-        if self.auto && matches!(name, "list_access" | "request_access" | "run_with_secrets") {
+        if self.auto
+            && matches!(
+                name,
+                "list_access" | "request_access" | "run_with_secrets" | "create_secret"
+            )
+        {
             // Unpaired projects get guidance instead of an error flood.
             if let Err(e) = self.client().await {
                 return Some(e.into_json());
@@ -628,6 +812,10 @@ impl State {
             "list_access" => self.list_access().await,
             "request_access" => match serde_json::from_value::<RequestArgs>(args) {
                 Ok(a) => self.request_access(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "create_secret" => match serde_json::from_value::<CreateArgs>(args) {
+                Ok(a) => self.create_secret(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "run_with_secrets" => match serde_json::from_value::<RunArgs>(args) {
@@ -705,6 +893,23 @@ impl State {
         };
         let items: Vec<Value> = grants.iter().map(handle_json).collect();
         let project = self.project_entries(&grants);
+        let secrets: Vec<Value> = c
+            .list_secrets()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|x| {
+                json!({
+                    "secret_id": x.secret_id,
+                    "field": x.selector,
+                    "item": x.item_name,
+                    "status": match x.status { sesa_client::proto::SecretStatus::Inbox => "inbox", sesa_client::proto::SecretStatus::Placed => "placed" },
+                    "origin": x.origin.map(|o| o.label()),
+                    "purpose": x.purpose,
+                    "grant_id": x.grant_id,
+                })
+            })
+            .collect();
         let active = grants
             .iter()
             .filter(|g| g.status == GrantStatus::Active)
@@ -715,8 +920,51 @@ impl State {
                 grants.len(),
                 project.len()
             ),
-            json!({"grants": items, "project": project, "hint": HANDLE_HINT}),
+            json!({"grants": items, "project": project, "secrets": secrets, "hint": HANDLE_HINT}),
         )
+    }
+
+    async fn create_secret(&self, a: CreateArgs) -> ToolOut {
+        let target = match build_target(&a.spec) {
+            Ok(t) => t,
+            Err(e) => return ToolOut::err(e),
+        };
+        let purpose = a.spec.purpose.clone().unwrap_or_default();
+        if purpose.trim().is_empty() {
+            return ToolOut::err("`purpose` is required (what the secret is for)");
+        }
+        if a.generate.is_some() && a.value.is_some() {
+            return ToolOut::err("give `generate` or `value`, not both");
+        }
+        let (generate, value) = match (a.generate, a.value) {
+            (Some(g), None) => (Some(g), None),
+            (None, Some(v)) => (None, Some(sesa_client::SecretValue::new(v))),
+            (None, None) => (Some(GenSpec::default()), None),
+            _ => unreachable!(),
+        };
+        if let Some(g) = &generate
+            && let Err(e) = g.validate()
+        {
+            return ToolOut::err(e.to_string());
+        }
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let supplied = value.is_some();
+        match c
+            .create_secret(sesa_client::CreateSecretParams {
+                target,
+                generate,
+                value,
+                captured: false,
+                purpose,
+            })
+            .await
+        {
+            Ok(r) => created_result(&r, supplied),
+            Err(e) => self.cerr(e),
+        }
     }
 
     /// What an access request names: a grant handle, an item with a mapping, or (item-less)
@@ -766,11 +1014,12 @@ impl State {
     }
 
     async fn request_access(&self, a: RequestArgs) -> ToolOut {
+        let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
         let target = match self.target(
             a.grant.as_deref(),
             a.profile.as_deref(),
-            a.item,
-            a.mapping,
+            secret_item(a.secret.as_deref(), a.item),
+            mapping,
             a.targets,
             a.hint,
         ) {
@@ -853,14 +1102,16 @@ impl State {
         let single = a.grant.is_some()
             || a.profile.is_some()
             || a.item.is_some()
+            || a.secret.is_some()
             || a.targets.is_some()
             || a.mapping.is_some();
         if single || (a.grants.is_empty() && a.items.is_empty()) {
+            let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
             match self.target(
                 a.grant.as_deref(),
                 a.profile.as_deref(),
-                a.item,
-                a.mapping,
+                secret_item(a.secret.as_deref(), a.item),
+                mapping,
                 a.targets,
                 a.hint,
             ) {
@@ -879,9 +1130,36 @@ impl State {
             }
         }
         for i in a.items {
+            let Some(item) = secret_item(i.secret.as_deref(), i.item) else {
+                return ToolOut::err("each entry of `items` needs `item` or `secret`");
+            };
             targets.push(Target::Item {
-                item: i.item,
+                item,
                 mapping: i.mapping,
+            });
+        }
+        let mut captures = Vec::new();
+        for (n, c) in a.capture.iter().enumerate() {
+            let target = match build_target(&c.spec) {
+                Ok(t) => t,
+                Err(e) => return ToolOut::err(format!("capture #{}: {e}", n + 1)),
+            };
+            let extract = match &c.extract {
+                None => Extract::Stdout,
+                Some(ExtractArg::Name(x)) if x == "stdout" => Extract::Stdout,
+                Some(ExtractArg::Name(x)) if x == "first_line" => Extract::FirstLine,
+                Some(ExtractArg::Regex { regex }) => Extract::Regex(regex.clone()),
+                Some(ExtractArg::Name(_)) => {
+                    return ToolOut::err(format!(
+                        "capture #{}: `extract` must be \"stdout\", \"first_line\" or {{\"regex\": ...}}",
+                        n + 1
+                    ));
+                }
+            };
+            captures.push(CaptureSpec {
+                target,
+                extract,
+                purpose: c.spec.purpose.clone().unwrap_or_default(),
             });
         }
         let command = ExecCommand::Shell(a.command);
@@ -933,6 +1211,7 @@ impl State {
             .collect();
         spec.cwd = cwd;
         spec.capture = true;
+        spec.capture_secrets = captures;
         spec.timeout = Some(Duration::from_secs(
             a.timeout_secs
                 .unwrap_or(DEFAULT_TIMEOUT_SECS)
@@ -955,6 +1234,53 @@ impl State {
             Err(ExecError::Usage(m)) => ToolOut::err(m),
         }
     }
+}
+
+/// Mapping for a `secret` reference: the given variable name or `SECRET`.
+fn secret_mapping(secret: Option<&str>, mapping: Option<String>) -> Option<String> {
+    match (secret, mapping) {
+        (Some(_), None) => Some("SECRET".into()),
+        (_, m) => m,
+    }
+}
+
+fn status_name(s: sesa_client::proto::SecretStatus) -> &'static str {
+    match s {
+        sesa_client::proto::SecretStatus::Inbox => "inbox",
+        sesa_client::proto::SecretStatus::Placed => "placed",
+    }
+}
+
+fn created_result(r: &sesa_client::CreatedSecret, supplied: bool) -> ToolOut {
+    let mut text = format!(
+        "Secret created: secret_id {}, grant_id {}, field {} of \"{}\", status {}, origin {}.",
+        r.secret_id,
+        r.grant_id,
+        r.selector,
+        r.item_name,
+        status_name(r.status),
+        r.origin.label()
+    );
+    if supplied {
+        text.push_str(
+            " The value you passed is flagged as seen by the model; prefer generated secrets.",
+        );
+    }
+    text.push(' ');
+    text.push_str(SECRET_HINT);
+    ToolOut::ok(
+        text,
+        json!({
+            "status": "created",
+            "secret_id": r.secret_id,
+            "grant_id": r.grant_id,
+            "field": r.selector,
+            "item": r.item_name,
+            "placement": status_name(r.status),
+            "origin": r.origin.label(),
+            "hint": SECRET_HINT,
+        }),
+    )
 }
 
 /// What a tool call names as the source of the secrets.
@@ -1075,6 +1401,34 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
             }
         }
     }
+    if !o.captured.is_empty() {
+        data["captured"] = json!(
+            o.captured
+                .iter()
+                .map(|c| json!({
+                    "secret_id": c.secret_id,
+                    "grant_id": c.grant_id,
+                    "field": c.selector,
+                    "item": c.item_name,
+                    "placement": status_name(c.status),
+                }))
+                .collect::<Vec<_>>()
+        );
+        for c in &o.captured {
+            text.push_str(&format!(
+                "captured secret: secret_id {}, grant_id {}, status {}\n",
+                c.secret_id,
+                c.grant_id,
+                status_name(c.status)
+            ));
+        }
+        text.push_str(SECRET_HINT);
+        text.push('\n');
+    }
+    if let Some(e) = &o.capture_error {
+        data["capture_error"] = json!(e);
+        text.push_str(&format!("capture failed: {e}\n"));
+    }
     if o.grants.len() > 1 {
         text.push_str(&format!(
             "grant_ids: {}. {HANDLE_HINT}",
@@ -1090,7 +1444,7 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
     ToolOut {
         text,
         data,
-        is_error: o.timed_out,
+        is_error: o.timed_out || o.capture_error.is_some(),
     }
 }
 

@@ -30,6 +30,8 @@ pub enum ConfigError {
     MultipleDefaults,
     #[error("instance `{0}`: url must start with http:// or https://")]
     BadUrl(String),
+    #[error("[inbox] account `{0}` is not a configured account")]
+    UnknownInboxAccount(String),
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
     #[error("neither $HOME nor an XDG variable is set")]
@@ -125,6 +127,25 @@ impl Default for LockConfig {
     }
 }
 
+/// Inbox for agent-created secrets (ADR 0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboxConfig {
+    /// Account whose PERSONAL vault holds the folder "sesa inbox"; `None` = default account.
+    pub account: Option<AccountId>,
+    /// Maximum open (not yet placed) inbox entries per agent.
+    pub max_open_per_agent: usize,
+}
+
+impl Default for InboxConfig {
+    fn default() -> Self {
+        Self {
+            account: None,
+            max_open_per_agent: crate::secret::DEFAULT_MAX_OPEN_PER_AGENT,
+        }
+    }
+}
+
 /// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -190,6 +211,7 @@ pub struct Config {
     pub policy: Policy,
     pub mirror: MirrorConfig,
     pub lock: LockConfig,
+    pub inbox: InboxConfig,
     pub paths: Paths,
 }
 
@@ -264,6 +286,11 @@ impl Config {
             return Err(ConfigError::MultipleDefaults);
         }
         self.policy.validate()?;
+        if let Some(a) = &self.inbox.account
+            && !self.accounts.iter().any(|x| &x.id == a)
+        {
+            return Err(ConfigError::UnknownInboxAccount(a.to_string()));
+        }
         Ok(())
     }
 

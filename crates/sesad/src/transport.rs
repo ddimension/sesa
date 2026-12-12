@@ -283,6 +283,8 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::WaitDecision { .. }
                 | Request::Renew
                 | Request::ListGrants
+                | Request::CreateSecret { .. }
+                | Request::ListSecrets
         ),
         Role::Pairing => matches!(req, Request::PairStart { .. } | Request::PairWait { .. }),
     }

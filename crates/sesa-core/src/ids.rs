@@ -53,6 +53,10 @@ uuid_id!(
     GrantId, now_v7
 );
 uuid_id!(
+    /// Identifier of an agent-created secret (time-ordered UUID v7), see `docs/adr/0009-*`.
+    SecretId, now_v7
+);
+uuid_id!(
     /// Identifier of an access request (time-ordered UUID v7).
     RequestId, now_v7
 );

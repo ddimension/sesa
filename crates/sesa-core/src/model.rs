@@ -184,6 +184,10 @@ pub struct Grant {
     /// Glob (`*`, `?`) over the whole command line; `None` = any command.
     #[serde(default)]
     pub command_pattern: Option<String>,
+    /// Set for the automatic grant of an agent-created secret: the grant follows the secret
+    /// (resolved through the daemon's secret index), not the item it currently lives in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_id: Option<crate::ids::SecretId>,
 }
 
 impl Grant {
@@ -308,6 +312,14 @@ pub enum AuditKind {
     Unlocked,
     Locked,
     MirrorFailed,
+    /// An agent created a secret with a generated value (detail: names only).
+    SecretCreated,
+    /// A command's output was stored as a secret (capture).
+    SecretCaptured,
+    /// An approver placed an inbox entry.
+    SecretPlaced,
+    /// An approver discarded an inbox entry.
+    SecretDiscarded,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -406,6 +418,7 @@ pub(crate) mod testutil {
             status: GrantStatus::Active,
             output_mode: OutputMode::Masked,
             command_pattern: None,
+            secret_id: None,
         }
     }
 

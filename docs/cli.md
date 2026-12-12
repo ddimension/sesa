@@ -49,6 +49,9 @@ A mapped field that is empty or does not exist is rejected immediately, before a
 | `items [--account A] [--search S]` | items with their fields (never values) |
 | `pick ...`, `profile ...` | field picker and profiles |
 | `server ...`, `account ...` | configuration |
+| `inbox list`, `inbox show <secret-id>` | inbox of agent-created secrets: entries with agent, what, origin (`generated`, `captured`, `agent-supplied (seen by model)`), purpose, proposal (name, username, URIs, custom fields) and placement hints; never values |
+| `inbox place <secret-id> [--account A] [--org O] [--collection C]... [--folder F [--create-folder]] [--personal] [--name N] [--username U] [--notes T] [--uri URL[=MATCH]]... [--field NAME=VALUE]...` | place an entry: new item into a vault (`--personal`, or an organization with at least one collection you can write to), optional folder, edits of the proposal; an entry for an existing item writes the field into that item (the old password goes to the password history) and needs no flags. Without any flag on a terminal an interactive picker (account, vault, collections, folder, name; prefilled from the agent's hints) is used; without a terminal and without flags the command fails and prints the proposal and hints |
+| `inbox discard <secret-id> [--yes]` | permanently delete the inbox cipher and revoke its grants (asks for confirmation unless `--yes`; without a terminal `--yes` is required) |
 
 ### Interactive approver (`sesa approve`)
 
@@ -94,6 +97,10 @@ sesa run  --pty ... -- CMD                                      # command on a p
 sesa run  --render app.conf.tpl[:app.conf] ... -- CMD --config '{{file:app.conf.tpl}}'
 sesa get  --item REF --map M --reason "why" [--format env|dotenv|json]
 sesa renew | sesa my-grants
+sesa secret new --name "switch admin" --username admin --uri https://sw1=host --purpose "switch admin password"   # sesa GENERATES the value
+sesa secret new --existing "core switch" --target-field password --purpose rotate    # overwrite a field of an existing item (after placing)
+sesa secret list
+sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you created (same as --item secret:ID)
 ```
 
 `sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
@@ -140,6 +147,24 @@ Child output is filtered through the masker (`sesa_client::masker`, reused by th
 - stdout and stderr are pumped by separate concurrent tasks (64 KiB reads, one flush per written chunk); with `--no-mask` the child inherits the file descriptors directly. `exit-code-only`/`none` skip masking and just drain the output; MCP capture stops masking once the cap is reached (the rest is drained);
 - values shorter than 4 characters are not masked (a warning is printed once); encodings with a stable core shorter than 8 characters are skipped;
 - limits: reversed, partial, otherwise transformed or file-written output is not caught. Masking is a guard against accidental leakage, not a boundary (see the [threat model](security/threat-model.md)). `--no-mask` disables it.
+
+### Creating secrets (`sesa secret`)
+
+`sesa secret new` asks sesa to generate a value and store it; the value is never printed and never reaches the agent. No approval is needed: the entry lands in the **inbox** (folder "sesa inbox" in the personal vault of the `[inbox] account`) and an approver places it later (`sesa inbox place`, GUI). It can be used at once.
+
+| Flag | Meaning |
+|---|---|
+| `--name N` | new item; or `--existing ITEM` (name, UUID, `vw://`, `secret:ID`) with `--target-field`: add or overwrite a field of an existing item (not touched until placed) |
+| `--type login\|note`, `--username`, `--uri URL[=MATCH]` (`domain`, `host`, `starts_with`, `exact`, `regex`, `never`), `--notes`, `--field NAME=VALUE`, `--bool NAME=true\|false` | non-secret data of the new item (names `agent_*`, `sesa_secret_id` are reserved and refused) |
+| `--target-field password\|username\|totp\|notes\|field:NAME` | which field receives the value (default `password`; `field:NAME` is a hidden custom field; a `totp` value must be a base32 seed or `otpauth://totp/...` URI) |
+| `--purpose TEXT` | what it is for (inbox, audit, item) |
+| `--account A`, `--org O`, `--collection C` (repeatable), `--folder F` | placement hints for the approver |
+| `--gen password\|passphrase\|hex\|base64\|uuid` | generator (default `password`): `--length` (5-128, default 24), `--no-lower`, `--no-upper`, `--no-digits`, `--symbols`, `--avoid-ambiguous`; passphrase: `--words` (3-20, default 5), `--separator`, `--capitalize`, `--number`; hex/base64: `--bytes` (8-1024, default 32) |
+| `--value-stdin` | use a value read from stdin instead (allowed, flagged `agent-supplied (seen by model)` in the inbox and audit, warning on stderr; discouraged) |
+
+It prints `secret_id`, `grant_id`, `status` (`inbox`), the field and the origin. The grant for the creating agent is created automatically (unlimited, masked output), so `sesa run --secret SECRET_ID --map NAME -- CMD` or `sesa run --grant GRANT_ID -- CMD` work immediately and keep working after the entry was placed or the item renamed/moved. `--secret ID` binds to the following `--map` (just the variable name, default `SECRET`) like `--item`; it can be repeated and mixed with `--item`/`--grant`. `sesa secret list` shows the agent's own secrets with status `inbox`/`placed`. A secret whose `sesa_secret_id` line was deleted in Vaultwarden answers `unknown_secret`.
+
+Capturing a command's output as a secret is available through the MCP tool `run_with_secrets` (`capture`), see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp).
 
 `--agent auto` (or `SESA_AGENT=auto`) pairs per project: root from `--project`/`SESA_PROJECT`, MCP roots, the anchor agent's cwd, own cwd (`SESA_AGENT_TYPE` overrides the detected type); tool `pair_project` starts the pairing, which you approve with `sesa approve` ("Pairing request: <name> (<type>) for project <root>"). `sesa agents` has a PROJECT column. Details: [agent-auth.md](agent-auth.md#per-project-self-pairing-p24).
 

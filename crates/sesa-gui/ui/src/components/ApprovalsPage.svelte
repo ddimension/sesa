@@ -18,6 +18,12 @@
           {#if p.kind.type === 'access'}
             requests <strong class="name">{clean(p.kind.item_display ?? p.kind.item)}</strong>
             <div class="muted clamp2" title={clean(p.kind.reason)}>{whyText(p.kind.why)} &middot; {clean(p.kind.reason)}</div>
+          {:else if p.kind.type === 'pick_item'}
+            asks for {p.kind.targets.length} secret{p.kind.targets.length === 1 ? '' : 's'} without naming an item
+            <div class="muted clamp2" title={clean(p.kind.reason)}>{p.kind.targets.map((t) => clean(t.target)).join(', ')} &middot; {clean(p.kind.reason)}</div>
+          {:else if p.kind.type === 'multi'}
+            requests {p.kind.parts.length + (p.kind.pick_targets?.length ? 1 : 0)} items in one command
+            <div class="muted clamp2" title={clean(p.kind.reason)}>{clean(p.kind.reason)}</div>
           {:else}
             wants to pair (code <span class="mono">{clean(p.kind.code)}</span>)
           {/if}

@@ -9,6 +9,7 @@ pub mod item_ref;
 pub mod mapping;
 pub mod model;
 pub mod policy;
+pub mod secret;
 pub mod selector;
 pub mod token;
 

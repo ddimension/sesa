@@ -302,6 +302,46 @@ fi
 e2e_multi_items
 e2e_render
 e2e_pty
+
+SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"
+# 7c. agent-created secrets (P2.7a): create (MCP + CLI), use, place into org/collection,
+# existing-item overwrite with password history, discard. Verified by reading back with the SDK probe.
+sprobe() { # sprobe MODE ITEM SECRET_ID [ORG COLLECTION]
+  SESA_PROBE_MODE="$1" SESA_PROBE_ITEM="$2" SESA_PROBE_SECRET="$3" SESA_PROBE_ORG="${4:-}" SESA_PROBE_COLLECTION="${5:-}" \
+    "$SESA_PROBE_EXE" --ignored --exact probe_secret_item --nocapture >"$W/sprobe.out" 2>&1
+  grep -q 'PROBE-OK' "$W/sprobe.out" || { tail -8 "$W/sprobe.out" | cut -c1-300; return 1; }
+}
+uuid_after() { grep -o "$1 [0-9a-f-]\{36\}" | head -1 | awk '{print $2}'; }
+mcp_send '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_secret","arguments":{"name":"'"$N1"'","username":"e2e","purpose":"e2e org placement","placement":{"org":"sesa-test-org","collections":["agents"]}}}}'
+check "mcp create_secret (no approval needed)" bash -c "$(declare -f mcp_wait mcp_result_ok); W='$W'; mcp_wait 10 && mcp_result_ok 10"
+S1="$(grep '"id":10[,}]' "$W/mcp.out" | uuid_after 'secret_id')"; G1="$(grep '"id":10[,}]' "$W/mcp.out" | uuid_after 'grant_id')"
+check "create_secret returns secret_id and grant_id" bash -c "[ -n '$S1' ] && [ -n '$G1' ]"
+check "inbox lists the entry" bash -c "'$SESA' inbox list | grep -q $N1"
+use_secret() { "$SESA" run --secret "$S1" --map E2E_PW --reason e2e -- sh -c 'echo len=${#E2E_PW}; echo pw=$E2E_PW' >"$W/s1.out" 2>"$W/s1.err"; }
+check "run --secret works at once, value masked, 24 chars" bash -c "$(declare -f use_secret); SESA='$SESA'; W='$W'; S1='$S1'; use_secret && grep -q 'len=24' '$W/s1.out' && grep -q 'concealed by sesa' '$W/s1.out'"
+check "run --grant works" "$SESA" run --grant "$G1" --reason e2e -- true
+check "place into org sesa-test-org / collection agents" "$SESA" inbox place "$S1" --org sesa-test-org --collection agents
+check "after place: org item, secret line, no inbox field (SDK read-back)" sprobe org "$N1" "$S1" sesa-test-org agents
+check "after place: run --secret still works" bash -c "$(declare -f use_secret); SESA='$SESA'; W='$W'; S1='$S1'; use_secret && grep -q 'len=24' '$W/s1.out'"
+check "after place: run --grant still works" "$SESA" run --grant "$G1" --reason e2e -- true
+
+# existing-item overwrite: create a personal target through the inbox, then overwrite its password
+"$SESA" secret new --name "$N2" --username t --purpose "e2e target" >"$W/t.out" 2>&1
+S2="$(uuid_after 'secret_id:' <"$W/t.out")"
+check "create target secret (cli)" bash -c "[ -n '$S2' ]"
+check "place target into the personal vault" "$SESA" inbox place "$S2" --personal
+"$SESA" secret new --existing "$N2" --target-field password --purpose "e2e overwrite" >"$W/o.out" 2>&1
+S3="$(uuid_after 'secret_id:' <"$W/o.out")"
+check "create secret for existing item (cli)" bash -c "[ -n '$S3' ]"
+check "place overwrites the existing item's password" "$SESA" inbox place "$S3"
+check "existing item: password history grew, secret line moved (SDK read-back)" sprobe existing "$N2" "$S3"
+
+# discard
+"$SESA" secret new --name "$N3" --purpose "e2e discard" >"$W/d.out" 2>&1
+S4="$(uuid_after 'secret_id:' <"$W/d.out")"
+check "discard an inbox entry" "$SESA" inbox discard "$S4" --yes
+check "discarded entry is gone from the vault (SDK read-back)" sprobe gone "$N3" "$S4"
+check "mcp output has no generated value" bash -c "! grep -qE '\"text\":\"[^\"]*pw=[A-Za-z0-9]{24}' '$W/mcp.out'"
 exec 3>&-
 
 # 8. revoke -> mirror shows revoked

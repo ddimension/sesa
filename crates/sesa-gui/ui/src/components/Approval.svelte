@@ -2,7 +2,12 @@
   import { onDestroy, untrack } from 'svelte';
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
-  import type { ApprovalContext, PendingApproval } from '../lib/types';
+  import type { AccountStatus, ApprovalContext, ListedItem, PendingApproval } from '../lib/types';
+  import { handleText } from '../lib/grants';
+  import { parseMapping } from '../lib/grantEdit';
+  import { pickComplete, pickDecision, repromptNames, splitParts, type ChosenGroup } from '../lib/pickGroups';
+  import { describe } from '../lib/mapping';
+  import PickPanel from './PickPanel.svelte';
   import { DEFAULT_DURATION, DURATIONS, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { type PatternChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
@@ -29,6 +34,14 @@
   let repromptName = $state('');
   let confirmReveal = $state(false);
   let showEditor = $state(false);
+  // item-less / multi-part requests
+  let items = $state<ListedItem[]>([]);
+  let accounts = $state<AccountStatus[]>([]);
+  let groups = $state<ChosenGroup[]>([]);
+  let typedNames = $state<Record<string, string>>({});
+  // extend an existing grant instead of creating a new one
+  let extendMode = $state<'new' | 'extend'>('new');
+  let extendId = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
   let shownAt = $state(Date.now());
@@ -42,9 +55,20 @@
   onDestroy(() => clearInterval(timer));
 
   const access = $derived(current?.kind.type === 'access' ? current.kind : null);
+  const pick = $derived(current?.kind.type === 'pick_item' ? current.kind : null);
+  const multi = $derived(current?.kind.type === 'multi' ? current.kind : null);
+  const req = $derived(access ?? pick ?? multi);
   const renewing = $derived(access?.why === 'lease_expired');
-  const reveal = $derived(access?.mode === 'reveal');
-  const suggestions = $derived(patternSuggestions(access?.command));
+  const reveal = $derived(req?.mode === 'reveal');
+  // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
+  const grantish = $derived((access !== null && !renewing) || pick !== null || multi !== null);
+  const pickTargets = $derived(pick?.targets ?? multi?.pick_targets ?? []);
+  const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
+  const existing = $derived(access?.existing_grants ?? []);
+  const extending = $derived(access !== null && !renewing && extendMode === 'extend' && extendId !== '');
+  const extendGrant = $derived(existing.find((g) => g.grant_id === extendId));
+  const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
+  const suggestions = $derived(patternSuggestions(req?.command));
   const errs = $derived(problems(rows));
   const renewSecs = $derived(parseRenew(renewText));
   const edited = $derived(ctx ? isEdited(rows, ctx.requested) : false);
@@ -70,8 +94,29 @@
     repromptName = '';
     confirmReveal = false;
     showEditor = false;
+    groups = [];
+    typedNames = {};
+    items = [];
+    extendMode = 'new';
+    extendId = '';
     rows = [];
     if (!p) return;
+    if (p.kind.type === 'access' && (p.kind.existing_grants?.length ?? 0) > 0 && p.kind.why !== 'lease_expired') {
+      // A handle whose command is not covered: extending that grant is preselected.
+      const k = p.kind;
+      const h = k.grant && k.why === 'command_not_covered' ? k.existing_grants?.find((g) => g.grant_id === k.grant) : undefined;
+      extendId = (h ?? k.existing_grants![0]).grant_id;
+      if (h) extendMode = 'extend';
+    }
+    if (p.kind.type === 'pick_item' || p.kind.type === 'multi') {
+      void Promise.all([api.listItems(), api.status()])
+        .then(([i, a]) => {
+          if (current?.id !== p.id) return;
+          items = i;
+          accounts = a;
+        })
+        .catch((e) => (error = String(e)));
+    }
     try {
       const c = await api.approvalContext(p.id);
       if (current?.id !== p.id) return;
@@ -108,12 +153,18 @@
     const out: string[] = [];
     if (!approveEnabled(shownAt, now)) out.push('wait');
     if (busy) out.push('busy');
+    if (pick || multi) {
+      if (!pickComplete(pickTargets, groups)) out.push('targets');
+      if (rpNames.some((n) => typedNames[n] !== n)) out.push('reprompt');
+    }
+    if (grantish) {
+      if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
+      if (patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+    }
     if (access && !renewing) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
-      if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (ctx?.reprompt && repromptName !== ctx.item?.item.name) out.push('reprompt');
-      if (patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
     }
     if (reveal && !confirmReveal) out.push('reveal');
     if (renewSecs === null) out.push('renew');
@@ -133,13 +184,15 @@
       request_id: current.id,
       approve: true,
       renew_secs: renewSecs ?? undefined,
-      ...(access && !renewing
+      ...(grantish
         ? {
             duration,
             confirm_unlimited: confirmUnlimited,
             output_mode: outputMode,
-            command_pattern: resolvePattern(patternChoice, access.command, customPattern),
-            reprompt_name: ctx?.reprompt ? repromptName : undefined,
+            command_pattern: resolvePattern(patternChoice, req?.command, customPattern),
+            reprompt_name: access && ctx?.reprompt ? repromptName : undefined,
+            reprompt_names: rpNames.length > 0 ? rpNames : undefined,
+            extend_grant: extending ? extendId : undefined,
           }
         : {}),
     };
@@ -148,7 +201,8 @@
     try {
       let mapping: string | undefined;
       if (access && !renewing && edited) mapping = await api.mappingBuild(toEntries(rows));
-      await api.decide({ ...input, mapping }, confirmReveal);
+      const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
+      await api.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
       error = String(e);
     } finally {
@@ -204,7 +258,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : 'Approval request'}{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : 'Approval request'}{:else if pick || multi}Approval request{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
@@ -235,9 +289,20 @@
             <dd>{whyText(access.why)}</dd>
             <dt>Command</dt>
             <dd class="mono box">{access.command ? clean(access.command) : '(not given)'}</dd>
-            {#if reveal}
-              <dt>Mode</dt>
-              <dd><strong class="reveal">REVEAL: the agent receives the plain values!</strong></dd>
+            {#if access.grant}
+              <dt>Grant</dt>
+              <dd class="mono">{access.grant}</dd>
+            {/if}
+          {:else if pick || multi}
+            <dt>Item</dt>
+            <dd>{multi ? 'Several items (see below)' : 'Not named: choose it below'}</dd>
+            <dt>Reason</dt>
+            <dd class="box">{clean((pick ?? multi)?.reason)}</dd>
+            <dt>Command</dt>
+            <dd class="mono box">{req?.command ? clean(req.command) : '(not given)'}</dd>
+            {#if multi?.hint ?? pick?.hint}
+              <dt>Hint</dt>
+              <dd>{clean(multi?.hint ?? pick?.hint)}</dd>
             {/if}
           {:else if current.kind.type === 'pairing'}
             {#if current.kind.project}
@@ -248,8 +313,67 @@
             <dd class="mono code">{clean(current.kind.code)}</dd>
             <dd class="muted span">The code must match the one printed by the agent.</dd>
           {/if}
+          {#if req && (req.renders?.length ?? 0) > 0}
+            <dt>Files</dt>
+            <dd class="renders">Renders {req.renders!.length} file{req.renders!.length === 1 ? '' : 's'}: <span class="mono">{req.renders!.map(clean).join(', ')}</span></dd>
+          {/if}
+          {#if reveal}
+            <dt>Mode</dt>
+            <dd><strong class="reveal">REVEAL: the agent receives the plain values!</strong></dd>
+          {/if}
         </dl>
       </section>
+
+      {#if multi}
+        <section class="card parts" aria-label="Parts of this request">
+          <h2>Parts of this request ({multi.parts.length}{pickTargets.length > 0 ? ` + ${pickTargets.length} target${pickTargets.length === 1 ? '' : 's'} without item` : ''})</h2>
+          {#each parts.open as p, i (i)}
+            <div class="part">
+              <strong>{clean(p.item_display ?? p.item)}</strong>
+              {#if p.why}<span class="pill warn">{whyText(p.why)}</span>{/if}
+              <div class="mono">{describe(parseMapping(p.mapping))}</div>
+            </div>
+          {/each}
+          {#if parts.covered.length > 0}
+            <details>
+              <summary><span class="sum">{parts.covered.length} part{parts.covered.length === 1 ? '' : 's'} covered by grant{parts.covered.length === 1 ? '' : 's'} (nothing to decide)</span></summary>
+              {#each parts.covered as p, i (i)}
+                <div class="part muted">
+                  {clean(p.item_display ?? p.item)}: <span class="mono">{describe(parseMapping(p.mapping))}</span>
+                  <span class="pill ok">covered by grant {p.grant ?? 'existing'}</span>
+                </div>
+              {/each}
+            </details>
+          {/if}
+          {#if parts.open.length === 0 && pickTargets.length === 0}<p class="muted">Nothing needs a decision.</p>{/if}
+          <p class="muted note">One decision approves or denies all parts; each approved item gets its own grant.</p>
+        </section>
+      {/if}
+
+      {#if (pick || multi) && pickTargets.length > 0}
+        <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups />
+      {/if}
+
+      {#if access && !renewing && existing.length > 0}
+        <fieldset class="card extend">
+          <legend>Grant to create</legend>
+          <label class="radio"><input type="radio" name="gmode" value="new" bind:group={extendMode} /> Create a new grant</label>
+          <label class="radio"><input type="radio" name="gmode" value="extend" bind:group={extendMode} /> Extend an existing grant</label>
+          {#if extendMode === 'extend'}
+            <select aria-label="Grant to extend" bind:value={extendId}>
+              {#each existing as g (g.grant_id)}<option value={g.grant_id}>{g.grant_id.slice(0, 8)} · {handleText(g)}</option>{/each}
+            </select>
+            {#if extendGrant}
+              <dl class="ext">
+                <dt>Fields</dt><dd class="mono">{describe(parseMapping(extendGrant.mapping ?? ''))}</dd>
+                <dt>Commands</dt><dd class="mono">{extendGrant.command_pattern ?? 'any command'}</dd>
+                <dt>Output</dt><dd>{extendGrant.output_mode.replace(/_/g, ' ')}</dd>
+                <dt>Expires</dt><dd>{extendGrant.once ? 'once' : extendGrant.expires_at ? ts(extendGrant.expires_at) : 'unlimited'}</dd>
+              </dl>
+            {/if}
+          {/if}
+        </fieldset>
+      {/if}
 
       <details class="card">
         <summary>
@@ -292,7 +416,7 @@
 
     <footer bind:this={footEl}>
       <div class="opts">
-        {#if access && !renewing}
+        {#if grantish}
           <div class="opt">
             <label for="dur">Duration</label>
             <select id="dur" bind:value={duration}>
@@ -320,13 +444,13 @@
           <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
         </div>
       </div>
-      {#if access && !renewing && patternChoice === 'custom'}
+      {#if grantish && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
           <input id="cp" type="text" bind:value={customPattern} placeholder="psql *  (* any text, ? one character)" />
         </div>
       {/if}
-      {#if access && !renewing && needsUnlimitedConfirm(duration)}
+      {#if grantish && needsUnlimitedConfirm(duration)}
         <label class="check warn">
           <input type="checkbox" bind:checked={confirmUnlimited} />
           I confirm: unlimited access until revoked
@@ -338,6 +462,12 @@
           <input id="rp" type="text" bind:value={repromptName} autocomplete="off" />
         </div>
       {/if}
+      {#each rpNames as n (n)}
+        <div class="opt">
+          <label for="rp-{n}">Re-prompt item: type the item name "{n}" to approve</label>
+          <input id="rp-{n}" type="text" value={typedNames[n] ?? ''} oninput={(e) => (typedNames = { ...typedNames, [n]: e.currentTarget.value })} autocomplete="off" />
+        </div>
+      {/each}
       {#if reveal}
         <label class="check warn">
           <input type="checkbox" bind:checked={confirmReveal} />
@@ -388,4 +518,14 @@
   .btns { display: flex; gap: .75rem; flex-wrap: wrap; }
   .btns button { flex: 1 1 10rem; padding: .55rem 1rem; font-weight: 600; white-space: nowrap; }
   .banner { margin: 0; }
+  h2 { margin: 0 0 .25rem; font-size: 1rem; }
+  .part { padding: .15rem 0; overflow-wrap: anywhere; }
+  .part + .part { border-top: 1px solid var(--border); }
+  .note { margin: .25rem 0 0; font-size: .85rem; }
+  .renders { overflow-wrap: anywhere; }
+  .extend { display: grid; gap: .3rem; min-width: 0; }
+  .extend legend { padding: 0 .3rem; color: var(--muted); }
+  .extend select { width: 100%; min-width: 0; padding: .25rem .4rem; }
+  .radio { display: flex; gap: .5rem; align-items: center; }
+  dl.ext { grid-template-columns: 5rem minmax(0, 1fr); font-size: .9rem; }
 </style>

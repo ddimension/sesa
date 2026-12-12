@@ -43,6 +43,8 @@ export type PendingKind =
       /** Template names of the files the command renders (`--render`); names only. */
       renders?: string[];
     }
+  | PickItemKind
+  | MultiKind
   | { type: 'pairing'; code: string; project?: string | null; agent_type?: string | null };
 
 /** Handle of a grant as shown to an agent / in an approval (no values). */
@@ -62,8 +64,7 @@ export interface GrantHandle {
 
 /**
  * Item-less request (`kind.type === 'pick_item'`, P2.6b): the approver picks the item and maps
- * every target (`DecideInput.item` + `mapping`). Not part of `PendingKind` yet: the approval UI
- * of a later package widens the union together with its components.
+ * every target (`DecideInput.item` + `mapping`, or `groups` for several items).
  */
 export interface PickItemKind {
   type: 'pick_item';
@@ -92,8 +93,7 @@ export interface PendingPart {
  * Combined request with several parts (`kind.type === 'multi'`, P2.6c): `sesa run --grant G1
  * --grant G2` / repeated `--item/--map`. One decision approves or denies the whole request;
  * item-less targets (`pick_targets`) are answered with `DecideInput.groups` (one item per group
- * of targets). Not part of `PendingKind` yet: the approval UI of the next package widens the
- * union together with its components.
+ * of targets).
  */
 export interface MultiKind {
   type: 'multi';
@@ -217,6 +217,8 @@ export interface DecideInput {
   item?: string;
   /** Item-less request with several targets: one item per group of targets (P2.6c). */
   groups?: PickGroup[];
+  /** Names of the re-prompt items typed by the user (item-less and multi-part requests). */
+  reprompt_names?: string[];
 }
 
 /** Input of `create_grant`: a grant without a request (P2.6b). */

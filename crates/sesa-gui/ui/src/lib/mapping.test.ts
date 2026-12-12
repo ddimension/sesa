@@ -61,3 +61,16 @@ describe('mapping editor', () => {
     expect(describeMap(requested)).toBe('DB_PASS ← password');
   });
 });
+
+import { assignTarget } from './mapping';
+describe('assignTarget', () => {
+  it('moves a target to the chosen field and clears it again', () => {
+    const rows = [
+      { selector: 'username', target: 'U', included: true },
+      { selector: 'password', target: '', included: false },
+    ];
+    const moved = assignTarget(rows, 'password', 'U');
+    expect(moved.map((r) => [r.selector, r.included, r.target])).toEqual([['username', false, 'U'], ['password', true, 'U']]);
+    expect(assignTarget(moved, 'password', '')[1].included).toBe(false);
+  });
+});

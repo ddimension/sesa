@@ -82,6 +82,50 @@ Per block: if someone sets `status: revoked` in a block or deletes the block, th
 
 Before writing, `revisionDate` is checked; if the item has changed, re-read and retry.
 
+## Secret field `sesa_secret_id` (P2.7a)
+
+Items that hold agent-created secrets carry ONE text (not hidden) custom field named `sesa_secret_id` ([ADR 0009](adr/0009-agent-created-secrets-and-inbox.md)). It holds one block per secret, separated by a blank line; the first line of a block is `<secret_id>: <selector>`, followed by `key: value` lines. It never contains values and is never delivered to agents (`read_fields`, `*` and the selector `field:sesa_secret_id` skip/refuse it, like `agent_*`).
+
+```
+019b3c52-7a10-7c3e-9d4a-2f6e8b1c0a11: password
+created: 2026-12-10 14:03+01:00 by claude-code
+purpose: switch sw1 admin password
+origin: generated
+
+019b3c52-9e44-7a9b-8c21-5d0f3e77b2c0: field:api_token
+created: 2026-12-10 14:07+01:00 by claude-code
+purpose: NetBox API token
+origin: captured
+```
+
+| Key | Meaning |
+|---|---|
+| `<secret_id>: <selector>` | UUID v7 and the selector of the field holding the value (`password`, `username`, `totp`, `notes`, `field:<name>`) |
+| `created` | `<time> by <agent display name>` (time format as above) |
+| `purpose` | purpose given by the agent, single line |
+| `origin` | `generated`, `captured` or `agent-supplied (seen by model)` |
+
+Parse rules: lenient. Blocks whose first line is not `<uuid>: <selector>` are ignored; unknown keys are preserved in order and rewritten; values are single-line (control characters become spaces); several occurrences of an id keep the first. Rendering then parsing is the identity (roundtrip tests in `sesa_core::secret`). The daemon builds its index from these lines; deleting a line (or the field) in Vaultwarden makes the secret `unknown_secret` and its grants unusable. Moving a block to another item (placing, or by hand) moves the secret. Reserved names that agents cannot set: `agent_*`, `sesa_secret_id`, `sesa_inbox`.
+
+## Inbox field `sesa_inbox` (P2.7a)
+
+Inbox ciphers (folder `sesa inbox` in the personal vault of the inbox account) carry the text field `sesa_inbox` with provenance and proposal; no values. Lines `key: value`:
+
+```
+kind: new
+secret: 019b3c52-7a10-7c3e-9d4a-2f6e8b1c0a11
+agent: 6f1d2c0e-0a7b-4c55-8d0e-1a2b3c4d5e6f
+agent_name: claude-code
+field: password
+hint_org: Network
+hint_collections: Switches | Lab
+hint_folder: infra
+```
+
+For `kind: existing` the cipher is a secure note whose hidden field `value` holds the staged value, and the lines `target_account`, `target_item` (item reference) and `target_field` (selector) name the field that is overwritten when an approver places the entry; the `sesa_secret_id` selector of the staged secret is `field:value` until then. Keys: `kind` (`new`|`existing`), `secret`, `agent`, `agent_name`, `field`, `target_account`, `target_item`, `target_field`, `hint_account`, `hint_org`, `hint_collections` (names separated by ` | `), `hint_folder`. Parsing requires `kind` and `secret`; otherwise the cipher is not an inbox entry. Placing removes the field (new item) or deletes the cipher (existing target); the entry status is `inbox` while the field exists.
+
+Limits (`sesa_core::secret`): value 16 KiB, name/username/URI/field name 256 bytes, custom field value 4 KiB, notes 8 KiB, 10 URIs, 20 custom fields, 50 secret blocks per field, 32 KiB of proposed data per item. TOTP seeds: base32 (A-Z, 2-7, spaces and padding ignored, at least 16 characters) or `otpauth://totp/...?secret=<base32>`.
+
 ## Missing write permissions
 
 For read-only org items the grant keeps working locally; the GUI warns "not mirrored to Vaultwarden". Optionally an org event (variant 4, see [Backends](vaultwarden-backends.md)).
