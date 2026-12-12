@@ -5,9 +5,11 @@
     confirmLabel = 'Confirm',
     danger = true,
     items = [],
+    optionLabel = '',
+    optionChecked = $bindable(false),
     onconfirm,
     oncancel,
-  }: { title: string; message: string; confirmLabel?: string; danger?: boolean; items?: string[]; onconfirm: () => void; oncancel: () => void } = $props();
+  }: { title: string; message: string; confirmLabel?: string; danger?: boolean; items?: string[]; optionLabel?: string; optionChecked?: boolean; onconfirm: () => void; oncancel: () => void } = $props();
 </script>
 
 <div class="overlay" role="presentation">
@@ -19,6 +21,9 @@
         {#each items as n, i (i)}<li>{n}</li>{/each}
       </ul>
     {/if}
+    {#if optionLabel}
+      <label class="opt"><input type="checkbox" bind:checked={optionChecked} /> {optionLabel}</label>
+    {/if}
     <div class="actions">
       <!-- svelte-ignore a11y_autofocus -->
       <button autofocus onclick={oncancel}>Cancel</button>
@@ -28,6 +33,7 @@
 </div>
 
 <style>
+  .opt { display: flex; gap: .4rem; align-items: flex-start; margin: .4rem 0; }
   .names { margin: 0 0 .5rem; padding: .3rem .5rem .3rem 1.5rem; max-height: 10rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
   .names li { overflow-wrap: anywhere; }
 </style>

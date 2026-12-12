@@ -8,6 +8,9 @@ import type { AccountInput, Api, Unsubscribe } from './api';
 import { autoTarget } from './mapping';
 import { previewScope } from './scope';
 import type {
+  RemoteAddOutcome,
+  RemotesList,
+  RemoteView,
   AccountStatus,
   AgentInfo,
   AccountPlacements,
@@ -759,6 +762,32 @@ const PLACEMENTS: AccountPlacements[] = [
   { account: 'work', folders: [{ id: 'w-1', name: 'Work logins' }], orgs: [{ id: 'o-work', name: 'Work Org', can_create_collections: true }], collections: [{ id: 'c-w1', org_id: 'o-work', name: 'Shared logins', writable: true }, { id: 'c-w2', org_id: 'o-work', name: 'Finance', writable: false, reason: 'read-only access to this collection' }] },
 ];
 
+
+/** Remote hosts (R1b): nasty dummy values; ids match the relays of the status report. */
+const REMOTE_PLAN = (host: string, name: string): RemoteAddOutcome => ({
+  dry_run: true, name, host,
+  steps: [
+    { id: 'probe', state: 'planned', title: `probed ${host}`, detail: 'user ci, Linux x86_64, bin dir /home/ci/.local/bin\nsesa: not installed, sesad: not installed\nsshd settings are not readable (non-root): the server needs `StreamLocalBindUnlink yes`' },
+    { id: 'ssh_managed', state: 'planned', title: 'managed ssh config /home/me/.ssh/config.d/sesa', detail: `--- /home/me/.ssh/config.d/sesa\n+++ /home/me/.ssh/config.d/sesa\n+ # BEGIN sesa remote ${host}\n+ Host ${host}\n+     RemoteForward /tmp/sesa-%r/upstream-%C.sock ${LONG_PATH}/run/sesa/sesad.sock\n+     ExitOnForwardFailure no\n+ # END sesa remote ${host}` },
+    { id: 'ssh_include', state: 'planned', title: '/home/me/.ssh/config gets the line `Include config.d/sesa` as its first line', detail: '--- /home/me/.ssh/config\n+++ /home/me/.ssh/config\n+ Include config.d/sesa\n+ \n  Host *\n      ForwardAgent no' },
+    { id: 'install', state: 'planned', title: 'copy the static binaries 0.0.1+cc3e4a2 from /vol/release/sesa/latest/linux-x86_64-musl', detail: 'sesa (17144232 bytes, sha256 78efd40a8e4a...) -> /home/ci/.local/bin/sesa\nsesad (29183896 bytes, sha256 7f7699588b78...) -> /home/ci/.local/bin/sesad' },
+    { id: 'remote_dir', state: 'planned', title: `ssh ${host}: mkdir -p -m 700 /tmp/sesa-ci`, detail: null },
+    { id: 'remote_config', state: 'planned', title: 'update /home/ci/.config/sesa/config.toml on the host (backup kept)', detail: '--- /home/ci/.config/sesa/config.toml\n+++ /home/ci/.config/sesa/config.toml\n+ [relay]\n+ forward_dir = "/tmp/sesa-ci"' },
+    { id: 'pair', state: 'planned', title: `ssh ${host} sesa relay pair (waits for your approval on this desktop)`, detail: null },
+    { id: 'record', state: 'planned', title: 'record the remote', detail: null },
+  ],
+});
+
+function remoteViews(): RemoteView[] {
+  const now = Date.now();
+  const ago = (s: number) => new Date(now - s * 1000).toISOString();
+  return [
+    { name: 'build', ssh_host: REMOTE_HOST, remote_user: 'ci', bin_dir: '/home/ci/.local/bin', forward_dir: '/tmp/sesa-%r', version: '0.0.1+aaaaaaa', relay_id: 'relay-1', added_at: ago(9 * 86400), upgrade_available: true, paired: true, trust: 'shared', connected: true, open_connections: 3, last_seen: ago(12) },
+    { name: 'dev-box-with-a-very-long-name', ssh_host: 'dev-box-with-a-very-long-host-name.internal.example.invalid', remote_user: 'someone-with-a-long-user-name', bin_dir: '/opt/tools/bin', forward_dir: '/tmp/sesa-%r', version: '0.0.1+cc3e4a2', relay_id: 'relay-2', added_at: ago(40 * 86400), upgrade_available: false, paired: true, trust: 'personal', connected: false, open_connections: 0, last_seen: ago(5 * 3600) },
+    { name: 'revoked', ssh_host: 'old-server', remote_user: 'root', bin_dir: '/root/.local/bin', forward_dir: '/tmp/sesa-%r', version: null, relay_id: 'relay-9', added_at: ago(100 * 86400), upgrade_available: false, paired: false, trust: null, connected: null, open_connections: null, last_seen: null },
+  ];
+}
+
 /** Status page data (G2): nasty dummy values (long names, every state); `?emptystatus` has no relays and agents. */
 function statusReport(win: StatusWindow, empty: boolean): StatusReport {
   const now = Date.now();
@@ -845,6 +874,23 @@ export class MockApi implements Api {
     s.state = 'revoked';
   };
   releaseApproval = async (): Promise<void> => {};
+  private remotes = remoteViews();
+  remotesList = async (): Promise<RemotesList> => ({
+    daemon: true, installable_version: '0.0.1+cc3e4a2', local_version: '0.0.1+cc3e4a2',
+    remotes: this.q.has('emptyremotes') ? [] : this.remotes.map((r) => ({ ...r })),
+  });
+  remoteAddPlan = async (host: string, name?: string): Promise<RemoteAddOutcome> => REMOTE_PLAN(host, name || host);
+  remoteAdd = async (host: string, name?: string): Promise<RemoteAddOutcome> => ({
+    ...REMOTE_PLAN(host, name || host), dry_run: false, status: 'ok', remote_user: 'ci', version: '0.0.1+cc3e4a2', relay_id: 'relay-new', trust: 'shared', already_paired: false,
+    steps: REMOTE_PLAN(host, name || host).steps.map((s) => ({ ...s, state: 'done' as const, detail: null })),
+  });
+  remoteUpgrade = async (name: string): Promise<void> => {
+    const r = this.remotes.find((x) => x.name === name);
+    if (r) { r.upgrade_available = false; r.version = '0.0.1+cc3e4a2'; }
+  };
+  remoteRemove = async (name: string): Promise<void> => {
+    this.remotes = this.remotes.filter((x) => x.name !== name);
+  };
   statusReport = async (window: StatusWindow = '24h'): Promise<StatusReport> => statusReport(window, this.q.has('emptystatus'));
   auditTail = async (_n: number): Promise<AuditEvent[]> => (this.q.has('remotelist') ? AUDIT.filter((_, i) => i < 12) : AUDIT.slice().reverse());
   // The first items match the grants' item ids (so the edit dialog can offer their fields).

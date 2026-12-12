@@ -566,3 +566,76 @@ pub async fn restart_daemon(core: Ctx<'_>) -> Res<()> {
         .map(|_| ())
         .map_err(err)
 }
+
+// ---- Remote hosts (R1b): thin wrappers over `sesa remote ...` ----
+
+fn sesa_binary() -> Res<std::path::PathBuf> {
+    crate::remotes::find_sesa(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        std::env::var("PATH").ok().as_deref(),
+    )
+    .ok_or_else(|| {
+        "the `sesa` command line tool was not found (install it next to sesa-gui or in ~/bin)"
+            .to_owned()
+    })
+}
+
+async fn sesa_remote(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
+    let sesa = sesa_binary()?;
+    let socket = core.paths.socket.clone();
+    let config = core.paths.config_file.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        crate::remotes::run(&sesa, &socket, &config, &a)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Remotes set up with `sesa remote add` plus the relay state of the daemon.
+#[tauri::command]
+pub async fn remotes_list(core: Ctx<'_>) -> Res<serde_json::Value> {
+    sesa_remote(&core, vec!["list".into()]).await
+}
+
+/// Dry run of `sesa remote add`: probes the host and lists every planned change.
+#[tauri::command]
+pub async fn remote_add_plan(
+    core: Ctx<'_>,
+    host: String,
+    name: Option<String>,
+) -> Res<serde_json::Value> {
+    let a = crate::remotes::add_args(&host, name.as_deref(), &["--dry-run"])?;
+    sesa_remote(&core, a.into_iter().map(str::to_owned).collect()).await
+}
+
+/// `sesa remote add --yes`: installs, configures, writes the ssh config and pairs; returns after
+/// the pairing was approved (in this GUI) or failed.
+#[tauri::command]
+pub async fn remote_add(
+    core: Ctx<'_>,
+    host: String,
+    name: Option<String>,
+) -> Res<serde_json::Value> {
+    let a = crate::remotes::add_args(&host, name.as_deref(), &["--yes"])?;
+    sesa_remote(&core, a.into_iter().map(str::to_owned).collect()).await
+}
+
+#[tauri::command]
+pub async fn remote_upgrade(core: Ctx<'_>, name: String) -> Res<()> {
+    crate::remotes::add_args(&name, None, &[])?;
+    sesa_remote(&core, vec!["upgrade".into(), name, "--yes".into()])
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+pub async fn remote_remove(core: Ctx<'_>, name: String, uninstall: bool) -> Res<()> {
+    crate::remotes::add_args(&name, None, &[])?;
+    let mut a = vec!["remove".to_owned(), name, "--yes".to_owned()];
+    if uninstall {
+        a.push("--uninstall".into());
+    }
+    sesa_remote(&core, a).await.map(|_| ())
+}

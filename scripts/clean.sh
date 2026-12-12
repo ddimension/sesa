@@ -2,7 +2,7 @@
 # Cleanup: bounded build directories (cargo sweep by age and size), old incremental dirs, old version folders.
 # Usage: scripts/clean.sh [--all [--yes]]
 #   --all  additionally deletes the entire cache (with prompt, unless --yes)
-# Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_SWEEP_DAYS=14,
+# Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_MUSL_TARGET_MAX_SIZE=10G, SESA_SWEEP_DAYS=14,
 #   SESA_INCREMENTAL_DAYS=7, SESA_KEEP_VERSIONS=5. incremental/ is kept (cache hits), only old entries go.
 set -euo pipefail
 
@@ -25,9 +25,10 @@ KEEP="${SESA_KEEP_VERSIONS:-5}"
 SWEEP_DAYS="${SESA_SWEEP_DAYS:-14}"
 INC_DAYS="${SESA_INCREMENTAL_DAYS:-7}"
 GUI_TARGET="$SESA_RELEASE_ROOT/cache/target-gui"
+MUSL_TARGET="$SESA_RELEASE_ROOT/cache/target-musl"
 
 echo "==> Removing incremental entries older than $INC_DAYS days" >&2
-for t in "$CARGO_TARGET_DIR" "$GUI_TARGET"; do
+for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET"; do
   [ -d "$t" ] || continue
   find "$t" -mindepth 3 -maxdepth 4 -type d -path '*/incremental/*' -prune -mtime "+$INC_DAYS" -exec rm -rf {} + 2>/dev/null || true
 done
@@ -45,7 +46,13 @@ if command -v cargo-sweep >/dev/null 2>&1; then
       && cargo sweep --time "$SWEEP_DAYS" . >&2 \
       && cargo sweep --maxsize "${SESA_GUI_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target-gui)" >&2
   fi
-  echo "==> after sweep: target $(size_of "$CARGO_TARGET_DIR"), target-gui $(size_of "$GUI_TARGET")" >&2
+  if [ -d "$MUSL_TARGET" ]; then
+    echo "==> cargo sweep: target-musl (>${SWEEP_DAYS} days, max ${SESA_MUSL_TARGET_MAX_SIZE:-10G}); now $(size_of "$MUSL_TARGET")" >&2
+    (cd "$PROJECT_DIR" && export CARGO_TARGET_DIR="$MUSL_TARGET" \
+      && cargo sweep --time "$SWEEP_DAYS" . >&2 \
+      && cargo sweep --maxsize "$(v=${SESA_MUSL_TARGET_MAX_SIZE:-10G}; echo ${v%B}B)" . >&2) || echo "warning: cargo sweep failed (target-musl)" >&2
+  fi
+  echo "==> after sweep: target $(size_of "$CARGO_TARGET_DIR"), target-gui $(size_of "$GUI_TARGET"), target-musl $(size_of "$MUSL_TARGET")" >&2
 else
   echo "==> cargo-sweep not installed (scripts/tools.sh): build directories are not bounded" >&2
 fi

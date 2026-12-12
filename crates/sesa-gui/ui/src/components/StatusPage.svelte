@@ -5,6 +5,7 @@
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { StatusReport, StatusWindow } from '../lib/types';
+  import RemotesSection from './RemotesSection.svelte';
   import {
     PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, trustLabel,
   } from '../lib/status';
@@ -19,6 +20,9 @@
   let error = $state<string | null>(null);
   let loading = $state(false);
   let now = $state(Date.now());
+  // Relays that belong to a remote set up with `sesa remote add` (listed in the section above).
+  let recorded = $state<string[]>([]);
+  const otherRelays = $derived(report ? report.relays.filter((r) => !recorded.includes(r.id)) : []);
 
   async function load() {
     loading = true;
@@ -126,16 +130,18 @@
       {/if}
     </section>
 
+    <RemotesSection {api} {now} onloaded={(ids) => (recorded = ids)} />
+
     <section class="card">
-      <h2>Remote hosts (relays)</h2>
-      {#if report.relays.length === 0}
-        <p class="muted">No relay paired. See Agents &rarr; remote hosts (<span class="mono">sesa relay pair</span> on the remote host).</p>
+      <h2>Other paired relays</h2>
+      {#if otherRelays.length === 0}
+        <p class="muted">{report.relays.length === 0 ? 'No relay paired.' : 'No other relay: all paired relays belong to the remote hosts above.'} Relays set up by hand (<span class="mono">sesa relay pair</span> on the remote host) are listed here.</p>
       {:else}
         <div class="xscroll tbl"><table class="data fixed" style="min-width: 40rem">
           <colgroup><col /><col style="width: 14%" /><col style="width: 17%" /><col style="width: 19%" /><col style="width: 17%" /></colgroup>
           <thead><tr><th>Host</th><th>User</th><th>Trust</th><th>Connected</th><th>Last seen</th></tr></thead>
           <tbody>
-            {#each report.relays as r (r.id)}
+            {#each otherRelays as r (r.id)}
               <tr>
                 <td class="cut" title="{clean(r.host)} (machine {clean(r.machine_id)})">{clean(r.host)}</td>
                 <td class="cut">{clean(r.user)}</td>

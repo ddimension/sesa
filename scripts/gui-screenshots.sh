@@ -120,6 +120,12 @@ for theme in light dark; do
     # status page (G2): no relays/agents, version mismatch hint, 7 d window, Activity filtered by a problem counter
     shot "dash-status-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptystatus&theme=$theme"
     shot "dash-status-mismatch-$size-$theme" "${size%x*}" "${size#*x}" "page=status&mismatch&window=7d&theme=$theme"
+    # remote hosts (R1b): section with recorded remotes is the default status page; empty state, add dialog (input, plan with the ssh config diff, running, done, error), remove confirm
+    shot "dash-status-noremotes-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptyremotes&theme=$theme"
+    for st in input plan running done error; do
+      shot "dash-remote-add-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=status&addremote=$st&theme=$theme"
+    done
+    shot "dash-remote-remove-$size-$theme" "${size%x*}" "${size#*x}" "page=status&removeremote=build&theme=$theme"
     shot "dash-activity-filter-$size-$theme" "${size%x*}" "${size#*x}" "page=activity&filter=denied&theme=$theme"
     shot "dash-version-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&mismatch&theme=$theme"
     # quick unlock + login with device (P2.9): PIN prompt (also after a wrong PIN), polkit/fingerprint

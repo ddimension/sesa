@@ -38,6 +38,8 @@ import type {
   SendDecisionInput,
   SendInfo,
   SendResult,
+  RemoteAddOutcome,
+  RemotesList,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -67,6 +69,15 @@ export interface Api {
   auditTail(n: number): Promise<AuditEvent[]>;
   /** Status page (G2): daemon, accounts, relays, active agents, counters of `window`, endpoints. */
   statusReport(window?: StatusWindow): Promise<StatusReport>;
+  /** Remote hosts set up with `sesa remote add` (R1b): records, relay state, upgrade hint. */
+  remotesList(): Promise<RemotesList>;
+  /** Dry run of `sesa remote add`: probes the host and returns every planned change (nothing is changed). */
+  remoteAddPlan(host: string, name?: string): Promise<RemoteAddOutcome>;
+  /** Runs `sesa remote add` (installs, configures, writes the managed ssh config, pairs; waits for the pairing approval). */
+  remoteAdd(host: string, name?: string): Promise<RemoteAddOutcome>;
+  remoteUpgrade(name: string): Promise<void>;
+  /** `uninstall`: also delete the binaries, key and relay config on the remote host. */
+  remoteRemove(name: string, uninstall: boolean): Promise<void>;
   /** `scopeOf`: only items inside that agent's search scope (picker for restricted agents). */
   listItems(account?: string, scopeOf?: string): Promise<ListedItem[]>;
   /** Names and placement of all items per account, for the scope picker. */

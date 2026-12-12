@@ -40,7 +40,13 @@ for l in sys.stdin:
       && docker exec -u root sesa-testenv-sshd chown -R sesa:sesa /tmp/sesa-relay; then RELAY_ENV=(-e SESA_E2E_RELAY=1); fi
     rm -rf "$STAGE"
   fi
-  exec docker run --rm --network host "${RELAY_ENV[@]}" \
+  # `sesa remote add` test (R1b): the static musl binaries are mounted read-only, the sshd container is the remote host.
+  STATIC_DIR="$(ls -dt "$SESA_RELEASE_ROOT"/*/linux-x86_64-musl 2>/dev/null | head -1 || true)"
+  REMOTE_ENV=()
+  if [ -n "$STATIC_DIR" ] && docker ps --format '{{.Names}}' | grep -qx sesa-testenv-sshd; then
+    REMOTE_ENV=(-e SESA_E2E_REMOTE=1 -v "$STATIC_DIR:/static:ro")
+  fi
+  exec docker run --rm --network host "${RELAY_ENV[@]}" "${REMOTE_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
@@ -735,6 +741,80 @@ EOS" >/dev/null 2>&1
   rssh "pkill -f 'sesad --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 if [ -n "${SESA_E2E_RELAY:-}" ] && have_sshpass; then e2e_relay; else skip "relay section (sshd test container or openssh-client missing)"; fi
+
+# ---------------- `sesa remote add|list|status|upgrade|remove` (R1b) ----------------
+# The sshd container is the remote host and is reached with the real ssh client (password through
+# SSH_ASKPASS: the test user has no key). The static musl binaries (/static) are copied to
+# /home/sesa/.local/bin; the pairing is approved through the CLI approver. Everything on the remote
+# host is removed again at the end (`remove --uninstall`).
+e2e_remote() {
+  export SSHPASS="$SSH_PW"
+  rssh() { sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 "$@"; }
+  local CFG="$W/rssh/ssh_config" ASK="$W/rssh/askpass.sh" FWD='/tmp/sesa-rm-%r' MANAGED="$W/rssh/config.d/sesa"
+  mkdir -p "$W/rssh" && chmod 700 "$W/rssh"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$SSH_PW" > "$ASK"; chmod 700 "$ASK"
+  cat > "$CFG" <<EOC
+Host e2e-box
+    HostName 127.0.0.1
+    Port 18022
+    User sesa
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    LogLevel ERROR
+    PreferredAuthentications password
+    PubkeyAuthentication no
+EOC
+  export SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force SESA_REMOTE_NO_BATCH=1 SESA_REMOTE_BIN_DIR=/static
+  rssh "rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
+  flat() { tr -d ' \n' <"$1"; }
+  radd() { "$SESA" --json remote add e2e-box --ssh-config "$CFG" --forward-dir "$FWD" "$@"; }
+  c_dry() { radd --dry-run >"$W/radd-dry.json" && grep -q '"ssh_include"' "$W/radd-dry.json" && grep -q '"remote_config"' "$W/radd-dry.json" && [ ! -e "$MANAGED" ] && ! rssh 'test -e ~/.local/bin/sesad'; }
+  c_add() { radd --yes --install >"$W/radd.json" 2>"$W/radd.err" || { tail -3 "$W/radd.err"; return 1; }; grep -q '"status": "ok"' "$W/radd.json"; }
+  c_sha() { local want got; want="$(awk '$2=="sesad"{print $1}' /static/SHA256SUMS)"; got="$(rssh 'sha256sum ~/.local/bin/sesad | cut -d" " -f1; stat -c %a ~/.local/bin/sesad' | tr '\n' ' ')"; [ "$got" = "$want 755 " ]; }
+  c_cfg() { rssh 'grep -q "forward_dir = \"/tmp/sesa-rm-sesa\"" ~/.config/sesa/config.toml && [ "$(stat -c %a /tmp/sesa-rm-sesa)" = 700 ]'; }
+  c_ssh() { grep -q "RemoteForward /tmp/sesa-rm-%r/upstream-%C.sock $SESA_SOCKET" "$MANAGED" && [ "$(head -1 "$CFG")" = "Include $MANAGED" ]; }
+  c_list() { "$SESA" --json remote list >"$W/rlist.json" && flat "$W/rlist.json" | grep -q '"name":"e2e-box".*"paired":true.*"trust":"personal"'; }
+  c_status() { "$SESA" --json remote status e2e-box >"$W/rstatus.json" && flat "$W/rstatus.json" | grep -q '"reachable":true' && flat "$W/rstatus.json" | grep -q '"relation":"same"' && flat "$W/rstatus.json" | grep -q '"forward_live":true'; }
+  c_again() { cp "$CFG" "$W/rssh/cfg.before"; radd --yes --install >"$W/radd2.json" 2>/dev/null && grep -q '"already_paired": true' "$W/radd2.json" && cmp -s "$CFG" "$W/rssh/cfg.before"; }
+  c_upgrade() { "$SESA" --json remote upgrade --all --yes --ssh-config "$CFG" | grep -q '"upgraded": false'; }
+  c_remove() { "$SESA" --json remote remove e2e-box --uninstall --yes --ssh-config "$CFG" >"$W/rrm.json" 2>/dev/null && grep -q '"revoked": true' "$W/rrm.json" && [ ! -e "$MANAGED" ] && ! rssh 'test -e ~/.local/bin/sesad' && ! "$SESA" --json remote list | grep -q e2e-box; }
+  nrelays() { "$SESA" agents | grep -c 'relay:'; }
+  c_paired() { [ "$(nrelays)" = "$(( $(cat "$W/rssh/relays.before") + 1 ))" ]; }
+  c_revoked() { [ "$(nrelays)" = "$(cat "$W/rssh/relays.before")" ]; }
+  check "remote add --dry-run: plans every change, changes nothing" c_dry
+  nrelays > "$W/rssh/relays.before"   # relays paired by the earlier relay section stay
+  # approve the pairing in the background (the request appears once the relay on the host asks)
+  (approve_capture "$W/radd-pair.json" '--relay-trust personal' >/dev/null 2>&1 &)
+  check "remote add: probe, install, configure, ssh config, pair" c_add
+  check "remote add: the pairing request showed a key fingerprint" grep -q 'SHA256:' "$W/radd-pair.json"
+  check "remote add: binaries on the host, sha256 equal to SHA256SUMS, mode 0755" c_sha
+  check "remote add: static binary runs on the host (sesad --version)" rssh "~/.local/bin/sesad --version | grep -q '^sesad '"
+  check "remote add: remote config has [relay] forward_dir, forward dir is 0700" c_cfg
+  check "remote add: managed ssh file has the RemoteForward, Include is the first line" c_ssh
+  check "remote add: the relay is paired on the desktop (agents list)" c_paired
+  check "remote list --json: paired, personal" c_list
+  # ssh sessions with the managed block share one multiplexed connection (ControlMaster auto, ControlPersist):
+  # one forward, no replaced socket when a second terminal opens, the master survives the first session
+  rstat() { ssh -F "$CFG" e2e-box '~/.local/bin/sesa --json relay status' 2>/dev/null; }
+  ssh -F "$CFG" -o ExitOnForwardFailure=yes e2e-box 'sleep 60' >/dev/null 2>&1 &
+  local FS=$!
+  for _ in $(seq 40); do rssh "ls /tmp/sesa-rm-sesa/upstream-*.sock" >/dev/null 2>&1 && break; sleep 0.25; done
+  check "the managed RemoteForward opens the forward socket on the host" rssh "ls /tmp/sesa-rm-sesa/upstream-*.sock"
+  c_mux2() { rstat >"$W/rmux2.json" && flat "$W/rmux2.json" | grep -q '"this_session":true.*"paired":true\|"paired":true.*"this_session":true' && [ "$(rssh 'ls /tmp/sesa-rm-sesa/upstream-*.sock | wc -l')" = 1 ]; }
+  check "second concurrent session: same single forward, relay sees this session as paired" c_mux2
+  check "the ssh master of the managed config is running (ControlPersist)" ssh -F "$CFG" -O check e2e-box
+  check "remote status --json: reachable, same version, forward live" c_status
+  kill "$FS" 2>/dev/null; wait "$FS" 2>/dev/null; sleep 1
+  c_mux3() { rstat >"$W/rmux3.json" && flat "$W/rmux3.json" | grep -q '"forward_live":true'; }
+  check "after the first session closed: master persists, a new session still works through the forward" c_mux3
+  check "remote add again: idempotent (already paired, ssh config unchanged)" c_again
+  check "remote upgrade --all: nothing to do" c_upgrade
+  check "remote remove --uninstall: block, record and remote binaries gone" c_remove
+  check "remote remove: the relay was revoked on the desktop" c_revoked
+  rssh "rm -rf ~/.local/bin ~/.config/sesa /tmp/sesa-rm-sesa" >/dev/null 2>&1
+  unset SSH_ASKPASS SSH_ASKPASS_REQUIRE SESA_REMOTE_NO_BATCH SESA_REMOTE_BIN_DIR
+}
+if [ -n "${SESA_E2E_REMOTE:-}" ] && have_sshpass; then e2e_remote; else skip "remote add section (static binaries, sshd test container or openssh-client missing)"; fi
 
 SUF="$(date +%s)"; N1="e2e-agent-secret-$SUF"; N2="e2e-target-$SUF"; N3="e2e-discard-$SUF"
 # 7c. agent-created secrets (P2.7a): create (MCP + CLI), use, place into org/collection,

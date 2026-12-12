@@ -978,3 +978,57 @@ export interface StatusReport {
     inbox: number;
   };
 }
+
+// ---- Remote hosts (R1b): `sesa remote ...` through the GUI backend ----
+
+/** A remote set up with `sesa remote add` (record + what the daemon knows about its relay). */
+export interface RemoteView {
+  name: string;
+  ssh_host: string;
+  remote_user: string;
+  bin_dir: string;
+  forward_dir: string;
+  version: string | null;
+  relay_id: string | null;
+  added_at: string;
+  upgrade_available: boolean;
+  /** The daemon knows this relay (paired and not revoked). */
+  paired: boolean;
+  trust: string | null;
+  connected: boolean | null;
+  open_connections: number | null;
+  last_seen: string | null;
+}
+
+export interface RemotesList {
+  /** False when the daemon is not reachable: pairing state is unknown. */
+  daemon: boolean;
+  /** Version of the static binaries that `upgrade` would copy (null: none found). */
+  installable_version: string | null;
+  local_version: string;
+  remotes: RemoteView[];
+}
+
+export type RemoteStepState = 'planned' | 'done' | 'skipped' | 'warning';
+
+export interface RemoteStep {
+  id: string;
+  state: RemoteStepState;
+  title: string;
+  /** Diff or detail lines. */
+  detail: string | null;
+}
+
+/** Result of `sesa remote add --dry-run` (plan) or of the real run. */
+export interface RemoteAddOutcome {
+  dry_run?: boolean;
+  status?: string;
+  name: string;
+  host: string;
+  remote_user?: string;
+  version?: string | null;
+  relay_id?: string | null;
+  trust?: string | null;
+  already_paired?: boolean;
+  steps: RemoteStep[];
+}

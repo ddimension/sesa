@@ -5,6 +5,11 @@ export function clean(s: string | null | undefined): string {
   return (s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 }
 
+/** Like [`clean`] but keeps line breaks and tabs (diffs, multi-line details). */
+export function cleanMultiline(s: string | null | undefined): string {
+  return (s ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+}
+
 export function whyText(why: ApprovalReason): string {
   switch (why) {
     case 'no_grant':

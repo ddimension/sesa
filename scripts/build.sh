@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build with cache reuse, output under $SESA_RELEASE_ROOT, and cleanup.
-# Usage: scripts/build.sh [--release|--debug] [--ci] [--with-gui]
-#   --with-gui  also builds sesa-gui in the build container (scripts/build-gui.sh, needs docker)
+# Usage: scripts/build.sh [--release|--debug] [--ci] [--with-gui] [--no-static]
+#   --with-gui   also builds sesa-gui in the build container (scripts/build-gui.sh, needs docker)
+#   --no-static  skip the static musl server build (scripts/build-static.sh, needs docker); it produces
+#                <version>/linux-x86_64-musl/ for `sesa remote add|upgrade`
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,13 +11,15 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 PROFILE=release
 CI=0
 WITH_GUI=0
+STATIC=1
 for arg in "$@"; do
   case "$arg" in
     --release) PROFILE=release ;;
     --debug) PROFILE=debug ;;
     --ci) CI=1 ;;
     --with-gui) WITH_GUI=1 ;;
-    -h | --help) sed -n '2,4p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --no-static) STATIC=0 ;;
+    -h | --help) sed -n '2,7p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -71,6 +75,12 @@ if [ "$WITH_GUI" -eq 1 ]; then
   GUI_ARGS=("--$PROFILE" --embedded)
   [ "$CI" -eq 1 ] && GUI_ARGS+=(--ci)
   "$SCRIPT_DIR/build-gui.sh" "${GUI_ARGS[@]}" >&2 || fail "GUI build failed"
+fi
+
+if [ "$STATIC" -eq 1 ]; then
+  STATIC_ARGS=("--$PROFILE" --embedded)
+  [ "$CI" -eq 1 ] && STATIC_ARGS+=(--ci)
+  "$SCRIPT_DIR/build-static.sh" "${STATIC_ARGS[@]}" >&2 || fail "static build failed (use --no-static to skip)"
 fi
 
 info "Setting symlink latest"

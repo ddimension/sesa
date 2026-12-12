@@ -12,6 +12,7 @@ mod inbox_bulk;
 mod pick;
 mod profile_cmd;
 mod relay;
+mod remote;
 mod secret;
 mod server;
 mod share;
@@ -66,6 +67,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Account(c) => server::account(&ctx, c).await,
         Command::Daemon(c) => daemon_cmd::run(&ctx, c).await,
         Command::Relay(c) => relay::run(&ctx, c).await,
+        Command::Remote(c) => remote::run(&ctx, c).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
         Command::Get(a) => agent::get(&ctx, a).await,

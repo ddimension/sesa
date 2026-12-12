@@ -20,6 +20,11 @@ export class TauriApi implements Api {
   decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
     invoke<void>('decide', { input, confirmReveal });
   statusReport = (window?: Parameters<Api['statusReport']>[0]) => invoke<Awaited<ReturnType<Api['statusReport']>>>('status_report', { window: window ?? null });
+  remotesList = () => invoke<Awaited<ReturnType<Api['remotesList']>>>('remotes_list');
+  remoteAddPlan = (host: string, name?: string) => invoke<Awaited<ReturnType<Api['remoteAddPlan']>>>('remote_add_plan', { host, name: name ?? null });
+  remoteAdd = (host: string, name?: string) => invoke<Awaited<ReturnType<Api['remoteAdd']>>>('remote_add', { host, name: name ?? null });
+  remoteUpgrade = (name: string) => invoke<void>('remote_upgrade', { name });
+  remoteRemove = (name: string, uninstall: boolean) => invoke<void>('remote_remove', { name, uninstall });
   auditTail = (n: number) => invoke<Awaited<ReturnType<Api['auditTail']>>>('audit_tail', { n });
   listItems = (account?: string, scopeOf?: string) =>
     invoke<Awaited<ReturnType<Api['listItems']>>>('list_items', { account: account ?? null, scopeOf: scopeOf ?? null });

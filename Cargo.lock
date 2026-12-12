@@ -4675,6 +4675,7 @@ dependencies = [
  "sesa-mcp",
  "sesa-render",
  "sesad",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "toml",

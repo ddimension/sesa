@@ -1,0 +1,16 @@
+# Build container for the fully static server binaries (sesa, sesad) for x86_64-unknown-linux-musl.
+# Alpine = musl libc; the binaries run on any Linux x86_64 host regardless of its glibc.
+# Build: scripts/build-static.sh (tag sesa-build-musl:alpine). See docs/operations.md.
+FROM alpine:3.22
+
+ARG RUST_TOOLCHAIN=1.98.1
+ENV RUSTUP_HOME=/opt/rustup \
+    PATH=/opt/cargo/bin:$PATH
+
+RUN apk add --no-cache build-base musl-dev pkgconf curl ca-certificates git file perl cmake linux-headers bash
+
+# Toolchain lives in /opt (world readable); the container runs as the host uid, so CARGO_HOME
+# is set at run time to the cache directory. rustup-init for musl hosts is a static binary.
+RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --no-modify-path \
+      --profile minimal --default-toolchain ${RUST_TOOLCHAIN} \
+    && chmod -R a+rX /opt/rustup /opt/cargo

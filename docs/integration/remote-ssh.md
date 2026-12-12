@@ -2,6 +2,38 @@
 
 Run agents (`sesa run`, `sesa mcp`, Claude Code, Codex, ...) on a remote host or build server while vault, approval and secrets stay on your laptop. Rationale and alternatives: [ADR 0016](../adr/0016-ssh-relay.md); risks: [threat model](../security/threat-model.md#remote-via-ssh-relay-p31-adr-0016).
 
+## Quick path: `sesa remote add`
+
+For a host you can reach with `ssh <host>` without a prompt (key or agent, host key accepted), one command on the desktop does steps 1 to 4 of the [manual setup](#setup) below:
+
+```bash
+sesa remote add build                 # asks before it installs and before it edits ~/.ssh/config
+sesa remote add build --dry-run       # print every planned change (diffs, remote commands), change nothing
+sesa remote add build --yes --json    # headless: no questions, JSON result (the GUI uses this)
+```
+
+What it does, in order (every step is idempotent; run it again to repair a half-finished setup):
+
+1. **Probe** (`ssh <host>`): remote user, `uname`, existing `sesa`/`sesad` versions and hashes, `sshd -T` values if readable (non-root: it prints the requirement `StreamLocalBindUnlink yes` instead).
+2. **Install** the static `sesa` and `sesad` (musl, from `<release>/latest/linux-x86_64-musl/`, built by `scripts/build.sh`; `--source DIR` for another folder) into `--bin-dir` (default `~/.local/bin`), unless the host has the same build (`--no-install` never installs). Upload to a temporary name, sha256 verified on the host, `chmod 755`, atomic rename. Never sudo.
+3. **Remote setup:** forward directory `/tmp/sesa-%r` (mode 0700, `--forward-dir`) and `[relay] forward_dir = "..."` in the remote `~/.config/sesa/config.toml` (created or merged, other content and comments kept, a `.sesa-bak-<time>` copy is made).
+4. **Local ssh config:** the managed file `~/.ssh/config.d/sesa` gets a `Host build` block with `RemoteForward /tmp/sesa-%r/upstream-%C.sock <local sesad.sock>`, `ExitOnForwardFailure no` (a failing forward must not stop your login) and connection multiplexing (`ControlMaster auto`, `ControlPath ~/.ssh/sesa-cm/%C`, `ControlPersist 10m`; the directory is created by `sesa remote add` with mode 0700 and must stay short because the socket path is limited to about 100 bytes, a long ssh dir falls back to `$XDG_RUNTIME_DIR/sesa-cm`). Multiplexing makes every terminal to the host a channel of one connection: the forward is opened once, a second terminal does not replace the socket of the first, and all terminals share the sshd session the relay maps agents to. The master stays up for 10 minutes after the last terminal; `sesa remote remove` closes it (`ssh -O exit`). If your own config already sets `ControlMaster`/`ControlPath`/`ControlPersist` for the host, sesa warns and does not override it (make sure your setting multiplexes, or the single-forward caveat below applies); `~/.ssh/config` gets `Include config.d/sesa` as its **first line** (shown as a diff, asked first, `.sesa-bak-<time>` backup, nothing else touched). If your own config already has a sesa `RemoteForward` for the host, it is reported and not duplicated. `ProxyJump` and your other options for the host keep working. With `--ssh-config PATH` the file `PATH` is used instead and the include is an absolute path (relative includes are resolved against `~/.ssh`).
+5. **Pair:** runs `sesa relay pair` on the host through an ssh session that opens the new forward and waits; approve the pairing on this desktop (GUI Approvals page or `sesa approve`; compare the fingerprint; default trust `shared`, raise it there or later with `sesa agents set <relay> --relay-trust personal`).
+6. **Record** in `<state dir>/remotes.json`.
+
+Afterwards open the forward with a normal `ssh build` (the managed block adds the `RemoteForward`) and run agents there. Manage the remotes:
+
+```bash
+sesa remote list                     # records + pairing, trust, last seen, "upgrade available"
+sesa remote status [build]           # ssh check: reachable, remote version vs local, forward live, relay status
+sesa remote upgrade build | --all    # copy newer static binaries, restart the relay on the host
+sesa remote remove build [--uninstall] [--keep-pairing]
+```
+
+`remove` deletes the managed block, revokes the relay on this desktop (unless `--keep-pairing`) and forgets the record; `--uninstall` additionally deletes the relay key, and, when no other desktop is paired on that account, the binaries, the `[relay]` section (backup kept) and the forward directory (after a confirmation). The GUI offers the same on the Status page ([gui.md](../gui.md#status-g2)). Design: [ADR 0021](../adr/0021-static-server-build-and-remote-comfort.md).
+
+Notes: probe, upload and status sessions of sesa use `ControlPath=none`, `ControlMaster=no` and `ClearAllForwardings`, so they neither use nor block the master and never open a forward. Without multiplexing (own `ControlMaster no`, or a plain `ssh -R`), a second session with the same forward path replaces the first one's socket when the server has `StreamLocalBindUnlink yes`. Only Linux x86_64 hosts get binaries; for other hosts use the manual path with `--no-install`. Quote `--bin-dir '$HOME/.local/bin'` (or `'~/.local/bin'`) in single quotes so that your local shell does not expand it. `SESA_REMOTE_SSH` names another ssh program, `SESA_REMOTE_NO_BATCH=1` lets ssh ask for a password through `SSH_ASKPASS` (automation, tests); by default non-interactive runs use `BatchMode=yes`.
+
 ## What runs where
 
 ```
@@ -21,9 +53,9 @@ Run agents (`sesa run`, `sesa mcp`, Claude Code, Codex, ...) on a remote host or
 - The approver role does not exist over a relay: an agent on the remote host cannot approve itself.
 - The relay holds no state besides `<config dir>/relays/<desktop id>.key` (one per desktop, mode 0600; legacy `relay.key`) and `config.toml`.
 
-## Setup
+## Setup (manual path)
 
-Assumptions: laptop uid 1000, remote uid 1001, `sesad` and `sesa` installed on both machines (same version recommended), laptop daemon running.
+The steps `sesa remote add` automates. Assumptions: laptop uid 1000, remote uid 1001, `sesad` and `sesa` installed on both machines (same version recommended), laptop daemon running.
 
 ### 1. Laptop: open the forward
 
@@ -202,6 +234,7 @@ Without autossh: replace the `ExecStart` with `/usr/bin/ssh -N` and the same opt
 | `relay key ... must not be accessible by group/others (chmod 600)` | Wrong permissions of `relay.key` | `chmod 600 ~/.config/sesa/relays/*.key` |
 | `the approver role is not available over a relay` (`forbidden`) | `sesa approve`/GUI/`sesa grants ...` was run on the remote host against the relay | Run approver commands on the laptop |
 | `authentication failed` (`unauthorized`) for an agent | Agent not paired/revoked, or its token/key is not valid for this laptop daemon | Pair the agent again through the relay |
+| After `sesa remote add`, the second terminal loses the forward of the first, or `ssh` prints `ControlPath ... too long for Unix domain socket` | No multiplexing (own `ControlMaster no`/another `ControlPath`, or a very long ssh dir) | Let the managed block multiplex (remove your own Control* lines for the host), keep `~/.ssh/sesa-cm` short; `ssh -O check <host>` shows the master, `ssh -O exit <host>` restarts it (also needed after changing the forward) |
 | `ssh -R` prints "remote port forwarding failed" | A stale socket exists and `StreamLocalBindUnlink` is off, the directory is missing, or the path is relative/`~` (sshd does not expand) | Set `StreamLocalBindUnlink yes`; `mkdir -m 700 /tmp/sesa-$USER`; use an absolute path |
 | `cannot tell which desktop this request belongs to; run inside the SSH session or set SESA_UPSTREAM=<path>` | The caller is not inside an SSH session with a forward (tmux, cron, systemd) and several forwards (or a shared one) exist | Run inside the session, or `export SESA_UPSTREAM=/tmp/sesa-<user>/upstream-<id>.sock` |
 | `SESA_UPSTREAM must name a forward socket inside ...` | The hint points outside the forward directory | Use a path from `sesa relay status` |

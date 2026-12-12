@@ -137,6 +137,11 @@ SSO interactive login is covered by the backend integration test (`scripts/hostn
 - `scripts/hostnet-test.sh sesa-backend-sdk testenv spike_c_device_login` and `spike_c_bob_device_login_2fa` (ignored tests; a second SDK session plays the phone). They need token requests: wait for the rate limit between runs.
 - `scripts/e2e-testenv.sh` section 8b: enable quick unlock with a PIN, lock, wrong PIN, unlock, items readable, and the sesad log shows no new `token request`.
 
+## R1b tests (`sesa remote`)
+
+- `cargo test -p sesa-cli --test remote` runs the commands against a fake `ssh` script and fake remote binaries in a temporary directory (no network, no sshd, nothing outside the temp dir; the fake remote's `pkill` is a stub): dry run, add (install with hash, config merge, managed ssh file, Include first, backups), idempotence, list/status, upgrade, remove with uninstall, custom `--ssh-config`, existing user forward, unreachable host. Unit tests cover ssh config generation and Include insertion, remote config merge, `remotes.json`, version comparison, probe parsing and the diff; GUI: vitest `lib/remotes.test.ts`, cargo tests in `crates/sesa-gui/src/remotes.rs`.
+- `scripts/e2e-testenv.sh`, section "`sesa remote add`": the sshd container is the remote host (password via `SSH_ASKPASS`, `SESA_REMOTE_NO_BATCH=1`), the newest `<version>/linux-x86_64-musl` folder is mounted at `/static`; checks dry run, add (static binaries run in Alpine, sha256 = SHA256SUMS, config, managed ssh file, pairing approved through the CLI approver), the managed `RemoteForward` opening the socket, `remote status`, idempotent re-run, `upgrade --all` no-op, `remove --uninstall` and revocation. It is skipped when the static build or the container is missing.
+
 ## P3.1 tests (relay over ssh)
 
 - Unit and integration tests (`cargo test -p sesad --test relay`, plus the core, ipc and CLI tests) run a mock-backed daemon and a relay in one process and need no test environment: relay pairing display, remote marking, host binding of grants, Ed25519 agent end to end, approver refusal, missing upstream, unpaired and revoked relays, forged or unsigned hellos.

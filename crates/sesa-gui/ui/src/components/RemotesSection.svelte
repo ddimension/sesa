@@ -1,0 +1,131 @@
+<script lang="ts">
+  import type { Api } from '../lib/api';
+  import { clean, ts } from '../lib/format';
+  import { forwardLabel, lastSeenLabel, pairingLabel, versionLabel } from '../lib/remotes';
+  import type { RemotesList, RemoteView } from '../lib/types';
+  import AddRemoteDialog from './AddRemoteDialog.svelte';
+  import ConfirmDialog from './ConfirmDialog.svelte';
+
+  let { api, now, onloaded }: { api: Api; now: number; onloaded?: (ids: string[]) => void } = $props();
+
+  const q = new URLSearchParams(location.search);
+  const mock = q.has('mock');
+
+  let data = $state<RemotesList | null>(null);
+  let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  let busy = $state<string | null>(null);
+  let adding = $state(mock && q.has('addremote'));
+  let removing = $state<RemoteView | null>(null);
+  let removeUninstall = $state(false);
+
+  export async function load() {
+    try {
+      data = await api.remotesList();
+      error = null;
+      onloaded?.(data.remotes.map((r) => r.relay_id).filter((x): x is string => !!x));
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  async function upgrade(r: RemoteView) {
+    busy = r.name;
+    notice = null;
+    try {
+      await api.remoteUpgrade(r.name);
+      notice = `${r.name}: upgraded, relay restarted.`;
+    } catch (e) {
+      error = `Upgrade of ${r.name} failed: ${e}`;
+    } finally {
+      busy = null;
+      void load();
+    }
+  }
+
+  async function remove() {
+    const r = removing;
+    if (!r) return;
+    removing = null;
+    busy = r.name;
+    notice = null;
+    try {
+      await api.remoteRemove(r.name, removeUninstall);
+      notice = `${r.name} removed${removeUninstall ? ' (remote files deleted)' : ''}.`;
+    } catch (e) {
+      error = `Removing ${r.name} failed: ${e}`;
+    } finally {
+      busy = null;
+      removeUninstall = false;
+      void load();
+    }
+  }
+
+  $effect(() => {
+    void load();
+    const t = setInterval(() => document.visibilityState === 'visible' && void load(), 5000);
+    return () => clearInterval(t);
+  });
+
+  $effect(() => {
+    if (mock && q.has('removeremote') && data && !removing) removing = data.remotes.find((r) => r.name === q.get('removeremote')) ?? null;
+  });
+</script>
+
+<section class="card">
+  <div class="head">
+    <h2>Remote hosts</h2>
+    <button class="small primary" onclick={() => (adding = true)}>Add remote…</button>
+  </div>
+  {#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
+  {#if notice}<p class="banner warn" role="status">{clean(notice)}</p>{/if}
+  {#if !data}
+    <p class="muted">Loading…</p>
+  {:else if data.remotes.length === 0}
+    <p class="muted">No remote host set up. <b>Add remote…</b> installs sesa on a host you reach with ssh and pairs it; or run <span class="mono">sesa remote add &lt;host&gt;</span>.</p>
+  {:else}
+    <div class="xscroll tbl"><table class="data fixed" style="min-width: 48rem">
+      <colgroup><col style="width: 18%" /><col style="width: 22%" /><col style="width: 14%" /><col style="width: 12%" /><col style="width: 12%" /><col /></colgroup>
+      <thead><tr><th>Host</th><th>Version</th><th>Pairing</th><th>Forward</th><th>Last seen</th><th>Actions</th></tr></thead>
+      <tbody>
+        {#each data.remotes as r (r.name)}
+          {@const pl = pairingLabel(r, data.daemon)}
+          {@const fl = forwardLabel(r)}
+          <tr>
+            <td class="cut" title="{clean(r.remote_user)}@{clean(r.ssh_host)} (added {ts(r.added_at)})"><b>{clean(r.name)}</b>{#if r.name !== r.ssh_host}<span class="muted"> {clean(r.ssh_host)}</span>{/if}</td>
+            <td class="wrap" title="Installed: {versionLabel(r)}; installable: {data.installable_version ?? 'none found'}">{clean(versionLabel(r))}{#if r.upgrade_available} <span class="pill warn">upgrade available</span>{/if}</td>
+            <td class="cut"><span class="pill {pl.cls}">{pl.text}</span></td>
+            <td class="cut"><span class="pill {fl.cls}" title="The forward exists while an ssh session to the host is open">{fl.text}</span></td>
+            <td class="cut" title={r.last_seen ? ts(r.last_seen) : ''}>{lastSeenLabel(r, now)}</td>
+            <td>
+              <button class="small" disabled={busy !== null || !r.upgrade_available} onclick={() => upgrade(r)} title={r.upgrade_available ? 'Copy the newer static binaries and restart the relay' : 'Already current'}>{busy === r.name ? 'Working…' : 'Upgrade'}</button>
+              <button class="small danger" disabled={busy !== null} onclick={() => { removeUninstall = false; removing = r; }}>Remove</button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table></div>
+    {#if !data.daemon}<p class="muted">The daemon is not reachable: pairing, trust and last seen are unknown.</p>{/if}
+  {/if}
+</section>
+
+{#if adding}
+  <AddRemoteDialog {api} onclose={() => { adding = false; void load(); }} ondone={(s) => { notice = s; void load(); }} />
+{/if}
+{#if removing}
+  <ConfirmDialog
+    title="Remove remote host"
+    message="Removes the ssh forward of {removing.name} from the managed ssh config and revokes its relay on this desktop (agents there lose access). Optionally delete sesa from the host as well."
+    confirmLabel={removeUninstall ? 'Remove and uninstall' : 'Remove'}
+    items={[`${removing.remote_user}@${removing.ssh_host}`]}
+    optionLabel="Also delete sesa, its key and the relay config on the host (asks the host over ssh)"
+    bind:optionChecked={removeUninstall}
+    onconfirm={remove}
+    oncancel={() => (removing = null)}
+  />
+{/if}
+<style>
+  td.wrap { overflow-wrap: anywhere; }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .4rem; }
+  .head h2 { margin: 0; }
+</style>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs sesa (plus the docker-credential-sesa / git-credential-sesa links), sesad and (if built, see build-gui.sh) sesa-gui from $SESA_RELEASE_ROOT/latest to ~/bin (atomic).
+# Installs sesa (plus the static server binaries for `sesa remote`, plus the docker-credential-sesa / git-credential-sesa links), sesad and (if built, see build-gui.sh) sesa-gui from $SESA_RELEASE_ROOT/latest to ~/bin (atomic).
 # Usage: scripts/install.sh [--ci] [--desktop]
 #   --desktop  also installs the desktop entry (~/.local/share/applications/sesa-gui.desktop) and the
 #              icon (~/.local/share/icons/hicolor/scalable/apps/sesa.svg); nothing is written there otherwise
@@ -33,6 +33,21 @@ for bin in sesa sesad sesa-gui; do
   mv -f "$DEST/.$bin.tmp.$$" "$DEST/$bin"
   [ "$CI" -eq 1 ] || echo "installed: $DEST/$bin" >&2
 done
+
+# Static server binaries (R1b): `sesa remote add|upgrade` copies them to remote hosts. Kept next to the user data so that
+# the command works without the release root. Atomic: a temporary folder is renamed over the old one.
+STATIC_SRC="$SESA_RELEASE_ROOT/latest/linux-x86_64-musl"
+if [ -d "$STATIC_SRC" ]; then
+  STATIC_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/sesa/remote"
+  mkdir -p "$STATIC_DEST"
+  rm -rf "$STATIC_DEST/.linux-x86_64-musl.tmp.$$"
+  cp -r "$STATIC_SRC" "$STATIC_DEST/.linux-x86_64-musl.tmp.$$"
+  rm -rf "$STATIC_DEST/linux-x86_64-musl.old"
+  [ ! -d "$STATIC_DEST/linux-x86_64-musl" ] || mv "$STATIC_DEST/linux-x86_64-musl" "$STATIC_DEST/linux-x86_64-musl.old"
+  mv "$STATIC_DEST/.linux-x86_64-musl.tmp.$$" "$STATIC_DEST/linux-x86_64-musl"
+  rm -rf "$STATIC_DEST/linux-x86_64-musl.old"
+  [ "$CI" -eq 1 ] || echo "installed: $STATIC_DEST/linux-x86_64-musl (static binaries for remote hosts)" >&2
+fi
 
 # Credential helpers (ADR 0017): `sesa` dispatches on its file name. Relative links, replaced atomically.
 for helper in docker-credential-sesa git-credential-sesa; do

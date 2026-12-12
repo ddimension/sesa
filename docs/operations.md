@@ -34,9 +34,18 @@ Design decisions:
 2. `cargo build --workspace` (default: `--release`).
 3. Copies `sesa` and `sesad` to `$SESA_RELEASE_ROOT/<version>/<platform>/` (platform from `uname`, e.g. `linux-x86_64`), writes `SHA256SUMS`.
 4. Sets the `latest` symlink atomically (`ln -sfn` to a temporary name, then `mv -T`).
-5. Calls `scripts/clean.sh`.
+5. Builds the static musl binaries (`<version>/linux-x86_64-musl/`, see below; skip with `--no-static`).
+6. Calls `scripts/clean.sh`.
 
 `--ci`: no colors/progress, last line on stdout `{"status":"ok","version":"...","path":"..."}`, errors with a non-zero exit code. Interactive: colored messages on stderr.
+
+## Static server build (`scripts/build-static.sh`, R1b)
+
+`scripts/build.sh` also builds `sesa` and `sesad` for `x86_64-unknown-linux-musl` (fully static) unless `--no-static` is given; `scripts/build-static.sh [--release|--debug] [--ci]` does only that. It runs `cargo build -p sesa-cli -p sesad --locked` in the container `sesa-build-musl:alpine` (`contrib/build/Dockerfile.musl`: Alpine 3.22, Rust 1.98.1 from rustup, pinned like the GUI image; rebuilt when the Dockerfile changes; the project is mounted read-only, `RUSTUP_TOOLCHAIN` pins the installed toolchain so `rust-toolchain.toml` components are not fetched). Caches: `$SESA_RELEASE_ROOT/cache/target-musl` and `cache/cargo-home-musl` (bounded by `clean.sh`, `SESA_MUSL_TARGET_MAX_SIZE`, default 10G; no mold or sccache in the container). Output `<version>/linux-x86_64-musl/{sesa,sesad,SHA256SUMS}` (stripped, `static-pie`; about 17 MB and 29 MB); the script fails unless `file` reports static linking and `ldd` finds no shared library. The folder belongs to the version folder, so `clean.sh` keeps and removes it with it (last 5 versions). No dependency needed a change for musl (rustls TLS, vendored dbus and bundled SQLite compile as they are); a glibc fallback was not necessary. Smoke test: copy both files to the Alpine sshd test container, `sesa --version`, `sesad --version`, `sesad --relay --help`.
+
+### Upgrading remote hosts
+
+After a new release build: `sesa remote status` shows `differs`/`older` per host, `sesa remote upgrade --all` (or **Upgrade** on the Status page) copies the new static binaries (sha256 verified on the host, atomic rename) and restarts the relay there (`pkill -x sesad` of that user; the CLI starts the new relay on the next use; open agent connections end). Upgrade the desktop daemon first (a new relay against an old daemon fails the hello). `scripts/install.sh` also copies the static folder to `~/.local/share/sesa/remote/linux-x86_64-musl` so `sesa remote` works without the release root.
 
 ## Cleanup (`scripts/clean.sh [--all [--yes]]`)
 

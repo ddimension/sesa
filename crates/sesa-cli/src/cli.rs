@@ -155,6 +155,10 @@ pub enum Command {
     #[command(subcommand)]
     Relay(RelayCmd),
 
+    /// Set up and manage remote hosts (ssh relay): add, list, status, upgrade, remove
+    #[command(subcommand)]
+    Remote(RemoteCmd),
+
     // ---- agent ----
     /// Pair this agent with the daemon (waits for approval)
     Pair(PairArgs),
@@ -1055,6 +1059,91 @@ pub enum DaemonCmd {
     Stop,
     /// Stop sesad (if running) and start the installed version (approver)
     Restart,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RemoteCmd {
+    /// Set up a remote host: probe it, install the static sesa/sesad, configure the relay, add the
+    /// ssh forward to the managed ssh config and pair the relay (approve it on this desktop)
+    Add(RemoteAddArgs),
+    /// List the remotes set up with `sesa remote add` with their pairing, trust and last seen
+    List,
+    /// Check remotes over ssh: reachable, version, forward live, relay status
+    Status {
+        /// Remote name (default: all)
+        name: Option<String>,
+    },
+    /// Remove a remote: managed ssh config block, relay pairing on this desktop, optionally the
+    /// remote installation
+    Remove(RemoteRemoveArgs),
+    /// Copy newer static binaries to a remote (or all) and restart its relay
+    Upgrade(RemoteUpgradeArgs),
+}
+
+/// Options shared by the remote commands that change something.
+#[derive(Args, Debug, Clone)]
+pub struct RemoteCommon {
+    /// ssh client configuration to use and to extend (default: ~/.ssh/config)
+    #[arg(long, value_name = "PATH")]
+    pub ssh_config: Option<PathBuf>,
+    /// Directory with the static `sesa`, `sesad` and SHA256SUMS to install (default: $SESA_REMOTE_BIN_DIR,
+    /// <release root>/latest/linux-x86_64-musl, ~/.local/share/sesa/remote/linux-x86_64-musl)
+    #[arg(long, value_name = "DIR")]
+    pub source: Option<PathBuf>,
+    /// Answer every question with yes (also the change of the ssh config file)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Print every planned change (local files with diff, remote commands) and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RemoteAddArgs {
+    /// ssh host: alias from the ssh config or host name (the same as for `ssh <host>`)
+    pub host: String,
+    /// Name of the remote (default: the host)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Install or update sesa/sesad without asking
+    #[arg(long, conflicts_with = "no_install")]
+    pub install: bool,
+    /// Never install or update the binaries
+    #[arg(long)]
+    pub no_install: bool,
+    /// Remote directory for the binaries (remote shell variables are expanded there; quote it)
+    #[arg(long, value_name = "DIR", default_value = "$HOME/.local/bin")]
+    pub bin_dir: String,
+    /// Remote forward directory (%r = remote user), created with mode 0700
+    #[arg(long, value_name = "DIR", default_value = "/tmp/sesa-%r")]
+    pub forward_dir: String,
+    #[command(flatten)]
+    pub common: RemoteCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct RemoteRemoveArgs {
+    /// Name of the remote
+    pub name: String,
+    /// Also delete the binaries, the key and the [relay] section on the remote host (asks)
+    #[arg(long)]
+    pub uninstall: bool,
+    /// Keep the relay paired on this desktop (default: revoke it)
+    #[arg(long)]
+    pub keep_pairing: bool,
+    #[command(flatten)]
+    pub common: RemoteCommon,
+}
+
+#[derive(Args, Debug)]
+pub struct RemoteUpgradeArgs {
+    /// Name of the remote
+    pub name: Option<String>,
+    /// All remotes
+    #[arg(long, conflicts_with = "name")]
+    pub all: bool,
+    #[command(flatten)]
+    pub common: RemoteCommon,
 }
 
 #[derive(Subcommand, Debug)]

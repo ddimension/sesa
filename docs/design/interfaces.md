@@ -351,3 +351,7 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 
 **Not part of the report.** A daemon in relay mode (`sesad --relay`) has no approver socket and cannot answer; use `sesa relay status` on the remote host.
 
+
+## Remote management (R1b): no protocol change
+
+`sesa remote ...` and the GUI section use the existing requests only (`StatusReport` for relay trust/last seen, `ListAgents`, `RemoveAgent` to revoke); the protocol stays v2. New file interface: `<state dir>/remotes.json` (0600) `{"version":1,"remotes":[{"name","ssh_host","ssh_config"?,"remote_user","bin_dir","forward_dir","version","relay_id","added_at"}]}`, written only by `sesa remote`. The JSON output of `sesa --json remote list|status|add|upgrade|remove` is what the GUI backend parses (`crates/sesa-gui/src/remotes.rs`); field names are listed in [cli.md](../cli.md#remote-hosts-sesa-remote-r1b-desktop-side).
