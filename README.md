@@ -74,6 +74,7 @@ Agents on a remote host (build server, dev VM over SSH) can use the vault on you
 - [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
 - [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
 - [CLI reference](docs/cli.md)
+- [Roadmap](docs/roadmap.md) (platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)
 - [Threat model](docs/security/threat-model.md)
 - [ADRs](docs/adr/)

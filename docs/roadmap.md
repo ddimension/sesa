@@ -1,0 +1,51 @@
+# Roadmap
+
+Status and agreed order of the remaining work. Every package starts only after explicit approval by the user.
+
+## Done
+
+Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, multiple instances/accounts/orgs, grant mirror, inbox, search scope, password generator, ssh-agent, URI matching, attachments, Send) and Phase 3.1 (remote agents through `sesad --relay`). Details: [CHANGELOG](../CHANGELOG.md).
+
+## Platforms (agreed 2026-12-11, not started)
+
+Goal: one code base for Linux, macOS, Windows and WSL. Everything operating-system specific moves behind traits in a new crate `sesa-platform`; daemon, CLI, MCP server and the Tauri GUI only use these traits.
+
+| Trait | Linux (today) | macOS | Windows |
+|---|---|---|---|
+| Local transport | Unix socket | Unix socket | Named pipe, ACL for the user only |
+| Peer identity | `SO_PEERCRED`/pidfd, `/proc` | `LOCAL_PEERPID`, libproc, code signature | pipe client PID, process APIs, Authenticode |
+| File delivery (`--file`) | memfd, FIFO, tmpfs | FIFO, 0600 temp file | pipe, temp file with ACL, delete on close |
+| PTY (`--pty`) | PTY | PTY | ConPTY |
+| Lock events | D-Bus (logind, screensaver) | distributed notifications | session notifications |
+| Keystore | Secret Service | Keychain | Credential Manager |
+| Quick unlock | polkit, fprintd | Touch ID | Windows Hello |
+| Daemon autostart | systemd user unit or fork | launchd agent | logon autostart |
+| ssh-agent endpoint | Unix socket | Unix socket | named pipe (`SSH_AUTH_SOCK`) |
+| Packaging | `~/bin` | signed and notarized `.app`/`.pkg` | signed MSI/NSIS |
+
+Candidate crates: `interprocess` (Unix socket and named pipe), `portable-pty` (PTY and ConPTY), `keyring` (already used), `sysinfo` (process chain, executable, working directory). Signature checks and transport hardening stay own code.
+
+Order:
+
+1. **P-0 platform layer:** move the Linux code behind the traits without behaviour changes; the end-to-end tests stay green.
+2. **W1 WSL with WSLg:** verify and document the Linux build inside WSL2 (GUI through WSLg; no tray, no lock events, not reachable from Windows programs).
+3. **M1 macOS** and **W2 Windows:** native implementations of the traits; independent, can run in parallel.
+4. **W3 WSL bridge:** `sesad --relay` inside WSL connects to the Windows daemon through WSL interop (`sesa.exe bridge`, stdio to the named pipe); host shown as `wsl:<distro>`. Reuses the signed relay handshake ([ADR 0016](adr/0016-ssh-relay.md)).
+5. **M2/W4:** Touch ID / Windows Hello, signing and notarization, packages for central distribution.
+
+Open before M1/W2: build and test machines (macOS and Windows hosts or CI runners; this Linux host can only cross-compile), Windows versions in use, software distribution (e.g. Intune/MSI), Apple Developer ID and a Windows code-signing certificate (an internal PKI certificate is enough when trusted by policy).
+
+## Backlog (not approved)
+
+- Small gaps: `uri:` in `sesa pick`/`sesa grants create`; `--pty` consumes a once-grant before the output mode check; use counting for multi-part runs; `--map` must precede `--file`; attachment placement into organizations untested; test seeding not idempotent; Send access id in the audit.
+- ssh-agent through the relay; destination constraints (`ssh-add -h`).
+- Agent authentication: OIDC workload identity, mTLS/SPIFFE, MCP OAuth, delegation to sub-agents ([agent-auth.md](agent-auth.md)).
+- Phase 4: hub mode with web UI, `bw` CLI backend, helper shims (git, docker, AWS `credential_process`, HTTP header helpers), `aac` adapter, optional freedesktop Secret Service.
+
+## Open decisions
+
+- Revocation in the vault mirror: `status: revoked` (default) or delete the field; configurable today.
+
+## Dropped
+
+Browser extension, PWA, WASM mode with the key held by the approver, organization collection policies, org events, rotation rollback, trash handling.
