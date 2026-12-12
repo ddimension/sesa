@@ -13,9 +13,10 @@ use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
 use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
 use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
-    AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event, GrantHandle,
-    HelloReply, ListedItem, LoginPromptKind, PROTOCOL_VERSION, PendingApproval, Request,
-    RequestEnvelope, Response, Role, SecretValue, ServerMessage, read_frame, write_frame,
+    AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind, ClientProof, Event,
+    GrantChanges, GrantHandle, HelloReply, ListedItem, LoginPromptKind, PROTOCOL_VERSION,
+    PendingApproval, Request, RequestEnvelope, Response, Role, SecretValue, ServerMessage,
+    read_frame, write_frame,
 };
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
@@ -587,6 +588,17 @@ impl Client {
 
     pub async fn revoke(&self, grant_id: GrantId) -> Result<()> {
         self.call_ok(Request::Revoke { grant_id }).await
+    }
+
+    /// Edits an active grant; returns the updated grant.
+    pub async fn update_grant(&self, grant_id: GrantId, changes: GrantChanges) -> Result<Grant> {
+        match self
+            .call(Request::UpdateGrant { grant_id, changes })
+            .await?
+        {
+            Response::GrantUpdated { grant } => Ok(*grant),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
     }
 
     pub async fn list_items(&self, account: Option<AccountId>) -> Result<Vec<ListedItem>> {

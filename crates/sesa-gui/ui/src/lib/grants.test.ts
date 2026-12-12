@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountOf, filterGrants, grantCounts, grantRows, targets } from './grants';
+import { outputLabel, accountOf, filterGrants, grantCounts, grantRows, targets } from './grants';
 import type { AgentInfo, Grant } from './types';
 
 const g = (id: string, agent: string, status: Grant['status'], name: string): Grant => ({
@@ -40,5 +40,13 @@ describe('grants table helpers', () => {
 
   it('counts active grants per agent', () => {
     expect(grantCounts([g('1', 'a1', 'active', 'x'), g('2', 'a1', 'active', 'y'), g('3', 'a1', 'revoked', 'z')]).get('a1')).toBe(2);
+  });
+});
+
+describe('outputLabel', () => {
+  it('shortens output modes', () => {
+    expect(outputLabel('exit_code_only')).toBe('exit');
+    expect(outputLabel('masked')).toBe('masked');
+    expect(outputLabel('none')).toBe('none');
   });
 });

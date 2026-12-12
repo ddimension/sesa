@@ -1020,3 +1020,226 @@ async fn t16_command_binding_and_output_mode() {
     assert_eq!(v.get("output"), Some("exit-code-only"));
     assert_eq!(v.get("command"), Some("psql *"));
 }
+
+async fn grant_with(
+    h: &H,
+    ap: &mut Client,
+    agent: &mut Client,
+    map: &str,
+) -> sesa_core::ids::GrantId {
+    let Response::AccessGranted { grant_id, .. } = agent
+        .access_approved(ap, LOGIN, map, GrantDuration::For(3600))
+        .await
+    else {
+        panic!()
+    };
+    h.daemon.flush_mirror().await;
+    grant_id
+}
+
+async fn update(ap: &mut Client, id: sesa_core::ids::GrantId, changes: GrantChanges) -> Response {
+    ap.call(Request::UpdateGrant {
+        grant_id: id,
+        changes,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t20_update_grant_attributes_and_mirror() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let id = grant_with(&h, &mut ap, &mut agent, MAP).await;
+    let mut events = h.approver().await;
+    events.call(Request::Subscribe).await;
+    let r = update(
+        &mut ap,
+        id,
+        GrantChanges {
+            expires: Some(GrantDuration::Unlimited),
+            mapping: Some("DB_PASS=password".into()),
+            reason: Some("new reason SECRETWORD".into()),
+            output_mode: Some(sesa_core::model::OutputMode::ExitCodeOnly),
+            command_pattern: Some(Some("psql *".into())),
+            cwd_prefix: Some(Some("/work".into())),
+        },
+    )
+    .await;
+    let Response::GrantUpdated { grant } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(grant.expires_at, None);
+    assert!(!grant.once);
+    assert_eq!(grant.mapping.to_string(), "DB_PASS=password");
+    assert_eq!(grant.reason, "new reason SECRETWORD");
+    assert_eq!(
+        grant.output_mode,
+        sesa_core::model::OutputMode::ExitCodeOnly
+    );
+    assert_eq!(grant.command_pattern.as_deref(), Some("psql *"));
+    assert_eq!(
+        grant.bindings.cwd_prefix.as_deref(),
+        Some(std::path::Path::new("/work"))
+    );
+    assert_eq!(h.daemon.store().grant(id).unwrap().unwrap(), *grant);
+    events
+        .event_where(|e| matches!(e, Event::GrantChanged { grant_id, .. } if *grant_id == id))
+        .await;
+    // mirror
+    h.daemon.flush_mirror().await;
+    let (_, v) = field_text(&h, MockFactory::LOGIN_ID).unwrap();
+    assert_eq!(v.get("fields"), Some("DB_PASS=password"));
+    assert_eq!(v.get("expires"), Some("unlimited"));
+    assert_eq!(v.get("output"), Some("exit-code-only"));
+    assert_eq!(v.get("command"), Some("psql *"));
+    assert!(
+        v.get("updated")
+            .is_some_and(|u| u.ends_with(" by approver"))
+    );
+    // audit lists attributes, never values
+    let ev = h.daemon.audit_tail(100);
+    let e = ev
+        .iter()
+        .find(|e| e.kind == AuditKind::GrantUpdated)
+        .unwrap();
+    let d = e.detail.as_deref().unwrap();
+    assert_eq!(
+        d,
+        "changed=mapping,expires,reason,output_mode,command_pattern,cwd_prefix"
+    );
+    assert!(!format!("{ev:?}").contains("SECRETWORD"));
+    // clearing the pattern, once
+    let Response::GrantUpdated { grant } = update(
+        &mut ap,
+        id,
+        GrantChanges {
+            expires: Some(GrantDuration::Once),
+            command_pattern: Some(None),
+            ..Default::default()
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert!(grant.once && grant.command_pattern.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t21_update_grant_rejections() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let id = grant_with(&h, &mut ap, &mut agent, MAP).await;
+    // agents cannot edit
+    let r = update(
+        &mut agent,
+        id,
+        GrantChanges {
+            reason: Some("x".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(
+        r,
+        Response::Error {
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    ));
+    // missing field, agent_* field, empty change set
+    for map in ["X=field:nothing-here", "X=field:agent_foo"] {
+        let r = update(
+            &mut ap,
+            id,
+            GrantChanges {
+                mapping: Some(map.into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                r,
+                Response::Error {
+                    code: ErrorCode::BadRequest,
+                    ..
+                }
+            ),
+            "{map}: {r:?}"
+        );
+    }
+    if let Response::Error { message, .. } = update(
+        &mut ap,
+        id,
+        GrantChanges {
+            mapping: Some("X=field:nothing-here".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    {
+        assert!(message.contains("empty or does not exist"), "{message}");
+    }
+    assert!(matches!(
+        update(&mut ap, id, GrantChanges::default()).await,
+        Response::Error {
+            code: ErrorCode::BadRequest,
+            ..
+        }
+    ));
+    assert_eq!(
+        h.daemon
+            .store()
+            .grant(id)
+            .unwrap()
+            .unwrap()
+            .mapping
+            .to_string(),
+        "DB_USER=username, DB_PASS=password"
+    );
+    // revoked grants cannot be edited
+    ap.call(Request::Revoke { grant_id: id }).await;
+    let r = update(
+        &mut ap,
+        id,
+        GrantChanges {
+            reason: Some("x".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let Response::Error { code, message } = r else {
+        panic!()
+    };
+    assert_eq!(code, ErrorCode::Conflict);
+    assert!(message.contains("revoked"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t22_narrowed_mapping_needs_approval() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let id = grant_with(&h, &mut ap, &mut agent, MAP).await;
+    assert!(matches!(
+        agent.access(LOGIN, "DB_PASS=password", false).await,
+        Response::AccessGranted { .. }
+    ));
+    let r = update(
+        &mut ap,
+        id,
+        GrantChanges {
+            mapping: Some("DB_USER=username".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(r, Response::GrantUpdated { .. }));
+    assert!(matches!(
+        agent.access(LOGIN, "DB_PASS=password", false).await,
+        Response::AccessPending { .. }
+    ));
+}

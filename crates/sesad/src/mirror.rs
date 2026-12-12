@@ -24,6 +24,8 @@ pub enum Cause {
     /// Grant created, changed, revoked, expired or consumed: always written.
     Created,
     Changed,
+    /// Edited by an approver: like `Changed`, plus an `updated:` line (`ctx` = who).
+    Updated,
     /// Access or renewal: `last_access`/`last_renew` updates are throttled.
     Access,
 }
@@ -225,12 +227,15 @@ impl Inner {
             } else {
                 None
             },
-            last_access_ctx: ctx,
+            last_access_ctx: ctx.filter(|_| cause != Cause::Updated),
         };
         let mut value = existing
             .and_then(|(_, v)| GrantFieldValue::parse(v).ok())
             .unwrap_or_default();
         value.apply(&input);
+        if cause == Cause::Updated {
+            value.set_updated(self.clock.now(), ctx.unwrap_or("approver"), input.offset);
+        }
         backend
             .upsert_text_field(item_id, &name, &value.to_string())
             .await

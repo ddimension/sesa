@@ -299,6 +299,8 @@ pub enum AuditKind {
     ApprovalDenied,
     ApprovalTimedOut,
     GrantRevoked,
+    /// An approver edited a grant (detail lists the changed attributes, never values).
+    GrantUpdated,
     LeaseRenewed,
     LeaseExpired,
     AgentPaired,

@@ -398,6 +398,12 @@ pub enum Request {
     Revoke {
         grant_id: GrantId,
     },
+    /// Edit an active grant (additive, protocol stays v2). Answered with
+    /// [`Response::GrantUpdated`].
+    UpdateGrant {
+        grant_id: GrantId,
+        changes: GrantChanges,
+    },
     /// Items (metadata only) for the field picker.
     ListItems {
         account: Option<AccountId>,
@@ -430,6 +436,7 @@ impl Request {
             Self::SetRenewInterval { .. } => "set_renew_interval",
             Self::ListAllGrants => "list_all_grants",
             Self::Revoke { .. } => "revoke",
+            Self::UpdateGrant { .. } => "update_grant",
             Self::ListItems { .. } => "list_items",
             Self::AuditTail { .. } => "audit_tail",
             Self::Subscribe => "subscribe",
@@ -448,6 +455,50 @@ impl Request {
                 | Self::PairWait { .. }
         )
     }
+}
+
+/// Attributes of a grant an approver may change. `None` = leave unchanged; for the nullable
+/// attributes `Some(None)` (JSON `null`) clears the value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantChanges {
+    /// New validity, counted from now (`once` and `unlimited` included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<GrantDuration>,
+    /// New mapping (same syntax as for access requests); replaces the old one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_mode: Option<OutputMode>,
+    /// `Some(None)` removes the command restriction.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub command_pattern: Option<Option<String>>,
+    /// Bindings: caller's cwd must be below this directory; `Some(None)` removes it.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cwd_prefix: Option<Option<PathBuf>>,
+}
+
+impl GrantChanges {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,6 +566,10 @@ pub enum Response {
     AllGrants {
         grants: Vec<Grant>,
     },
+    /// The grant after an [`Request::UpdateGrant`].
+    GrantUpdated {
+        grant: Box<Grant>,
+    },
     Items {
         items: Vec<ListedItem>,
     },
@@ -540,6 +595,7 @@ impl Response {
             Self::Pending { .. } => "pending",
             Self::Agents { .. } => "agents",
             Self::AllGrants { .. } => "all_grants",
+            Self::GrantUpdated { .. } => "grant_updated",
             Self::Items { .. } => "items",
             Self::Audit { .. } => "audit",
         }

@@ -261,6 +261,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 err(ErrorCode::NotFound, "no active grant with this id")
             }
         }
+        Request::UpdateGrant { grant_id, changes } => inner.update_grant(grant_id, changes).await,
         Request::ListItems { account } => {
             let mut items = Vec::new();
             for (id, e) in inner.accounts.all() {

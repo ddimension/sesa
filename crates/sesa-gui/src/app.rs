@@ -162,6 +162,7 @@ pub fn run(background: bool) {
             commands::decide,
             commands::list_grants,
             commands::revoke,
+            commands::update_grant,
             commands::list_agents,
             commands::audit_tail,
             commands::list_items,

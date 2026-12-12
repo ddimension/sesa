@@ -173,6 +173,17 @@ fn requests() -> Vec<Request> {
         Request::Revoke {
             grant_id: GrantId::new(),
         },
+        Request::UpdateGrant {
+            grant_id: GrantId::new(),
+            changes: GrantChanges {
+                expires: Some(GrantDuration::Unlimited),
+                mapping: Some("A=password".into()),
+                reason: Some("r".into()),
+                output_mode: Some(OutputMode::None),
+                command_pattern: Some(None),
+                cwd_prefix: Some(Some("/tmp".into())),
+            },
+        },
         Request::ListItems { account: None },
         Request::AuditTail { n: 50 },
         Request::Subscribe,
@@ -281,6 +292,9 @@ fn responses() -> Vec<Response> {
                 bindings: Bindings::default(),
                 auth: "bearer".into(),
             }],
+        },
+        Response::GrantUpdated {
+            grant: Box::new(grant()),
         },
         Response::AllGrants {
             grants: vec![grant()],
@@ -606,4 +620,21 @@ fn old_wire_forms_still_parse() {
             ..
         }
     ));
+}
+
+#[test]
+fn grant_changes_null_clears_and_absent_keeps() {
+    let c: GrantChanges =
+        serde_json::from_str(r#"{"command_pattern":null,"cwd_prefix":"/x"}"#).unwrap();
+    assert_eq!(c.command_pattern, Some(None));
+    assert_eq!(c.cwd_prefix, Some(Some("/x".into())));
+    let c: GrantChanges = serde_json::from_str("{}").unwrap();
+    assert!(c.is_empty());
+    let c = GrantChanges {
+        command_pattern: Some(None),
+        ..Default::default()
+    };
+    let j = serde_json::to_string(&c).unwrap();
+    assert_eq!(j, r#"{"command_pattern":null}"#);
+    assert_eq!(serde_json::from_str::<GrantChanges>(&j).unwrap(), c);
 }

@@ -44,7 +44,7 @@ pub enum Outcome {
 }
 
 /// Longest accepted command pattern in bytes.
-const MAX_COMMAND_PATTERN: usize = 512;
+pub(crate) const MAX_COMMAND_PATTERN: usize = 512;
 
 /// Approver-chosen restrictions of a new grant.
 #[derive(Debug, Clone, Default)]

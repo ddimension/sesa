@@ -72,22 +72,27 @@
 {#if agents.length === 0}
   <p class="muted">No agents paired yet.</p>
 {:else}
-  <table class="data">
+  <div class="scroll">
+  <table class="data fixed" style="min-width: 62rem">
+    <colgroup>
+      <col style="width: 12rem" /><col style="width: 5.5rem" /><col style="width: 5rem" /><col /><col style="width: 6rem" />
+      <col style="width: 9rem" /><col style="width: 4rem" /><col style="width: 3.5rem" /><col style="width: 11rem" />
+    </colgroup>
     <thead>
-      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th></th></tr>
+      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th class="act"></th></tr>
     </thead>
     <tbody>
       {#each agents as a (a.id)}
         <tr>
-          <td>{clean(a.display_name)}</td>
-          <td class="mono">{a.id.slice(0, 8)}</td>
-          <td>{a.auth || 'unknown'}</td>
-          <td class="mono">{a.project ? clean(a.project) : ''}</td>
-          <td>{formatSecs(a.renew_interval_secs)}</td>
-          <td>{ts(a.lease_expires_at)}</td>
+          <td class="cut" title={clean(a.display_name)}>{clean(a.display_name)}</td>
+          <td class="mono cut" title={a.id}>{a.id.slice(0, 8)}</td>
+          <td class="cut">{a.auth || 'unknown'}</td>
+          <td class="mono cut" title={a.project ? clean(a.project) : ''}>{a.project ? clean(a.project) : ''}</td>
+          <td class="cut">{formatSecs(a.renew_interval_secs)}</td>
+          <td class="cut">{ts(a.lease_expires_at)}</td>
           <td class="muted" title="The daemon does not record when an agent was last seen; the lease renews on every contact.">n/a</td>
           <td>{counts.get(a.id) ?? 0}</td>
-          <td>
+          <td class="act">
             <button class="small" onclick={() => edit(a)}>Renew interval</button>
             <button class="small danger" onclick={() => (toRemove = a)}>Remove</button>
           </td>
@@ -95,6 +100,7 @@
       {/each}
     </tbody>
   </table>
+  </div>
 {/if}
 
 {#if editing}

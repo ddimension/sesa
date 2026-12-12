@@ -181,7 +181,7 @@
 
 <h1>Items</h1>
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
-<div class="split">
+<div class="split grow">
   <section class="pane" aria-label="Item tree">
     <div class="toolbar">
       <input type="search" placeholder="Search servers, accounts, items, fields…" aria-label="Search tree" bind:value={query} style="flex: 1" />
@@ -312,13 +312,13 @@
 {/if}
 
 <style>
-  .split { display: grid; grid-template-columns: minmax(18rem, 1fr) minmax(22rem, 1.4fr); gap: 1rem; align-items: start; }
-  .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: .75rem 1rem; min-width: 0; }
+  .split { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: .75rem; align-items: stretch; }
+  .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: .6rem .8rem; min-width: 0; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
   ul { list-style: none; margin: 0; padding: 0; }
-  .row { display: flex; align-items: center; gap: .35rem; padding: .1rem 0; flex-wrap: wrap; }
+  .row { display: flex; align-items: center; gap: .35rem; padding: .05rem 0; flex-wrap: wrap; min-width: 0; }
   .twisty { border: 0; background: transparent; padding: 0 .25rem; width: 1.5rem; }
   .spacer { width: 1.5rem; display: inline-block; }
-  .itembtn, .fieldbtn { border: 0; background: transparent; padding: .1rem .3rem; text-align: left; }
+  .itembtn, .fieldbtn { border: 0; background: transparent; padding: .1rem .3rem; text-align: left; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   .itembtn.active { font-weight: 600; text-decoration: underline; }
   .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
   .chip { border-radius: 999px; padding: .15rem .6rem; cursor: grab; }
@@ -326,8 +326,8 @@
   .dropzone { border: 1px dashed var(--border); border-radius: 8px; padding: .5rem; min-height: 3rem; }
   .target { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding: .25rem; border-radius: 6px; }
   .target:hover { background: var(--bg); }
-  .target input { width: 12rem; }
-  .sel { flex: 1; }
+  .target input { flex: 1 1 8rem; width: auto; min-width: 0; }
+  .sel { flex: 1 1 8rem; min-width: 0; }
   .copyrow { display: flex; gap: .4rem; align-items: start; }
-  .copyrow input, .copyrow textarea { flex: 1; min-width: 0; font-size: .85rem; padding: .3rem .4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; }
+  .copyrow input, .copyrow textarea { flex: 1; min-width: 0; font-size: .85rem; padding: .3rem .4rem; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; }
 </style>

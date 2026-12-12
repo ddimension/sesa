@@ -48,7 +48,7 @@
     </tbody>
   </table>
 
-  <h2 style="margin-top: 1.25rem">Locking</h2>
+  <h2 style="margin-top: .75rem">Locking</h2>
   <table class="data">
     <tbody>
       <tr><td>Lock on screen lock</td><td>{yn(s.lock.on_screen_lock)}</td></tr>
@@ -57,7 +57,7 @@
     </tbody>
   </table>
 
-  <h2 style="margin-top: 1.25rem">Grant mirror</h2>
+  <h2 style="margin-top: .75rem">Grant mirror</h2>
   <table class="data">
     <tbody>
       <tr><td>Write grants into the vault items</td><td>{yn(s.mirror.enabled)}</td></tr>
@@ -66,14 +66,14 @@
     </tbody>
   </table>
 
-  <h2 style="margin-top: 1.25rem">Start with the desktop session</h2>
+  <h2 style="margin-top: .75rem">Start with the desktop session</h2>
   <label>
     <input type="checkbox" checked={s.autostart} onchange={toggleAutostart} />
     Start sesa-gui in the tray when I log in
   </label>
   <p class="muted">Writes or removes <span class="mono">~/.config/autostart/sesa-gui.desktop</span> (only when you toggle this).</p>
 
-  <h2 style="margin-top: 1.25rem">About</h2>
+  <h2 style="margin-top: .75rem">About</h2>
   <table class="data">
     <tbody>
       <tr><td>sesa-gui</td><td>{s.gui_version}</td></tr>

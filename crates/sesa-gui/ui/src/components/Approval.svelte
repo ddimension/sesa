@@ -8,6 +8,7 @@
   import { type PatternChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
   import { OUTPUT_MODES, anchorLabel, clean, ts, whyText } from '../lib/format';
   import type { OutputMode } from '../lib/types';
+  import { fitWindow } from '../lib/autosize';
   import MappingEditor from './MappingEditor.svelte';
 
   let { api, store }: { api: Api; store: Store } = $props();
@@ -32,6 +33,10 @@
   let error = $state<string | null>(null);
   let shownAt = $state(Date.now());
   let now = $state(Date.now());
+  let wrapEl = $state<HTMLElement | null>(null);
+  let headEl = $state<HTMLElement | null>(null);
+  let contentEl = $state<HTMLElement | null>(null);
+  let footEl = $state<HTMLElement | null>(null);
 
   const timer = setInterval(() => (now = Date.now()), 100);
   onDestroy(() => clearInterval(timer));
@@ -77,6 +82,27 @@
       error = String(e);
     }
   }
+
+  // Fit the window height to the content (header + content + footer); debounced.
+  $effect(() => {
+    if (!wrapEl || !headEl || !contentEl || !footEl) return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const fit = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const cs = getComputedStyle(wrapEl!);
+        const gap = parseFloat(cs.rowGap) || 0;
+        const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        void fitWindow(pad + gap * 2 + headEl!.offsetHeight + contentEl!.offsetHeight + footEl!.offsetHeight + 2);
+      }, 150);
+    };
+    const ro = new ResizeObserver(fit);
+    [headEl, contentEl, footEl].forEach((e) => ro.observe(e!));
+    return () => {
+      ro.disconnect();
+      clearTimeout(t);
+    };
+  });
 
   const reasons = $derived.by(() => {
     const out: string[] = [];
@@ -175,165 +201,191 @@
     <p class="muted">Requests appear here as soon as an agent asks for access.</p>
   </div>
 {:else}
-  <form class="wrap" onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
-    <header>
+  <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
+    <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}Approval request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : 'Approval request'}{:else}Pairing request{/if}
       </h1>
       {#if queue.length > 1}
         <div class="queue" role="status">
-          <button type="button" onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
+          <button type="button" class="small" onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
           Request {index + 1} of {queue.length}
-          <button type="button" onclick={() => step(1)} aria-label="Next request">&rsaquo;</button>
+          <button type="button" class="small" onclick={() => step(1)} aria-label="Next request">&rsaquo;</button>
         </div>
       {/if}
+      <span class="muted expires">expires {ts(current.expires_at)}</span>
     </header>
 
-    <section class="card">
-      <dl>
-        <dt>Agent</dt>
-        <dd><strong>{clean(current.agent_name)}</strong>{#if access} <span class="muted mono">({access.agent_id})</span>{/if}</dd>
-        <dt>Anchor process</dt>
-        <dd>{anchorLabel(current.caller)}</dd>
-        <dt>Direct caller</dt>
-        <dd class="mono">{clean(current.caller.exe ?? 'unknown')} <span class="muted">(pid {current.caller.pid}, uid {current.caller.uid})</span></dd>
-        <dt>Directory</dt>
-        <dd class="mono">{clean(current.caller.cwd ?? 'unknown')}</dd>
-        <dt>Host</dt>
-        <dd>{clean(current.caller.host ?? 'unknown')}{#if current.caller.remote} <strong class="remote">REMOTE</strong>{/if}</dd>
-        {#if access}
-          <dt>Item</dt>
-          <dd>
-            <strong>{clean(access.item_display ?? access.item)}</strong>
-            {#if ctx?.item}<span class="muted">[account {ctx.item.account}]</span>{/if}
-            {#if ctx?.reprompt}<span class="tag">master password re-prompt item</span>{/if}
-          </dd>
-          <dt>Requested</dt>
-          <dd class="mono">{ctx ? ctx.requested.map((e) => `${e.target} ← ${e.selector}`).join(', ') : access.mapping}</dd>
-          <dt>Command</dt>
-          <dd class="mono">{access.command ? clean(access.command) : '(not given)'}</dd>
-          <dt>Reason</dt>
-          <dd>{clean(access.reason)}</dd>
-          <dt>Why asked</dt>
-          <dd>{whyText(access.why)}</dd>
-          {#if reveal}
-            <dt>Mode</dt>
-            <dd><strong class="reveal">REVEAL: the agent receives the plain values!</strong></dd>
+    <div class="body">
+     <div class="content" bind:this={contentEl}>
+      <section class="card">
+        <dl>
+          <dt>Agent</dt>
+          <dd><strong>{clean(current.agent_name)}</strong></dd>
+          {#if access}
+            <dt>Item</dt>
+            <dd>
+              <strong>{clean(access.item_display ?? access.item)}</strong>
+              {#if ctx?.item}<span class="muted">[account {ctx.item.account}]</span>{/if}
+              {#if ctx?.reprompt}<span class="tag">master password re-prompt item</span>{/if}
+            </dd>
+            <dt>Reason</dt>
+            <dd class="box">{clean(access.reason)}</dd>
+            <dt>Why asked</dt>
+            <dd>{whyText(access.why)}</dd>
+            <dt>Command</dt>
+            <dd class="mono box">{access.command ? clean(access.command) : '(not given)'}</dd>
+            {#if reveal}
+              <dt>Mode</dt>
+              <dd><strong class="reveal">REVEAL: the agent receives the plain values!</strong></dd>
+            {/if}
+          {:else if current.kind.type === 'pairing'}
+            {#if current.kind.project}
+              <dt>Project</dt>
+              <dd class="mono box">{clean(current.kind.project)} <span class="muted">({clean(current.kind.agent_type ?? 'agent')})</span></dd>
+            {/if}
+            <dt>Pairing code</dt>
+            <dd class="mono code">{clean(current.kind.code)}</dd>
+            <dd class="muted span">The code must match the one printed by the agent.</dd>
           {/if}
-        {:else if current.kind.type === 'pairing'}
-          {#if current.kind.project}
-            <dt>Pairing request</dt>
-            <dd><strong>{clean(current.agent_name)}</strong> ({clean(current.kind.agent_type ?? 'agent')}) for project <span class="mono">{clean(current.kind.project)}</span></dd>
-          {/if}
-          <dt>Pairing code</dt>
-          <dd class="mono code">{clean(current.kind.code)}</dd>
-          <dd class="muted span">The code must match the one printed by the agent.</dd>
-        {/if}
-        <dt>Expires</dt>
-        <dd class="muted">{ts(current.expires_at)}</dd>
-      </dl>
-    </section>
+        </dl>
+      </section>
 
-    {#if access && !renewing}
-      <section class="card controls">
-        <div class="row">
-          <label for="dur">Duration</label>
-          <select id="dur" bind:value={duration}>
-            {#each DURATIONS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
-          </select>
-        </div>
-        {#if needsUnlimitedConfirm(duration)}
-          <label class="check warn">
-            <input type="checkbox" bind:checked={confirmUnlimited} />
-            I confirm: unlimited access until revoked
-          </label>
-        {/if}
-        <div class="row">
-          <label for="out">Output the agent may see</label>
-          <select id="out" bind:value={outputMode}>
-            {#each OUTPUT_MODES as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
-          </select>
-        </div>
-        <div class="row">
-          <label for="pat">Allowed commands</label>
-          <select id="pat" bind:value={patternChoice}>
-            <option value="any">Any command</option>
-            {#if suggestions.exact}<option value="exact">Exactly: {suggestions.exact}</option>{/if}
-            {#if suggestions.first}<option value="first">Pattern: {suggestions.first}</option>{/if}
-            <option value="custom">Custom pattern...</option>
-          </select>
-        </div>
-        {#if patternChoice === 'custom'}
-          <div class="row">
-            <label for="cp">Pattern</label>
-            <input id="cp" type="text" bind:value={customPattern} placeholder="psql *  (* any text, ? one character)" />
-          </div>
-        {/if}
-        <details bind:open={showEditor}>
-          <summary>Edit fields and target names{edited ? ' (edited)' : ''}</summary>
+      <details class="card">
+        <summary>
+          <span class="sum">Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
+          {#if current.caller.remote}<strong class="remote">REMOTE</strong>{/if}
+        </summary>
+        <dl>
+          <dt>Anchor process</dt>
+          <dd class="mono box">{anchorLabel(current.caller)}</dd>
+          <dt>Direct caller</dt>
+          <dd class="mono box">{clean(current.caller.exe ?? 'unknown')} <span class="muted">(pid {current.caller.pid}, uid {current.caller.uid})</span></dd>
+          <dt>Directory</dt>
+          <dd class="mono box">{clean(current.caller.cwd ?? 'unknown')}</dd>
+          <dt>Host</dt>
+          <dd>{clean(current.caller.host ?? 'unknown')}{#if current.caller.remote} <strong class="remote">REMOTE</strong>{/if}</dd>
+          {#if access}
+            <dt>Agent id</dt>
+            <dd class="mono">{access.agent_id}</dd>
+            <dt>Item reference</dt>
+            <dd class="mono box">{access.item}</dd>
+          {/if}
+        </dl>
+      </details>
+
+      {#if access && !renewing}
+        <details class="card" bind:open={showEditor}>
+          <summary>
+            <span class="sum">Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
+          </summary>
+          <p class="mono box muted">{ctx ? ctx.requested.map((e) => `${e.target} ← ${e.selector}`).join(', ') : access.mapping}</p>
           {#if rows.length === 0}
             <p class="muted">The item's fields are not available; the requested mapping is used as is.</p>
           {:else}
             <MappingEditor bind:rows />
           {/if}
         </details>
-        {#if ctx?.reprompt}
-          <div class="row">
-            <label for="rp">Type the item name "{ctx.item?.item.name}" to approve</label>
-            <input id="rp" type="text" bind:value={repromptName} autocomplete="off" />
+      {/if}
+     </div>
+    </div>
+
+    <footer bind:this={footEl}>
+      <div class="opts">
+        {#if access && !renewing}
+          <div class="opt">
+            <label for="dur">Duration</label>
+            <select id="dur" bind:value={duration}>
+              {#each DURATIONS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
+            </select>
+          </div>
+          <div class="opt">
+            <label for="out">Output the agent may see</label>
+            <select id="out" bind:value={outputMode}>
+              {#each OUTPUT_MODES as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
+            </select>
+          </div>
+          <div class="opt">
+            <label for="pat">Allowed commands</label>
+            <select id="pat" bind:value={patternChoice}>
+              <option value="any">Any command</option>
+              {#if suggestions.exact}<option value="exact" title={suggestions.exact}>Exactly: {suggestions.exact}</option>{/if}
+              {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
+              <option value="custom">Custom pattern...</option>
+            </select>
           </div>
         {/if}
-      </section>
-    {/if}
-
-    {#if reveal}
-      <label class="check warn">
-        <input type="checkbox" bind:checked={confirmReveal} />
-        I understand that this reveals the plain values to the agent
-      </label>
-    {/if}
-
-    <section class="card controls">
-      <div class="row">
-        <label for="renew">Renew interval</label>
-        <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
-        <span class="muted">e.g. 15m, 1h, 1d (1 minute to 30 days)</span>
+        <div class="opt">
+          <label for="renew">Renew interval <span class="muted">(1m to 30d)</span></label>
+          <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
+        </div>
       </div>
-    </section>
-
-    {#if error}<p class="banner error" role="alert">{error}</p>{/if}
-
-    <footer>
-      <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus>Deny (Enter / Esc)</button>
-      <button type="button" class="primary" onclick={approve} disabled={!canApprove}>
-        {renewing ? 'Approve (renew lease)' : 'Approve'}
-        {#if !approveEnabled(shownAt, now)}&hellip;{/if}
-      </button>
+      {#if access && !renewing && patternChoice === 'custom'}
+        <div class="opt">
+          <label for="cp">Pattern</label>
+          <input id="cp" type="text" bind:value={customPattern} placeholder="psql *  (* any text, ? one character)" />
+        </div>
+      {/if}
+      {#if access && !renewing && needsUnlimitedConfirm(duration)}
+        <label class="check warn">
+          <input type="checkbox" bind:checked={confirmUnlimited} />
+          I confirm: unlimited access until revoked
+        </label>
+      {/if}
+      {#if access && !renewing && ctx?.reprompt}
+        <div class="opt">
+          <label for="rp">Type the item name "{ctx.item?.item.name}" to approve</label>
+          <input id="rp" type="text" bind:value={repromptName} autocomplete="off" />
+        </div>
+      {/if}
+      {#if reveal}
+        <label class="check warn">
+          <input type="checkbox" bind:checked={confirmReveal} />
+          I understand that this reveals the plain values to the agent
+        </label>
+      {/if}
+      {#if error}<p class="banner error" role="alert">{error}</p>{/if}
+      <div class="btns">
+        <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus>Deny (Enter / Esc)</button>
+        <button type="button" class="primary" onclick={approve} disabled={!canApprove}>
+          {renewing ? 'Approve (renew lease)' : 'Approve'}
+          {#if !approveEnabled(shownAt, now)}&hellip;{/if}
+        </button>
+      </div>
     </footer>
   </form>
 {/if}
 
 <style>
-  .wrap { padding: 1rem; display: grid; gap: .75rem; max-width: 760px; margin: 0 auto; }
+  .wrap { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .5rem; padding: .75rem 1rem; max-width: 760px; margin: 0 auto; min-width: 0; }
   .empty { padding: 2rem; text-align: center; }
-  header { display: flex; justify-content: space-between; align-items: center; }
-  h1 { margin: 0; }
-  dl { display: grid; grid-template-columns: 9rem 1fr; gap: .25rem .75rem; margin: 0; }
+  header { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; min-width: 0; }
+  h1 { margin: 0; font-size: 1.1rem; }
+  .expires { margin-left: auto; font-size: .85rem; }
+  .body { overflow: auto; min-height: 0; min-width: 0; }
+  .content { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+  .content > * { flex: none; }
+  .card { padding: .5rem .75rem; min-width: 0; }
+  dl { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .2rem .6rem; margin: 0; }
   dt { color: var(--muted); }
-  dd { margin: 0; min-width: 0; }
+  dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   dd.span { grid-column: 2; }
-  .controls { display: grid; gap: .6rem; }
-  .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
-  .row label { min-width: 12rem; }
-  .row select, .row input[type='text'] { flex: 1; }
-  .row input#renew { flex: 0 0 auto; }
+  details > dl, details > p { margin-top: .4rem; }
+  .box { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18em; overflow: auto; }
+  summary { cursor: pointer; display: flex; gap: .5rem; align-items: baseline; min-width: 0; }
+  summary .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  footer { display: grid; gap: .4rem; min-width: 0; padding-top: .5rem; border-top: 1px solid var(--border); background: var(--bg); }
+  .opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .4rem .6rem; }
+  .opt { display: grid; gap: .1rem; min-width: 0; }
+  .opt label { font-size: .8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .opt select, .opt input[type='text'] { width: 100%; min-width: 0; padding: .25rem .4rem; }
   .check { display: flex; gap: .5rem; align-items: center; }
-  .check.warn { background: var(--warn-bg); color: var(--warn); padding: .5rem .75rem; border-radius: 6px; }
+  .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
   .tag { background: var(--warn-bg); color: var(--warn); border-radius: 4px; padding: 0 .4rem; font-size: .85rem; }
   .remote, .reveal { color: var(--danger); }
   .code { font-size: 1.4rem; letter-spacing: .2em; }
   .queue { display: flex; align-items: center; gap: .5rem; }
-  footer { display: flex; justify-content: space-between; gap: 1rem; position: sticky; bottom: 0; background: var(--bg); padding: .5rem 0; }
-  footer button { flex: 1; padding: .7rem 1rem; font-weight: 600; }
-  summary { cursor: pointer; }
+  .btns { display: flex; gap: .75rem; flex-wrap: wrap; }
+  .btns button { flex: 1 1 10rem; padding: .55rem 1rem; font-weight: 600; white-space: nowrap; }
+  .banner { margin: 0; }
 </style>

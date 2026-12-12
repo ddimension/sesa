@@ -3,16 +3,16 @@
 use crate::cmd::approve::clean;
 use std::io::{BufRead, IsTerminal};
 
-use dialoguer::{Input, Password};
-use sesa_client::proto::{Event, LoginPromptKind, PendingKind};
+use dialoguer::{Input, Password, Select};
+use sesa_client::proto::{Event, GrantChanges, LoginPromptKind, PendingKind};
 use sesa_client::{Client, SecretValue};
 use sesa_core::duration::{GrantDuration, parse_renew};
 use sesa_core::ids::{AgentId, GrantId, RequestId};
-use sesa_core::model::{AccessMode, AuditEvent};
+use sesa_core::model::{AccessMode, AuditEvent, Grant, OutputMode};
 use sesa_core::policy::ApprovalReason;
 
 use super::print_json;
-use crate::cli::{DecideArgs, LoginArgs};
+use crate::cli::{DecideArgs, GrantEditArgs, LoginArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{table, ts, ts_opt};
 use crate::picker::scope_label;
@@ -302,6 +302,169 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
         ]);
     }
     print!("{}", table(&rows));
+    Ok(EXIT_OK)
+}
+
+/// Builds the change set of `sesa grants edit` from the flags.
+pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
+    Ok(GrantChanges {
+        expires: a.expires.as_deref().map(str::parse).transpose()?,
+        mapping: a.map.clone(),
+        reason: a.reason.clone(),
+        output_mode: a
+            .output
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(CliError::err)?,
+        command_pattern: if a.clear_command_pattern {
+            Some(None)
+        } else {
+            a.command_pattern.clone().map(Some)
+        },
+        cwd_prefix: if a.clear_cwd_prefix {
+            Some(None)
+        } else {
+            a.cwd_prefix.clone().map(|p| Some(p.into()))
+        },
+    })
+}
+
+/// Prompts for every attribute with the current value as default; only differences are sent.
+fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
+    let mut ch = GrantChanges::default();
+    let cur_exp = if g.once {
+        "once".to_owned()
+    } else {
+        g.expires_at.map_or_else(|| "unlimited".to_owned(), ts)
+    };
+    let exp: String = Input::new()
+        .with_prompt(format!(
+            "Expires from now (keep, once, unlimited, <n>[smhd]); now: {cur_exp}"
+        ))
+        .default("keep".to_owned())
+        .interact_text()?;
+    if exp.trim() != "keep" {
+        ch.expires = Some(exp.trim().parse()?);
+    }
+    let cur_map = g.mapping.to_string();
+    let m: String = Input::new()
+        .with_prompt("Mapping")
+        .with_initial_text(cur_map.clone())
+        .interact_text()?;
+    if m.trim() != cur_map {
+        ch.mapping = Some(m.trim().to_owned());
+    }
+    let r: String = Input::new()
+        .with_prompt("Reason")
+        .with_initial_text(g.reason.clone())
+        .interact_text()?;
+    if r.trim() != g.reason {
+        ch.reason = Some(r.trim().to_owned());
+    }
+    let modes = [
+        OutputMode::Masked,
+        OutputMode::ExitCodeOnly,
+        OutputMode::None,
+    ];
+    let i = Select::new()
+        .with_prompt("Output the agent may see")
+        .items(modes.map(|m| m.as_str()))
+        .default(modes.iter().position(|m| *m == g.output_mode).unwrap_or(0))
+        .interact()?;
+    if modes[i] != g.output_mode {
+        ch.output_mode = Some(modes[i]);
+    }
+    let cur = g.command_pattern.clone().unwrap_or_default();
+    let p: String = Input::new()
+        .with_prompt("Command pattern (empty = any command)")
+        .with_initial_text(cur.clone())
+        .allow_empty(true)
+        .interact_text()?;
+    if p.trim() != cur {
+        ch.command_pattern = Some(Some(p.trim().to_owned()).filter(|s| !s.is_empty()));
+    }
+    let cur = g
+        .bindings
+        .cwd_prefix
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let d: String = Input::new()
+        .with_prompt("Working directory prefix (empty = anywhere)")
+        .with_initial_text(cur.clone())
+        .allow_empty(true)
+        .interact_text()?;
+    if d.trim() != cur {
+        ch.cwd_prefix =
+            Some(Some(d.trim().into()).filter(|p: &std::path::PathBuf| !p.as_os_str().is_empty()));
+    }
+    Ok(ch)
+}
+
+pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let id: GrantId = a.grant_id.parse()?;
+    let tty = std::io::stdin().is_terminal() && !ctx.json;
+    let changes = if a.no_changes() {
+        if !tty {
+            return Err(CliError::err(
+                "nothing to change: give at least one attribute flag (see `sesa grants edit --help`)",
+            ));
+        }
+        let g = c
+            .list_all_grants()
+            .await?
+            .into_iter()
+            .find(|g| g.id == id)
+            .ok_or_else(|| CliError::err(format!("no grant {id}")))?;
+        prompt_changes(&g)?
+    } else {
+        changes_from_args(&a)?
+    };
+    if changes.is_empty() {
+        println!("nothing changed");
+        return Ok(EXIT_OK);
+    }
+    if tty && changes.expires == Some(GrantDuration::Unlimited) {
+        let typed: String = Input::new()
+            .with_prompt("Unlimited access. Type \"unlimited\" to confirm")
+            .allow_empty(true)
+            .interact_text()?;
+        if typed.trim() != "unlimited" {
+            return Err(CliError::err("not confirmed"));
+        }
+    }
+    let g = c.update_grant(id, changes).await?;
+    if ctx.json {
+        return print_json(&g);
+    }
+    println!("updated {}", g.id);
+    println!("  status:   {}", g.status);
+    println!("  mapping:  {}", mapping_names(&g.mapping));
+    println!(
+        "  expires:  {}",
+        if g.once {
+            "once".into()
+        } else {
+            ts_opt(g.expires_at)
+        }
+    );
+    println!("  reason:   {}", clean(&g.reason));
+    println!("  output:   {}", g.output_mode);
+    println!(
+        "  command:  {}",
+        g.command_pattern
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), clean)
+    );
+    println!(
+        "  cwd:      {}",
+        g.bindings
+            .cwd_prefix
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |p| p.display().to_string())
+    );
     Ok(EXIT_OK)
 }
 

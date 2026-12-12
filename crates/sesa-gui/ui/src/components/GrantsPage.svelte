@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
-  import { expiryText, filterGrants, grantRows } from '../lib/grants';
+  import { expiryText, filterGrants, grantRows, outputLabel } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { Grant, SettingsView } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import GrantEditDialog from './GrantEditDialog.svelte';
 
   let { api }: { api: Api } = $props();
 
@@ -15,6 +16,11 @@
   let onlyActive = $state(true);
   let error = $state<string | null>(null);
   let toRevoke = $state<Grant | null>(null);
+  let editing = $state<string | null>(null);
+  const editRow = $derived(rows.find((r) => r.grant.id === editing) ?? null);
+  // Screenshot harness: `?mock&edit=<grant id>` opens the edit dialog directly.
+  const q = new URLSearchParams(location.search);
+  if (q.has('mock') && q.get('edit')) editing = q.get('edit');
   const shown = $derived(filterGrants(rows, query, onlyActive));
 
   async function load() {
@@ -33,6 +39,11 @@
     void onDaemonEvents(api, ['grant_changed', 'approval_resolved'], load).then((u) => (off = u));
     return () => off?.();
   });
+
+  async function saved() {
+    editing = null;
+    await load();
+  }
 
   async function revoke() {
     const g = toRevoke;
@@ -58,38 +69,49 @@
 {#if shown.length === 0}
   <p class="muted">No grants{rows.length > 0 ? ' match the filter' : ''}.</p>
 {:else}
-  <table class="data">
+  <div class="scroll">
+  <table class="data fixed" style="min-width: 86rem">
+    <colgroup>
+      <col style="width: 9rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />
+      <col style="width: 8rem" /><col style="width: 9rem" /><col style="width: 6.5rem" /><col style="width: 9rem" />
+      <col style="width: 3.5rem" /><col style="width: 4rem" /><col style="width: 5.5rem" /><col style="width: 8.5rem" />
+    </colgroup>
     <thead>
       <tr>
         <th>Agent</th><th>Item</th><th>Account</th><th>Targets</th><th>Expires</th><th>Lease expires</th>
-        <th>Output</th><th>Command</th><th>Uses</th><th>Mirror</th><th>Status</th><th></th>
+        <th>Output</th><th>Command</th><th>Uses</th><th>Mirror</th><th>Status</th><th class="act"></th>
       </tr>
     </thead>
     <tbody>
       {#each shown as r (r.grant.id)}
-        <tr>
-          <td>{clean(r.agent)}</td>
-          <td>{clean(r.item)}<div class="muted">{clean(r.grant.reason)}</div></td>
-          <td>{r.account}<div class="muted">{r.instance}</div></td>
-          <td class="mono">{r.targets}</td>
-          <td>{expiryText(r.grant)}</td>
-          <td>{r.leaseExpires ? ts(r.leaseExpires) : ''}</td>
-          <td>{r.grant.output_mode.replace(/_/g, ' ')}</td>
-          <td class="mono">{r.grant.command_pattern ?? 'any'}</td>
+        <tr class="clickable" onclick={() => (editing = r.grant.id)}>
+          <td class="cut" title={clean(r.agent)}>{clean(r.agent)}</td>
+          <td class="cut" title="{clean(r.item)}: {clean(r.grant.reason)}">{clean(r.item)}<div class="muted">{clean(r.grant.reason)}</div></td>
+          <td class="cut" title="{r.account} ({r.instance})">{r.account}<div class="muted">{r.instance}</div></td>
+          <td class="mono cut" title={r.targets}>{r.targets}</td>
+          <td class="cut" title={expiryText(r.grant)}>{expiryText(r.grant)}</td>
+          <td class="cut">{r.leaseExpires ? ts(r.leaseExpires) : ''}</td>
+          <td><span class="pill out" title={r.grant.output_mode.replace(/_/g, ' ')}>{outputLabel(r.grant.output_mode)}</span></td>
+          <td class="mono cut" title={r.grant.command_pattern ?? 'any'}>{r.grant.command_pattern ?? 'any'}</td>
           <td>{r.grant.uses}</td>
           <td title="Per-grant mirror state is not exposed by the daemon yet; this is the global setting.">
             {mirrorOn === null ? '' : mirrorOn ? 'on' : 'off'}
           </td>
           <td><span class="pill {statusClass(r.grant.status)}">{r.grant.status}</span></td>
-          <td>
+          <td class="act">
+            <button class="small" onclick={(e) => { e.stopPropagation(); editing = r.grant.id; }}>{r.grant.status === 'active' || r.grant.status === 'expired' ? 'Edit' : 'View'}</button>
             {#if r.grant.status === 'active'}
-              <button class="small danger" onclick={() => (toRevoke = r.grant)}>Revoke</button>
+              <button class="small danger" onclick={(e) => { e.stopPropagation(); toRevoke = r.grant; }}>Revoke</button>
             {/if}
           </td>
         </tr>
       {/each}
     </tbody>
   </table>
+  </div>
+{/if}
+{#if editRow}
+  <GrantEditDialog {api} row={editRow} {mirrorOn} onclose={() => (editing = null)} onsaved={saved} />
 {/if}
 {#if toRevoke}
   <ConfirmDialog
@@ -100,3 +122,9 @@
     oncancel={() => (toRevoke = null)}
   />
 {/if}
+
+<style>
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover td { background: var(--hover, rgba(127, 127, 127, .08)); }
+  .pill.out { font-size: .75rem; padding: 0 .4rem; }
+</style>

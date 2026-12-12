@@ -20,7 +20,10 @@
     { id: 'servers', label: 'Servers & Accounts' },
     { id: 'settings', label: 'Settings' },
   ];
-  let page = $state('approvals');
+  const q = new URLSearchParams(location.search);
+  const initial = q.has('mock') ? q.get('page') : null;
+  // svelte-ignore state_referenced_locally
+  let page = $state(pages.some((p) => p.id === initial) ? (initial as string) : 'approvals');
   let startError = $state<string | null>(null);
 
   async function startDaemon() {
@@ -59,6 +62,7 @@
         <div class="muted">Retrying automatically.</div>
       </div>
     {/if}
+    <div class="page">
     {#if page === 'approvals'}
       <ApprovalsPage {api} {store} />
     {:else if page === 'activity'}
@@ -74,19 +78,21 @@
     {:else if page === 'settings'}
       <SettingsPage {api} />
     {/if}
+    </div>
   </main>
 </div>
 
 <style>
-  .layout { display: grid; grid-template-columns: 200px 1fr; height: 100%; }
-  nav { background: var(--panel); border-right: 1px solid var(--border); padding: 1rem .5rem; }
+  .layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); height: 100%; overflow: hidden; }
+  nav { background: var(--panel); border-right: 1px solid var(--border); padding: .75rem .4rem; overflow-y: auto; min-height: 0; }
   nav h1 { padding: 0 .5rem; }
   ul { list-style: none; margin: 0; padding: 0; }
   button.nav {
-    width: 100%; text-align: left; border: 0; border-radius: 6px; background: transparent;
+    width: 100%; text-align: left; padding: .3rem .5rem; border: 0; border-radius: 6px; background: transparent;
     display: flex; justify-content: space-between; align-items: center;
   }
   button.nav.active { background: var(--bg); font-weight: 600; }
   .badge { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 .5rem; font-size: .8rem; }
-  main { padding: 1rem 1.5rem; overflow: auto; }
+  main { padding: .75rem 1rem; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  main > .banner { flex: none; }
 </style>

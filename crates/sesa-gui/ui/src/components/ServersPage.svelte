@@ -107,38 +107,40 @@
 {#if view && view.instances.length === 0}
   <p class="muted">No servers configured yet.</p>
 {:else if view}
-  <table class="data">
-    <thead><tr><th>Id</th><th>URL</th><th>SSO</th><th>Accounts</th><th></th></tr></thead>
+  <div class="xscroll"><table class="data fixed" style="min-width: 36rem">
+    <colgroup><col style="width: 7rem" /><col /><col style="width: 3.5rem" /><col style="width: 5rem" /><col style="width: 8.5rem" /></colgroup>
+    <thead><tr><th>Id</th><th>URL</th><th>SSO</th><th>Accounts</th><th class="act"></th></tr></thead>
     <tbody>
       {#each view.instances as i (i.id)}
         <tr>
-          <td>{i.id}</td><td class="mono">{i.url}</td><td>{i.sso ? 'yes' : 'no'}</td>
+          <td class="cut" title={i.id}>{i.id}</td><td class="mono cut" title={i.url}>{i.url}</td><td>{i.sso ? 'yes' : 'no'}</td>
           <td>{view.accounts.filter((a) => a.instance === i.id).length}</td>
-          <td>
+          <td class="act">
             <button class="small" onclick={() => editServer(i)}>Edit</button>
             <button class="small danger" onclick={() => (delServer = i.id)}>Remove</button>
           </td>
         </tr>
       {/each}
     </tbody>
-  </table>
+  </table></div>
 {/if}
 
-<h2 style="margin-top: 1.25rem">Accounts</h2>
+<h2 style="margin-top: .75rem">Accounts</h2>
 <div class="toolbar"><button class="primary" disabled={!view || view.instances.length === 0} onclick={newAccount}>Add account</button></div>
 {#if view && view.accounts.length === 0}
   <p class="muted">No accounts configured yet.</p>
 {:else if view}
-  <table class="data">
-    <thead><tr><th>Id</th><th>Server</th><th>Email</th><th>Auth</th><th>Default</th><th>Status</th><th></th></tr></thead>
+  <div class="xscroll"><table class="data fixed" style="min-width: 52rem">
+    <colgroup><col style="width: 8rem" /><col style="width: 6rem" /><col /><col style="width: 5rem" /><col style="width: 4.5rem" /><col style="width: 6.5rem" /><col style="width: 12rem" /></colgroup>
+    <thead><tr><th>Id</th><th>Server</th><th>Email</th><th>Auth</th><th>Default</th><th>Status</th><th class="act"></th></tr></thead>
     <tbody>
       {#each view.accounts as a (a.id)}
         {@const st = statusOf(a.id)}
         <tr>
-          <td>{a.id}</td><td>{a.instance}</td><td>{a.email}</td><td>{a.auth ?? (instSso(a.instance) ? 'sso' : 'password')}</td>
+          <td class="cut" title={a.id}>{a.id}</td><td class="cut" title={a.instance}>{a.instance}</td><td class="cut" title={a.email}>{a.email}</td><td class="cut">{a.auth ?? (instSso(a.instance) ? 'sso' : 'password')}</td>
           <td>{a.default ? 'yes' : ''}</td>
           <td><span class="pill {cls(st)}">{label(st)}</span></td>
-          <td>
+          <td class="act">
             {#if st === 'unlocked'}
               <button class="small" onclick={() => run(() => api.lock(a.id))}>Lock</button>
             {:else}
@@ -150,7 +152,7 @@
         </tr>
       {/each}
     </tbody>
-  </table>
+  </table></div>
 {/if}
 {#if view}<p class="muted">Config file: <span class="mono">{view.config_file}</span>. Changes are written there and sesad reloads it.</p>{/if}
 

@@ -1,0 +1,179 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import type { Api } from '../lib/api';
+  import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
+  import { KEEP, buildChanges, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
+  import { expiryText, type GrantRow } from '../lib/grants';
+  import { OUTPUT_MODES, clean, ts } from '../lib/format';
+  import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
+  import type { Grant } from '../lib/types';
+  import MappingEditor from './MappingEditor.svelte';
+
+  let {
+    api,
+    row,
+    mirrorOn,
+    onclose,
+    onsaved,
+  }: { api: Api; row: GrantRow; mirrorOn: boolean | null; onclose: () => void; onsaved: (g: Grant) => void } = $props();
+
+  const g = untrack(() => row.grant);
+  const canEdit = editable(g);
+  let form = $state(formFromGrant(g));
+  let confirmUnlimited = $state(false);
+  let rows = $state<Row[]>([]);
+  let fieldsKnown = $state(false);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+
+  const errs = $derived(problems(rows));
+  const mappingEdited = $derived(fieldsKnown && isEdited(rows, parseMapping(g.mapping)));
+  const unlimitedBlocked = $derived(needsUnlimitedConfirm(form.duration) && !confirmUnlimited);
+  const noFields = $derived(fieldsKnown && rows.length > 0 && toEntries(rows).length === 0);
+  const effective = $derived(buildChanges(g, { ...form, mapping: mappingEdited ? '\u0000edited' : form.mapping }));
+  const dirty = $derived(hasChanges(effective));
+  const canSave = $derived(canEdit && !busy && dirty && !unlimitedBlocked && errs.size === 0 && !noFields && form.reason.trim() !== '');
+
+  // Offer only the fields of the item (if the item can be looked up); else free text.
+  void (async () => {
+    try {
+      const itemId = g.item.item_ref.split('/').pop();
+      const items = await api.listItems(row.account);
+      const found = items.find((i) => i.item.id === itemId);
+      if (!found) return;
+      const selectors = found.item.fields.map((f) => f.selector);
+      let suggested = parseMapping(g.mapping);
+      try {
+        suggested = suggested.concat(await api.mappingSuggest('', selectors));
+      } catch {
+        /* suggestions are optional */
+      }
+      rows = initRows(selectors, parseMapping(g.mapping), suggested);
+      fieldsKnown = true;
+    } catch {
+      /* free text fallback */
+    }
+  })();
+
+  async function save() {
+    if (!canSave) return;
+    busy = true;
+    error = null;
+    try {
+      const mapping = mappingEdited ? await api.mappingBuild(toEntries(rows)) : form.mapping;
+      const changes = buildChanges(g, { ...form, mapping });
+      const updated = await api.updateGrant(g.id, changes);
+      onsaved(updated);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Screenshot harness: `&autosave` (mock only) saves a reason change right away, so the
+  // server error of the mock API shows up.
+  if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('autosave')) {
+    setTimeout(() => {
+      form.reason += ' (edited)';
+      setTimeout(() => void save(), 100);
+    }, 300);
+  }
+
+  function reveal(node: HTMLElement) {
+    node.scrollIntoView({ block: 'nearest' });
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') onclose();
+  }
+</script>
+
+<div class="overlay" role="presentation">
+  <div class="modal edit" role="dialog" aria-modal="true" aria-label="Edit grant" tabindex="-1" onkeydown={onKey}>
+    <h2>{canEdit ? 'Edit grant' : 'Grant'} <span class="pill {g.status === 'active' ? 'ok' : g.status === 'revoked' ? 'bad' : 'warn'}">{g.status}</span></h2>
+    {#if !canEdit}<p class="banner warn">This grant is {g.status} and cannot be edited.</p>{/if}
+
+    <dl class="info">
+      <dt>Agent</dt><dd>{clean(row.agent)}</dd>
+      <dt>Project</dt><dd class="mono">{g.bindings.cwd_prefix ? clean(g.bindings.cwd_prefix) : '-'}</dd>
+      <dt>Item</dt><dd>{clean(row.item)}</dd>
+      <dt>Account</dt><dd>{row.account} <span class="muted">({row.instance})</span></dd>
+      <dt>Granted</dt><dd>{ts(g.granted_at)} by {clean(g.granted_by)}</dd>
+      <dt>Expires</dt><dd>{expiryText(g)}</dd>
+      <dt>Uses</dt><dd>{g.uses}, last access {g.last_access_at ? ts(g.last_access_at) : 'never'}</dd>
+      <dt>Lease expires</dt><dd>{row.leaseExpires ? ts(row.leaseExpires) : '-'}</dd>
+      <dt>Mirror</dt><dd>{mirrorOn === null ? '-' : mirrorOn ? 'on' : 'off'} <span class="muted">(global setting)</span></dd>
+    </dl>
+
+    <fieldset disabled={!canEdit || busy}>
+      <div class="field">
+        <label for="ge-dur">Duration (counted from now)</label>
+        <select id="ge-dur" bind:value={form.duration}>
+          <option value={KEEP}>Keep current ({expiryText(g)})</option>
+          {#each DURATIONS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
+        </select>
+        {#if needsUnlimitedConfirm(form.duration)}
+          <label class="check warn"><input type="checkbox" bind:checked={confirmUnlimited} /> I confirm: unlimited access until revoked</label>
+        {/if}
+        {#if g.status === 'expired' && form.duration !== KEEP}<span class="muted">A new expiry reactivates this grant.</span>{/if}
+      </div>
+
+      <div class="field">
+        <span class="lbl">Fields (mapping)</span>
+        {#if fieldsKnown && rows.length > 0}
+          <MappingEditor bind:rows />
+        {:else}
+          <input type="text" class="mono" aria-label="Mapping" bind:value={form.mapping} placeholder="TARGET=selector,..." />
+          <span class="muted">The item's fields are not available; the mapping is validated by the daemon.</span>
+        {/if}
+      </div>
+
+      <div class="field">
+        <label for="ge-reason">Reason</label>
+        <input id="ge-reason" type="text" bind:value={form.reason} />
+      </div>
+      <div class="field">
+        <label for="ge-out">Output the agent may see</label>
+        <select id="ge-out" bind:value={form.outputMode}>
+          {#each OUTPUT_MODES as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
+        </select>
+      </div>
+      <div class="field">
+        <label for="ge-pat">Allowed commands <span class="muted">(empty = any command)</span></label>
+        <div class="inline">
+          <input id="ge-pat" type="text" class="mono" bind:value={form.commandPattern} placeholder="psql *  (* any text, ? one character)" />
+          <button type="button" class="small" onclick={() => (form.commandPattern = '')} disabled={form.commandPattern === ''}>Clear</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="ge-cwd">Working directory prefix <span class="muted">(empty = any)</span></label>
+        <div class="inline">
+          <input id="ge-cwd" type="text" class="mono" bind:value={form.cwdPrefix} />
+          <button type="button" class="small" onclick={() => (form.cwdPrefix = '')} disabled={form.cwdPrefix === ''}>Clear</button>
+        </div>
+      </div>
+    </fieldset>
+
+    {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
+    <div class="actions">
+      <button type="button" onclick={onclose}>{canEdit ? 'Cancel' : 'Close'}</button>
+      {#if canEdit}<button type="button" class="primary" onclick={save} disabled={!canSave}>{busy ? 'Saving…' : 'Save'}</button>{/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .edit { width: min(44rem, 94vw); min-width: 0; }
+  .info { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .15rem .6rem; margin: 0 0 .75rem; }
+  .info dt { color: var(--muted); }
+  .info dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .inline { display: flex; gap: .4rem; min-width: 0; }
+  .inline input { flex: 1 1 auto; }
+  .inline button { flex: none; white-space: nowrap; }
+  .lbl { font-weight: 500; }
+  .check { display: flex; gap: .5rem; align-items: center; }
+  .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; }
+  .field input[type='text'], .field select { width: 100%; }
+</style>

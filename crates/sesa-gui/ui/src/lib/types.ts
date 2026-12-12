@@ -92,6 +92,7 @@ export type AuditKind =
   | 'approval_denied'
   | 'approval_timed_out'
   | 'grant_revoked'
+  | 'grant_updated'
   | 'lease_renewed'
   | 'lease_expired'
   | 'agent_paired'
@@ -170,6 +171,18 @@ export interface Grant {
   status: GrantStatus;
   output_mode: OutputMode;
   command_pattern: string | null;
+}
+
+/** Attributes an approver may change on a grant (`update_grant`). Absent = unchanged; `null` clears. */
+export interface GrantChanges {
+  /** `once`, `unlimited` or `<n>[smhd]`, counted from now. */
+  expires?: string;
+  /** Mapping string (`TARGET=selector,...`). */
+  mapping?: string;
+  reason?: string;
+  output_mode?: OutputMode;
+  command_pattern?: string | null;
+  cwd_prefix?: string | null;
 }
 
 export interface AgentInfo {

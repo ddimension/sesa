@@ -43,6 +43,7 @@ status: active
 | `last_renew` | Last renewal (throttled) | no | `2026-12-10 15:02` |
 | `last_access` | Last access with agent and cwd (throttled) | no | `2026-12-10 15:01 (claude-code, ~/projects/x)` |
 | `project` | Project root of a project-paired agent (`sesa mcp --agent auto`); only present when set | no | `/home/me/projects/web` |
+| `updated` | Last approver edit (`sesa grants edit`, GUI), `<time> by <who>`; only present after an edit | no | `2026-12-10 16:20+01:00 by approver` |
 | `host` | Caller's host | no | `laptop-av` |
 | `status` | `active` or `revoked` | yes | `active` |
 
@@ -56,7 +57,7 @@ Value details (decided):
 
 ## Write behavior
 
-- Written on creation, change and revocation. Revocation sets `status: revoked` or removes the field (`[mirror] on_revoke = "status"|"remove"`, default `status`).
+- Written on creation, change, approver edit (sets the `updated` line) and revocation. Revocation sets `status: revoked` or removes the field (`[mirror] on_revoke = "status"|"remove"`, default `status`).
 - `last_access` and `last_renew` are written throttled: at most once per renewal interval, to avoid creating a revision per request.
 
 ## Reverse direction

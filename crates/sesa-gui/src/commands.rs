@@ -5,7 +5,9 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use serde::Serialize;
-use sesa_client::proto::{AccountStatus, AgentInfo, ListedItem, PendingApproval, PendingKind};
+use sesa_client::proto::{
+    AccountStatus, AgentInfo, GrantChanges, ListedItem, PendingApproval, PendingKind,
+};
 use sesa_core::ids::{AccountId, GrantId, RequestId};
 use sesa_core::model::{AccessMode, AuditEvent, Grant};
 use tauri::{AppHandle, State};
@@ -137,6 +139,18 @@ pub async fn list_grants(core: Ctx<'_>) -> Res<Vec<Grant>> {
 #[tauri::command]
 pub async fn revoke(core: Ctx<'_>, grant_id: GrantId) -> Res<()> {
     core.client()?.revoke(grant_id).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn update_grant(
+    core: Ctx<'_>,
+    grant_id: GrantId,
+    changes: GrantChanges,
+) -> Res<Grant> {
+    core.client()?
+        .update_grant(grant_id, changes)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

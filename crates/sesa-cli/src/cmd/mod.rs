@@ -7,7 +7,7 @@ mod pick;
 mod profile_cmd;
 mod server;
 
-use crate::cli::{AgentsCmd, Cli, Command};
+use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
 
 pub async fn dispatch(cli: Cli) -> Res<u8> {
@@ -19,7 +19,10 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Approve => approve::run(&ctx).await,
         Command::Pending => approver::pending(&ctx).await,
         Command::Decide(a) => approver::decide(&ctx, a).await,
-        Command::Grants { agent } => approver::grants(&ctx, agent).await,
+        Command::Grants { agent, cmd } => match cmd {
+            None => approver::grants(&ctx, agent).await,
+            Some(GrantsCmd::Edit(a)) => approver::grant_edit(&ctx, a).await,
+        },
         Command::Revoke { grant_id } => approver::revoke(&ctx, &grant_id).await,
         Command::Agents { cmd } => match cmd.unwrap_or(AgentsCmd::List) {
             AgentsCmd::List => approver::agents(&ctx).await,

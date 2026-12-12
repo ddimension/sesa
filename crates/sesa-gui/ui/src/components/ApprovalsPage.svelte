@@ -10,14 +10,14 @@
 {#if store.pending.length === 0}
   <p class="muted">No pending requests.</p>
 {:else}
-  <ul class="list">
+  <div class="scroll"><ul class="list">
     {#each store.pending as p (p.id)}
       <li class="card">
-        <div>
+        <div class="txt">
           <strong>{clean(p.agent_name)}</strong>
           {#if p.kind.type === 'access'}
-            requests <strong>{clean(p.kind.item_display ?? p.kind.item)}</strong>
-            <div class="muted">{whyText(p.kind.why)} &middot; {clean(p.kind.reason)}</div>
+            requests <strong class="name">{clean(p.kind.item_display ?? p.kind.item)}</strong>
+            <div class="muted clamp2" title={clean(p.kind.reason)}>{whyText(p.kind.why)} &middot; {clean(p.kind.reason)}</div>
           {:else}
             wants to pair (code <span class="mono">{clean(p.kind.code)}</span>)
           {/if}
@@ -26,10 +26,12 @@
         <button class="primary" onclick={() => api.openApproval()}>Review</button>
       </li>
     {/each}
-  </ul>
+  </ul></div>
 {/if}
 
 <style>
-  .list { list-style: none; padding: 0; display: grid; gap: .5rem; }
+  .list { list-style: none; margin: 0; padding: .5rem; display: grid; gap: .5rem; }
   li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+  .txt { min-width: 0; overflow-wrap: anywhere; }
+  li button { flex: none; }
 </style>

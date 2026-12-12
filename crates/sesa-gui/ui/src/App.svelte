@@ -4,7 +4,8 @@
   import Approval from './components/Approval.svelte';
   import Dashboard from './components/Dashboard.svelte';
 
-  const view = window.__SESA_VIEW__ ?? (location.hash.startsWith('#/approval') ? 'approval' : 'dashboard');
+  const mockView = new URLSearchParams(location.search).has('mock') ? new URLSearchParams(location.search).get('view') : null;
+  const view = window.__SESA_VIEW__ ?? (mockView === 'approval' ? 'approval' : null) ?? (location.hash.startsWith('#/approval') ? 'approval' : 'dashboard');
 
   let api = $state<Api | null>(null);
   let store = $state<Store | null>(null);

@@ -171,6 +171,11 @@ impl GrantFieldValue {
         self.set("status", &g.status.to_string());
     }
 
+    /// Records an approver edit: `updated: <time> by <who>`.
+    pub fn set_updated(&mut self, at: DateTime<Utc>, by: &str, offset: FixedOffset) {
+        self.set("updated", &format!("{} by {by}", format_time(at, offset)));
+    }
+
     /// Builds a fresh value from a grant.
     pub fn from_grant(input: &MirrorInput<'_>) -> Self {
         let mut v = Self::default();
@@ -422,6 +427,32 @@ mod tests {
         assert_eq!(view.expires, MirrorExpiry::At(g.expires_at.unwrap()));
         assert_eq!(view.renew_secs, 3600);
         assert_eq!(view.fields, "DB_USER=username, DB_PASS=password");
+    }
+
+    #[test]
+    fn updated_line_roundtrip() {
+        let (a, g, off) = fixture();
+        let mut v = GrantFieldValue::from_grant(&MirrorInput {
+            grant: &g,
+            agent: &a,
+            host: None,
+            offset: off,
+            last_renew: None,
+            last_access_ctx: None,
+        });
+        assert_eq!(v.get("updated"), None);
+        v.set_updated(t(5), "approver", off);
+        assert_eq!(
+            v.get("updated"),
+            Some(format!("{} by approver", format_time(t(5), off)).as_str())
+        );
+        let back = GrantFieldValue::parse(&v.to_string()).unwrap();
+        assert_eq!(back, v);
+        assert!(back.view().is_ok());
+        // a later apply keeps the line
+        let mut v2 = back.clone();
+        v2.set("reason", "x");
+        assert!(v2.get("updated").is_some());
     }
 
     #[test]

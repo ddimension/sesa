@@ -70,3 +70,8 @@ export function grantCounts(grants: Grant[]): Map<string, number> {
   for (const g of grants) if (g.status === 'active') m.set(g.agent_id, (m.get(g.agent_id) ?? 0) + 1);
   return m;
 }
+
+/** Short label for the narrow Output column (the full text goes into the tooltip). */
+export function outputLabel(mode: string): string {
+  return mode === 'exit_code_only' ? 'exit' : mode;
+}

@@ -10,22 +10,19 @@
 {#if store.audit.length === 0}
   <p class="muted">No events yet.</p>
 {:else}
-  <table>
+  <div class="scroll">
+  <table class="data fixed">
+    <colgroup><col style="width: 10.5rem" /><col /><col style="width: 35%" /></colgroup>
     <thead><tr><th>Time</th><th>Event</th><th>Caller</th></tr></thead>
     <tbody>
       {#each store.audit as e, i (e.timestamp + i)}
         <tr>
-          <td class="muted">{ts(e.timestamp)}</td>
-          <td>{auditLine(e)}</td>
-          <td class="muted">{e.caller ?? ''}</td>
+          <td class="muted cut">{ts(e.timestamp)}</td>
+          <td class="cut" title={auditLine(e)}>{auditLine(e)}</td>
+          <td class="muted cut" title={e.caller ?? ''}>{e.caller ?? ''}</td>
         </tr>
       {/each}
     </tbody>
   </table>
+  </div>
 {/if}
-
-<style>
-  table { width: 100%; border-collapse: collapse; }
-  th { text-align: left; border-bottom: 1px solid var(--border); padding: .3rem .5rem; }
-  td { padding: .3rem .5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
-</style>

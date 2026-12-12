@@ -38,7 +38,7 @@ pub fn open_approval(app: &AppHandle) -> tauri::Result<()> {
     let w = WebviewWindowBuilder::new(app, APPROVAL, WebviewUrl::App("index.html".into()))
         .title("sesa - approval request")
         .inner_size(680.0, 820.0)
-        .min_inner_size(520.0, 560.0)
+        .min_inner_size(520.0, 360.0)
         .always_on_top(true)
         .center()
         .focused(true)

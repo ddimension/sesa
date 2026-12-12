@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Event access and notifications for the sesa windows; all data access goes through app commands.",
   "windows": ["dashboard", "approval"],
-  "permissions": ["core:default", "notification:default"]
+  "permissions": ["core:default", "core:window:allow-set-size", "notification:default"]
 }

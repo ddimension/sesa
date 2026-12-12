@@ -35,7 +35,7 @@
 
 <style>
   .rows { width: 100%; border-collapse: collapse; }
-  th { text-align: left; font-weight: 500; color: var(--muted); padding: .2rem .4rem; }
+  th { text-align: left; font-weight: 500; color: var(--muted); padding: .2rem .4rem; white-space: nowrap; }
   td { padding: .2rem .4rem; vertical-align: top; }
   .err { color: var(--danger); font-size: .85rem; }
 </style>

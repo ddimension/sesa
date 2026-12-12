@@ -46,11 +46,14 @@ pub enum Command {
     Pending,
     /// Decide a pending request (headless)
     Decide(DecideArgs),
-    /// List grants
+    /// List grants, or edit one (`sesa grants edit <grant-id> ...`)
+    #[command(args_conflicts_with_subcommands = true)]
     Grants {
         /// Only grants of this agent (id or name)
         #[arg(long)]
         agent: Option<String>,
+        #[command(subcommand)]
+        cmd: Option<GrantsCmd>,
     },
     /// Revoke a grant
     Revoke { grant_id: String },
@@ -138,6 +141,54 @@ pub struct DecideArgs {
     /// Bind the grant to commands matching this glob (`*`, `?`) over the whole command line
     #[arg(long, value_name = "GLOB")]
     pub command_pattern: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GrantsCmd {
+    /// Edit an active grant; without flags on a terminal every attribute is prompted
+    Edit(GrantEditArgs),
+}
+
+#[derive(Args, Debug, Default)]
+pub struct GrantEditArgs {
+    pub grant_id: String,
+    /// New validity counted from now: once, unlimited or <n>[smhd]
+    #[arg(long, value_name = "DUR")]
+    pub expires: Option<String>,
+    /// New mapping (TARGET=selector,...), validated against the item's fields
+    #[arg(long = "map", visible_alias = "mapping", value_name = "MAPPING")]
+    pub map: Option<String>,
+    #[arg(long)]
+    pub reason: Option<String>,
+    /// masked, exit-code-only or none
+    #[arg(long, value_name = "MODE")]
+    pub output: Option<String>,
+    /// Bind the grant to commands matching this glob (`*`, `?`)
+    #[arg(long, value_name = "GLOB", conflicts_with = "clear_command_pattern")]
+    pub command_pattern: Option<String>,
+    /// Remove the command restriction
+    #[arg(long)]
+    pub clear_command_pattern: bool,
+    /// Caller's cwd must be below this directory
+    #[arg(long, value_name = "DIR", conflicts_with = "clear_cwd_prefix")]
+    pub cwd_prefix: Option<String>,
+    /// Remove the cwd restriction
+    #[arg(long)]
+    pub clear_cwd_prefix: bool,
+}
+
+impl GrantEditArgs {
+    /// True if no attribute flag was given.
+    pub fn no_changes(&self) -> bool {
+        self.expires.is_none()
+            && self.map.is_none()
+            && self.reason.is_none()
+            && self.output.is_none()
+            && self.command_pattern.is_none()
+            && !self.clear_command_pattern
+            && self.cwd_prefix.is_none()
+            && !self.clear_cwd_prefix
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -401,6 +452,52 @@ mod tests {
         .unwrap();
         let Command::Run(r) = c.command else { panic!() };
         assert_eq!(r.command, ["echo", "-n"]);
+    }
+
+    #[test]
+    fn grants_edit_parses() {
+        let c = Cli::try_parse_from([
+            "sesa",
+            "grants",
+            "edit",
+            "g1",
+            "--expires",
+            "unlimited",
+            "--map",
+            "A=password",
+            "--output",
+            "none",
+            "--clear-command-pattern",
+            "--cwd-prefix",
+            "/x",
+        ])
+        .unwrap();
+        let Command::Grants {
+            cmd: Some(GrantsCmd::Edit(e)),
+            ..
+        } = c.command
+        else {
+            panic!()
+        };
+        assert_eq!(e.grant_id, "g1");
+        assert_eq!(e.expires.as_deref(), Some("unlimited"));
+        assert_eq!(e.map.as_deref(), Some("A=password"));
+        assert!(e.clear_command_pattern && !e.no_changes());
+        assert!(
+            Cli::try_parse_from([
+                "sesa",
+                "grants",
+                "edit",
+                "g",
+                "--command-pattern",
+                "x",
+                "--clear-command-pattern"
+            ])
+            .is_err()
+        );
+        // plain listing still works
+        let c = Cli::try_parse_from(["sesa", "grants", "--agent", "a"]).unwrap();
+        assert!(matches!(c.command, Command::Grants { cmd: None, .. }));
     }
 
     #[test]

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Layout harness for the GUI: builds the UI with the mock API (ui/src/lib/mockApi.ts), serves it
+# locally, takes screenshots with headless Chrome and checks for overflow.
+# Usage: scripts/gui-screenshots.sh [LABEL]      (LABEL: output subfolder, default "after")
+# Env:   SCRATCH  output root (default ${TMPDIR:-/tmp}/sesa-gui-shots)
+#        SKIP_BUILD=1  reuse the previous mock build
+# Output: $SCRATCH/gui-shots/LABEL/*.png; exit code 1 if an overflow check fails.
+# Checks (ui/src/lib/layoutCheck.ts): an open modal must fit the viewport (90vh, no horizontal overflow); no page-level scroll, approve/deny and footer controls
+# inside the viewport (approval), main area inside the window (dashboard).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+LABEL="${1:-after}"
+SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/sesa-gui-shots}"
+OUT="$SCRATCH/gui-shots/$LABEL"
+DIST="$SCRATCH/gui-shots/dist-mock"
+# shellcheck source=scripts/env.sh
+source "$SCRIPT_DIR/env.sh"
+R="$SESA_RELEASE_ROOT"
+UI="${UI_DIR:-$PROJECT_DIR/crates/sesa-gui/ui}"   # UI_DIR: build another copy of the UI (e.g. for BEFORE shots)
+CHROME="${CHROME:-google-chrome}"
+mkdir -p "$OUT" "$DIST"
+
+if [ "${SKIP_BUILD:-0}" != 1 ]; then
+  IMAGE="sesa-build-gui:trixie"
+  UI_MODULES="$R/cache/gui-node_modules"
+  mkdir -p "$UI_MODULES" "$R/cache/npm" "$UI/node_modules"
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache="$R/cache/npm" -e CI=true \
+    -e VITE_SESA_MOCK=1 -e DIST="$DIST" \
+    -v "$PROJECT_DIR:$PROJECT_DIR" -v "$R:$R" -v "$SCRATCH:$SCRATCH" \
+    -v "$UI_MODULES:$UI/node_modules" -w "$UI" "$IMAGE" bash -c '
+      set -euo pipefail
+      [ -d node_modules/vite ] || npm ci --no-audit --no-fund
+      npx vite build --outDir "$DIST" --emptyOutDir' >&2
+fi
+
+PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$DIST" >/dev/null 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null || true' EXIT
+for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2>&1 && break; sleep 0.1; done
+BASE="http://127.0.0.1:$PORT/index.html"
+
+PAGES=(approvals grants agents activity items servers settings)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt)
+FAIL=0
+CHROME_UI_H="${CHROME_UI_H:-87}"
+CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000)
+
+# shot NAME W H QUERY
+shot() {
+  local name="$1" w="$2" h="$3" q="$4"
+  h=$((h + CHROME_UI_H))   # headless Chrome reserves ~87px for its (invisible) UI; innerHeight == requested H
+  "$CHROME" "${CHROME_FLAGS[@]}" --window-size="$w,$h" --screenshot="$OUT/$name.png" "$BASE?mock&$q" >/dev/null 2>&1 || true
+  local dom res
+  dom="$("$CHROME" "${CHROME_FLAGS[@]}" --window-size="$w,$h" --dump-dom "$BASE?mock&check&$q" 2>/dev/null || true)"
+  res="$(printf '%s' "$dom" | grep -o 'data-sesa-check="[^>]*"' | head -1 | sed 's/^data-sesa-check="//; s/"$//; s/&quot;/"/g' || true)"
+  if [ -z "$res" ]; then
+    echo "FAIL $name: no check result" >&2; FAIL=1
+  elif printf '%s' "$res" | grep -q '"ok":true'; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: $res" >&2; FAIL=1
+  fi
+}
+
+for theme in light dark; do
+  for size in 680x820 520x560; do
+    for k in "${KINDS[@]}"; do
+      shot "approval-$k-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=$k&theme=$theme"
+    done
+  done
+  for size in 1040x720 720x480; do
+    for p in "${PAGES[@]}"; do
+      shot "dash-$p-$size-$theme" "${size%x*}" "${size#*x}" "page=$p&theme=$theme"
+    done
+    # grant edit dialog: plain, and with the server error of the mock API (empty username field)
+    shot "dash-grants-edit-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-1&theme=$theme"
+    shot "dash-grants-edit-error-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&edit=grant-3&autosave&theme=$theme"
+  done
+done
+echo "Screenshots: $OUT"
+exit "$FAIL"

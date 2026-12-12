@@ -5,6 +5,7 @@ import type {
   AgentInfo,
   AuthMethod,
   Grant,
+  GrantChanges,
   LoginEvent,
   PickOutput,
   ProbeView,
@@ -44,6 +45,8 @@ export interface Api {
   mappingSuggest(prefix: string, selectors: string[]): Promise<MapEntry[]>;
   listGrants(): Promise<Grant[]>;
   revoke(grantId: string): Promise<void>;
+  /** Edits an active grant (P2.5b); resolves with the updated grant. */
+  updateGrant(grantId: string, changes: GrantChanges): Promise<Grant>;
   listAgents(): Promise<AgentInfo[]>;
   agentSetRenew(agentId: string, renewSecs: number): Promise<void>;
   agentRemove(agentId: string): Promise<void>;
@@ -89,7 +92,11 @@ let instance: Api | undefined;
 /** The API for the current environment. */
 export async function getApi(): Promise<Api> {
   if (!instance) {
-    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
+    if (import.meta.env.VITE_SESA_MOCK || (typeof location !== 'undefined' && new URLSearchParams(location.search).has('mock'))) {
+      // Layout test harness (scripts/gui-screenshots.sh); loaded lazily, never used inside Tauri.
+      const { MockApi } = await import('./mockApi');
+      instance = new MockApi();
+    } else if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
       const { TauriApi } = await import('./tauriApi');
       instance = new TauriApi();
     } else {

@@ -61,6 +61,9 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 | `decide{request_id, approve, duration, renew_secs?, mapping?, bindings?, note?, output_mode?, command_pattern?}` | approver | `ok` |
 | `list_agents`, `remove_agent`, `set_renew_interval` | approver | `agents{...}` / `ok` (`AgentInfo`: id, display_name, renew_interval_secs, lease_expires_at, created_at, bindings, `auth` = `bearer`\|`ed25519`, `#[serde(default)]`) |
 | `list_all_grants`, `revoke{grant_id}` | approver | `all_grants{...}` / `ok` |
+| `update_grant{grant_id, changes}` (additive, protocol stays v2) | approver | `grant_updated{grant}` |
+
+`changes` (`GrantChanges`) holds optional `expires` (`once`, `unlimited`, `<n>[smhd]`, counted from now), `mapping`, `reason`, `output_mode`, `command_pattern` and `cwd_prefix`; an absent key leaves the attribute unchanged, JSON `null` clears `command_pattern`/`cwd_prefix`. Only active grants (and grants whose time limit passed; a new `expires` reactivates them) can be edited; revoked/consumed give `conflict`. The mapping is validated like an access request (`bad_request` for empty/missing fields or `agent_*`), `expires` against the policy. The daemon applies the change under the operation lock, audits `grant_updated` (`changed=<attribute list>`, never values), pushes `grant_changed` and rewrites the mirror field (new `updated:` line). Agents get `forbidden` (role check).
 | `list_items{account?}` | approver | `items{items[{account, item: ItemSummary}]}` |
 | `audit_tail{n}` | approver | `audit{events}` |
 | `subscribe` | approver | `ok`, then pushed events |

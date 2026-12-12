@@ -10,7 +10,7 @@ use sesa_core::mapping::{Mapping, auto_target, env_slug};
 use sesa_core::model::{AccessMode, AccessRequest, AuditKind, CallerContext, GrantStatus};
 use sesa_core::policy::{ApprovalReason, Decision, DenyReason};
 use sesa_core::selector::FieldSelector;
-use sesa_ipc::proto::{ErrorCode, Event, Response, SecretValue};
+use sesa_ipc::proto::{ErrorCode, Event, GrantChanges, Response, SecretValue};
 
 use crate::broker::AccessCtx;
 use crate::mirror::{Cause, MirrorJob};
@@ -516,5 +516,150 @@ impl Inner {
             self.mirror(MirrorJob::grant(id, Cause::Changed));
         }
         true
+    }
+
+    /// Approver edit of a grant (`UpdateGrant`). Active grants and grants whose time limit has
+    /// passed can be edited; setting a new expiry reactivates a time-expired grant. Revoked and
+    /// consumed grants cannot.
+    pub async fn update_grant(&self, id: GrantId, ch: GrantChanges) -> Response {
+        if ch.is_empty() {
+            return bad("no changes given");
+        }
+        let _op = self.op_lock.lock().await;
+        let now = self.clock.now();
+        let cfg = self.cfg();
+        let mut g = match self.store.grant(id) {
+            Ok(Some(g)) => g,
+            Ok(None) => return err(ErrorCode::NotFound, "no such grant"),
+            Err(e) => return internal(&e),
+        };
+        match g.status {
+            GrantStatus::Active | GrantStatus::Expired => {}
+            s => {
+                return err(
+                    ErrorCode::Conflict,
+                    format!("grant is {s} and cannot be edited"),
+                );
+            }
+        }
+        let mut changed: Vec<&str> = Vec::new();
+        if let Some(m) = &ch.mapping {
+            let Some(entry) = self.accounts.get(&g.item.item_ref.account) else {
+                return bad("the account of this grant is not configured");
+            };
+            if entry.backend.status().await != BackendStatus::Unlocked {
+                return err(ErrorCode::Locked, "account is locked");
+            }
+            let summary = match entry.backend.resolve(&g.item.item_ref).await {
+                Ok(s) => s,
+                Err(e) => return backend_err(&e),
+            };
+            let mapping = match Mapping::parse_with_prefix(m, Some(&env_slug(&summary.name))) {
+                Ok(m) => m,
+                Err(e) => return bad(format!("invalid mapping: {e}")),
+            };
+            if mapping.touches_agent_field() {
+                return bad("mapping must not include agent_* fields");
+            }
+            for e in mapping.entries() {
+                let sel = &e.selector;
+                if matches!(sel, FieldSelector::All) {
+                    continue;
+                }
+                if !summary.fields.iter().any(|d| &d.selector == sel) {
+                    return bad(format!(
+                        "field \"{sel}\" is empty or does not exist on item \"{}\"",
+                        summary.name
+                    ));
+                }
+            }
+            if mapping != g.mapping {
+                g.mapping = mapping;
+                changed.push("mapping");
+            }
+        }
+        if let Some(d) = ch.expires {
+            if let Err(e) = cfg.policy.check_duration(d) {
+                return bad(e.to_string());
+            }
+            let (once, expires_at) = match d {
+                sesa_core::duration::GrantDuration::Once => (true, None),
+                sesa_core::duration::GrantDuration::Unlimited => (false, None),
+                sesa_core::duration::GrantDuration::For(s) => (
+                    false,
+                    Some(
+                        now + chrono::Duration::seconds(
+                            i64::try_from(s).unwrap_or(i64::MAX / 1000),
+                        ),
+                    ),
+                ),
+            };
+            g.once = once;
+            g.expires_at = expires_at;
+            g.status = GrantStatus::Active;
+            changed.push("expires");
+        }
+        if let Some(r) = &ch.reason {
+            let r = r.trim();
+            if r.is_empty() || r.contains(['\n', '\r']) {
+                return bad("reason must be a non-empty single line");
+            }
+            if r != g.reason {
+                g.reason = r.to_owned();
+                changed.push("reason");
+            }
+        }
+        if let Some(o) = ch.output_mode
+            && o != g.output_mode
+        {
+            g.output_mode = o;
+            changed.push("output_mode");
+        }
+        if let Some(p) = ch.command_pattern {
+            let p = p.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+            if let Some(p) = &p
+                && (p.len() > crate::broker::MAX_COMMAND_PATTERN || p.contains(['\n', '\r']))
+            {
+                return bad("invalid command pattern (single line, at most 512 bytes)");
+            }
+            if p != g.command_pattern {
+                g.command_pattern = p;
+                changed.push("command_pattern");
+            }
+        }
+        if let Some(c) = ch.cwd_prefix {
+            if let Some(p) = &c
+                && !p.is_absolute()
+            {
+                return bad("cwd prefix must be an absolute path");
+            }
+            if c != g.bindings.cwd_prefix {
+                g.bindings.cwd_prefix = c;
+                changed.push("cwd_prefix");
+            }
+        }
+        if changed.is_empty() {
+            return Response::GrantUpdated { grant: Box::new(g) };
+        }
+        if let Err(e) = self.store.put_grant(&g) {
+            return internal(&e);
+        }
+        let mut ev = self.ev(AuditKind::GrantUpdated);
+        ev.agent_id = Some(g.agent_id);
+        ev.grant_id = Some(g.id);
+        ev.item = Some(g.item.display_name.clone());
+        ev.detail = Some(format!("changed={}", changed.join(",")));
+        self.audit.record(ev);
+        let _ = self.events.send(Event::GrantChanged {
+            grant_id: g.id,
+            status: g.status,
+        });
+        self.mirror(MirrorJob::Grant {
+            id: g.id,
+            cause: Cause::Updated,
+            ctx: Some("approver".to_owned()),
+            attempt: 0,
+        });
+        Response::GrantUpdated { grant: Box::new(g) }
     }
 }
