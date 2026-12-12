@@ -78,6 +78,8 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 | `inbox_discard{secret_id}` | approver | `ok` |
 | `placement_options{account?}` | approver | `placements{accounts[{account, folders, orgs, collections}]}`; collections: ALL collections of the organizations with `writable` and, when not writable, a `reason` (owners/admins also get collections that `/api/sync` does not list, merged from `/api/organizations/{id}/collections`); placing into a non-writable or unknown collection fails with an error that lists the writable ones |
 
+Bulk review (P2.13c) adds no request: clients (GUI bulk dialog, `sesa inbox place|discard --all|--filter`) call `inbox_place` / `inbox_discard` once per entry and strictly one after the other (the daemon serializes them with its operation lock; several field updates of one target item work in sequence, covered by a `sesad` test).
+
 Any request may be answered with `error{code, message}`. Pushed events: `new_approval_request`, `approval_resolved{outcome}`, `grant_changed`, `lock_state_changed`, `audit`, `inbox_changed` (P2.7a: entry added, placed or discarded; approvers refresh `inbox_list`).
 `item` (string) is an `ItemRefInput`, `mapping` (string) follows the mapping grammar below; the server parses and validates.
 

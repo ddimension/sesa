@@ -16,11 +16,19 @@ pub async fn run(ctx: &Ctx, c: InboxCmd) -> Res<u8> {
         InboxCmd::List => list(ctx).await,
         InboxCmd::Show { secret_id } => show(ctx, &secret_id).await,
         InboxCmd::Place(a) => place(ctx, *a).await,
-        InboxCmd::Discard { secret_id, yes } => discard(ctx, &secret_id, yes).await,
+        InboxCmd::Discard {
+            secret_id,
+            all,
+            filter,
+            yes,
+        } => match secret_id {
+            Some(id) => discard(ctx, &id, yes).await,
+            None => super::inbox_bulk::discard(ctx, all, filter.as_deref(), yes).await,
+        },
     }
 }
 
-fn parse_id(s: &str) -> Res<SecretId> {
+pub(super) fn parse_id(s: &str) -> Res<SecretId> {
     s.trim()
         .strip_prefix("secret:")
         .unwrap_or(s.trim())
@@ -36,6 +44,11 @@ pub fn what(e: &InboxEntry) -> String {
         (InboxKind::New, _, Some(p)) => format!("new item \"{}\" ({})", p.name, e.secret.selector),
         (InboxKind::New, _, None) => format!("new item \"{}\"", e.secret.item_name),
     }
+}
+
+/// Short name of a selector (`field:x` -> `x`).
+pub(super) fn selector_label(s: &str) -> &str {
+    s.strip_prefix("field:").unwrap_or(s)
 }
 
 fn find(entries: &[InboxEntry], id: SecretId) -> Res<&InboxEntry> {
@@ -212,8 +225,16 @@ pub fn needs_flags_error(e: &InboxEntry) -> CliError {
 }
 
 async fn place(ctx: &Ctx, a: InboxPlaceArgs) -> Res<u8> {
-    let id = parse_id(&a.secret_id)?;
     let flags = placement_from_args(&a)?;
+    let Some(id_arg) = a.secret_id.clone() else {
+        return super::inbox_bulk::place(ctx, a, flags).await;
+    };
+    if a.use_hints || a.dry_run {
+        return Err(CliError::err(
+            "--use-hints and --dry-run need --all or --filter",
+        ));
+    }
+    let id = parse_id(&id_arg)?;
     let c = ctx.approver().await?;
     let entries = c.inbox_list().await?;
     let e = find(&entries, id)?;
@@ -434,7 +455,7 @@ mod tests {
     #[test]
     fn placement_flags() {
         let a = InboxPlaceArgs {
-            secret_id: "x".into(),
+            secret_id: Some("x".into()),
             org: Some("Ops".into()),
             collection: vec!["Net".into()],
             name: Some("n".into()),
@@ -446,12 +467,12 @@ mod tests {
         assert_eq!(p.edits.name.as_deref(), Some("n"));
         assert_eq!(p.edits.set_fields.len(), 1);
         let none = InboxPlaceArgs {
-            secret_id: "x".into(),
+            secret_id: Some("x".into()),
             ..Default::default()
         };
         assert!(placement_from_args(&none).unwrap().is_none());
         let bad = InboxPlaceArgs {
-            secret_id: "x".into(),
+            secret_id: Some("x".into()),
             collection: vec!["c".into()],
             ..Default::default()
         };

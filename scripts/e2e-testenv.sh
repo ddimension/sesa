@@ -325,11 +325,11 @@ S1="$(grep '"id":10[,}]' "$W/mcp.out" | uuid_after 'secret_id')"; G1="$(grep '"i
 check "create_secret returns secret_id and grant_id" bash -c "[ -n '$S1' ] && [ -n '$G1' ]"
 check "inbox lists the entry" bash -c "'$SESA' inbox list | grep -q $N1"
 use_secret() { "$SESA" run --secret "$S1" --map E2E_PW --reason e2e -- sh -c 'echo len=${#E2E_PW}; echo pw=$E2E_PW' >"$W/s1.out" 2>"$W/s1.err"; }
-check "run --secret works at once, value masked, 24 chars" bash -c "$(declare -f use_secret); SESA='$SESA'; W='$W'; S1='$S1'; use_secret && grep -q 'len=24' '$W/s1.out' && grep -q 'concealed by sesa' '$W/s1.out'"
+check "run --secret works at once, value masked, 32 chars" bash -c "$(declare -f use_secret); SESA='$SESA'; W='$W'; S1='$S1'; use_secret && grep -q 'len=32' '$W/s1.out' && grep -q 'concealed by sesa' '$W/s1.out'"
 check "run --grant works" "$SESA" run --grant "$G1" --reason e2e -- true
 check "place into org sesa-test-org / collection agents" "$SESA" inbox place "$S1" --org sesa-test-org --collection agents
 check "after place: org item, secret line, no inbox field (SDK read-back)" sprobe org "$N1" "$S1" sesa-test-org agents
-check "after place: run --secret still works" bash -c "$(declare -f use_secret); SESA='$SESA'; W='$W'; S1='$S1'; use_secret && grep -q 'len=24' '$W/s1.out'"
+check "after place: run --secret still works" bash -c "$(declare -f use_secret); SESA='$SESA'; W='$W'; S1='$S1'; use_secret && grep -q 'len=32' '$W/s1.out'"
 check "after place: run --grant still works" "$SESA" run --grant "$G1" --reason e2e -- true
 
 # existing-item overwrite: create a personal target through the inbox, then overwrite its password
@@ -348,7 +348,17 @@ check "existing item: password history grew, secret line moved (SDK read-back)" 
 S4="$(uuid_after 'secret_id:' <"$W/d.out")"
 check "discard an inbox entry" "$SESA" inbox discard "$S4" --yes
 check "discarded entry is gone from the vault (SDK read-back)" sprobe gone "$N3" "$S4"
-check "mcp output has no generated value" bash -c "! grep -qE '\"text\":\"[^\"]*pw=[A-Za-z0-9]{24}' '$W/mcp.out'"
+# bulk placement (P2.13c): two inbox entries placed with ONE call (filter, sequential, --yes)
+NB1="e2e-bulk-a-$SUF"; NB2="e2e-bulk-b-$SUF"
+"$SESA" secret new --name "$NB1" --purpose "e2e bulk" >"$W/b1.out" 2>&1
+"$SESA" secret new --name "$NB2" --purpose "e2e bulk" >"$W/b2.out" 2>&1
+BS1="$(uuid_after 'secret_id:' <"$W/b1.out")"; BS2="$(uuid_after 'secret_id:' <"$W/b2.out")"
+check "bulk: two inbox entries created" bash -c "[ -n '$BS1' ] && [ -n '$BS2' ]"
+check "bulk: --dry-run lists both and changes nothing" bash -c "'$SESA' inbox place --filter agent=e2e-agent,kind=new --personal --dry-run | grep -q '$NB1' && '$SESA' inbox list | grep -q '$NB2'"
+check "bulk: without --yes and without a terminal the command refuses" bash -c "! '$SESA' inbox place --filter agent=e2e-agent,kind=new --personal </dev/null"
+check "bulk: one place --filter ... --yes call places both" bash -c "'$SESA' inbox place --filter agent=e2e-agent,kind=new --personal --yes | grep -q 'done, 0 failed'"
+check "bulk: both entries left the inbox" bash -c "! '$SESA' inbox list | grep -q -e '$NB1' -e '$NB2'"
+check "mcp output has no generated value" bash -c "! grep -qE '\"text\":\"[^\"]*pw=[A-Za-z0-9]{32}' '$W/mcp.out'"
 
 # 7d. agent search scope (P2.13): without a scope list_items fails; with a collection scope
 # (recursive) it lists the item placed above (metadata only, no values).

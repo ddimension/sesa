@@ -4,6 +4,7 @@
 # Usage: scripts/gui-screenshots.sh [LABEL]      (LABEL: output subfolder, default "after")
 # Env:   SCRATCH  output root (default ${TMPDIR:-/tmp}/sesa-gui-shots)
 #        SKIP_BUILD=1  reuse the previous mock build
+#        ONLY=PATTERN  only the views whose name contains PATTERN (e.g. ONLY=inbox-bulk)
 # Output: $SCRATCH/gui-shots/LABEL/*.png; exit code 1 if an overflow check fails.
 # Checks (ui/src/lib/layoutCheck.ts): an open modal must fit the viewport (90vh, no horizontal overflow); no page-level scroll, approve/deny and footer controls
 # inside the viewport (approval), main area inside the window (dashboard).
@@ -51,6 +52,7 @@ CHROME_FLAGS=(--headless=new --no-sandbox --disable-gpu --hide-scrollbars --virt
 # shot NAME W H QUERY
 shot() {
   local name="$1" w="$2" h="$3" q="$4"
+  if [ -n "${ONLY:-}" ] && [[ "$name" != *$ONLY* ]]; then return 0; fi
   h=$((h + CHROME_UI_H))   # headless Chrome reserves ~87px for its (invisible) UI; innerHeight == requested H
   "$CHROME" "${CHROME_FLAGS[@]}" --window-size="$w,$h" --screenshot="$OUT/$name.png" "$BASE?mock&$q" >/dev/null 2>&1 || true
   local dom res
@@ -87,6 +89,11 @@ for theme in light dark; do
     # place dialog collection picker (P2.7c): one writable collection among read-only ones, none writable
     shot "dash-inbox-place-single-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pl=single&theme=$theme"
     shot "dash-inbox-place-nowritable-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&place=1&pl=empty&theme=$theme"
+    # bulk review of the inbox (P2.13c): selection state, review table (highlighted rows), final report with a failure, bulk discard
+    shot "dash-inbox-selected-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,7,8&theme=$theme"
+    shot "dash-inbox-bulk-review-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&theme=$theme"
+    shot "dash-inbox-bulk-report-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,5,6,7,8,9&bulk=place&ack&autorun&bulkfail&theme=$theme"
+    shot "dash-inbox-bulk-discard-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&sel=1,2,4,7,8&bulk=discard&theme=$theme"
     shot "dash-version-banner-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&mismatch&theme=$theme"
     # quick unlock + login with device (P2.9): PIN prompt (also after a wrong PIN), polkit/fingerprint
     # prompt (refused), method choice, fingerprint phrase to confirm on the other device, failure

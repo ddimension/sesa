@@ -7,6 +7,7 @@ import type {
   InboxEntry,
   ListedItem,
   Placement,
+  PlacementHints,
   SecretOrigin,
   UriSpec,
 } from './types';
@@ -150,39 +151,59 @@ export function filterByName<T extends { name: string }>(list: T[], query: strin
  * options (account, organization, collections, folder by name or id; an unknown folder hint
  * offers creating it).
  */
-export function initialForm(entry: InboxEntry, all: AccountPlacements[]): PlaceForm {
-  const p = entry.proposal;
-  const hints = { ...(p?.hints ?? {}), ...(entry.hints ?? {}) };
+/** Placement hints of an entry: the entry's own hints win over those of the proposal. */
+export function hintsOf(entry: InboxEntry): PlacementHints {
+  return { ...(entry.proposal?.hints ?? {}), ...(entry.hints ?? {}) };
+}
+
+/** Account named by the hints, else the inbox account of the entry, else the first one. */
+function hintAccount(entry: InboxEntry, all: AccountPlacements[]): string {
+  const hints = hintsOf(entry);
   const accounts = all.map((a) => a.account);
-  const account =
+  return (
     accounts.find((a) => hints.account && lc(a) === lc(hints.account)) ??
     accounts.find((a) => a === entry.secret.account) ??
     accounts[0] ??
-    '';
+    ''
+  );
+}
+
+/** Organization and collections named by the hints (writable collections only); null without a match. */
+export function hintVault(hints: PlacementHints, opts: AccountPlacements | null): { vault: string; collections: string[] } | null {
+  if (!opts || !hints.org) return null;
+  const org = opts.orgs.find((o) => lc(o.name) === lc(hints.org!) || o.id === hints.org);
+  if (!org) return null;
+  const writable = writableCollections(opts, org.id);
+  let collections = (hints.collections ?? [])
+    .map((h) => writable.find((c) => lc(c.name) === lc(h) || c.id === h)?.id)
+    .filter((x): x is string => !!x);
+  if (collections.length === 0) collections = defaultCollections(opts, org.id);
+  return { vault: org.id, collections };
+}
+
+/** Folder named by the hints: an id, or `new:<name>` when it does not exist yet; null without a hint. */
+export function hintFolder(hints: PlacementHints, opts: AccountPlacements | null): string | null {
+  if (!opts || !hints.folder) return null;
+  const f = opts.folders.find((x) => lc(x.name) === lc(hints.folder!) || x.id === hints.folder);
+  return f ? f.id : NEW_FOLDER_PREFIX + hints.folder.trim();
+}
+
+/**
+ * Initial form of a new-item entry: proposal values, placement hints resolved against the
+ * options (account, organization, collections, folder by name or id; an unknown folder hint
+ * offers creating it).
+ */
+export function initialForm(entry: InboxEntry, all: AccountPlacements[]): PlaceForm {
+  const p = entry.proposal;
+  const hints = hintsOf(entry);
+  const account = hintAccount(entry, all);
   const opts = optionsFor(all, account);
-  let vault = PERSONAL;
-  let collections: string[] = [];
-  if (opts && hints.org) {
-    const org = opts.orgs.find((o) => lc(o.name) === lc(hints.org!) || o.id === hints.org);
-    if (org) {
-      vault = org.id;
-      const writable = writableCollections(opts, org.id);
-      collections = (hints.collections ?? [])
-        .map((h) => writable.find((c) => lc(c.name) === lc(h) || c.id === h)?.id)
-        .filter((x): x is string => !!x);
-      if (collections.length === 0) collections = defaultCollections(opts, org.id);
-    }
-  }
-  let folder = '';
-  if (opts && hints.folder) {
-    const f = opts.folders.find((x) => lc(x.name) === lc(hints.folder!) || x.id === hints.folder);
-    folder = f ? f.id : NEW_FOLDER_PREFIX + hints.folder.trim();
-  }
+  const v = hintVault(hints, opts);
   return {
     account,
-    vault,
-    collections,
-    folder,
+    vault: v?.vault ?? PERSONAL,
+    collections: v?.collections ?? [],
+    folder: hintFolder(hints, opts) ?? '',
     name: p?.name ?? entry.secret.item_name,
     username: p?.username ?? '',
     notes: p?.notes ?? '',
@@ -279,4 +300,250 @@ export function filterEntries(entries: InboxEntry[], query: string): InboxEntry[
       .toLowerCase()
       .includes(q),
   );
+}
+
+// --- bulk review (P2.13c) ---------------------------------------------------------------------
+
+/** Part of the placement form shared by the single and the bulk dialog. */
+export type PlacementFields = Pick<PlaceForm, 'account' | 'vault' | 'collections' | 'folder'>;
+
+export type ProjectOf = (e: InboxEntry) => string | null;
+
+export interface InboxFilters {
+  agent: string;
+  project: string;
+  origin: string;
+  kind: '' | 'new' | 'existing';
+}
+
+export const NO_FILTERS: InboxFilters = { agent: '', project: '', origin: '', kind: '' };
+export const NO_PROJECT = '(no project)';
+
+export function filtersActive(f: InboxFilters): boolean {
+  return !!(f.agent || f.project || f.origin || f.kind);
+}
+
+/** Search text plus the select filters (agent name, project root, origin, kind); all must match. */
+export function applyFilters(entries: InboxEntry[], query: string, f: InboxFilters, projectOf: ProjectOf): InboxEntry[] {
+  return filterEntries(entries, query).filter(
+    (e) =>
+      (!f.agent || e.agent_name === f.agent) &&
+      (!f.project || (projectOf(e) ?? '') === (f.project === NO_PROJECT ? '' : f.project)) &&
+      (!f.origin || (e.secret.origin ?? 'unknown') === f.origin) &&
+      (!f.kind || e.kind === f.kind),
+  );
+}
+
+/** Distinct values for the filter selects (sorted). */
+export function filterChoices(entries: InboxEntry[], projectOf: ProjectOf): { agents: string[]; projects: string[]; origins: string[] } {
+  const uniq = (xs: string[]) => [...new Set(xs)].sort((a, b) => a.localeCompare(b));
+  return {
+    agents: uniq(entries.map((e) => e.agent_name)),
+    projects: uniq(entries.map((e) => projectOf(e) ?? NO_PROJECT)),
+    origins: uniq(entries.map((e) => e.secret.origin ?? 'unknown')),
+  };
+}
+
+/** Last path segment of a project root (the full path goes into a tooltip). */
+export function projectLabel(p: string | null): string {
+  if (!p) return NO_PROJECT;
+  return p.replace(/\/+$/, '').split('/').pop() || p;
+}
+
+export interface EntryGroup {
+  /** Project root; '' for entries of agents without a project. */
+  key: string;
+  label: string;
+  entries: InboxEntry[];
+}
+
+/** Groups by project (sorted by name, the group without a project last). */
+export function groupByProject(entries: InboxEntry[], projectOf: ProjectOf): EntryGroup[] {
+  const m = new Map<string, InboxEntry[]>();
+  for (const e of entries) {
+    const k = projectOf(e) ?? '';
+    m.set(k, [...(m.get(k) ?? []), e]);
+  }
+  return [...m.entries()]
+    .map(([key, es]) => ({ key, label: projectLabel(key || null), entries: es }))
+    .sort((a, b) => (a.key === '' ? 1 : b.key === '' ? -1 : a.label.localeCompare(b.label)));
+}
+
+export const entryIds = (es: InboxEntry[]) => es.map((e) => e.secret.secret_id);
+
+export function toggleId(sel: Set<string>, id: string): Set<string> {
+  const n = new Set(sel);
+  if (!n.delete(id)) n.add(id);
+  return n;
+}
+
+export function setIds(sel: Set<string>, ids: string[], on: boolean): Set<string> {
+  const n = new Set(sel);
+  for (const id of ids) {
+    if (on) n.add(id);
+    else n.delete(id);
+  }
+  return n;
+}
+
+export function selectionState(ids: string[], sel: Set<string>): 'none' | 'some' | 'all' {
+  const k = ids.filter((i) => sel.has(i)).length;
+  return k === 0 ? 'none' : k === ids.length ? 'all' : 'some';
+}
+
+/** Drops ids that are no longer in the inbox (placed or discarded elsewhere). */
+export function pruneSelection(sel: Set<string>, entries: InboxEntry[]): Set<string> {
+  const have = new Set(entryIds(entries));
+  const n = new Set([...sel].filter((i) => have.has(i)));
+  return n.size === sel.size ? sel : n;
+}
+
+/** Name shown for an entry in lists and confirmations. */
+export function entryName(e: InboxEntry): string {
+  return e.kind === 'existing' ? (e.target ?? e.secret.item_name) : (e.proposal?.name ?? e.secret.item_name);
+}
+
+export interface ReviewRow {
+  id: string;
+  entry: InboxEntry;
+  /** Item name (editable for new items); the target item for existing ones. */
+  name: string;
+  /** Resolved target text (`account / vault / collections / folder`). */
+  target: string;
+  origin: OriginInfo;
+  /** Change text of an existing-item entry (`replaces ...` / `adds field ...`). */
+  change: string | null;
+  overwrite: boolean;
+  agentSupplied: boolean;
+  /** Overwrite or agent-supplied: needs an extra tick before placing. */
+  needsConfirm: boolean;
+  placement: Placement | null;
+  error: string | null;
+}
+
+export interface BulkInput {
+  common: PlacementFields;
+  /** Use the agents' proposals (hints) where present; the common placement only fills gaps. */
+  useProposals: boolean;
+  options: AccountPlacements[];
+  items: ListedItem[];
+  /** Edited item names of new entries (by secret id). */
+  names: Record<string, string>;
+}
+
+/** The form of a new entry in a bulk run: the common placement, overridden by the entry's hints when asked. */
+export function bulkForm(entry: InboxEntry, b: Pick<BulkInput, 'common' | 'useProposals' | 'options'>): PlaceForm {
+  const base = initialForm(entry, b.options);
+  let { account, vault, collections, folder } = { ...b.common, collections: [...b.common.collections] };
+  if (b.useProposals) {
+    const h = hintsOf(entry);
+    const hinted = b.options.find((a) => h.account && lc(a.account) === lc(h.account))?.account;
+    const acc = hinted ?? account;
+    const opts = optionsFor(b.options, acc);
+    const v = hintVault(h, opts);
+    const f = hintFolder(h, opts);
+    if (acc !== account && !v) {
+      vault = PERSONAL;
+      collections = [];
+    }
+    if (acc !== account && f === null) folder = '';
+    account = acc;
+    if (v) ({ vault, collections } = v);
+    if (f !== null) folder = f;
+  }
+  return { ...base, account, vault, collections, folder };
+}
+
+export function targetText(f: PlacementFields, options: AccountPlacements[]): string {
+  const o = optionsFor(options, f.account);
+  const parts = [f.account || '(no account)'];
+  if (f.vault === PERSONAL) parts.push('Personal');
+  else {
+    parts.push(o?.orgs.find((x) => x.id === f.vault)?.name ?? f.vault);
+    parts.push(f.collections.map((c) => o?.collections.find((x) => x.id === c)?.name ?? c).join(', ') || '(no collection)');
+  }
+  if (f.folder.startsWith(NEW_FOLDER_PREFIX)) parts.push(`new folder ${f.folder.slice(NEW_FOLDER_PREFIX.length).trim()}`);
+  else if (f.folder) parts.push(o?.folders.find((x) => x.id === f.folder)?.name ?? f.folder);
+  return parts.join(' / ');
+}
+
+/** One review row per entry (no values anywhere). */
+export function reviewRows(entries: InboxEntry[], b: BulkInput): ReviewRow[] {
+  return entries.map((e): ReviewRow => {
+    const id = e.secret.secret_id;
+    const origin = originInfo(e.secret.origin);
+    const agentSupplied = e.secret.origin === 'agent_supplied';
+    if (e.kind === 'existing') {
+      const target = findTargetItem(e, b.items);
+      const d = diffInfo(e, target);
+      const overwrite = d.kind === 'replace';
+      return {
+        id,
+        entry: e,
+        name: target?.item.name ?? e.target ?? e.secret.item_name,
+        target: target ? itemPath(target) : '(target item not available)',
+        origin,
+        change: d.text.replace(/ \(old value kept in password history\)$/, ''),
+        overwrite,
+        agentSupplied,
+        needsConfirm: overwrite || agentSupplied,
+        placement: {},
+        error: null,
+      };
+    }
+    const form = { ...bulkForm(e, b), name: (b.names[id] ?? e.proposal?.name ?? e.secret.item_name) };
+    const errs = validateForm(form, optionsFor(b.options, form.account));
+    return {
+      id,
+      entry: e,
+      name: form.name,
+      target: targetText(form, b.options),
+      origin,
+      change: null,
+      overwrite: false,
+      agentSupplied,
+      needsConfirm: agentSupplied,
+      placement: errs.size === 0 ? buildPlacement(e, form) : null,
+      error: errs.size === 0 ? null : [...errs.values()][0],
+    };
+  });
+}
+
+/** "Place N" is enabled when something is included, nothing included has an error and every highlighted row is ticked. */
+export function canPlace(rows: ReviewRow[], excluded: Set<string>, confirmed: Set<string>): boolean {
+  const inc = rows.filter((r) => !excluded.has(r.id));
+  return inc.length > 0 && inc.every((r) => !r.error && (!r.needsConfirm || confirmed.has(r.id)));
+}
+
+export interface BulkOutcome {
+  id: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+}
+
+/** Runs the rows one after the other (never in parallel: several fields of one item would clash on its revision). */
+export async function runSequential(
+  rows: { id: string; name: string }[],
+  fn: (id: string) => Promise<unknown>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<BulkOutcome[]> {
+  const out: BulkOutcome[] = [];
+  onProgress?.(0, rows.length);
+  for (const r of rows) {
+    try {
+      await fn(r.id);
+      out.push({ id: r.id, name: r.name, ok: true });
+    } catch (x) {
+      out.push({ id: r.id, name: r.name, ok: false, error: String(x).replace(/^Error: /, '') });
+    }
+    onProgress?.(out.length, rows.length);
+  }
+  return out;
+}
+
+/** `5 placed, 1 failed` (verb: placed / discarded). */
+export function bulkSummary(o: BulkOutcome[], verb = 'placed'): string {
+  const failed = o.filter((x) => !x.ok).length;
+  return `${o.length - failed} ${verb}, ${failed} failed`;
 }

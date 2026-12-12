@@ -2754,6 +2754,66 @@ async fn cli_secret_new_list_and_inbox_commands() {
     let o = env.out(&["inbox", "discard", &id2, "--yes"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(ap.inbox_list().await.unwrap().is_empty());
+
+    // bulk: two entries, filter, dry run, TTY rule, one call places both
+    for n in ["bulk a", "bulk b"] {
+        let o = env
+            .out(&[
+                "secret",
+                "new",
+                "--name",
+                n,
+                "--purpose",
+                "bulk",
+                "--token-file",
+                &t,
+            ])
+            .await;
+        assert!(o.status.success(), "{}", text(&o.stderr));
+    }
+    let o = env
+        .out(&[
+            "inbox",
+            "place",
+            "--filter",
+            "kind=new",
+            "--personal",
+            "--dry-run",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let t_out = text(&o.stdout);
+    assert!(
+        t_out.contains("bulk a") && t_out.contains("bulk b") && t_out.contains("nothing placed")
+    );
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
+    let o = env
+        .out(&["inbox", "place", "--filter", "kind=new", "--personal"])
+        .await;
+    assert!(!o.status.success(), "needs --yes without a terminal");
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
+    let o = env
+        .out(&["inbox", "place", "--filter", "kind=existing", "--yes"])
+        .await;
+    assert!(o.status.success() && text(&o.stdout).contains("no matching"));
+    let o = env
+        .out(&["inbox", "place", "--filter", "kind=new", "--yes"])
+        .await;
+    assert!(!o.status.success(), "no placement for new entries");
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
+    let o = env
+        .out(&[
+            "inbox",
+            "place",
+            "--filter",
+            "kind=new",
+            "--personal",
+            "--yes",
+        ])
+        .await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("2 done, 0 failed"));
+    assert!(ap.inbox_list().await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

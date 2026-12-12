@@ -1105,3 +1105,73 @@ async fn placement_options_list_all_collections_with_reasons() {
     };
     assert!(message.contains("network"), "{message}");
 }
+
+/// Bulk placement (P2.13c) places entry by entry: several field updates of the same target item
+/// one after the other all land, and a failing entry does not disturb the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn sequential_placement_into_one_item_and_partial_failure() {
+    let h = H::unlocked().await;
+    let b = h.factory.backend(&alice()).unwrap();
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let target = MockFactory::LOGIN_ID;
+
+    let mut sids = Vec::new();
+    for field in ["password", "field:api_token", "field:backup_key"] {
+        let r = create(
+            &mut agent,
+            SecretTarget::Existing {
+                item: LOGIN.into(),
+                field: field.into(),
+            },
+            gpw(),
+            None,
+            false,
+        )
+        .await;
+        sids.push(created(&r).0);
+    }
+    assert_eq!(inbox(&mut ap).await.len(), 3);
+
+    // a bogus id in the middle fails, the rest is placed
+    let order = [sids[0], SecretId::new(), sids[1], sids[2]];
+    let mut failed = 0;
+    for sid in order {
+        let r = ap
+            .call(Request::InboxPlace {
+                secret_id: sid,
+                placement: Placement::default(),
+            })
+            .await;
+        match r {
+            Response::Placed { item_id, .. } => assert_eq!(item_id, target),
+            other => {
+                assert!(is_error(&other, ErrorCode::NotFound), "{other:?}");
+                failed += 1;
+            }
+        }
+    }
+    assert_eq!(failed, 1);
+    assert!(inbox(&mut ap).await.is_empty());
+    assert_ne!(
+        stored(&b, target, &FieldSelector::Password),
+        secrets::PASSWORD
+    );
+    assert!(b.custom_value(target, "api_token").is_some());
+    assert!(b.custom_value(target, "backup_key").is_some());
+    let doc = SecretFieldDoc::parse(&b.custom_value(target, "sesa_secret_id").unwrap());
+    for sid in &sids {
+        assert!(doc.get(*sid).is_some(), "secret line of {sid} missing");
+    }
+    // placing an already placed entry fails with a conflict and changes nothing
+    let again = ap
+        .call(Request::InboxPlace {
+            secret_id: sids[0],
+            placement: Placement::default(),
+        })
+        .await;
+    assert!(
+        matches!(again, Response::Error { .. }),
+        "already placed: {again:?}"
+    );
+}

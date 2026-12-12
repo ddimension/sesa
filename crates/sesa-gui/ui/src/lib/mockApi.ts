@@ -48,6 +48,8 @@ const LONG_CMD =
   'psql "postgresql://analytics_reader@db-primary.warehouse.internal.example.invalid:5432/customer_analytics_production?sslmode=verify-full&sslrootcert=/etc/ssl/certs/internal-ca-bundle.pem&application_name=nightly-export-job" -c "COPY (SELECT id, email, created_at FROM customers WHERE created_at > now() - interval \'30 days\') TO STDOUT WITH CSV HEADER" --no-psqlrc --quiet --set=ON_ERROR_STOP=1';
 const CHAIN = Array.from({ length: 8 }, (_, i) => `${LONG_PATH}/stage-${i + 1}/wrapper-script-number-${i + 1}-with-an-extremely-long-name.sh`);
 const ANCHOR = `${CHAIN.join(' > ')}`;
+const PROJECT_B = '/home/someone-with-a-long-user-name/projects/network-automation';
+const PROJECT_C = '/home/someone-with-a-long-user-name/projects/hosting-portal';
 const PROJECT = '/home/someone-with-a-long-user-name/projects/customer-analytics-platform/services/ingestion-pipeline';
 
 function caller(remote = false): CallerContext {
@@ -260,7 +262,7 @@ const AGENTS: AgentInfo[] = Array.from({ length: 5 }, (_, i) => ({
   created_at: '2026-12-01T12:00:00Z',
   bindings: { cwd_prefix: PROJECT, anchor_exe: CHAIN[0], host: null },
   auth: i % 2 ? 'bearer' : 'ed25519',
-  project: i % 2 ? null : PROJECT,
+  project: [PROJECT, PROJECT_B, PROJECT, PROJECT_C, null][i],
   agent_type: 'claude-code',
   scope:
     i === 0
@@ -417,6 +419,38 @@ const INBOX_ENTRIES = (): InboxEntry[] => [
     target: 'Core switch / api_token',
     target_item: 'vw://vault.example.invalid/work/personal/sw-1',
     target_field: 'field:api_token',
+  },
+  {
+    secret: sec(6, 'password', 'generated', 'Staging database password', 'Fresh password for the staging database after the restore.'),
+    kind: 'new',
+    agent_id: AGENTS[0].id,
+    agent_name: AGENTS[0].display_name,
+    hints: { org: 'Infra Team', collections: ['Firewalls'] },
+    proposal: { name: 'Staging database password', kind: 'login', username: 'staging', uris: [], hints: { org: 'Infra Team', collections: ['Firewalls'] } },
+  },
+  {
+    secret: { ...sec(7, 'password', 'agent_supplied', 'Core switch / password', 'The vendor reset the admin password; the agent typed the new one.'), item_id: 'sw-1' },
+    kind: 'existing',
+    agent_id: AGENTS[1].id,
+    agent_name: AGENTS[1].display_name,
+    target: 'Core switch / password',
+    target_item: 'vw://vault.example.invalid/work/personal/sw-1',
+    target_field: 'password',
+  },
+  {
+    secret: sec(8, 'password', 'agent_supplied', 'Domain registrar login', 'Registrar password supplied by the agent from the onboarding mail.'),
+    kind: 'new',
+    agent_id: AGENTS[3].id,
+    agent_name: AGENTS[3].display_name,
+    proposal: { name: 'Domain registrar login', kind: 'login', username: 'hostmaster@example.invalid', uris: [{ uri: 'https://registrar.example.invalid' }] },
+  },
+  {
+    secret: sec(9, 'field:api_key', 'captured', 'Monitoring API key', 'API key printed by the monitoring setup script.'),
+    kind: 'new',
+    agent_id: AGENTS[4].id,
+    agent_name: AGENTS[4].display_name,
+    hints: { account: 'work', org: 'Work Org', collections: ['Shared logins'], folder: 'Work logins' },
+    proposal: { name: 'Monitoring API key', kind: 'login', uris: [], hints: { account: 'work', org: 'Work Org', collections: ['Shared logins'], folder: 'Work logins' } },
   },
 ];
 const PLACEMENTS: AccountPlacements[] = [
@@ -605,6 +639,7 @@ export class MockApi implements Api {
   };
   // `?placeerror` makes every placement fail (server error shown inline).
   inboxPlace = async (secretId: string, placement: Placement): Promise<PlacedItem> => {
+    if (this.q.has('bulkfail') && secretId.endsWith('8')) throw new Error('conflict: the target folder was deleted in the meantime');
     if (this.q.has('placeerror')) throw new Error('conflict: collection "Switches" is no longer writable for this account');
     const e = this.inbox.find((x) => x.secret.secret_id === secretId);
     if (!e) throw new Error('unknown_secret: no inbox entry with this id');

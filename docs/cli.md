@@ -63,7 +63,24 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `server ...`, `account ...` | configuration |
 | `inbox list`, `inbox show <secret-id>` | inbox of agent-created secrets: entries with agent, what, origin (`generated`, `captured`, `agent-supplied (seen by model)`), purpose, proposal (name, username, URIs, custom fields) and placement hints; never values |
 | `inbox place <secret-id> [--account A] [--org O] [--collection C]... [--folder F [--create-folder]] [--personal] [--name N] [--username U] [--notes T] [--uri URL[=MATCH]]... [--field NAME=VALUE]...` | place an entry: new item into a vault (`--personal`, or an organization with at least one collection you can write to), optional folder, edits of the proposal; an entry for an existing item writes the field into that item (the old password goes to the password history) and needs no flags. Without any flag on a terminal an interactive picker (account, vault, collections, folder, name; prefilled from the agent's hints) is used; without a terminal and without flags the command fails and prints the proposal and hints |
+| `inbox place (--all \| --filter F) [--account A] [--org O] [--collection C]... [--folder F [--create-folder]] [--personal] [--use-hints] [--dry-run] [--yes]` | bulk place ([below](#bulk-review-of-the-inbox)) |
+| `inbox discard (--all \| --filter F) [--yes]` | bulk discard ([below](#bulk-review-of-the-inbox)) |
 | `inbox discard <secret-id> [--yes]` | permanently delete the inbox cipher and revoke its grants (asks for confirmation unless `--yes`; without a terminal `--yes` is required) |
+
+#### Bulk review of the inbox
+
+`sesa inbox place` and `sesa inbox discard` take `--all` or `--filter KEY=VALUE,...` instead of a secret id. Filter keys (all optional, all must match): `agent` (name, case-insensitive, or id), `project` (substring of the agent's project root), `origin` (`generated`, `captured`, `agent-supplied`, `imported-file`, `stdin`), `kind` (`new` or `existing`). Entries are processed one by one (sequentially, so several fields of the same item never clash); the daemon API stays per entry.
+
+- **Placement** of new entries: the flags `--account`, `--org`, `--collection` (repeatable, needs `--org`), `--folder [--create-folder]` or `--personal` apply to all of them. With `--use-hints` each entry's own placement hints (account, organization + collections, folder) win where present and the flags only fill gaps. A new entry without any placement (no flag, no hint) is an error and nothing is placed. Entries for existing items need no placement. The per-entry edits (`--name`, `--username`, `--notes`, `--uri`, `--field`) are refused in bulk mode.
+- **`--dry-run`** prints the review table (marker, secret id, agent, origin, name, change, target; never values; `!` = overwrite or agent-supplied, `x` = no usable placement) and changes nothing.
+- **Confirmation:** on a terminal the table is shown once, overwrites ("OVERWRITES: replaces `x`") and agent-supplied entries are listed explicitly, then one yes/no question. Without a terminal `--yes` is required (error otherwise); `--yes` skips the question.
+- **Result:** one line per entry, then `N done, M failed` with the reason of each failure; exit code 1 if any entry failed (the others stay placed). `--json` prints `{"results": [...], "failed": N}` (or the review rows for `--dry-run`).
+
+```
+sesa inbox place --filter agent=claude-code,kind=new --org Ops --collection Network --dry-run
+sesa inbox place --filter origin=generated --use-hints --personal --yes
+sesa inbox discard --filter project=old-experiment --yes
+```
 
 ### Search scope of agents
 

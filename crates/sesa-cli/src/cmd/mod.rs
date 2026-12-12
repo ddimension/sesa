@@ -5,6 +5,7 @@ mod approve;
 mod approver;
 mod daemon_cmd;
 mod inbox;
+mod inbox_bulk;
 mod pick;
 mod profile_cmd;
 mod secret;

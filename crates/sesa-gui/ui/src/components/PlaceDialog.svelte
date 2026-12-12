@@ -6,11 +6,8 @@
   import type { Api } from '../lib/api';
   import { clean } from '../lib/format';
   import {
-    NEW_FOLDER_PREFIX,
-    PERSONAL,
     buildPlacement,
     diffInfo,
-    filterByName,
     findTargetItem,
     initialForm,
     itemPath,
@@ -18,12 +15,11 @@
     optionsFor,
     selectorLabel,
     validateForm,
-    defaultCollections,
-    orgCollections,
     type PlaceForm,
   } from '../lib/inbox';
   import type { AccountPlacements, InboxEntry, ListedItem } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import PlacementPicker from './PlacementPicker.svelte';
 
   let {
     api,
@@ -42,24 +38,16 @@
   let target = $state<ListedItem | null>(null);
   let form = $state<PlaceForm>(initialForm(e, []));
   const fieldCount = e.proposal?.fields?.length ?? 0;
-  let collQuery = $state('');
-  let folderQuery = $state('');
   let confirmReplace = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
   let askDiscard = $state(false);
 
   const opts = $derived(optionsFor(options, form.account));
-  const colls = $derived(orgCollections(opts, form.vault));
-  const writableCount = $derived(colls.filter((c) => c.writable).length);
-  const shownColls = $derived(filterByName(colls, collQuery));
-  const folders = $derived(opts?.folders ?? []);
-  const shownFolders = $derived(filterByName(folders, folderQuery));
   const errs = $derived(isNew ? validateForm(form, opts) : new Map<string, string>());
   const diff = $derived(isNew ? null : diffInfo(e, target));
   const needsConfirm = $derived(diff?.kind === 'replace');
   const canSave = $derived(!loading && !busy && !loadError && (isNew ? errs.size === 0 && options.length > 0 : !needsConfirm || confirmReplace));
-  const newFolderName = $derived(form.folder.startsWith(NEW_FOLDER_PREFIX) ? form.folder.slice(NEW_FOLDER_PREFIX.length) : null);
 
   void (async () => {
     try {
@@ -76,20 +64,6 @@
     }
   })();
 
-  function setAccount(a: string) {
-    form.account = a;
-    form.vault = PERSONAL;
-    form.collections = [];
-    form.folder = '';
-  }
-  function setVault(v: string) {
-    form.vault = v;
-    form.collections = defaultCollections(opts, v);
-    collQuery = '';
-  }
-  function toggleColl(id: string) {
-    form.collections = form.collections.includes(id) ? form.collections.filter((x) => x !== id) : [...form.collections, id];
-  }
   function addField() {
     form.fields.push({ name: '', value: '', kind: 'text' });
   }
@@ -159,52 +133,7 @@
     {:else if options.length === 0}
       <p class="banner warn" role="status">No unlocked account. Unlock an account under Servers &amp; Accounts, then try again.</p>
     {:else}
-      <div class="field">
-        <label for="pl-acc">Account</label>
-        <select id="pl-acc" value={form.account} onchange={(ev) => setAccount(ev.currentTarget.value)}>
-          {#each options as o (o.account)}<option value={o.account}>{o.account}</option>{/each}
-        </select>
-        {#if errs.get('account')}<span class="err" role="alert">{errs.get('account')}</span>{/if}
-      </div>
-      <div class="field">
-        <label for="pl-vault">Vault</label>
-        <select id="pl-vault" value={form.vault} onchange={(ev) => setVault(ev.currentTarget.value)}>
-          <option value={PERSONAL}>Personal</option>
-          {#each opts?.orgs ?? [] as o (o.id)}<option value={o.id}>Organization: {o.name}</option>{/each}
-        </select>
-        {#if errs.get('vault')}<span class="err" role="alert">{errs.get('vault')}</span>{/if}
-      </div>
-      {#if form.vault !== PERSONAL}
-        <div class="field">
-          <span class="lbl" id="pl-coll-l">Collections <span class="muted">(required; read-only ones are disabled)</span></span>
-          {#if colls.length > 0 && writableCount === 0}
-            <p class="banner warn" role="status">None of the collections in this organization is writable for you. Pick another vault or ask an organization admin for write access.</p>
-          {/if}
-          {#if colls.length > 0}<input type="search" aria-label="Search collections" placeholder="Search collections…" bind:value={collQuery} />{/if}
-          <div class="list" role="group" aria-labelledby="pl-coll-l">
-            {#each shownColls as c (c.id)}
-              <label class="check" class:disabled={!c.writable} title={c.writable ? '' : (c.reason ?? 'read-only')}>
-                <input type="checkbox" disabled={!c.writable} checked={form.collections.includes(c.id)} onchange={() => toggleColl(c.id)} />
-                <span class="cname">{c.name}{#if !c.writable}{" "}<span class="muted">(not writable: {c.reason ?? 'read-only'})</span>{/if}</span>
-              </label>
-            {:else}
-              <span class="muted">{colls.length === 0 ? 'There are no collections in this organization you can write to.' : 'Nothing matches.'}</span>
-            {/each}
-          </div>
-          {#if errs.get('collections')}<span class="err" role="alert">{errs.get('collections')}</span>{/if}
-        </div>
-      {/if}
-      <div class="field">
-        <label for="pl-folder">Folder</label>
-        {#if folders.length > 5}<input type="search" aria-label="Search folders" placeholder="Search folders…" bind:value={folderQuery} />{/if}
-        <select id="pl-folder" bind:value={form.folder}>
-          <option value="">(no folder)</option>
-          {#if newFolderName !== null}<option value={form.folder}>Create folder “{newFolderName.trim()}”</option>{/if}
-          {#each shownFolders as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
-          {#each folders.filter((f) => f.id === form.folder && !shownFolders.includes(f)) as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
-        </select>
-        {#if errs.get('folder')}<span class="err" role="alert">{errs.get('folder')}</span>{/if}
-      </div>
+      <PlacementPicker {options} bind:form errs={errs} />
 
       <hr />
       <div class="field">
@@ -277,13 +206,11 @@
   .info dt { color: var(--muted); }
   .info dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .warnText { color: var(--warn); }
-  .field input[type='text'], .field select, .field textarea, .field input[type='search'] { width: 100%; }
+  .field input[type='text'], .field textarea { width: 100%; }
   textarea { padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); resize: vertical; min-width: 0; }
   .lbl { font-weight: 500; }
-  .list { border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; max-height: 9rem; overflow: auto; display: grid; gap: .15rem; }
   .check { display: flex; gap: .5rem; align-items: flex-start; }
   .check input { margin-top: .2rem; }
-  .cname { min-width: 0; overflow-wrap: anywhere; }
   .check.warn { background: var(--warn-bg); color: var(--warn); padding: .35rem .6rem; border-radius: 6px; margin-top: .4rem; }
   hr { border: 0; border-top: 1px solid var(--border); margin: .5rem 0 .75rem; }
   .frow { display: flex; gap: .4rem; align-items: center; min-width: 0; }

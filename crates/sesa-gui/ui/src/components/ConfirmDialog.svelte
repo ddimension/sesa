@@ -4,15 +4,21 @@
     message,
     confirmLabel = 'Confirm',
     danger = true,
+    items = [],
     onconfirm,
     oncancel,
-  }: { title: string; message: string; confirmLabel?: string; danger?: boolean; onconfirm: () => void; oncancel: () => void } = $props();
+  }: { title: string; message: string; confirmLabel?: string; danger?: boolean; items?: string[]; onconfirm: () => void; oncancel: () => void } = $props();
 </script>
 
 <div class="overlay" role="presentation">
   <div class="modal" role="alertdialog" aria-modal="true" aria-label={title} tabindex="-1" onkeydown={(e) => e.key === 'Escape' && oncancel()}>
     <h2>{title}</h2>
     <p>{message}</p>
+    {#if items.length > 0}
+      <ul class="names" aria-label="Affected entries">
+        {#each items as n, i (i)}<li>{n}</li>{/each}
+      </ul>
+    {/if}
     <div class="actions">
       <!-- svelte-ignore a11y_autofocus -->
       <button autofocus onclick={oncancel}>Cancel</button>
@@ -20,3 +26,8 @@
     </div>
   </div>
 </div>
+
+<style>
+  .names { margin: 0 0 .5rem; padding: .3rem .5rem .3rem 1.5rem; max-height: 10rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .names li { overflow-wrap: anywhere; }
+</style>

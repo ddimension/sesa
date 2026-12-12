@@ -3,26 +3,73 @@
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
   import { clean, ts } from '../lib/format';
-  import { filterEntries, originInfo, selectorLabel } from '../lib/inbox';
+  import {
+    NO_FILTERS,
+    applyFilters,
+    bulkSummary,
+    entryIds,
+    entryName,
+    filterChoices,
+    filtersActive,
+    groupByProject,
+    originInfo,
+    projectLabel,
+    pruneSelection,
+    runSequential,
+    selectionState,
+    selectorLabel,
+    setIds,
+    toggleId,
+    type InboxFilters,
+  } from '../lib/inbox';
   import type { AgentInfo, InboxEntry } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import BulkPlaceDialog from './BulkPlaceDialog.svelte';
   import PlaceDialog from './PlaceDialog.svelte';
 
   let { api, store }: { api: Api; store: Store } = $props();
 
   let agents = $state<AgentInfo[]>([]);
   let query = $state('');
+  let filters = $state<InboxFilters>({ ...NO_FILTERS });
+  let grouped = $state(true);
+  let collapsed = $state(new Set<string>());
+  let selected = $state(new Set<string>());
   let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
   let placing = $state<string | null>(null);
   let toDiscard = $state<InboxEntry | null>(null);
-  const shown = $derived(filterEntries(store.inbox, query));
+  let bulk = $state<'place' | 'discard' | null>(null);
+  const project = (e: InboxEntry) => agents.find((a) => a.id === e.agent_id)?.project ?? null;
+  const shown = $derived(applyFilters(store.inbox, query, filters, project));
+  const groups = $derived(groupByProject(shown, project));
+  const choices = $derived(filterChoices(store.inbox, project));
+  const shownIds = $derived(entryIds(shown));
+  const shownState = $derived(selectionState(shownIds, selected));
+  const chosen = $derived(store.inbox.filter((e) => selected.has(e.secret.secret_id)));
+  const hidden = $derived(chosen.filter((e) => !shownIds.includes(e.secret.secret_id)).length);
   const placeEntry = $derived(store.inbox.find((x) => x.secret.secret_id === placing) ?? null);
 
-  // Screenshot harness: `?mock&place=<n>` opens the place dialog of the n-th entry.
+  // Entries placed or discarded elsewhere leave the selection.
+  $effect(() => {
+    const p = pruneSelection(selected, store.inbox);
+    if (p !== selected) selected = p;
+  });
+
+  // Screenshot harness: `?mock&place=<n>` opens the place dialog of the n-th entry;
+  // `&sel=1,2,4` selects entries and `&bulk=place|discard` opens the bulk dialog.
   const q = new URLSearchParams(location.search);
   const pre = q.has('mock') ? Number(q.get('place')) : NaN;
+  const preSel = q.has('mock') ? (q.get('sel') ?? '').split(',').map(Number).filter((n) => n > 0) : [];
+  const preBulk = q.has('mock') ? q.get('bulk') : null;
+  let preDone = false;
   $effect(() => {
     if (!Number.isNaN(pre) && placing === null && store.inbox[pre - 1]) placing = store.inbox[pre - 1].secret.secret_id;
+    if (!preDone && preSel.length > 0 && store.inbox.length > 0) {
+      preDone = true;
+      selected = new Set(preSel.map((n) => store.inbox[n - 1]?.secret.secret_id).filter((x): x is string => !!x));
+      if (preBulk === 'place' || preBulk === 'discard') bulk = preBulk;
+    }
   });
 
   onMount(() => {
@@ -30,7 +77,6 @@
     api.listAgents().then((a) => (agents = a)).catch(() => {});
   });
 
-  const project = (e: InboxEntry) => agents.find((a) => a.id === e.agent_id)?.project ?? null;
   function created(e: InboxEntry): string {
     const [t] = (e.secret.created ?? '').split(' by ');
     return t ? ts(t) : '';
@@ -38,6 +84,23 @@
   async function done() {
     placing = null;
     await store.loadInbox();
+  }
+  async function bulkDone(failed: string[]) {
+    bulk = null;
+    selected = new Set(failed);
+    await store.loadInbox();
+  }
+  async function bulkDiscard() {
+    bulk = null;
+    const todo = chosen.map((e) => ({ id: e.secret.secret_id, name: entryName(e) }));
+    const out = await runSequential(todo, (id) => api.inboxDiscard(id));
+    const bad = out.filter((o) => !o.ok);
+    selected = new Set(bad.map((o) => o.id));
+    notice = bulkSummary(out, 'discarded') + (bad.length ? ` (${[...new Set(bad.map((o) => o.error))].join('; ')})` : '');
+    await store.loadInbox();
+  }
+  function toggleGroup(key: string) {
+    collapsed = toggleId(collapsed, key);
   }
   async function discard() {
     const e = toDiscard;
@@ -74,34 +137,89 @@
 {:else}
   <div class="toolbar">
     <input type="search" placeholder="Search agent, purpose, item, origin…" aria-label="Search inbox" bind:value={query} />
+    <select aria-label="Filter by agent" bind:value={filters.agent}>
+      <option value="">All agents</option>
+      {#each choices.agents as a (a)}<option value={a}>{clean(a)}</option>{/each}
+    </select>
+    <select aria-label="Filter by project" bind:value={filters.project}>
+      <option value="">All projects</option>
+      {#each choices.projects as p (p)}<option value={p}>{p === '(no project)' ? p : projectLabel(p)}</option>{/each}
+    </select>
+    <select aria-label="Filter by origin" bind:value={filters.origin}>
+      <option value="">All origins</option>
+      {#each choices.origins as o (o)}<option value={o}>{originInfo(o === 'unknown' ? null : (o as never)).label}</option>{/each}
+    </select>
+    <select aria-label="Filter by kind" bind:value={filters.kind}>
+      <option value="">New and existing</option>
+      <option value="new">New items</option>
+      <option value="existing">Existing items</option>
+    </select>
+    {#if filtersActive(filters) || query}
+      <button class="small" onclick={() => { filters = { ...NO_FILTERS }; query = ''; }}>Clear filters</button>
+    {/if}
+    <label class="check"><input type="checkbox" bind:checked={grouped} /> Group by project</label>
     <span class="muted">{shown.length} of {store.inbox.length}</span>
   </div>
+  <div class="selbar" class:active={chosen.length > 0} role="region" aria-label="Selection">
+    <button class="small" onclick={() => (selected = setIds(selected, shownIds, true))} disabled={shown.length === 0}>Select all filtered ({shown.length})</button>
+    <button class="small" onclick={() => (selected = new Set(entryIds(store.inbox)))}>Select all ({store.inbox.length})</button>
+    {#if chosen.length > 0}
+      <strong class="count">{chosen.length} selected{#if hidden > 0} <span class="muted">({hidden} hidden by filters)</span>{/if}</strong>
+      <button class="small" onclick={() => (selected = new Set())}>Clear selection</button>
+      <span class="grow"></span>
+      <button class="small primary" onclick={() => (bulk = 'place')}>Place…</button>
+      <button class="small danger" onclick={() => (bulk = 'discard')}>Discard…</button>
+    {/if}
+  </div>
+  {#if notice}<p class="banner warn" role="status">{notice} <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
   <div class="scroll">
-    <table class="data fixed" style="min-width: 62rem">
+    <table class="data fixed" style="min-width: 64rem">
       <colgroup>
-        <col style="width: 11rem" /><col /><col style="width: 15rem" /><col style="width: 9.5rem" /><col style="width: 9.5rem" /><col style="width: 11.5rem" />
+        <col style="width: 2.25rem" /><col style="width: 11rem" /><col /><col style="width: 15rem" /><col style="width: 9.5rem" /><col style="width: 9.5rem" /><col style="width: 11.5rem" />
       </colgroup>
       <thead>
-        <tr><th>Agent</th><th>Purpose</th><th>Target</th><th>Origin</th><th>Created</th><th class="act"></th></tr>
+        <tr>
+          <th class="sel"><input type="checkbox" aria-label="Select all filtered entries" checked={shownState === 'all'} indeterminate={shownState === 'some'} disabled={shown.length === 0} onchange={(ev) => (selected = setIds(selected, shownIds, ev.currentTarget.checked))} /></th>
+          <th>Agent</th><th>Purpose</th><th>Target</th><th>Origin</th><th>Created</th><th class="act"></th>
+        </tr>
       </thead>
       <tbody>
-        {#each shown as e (e.secret.secret_id)}
-          {@const o = originInfo(e.secret.origin)}
-          <tr class="clickable" onclick={() => (placing = e.secret.secret_id)}>
-            <td class="cut"><div title={clean(e.agent_name)}>{clean(e.agent_name)}</div>{#if project(e)}<div class="mono muted" title={clean(project(e))}>{clean(project(e))}</div>{/if}</td>
-            <td><div class="clamp2" title={clean(e.secret.purpose)}>{clean(e.secret.purpose) || '-'}</div></td>
-            <td class="cut">
-              <div><span class="pill {e.kind === 'new' ? 'ok' : 'warn'}">{e.kind === 'new' ? 'new item' : 'existing item'}</span></div>
-              <div title={clean(e.kind === 'new' ? e.proposal?.name : e.target)}>{clean(e.kind === 'new' ? (e.proposal?.name ?? e.secret.item_name) : (e.target ?? ''))}</div>
-              <div class="mono muted">{e.kind === 'new' ? selectorLabel(e.secret.selector) : `field ${selectorLabel(e.target_field ?? e.secret.selector)}`}{#if e.kind === 'new' && e.proposal?.fields?.length}{' · +'}{e.proposal.fields.length} field{e.proposal.fields.length === 1 ? '' : 's'}{/if}</div>
-            </td>
-            <td><span class="pill {o.tone}" title={o.hint}>{o.label}</span>{#if o.tone === 'warn'}<div class="warnText" title={o.hint}>was in model context</div>{/if}</td>
-            <td class="cut" title={created(e)}>{created(e)}</td>
-            <td class="act">
-              <button class="small primary" onclick={(ev) => { ev.stopPropagation(); placing = e.secret.secret_id; }}>Review…</button>
-              <button class="small danger" onclick={(ev) => { ev.stopPropagation(); toDiscard = e; }}>Discard</button>
-            </td>
-          </tr>
+        {#each groups as g (g.key)}
+          {#if grouped}
+            {@const gids = entryIds(g.entries)}
+            {@const gs = selectionState(gids, selected)}
+            <tr class="grp">
+              <td class="sel"><input type="checkbox" aria-label="Select project {g.label}" checked={gs === 'all'} indeterminate={gs === 'some'} onchange={(ev) => (selected = setIds(selected, gids, ev.currentTarget.checked))} /></td>
+              <td colspan="6">
+                <button class="twist" aria-expanded={!collapsed.has(g.key)} onclick={() => toggleGroup(g.key)}>{collapsed.has(g.key) ? '▸' : '▾'}</button>
+                <strong title={g.key || 'Agents without a project'}>{g.label}</strong>
+                <span class="muted">{g.entries.length} {g.entries.length === 1 ? 'entry' : 'entries'}</span>
+              </td>
+            </tr>
+          {/if}
+          {#if !grouped || !collapsed.has(g.key)}
+            {#each g.entries as e (e.secret.secret_id)}
+              {@const o = originInfo(e.secret.origin)}
+              <tr class="clickable" class:picked={selected.has(e.secret.secret_id)} onclick={() => (placing = e.secret.secret_id)}>
+                <td class="sel" onclick={(ev) => ev.stopPropagation()}><input type="checkbox" aria-label="Select {clean(entryName(e))}" checked={selected.has(e.secret.secret_id)} onchange={() => (selected = toggleId(selected, e.secret.secret_id))} /></td>
+                <td class="cut"><div title={clean(e.agent_name)}>{clean(e.agent_name)}</div>{#if project(e) && !grouped}<div class="mono muted" title={clean(project(e))}>{clean(project(e))}</div>{/if}</td>
+                <td><div class="clamp2" title={clean(e.secret.purpose)}>{clean(e.secret.purpose) || '-'}</div></td>
+                <td class="cut">
+                  <div><span class="pill {e.kind === 'new' ? 'ok' : 'warn'}">{e.kind === 'new' ? 'new item' : 'existing item'}</span></div>
+                  <div title={clean(e.kind === 'new' ? e.proposal?.name : e.target)}>{clean(e.kind === 'new' ? (e.proposal?.name ?? e.secret.item_name) : (e.target ?? ''))}</div>
+                  <div class="mono muted">{e.kind === 'new' ? selectorLabel(e.secret.selector) : `field ${selectorLabel(e.target_field ?? e.secret.selector)}`}{#if e.kind === 'new' && e.proposal?.fields?.length}{' · +'}{e.proposal.fields.length} field{e.proposal.fields.length === 1 ? '' : 's'}{/if}</div>
+                </td>
+                <td><span class="pill {o.tone}" title={o.hint}>{o.label}</span>{#if o.tone === 'warn'}<div class="warnText" title={o.hint}>was in model context</div>{/if}</td>
+                <td class="cut" title={created(e)}>{created(e)}</td>
+                <td class="act">
+                  <button class="small primary" onclick={(ev) => { ev.stopPropagation(); placing = e.secret.secret_id; }}>Review…</button>
+                  <button class="small danger" onclick={(ev) => { ev.stopPropagation(); toDiscard = e; }}>Discard</button>
+                </td>
+              </tr>
+            {/each}
+          {/if}
+        {:else}
+          <tr><td colspan="7" class="muted">No entry matches the search and filters.</td></tr>
         {/each}
       </tbody>
     </table>
@@ -110,6 +228,19 @@
 
 {#if placeEntry}
   <PlaceDialog {api} entry={placeEntry} onclose={() => (placing = null)} ondone={done} />
+{/if}
+{#if bulk === 'place' && chosen.length > 0}
+  <BulkPlaceDialog {api} entries={chosen} onclose={() => (bulk = null)} ondone={bulkDone} />
+{/if}
+{#if bulk === 'discard' && chosen.length > 0}
+  <ConfirmDialog
+    title="Discard {chosen.length} inbox {chosen.length === 1 ? 'entry' : 'entries'}"
+    message="Discard {chosen.length} selected {chosen.length === 1 ? 'entry' : 'entries'}? The staged values are deleted permanently and the agents' grants for them are revoked. This cannot be undone."
+    items={chosen.map((e) => clean(entryName(e)))}
+    confirmLabel="Discard {chosen.length} permanently"
+    onconfirm={bulkDiscard}
+    oncancel={() => (bulk = null)}
+  />
 {/if}
 {#if toDiscard}
   <ConfirmDialog
@@ -126,5 +257,14 @@
   tr.clickable:hover td { background: var(--bg); }
   .warnText { color: var(--warn); font-size: .8rem; }
   .empty p { margin: .3rem 0 0; }
-  .toolbar input[type='search'] { max-width: 24rem; }
+  .toolbar input[type='search'] { max-width: 18rem; }
+  .toolbar select { max-width: 11rem; }
+  .check { display: inline-flex; gap: .35rem; align-items: center; white-space: nowrap; }
+  .selbar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-bottom: .5rem; padding: .3rem .5rem; border: 1px solid var(--border); border-radius: 6px; }
+  .selbar.active { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-color: var(--accent); }
+  .grow { flex: 1 1 auto; }
+  th.sel, td.sel { width: 2.25rem; text-align: center; padding-left: .25rem; padding-right: .25rem; }
+  tr.picked td { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+  tr.grp td { background: var(--panel); border-bottom: 1px solid var(--border); }
+  .twist { border: 0; background: transparent; padding: 0 .35rem; }
 </style>

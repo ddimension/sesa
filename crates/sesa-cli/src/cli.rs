@@ -333,9 +333,17 @@ pub enum InboxCmd {
     /// Place an entry into the vault (new item: choose vault/org/collections/folder;
     /// existing target: write the field)
     Place(Box<InboxPlaceArgs>),
-    /// Permanently delete an entry and revoke its grants
+    /// Permanently delete an entry (or, with --all/--filter, several) and revoke its grants
     Discard {
-        secret_id: String,
+        #[arg(required_unless_present_any = ["all", "filter"], conflicts_with_all = ["all", "filter"])]
+        secret_id: Option<String>,
+        /// Bulk: every inbox entry
+        #[arg(long, conflicts_with = "filter")]
+        all: bool,
+        /// Bulk: entries matching `agent=..,project=..,origin=..,kind=new|existing` (all keys
+        /// optional, all must match)
+        #[arg(long, value_name = "KEY=VALUE,...")]
+        filter: Option<String>,
         /// Do not ask for confirmation
         #[arg(long)]
         yes: bool,
@@ -344,7 +352,24 @@ pub enum InboxCmd {
 
 #[derive(Args, Debug, Default)]
 pub struct InboxPlaceArgs {
-    pub secret_id: String,
+    #[arg(required_unless_present_any = ["all", "filter"], conflicts_with_all = ["all", "filter"])]
+    pub secret_id: Option<String>,
+    /// Bulk: place every inbox entry (sequentially, with one confirmation)
+    #[arg(long, conflicts_with = "filter")]
+    pub all: bool,
+    /// Bulk: entries matching `agent=..,project=..,origin=..,kind=new|existing` (all keys
+    /// optional, all must match)
+    #[arg(long, value_name = "KEY=VALUE,...")]
+    pub filter: Option<String>,
+    /// Bulk: use each agent's placement hints where present; the placement flags only fill gaps
+    #[arg(long)]
+    pub use_hints: bool,
+    /// Bulk: print the review table (no values) and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Bulk: do not ask for confirmation (required without a terminal)
+    #[arg(long)]
+    pub yes: bool,
     /// Target account (default: the inbox account)
     #[arg(long)]
     pub account: Option<String>,
