@@ -5,6 +5,7 @@
 //! ```text
 //! <base64 of the 32-byte Ed25519 seed>
 //! agent_id: <uuid>        (written once the pairing was approved)
+//! project: <path>         (project pairings, `sesa mcp --agent auto`)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ pub const ENV_AGENT: &str = "SESA_AGENT";
 pub struct AgentKey {
     signing: SigningKey,
     agent_id: Option<AgentId>,
+    project: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for AgentKey {
@@ -51,7 +53,18 @@ impl AgentKey {
         Self {
             signing: SigningKey::from_bytes(&seed),
             agent_id: None,
+            project: None,
         }
+    }
+
+    /// Records the project root this key was created for.
+    pub fn with_project(mut self, project: PathBuf) -> Self {
+        self.project = Some(project);
+        self
+    }
+
+    pub fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
     }
 
     pub fn with_agent_id(mut self, id: AgentId) -> Self {
@@ -83,6 +96,9 @@ impl AgentKey {
         if let Some(id) = self.agent_id {
             s.push_str(&format!("agent_id: {id}\n"));
         }
+        if let Some(p) = &self.project {
+            s.push_str(&format!("project: {}\n", p.display()));
+        }
         SecretString::from(s)
     }
 
@@ -110,12 +126,15 @@ impl AgentKey {
         let malformed = || Error::Config(format!("key file {} is malformed", path.display()));
         let mut seed = None;
         let mut id = None;
+        let mut project = None;
         for l in text.expose_secret().lines().map(str::trim) {
             if l.is_empty() || l.starts_with('#') {
                 continue;
             }
             if let Some(v) = l.strip_prefix("agent_id:") {
                 id = Some(v.trim().parse::<AgentId>().map_err(|_| malformed())?);
+            } else if let Some(v) = l.strip_prefix("project:") {
+                project = Some(PathBuf::from(v.trim()));
             } else {
                 let mut b = B64.decode(l).map_err(|_| malformed())?;
                 let arr = <[u8; 32]>::try_from(b.as_slice()).map_err(|_| malformed());
@@ -127,6 +146,7 @@ impl AgentKey {
         let mut k = Self::from_seed(seed);
         zeroize::Zeroize::zeroize(&mut seed);
         k.agent_id = id;
+        k.project = project;
         Ok(k)
     }
 }
@@ -138,7 +158,8 @@ pub fn agents_dir(config_dir: &Path) -> PathBuf {
 
 /// Key file of the agent `name`.
 pub fn key_path(config_dir: &Path, name: &str) -> Result<PathBuf> {
-    if !crate::profile::valid_name(name) {
+    // `@` is allowed for project agents (`claude-code@myproj`).
+    if !crate::profile::valid_name(&name.replace('@', "-")) {
         return Err(Error::Config(format!(
             "invalid agent name `{name}` for a key file (use letters, digits, `_`, `-`, `.`)"
         )));

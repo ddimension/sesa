@@ -116,7 +116,22 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::PairStart {
             display_name,
             public_key,
+            project,
+            agent_type,
         } => {
+            if let Some(p) = &project
+                && (!p.is_absolute() || p.to_string_lossy().chars().any(char::is_control))
+            {
+                return bad("project must be an absolute path");
+            }
+            let agent_type = agent_type
+                .map(|t| {
+                    t.chars()
+                        .filter(|c| !c.is_control())
+                        .take(32)
+                        .collect::<String>()
+                })
+                .filter(|t| !t.is_empty());
             let name = display_name.trim().chars().take(64).collect::<String>();
             if name.is_empty() {
                 return bad("display name must not be empty");
@@ -142,7 +157,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 }
                 lim.insert(conn.caller.uid, Instant::now());
             }
-            let (request_id, code) = inner.submit_pairing(name, public_key, conn.caller.clone());
+            let (request_id, code) =
+                inner.submit_pairing(name, public_key, project, agent_type, conn.caller.clone());
             Response::PairPending { request_id, code }
         }
         Request::PairWait { request_id } => inner.pair_wait(request_id).await,
@@ -205,6 +221,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         created_at: a.created_at,
                         bindings: a.bindings,
                         auth: a.auth.label().to_owned(),
+                        project: a.project,
+                        agent_type: a.agent_type,
                     })
                     .collect(),
             },

@@ -37,7 +37,7 @@ export type PendingKind =
       why: ApprovalReason;
       command: string | null;
     }
-  | { type: 'pairing'; code: string };
+  | { type: 'pairing'; code: string; project?: string | null; agent_type?: string | null };
 
 export interface PendingApproval {
   id: Id;
@@ -181,6 +181,9 @@ export interface AgentInfo {
   bindings: Bindings;
   /** `bearer` or `ed25519` (empty from older daemons). */
   auth: string;
+  /** Project root of a project pairing (`sesa mcp --agent auto`). */
+  project?: string | null;
+  agent_type?: string | null;
 }
 
 export type VaultScope = 'personal' | { org: { org: string; collection: string | null } };

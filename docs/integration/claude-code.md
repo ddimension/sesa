@@ -9,6 +9,14 @@ Status: MCP server implemented (P1.5), configuration below follows the Claude Co
 3. `claude mcp add sesa -- sesa mcp --token-file ~/.config/sesa/claude-code.token`
 4. In Claude Code ask it to run a command that needs a secret; approve the request in `sesa approve`. `request_access` is a dry run (no values read, `once` grants stay unused); `run_with_secrets` uses the grant.
 
+## Per-project pairing (recommended)
+
+```bash
+claude mcp add --scope user sesa -- sesa mcp --agent auto
+```
+
+Start Claude Code in a project; the first call of `list_access`/`run_with_secrets` tells the model to call `pair_project`, you approve the pairing (project and type are shown) and the model documents the usage in the project's `CLAUDE.md`. Project root: `--project`/`SESA_PROJECT`, then MCP roots, then the cwd of the `claude` process, then the server's cwd. Whether Claude Code declares the MCP `roots` capability is unverified (not tested; the fallbacks cover it). Not run against a real Claude Code in this package (an isolated config dir needs a login).
+
 ## MCP server
 
 ```bash

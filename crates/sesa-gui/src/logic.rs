@@ -222,9 +222,16 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 format!("{agent} requests {}", clean(&name)),
             )
         }
-        PendingKind::Pairing { code } => (
+        PendingKind::Pairing { code, project, .. } => (
             "sesa pairing request".into(),
-            format!("{agent} wants to pair (code {})", clean(code)),
+            match project {
+                Some(p) => format!(
+                    "{agent} wants to pair for project {} (code {})",
+                    clean(&p.display().to_string()),
+                    clean(code)
+                ),
+                None => format!("{agent} wants to pair (code {})", clean(code)),
+            },
         ),
     }
 }

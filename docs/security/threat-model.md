@@ -57,3 +57,9 @@
 - Process identity is not a security boundary: a process of the same user can impersonate an agent or read memory.
 - A secret that has been read once cannot be revoked; revocation only prevents future accesses.
 - An agent with access can bypass the value in command output (e.g. encoding); masking is best effort.
+
+## Project self-pairing (P2.4)
+
+- A model can start pairing by itself (`pair_project`), but only a human can approve it: the approver sees name, agent type, project root and the anchor process; unapproved requests time out. The agent receives no key or id in any tool output.
+- The private key is in `<config>/sesa/agents/<name>.key` (0600), never in the project; `.sesa/agent.toml` holds names only and is git-ignored. The project root is claimed by the client (the daemon cannot verify it), but the agent-level binding makes a request from a different cwd an approval prompt, and the daemon records the caller's real cwd.
+- Residual risk: a process of the same user can read the key file like any other agent key; a malicious project can pair itself under its own name but gets no access without per-item approval.

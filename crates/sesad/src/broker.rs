@@ -76,6 +76,8 @@ pub enum EntryKind {
         display_name: String,
         /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
         public_key: Option<String>,
+        project: Option<std::path::PathBuf>,
+        agent_type: Option<String>,
     },
 }
 
@@ -313,6 +315,8 @@ impl Inner {
         self: &Arc<Self>,
         display_name: String,
         public_key: Option<String>,
+        project: Option<std::path::PathBuf>,
+        agent_type: Option<String>,
         caller: sesa_core::model::CallerContext,
     ) -> (RequestId, String) {
         let now = self.clock.now();
@@ -328,13 +332,19 @@ impl Inner {
                     i64::try_from(self.cfg().policy.approval_timeout_secs)
                         .unwrap_or(i64::MAX / 1000),
                 ),
-            kind: PendingKind::Pairing { code: code.clone() },
+            kind: PendingKind::Pairing {
+                code: code.clone(),
+                project: project.clone(),
+                agent_type: agent_type.clone(),
+            },
         };
         self.broker.insert(
             pending.clone(),
             EntryKind::Pairing {
                 display_name,
                 public_key,
+                project,
+                agent_type,
             },
         );
         let _ = self.events.send(Event::NewApprovalRequest {
@@ -435,6 +445,8 @@ impl Inner {
             EntryKind::Pairing {
                 display_name,
                 public_key,
+                project,
+                agent_type,
             } => {
                 let secs = renew_secs.unwrap_or(cfg.policy.default_renew_secs);
                 // Key pairing: the bearer hash belongs to a token that is generated and dropped,
@@ -449,7 +461,16 @@ impl Inner {
                     lease_expires_at: now
                         + chrono::Duration::seconds(i64::try_from(secs).unwrap_or(i64::MAX / 1000)),
                     created_at: now,
-                    bindings: bindings.unwrap_or_default(),
+                    bindings: {
+                        let mut b = bindings.unwrap_or_default();
+                        // Agent-level project binding: the agent works only below its project.
+                        if b.cwd_prefix.is_none() {
+                            b.cwd_prefix = project.clone();
+                        }
+                        b
+                    },
+                    project: project.clone(),
+                    agent_type: agent_type.clone(),
                     auth: match public_key {
                         Some(k) => AgentAuthKind::Ed25519 {
                             public_key: k.clone(),
@@ -463,9 +484,14 @@ impl Inner {
                 let mut ev = self.ev(AuditKind::AgentPaired);
                 ev.agent_id = Some(agent.id);
                 ev.detail = Some(format!(
-                    "name={} auth={}",
+                    "name={} auth={}{}",
                     agent.display_name,
-                    agent.auth.label()
+                    agent.auth.label(),
+                    agent
+                        .project
+                        .as_ref()
+                        .map(|p| format!(" project={}", p.display()))
+                        .unwrap_or_default()
                 ));
                 self.audit.record(ev);
                 let bearer = if public_key.is_some() {

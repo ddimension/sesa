@@ -23,6 +23,7 @@ uuid.workspace = true
 chrono.workspace = true
 libc = "0.2"
 base64.workspace = true
+sha2.workspace = true
 rand.workspace = true
 ed25519-dalek = "3"
 tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util", "time", "process", "signal", "io-std"] }

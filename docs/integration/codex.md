@@ -11,7 +11,18 @@ args = ["mcp", "--token-file", "/home/me/.config/sesa/codex.token"]
 # env_vars = ["SESA_TOKEN_FILE"]
 ```
 
-Pair first: `sesa pair --name codex --token-file ~/.config/sesa/codex.token`. Whether Codex passes `instructions` to the model is unverified; the tool descriptions carry the rules in any case.
+## Per-project pairing (recommended)
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.sesa]
+command = "sesa"
+args = ["mcp", "--agent", "auto"]
+```
+
+Observed with Codex 0.151.0 (isolated `CODEX_HOME`, wrapper logging the spawn): the server is started with the **project cwd** and the parent process is `codex exec ...` (anchor type `codex`); `initialize` declares only `elicitation`, **no `roots` capability**, so detection uses the anchor cwd. The model documents usage in `AGENTS.md`.
+
+Pair first (fixed identity): `sesa pair --name codex --token-file ~/.config/sesa/codex.token`. Whether Codex passes `instructions` to the model is unverified; the tool descriptions carry the rules in any case.
 
 ## Hook points (sketches)
 

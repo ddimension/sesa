@@ -15,7 +15,15 @@ Status: MCP server implemented (P1.5); the configuration below is untested again
 }
 ```
 
-Pair first: `sesa pair --name opencode --token-file ~/.config/sesa/opencode.token`.
+## Per-project pairing (untested)
+
+```jsonc
+{ "mcp": { "sesa": { "type": "local", "command": ["sesa", "mcp", "--agent", "auto"], "enabled": true } } }
+```
+
+Roots support unverified; the anchor cwd (process `opencode`) is used. Usage notes go to `AGENTS.md`.
+
+Pair first (fixed identity): `sesa pair --name opencode --token-file ~/.config/sesa/opencode.token`.
 
 ## Hook points (sketches)
 

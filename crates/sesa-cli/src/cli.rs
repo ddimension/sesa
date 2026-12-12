@@ -100,7 +100,7 @@ pub enum Command {
     /// List the grants of this agent
     MyGrants(TokenArg),
     /// Run the stdio MCP server for AI agents (values never reach the model)
-    Mcp(TokenArg),
+    Mcp(McpArgs),
 }
 
 #[derive(Args, Debug)]
@@ -267,8 +267,17 @@ pub enum AccountCmd {
 }
 
 #[derive(Args, Debug)]
+pub struct McpArgs {
+    #[command(flatten)]
+    pub token: TokenArg,
+    /// Project directory for `--agent auto` (default: $SESA_PROJECT, MCP roots, the agent's cwd)
+    #[arg(long, value_name = "DIR")]
+    pub project: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
 pub struct TokenArg {
-    /// Agent name: use the key <config dir>/sesa/agents/NAME.key (default: $SESA_AGENT)
+    /// Agent name: use the key <config dir>/sesa/agents/NAME.key (default: $SESA_AGENT); `sesa mcp` also accepts `auto` (pair per project)
     #[arg(long, value_name = "NAME")]
     pub agent: Option<String>,
     /// Ed25519 key file of the agent (from `sesa pair`)

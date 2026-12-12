@@ -181,6 +181,15 @@ pub fn evaluate(
         };
     }
 
+    // Project-paired agents work only from inside their project; elsewhere the approver decides.
+    if let Some(p) = &agent.project
+        && !req.caller.cwd.as_ref().is_some_and(|c| c.starts_with(p))
+    {
+        return NeedApproval {
+            why: A::BindingMismatch,
+        };
+    }
+
     let mut any_live = false;
     let mut covering_live = false;
     let mut any_expired = false;
@@ -584,6 +593,46 @@ mod tests {
                 why: ApprovalReason::BindingMismatch
             }
         );
+    }
+
+    #[test]
+    fn project_agent_needs_approval_outside_its_project() {
+        let mut a = agent(5);
+        a.project = Some("/home/u/other".into());
+        let g = grant(&a, "A=password");
+        let req = request(&a, "A=password");
+        let ev = |a: &crate::model::Agent, g: &Grant, req: &AccessRequest| {
+            evaluate(
+                &Policy::default(),
+                t(1),
+                true,
+                a,
+                std::slice::from_ref(g),
+                req,
+                &item_ref(),
+            )
+        };
+        // the fixture caller works in /home/u/proj/x: outside /home/u/other
+        assert_eq!(
+            ev(&a, &g, &req),
+            Decision::NeedApproval {
+                why: ApprovalReason::BindingMismatch
+            }
+        );
+        // no grant at all: still the binding reason
+        let d = evaluate(&Policy::default(), t(1), true, &a, &[], &req, &item_ref());
+        assert_eq!(
+            d,
+            Decision::NeedApproval {
+                why: ApprovalReason::BindingMismatch
+            }
+        );
+        a.project = Some("/home/u/proj".into());
+        assert!(matches!(ev(&a, &g, &req), Decision::Allow { .. }));
+        // unknown caller cwd does not match
+        let mut r2 = req.clone();
+        r2.caller.cwd = None;
+        assert!(matches!(ev(&a, &g, &r2), Decision::NeedApproval { .. }));
     }
 
     #[test]

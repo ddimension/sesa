@@ -14,6 +14,7 @@ pub mod fsutil;
 pub mod masker;
 pub mod paths;
 pub mod profile;
+pub mod project;
 pub mod sys;
 pub mod token;
 

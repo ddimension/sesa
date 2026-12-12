@@ -52,7 +52,7 @@ Secrets cross the wire as `SecretValue` (the only serializer of secret strings; 
 | `wait_decision{request_id}` | agent | as `access` |
 | `renew` | agent | `renewed{lease_expires_at}` |
 | `list_grants` | agent | `grants{grants[GrantHandle]}` (no values; handle: `grant_id, item, item_name, targets, mapping, expires_at, once, status, output_mode, command_pattern, lease_expires_at`) |
-| `pair_start{display_name, public_key?}` | pairing | `pair_pending{request_id, code}` (`public_key`: base64 Ed25519, optional, `#[serde(default)]`) |
+| `pair_start{display_name, public_key?, project?, agent_type?}` | pairing | `pair_pending{request_id, code}` (`public_key`: base64 Ed25519; `project` (absolute path) and `agent_type` are additive `#[serde(default)]` fields of P2.4; the pending `kind: pairing` carries them, `AgentInfo`/`Agent` get `project`/`agent_type`) |
 | `pair_wait{request_id}` | pairing | `paired{agent_id, token?}` (`token` is absent for key pairings) or `access_denied` |
 | `status` | approver | `status{accounts[{account, instance, status}]}` |
 | `login_start{account}`, `login_input{session, value}` | approver | `login_prompt{session, kind: master_password\|totp\|open_browser{url}\|done\|failed{message}}` |
@@ -153,3 +153,5 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 
 `sesad::session_watch` locks all unlocked accounts (audit `locked`, `detail = "account=<id> cause=screen-lock|sleep|idle"`, `lock_state_changed` events) on logind `Lock`/`LockedHint=true`, `PrepareForSleep(true)`, `org.gnome.ScreenSaver`/`org.freedesktop.ScreenSaver` `ActiveChanged(true)` and after `[lock].idle_lock_secs` without access (`access`/`wait_decision`). Event sources sit behind the `EventSource` trait (`DbusSource` via `zbus`; `ChannelSource` for tests). Grants stay valid; accounts need a new login.
 - **Optional token hash (P2.2).** `Agent.token_hash` is `Option<TokenHash>` with `#[serde(default)]`: only bearer agents have a hash; key-paired (Ed25519) agents store none (the `agents.token_hash` column holds an empty string for them). Existing rows keep loading unchanged. The bearer handshake matches only agents with `auth = bearer_token` and `Some(hash)`; the hash is never part of `AgentInfo`.
+
+- **Project pairing (P2.4).** `Agent.project`/`agent_type` (`serde(default)`); policy returns `NeedApproval(BindingMismatch)` for a project agent whose caller cwd is outside the project; the grant mirror gets a `project:` line. MCP: tool `pair_project`, server-to-client `roots/list`.

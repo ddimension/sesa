@@ -59,6 +59,8 @@ async fn t01_pairing() {
         .call(Request::PairStart {
             display_name: "Claude".into(),
             public_key: None,
+            project: None,
+            agent_type: None,
         })
         .await
     else {
@@ -71,7 +73,7 @@ async fn t01_pairing() {
         panic!()
     };
     assert_eq!(pending.id, request_id);
-    assert!(matches!(&pending.kind, PendingKind::Pairing { code: c } if *c == code));
+    assert!(matches!(&pending.kind, PendingKind::Pairing { code: c, .. } if *c == code));
     ap.decide(request_id, true, GrantDuration::Once, Some(3600))
         .await;
     let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
@@ -139,6 +141,8 @@ async fn t01b_pairing_rate_limit() {
             .call(Request::PairStart {
                 display_name: format!("a{i}"),
                 public_key: None,
+                project: None,
+                agent_type: None,
             })
             .await;
         assert!(matches!(r, Response::PairPending { .. }), "{r:?}");
@@ -147,6 +151,8 @@ async fn t01b_pairing_rate_limit() {
         p.call(Request::PairStart {
             display_name: "a6".into(),
             public_key: None,
+            project: None,
+            agent_type: None,
         })
         .await,
         Response::Error {

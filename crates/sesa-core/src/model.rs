@@ -122,6 +122,13 @@ pub struct Agent {
     pub created_at: DateTime<Utc>,
     pub bindings: Bindings,
     pub auth: AgentAuthKind,
+    /// Project root this agent was paired for (`sesa mcp --agent auto`); requests from
+    /// outside it need approval.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    /// Agent type from the anchor process (`claude-code`, `codex`, ...).
+    #[serde(default)]
+    pub agent_type: Option<String>,
 }
 
 /// Grant lifecycle state.
@@ -363,6 +370,8 @@ pub(crate) mod testutil {
             created_at: t(-100),
             bindings: Bindings::default(),
             auth: AgentAuthKind::BearerToken,
+            project: None,
+            agent_type: None,
         }
     }
 

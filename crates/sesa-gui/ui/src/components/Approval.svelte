@@ -221,6 +221,10 @@
             <dd><strong class="reveal">REVEAL: the agent receives the plain values!</strong></dd>
           {/if}
         {:else if current.kind.type === 'pairing'}
+          {#if current.kind.project}
+            <dt>Pairing request</dt>
+            <dd><strong>{clean(current.agent_name)}</strong> ({clean(current.kind.agent_type ?? 'agent')}) for project <span class="mono">{clean(current.kind.project)}</span></dd>
+          {/if}
           <dt>Pairing code</dt>
           <dd class="mono code">{clean(current.kind.code)}</dd>
           <dd class="muted span">The code must match the one printed by the agent.</dd>

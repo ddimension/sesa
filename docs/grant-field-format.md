@@ -42,6 +42,7 @@ status: active
 | `command` | Command glob the grant is bound to (`*`, `?`); only present when set | no | `psql *` |
 | `last_renew` | Last renewal (throttled) | no | `2026-12-10 15:02` |
 | `last_access` | Last access with agent and cwd (throttled) | no | `2026-12-10 15:01 (claude-code, ~/projects/x)` |
+| `project` | Project root of a project-paired agent (`sesa mcp --agent auto`); only present when set | no | `/home/me/projects/web` |
 | `host` | Caller's host | no | `laptop-av` |
 | `status` | `active` or `revoked` | yes | `active` |
 

@@ -44,7 +44,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
 }
 
 /// `sesa mcp`: stdio MCP server. Logs go to stderr only and never contain values.
-async fn mcp(ctx: &Ctx, t: crate::cli::TokenArg) -> Res<u8> {
+async fn mcp(ctx: &Ctx, a: crate::cli::McpArgs) -> Res<u8> {
+    let t = a.token;
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -56,6 +57,8 @@ async fn mcp(ctx: &Ctx, t: crate::cli::TokenArg) -> Res<u8> {
         token_file: t.token_file,
         agent: t.agent,
         key_file: t.key_file,
+        project: a.project,
+        roots_timeout: None,
     })
     .await?;
     Ok(EXIT_OK)

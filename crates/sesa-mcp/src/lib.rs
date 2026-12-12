@@ -7,12 +7,14 @@
 
 mod tools;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 pub use tools::tool_definitions;
 
@@ -30,7 +32,9 @@ Rules:
 4. Always give a concrete reason; the user sees it and approves each access.
 5. If access is pending, denied or expired: tell the user and wait. Do not look for other sources of the secret (files, environment, other tools) and do not ask the user to paste it into the chat.
 6. Pass the exact command you intend to run. An approval may be bound to that command and may restrict the output you get (masked output, exit code only, or success/failure only). Do not change the command to obtain more output than approved.
-7. If sesa reports that no token is configured, tell the user to run `sesa pair --name <agent>`; do not look for a token yourself.";
+7. If sesa reports that no token is configured, tell the user to run `sesa pair --name <agent>`; do not look for a token yourself.
+8. If sesa says the project is not paired, call pair_project and tell the user to approve the pairing in sesa. Do not retry in a loop and do not look for credentials elsewhere.
+9. After pairing and after the first successful use, add or update a short section \"Credentials via sesa\" in the project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Never commit the .sesa/ directory.";
 
 /// Where to find the daemon and the agent token.
 #[derive(Debug, Clone, Default)]
@@ -42,6 +46,10 @@ pub struct McpOptions {
     pub agent: Option<String>,
     /// Ed25519 key file.
     pub key_file: Option<PathBuf>,
+    /// Project directory for `--agent auto` (`--project`, `SESA_PROJECT`).
+    pub project: Option<PathBuf>,
+    /// How long to wait for the client's `roots/list` answer (default 2 s).
+    pub roots_timeout: Option<std::time::Duration>,
 }
 
 /// Runs the server on stdin/stdout until EOF.
@@ -50,29 +58,79 @@ pub async fn run_stdio(opts: McpOptions) -> std::io::Result<()> {
     serve(opts, input, tokio::io::stdout()).await
 }
 
+/// One JSON-RPC session: the shared output, requests we sent to the client and their answers.
+struct Session<W> {
+    state: tools::State,
+    out: Mutex<W>,
+    waiting: std::sync::Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    next_id: AtomicU64,
+    /// The client declared the `roots` capability.
+    client_roots: AtomicBool,
+}
+
+impl<W: AsyncWrite + Unpin + Send + 'static> Session<W> {
+    async fn send(&self, msg: &Value) {
+        let mut o = self.out.lock().await;
+        let mut s = msg.to_string();
+        s.push('\n');
+        if o.write_all(s.as_bytes()).await.is_ok() {
+            let _ = o.flush().await;
+        }
+    }
+
+    /// Asks the client for its roots (server to client request) and tells the state the first
+    /// `file://` root; timeouts and errors fall back to "no root".
+    async fn refresh_roots(&self) {
+        let id = format!(
+            "sesa-roots-{}",
+            self.next_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let (tx, rx) = oneshot::channel();
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "roots/list"}))
+            .await;
+        let reply = tokio::time::timeout(self.state.roots_timeout(), rx).await;
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        let root = reply.ok().and_then(Result::ok).and_then(|m| {
+            m["result"]["roots"].as_array().and_then(|rs| {
+                rs.iter()
+                    .filter_map(|r| r["uri"].as_str())
+                    .find_map(sesa_client::project::file_url_to_path)
+            })
+        });
+        self.state.set_roots(root);
+    }
+}
+
 /// Serves one session over the given streams.
 pub async fn serve<R, W>(opts: McpOptions, input: R, output: W) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let state = Arc::new(tools::State::new(opts));
-    let out = Arc::new(Mutex::new(output));
+    let session = Arc::new(Session {
+        state: tools::State::new(opts),
+        out: Mutex::new(output),
+        waiting: std::sync::Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(1),
+        client_roots: AtomicBool::new(false),
+    });
     let mut lines = input.lines();
     let mut tasks = tokio::task::JoinSet::new();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
         }
-        let (state, out) = (state.clone(), out.clone());
+        let session = session.clone();
         tasks.spawn(async move {
-            if let Some(reply) = handle_line(&state, &line).await {
-                let mut o = out.lock().await;
-                let mut s = reply.to_string();
-                s.push('\n');
-                if o.write_all(s.as_bytes()).await.is_ok() {
-                    let _ = o.flush().await;
-                }
+            if let Some(reply) = handle_line(&session, &line).await {
+                session.send(&reply).await;
             }
         });
     }
@@ -85,7 +143,11 @@ fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-async fn handle_line(state: &tools::State, line: &str) -> Option<Value> {
+async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
+    session: &Session<W>,
+    line: &str,
+) -> Option<Value> {
+    let state = &session.state;
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => return Some(error(Value::Null, -32700, "parse error")),
@@ -99,8 +161,30 @@ async fn handle_line(state: &tools::State, line: &str) -> Option<Value> {
     }
     let method = msg.get("method").and_then(Value::as_str);
     let id = msg.get("id").cloned();
-    let (Some(method), Some(id)) = (method, id) else {
-        // Notification, or a response to a request we never send: nothing to answer.
+    let Some(method) = method else {
+        // Response to a request we sent (roots/list).
+        if let Some(rid) = id.as_ref().and_then(Value::as_str) {
+            let tx = session
+                .waiting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(rid);
+            if let Some(tx) = tx {
+                let _ = tx.send(msg);
+            }
+        }
+        return None;
+    };
+    let Some(id) = id else {
+        match method {
+            "notifications/initialized" | "notifications/roots/list_changed"
+                if state.is_auto() && session.client_roots.load(Ordering::Relaxed) =>
+            {
+                state.expect_roots();
+                session.refresh_roots().await;
+            }
+            _ => {}
+        }
         return None;
     };
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -110,6 +194,11 @@ async fn handle_line(state: &tools::State, line: &str) -> Option<Value> {
             let ver = want
                 .filter(|w| SUPPORTED_PROTOCOLS.contains(w))
                 .unwrap_or(SUPPORTED_PROTOCOLS[0]);
+            if params.pointer("/capabilities/roots").is_some() {
+                session.client_roots.store(true, Ordering::Relaxed);
+                // Tool calls wait (bounded) for the roots answer after `initialized`.
+                state.expect_roots();
+            }
             json!({
                 "protocolVersion": ver,
                 "capabilities": {"tools": {"listChanged": false}},

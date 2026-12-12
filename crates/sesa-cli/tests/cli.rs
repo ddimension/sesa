@@ -578,7 +578,11 @@ struct Mcp {
 
 impl Mcp {
     fn spawn(env: &Env, args: &[&str]) -> Self {
-        let mut c = tokio::process::Command::from(env.cmd(args));
+        Self::spawn_cmd(env.cmd(args))
+    }
+
+    fn spawn_cmd(c: Command) -> Self {
+        let mut c = tokio::process::Command::from(c);
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -694,8 +698,16 @@ async fn mcp_server_never_leaks_values() {
     let r = m.recv().await;
     let tools = r["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_access", "request_access", "run_with_secrets"]);
-    for t in &tools[1..] {
+    assert_eq!(
+        names,
+        [
+            "pair_project",
+            "list_access",
+            "request_access",
+            "run_with_secrets"
+        ]
+    );
+    for t in &tools[2..] {
         assert!(
             t["inputSchema"]["required"]
                 .as_array()
@@ -905,4 +917,344 @@ async fn mcp_request_access_is_a_dry_run_that_keeps_once_grants() {
     assert_eq!(r["result"]["isError"], false, "{r}");
     assert_eq!(r["result"]["structuredContent"]["exit_code"], 0, "{r}");
     drop(m.stdin.take());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Project self-pairing (`sesa mcp --agent auto`)
+
+fn git_repo(parent: &Path, name: &str) -> PathBuf {
+    let p = parent.join(name);
+    std::fs::create_dir_all(&p).unwrap();
+    let ok = Command::new("git")
+        .args(["init", "-q"])
+        .arg(&p)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    std::fs::canonicalize(p).unwrap()
+}
+
+impl Mcp {
+    fn auto(env: &Env, args: &[&str], cwd: &Path) -> Self {
+        let mut a = vec!["mcp", "--agent", "auto"];
+        a.extend_from_slice(args);
+        let mut c = env.cmd(&a);
+        c.current_dir(cwd).env("SESA_AGENT_TYPE", "codex");
+        Self::spawn_cmd(c)
+    }
+
+    async fn init(&mut self, caps: serde_json::Value) {
+        self.send(
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":caps,"clientInfo":{"name":"t","version":"0"}}}),
+        )
+        .await;
+        assert_eq!(self.recv().await["result"]["serverInfo"]["name"], "sesa");
+        self.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await;
+    }
+
+    fn all_output(&self) -> String {
+        text(&self.raw_out.lock().unwrap()) + &text(&self.raw_err.lock().unwrap())
+    }
+}
+
+async fn next_pending(env: &Env) -> sesa_client::proto::PendingApproval {
+    let c = env.approver().await;
+    for _ in 0..200 {
+        if let Some(p) = c.list_pending().await.unwrap().first() {
+            return p.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pending request appeared");
+}
+
+async fn decide(env: &Env, id: sesa_core::ids::RequestId, extra: &[&str]) {
+    let id = id.to_string();
+    let mut args = vec!["decide", id.as_str()];
+    args.extend_from_slice(extra);
+    let o = env.out(&args).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+const PAIR_OK: &[&str] = &["--approve", "--renew", "1h"];
+const ACCESS_OK: &[&str] = &["--approve", "--duration", "1h"];
+
+fn tool_text(r: &serde_json::Value) -> String {
+    r["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_auto_pairs_per_project() {
+    use sesa_client::proto::PendingKind;
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::start().await;
+    let proj_a = git_repo(env.dir.path(), "proj-a");
+    std::fs::create_dir_all(proj_a.join("src")).unwrap();
+    let elsewhere = env.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let cfg_agents = env.dir.path().join("config/sesa/agents");
+    let sub = proj_a.join("src");
+
+    let mut m = Mcp::auto(&env, &["--project", sub.to_str().unwrap()], &elsewhere);
+    m.init(serde_json::json!({})).await;
+
+    // Unpaired: guidance, no error.
+    m.call(2, "list_access", serde_json::json!({})).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(tool_text(&r).contains("not paired with sesa. Call pair_project"));
+    assert_eq!(r["result"]["structuredContent"]["status"], "unpaired");
+    m.call(
+        3,
+        "run_with_secrets",
+        serde_json::json!({"item":"demo-login","mapping":"DB_PASS=password","reason":"r","command":"true"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(
+        r["result"]["structuredContent"]["status"], "unpaired",
+        "{r}"
+    );
+    assert!(!proj_a.join(".sesa").exists());
+
+    // pair_project: the approver sees project and type.
+    m.call(4, "pair_project", serde_json::json!({})).await;
+    let p = next_pending(&env).await;
+    let PendingKind::Pairing {
+        project,
+        agent_type,
+        ..
+    } = &p.kind
+    else {
+        panic!("pairing expected");
+    };
+    assert_eq!(
+        project.as_deref(),
+        Some(proj_a.as_path()),
+        "git root of --project"
+    );
+    assert_eq!(agent_type.as_deref(), Some("codex"));
+    assert_eq!(p.agent_name, "codex@proj-a");
+    decide(&env, p.id, PAIR_OK).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["status"], "paired", "{r}");
+    assert!(tool_text(&r).contains("CLAUDE.md"));
+
+    // Key outside the project (0600), project file and .gitignore inside.
+    let key = cfg_agents.join("codex@proj-a.key");
+    assert_eq!(
+        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!key.starts_with(&proj_a));
+    let toml = std::fs::read_to_string(proj_a.join(".sesa/agent.toml")).unwrap();
+    assert!(toml.contains("name = \"codex@proj-a\"") && toml.contains("agent_type = \"codex\""));
+    let seed = std::fs::read_to_string(&key).unwrap();
+    assert!(!toml.contains(seed.lines().next().unwrap()));
+    assert!(
+        std::fs::read_to_string(proj_a.join(".gitignore"))
+            .unwrap()
+            .lines()
+            .any(|l| l == ".sesa/")
+    );
+    assert_eq!(
+        std::fs::metadata(proj_a.join(".sesa/agent.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644
+    );
+
+    // pair_project again returns the current pairing.
+    m.call(5, "pair_project", serde_json::json!({})).await;
+    let r = m.recv().await;
+    assert!(tool_text(&r).contains("already paired"), "{r}");
+
+    // Same session is authenticated now.
+    m.call(
+        6,
+        "run_with_secrets",
+        serde_json::json!({"item":"demo-login","mapping":"DB_PASS=password","reason":"project test",
+        "command":"test -n \"$DB_PASS\" && echo set; pwd"}),
+    )
+    .await;
+    let p = next_pending(&env).await;
+    assert!(matches!(p.kind, PendingKind::Access { .. }));
+    assert_eq!(
+        p.caller.cwd.as_deref(),
+        Some(proj_a.as_path()),
+        "daemon sees the project as cwd"
+    );
+    decide(&env, p.id, ACCESS_OK).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["exit_code"], 0, "{r}");
+    let toml = std::fs::read_to_string(proj_a.join(".sesa/agent.toml")).unwrap();
+    assert!(
+        toml.contains("item = \"demo-login\"") && toml.contains("DB_PASS=password"),
+        "{toml}"
+    );
+
+    // The daemon knows project and binding; a caller outside the project needs approval.
+    let agents = env.approver().await.list_agents().await.unwrap();
+    assert_eq!(agents[0].project.as_deref(), Some(proj_a.as_path()));
+    assert_eq!(
+        agents[0].bindings.cwd_prefix.as_deref(),
+        Some(proj_a.as_path())
+    );
+    let mut run = env.cmd(&[
+        "run",
+        "--key-file",
+        key.to_str().unwrap(),
+        "--item",
+        "demo-login",
+        "--map",
+        "DB_PASS=password",
+        "--reason",
+        "outside",
+        "--",
+        "true",
+    ]);
+    run.current_dir(&elsewhere).stderr(Stdio::null());
+    let mut run = tokio::process::Command::from(run)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let p = next_pending(&env).await;
+    assert!(
+        matches!(
+            p.kind,
+            PendingKind::Access {
+                why: sesa_core::policy::ApprovalReason::BindingMismatch,
+                ..
+            }
+        ),
+        "{:?}",
+        p.kind
+    );
+    decide(&env, p.id, &["--deny"]).await;
+    let _ = run.wait().await;
+
+    // Restart in the same project: reuses the pairing without a prompt.
+    drop(m.stdin.take());
+    let mut m2 = Mcp::auto(&env, &["--project", proj_a.to_str().unwrap()], &elsewhere);
+    m2.init(serde_json::json!({})).await;
+    m2.call(2, "list_access", serde_json::json!({})).await;
+    let r = m2.recv().await;
+    assert!(r["result"]["structuredContent"]["grants"].is_array(), "{r}");
+    assert!(
+        env.approver()
+            .await
+            .list_pending()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Second project: a new pairing with a different name.
+    let proj_b = git_repo(env.dir.path(), "proj-b");
+    let mut mb = Mcp::auto(&env, &["--project", proj_b.to_str().unwrap()], &elsewhere);
+    mb.init(serde_json::json!({})).await;
+    mb.call(2, "pair_project", serde_json::json!({})).await;
+    let p = next_pending(&env).await;
+    assert_eq!(p.agent_name, "codex@proj-b");
+    decide(&env, p.id, PAIR_OK).await;
+    assert_eq!(
+        mb.recv().await["result"]["structuredContent"]["status"],
+        "paired"
+    );
+    assert!(cfg_agents.join("codex@proj-b.key").exists());
+    assert_eq!(env.approver().await.list_agents().await.unwrap().len(), 2);
+
+    // No output of any session contains a secret value, key or id.
+    let all = m2.all_output() + &mb.all_output() + &m.all_output();
+    for sec in secrets::ALL {
+        assert!(!all.contains(sec));
+    }
+    assert!(!all.contains(seed.lines().next().unwrap()));
+    drop(m2.stdin.take());
+    drop(mb.stdin.take());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
+    use sesa_client::proto::PendingKind;
+    let env = Env::start().await;
+    let proj_a = git_repo(env.dir.path(), "from-roots");
+    let proj_b = git_repo(env.dir.path(), "from-cwd");
+
+    // The client declares roots; the server asks for them after `initialized`.
+    let mut m = Mcp::auto(&env, &[], &proj_b);
+    m.init(serde_json::json!({"roots": {"listChanged": true}}))
+        .await;
+    let req = m.recv().await;
+    assert_eq!(req["method"], "roots/list", "{req}");
+    m.send(
+        serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"roots":[
+        {"uri": format!("file://{}", proj_a.display()), "name":"x"}]}}),
+    )
+    .await;
+    m.call(2, "pair_project", serde_json::json!({})).await;
+    let p = next_pending(&env).await;
+    let PendingKind::Pairing { project, .. } = &p.kind else {
+        panic!()
+    };
+    assert_eq!(project.as_deref(), Some(proj_a.as_path()));
+    decide(&env, p.id, PAIR_OK).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["status"], "paired", "{r}");
+    assert!(proj_a.join(".sesa/agent.toml").exists() && !proj_b.join(".sesa").exists());
+
+    // roots/list_changed with another project switches the identity.
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"}))
+        .await;
+    let req = m.recv().await;
+    assert_eq!(req["method"], "roots/list");
+    m.send(
+        serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"roots":[
+        {"uri": format!("file://{}", proj_b.display())}]}}),
+    )
+    .await;
+    m.call(3, "list_access", serde_json::json!({})).await;
+    let r = m.recv().await;
+    assert_eq!(
+        r["result"]["structuredContent"]["status"], "unpaired",
+        "{r}"
+    );
+    assert_eq!(
+        r["result"]["structuredContent"]["project"],
+        proj_b.to_str().unwrap()
+    );
+    drop(m.stdin.take());
+
+    // $HOME is refused as a project root.
+    let home = env.dir.path().to_str().unwrap();
+    let mut h = Mcp::auto(&env, &["--project", home], env.dir.path());
+    h.init(serde_json::json!({})).await;
+    h.call(2, "list_access", serde_json::json!({})).await;
+    let r = h.recv().await;
+    assert_eq!(
+        r["result"]["structuredContent"]["status"], "no_project",
+        "{r}"
+    );
+    assert!(tool_text(&r).contains("--project"));
+    drop(h.stdin.take());
+
+    // A client that declares roots but never answers does not hang the tools.
+    let mut u = Mcp::auto(&env, &["--project", proj_b.to_str().unwrap()], &proj_b);
+    u.init(serde_json::json!({"roots": {}})).await;
+    let _req = u.recv().await;
+    u.call(2, "list_access", serde_json::json!({})).await;
+    let r = u.recv().await;
+    assert_eq!(
+        r["result"]["structuredContent"]["status"], "unpaired",
+        "{r}"
+    );
+    drop(u.stdin.take());
 }

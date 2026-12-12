@@ -161,6 +161,10 @@ impl GrantFieldValue {
                 .unwrap_or_default();
             self.set("last_access", &format!("{}{ctx}", format_time(t, off)));
         }
+        match &a.project {
+            Some(p) => self.set("project", &p.display().to_string()),
+            None => self.remove("project"),
+        }
         if let Some(h) = input.host {
             self.set("host", h);
         }
@@ -363,6 +367,26 @@ mod tests {
         g.reason = "Migrate\nthe DB".into();
         g.last_access_at = Some(t(1));
         (a, g, FixedOffset::east_opt(3600).unwrap())
+    }
+
+    #[test]
+    fn project_line_only_when_set() {
+        let (mut a, g, off) = fixture();
+        let mk = |a: &Agent| {
+            GrantFieldValue::from_grant(&MirrorInput {
+                grant: &g,
+                agent: a,
+                host: None,
+                offset: off,
+                last_renew: None,
+                last_access_ctx: None,
+            })
+        };
+        assert_eq!(mk(&a).get("project"), None);
+        a.project = Some("/home/u/web".into());
+        let v = mk(&a);
+        assert_eq!(v.get("project"), Some("/home/u/web"));
+        assert_eq!(GrantFieldValue::parse(&v.to_string()).unwrap(), v);
     }
 
     #[test]

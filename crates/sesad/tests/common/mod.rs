@@ -131,6 +131,8 @@ impl H {
             .call(Request::PairStart {
                 display_name: name.into(),
                 public_key: None,
+                project: None,
+                agent_type: None,
             })
             .await
         else {

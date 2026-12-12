@@ -22,7 +22,7 @@ Controls:
 - **Output mode:** masked / exit code only / none. **Command pattern:** any command, exactly the requested command, first word + ` *`, or a custom glob (`*`, `?`).
 - **Mapping editor:** the item's fields as rows; uncheck fields, rename target names (convention-based suggestions come from `sesa-core::suggest_mapping`). Invalid or duplicate targets block approval; the final mapping is validated by `sesa-core`.
 - **Re-prompt items:** the item name must be typed; the backend checks it and only then sends `reprompt-confirmed`.
-- Lease renewals (`lease expired`) hide grant parameters ("Approve (renew lease)"). Pairing requests show the code that must match the agent's output.
+- Lease renewals (`lease expired`) hide grant parameters ("Approve (renew lease)"). Pairing requests show the code that must match the agent's output; project pairings (`sesa mcp --agent auto`) additionally show "Pairing request: <name> (<agent type>) for project <root>" next to the anchor process, and the notification names the project. The Agents page has a Project column.
 
 Security behavior: **Deny is the default** (focused, Enter and Escape deny); Approve is enabled one second after a request is shown. An unanswered request is denied by the daemon after its timeout. A request resolved elsewhere (CLI, another approver) disappears; the window closes when nothing is pending. Closing the window without deciding leaves the request pending: it stays in the queue, the tray shows the badge/count and the dashboard **Approvals** page lists it; **Reopen approval window** in the tray menu (enabled while something is pending) or **Review** on the Approvals page brings it back.
 

@@ -74,7 +74,7 @@
 {:else}
   <table class="data">
     <thead>
-      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th></th></tr>
+      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th></th></tr>
     </thead>
     <tbody>
       {#each agents as a (a.id)}
@@ -82,6 +82,7 @@
           <td>{clean(a.display_name)}</td>
           <td class="mono">{a.id.slice(0, 8)}</td>
           <td>{a.auth || 'unknown'}</td>
+          <td class="mono">{a.project ? clean(a.project) : ''}</td>
           <td>{formatSecs(a.renew_interval_secs)}</td>
           <td>{ts(a.lease_expires_at)}</td>
           <td class="muted" title="The daemon does not record when an agent was last seen; the lease renews on every contact.">n/a</td>

@@ -14,7 +14,15 @@ Status: MCP server implemented (P1.5); the configuration below is untested again
 }
 ```
 
-Pair first: `sesa pair --name gemini --token-file ~/.config/sesa/gemini.token`.
+## Per-project pairing (untested)
+
+```json
+{ "mcpServers": { "sesa": { "command": "sesa", "args": ["mcp", "--agent", "auto"] } } }
+```
+
+Roots support unverified; the anchor cwd (process `gemini`) is used. Usage notes go to `AGENTS.md`/`GEMINI.md`.
+
+Pair first (fixed identity): `sesa pair --name gemini --token-file ~/.config/sesa/gemini.token`.
 
 ## Hook points (sketches)
 

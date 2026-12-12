@@ -8,6 +8,7 @@
 pub mod frame;
 
 use std::fmt;
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -235,6 +236,11 @@ pub struct AgentInfo {
     /// Authentication method label (`bearer` / `ed25519`); empty from older daemons.
     #[serde(default)]
     pub auth: String,
+    /// Project root the agent was paired for, if any.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    #[serde(default)]
+    pub agent_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +263,12 @@ pub enum PendingKind {
     Pairing {
         /// Six-character code shown by the agent and by the approver.
         code: String,
+        /// Project root of a self-initiated project pairing (`sesa mcp --agent auto`).
+        #[serde(default)]
+        project: Option<PathBuf>,
+        /// Agent type derived from the anchor process (`claude-code`, `codex`, ...).
+        #[serde(default)]
+        agent_type: Option<String>,
     },
 }
 
@@ -333,6 +345,12 @@ pub enum Request {
         /// Base64 Ed25519 public key: pair with proof of possession instead of a bearer token.
         #[serde(default)]
         public_key: Option<String>,
+        /// Project root this agent is paired for (additive field, protocol stays v2).
+        #[serde(default)]
+        project: Option<PathBuf>,
+        /// Agent type (`claude-code`, `codex`, `opencode`, `gemini`, `agent`).
+        #[serde(default)]
+        agent_type: Option<String>,
     },
     /// Pairing role: wait for the approval of a pairing request.
     PairWait {

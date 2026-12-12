@@ -476,10 +476,25 @@ impl Client {
         display_name: &str,
         public_key: Option<String>,
     ) -> Result<(RequestId, String)> {
+        self.pair_start_project(display_name, public_key, None, None)
+            .await
+    }
+
+    /// Like [`Client::pair_start_with_key`], additionally naming the project root and agent
+    /// type (`sesa mcp --agent auto`).
+    pub async fn pair_start_project(
+        &self,
+        display_name: &str,
+        public_key: Option<String>,
+        project: Option<std::path::PathBuf>,
+        agent_type: Option<String>,
+    ) -> Result<(RequestId, String)> {
         match self
             .call(Request::PairStart {
                 display_name: display_name.to_owned(),
                 public_key,
+                project,
+                agent_type,
             })
             .await?
         {

@@ -88,7 +88,19 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         if c.remote { "  [REMOTE]" } else { "" }
     ));
     match &p.kind {
-        PendingKind::Pairing { code } => {
+        PendingKind::Pairing {
+            code,
+            project,
+            agent_type,
+        } => {
+            if let Some(pr) = project {
+                o.push_str(&format!(
+                    "Pairing request: {} ({}) for project {}\n",
+                    clean(&p.agent_name),
+                    clean(agent_type.as_deref().unwrap_or("agent")),
+                    clean(&pr.display().to_string())
+                ));
+            }
             o.push_str(&format!(
                 "Request:  pair a new agent, code {code} (must match the agent's output)\n"
             ));
@@ -551,6 +563,30 @@ mod tests {
         }
         assert!(!s.contains('\x1b'), "control characters must be stripped");
         assert!(s.contains("deploy?now"));
+    }
+
+    #[test]
+    fn pairing_shows_project_and_type() {
+        let st = State {
+            duration: GrantDuration::Once,
+            renew: 3600,
+            mapping: None,
+            output: OutputMode::Masked,
+            command_pattern: None,
+        };
+        let mut p = pending("r");
+        p.agent_name = "codex@web".into();
+        p.kind = PendingKind::Pairing {
+            code: "ABC234".into(),
+            project: Some("/work/web".into()),
+            agent_type: Some("codex".into()),
+        };
+        let s = render_request(&p, &st, None);
+        assert!(
+            s.contains("Pairing request: codex@web (codex) for project /work/web"),
+            "{s}"
+        );
+        assert!(s.contains("Anchor:") && s.contains("ABC234"));
     }
 
     #[test]

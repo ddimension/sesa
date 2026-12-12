@@ -1,5 +1,6 @@
 //! Approver commands that talk to the daemon without interaction (plus `login`).
 
+use crate::cmd::approve::clean;
 use std::io::{BufRead, IsTerminal};
 
 use dialoguer::{Input, Password};
@@ -166,7 +167,10 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
     ]];
     for r in &p {
         let what = match &r.kind {
-            PendingKind::Pairing { code } => format!("pairing, code {code}"),
+            PendingKind::Pairing { code, project, .. } => match project {
+                Some(p) => format!("pairing, code {code}, project {}", p.display()),
+                None => format!("pairing, code {code}"),
+            },
             PendingKind::Access {
                 item,
                 item_display,
@@ -324,6 +328,7 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
         "RENEW".into(),
         "LEASE UNTIL".into(),
         "PAIRED".into(),
+        "PROJECT".into(),
     ]];
     for a in &list {
         rows.push(vec![
@@ -332,6 +337,10 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
             sesa_core::duration::format_secs(a.renew_interval_secs),
             ts(a.lease_expires_at),
             ts(a.created_at),
+            a.project
+                .as_ref()
+                .map(|p| clean(&p.display().to_string()))
+                .unwrap_or_default(),
         ]);
     }
     print!("{}", table(&rows));

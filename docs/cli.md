@@ -98,7 +98,7 @@ sesa renew | sesa my-grants
 
 ### MCP server
 
-`sesa mcp [--agent NAME | --key-file F | --token-file F]` runs the stdio MCP server for AI agents; see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp). Logs go to stderr (warnings only, never values).
+`sesa mcp [--agent NAME|auto | --key-file F | --token-file F] [--project DIR]` runs the stdio MCP server for AI agents; see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp). Logs go to stderr (warnings only, never values).
 
 ### Output masking
 
@@ -108,6 +108,8 @@ Child output is filtered through the masker (`sesa_client::masker`, reused by th
 - matches split across read chunks are found (rolling buffer of the longest pattern); overlapping matches become one marker;
 - values shorter than 4 characters are not masked (a warning is printed once); encodings with a stable core shorter than 8 characters are skipped;
 - limits: reversed, partial, otherwise transformed or file-written output is not caught. Masking is a guard against accidental leakage, not a boundary (see the [threat model](security/threat-model.md)). `--no-mask` disables it.
+
+`--agent auto` (or `SESA_AGENT=auto`) pairs per project: root from `--project`/`SESA_PROJECT`, MCP roots, the anchor agent's cwd, own cwd (`SESA_AGENT_TYPE` overrides the detected type); tool `pair_project` starts the pairing, which you approve with `sesa approve` ("Pairing request: <name> (<type>) for project <root>"). `sesa agents` has a PROJECT column. Details: [agent-auth.md](agent-auth.md#per-project-self-pairing-p24).
 
 ## Examples (headless)
 

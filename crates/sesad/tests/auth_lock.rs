@@ -42,6 +42,8 @@ async fn pair_key(h: &H, ap: &mut Client, name: &str, k: &SigningKey) -> AgentId
         .call(Request::PairStart {
             display_name: name.into(),
             public_key: Some(pubkey(k)),
+            project: None,
+            agent_type: None,
         })
         .await
     else {
@@ -209,6 +211,8 @@ async fn invalid_public_key_rejected() {
         .call(Request::PairStart {
             display_name: "x".into(),
             public_key: Some("not-a-key".into()),
+            project: None,
+            agent_type: None,
         })
         .await;
     assert!(matches!(

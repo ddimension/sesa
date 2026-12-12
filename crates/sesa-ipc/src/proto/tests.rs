@@ -110,10 +110,14 @@ fn requests() -> Vec<Request> {
         Request::PairStart {
             display_name: "codex".into(),
             public_key: Some("AAAA".into()),
+            project: None,
+            agent_type: None,
         },
         Request::PairStart {
             display_name: "codex".into(),
             public_key: None,
+            project: None,
+            agent_type: None,
         },
         Request::PairWait {
             request_id: RequestId::new(),
@@ -260,6 +264,8 @@ fn responses() -> Vec<Response> {
                 access_pending(),
                 pending(PendingKind::Pairing {
                     code: "ABC234".into(),
+                    project: Some("/p".into()),
+                    agent_type: Some("codex".into()),
                 }),
             ],
         },
@@ -267,6 +273,8 @@ fn responses() -> Vec<Response> {
             agents: vec![AgentInfo {
                 id: AgentId::new(),
                 display_name: "a".into(),
+                project: None,
+                agent_type: None,
                 renew_interval_secs: 3600,
                 lease_expires_at: ts(),
                 created_at: ts(),
@@ -509,6 +517,8 @@ fn agent_info_has_no_token_hash() {
         created_at: ts(),
         bindings: Bindings::default(),
         auth: AgentAuthKind::BearerToken,
+        project: None,
+        agent_type: None,
     };
     let info = AgentInfo {
         id: a.id,
@@ -518,6 +528,8 @@ fn agent_info_has_no_token_hash() {
         created_at: a.created_at,
         bindings: a.bindings.clone(),
         auth: a.auth.label().to_owned(),
+        project: a.project.clone(),
+        agent_type: a.agent_type.clone(),
     };
     assert!(
         !serde_json::to_string(&info)
