@@ -1,4 +1,4 @@
-# Release: on a pushed tag vX.Y.Z build the Linux binaries, the GUI packages, checksums and an SBOM and publish them
+# Release: on a pushed tag vX.Y.Z (or when CI calls it after tagging a new version) build the Linux binaries, the GUI packages, checksums and an SBOM and publish them
 # as a GitHub prerelease. See docs/release.md. Nothing is built or published unless the tag matches the version
 # declared in the repository (scripts/check-version.sh) and CHANGELOG.md has a section for it.
 name: Release
@@ -6,6 +6,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Called by the CI workflow after it tagged a new version on main (tags pushed with GITHUB_TOKEN do not
+  # trigger workflows, so CI calls this one directly).
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to release (vX.Y.Z)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -23,10 +31,12 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Tag must equal the workspace version
         id: v
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version="$(scripts/check-version.sh "$TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -45,6 +55,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Select the sesa build root
         run: echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
       - name: Install the toolchain from rust-toolchain.toml
@@ -84,6 +96,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Select the sesa build root
         run: echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
       # scripts/build-static.sh builds in the Alpine container (contrib/build/Dockerfile.musl) and checks that the
@@ -117,6 +131,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Select the sesa build root
         run: |
           echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
@@ -184,6 +200,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
@@ -236,7 +254,7 @@ jobs:
       - name: Create the release (or update it on a re-run)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           VERSION: ${{ needs.verify.outputs.version }}
           GH_REPO: ${{ github.repository }}
         run: |

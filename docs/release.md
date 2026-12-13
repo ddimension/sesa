@@ -4,7 +4,7 @@ The repository is private (`github.com/ddimension/sesa`); CI and releases run on
 
 ## CI (`.github/workflows/ci.yml`)
 
-Runs on pushes to `main` and on pull requests (a newer run of the same ref cancels the older one).
+Runs on pushes to `main` and on pull requests (a newer pull-request run cancels the older one; runs on `main` are never cancelled because they may be releasing).
 
 | Job | What it runs |
 |---|---|
@@ -12,6 +12,8 @@ Runs on pushes to `main` and on pull requests (a newer run of the same ref cance
 | `test` | `scripts/test.sh` (cargo-nextest from `taiki-e/install-action` plus doctests; GitLab template check) |
 | `gui` | `npm ci`, `svelte-check`, `vitest`, `vite build` in `crates/sesa-gui/ui`; then in `crates/sesa-gui` `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (Tauri Linux libraries installed with apt) |
 | `version` | `scripts/check-version.sh` (all version declarations agree); reports a missing CHANGELOG section as a notice only |
+| `auto-tag` | push to `main` only, after all jobs above are green: if tag `vX.Y.Z` for the workspace version does not exist yet, checks versions and the CHANGELOG section and creates the tag at the pushed commit |
+| `release` | only when `auto-tag` created a tag: calls the release workflow below (`workflow_call`) for that tag |
 
 Design notes:
 
@@ -31,12 +33,14 @@ Design notes:
 2. Refresh the lock files: `source scripts/env.sh && cargo metadata --format-version 1 >/dev/null && (cd crates/sesa-gui && cargo metadata --format-version 1 >/dev/null)` (updates `Cargo.lock` and `crates/sesa-gui/Cargo.lock`).
 3. In `CHANGELOG.md` rename `## [Unreleased]` content into `## [X.Y.Z] - YYYY-MM-DD` and keep an empty `## [Unreleased]` above it. The section text becomes the release notes (`scripts/changelog-notes.sh X.Y.Z`).
 4. Run the local checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `scripts/test.sh`, `scripts/build-gui.sh --debug --ci`, `scripts/e2e-testenv.sh`.
-5. Commit, push to `main`, wait for CI to be green.
-6. Tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+5. Commit and push to `main`. When CI is green, its `auto-tag` job creates tag `vX.Y.Z` and the `release` job builds and publishes the release. Nothing else to do.
+6. Alternative (e.g. to re-release or for a tag CI did not create): tag and push yourself, `git tag vX.Y.Z && git push origin vX.Y.Z`; the pushed tag starts the release workflow directly.
+
+A push to `main` whose version already has a tag releases nothing, so ordinary commits never produce a release; bump the version to release.
 
 ## Release workflow (`.github/workflows/release.yml`)
 
-Triggered by a pushed tag `v*`. It fails in the first job unless the tag (without `v`) equals the workspace version and all other version declarations, and unless `CHANGELOG.md` has a non-empty section for it. Tags such as `v0.2.0-rc1` therefore only work if the declared version is `0.2.0-rc1`.
+Triggered by a pushed tag `v*`, or called by CI (`workflow_call` with input `tag`) after `auto-tag`; tags created with the workflow token do not trigger workflows themselves, hence the call. It fails in the first job unless the tag (without `v`) equals the workspace version and all other version declarations, and unless `CHANGELOG.md` has a non-empty section for it. Tags such as `v0.2.0-rc1` therefore only work if the declared version is `0.2.0-rc1`.
 
 | Job | Output |
 |---|---|

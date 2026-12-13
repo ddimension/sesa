@@ -14,7 +14,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # main runs are not cancelled: they may be tagging and releasing a version
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -126,3 +127,47 @@ jobs:
           scripts/changelog-notes.sh "$v" >/dev/null || echo "::notice::CHANGELOG.md has no section for $v yet"
 
   # No cargo-deny job: the repository has no deny.toml (open item in docs/operations.md, "Quality checks").
+
+  # A push to main that carries a new workspace version (no tag vX.Y.Z yet) tags it and releases it.
+  auto-tag:
+    name: tag new version
+    needs: [lint, test, gui, version]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      created: ${{ steps.tag.outputs.created }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag the version if it is new
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag exists, nothing to release"
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          scripts/check-version.sh "$tag" >/dev/null
+          scripts/changelog-notes.sh "$version" >/dev/null
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
+          echo "tagged $tag at $GITHUB_SHA"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: release
+    needs: auto-tag
+    if: needs.auto-tag.outputs.created == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.auto-tag.outputs.tag }}
