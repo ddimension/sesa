@@ -171,6 +171,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "Size limits.",
     },
     SectionInfo {
+        id: "mcp",
+        title: "MCP server",
+        help: "Timeouts of commands that agents run with run_with_secrets. There is no unlimited timeout.",
+    },
+    SectionInfo {
         id: "ssh_agent",
         title: "SSH agent",
         help: "The ssh-agent served by the daemon. Every signature needs an approval.",
@@ -350,6 +355,13 @@ fn k_cli_idle() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::CLI_SESSION_IDLE_BOUNDS.start(),
         max: *crate::config::CLI_SESSION_IDLE_BOUNDS.end(),
+        allow_once: false,
+    }
+}
+fn k_mcp_exec() -> SettingKind {
+    SettingKind::Duration {
+        min: *crate::config::MCP_EXEC_TIMEOUT_BOUNDS.start(),
+        max: *crate::config::MCP_EXEC_TIMEOUT_BOUNDS.end(),
         allow_once: false,
     }
 }
@@ -747,6 +759,17 @@ const DEFS: &[Def] = &[
         "Largest attachment delivered to a command or uploaded for an agent-created secret (up to 16 MiB).",
     )
     .unit("bytes"),
+    // mcp
+    def(
+        "mcp.max_exec_timeout",
+        k_mcp_exec,
+        "Longest timeout an agent may request for a command (1s to 24h). Larger requests are clamped; there is no unlimited value.",
+    ),
+    def(
+        "mcp.default_exec_timeout",
+        k_mcp_exec,
+        "Timeout of a command when the agent passes none (at most the maximum).",
+    ),
     // ssh agent
     def(
         "ssh_agent.enabled",
@@ -1251,6 +1274,10 @@ pub fn parse_cli_value(s: &SettingSchema, text: &str) -> Result<Value, String> {
 
 /// A valid example value that differs from the default (tests and help texts).
 pub fn example_value(s: &SettingSchema) -> Value {
+    if s.key == "mcp.max_exec_timeout" {
+        // must stay above the default of `mcp.default_exec_timeout` (cross field rule)
+        return Value::String("1h".to_owned());
+    }
     match &s.kind {
         SettingKind::Bool => Value::Bool(!s.default.as_bool().unwrap_or(false)),
         SettingKind::Int { min, max } => {
@@ -1446,6 +1473,15 @@ mod tests {
         assert!(validate_value(&s("approver.methods"), &json!(["pin", "face"])).is_err());
         assert!(validate_value(&s("relay.shared_max_grant"), &json!("once")).is_ok());
         assert!(validate_value(&s("approver.cli_session"), &json!("once")).is_err());
+        assert!(validate_value(&s("mcp.max_exec_timeout"), &json!("24h")).is_ok());
+        assert!(validate_value(&s("mcp.max_exec_timeout"), &json!("25h")).is_err());
+        assert!(validate_value(&s("mcp.max_exec_timeout"), &json!("never")).is_err());
+        assert!(validate_value(&s("mcp.default_exec_timeout"), &json!("0")).is_err());
+        assert_eq!(
+            guard_key_of("mcp.max_exec_timeout"),
+            Some("mcp.max_exec_timeout")
+        );
+        assert_eq!(guard_key_of("mcp.default_exec_timeout"), None);
         assert!(validate_value(&s("ssh_agent.socket"), &json!("relative/x")).is_err());
         assert!(validate_value(&s("ssh_agent.keys"), &json!([""])).is_err());
         assert!(

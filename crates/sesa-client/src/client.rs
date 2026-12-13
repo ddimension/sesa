@@ -168,6 +168,7 @@ pub struct Client {
     role: Role,
     daemon_pid: Option<u32>,
     daemon_version: Option<String>,
+    mcp_exec: Option<sesa_ipc::proto::McpExecLimits>,
 }
 
 /// Responses of one request. Most requests have exactly one; `login_start` streams several.
@@ -438,8 +439,8 @@ impl Client {
             write_frame(&mut wr, &ClientProof { signature }).await?;
             reply = read_frame(&mut rd).await?;
         }
-        let (role, daemon_version) = match reply {
-            HelloReply::Accepted(h) => (h.role, h.daemon_version),
+        let (role, daemon_version, mcp_exec) = match reply {
+            HelloReply::Accepted(h) => (h.role, h.daemon_version, h.mcp_exec),
             HelloReply::Rejected { code, message } => {
                 return Err(Error::Rejected { code, message });
             }
@@ -484,6 +485,7 @@ impl Client {
             role,
             daemon_pid,
             daemon_version,
+            mcp_exec,
         })
     }
 
@@ -619,6 +621,12 @@ impl Client {
     }
 
     /// Build version the daemon reported in the handshake (`None` for older daemons).
+    /// `[mcp]` exec timeouts the daemon sent with the hello of an MCP client (`None`: older
+    /// daemon or another client kind).
+    pub fn mcp_exec_limits(&self) -> Option<sesa_ipc::proto::McpExecLimits> {
+        self.mcp_exec
+    }
+
     pub fn daemon_version(&self) -> Option<&str> {
         self.daemon_version.as_deref()
     }

@@ -483,6 +483,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             daemon_version: Some(inner.version.clone()),
             relay_trust: Some(trust.unwrap_or(sesa_core::model::RelayTrust::Personal)),
             relay_trust_legacy: trust.is_none(),
+            mcp_exec: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -555,6 +556,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             daemon_version: Some(inner.version.clone()),
             relay_trust: None,
             relay_trust_legacy: false,
+            mcp_exec: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -589,6 +591,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             daemon_version: Some(inner.version.clone()),
             relay_trust: None,
             relay_trust_legacy: false,
+            mcp_exec: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -693,6 +696,13 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         daemon_version: Some(inner.version.clone()),
         relay_trust: None,
         relay_trust_legacy: false,
+        mcp_exec: (hello.client == sesa_ipc::proto::ClientKind::Mcp).then(|| {
+            let (default_secs, max_secs) = inner.cfg().mcp.exec_limits();
+            sesa_ipc::proto::McpExecLimits {
+                default_secs,
+                max_secs,
+            }
+        }),
     });
     if write_frame(&mut wr, &reply).await.is_err() {
         return;

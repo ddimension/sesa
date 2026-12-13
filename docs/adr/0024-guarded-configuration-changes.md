@@ -32,6 +32,7 @@ Every process of the user can edit `~/.config/sesa/config.toml` and send SIGHUP 
 | `[ssh_agent]` | `enabled` false to true; `socket` any change; `expose` broader (`granted` < `list` < `all_in_scope`); `keys`, `known_hosts` gain entries |
 | `[credential_helpers]` | `store` refuse to inbox; `list` empty to granted; `allow_http` false to true; `docker`/`git` entries gained |
 | `[limits]` | `attachment_max_bytes` higher |
+| `[mcp]` | `max_exec_timeout` longer (`mcp.max_exec_timeout`, T1; `default_exec_timeout` is not guarded and follows a held maximum) |
 | `[relay]` | `shared_max_grant` longer (`once` < duration, default 15m); `upstream`, `host`, `forward_dir` any change; `ssh_agent` false to true |
 | `[ssh_forward]` | `ssh_clients` loses an entry (the listed programs must present a relay hello; fewer entries let more connections skip it) |
 | instances, accounts | `instance.<id>.url`, `instance.<id>.sso` any change of an accepted instance; `account.<id>.instance`, `.email`, `.auth` any change of an accepted account. New instances and accounts are not weakening: they start locked and need a login |

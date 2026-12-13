@@ -226,9 +226,29 @@ impl Client {
         Self::connect_full(sock, PROTOCOL_VERSION, auth, None, Some(hints)).await
     }
 
+    /// Connects as the given client kind (`Cli` is the default of every other constructor).
+    pub async fn connect_kind(
+        sock: &std::path::Path,
+        kind: ClientKind,
+        auth: ClientAuth,
+    ) -> (Self, HelloReply) {
+        Self::connect_full_kind(sock, PROTOCOL_VERSION, kind, auth, None, None).await
+    }
+
     pub async fn connect_full(
         sock: &std::path::Path,
         version: u32,
+        auth: ClientAuth,
+        proof: Option<Prover<'_>>,
+        hints: Option<ClientHints>,
+    ) -> (Self, HelloReply) {
+        Self::connect_full_kind(sock, version, ClientKind::Cli, auth, proof, hints).await
+    }
+
+    pub async fn connect_full_kind(
+        sock: &std::path::Path,
+        version: u32,
+        kind: ClientKind,
         auth: ClientAuth,
         proof: Option<Prover<'_>>,
         hints: Option<ClientHints>,
@@ -239,7 +259,7 @@ impl Client {
             &mut wr,
             &ClientHello {
                 version,
-                client: ClientKind::Cli,
+                client: kind,
                 auth,
                 hints,
             },

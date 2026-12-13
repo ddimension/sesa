@@ -14,7 +14,9 @@ use sesa_client::exec::{
 use sesa_client::project::{
     self, AnchorInfo, Pairing, ProjectFile, RootInputs, agent_type_for_label, ensure_gitignore,
 };
-use sesa_client::proto::{ClientKind, ErrorCode, GrantHandle, SendDeliver, VerifyResult};
+use sesa_client::proto::{
+    ClientKind, ErrorCode, GrantHandle, McpExecLimits as ExecLimits, SendDeliver, VerifyResult,
+};
 use sesa_client::verify::{CommandCandidate, Extract as VerifyExtract};
 use sesa_client::{
     AccessOutcome, AccessParams, AgentKey, Client, Error as ClientError, PairOutcome, ShareOutcome,
@@ -32,8 +34,11 @@ use tokio::sync::{Mutex, watch};
 use crate::McpOptions;
 use sesa_client::valuefile::Trim;
 
-const DEFAULT_TIMEOUT_SECS: u64 = 120;
-const MAX_TIMEOUT_SECS: u64 = 900;
+/// Built-in `[mcp]` exec timeouts, used until (or unless) the daemon reports the configured ones.
+const BUILTIN_LIMITS: ExecLimits = ExecLimits {
+    default_secs: 120,
+    max_secs: 900,
+};
 const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. Tell the USER to run \
 `sesa pair --name <agent>` (and approve the pairing), then start the MCP server again with \
 `--agent <agent>` (or `--key-file <file>`, `--token-file <file>`, SESA_AGENT, SESA_TOKEN_FILE). Do not look for credentials yourself.";
@@ -83,7 +88,19 @@ impl ToolOut {
     }
 }
 
+/// The tool list with the built-in exec timeouts.
 pub fn tool_definitions() -> Value {
+    tool_definitions_with(BUILTIN_LIMITS)
+}
+
+/// The tool list with the effective exec timeouts of this machine (`[mcp]`): they appear in
+/// the `timeout_secs` schema (`maximum`) and description of `run_with_secrets`.
+pub fn tool_definitions_with(limits: ExecLimits) -> Value {
+    let max_secs = limits.max_secs;
+    let timeout_help = format!(
+        "Kill the command after this many seconds. Always set it to the realistic expected runtime of the command (default {}, max {} on this machine; larger values are clamped to the max, 0 and negative values are rejected).",
+        limits.default_secs, limits.max_secs
+    );
     json!([
         {
             "name": "pair_project",
@@ -258,7 +275,7 @@ pub fn tool_definitions() -> Value {
                     "command": {"type": "string", "description": "Shell command line; the secrets are available as the mapped environment variables."},
                     "cwd": {"type": "string", "description": "Working directory (default: the MCP server's)."},
                     "reason": {"type": "string", "description": "Why the command needs the secrets; shown to the approver."},
-                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS, "description": "Kill the command after this many seconds (default 120, max 900)."}
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
                 },
                 "required": ["command", "reason"],
                 "additionalProperties": false
@@ -366,7 +383,7 @@ struct RunArgs {
     command: String,
     cwd: Option<String>,
     reason: String,
-    timeout_secs: Option<u64>,
+    timeout_secs: Option<i64>,
     /// `NAME=selector` pairs delivered as FILES (`{{file:NAME}}`, env var NAME = path).
     file_mapping: Option<String>,
     file_mode: Option<String>,
@@ -579,6 +596,8 @@ pub struct State {
     anchor: OnceLock<AnchorInfo>,
     own_cwd: Option<PathBuf>,
     pair_lock: Mutex<()>,
+    /// Exec timeouts of the last daemon connection (`None`: not connected yet or older daemon).
+    limits: std::sync::Mutex<Option<ExecLimits>>,
 }
 
 impl State {
@@ -602,7 +621,32 @@ impl State {
             anchor: OnceLock::new(),
             own_cwd: std::env::current_dir().ok(),
             pair_lock: Mutex::new(()),
+            limits: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Effective exec timeouts: the daemon's `[mcp]` values of the current connection, else the
+    /// built-in ones.
+    fn limits(&self) -> ExecLimits {
+        self.limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(BUILTIN_LIMITS)
+    }
+
+    /// The tool list for `tools/list`. The schema shows the exec timeouts of this machine; when
+    /// no daemon connection exists yet one is tried (bounded, failures are ignored) so that the
+    /// daemon's values are known, otherwise the built-in ones are shown.
+    pub async fn tool_list(&self) -> Value {
+        let known = self
+            .limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !known {
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.client()).await;
+        }
+        tool_definitions_with(self.limits())
     }
 
     /// True for `--agent auto`.
@@ -1081,6 +1125,7 @@ impl State {
             .await
             .map_err(|e| self.cerr(e))?;
         warn_version(&c);
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = c.mcp_exec_limits();
         *g = Some(c.clone());
         Ok(c)
     }
@@ -1672,6 +1717,10 @@ impl State {
             Ok(c) => c,
             Err(e) => return e,
         };
+        let (timeout_secs, timeout_note) = match resolve_timeout(a.timeout_secs, self.limits()) {
+            Ok(t) => t,
+            Err(m) => return ToolOut::err(m),
+        };
         // Parts: the single-part fields plus `grants` and `items`.
         let mut targets: Vec<Target> = Vec::new();
         let single = a.grant.is_some()
@@ -1821,11 +1870,7 @@ impl State {
         spec.cwd = cwd;
         spec.capture = true;
         spec.capture_secrets = captures;
-        spec.timeout = Some(Duration::from_secs(
-            a.timeout_secs
-                .unwrap_or(DEFAULT_TIMEOUT_SECS)
-                .clamp(1, MAX_TIMEOUT_SECS),
-        ));
+        spec.timeout = Some(Duration::from_secs(timeout_secs));
         spec.max_output = DEFAULT_MAX_OUTPUT;
         match run_with_secrets(&c, spec).await {
             Ok(ExecResult::Ran(o)) => {
@@ -1833,6 +1878,12 @@ impl State {
                     self.record_use(&c, g.grant_id).await;
                 }
                 let mut out = ran_result(&o);
+                if let Some(n) = &timeout_note {
+                    out.text.push('\n');
+                    out.text.push_str(n);
+                    out.data["timeout_secs"] = json!(timeout_secs);
+                    out.data["timeout_note"] = json!(n);
+                }
                 let first = o.grants.first().and_then(|g| g.secret_id.as_deref());
                 if o.grants.len() == 1 {
                     let remember = remember_line(first, Some(o.grants[0].grant_id), &reason_text);
@@ -1857,6 +1908,36 @@ impl State {
             Err(ExecError::Io(e)) => ToolOut::err(format!("I/O error: {e}")),
             Err(ExecError::Usage(m)) => ToolOut::err(m),
         }
+    }
+}
+
+/// The timeout of a command: the requested one (default when absent) limited to the maximum
+/// of `[mcp] max_exec_timeout`; the note says that it was clamped. 0 and negative values are
+/// refused.
+fn resolve_timeout(
+    requested: Option<i64>,
+    limits: ExecLimits,
+) -> Result<(u64, Option<String>), String> {
+    let Some(n) = requested else {
+        return Ok((limits.default_secs.min(limits.max_secs), None));
+    };
+    if n <= 0 {
+        return Err(format!(
+            "`timeout_secs` must be a positive number of seconds (1..{}); got {n}",
+            limits.max_secs
+        ));
+    }
+    let n = n.unsigned_abs();
+    if n > limits.max_secs {
+        Ok((
+            limits.max_secs,
+            Some(format!(
+                "timeout clamped to {} s by [mcp] max_exec_timeout",
+                limits.max_secs
+            )),
+        ))
+    } else {
+        Ok((n, None))
     }
 }
 
@@ -2337,6 +2418,77 @@ mod tests {
             t["inputSchema"]["properties"]["deliver"]["enum"],
             json!(["agent", "approver"])
         );
+    }
+
+    const L: ExecLimits = ExecLimits {
+        default_secs: 120,
+        max_secs: 900,
+    };
+
+    #[test]
+    fn timeout_default_when_absent() {
+        assert_eq!(resolve_timeout(None, L), Ok((120, None)));
+        let l = ExecLimits {
+            default_secs: 30,
+            max_secs: 60,
+        };
+        assert_eq!(resolve_timeout(None, l), Ok((30, None)));
+        // a default above the maximum can never be used
+        let l = ExecLimits {
+            default_secs: 600,
+            max_secs: 60,
+        };
+        assert_eq!(resolve_timeout(None, l), Ok((60, None)));
+    }
+
+    #[test]
+    fn timeout_clamped_with_note() {
+        assert_eq!(resolve_timeout(Some(600), L), Ok((600, None)));
+        assert_eq!(resolve_timeout(Some(900), L), Ok((900, None)));
+        let (n, note) = resolve_timeout(Some(100_000), L).unwrap();
+        assert_eq!(n, 900);
+        assert_eq!(
+            note.as_deref(),
+            Some("timeout clamped to 900 s by [mcp] max_exec_timeout")
+        );
+        let l = ExecLimits {
+            default_secs: 120,
+            max_secs: 3600,
+        };
+        assert_eq!(resolve_timeout(Some(3600), l), Ok((3600, None)));
+        assert_eq!(resolve_timeout(Some(3601), l).unwrap().0, 3600);
+    }
+
+    #[test]
+    fn timeout_zero_and_negative_rejected() {
+        for bad in [0, -1, i64::MIN] {
+            let e = resolve_timeout(Some(bad), L).unwrap_err();
+            assert!(e.contains("timeout_secs"), "{e}");
+        }
+    }
+
+    #[test]
+    fn run_schema_reflects_the_limits() {
+        let timeout = |defs: Value| {
+            defs.as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "run_with_secrets")
+                .unwrap()["inputSchema"]["properties"]["timeout_secs"]
+                .clone()
+        };
+        let t = timeout(tool_definitions());
+        assert_eq!(t["maximum"], 900);
+        assert!(t["description"].as_str().unwrap().contains("max 900"));
+        let t = timeout(tool_definitions_with(ExecLimits {
+            default_secs: 300,
+            max_secs: 7200,
+        }));
+        assert_eq!(t["maximum"], 7200);
+        assert_eq!(t["minimum"], 1);
+        let d = t["description"].as_str().unwrap();
+        assert!(d.contains("default 300, max 7200 on this machine"), "{d}");
+        assert!(d.contains("Always set it"), "{d}");
     }
 
     #[test]

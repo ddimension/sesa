@@ -632,6 +632,15 @@ fn attribute(e: &ConfigError, changed: &[&str]) -> Vec<FieldError> {
                 vec![]
             }
         }
+        ConfigError::BadMcp(msg) => {
+            if msg.contains("default_exec_timeout must not exceed") {
+                vec!["mcp.default_exec_timeout", "mcp.max_exec_timeout"]
+            } else if msg.contains("default_exec_timeout") {
+                vec!["mcp.default_exec_timeout"]
+            } else {
+                vec!["mcp.max_exec_timeout"]
+            }
+        }
         ConfigError::BadLimits => vec!["limits.attachment_max_bytes"],
         ConfigError::BadSend => vec!["send.max_expiry"],
         ConfigError::BadSendAccess => vec!["send.max_access_count"],

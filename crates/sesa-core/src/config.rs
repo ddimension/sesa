@@ -32,6 +32,8 @@ pub enum ConfigError {
     BadQuickUnlock,
     #[error("[approver] {0}")]
     BadApprover(String),
+    #[error("[mcp] {0}")]
+    BadMcp(String),
     #[error("more than one default account")]
     MultipleDefaults,
     #[error("instance `{0}`: url must start with http:// or https://")]
@@ -291,6 +293,88 @@ impl ApproverConfig {
             ));
         }
         Ok(())
+    }
+}
+
+/// `[mcp]`: limits of `run_with_secrets` in the MCP server (`sesa mcp`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// Longest `timeout_secs` an agent may ask for (`1s`..`24h`, default `15m`). There is no
+    /// unlimited value. Raising it is a guarded change (ADR 0024).
+    pub max_exec_timeout: String,
+    /// Timeout used when the agent passes none (`1s`..`24h`, default `2m`, at most
+    /// `max_exec_timeout`).
+    pub default_exec_timeout: String,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            max_exec_timeout: "15m".to_owned(),
+            default_exec_timeout: "2m".to_owned(),
+        }
+    }
+}
+
+/// Bounds of `max_exec_timeout` and `default_exec_timeout` in seconds.
+pub const MCP_EXEC_TIMEOUT_BOUNDS: std::ops::RangeInclusive<u64> = 1..=24 * 3600;
+
+impl McpConfig {
+    fn exec_secs(key: &str, value: &str) -> Result<u64, ConfigError> {
+        let t = value.trim();
+        let unlimited = matches!(
+            t.to_ascii_lowercase().as_str(),
+            "never" | "unlimited" | "none" | "off" | "infinite"
+        ) || crate::duration::parse_secs(t)
+            == Err(crate::duration::DurationError::Zero)
+            || t == "0";
+        if unlimited {
+            return Err(ConfigError::BadMcp(format!(
+                "{key} cannot be unlimited or 0: use a duration between 1s and 24h"
+            )));
+        }
+        let n = crate::duration::parse_secs(t)
+            .map_err(|_| ConfigError::BadMcp(format!("bad {key} `{value}` (use <n>[smhd])")))?;
+        if MCP_EXEC_TIMEOUT_BOUNDS.contains(&n) {
+            Ok(n)
+        } else {
+            Err(ConfigError::BadMcp(format!(
+                "{key} must be between 1s and 24h"
+            )))
+        }
+    }
+
+    pub fn max_secs(&self) -> Result<u64, ConfigError> {
+        Self::exec_secs("max_exec_timeout", &self.max_exec_timeout)
+    }
+
+    pub fn default_secs(&self) -> Result<u64, ConfigError> {
+        Self::exec_secs("default_exec_timeout", &self.default_exec_timeout)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let max = self.max_secs()?;
+        let default = self.default_secs()?;
+        if default > max {
+            return Err(ConfigError::BadMcp(
+                "default_exec_timeout must not exceed max_exec_timeout".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Effective `(default, max)` in seconds. Invalid values fall back to the built-in ones, and
+    /// the default never exceeds the maximum (a guarded maximum can be held below a new
+    /// default).
+    pub fn exec_limits(&self) -> (u64, u64) {
+        let d = Self::default();
+        let max = self.max_secs().or_else(|_| d.max_secs()).unwrap_or(15 * 60);
+        let default = self
+            .default_secs()
+            .or_else(|_| d.default_secs())
+            .unwrap_or(120);
+        (default.min(max), max)
     }
 }
 
@@ -1280,6 +1364,8 @@ pub struct Config {
     pub quick_unlock: QuickUnlockConfig,
     /// Approver role outside the GUI (ADR 0023).
     pub approver: ApproverConfig,
+    /// `run_with_secrets` limits of the MCP server.
+    pub mcp: McpConfig,
     pub ssh_agent: SshAgentConfig,
     /// Vault-compatible read-only API (ADR 0026).
     pub vault_api: VaultApiConfig,
@@ -1316,6 +1402,7 @@ impl Default for Config {
             gui: GuiConfig::default(),
             quick_unlock: QuickUnlockConfig::default(),
             approver: ApproverConfig::default(),
+            mcp: McpConfig::default(),
             ssh_agent: SshAgentConfig::default(),
             vault_api: VaultApiConfig::default(),
             oidc: crate::oidc::OidcConfig::default(),
@@ -1433,6 +1520,7 @@ impl Config {
             return Err(ConfigError::BadQuickUnlock);
         }
         self.approver.validate()?;
+        self.mcp.validate()?;
         self.inbox.existing_expiry_secs()?;
         if let Some(a) = &self.inbox.account
             && !self.accounts.iter().any(|x| &x.id == a)
@@ -2015,5 +2103,57 @@ url = "http://b.example"
             QuickMethod::Fprint
         );
         assert!("x".parse::<QuickMethod>().is_err());
+    }
+
+    #[test]
+    fn mcp_exec_timeouts() {
+        let c = Config::default();
+        assert_eq!(c.mcp.exec_limits(), (120, 900));
+        let c = Config::from_toml_str(
+            "[mcp]\nmax_exec_timeout = \"24h\"\ndefault_exec_timeout = \"1s\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.mcp.exec_limits(), (1, 86_400));
+        // default above max is an error; equal is fine
+        assert!(matches!(
+            Config::from_toml_str("[mcp]\nmax_exec_timeout = \"1m\"\n"),
+            Err(ConfigError::BadMcp(_))
+        ));
+        assert!(
+            Config::from_toml_str("[mcp]\nmax_exec_timeout = \"2m\"\n").is_ok(),
+            "default 2m == max 2m"
+        );
+        // out of range, malformed and every spelling of "unlimited"
+        for bad in [
+            "25h",
+            "2d",
+            "soon",
+            "0",
+            "0s",
+            "never",
+            "unlimited",
+            "-1m",
+            "",
+        ] {
+            let toml = format!("[mcp]\nmax_exec_timeout = \"{bad}\"\n");
+            assert!(
+                matches!(Config::from_toml_str(&toml), Err(ConfigError::BadMcp(_))),
+                "{bad}"
+            );
+            let toml = format!("[mcp]\ndefault_exec_timeout = \"{bad}\"\n");
+            assert!(
+                matches!(Config::from_toml_str(&toml), Err(ConfigError::BadMcp(_))),
+                "{bad}"
+            );
+        }
+        let e = Config::from_toml_str("[mcp]\nmax_exec_timeout = \"never\"\n").unwrap_err();
+        assert!(e.to_string().contains("unlimited"), "{e}");
+        assert!(Config::from_toml_str("[mcp]\nbogus = 1\n").is_err());
+        // a held maximum below the default clamps the default
+        let m = McpConfig {
+            max_exec_timeout: "1m".into(),
+            default_exec_timeout: "10m".into(),
+        };
+        assert_eq!(m.exec_limits(), (60, 60));
     }
 }

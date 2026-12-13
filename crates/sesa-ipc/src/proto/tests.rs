@@ -918,6 +918,7 @@ fn handshake_roundtrips() {
             daemon_version: Some("0.0.1+abc".into()),
             relay_trust: None,
             relay_trust_legacy: false,
+            mcp_exec: None,
         }));
     }
     roundtrip(&HelloReply::Rejected {

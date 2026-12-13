@@ -279,6 +279,17 @@ pub struct ServerHello {
     /// The pairing predates trust levels: behaves as `personal` ("personal (legacy)").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_trust_legacy: bool,
+    /// `[mcp]` exec timeouts, sent to MCP clients only (`ClientKind::Mcp`); absent from older
+    /// daemons and for other clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_exec: Option<McpExecLimits>,
+}
+
+/// Effective `[mcp]` timeouts of `run_with_secrets` in seconds (`default_secs` <= `max_secs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpExecLimits {
+    pub default_secs: u64,
+    pub max_secs: u64,
 }
 
 /// Server answer to [`ClientHello`].

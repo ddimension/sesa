@@ -64,7 +64,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # makes one of the settings below WEAKER (marked "guarded") is held on reload until an approver
 # confirms it in the GUI or with `sesa config accept`; stricter values apply at once. The first
 # start accepts the file as it is. Guarded: all keys of [policy], [approver], [quick_unlock],
-# [lock], [send], [ssh_agent], [credential_helpers], [limits], [ssh_forward], [relay], [paths],
+# [lock], [send], [ssh_agent], [credential_helpers], [limits], `[mcp] max_exec_timeout`, [ssh_forward], [relay], [paths],
 # `[mirror] enabled`, `device_login_timeout_secs`, `[inbox] account`, and the url/sso of existing
 # [[instance]] and the instance/email/auth/unlock/quick_unlock of existing [[account]] entries.
 #
@@ -109,6 +109,15 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # (`sesa run --file`) or uploaded (`sesa secret new --attach`). Valid: 1..16777216 (16 MiB).
 # [limits]
 # attachment_max_bytes = 10485760   # 10 MiB
+
+# MCP server (`sesa mcp`, tool run_with_secrets): the agent passes `timeout_secs` per call; a
+# longer request is clamped to max_exec_timeout (the result says so). There is NO unlimited value
+# (0, "never", "unlimited" are rejected). Guarded: raising max_exec_timeout is held until
+# confirmed, lowering applies at once. The MCP server learns both values from the daemon when it
+# connects, so a changed value reaches an already running MCP server at its next connection.
+# [mcp]
+# max_exec_timeout = "15m"      # longest timeout an agent may request (1s..24h)
+# default_exec_timeout = "2m"   # used when the agent passes none (1s..24h, at most max_exec_timeout)
 
 # Sharing secrets with third parties through Bitwarden Sends (ADR 0015). Off by default; every
 # share needs a fresh approval.

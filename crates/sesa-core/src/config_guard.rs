@@ -17,8 +17,8 @@ use sha2::{Digest, Sha256};
 use crate::config::{
     ApproverConfig, AuthMethod, AutoGrant, CliPresence, Config, CredentialHelpersConfig,
     HelperList, HelperStore, HubApprover, HubConfig, HubGateway, HubNotify, LimitsConfig,
-    LockConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig, SshExpose,
-    SshForwardConfig, VaultApiConfig,
+    LockConfig, McpConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig,
+    SshExpose, SshForwardConfig, VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -52,6 +52,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "approver.methods",
     "approver.gui_path",
     "approver.gui_allow_ld_env",
+    "mcp.max_exec_timeout",
     "quick_unlock.enabled",
     "quick_unlock.method",
     "quick_unlock.lifetime",
@@ -159,6 +160,8 @@ pub struct GuardedSettings {
     pub version: u32,
     pub policy: Policy,
     pub approver: ApproverConfig,
+    /// `[mcp]`; snapshots written before it existed hold the defaults.
+    pub mcp: McpConfig,
     pub quick_unlock: QuickUnlockConfig,
     pub lock: LockConfig,
     pub mirror_enabled: bool,
@@ -198,6 +201,7 @@ impl GuardedSettings {
             version: SNAPSHOT_VERSION,
             policy: c.policy.clone(),
             approver: c.approver.clone(),
+            mcp: c.mcp.clone(),
             quick_unlock: c.quick_unlock.clone(),
             lock: c.lock.clone(),
             mirror_enabled: c.mirror.enabled,
@@ -652,6 +656,18 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |a, r| dur_secs(r) > dur_secs(a),
         show_str,
     );
+    hold(
+        out,
+        "mcp.max_exec_timeout",
+        &a.mcp.max_exec_timeout,
+        &mut c.mcp.max_exec_timeout,
+        |a, r| dur_secs(r) > dur_secs(a),
+        show_str,
+    );
+    // a held maximum can end up below the requested default: the default follows it
+    if dur_secs(&c.mcp.default_exec_timeout) > dur_secs(&c.mcp.max_exec_timeout) {
+        c.mcp.default_exec_timeout = c.mcp.max_exec_timeout.clone();
+    }
     hold(
         out,
         "approver.methods",
@@ -1515,6 +1531,40 @@ mod tests {
         let a3 = acc("[approver]\ncli = false\n");
         let (_, w) = guard(&a3, &cfg(""));
         assert_eq!(keys(&w), ["approver.cli"]);
+    }
+
+    #[test]
+    fn mcp_max_exec_timeout_raise_held_lower_applies() {
+        let a = acc("[mcp]\nmax_exec_timeout = \"1h\"\ndefault_exec_timeout = \"5m\"\n");
+        // raising is held and reverted; the (unguarded) default applies
+        let (e, w) = guard(
+            &a,
+            &cfg("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"30m\"\n"),
+        );
+        assert_eq!(keys(&w), ["mcp.max_exec_timeout"]);
+        assert_eq!(w[0].accepted, "1h");
+        assert_eq!(w[0].requested, "6h");
+        assert_eq!(e.mcp.max_exec_timeout, "1h");
+        assert_eq!(e.mcp.default_exec_timeout, "30m");
+        // lowering applies at once
+        let new = cfg("[mcp]\nmax_exec_timeout = \"10m\"\ndefault_exec_timeout = \"1m\"\n");
+        let (e, w) = guard(&a, &new);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(e, new);
+        // a held maximum below the requested default: the default follows it
+        let (e, _) = guard(
+            &a,
+            &cfg("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"2h\"\n"),
+        );
+        assert_eq!(e.mcp.max_exec_timeout, "1h");
+        assert_eq!(e.mcp.default_exec_timeout, "1h");
+        assert!(e.validate().is_ok());
+        // the defaults are the baseline of an old snapshot: 15m
+        let (_, w) = guard(
+            &GuardedSettings::default(),
+            &cfg("[mcp]\nmax_exec_timeout = \"16m\"\n"),
+        );
+        assert_eq!(keys(&w), ["mcp.max_exec_timeout"]);
     }
 
     #[test]

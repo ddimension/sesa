@@ -51,6 +51,11 @@
       "help": "Size limits."
     },
     {
+      "id": "mcp",
+      "title": "MCP server",
+      "help": "Timeouts of commands that agents run with run_with_secrets. There is no unlimited timeout."
+    },
+    {
       "id": "ssh_agent",
       "title": "SSH agent",
       "help": "The ssh-agent served by the daemon. Every signature needs an approval."
@@ -791,6 +796,44 @@
       "help": "Largest attachment delivered to a command or uploaded for an agent-created secret (up to 16 MiB).",
       "guarded": true,
       "guard_key": "limits.attachment_max_bytes",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "mcp.max_exec_timeout",
+      "section": "mcp",
+      "kind": {
+        "type": "duration",
+        "min": 1,
+        "max": 86400,
+        "allow_once": false
+      },
+      "default": "15m",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Longest timeout an agent may request for a command (1s to 24h). Larger requests are clamped; there is no unlimited value.",
+      "guarded": true,
+      "guard_key": "mcp.max_exec_timeout",
+      "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "mcp.default_exec_timeout",
+      "section": "mcp",
+      "kind": {
+        "type": "duration",
+        "min": 1,
+        "max": 86400,
+        "allow_once": false
+      },
+      "default": "2m",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Timeout of a command when the agent passes none (at most the maximum).",
+      "guarded": false,
+      "guard_key": null,
       "restart": false,
       "relay_only": false
     },

@@ -301,7 +301,7 @@ Prints `match` (exit 0) or `no_match` (exit 7); the value is never shown. See [A
 | `list_access` | lists the agent's own grants as handles (grant id, item, target names, status, expiry) |
 | `list_items` | searches item metadata (names, paths, field names, attachment names) **inside the agent's search scope**; optional `query`, `type`, `path`, `uri` |
 | `request_access` | asks for access to an item and fields (or without an item: `targets` + `hint`, you pick); returns a grant id. A dry run, no values are read |
-| `run_with_secrets` | runs a command with secrets injected and masked output; takes `grant`, `item` + `mapping`, several `grants`/`items`, `files` (rendered templates), `file_mapping` (files and attachments) and `capture` (store output as a new secret) |
+| `run_with_secrets` | runs a command with secrets injected and masked output; takes `grant`, `item` + `mapping`, several `grants`/`items`, `files` (rendered templates), `file_mapping` (files and attachments) and `capture` (store output as a new secret); pass `timeout_secs` (the agent should always set the expected runtime); default 2 m, at most 15 m unless you change `[mcp] max_exec_timeout` / `default_exec_timeout` (see [operations.md](operations.md#mcp-exec-timeouts-t1)) |
 | `create_secret` | asks sesa to GENERATE a new secret (password, passphrase, hex, base64, uuid, with presets such as `strong_shell_safe`), or to import a file with `value_file`, or to store an attachment; the entry lands in your inbox |
 | `verify_secret` | answers `match` or `no_match` for a candidate file, command or literal against a stored field |
 | `share_via_send` | shares a granted secret with a third party through a Bitwarden Send link; off by default, every call needs a fresh approval |

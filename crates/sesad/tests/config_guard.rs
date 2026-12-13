@@ -432,3 +432,74 @@ async fn missing_or_corrupt_snapshot_falls_back_to_the_defaults() {
     assert!(d.config_pending().is_some());
     d.shutdown().await;
 }
+
+/// The MCP exec timeouts reach MCP clients (only) with the hello; raising the maximum is held.
+#[tokio::test]
+async fn mcp_exec_limits_come_with_the_hello_and_follow_the_guard() {
+    let base = |mcp: &str| format!("{BASE_CONFIG}\n{mcp}");
+    let h = H::start(
+        &base("[mcp]\nmax_exec_timeout = \"1h\"\ndefault_exec_timeout = \"5m\"\n"),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = h.approver().await;
+    let (_, token) = h.pair(&mut ap, "Claude").await;
+    let hello = |kind: ClientKind| {
+        let sock = h.daemon.socket_path().to_path_buf();
+        let token = token.clone();
+        async move {
+            let (_, reply) = Client::connect_kind(
+                &sock,
+                kind,
+                ClientAuth::AgentToken {
+                    token: SecretValue::new(token),
+                },
+            )
+            .await;
+            let HelloReply::Accepted(h) = reply else {
+                panic!("{reply:?}")
+            };
+            h.mcp_exec
+        }
+    };
+    assert_eq!(
+        hello(ClientKind::Mcp).await,
+        Some(McpExecLimits {
+            default_secs: 300,
+            max_secs: 3600
+        })
+    );
+    assert_eq!(hello(ClientKind::Cli).await, None);
+
+    // lowering applies at once
+    std::fs::write(
+        &h.config_path,
+        base("[mcp]\nmax_exec_timeout = \"10m\"\ndefault_exec_timeout = \"1m\"\n"),
+    )
+    .unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert!(rep.held.is_empty(), "{:?}", rep.held);
+    assert_eq!(
+        hello(ClientKind::Mcp).await,
+        Some(McpExecLimits {
+            default_secs: 60,
+            max_secs: 600
+        })
+    );
+
+    // raising is held: the accepted maximum stays, the default is capped by it
+    std::fs::write(
+        &h.config_path,
+        base("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"30m\"\n"),
+    )
+    .unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert_eq!(rep.held, vec!["mcp.max_exec_timeout"]);
+    assert_eq!(
+        hello(ClientKind::Mcp).await,
+        Some(McpExecLimits {
+            default_secs: 600,
+            max_secs: 600
+        })
+    );
+}
