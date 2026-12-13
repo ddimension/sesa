@@ -4,7 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
+- Docs: GUI-only quick start at the top of the user guide (`docs/howto.md`).
 - CI: a push to `main` with a new workspace version tags `vX.Y.Z` and builds the release automatically (`auto-tag` + `release` jobs calling the release workflow); see [docs/release.md](docs/release.md).
 - GUI: the Status page is the first sidebar entry and opens at start; locked or logged-out accounts can be unlocked or logged in from there.
 - T1: configurable MCP exec timeout. `[mcp] max_exec_timeout` (default `15m`, `1s`..`24h`, no unlimited value) and `[mcp] default_exec_timeout` (default `2m`, at most the maximum) bound `timeout_secs` of `run_with_secrets`; longer requests are clamped and the result says so, `0` or negative is refused. Raising `max_exec_timeout` is guarded (S1b, [ADR 0024](docs/adr/0024-guarded-configuration-changes.md)), both keys are in the settings schema (GUI Settings page, `sesa config`). The daemon sends the effective values with the hello reply to MCP clients (additive `ServerHello.mcp_exec`); `sesa mcp` shows them in the tool schema and description (older daemons: 120/900). New agent rule 23 (pass a realistic `timeout_secs`; [agent-rules.md](docs/integration/agent-rules.md)).

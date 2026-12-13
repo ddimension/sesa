@@ -4,8 +4,25 @@ A task-oriented walkthrough from a fresh install to daily use. It shows every fu
 
 Reference documents: [CLI](cli.md), [GUI](gui.md), [operations](operations.md), [releases](release.md), [config example](examples/config.toml), [integrations](integration/generic.md), [ADRs](adr/).
 
+## Quick start (GUI only)
+
+The shortest path from download to a first approved request, everything in the desktop GUI.
+
+1. **Install.** Download the release assets from the GitHub release page: the GUI (`sesa-gui_X.Y.Z_amd64.deb` or the `.AppImage`) and `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (contains `sesa` and `sesad`). Install the `.deb` (or make the `.AppImage` executable) and copy `sesa` and `sesad` to `~/bin` (must be on `PATH`). Details: [Install](#2-install).
+2. **Start the GUI** (`sesa-gui`, or from the application menu). It starts `sesad` itself and opens on the **Status** page. If a banner says "sesad is not running", press **Start sesad**.
+3. **Add your Vaultwarden server.** Sidebar **Servers & Accounts** → **Add server** → enter the URL (e.g. `https://vault.example.com`) → **Test connection** (detects SSO) → **Save**.
+4. **Add your account.** **Add account** → choose the server, enter the email (e.g. `alice@example.com`), choose *master password* or *SSO* → **Save**.
+5. **Log in.** On the **Status** page (or Servers & Accounts) press **Log in** next to the account: SSO opens the browser, then enter the master password (and the TOTP code if asked) → **Unlock**. The account shows `unlocked`.
+6. **Connect an agent** (one command in the agent's own setup, e.g. Claude Code: `claude mcp add --scope user sesa -- sesa mcp --agent auto`; others in [Connect an agent](#5-connect-an-agent)). The first time the agent uses sesa in a project, a **pairing** window appears: compare the code, optionally assign a search scope, press **Approve**.
+7. **Approve access.** When the agent asks for a secret, the approval window shows agent, project, item, fields and reason. Choose the duration (once ... unlimited) and press **Approve**, or **Deny** (the default). If the agent did not name an item, pick it in the window.
+8. **Watch and manage.** **Status** shows accounts, agents and counters; **Activity** every access; **Grants** lets you edit or revoke grants; **Inbox** holds secrets the agent created, to be reviewed and placed in your vault.
+9. **Locking.** Lock with **Lock** on Servers & Accounts or **Lock all** in the tray. sesa locks automatically when the screen locks, before suspend and after idle time; each is configurable on **Settings** (`lock.on_screen_lock`, `lock.on_sleep`, `lock.idle_lock_secs`). Unlocking again is the **Unlock** button on the Status page.
+
+Everything else (CLI, `sesa run`, inbox, ssh-agent, remote hosts, CI) follows in the sections below.
+
 ## Contents
 
+0. [Quick start (GUI only)](#quick-start-gui-only)
 1. [What sesa is](#1-what-sesa-is)
 2. [Install](#2-install)
 3. [First start](#3-first-start)
