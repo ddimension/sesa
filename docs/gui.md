@@ -9,7 +9,7 @@ New to sesa? Start with the [user guide](howto.md).
 | Window | Opens | Content |
 |---|---|---|
 | Approval window | automatically on every new request, or from the tray / dashboard | always on top, centered; one request at a time with a queue indicator ("Request 1 of 3") |
-| Dashboard | at start (not with `--background`), from the tray, or when a second `sesa-gui` is started | sidebar: Approvals, Status, Inbox, Grants, Agents, Activity, Items, Servers & Accounts, Settings (all described under [Dashboard pages](#dashboard-pages)). A banner "sesad is not running" with a **Start sesad** button appears while the daemon is unreachable. |
+| Dashboard | at start (not with `--background`), from the tray, or when a second `sesa-gui` is started | sidebar: Status (opened first), Approvals, Hubs, Inbox, Grants, Agents, Activity, Items, Servers & Accounts, Settings (all described under [Dashboard pages](#dashboard-pages)). A banner "sesad is not running" with a **Start sesad** button appears while the daemon is unreachable. |
 
 The approval window is never destroyed: after a decision, or when closed with the window button, it is hidden and reused (the page is reloaded when it is shown again, so no state of the previous request is left). Tray tooltip, menu text and icon are only updated when the pending count or the connection state changes. Both measures target `Gtk-CRITICAL: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed` messages seen on the desktop when the webview window was opened/destroyed. The cause could not be reproduced headless (Xvfb has no tray host or compositor), so the fix is unverified; if the message still appears it originates in WebKitGTK or the tray dependencies and is harmless.
 
@@ -92,7 +92,7 @@ When an ssh client asks for a key of a locked account, the daemon sends `unlock_
 Lists reload live from daemon events (`GrantChanged`, `LockStateChanged`, `ApprovalResolved`). All destructive actions ask for confirmation.
 
 ### Status (G2)
-Second sidebar entry. Reads `Request::StatusReport` (command `status_report`; [interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) and refreshes every 5 s while the window is visible, on daemon events (audit, lock state, approvals, grants, inbox; debounced) and with the **Refresh** button. The whole content is one scroll area (no page scroll). Cards:
+First sidebar entry and the page the dashboard opens with. Accounts that are not unlocked have an **Unlock** / **Log in** button in the accounts card (the same login dialog as on Servers & Accounts). Reads `Request::StatusReport` (command `status_report`; [interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) and refreshes every 5 s while the window is visible, on daemon events (audit, lock state, approvals, grants, inbox; debounced) and with the **Refresh** button. The whole content is one scroll area (no page scroll). Cards:
 
 1. **Daemon:** version and protocol, GUI version with a pill "same version" or a warning "differs from the daemon" with the restart hint (`sesa daemon restart` or the *Restart daemon* button of the banner), start time and uptime, socket, config path, desktop id.
 2. **Servers & accounts:** account, server URL, auth method, state (locked accounts with quick unlock show `quick`), last sync, live updates pill (`live (connected)`, warning `reconnecting` for an unlocked account without a notifications connection, `off`), and a red row with the last sync error (secret-free).

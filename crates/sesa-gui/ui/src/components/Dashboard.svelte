@@ -18,8 +18,8 @@
   let { api, store }: { api: Api; store: Store } = $props();
 
   const pages = [
-    { id: 'approvals', label: 'Approvals' },
     { id: 'status', label: 'Status' },
+    { id: 'approvals', label: 'Approvals' },
     { id: 'hubs', label: 'Hubs' },
     { id: 'inbox', label: 'Inbox' },
     { id: 'grants', label: 'Grants' },
@@ -32,7 +32,7 @@
   const q = new URLSearchParams(location.search);
   const initial = q.has('mock') ? q.get('page') : null;
   // svelte-ignore state_referenced_locally
-  let page = $state(pages.some((p) => p.id === initial) ? (initial as string) : 'approvals');
+  let page = $state(pages.some((p) => p.id === initial) ? (initial as string) : 'status');
   // Activity filter set by a problem counter of the status page (see lib/status.ts); the mock
   // harness can preset it with `?filter=denied`.
   // svelte-ignore state_referenced_locally

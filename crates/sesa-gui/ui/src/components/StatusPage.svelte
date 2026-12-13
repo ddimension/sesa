@@ -7,11 +7,15 @@
   import type { StatusReport, StatusWindow } from '../lib/types';
   import { bannerText, shortHash } from '../lib/configGuard';
   import RemotesSection from './RemotesSection.svelte';
+  import LoginDialog from './LoginDialog.svelte';
   import {
     PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, trustLabel,
   } from '../lib/status';
 
   let { api, store, onActivity }: { api: Api; store: Store; onActivity: (filter: string) => void } = $props();
+
+  // Log in / unlock directly from the status page (same dialog as Servers & Accounts).
+  let loginFor = $state<string | null>(null);
 
   const q = new URLSearchParams(location.search);
   const startWindow = q.has('mock') && WINDOWS.includes(q.get('window') as StatusWindow) ? (q.get('window') as StatusWindow) : '24h';
@@ -169,8 +173,8 @@
         <p class="muted">No accounts configured.</p>
       {:else}
         <div class="xscroll tbl"><table class="data fixed" style="min-width: 40rem">
-          <colgroup><col style="width: 22%" /><col /><col style="width: 11%" /><col style="width: 15%" /><col style="width: 15%" /><col style="width: 17%" /></colgroup>
-          <thead><tr><th>Account</th><th>Server</th><th>Auth</th><th>State</th><th>Last sync</th><th>Live updates</th></tr></thead>
+          <colgroup><col style="width: 20%" /><col /><col style="width: 10%" /><col style="width: 14%" /><col style="width: 13%" /><col style="width: 15%" /><col style="width: 11%" /></colgroup>
+          <thead><tr><th>Account</th><th>Server</th><th>Auth</th><th>State</th><th>Last sync</th><th>Live updates</th><th></th></tr></thead>
           <tbody>
             {#each report.accounts as a (a.account)}
               <tr>
@@ -180,9 +184,10 @@
                 <td class="cut"><span class="pill {stateClass(a.status)}">{stateLabel(a.status)}</span>{#if a.status === 'locked' && a.quick_unlock?.available} <span class="muted" title="Quick unlock ({a.quick_unlock.method}) is available">quick</span>{/if}</td>
                 <td class="cut" title={a.last_sync ? ts(a.last_sync) : ''}>{a.last_sync ? agoLabel(a.last_sync, now) : '-'}</td>
                 <td class="cut"><span class="pill {notificationsClass(a)}">{notificationsLabel(a.notifications)}</span></td>
+                <td>{#if a.status !== 'unlocked'}<button class="small primary" onclick={() => (loginFor = a.account)}>{a.status === 'locked' ? 'Unlock' : 'Log in'}</button>{/if}</td>
               </tr>
               {#if a.last_error}
-                <tr><td colspan="6" class="err">Last sync error ({clean(a.account)}): {clean(a.last_error)}</td></tr>
+                <tr><td colspan="7" class="err">Last sync error ({clean(a.account)}): {clean(a.last_error)}</td></tr>
               {/if}
             {/each}
           </tbody>
@@ -315,6 +320,10 @@
       </section>
     {/if}
   </div>
+{/if}
+
+{#if loginFor}
+  <LoginDialog {api} account={loginFor} onclose={() => { loginFor = null; void load(); }} />
 {/if}
 
 <style>
