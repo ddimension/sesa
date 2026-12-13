@@ -80,7 +80,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 
 ## Releases and CI
 
-GitHub Actions (private repository `ddimension/sesa`): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb` and `.AppImage`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Current version: 0.1.0.
+GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb` and `.AppImage`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Current version: 0.2.0, downloads on the [releases page](https://github.com/ddimension/sesa/releases).
 
 ## Documentation
 

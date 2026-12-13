@@ -1,6 +1,6 @@
 # Releases and CI
 
-The repository is private (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-24.04` runners. No secrets are used: the workflows only need the automatic `GITHUB_TOKEN`, and the `bitwarden/sdk-internal` git dependency is public.
+The repository is public (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-24.04` runners. No secrets are used: the workflows only need the automatic `GITHUB_TOKEN`, and the `bitwarden/sdk-internal` git dependency is public.
 
 ## CI (`.github/workflows/ci.yml`)
 
