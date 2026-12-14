@@ -1073,6 +1073,8 @@ export interface ScopePreview {
 
 export type StatusWindow = '1h' | '24h' | '7d';
 export type NotificationsState = 'connected' | 'reconnecting' | 'off';
+/** How an account's cache is kept fresh: hub connected, revision polled, or not at all. */
+export type SyncMode = 'live' | 'polling' | 'off';
 
 export interface StatusDaemon {
   version: string;
@@ -1096,6 +1098,17 @@ export interface StatusAccount {
   last_sync: string | null;
   notifications: NotificationsState;
   last_error: string | null;
+  /** Sync details; absent when an older daemon does not report them. */
+  last_revision_check?: string | null;
+  sync_mode?: SyncMode;
+  full_syncs?: number;
+  item_refreshes?: number;
+  server_errors?: number;
+  /** Consecutive failed notification hub handshakes. */
+  hub_failures?: number;
+  /** Why the hub is not connected (short, no secrets). */
+  hub_error?: string | null;
+  poll_interval_secs?: number | null;
 }
 
 export interface StatusRelay {

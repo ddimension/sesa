@@ -88,6 +88,9 @@ impl VaultBackend for Guarded {
     async fn sync(&self) -> Result<()> {
         self.inner.sync().await
     }
+    async fn refresh_item(&self, id: Uuid) -> Result<()> {
+        self.inner.refresh_item(id).await
+    }
     async fn list_items(&self) -> Result<Vec<ItemSummary>> {
         let mut v = self.inner.list_items().await?;
         v.retain(|i| {

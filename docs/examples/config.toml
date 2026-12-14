@@ -127,6 +127,13 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # max_access_count = 10         # cap for the maximum access count (1..100)
 # url_to_agent = false          # true: the agent may receive the URL (deliver = agent); default: approver only
 
+# Vault sync. Normally the notification hub (websocket) delivers changes live. When it is not
+# reachable (a reverse proxy that does not pass websockets, answers 502/503), the daemon asks the
+# server for its revision date this often and does a full sync only when it changed. Not guarded;
+# a change needs a daemon restart. See docs/operations.md ("Vault sync").
+# [sync]
+# poll_interval = "5m"          # 30s..1h
+
 # Relay mode on a REMOTE host (ADR 0016, docs/integration/remote-ssh.md). Present = the CLI
 # starts `sesad --relay` (no vault) that forwards agent connections to the laptop daemon through
 # an SSH-forwarded socket (ssh -R <upstream>:<laptop sesad.sock>). Pair once: `sesa relay pair`.

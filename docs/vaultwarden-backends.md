@@ -36,13 +36,17 @@ All variants implement the trait `VaultBackend` (see [Architecture](architecture
 | Linked custom fields (type 3, `linkedId`: login 100/101, card 300-305, identity 400-418) | done: resolved to the target property, `FieldDescriptor.linked_to`; unknown link = missing field |
 | Per-URI match types (`uris[].match`: Domain, Host, Starts with, Exact, RegEx, Never; none = Domain) | done: read by `list_item_meta` (`UriSpec`) and used by `uri:` matching ([ADR 0013](adr/0013-uri-matching.md)); the account-wide "default URI match detection" is not part of `/api/sync` and not read |
 | `agent_fields`, `upsert_text_field`, `remove_field` (`PUT /api/ciphers/{id}`, field type Text, password history untouched) | done |
-| Websocket `/notifications/hub` (SignalR MessagePack), reconnect with backoff, full sync after a reconnect | done |
+| Websocket `/notifications/hub` (SignalR MessagePack), reconnect with backoff (1 s doubling to 5 min after failed handshakes) | done |
+| Cheap change check `GET /api/accounts/revision-date` (epoch ms): after a reconnect and as polling fallback (`[sync] poll_interval`) while the hub is down; full sync only when newer than the last full sync | done (V1) |
+| `Changed` notifications: debounced 2 s, then `GET /api/ciphers/{id}` per item (more than 50: one full sync); failed refreshes (5xx/429/network) are retried with backoff and never become a full sync | done (V1) |
+| Single-flight full sync per account, 60 s minimum interval for automatic syncs (explicit `sync` immediate); `GET` retried twice after 502/503/504 | done (V1) |
 | Token refresh before expiry and after HTTP 401 (one retry); HTTP 429 -> bounded backoff, then `RateLimited` | done |
 
 Behaviour notes:
 
 - **Writes:** the item is fetched fresh (`GET /api/ciphers/{id}`) before every write, then decrypted, changed, re-encrypted and sent with `lastKnownRevisionDate`. Vaultwarden rejects a stale revision only if the server copy is more than about one second newer (HTTP 400 "out of date"), so a cached copy could overwrite a change made moments earlier; the fresh read avoids that. A 400 "out of date" is retried (max 3 attempts, then `Conflict`). Writability: personal items are writable; org items need `edit` and `viewPassword` and a collection that is not read-only.
 - **Lock:** `lock()` stops the watcher and drops the SDK client (keys) and the cache; the refresh token stays in memory, so the next `login_and_unlock` skips the identity login and only asks for the master password. Device id and remember token stay on disk. Without a refresh token (or if it is rejected) a full login runs.
+- **Sync load (V1):** see [operations.md](operations.md#vault-sync-v1). Vaultwarden behind a proxy that does not pass websockets answers the hub with 502: the backend then polls `revision-date` every `[sync] poll_interval` instead of syncing on every failure.
 - **Events:** our own writes also produce `ItemChanged` (once from the write, once from the websocket).
 - **Collection names** are decrypted with the org key; if that fails the collection id is used as name.
 - **Headers:** `Bitwarden-Client-Name: cli`, `Bitwarden-Client-Version: 2026.6.0` (`CLIENT_VERSION`, the compatibility version Vaultwarden 1.37.x reports; bump with the SDK rev), `Device-Type: 25` (Linux CLI), `device_name=sesa`, user agent `sesa/<version>`.

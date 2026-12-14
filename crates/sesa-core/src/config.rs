@@ -48,6 +48,8 @@ pub enum ConfigError {
     BadSend,
     #[error("[send] max_access_count must be between 1 and 100")]
     BadSendAccess,
+    #[error("[sync] poll_interval must be between 30s and 1h")]
+    BadSync,
     #[error("[vault_api] {0}")]
     BadVaultApi(String),
     #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
@@ -573,6 +575,43 @@ pub(crate) mod dur_str {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         let t = String::deserialize(d)?;
         crate::duration::parse_secs(&t).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Default `[sync] poll_interval`: 5 minutes.
+pub const DEFAULT_SYNC_POLL_INTERVAL_SECS: u64 = 300;
+/// Bounds of `[sync] poll_interval` in seconds (30 s to 1 h).
+pub const SYNC_POLL_INTERVAL_BOUNDS: std::ops::RangeInclusive<u64> = 30..=3600;
+
+/// `[sync]`: how the daemon keeps the vault cache fresh when the notification hub
+/// (websocket) is not connected, e.g. because a reverse proxy does not pass it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyncConfig {
+    /// While the notification hub is not connected, the daemon asks the server for its
+    /// revision date this often (`30s`..`1h`, default `5m`) and does a full sync only when it
+    /// changed. Not security relevant, therefore not guarded.
+    #[serde(rename = "poll_interval", with = "dur_str")]
+    pub poll_interval_secs: u64,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval_secs: DEFAULT_SYNC_POLL_INTERVAL_SECS,
+        }
+    }
+}
+
+impl SyncConfig {
+    /// Effective poll interval; an out-of-range value falls back to the default.
+    pub fn poll_interval(&self) -> std::time::Duration {
+        let n = if SYNC_POLL_INTERVAL_BOUNDS.contains(&self.poll_interval_secs) {
+            self.poll_interval_secs
+        } else {
+            DEFAULT_SYNC_POLL_INTERVAL_SECS
+        };
+        std::time::Duration::from_secs(n)
     }
 }
 
@@ -1375,6 +1414,8 @@ pub struct Config {
     pub credential_helpers: CredentialHelpersConfig,
     pub limits: LimitsConfig,
     pub send: SendConfig,
+    /// Vault sync polling fallback.
+    pub sync: SyncConfig,
     /// Relay mode (remote host); `None` = normal daemon.
     pub relay: Option<RelayConfig>,
     /// Hub mode (headless `sesad --hub`, outbound tunnels to gateways, ADR 0027); `None` = no
@@ -1409,6 +1450,7 @@ impl Default for Config {
             credential_helpers: CredentialHelpersConfig::default(),
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
+            sync: SyncConfig::default(),
             relay: None,
             hub: None,
             ssh_forward: SshForwardConfig::default(),
@@ -1477,6 +1519,9 @@ impl Config {
             || self.limits.attachment_max_bytes > MAX_ATTACHMENT_BYTES_CAP
         {
             return Err(ConfigError::BadLimits);
+        }
+        if !SYNC_POLL_INTERVAL_BOUNDS.contains(&self.sync.poll_interval_secs) {
+            return Err(ConfigError::BadSync);
         }
         if !(60..=MAX_SEND_EXPIRY_SECS).contains(&self.send.max_expiry_secs) {
             return Err(ConfigError::BadSend);

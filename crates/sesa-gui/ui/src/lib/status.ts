@@ -103,6 +103,25 @@ export function notificationsLabel(n: NotificationsState): string {
   return n === 'connected' ? 'live (connected)' : n === 'reconnecting' ? 'reconnecting' : 'off';
 }
 
+/**
+ * One line about the sync mode of an unlocked account, or null when everything is normal
+ * (`live`) or unknown: `Live updates unavailable (websocket: HTTP error: 502 Bad Gateway),
+ * polling every 5 min`.
+ */
+export function syncModeNote(a: Pick<StatusAccount, 'status' | 'sync_mode' | 'hub_error' | 'poll_interval_secs'>): string | null {
+  if (a.status !== 'unlocked' || a.sync_mode !== 'polling') return null;
+  const why = a.hub_error ? ` (${a.hub_error})` : '';
+  const every = a.poll_interval_secs ? `, polling every ${durationLabel(a.poll_interval_secs)}` : ', polling';
+  return `Live updates unavailable${why}${every}`;
+}
+
+/** `3 full syncs, 17 item refreshes, 2 server errors`; null when the daemon reports no counters. */
+export function syncCounters(a: Pick<StatusAccount, 'full_syncs' | 'item_refreshes' | 'server_errors'>): string | null {
+  if (a.full_syncs === undefined && a.item_refreshes === undefined && a.server_errors === undefined) return null;
+  const n = (v: number | undefined, one: string, many: string) => `${v ?? 0} ${v === 1 ? one : many}`;
+  return [n(a.full_syncs, 'full sync', 'full syncs'), n(a.item_refreshes, 'item refresh', 'item refreshes'), n(a.server_errors, 'server error', 'server errors')].join(', ');
+}
+
 /** Pill class of the notifications state: only an unlocked account should be connected. */
 export function notificationsClass(a: Pick<StatusAccount, 'notifications' | 'status'>): 'ok' | 'warn' | '' {
   if (a.status !== 'unlocked') return '';

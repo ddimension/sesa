@@ -166,6 +166,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "Share a secret with a third party through a Send. Every share needs an approval.",
     },
     SectionInfo {
+        id: "sync",
+        title: "Vault sync",
+        help: "How the cache follows the server when live notifications are unavailable (for example a reverse proxy that does not pass websockets).",
+    },
+    SectionInfo {
         id: "limits",
         title: "Limits",
         help: "Size limits.",
@@ -369,6 +374,13 @@ fn k_send_expiry() -> SettingKind {
     SettingKind::Duration {
         min: 60,
         max: crate::config::MAX_SEND_EXPIRY_SECS,
+        allow_once: false,
+    }
+}
+fn k_poll_interval() -> SettingKind {
+    SettingKind::Duration {
+        min: *crate::config::SYNC_POLL_INTERVAL_BOUNDS.start(),
+        max: *crate::config::SYNC_POLL_INTERVAL_BOUNDS.end(),
         allow_once: false,
     }
 }
@@ -752,6 +764,13 @@ const DEFS: &[Def] = &[
         k_bool,
         "The agent receives the Send URL (default: only the approver sees it).",
     ),
+    // sync
+    def(
+        "sync.poll_interval",
+        k_poll_interval,
+        "While live notifications are not connected, check the server revision this often (30s to 1h) and sync only when it changed.",
+    )
+    .restart(),
     // limits
     def(
         "limits.attachment_max_bytes",

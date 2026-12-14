@@ -4,6 +4,29 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-14
+
+### Added
+- Vault sync polling fallback: while the notification hub (websocket) is not connected, sesad checks `GET /api/accounts/revision-date` every `[sync] poll_interval` (default 5m, 30s..1h; needs a daemon restart) and does a full sync only when the vault changed.
+- Cheap change check after a hub reconnect (revision-date) instead of an unconditional full sync.
+- Sync statistics per account (`sesa status --verbose/--json`, GUI Status page): sync mode (live/polling/off), last revision check, full syncs, item refreshes, server errors, hub failures, hub error, poll interval.
+- `VaultBackend::refresh_item` (single-item read); the grant mirror confirms suspect blocks with it.
+
+### Changed
+- Hub handshake retries back off from 1 s up to 5 min (was 60 s); the first failure is a warning, repeats are debug messages, recovery is logged.
+- Full syncs are single-flight per account; automatic ones are at least 60 s apart and coalesced. `sesa sync` and GUI Refresh stay immediate.
+- `Changed` notifications are debounced for 2 s and refreshed per item (more than 50: one full sync).
+- GET requests are retried twice after 502/503/504 (never PUT/POST/DELETE).
+- The grant mirror no longer runs a full sync per suspect item.
+- GUI: the item picker stays fast with large vaults. The search is debounced (250 ms, at least 2 characters) and matches item names and field labels only; a container name (server, account, vault, collection) no longer pulls its whole subtree into the results, the path to each hit opens automatically.
+- GUI: at most 200 matching items are shown, with "Show more"; containers with more than 500 children render in chunks of 500; fields are built only when an item is opened or matched.
+
+### Fixed
+- A failing single-item refresh (503/429/network) no longer triggers a full sync (feedback loop under server errors); the item is retried with backoff, a vanished item (404) is removed.
+- Behind a reverse proxy without websocket support the cache no longer stays at login state forever.
+- GUI: searching a large vault took minutes (every keystroke filtered and expanded the whole tree with all fields).
+- CI: the release job packaged a GUI bundle of an older version from the cache.
+
 ## [0.2.1] - 2026-12-14
 
 ### Fixed

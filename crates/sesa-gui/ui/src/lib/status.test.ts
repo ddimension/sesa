@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './types';
-import { agoLabel, auditClasses, durationLabel, matchesFilter, notificationsClass, sum, token, trustLabel } from './status';
+import { agoLabel, auditClasses, durationLabel, matchesFilter, notificationsClass, sum, syncCounters, syncModeNote, token, trustLabel } from './status';
 
 const ev = (kind: AuditEvent['kind'], detail: string | null): AuditEvent => ({ timestamp: '2026-12-10T09:00:00Z', kind, agent_id: null, grant_id: null, item: null, caller: null, detail });
 
@@ -53,5 +53,20 @@ describe('status helpers', () => {
     expect(notificationsClass({ notifications: 'reconnecting', status: 'unlocked' })).toBe('warn');
     expect(notificationsClass({ notifications: 'off', status: 'locked' })).toBe('');
     expect(sum({ a: 1, b: 2 })).toBe(3);
+  });
+
+  it('explains the polling fallback', () => {
+    const polling = { status: 'unlocked', sync_mode: 'polling' as const, hub_error: 'websocket: HTTP error: 502 Bad Gateway', poll_interval_secs: 300 };
+    expect(syncModeNote(polling)).toBe('Live updates unavailable (websocket: HTTP error: 502 Bad Gateway), polling every 5 min');
+    expect(syncModeNote({ ...polling, hub_error: null, poll_interval_secs: null })).toBe('Live updates unavailable, polling');
+    expect(syncModeNote({ ...polling, sync_mode: 'live' as const })).toBeNull();
+    expect(syncModeNote({ ...polling, status: 'locked' })).toBeNull();
+    expect(syncModeNote({ status: 'unlocked' })).toBeNull();
+  });
+
+  it('formats the sync counters', () => {
+    expect(syncCounters({ full_syncs: 3, item_refreshes: 17, server_errors: 2 })).toBe('3 full syncs, 17 item refreshes, 2 server errors');
+    expect(syncCounters({ full_syncs: 1, item_refreshes: 1, server_errors: 0 })).toBe('1 full sync, 1 item refresh, 0 server errors');
+    expect(syncCounters({})).toBeNull();
   });
 });

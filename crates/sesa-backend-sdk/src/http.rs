@@ -19,6 +19,8 @@ const USER_AGENT: &str = concat!("sesa/", env!("CARGO_PKG_VERSION"));
 
 /// Retries after HTTP 429 (so up to three attempts in total).
 const MAX_429_RETRIES: u32 = 2;
+/// Retries of an idempotent `GET` after HTTP 502/503/504 (proxy or server overload).
+const MAX_5XX_RETRIES: u32 = 2;
 /// Upper bound of one backoff sleep.
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
@@ -90,15 +92,31 @@ impl Http {
         Ok(u)
     }
 
-    /// Sends a request built by `mk`; on HTTP 429 sleeps (bounded) and retries.
+    /// Sends a request built by `mk`. On HTTP 429 it sleeps (bounded) and retries; a `GET` that
+    /// is answered with 502/503/504 is retried twice (`Retry-After` or 1 s, 2 s). Other methods
+    /// are never retried after a 5xx answer: they may not be idempotent. After the last retry
+    /// the 5xx response is returned to the caller.
     pub async fn send(
         &self,
         mk: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
         let mut attempt = 0;
+        let mut attempt_5xx = 0;
         loop {
-            let resp = mk(&self.client).send().await.map_err(net)?;
-            if resp.status().as_u16() != 429 {
+            let req = mk(&self.client).build().map_err(net)?;
+            let idempotent = req.method() == reqwest::Method::GET;
+            let resp = self.client.execute(req).await.map_err(net)?;
+            let status = resp.status().as_u16();
+            if idempotent && matches!(status, 502..=504) && attempt_5xx < MAX_5XX_RETRIES {
+                let wait = parse_retry_after(resp.headers())
+                    .unwrap_or(Duration::from_secs(1u64 << attempt_5xx))
+                    .min(MAX_BACKOFF);
+                tracing::debug!(status, ?wait, "server unavailable, retrying the GET");
+                tokio::time::sleep(wait).await;
+                attempt_5xx += 1;
+                continue;
+            }
+            if status != 429 {
                 return Ok(resp);
             }
             let retry_after = parse_retry_after(resp.headers());
@@ -240,6 +258,72 @@ mod tests {
         let body = format!(r#"{{"message":"{}"}}"#, "x".repeat(1000));
         assert_eq!(extract_message(&body).len(), 200);
         assert_eq!(extract_message("not json"), "");
+    }
+
+    // Real sockets: the clock is not paused here (auto-advance would fire the client timeout);
+    // `retry-after: 0` keeps the retries instant.
+
+    /// Serves the scripted raw responses in order (one connection each) and counts requests.
+    async fn scripted(
+        responses: Vec<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        tokio::spawn(async move {
+            for r in responses {
+                let Ok((mut c, _)) = l.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 4096];
+                let _ = c.read(&mut buf).await;
+                h.fetch_add(1, Ordering::SeqCst);
+                let _ = c.write_all(r.as_bytes()).await;
+                let _ = c.shutdown().await;
+            }
+        });
+        (url, hits)
+    }
+
+    const R503: &str = "HTTP/1.1 503 Service Unavailable\r\nretry-after: 0\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    const R200: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+
+    #[tokio::test]
+    async fn get_is_retried_after_503() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = scripted(vec![R503, R503, R200]).await;
+        let h = http(&url);
+        let r = h.send(|c| c.get(&url)).await.unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn get_retries_are_bounded() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = scripted(vec![R503, R503, R503, R200]).await;
+        let h = http(&url);
+        let r = h.send(|c| c.get(&url)).await.unwrap();
+        assert_eq!(r.status().as_u16(), 503);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn put_and_post_are_not_retried_after_503() {
+        use std::sync::atomic::Ordering;
+        for put in [true, false] {
+            let (url, hits) = scripted(vec![R503, R200]).await;
+            let h = http(&url);
+            let r = h
+                .send(|c| if put { c.put(&url) } else { c.post(&url) })
+                .await
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 503);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[test]

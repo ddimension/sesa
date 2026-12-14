@@ -41,7 +41,7 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 
 ## Backends
 
-`VaultBackend`: `login(SSO+PKCE | API key | password+2FA)`, `unlock`, `lock`, `sync`, `watch`, `list(scope)`, `get(item_ref, selectors)`, `upsert_custom_field`, `remove_custom_field`, `capabilities`. For variants see [Vaultwarden backends](vaultwarden-backends.md).
+`VaultBackend`: `login(SSO+PKCE | API key | password+2FA)`, `unlock`, `lock`, `sync`, `watch`, `list(scope)`, `get(item_ref, selectors)`, `upsert_custom_field`, `remove_custom_field`, `capabilities`. For variants see [Vaultwarden backends](vaultwarden-backends.md). Sync (V1): the SDK backend keeps the cache fresh with the notification hub (debounced single-item refreshes), falls back to polling `GET /api/accounts/revision-date` when the hub is down, and runs at most one full sync per account at a time with a 60 s minimum interval for automatic syncs (`crates/sesa-backend-sdk/src/sync.rs`, [operations.md](operations.md#vault-sync-v1)).
 
 ## Agent-created secrets (P2.7a)
 

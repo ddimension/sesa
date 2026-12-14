@@ -9,7 +9,7 @@
   import RemotesSection from './RemotesSection.svelte';
   import LoginDialog from './LoginDialog.svelte';
   import {
-    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, trustLabel,
+    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, syncCounters, syncModeNote, trustLabel,
   } from '../lib/status';
 
   let { api, store, onActivity }: { api: Api; store: Store; onActivity: (filter: string) => void } = $props();
@@ -186,6 +186,13 @@
                 <td class="cut"><span class="pill {notificationsClass(a)}">{notificationsLabel(a.notifications)}</span></td>
                 <td>{#if a.status !== 'unlocked'}<button class="small primary" onclick={() => (loginFor = a.account)}>{a.status === 'locked' ? 'Unlock' : 'Log in'}</button>{/if}</td>
               </tr>
+              {#if a.status === 'unlocked' && (syncModeNote(a) || syncCounters(a))}
+                <tr><td colspan="7" class="muted sync-note">
+                  {#if syncModeNote(a)}<span class="warn-text">{clean(syncModeNote(a) ?? '')}.</span>{/if}
+                  {#if a.last_revision_check} Revision checked {agoLabel(a.last_revision_check, now)}.{/if}
+                  {#if syncCounters(a)} Since unlock: {syncCounters(a)}.{/if}
+                </td></tr>
+              {/if}
               {#if a.last_error}
                 <tr><td colspan="7" class="err">Last sync error ({clean(a.account)}): {clean(a.last_error)}</td></tr>
               {/if}
@@ -327,6 +334,8 @@
 {/if}
 
 <style>
+  .sync-note { font-size: .85rem; overflow-wrap: anywhere; }
+  .warn-text { color: var(--warn); }
   .body { padding: .6rem; display: grid; gap: .6rem; align-content: start; }
   .body section { min-width: 0; }
   h2 { font-size: 1rem; margin: 0 0 .4rem; }

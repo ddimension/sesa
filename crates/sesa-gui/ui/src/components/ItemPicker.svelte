@@ -1,7 +1,7 @@
 <script lang="ts">
   // Item tree with search (instance > account > scope > item > fields). Shared by the Items page
   // and the approval window / grant dialog. Only names and types are shown, never values.
-  import { buildTree, filterTree, isAttachment, type TreeNode } from '../lib/tree';
+  import { buildTree, fieldNodes, filterTree, isAttachment, DEFAULT_RESULT_LIMIT, MIN_QUERY, type TreeNode } from '../lib/tree';
   import type { AccountStatus, ListedItem } from '../lib/types';
   import KindPill from './KindPill.svelte';
 
@@ -31,19 +31,63 @@
     onrefresh?: () => void;
   } = $props();
 
-  let open = $state(new Set<string>());
-  const tree = $derived(buildTree(items, accounts));
-  const shownTree = $derived(filterTree(tree, query));
-  const searching = $derived(query.trim() !== '');
+  const DEBOUNCE_MS = 250;
+  const CHILD_LIMIT = 500;
 
-  function toggle(id: string) {
-    const n = new Set(open);
+  let open = $state(new Set<string>());
+  /** Containers / hit items the user collapsed while a search is active (reset per search). */
+  let closed = $state(new Set<string>());
+  let childLimits = $state(new Map<string, number>());
+  let resultLimit = $state(DEFAULT_RESULT_LIMIT);
+  // The filter runs DEBOUNCE_MS after the last keystroke (a prefilled query applies at once).
+  // svelte-ignore state_referenced_locally
+  let applied = $state(query);
+  const tree = $derived(buildTree(items, accounts));
+  const filtering = $derived(applied.trim().length >= MIN_QUERY);
+  const result = $derived(filtering ? filterTree(tree, applied, { limit: resultLimit, fields: showFields }) : null);
+  const shownTree = $derived(result ? result.nodes : tree);
+  const tooShort = $derived(query.trim().length > 0 && query.trim().length < MIN_QUERY);
+
+  function apply(q: string) {
+    if (q === applied) return;
+    applied = q;
+    closed = new Set();
+    resultLimit = DEFAULT_RESULT_LIMIT;
+  }
+  $effect(() => {
+    const q = query;
+    if (q.trim().length < MIN_QUERY) {
+      apply(q);
+      return;
+    }
+    const t = setTimeout(() => apply(q), DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  });
+
+  function flip(set: Set<string>, id: string): Set<string> {
+    const n = new Set(set);
     if (n.has(id)) n.delete(id);
     else n.add(id);
-    open = n;
+    return n;
   }
-  const isOpen = (id: string) => searching || expandAll || open.has(id);
-  const kids = (n: TreeNode) => (showFields ? n.children : n.children.filter((c) => c.kind !== 'field'));
+  /** Items opened by hand show all their fields; in a search, items with field hits and containers are open by default. */
+  const isOpen = (n: TreeNode) => {
+    if (expandAll) return true;
+    if (filtering) return n.kind === 'item' && !n.matched ? open.has(n.id) : !closed.has(n.id);
+    return open.has(n.id);
+  };
+  function toggle(n: TreeNode) {
+    if (filtering && !(n.kind === 'item' && !n.matched)) closed = flip(closed, n.id);
+    else open = flip(open, n.id);
+  }
+  const hasKids = (n: TreeNode) => (n.kind === 'item' ? showFields && (n.matched ? n.children.length : (n.pf?.length ?? 0)) > 0 : n.children.length > 0);
+  const kids = (n: TreeNode): TreeNode[] => (n.kind === 'item' ? (!showFields ? [] : n.matched ? n.children : fieldNodes(n)) : n.children);
+  const limitOf = (id: string) => childLimits.get(id) ?? CHILD_LIMIT;
+  function showMore(id: string) {
+    const m = new Map(childLimits);
+    m.set(id, limitOf(id) + CHILD_LIMIT);
+    childLimits = m;
+  }
 </script>
 
 <div class="picker">
@@ -63,8 +107,8 @@
             title={n.field && isAttachment(n.field) ? 'Attachment: delivered to the command as a file path, not as a value. Click to add to the mapping' : 'Click to add to the mapping'}
           >{n.label} <span class="muted">{n.note}</span></button>
         {:else}
-          <button type="button" class="twisty" aria-expanded={isOpen(n.id)} aria-label="Toggle {n.label}" onclick={() => toggle(n.id)} disabled={kids(n).length === 0}>
-            {kids(n).length === 0 ? '·' : isOpen(n.id) ? '▾' : '▸'}
+          <button type="button" class="twisty" aria-expanded={isOpen(n)} aria-label="Toggle {n.label}" onclick={() => toggle(n)} disabled={!hasKids(n)}>
+            {!hasKids(n) ? '·' : isOpen(n) ? '▾' : '▸'}
           </button>
           {#if n.kind === 'item' && n.item}
             <button
@@ -88,15 +132,31 @@
           {/if}
         {/if}
       </div>
-      {#if n.kind !== 'field' && isOpen(n.id) && kids(n).length > 0}
-        <ul>{#each kids(n) as c (c.id)}{@render node(c, depth + 1)}{/each}</ul>
+      {#if n.kind !== 'field' && isOpen(n) && hasKids(n)}
+        {@const all = kids(n)}
+        <ul>
+          {#each all.slice(0, limitOf(n.id)) as c (c.id)}{@render node(c, depth + 1)}{/each}
+          {#if all.length > limitOf(n.id)}
+            <li class="more" style="padding-left: {(depth + 1) * 1}rem">
+              <span class="muted">Showing {limitOf(n.id)} of {all.length}</span>
+              <button type="button" class="small" onclick={() => showMore(n.id)}>Show more</button>
+            </li>
+          {/if}
+        </ul>
       {/if}
     </li>
   {/snippet}
+  {#if tooShort}<p class="muted hint">Type at least {MIN_QUERY} characters to search.</p>{/if}
   {#if shownTree.length === 0}
     <p class="muted">{tree.length === 0 ? 'No accounts yet. Add one under Servers & Accounts.' : 'Nothing matches.'}</p>
   {:else}
     <ul class="tree">{#each shownTree as n (n.id)}{@render node(n, 0)}{/each}</ul>
+    {#if result && result.total > result.shown}
+      <p class="more">
+        <span class="muted">Showing {result.shown} of {result.total} matches</span>
+        <button type="button" class="small" onclick={() => (resultLimit += DEFAULT_RESULT_LIMIT)}>Show more</button>
+      </p>
+    {/if}
   {/if}
 </div>
 
@@ -107,5 +167,7 @@
   .twisty { border: 0; background: transparent; padding: 0 .25rem; width: 1.5rem; }
   .spacer { width: 1.5rem; display: inline-block; }
   .itembtn, .fieldbtn { border: 0; background: transparent; padding: .1rem .3rem; text-align: left; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .more { display: flex; align-items: center; gap: .5rem; margin: .3rem 0; }
+  .hint { margin: .2rem 0; }
   .itembtn.active { font-weight: 600; text-decoration: underline; }
 </style>

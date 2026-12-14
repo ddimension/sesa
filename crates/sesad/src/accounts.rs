@@ -173,8 +173,21 @@ impl AccountManager {
 
 /// Real Vaultwarden backend (Bitwarden SDK); device state lives in `state_dir/devices/`.
 #[cfg(feature = "sdk")]
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SdkFactory;
+#[derive(Debug, Clone, Copy)]
+pub struct SdkFactory {
+    /// `[sync] poll_interval`: how often a backend without live notifications checks the server
+    /// revision (read at daemon start, a change needs a restart).
+    pub poll_interval: std::time::Duration,
+}
+
+#[cfg(feature = "sdk")]
+impl Default for SdkFactory {
+    fn default() -> Self {
+        Self {
+            poll_interval: sesa_core::config::SyncConfig::default().poll_interval(),
+        }
+    }
+}
 
 #[cfg(feature = "sdk")]
 impl BackendFactory for SdkFactory {
@@ -184,9 +197,9 @@ impl BackendFactory for SdkFactory {
         account: &AccountConfig,
         state_dir: &Path,
     ) -> Result<Arc<dyn VaultBackend>, BackendError> {
-        Ok(Arc::new(sesa_backend_sdk::SdkBackend::new(
-            instance, account, state_dir,
-        )?))
+        let backend = sesa_backend_sdk::SdkBackend::new(instance, account, state_dir)?;
+        backend.set_poll_interval(self.poll_interval);
+        Ok(Arc::new(backend))
     }
 }
 

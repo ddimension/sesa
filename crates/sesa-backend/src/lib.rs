@@ -233,7 +233,23 @@ pub enum NotificationsState {
     Off,
 }
 
+/// How the cache of an account is kept fresh.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    /// The notification hub is connected: changes arrive live.
+    Live,
+    /// The hub is down: the server revision is polled (`[sync] poll_interval`).
+    Polling,
+    /// Locked, logged out, or the backend does not sync.
+    #[default]
+    Off,
+}
+
 /// Synchronisation state of an account for the status page. Never contains secrets.
+///
+/// The fields after `last_error` are additive (`serde(default)`); the counters count since the
+/// account was unlocked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncInfo {
     /// Last successful full sync (unlock or resync).
@@ -241,6 +257,29 @@ pub struct SyncInfo {
     pub notifications: NotificationsState,
     /// Last sync / notification error (short, sanitized); cleared by the next success.
     pub last_error: Option<String>,
+    /// Last successful check of the server revision date (cheap change check).
+    #[serde(default)]
+    pub last_revision_check: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub mode: SyncMode,
+    /// Full syncs (`/api/sync`) since unlock.
+    #[serde(default)]
+    pub full_syncs: u64,
+    /// Single-item refreshes since unlock.
+    #[serde(default)]
+    pub item_refreshes: u64,
+    /// Requests that failed with a server or network error since unlock.
+    #[serde(default)]
+    pub server_errors: u64,
+    /// Consecutive failed notification hub handshakes (0 = connected or never failed).
+    #[serde(default)]
+    pub hub_failures: u32,
+    /// Why the hub is not connected (short, sanitized); `None` while connected.
+    #[serde(default)]
+    pub hub_error: Option<String>,
+    /// Poll interval in seconds while the hub is down; `None` when not applicable.
+    #[serde(default)]
+    pub poll_interval_secs: Option<u64>,
 }
 
 /// Change notification of a backend.
@@ -401,6 +440,11 @@ pub trait VaultBackend: Send + Sync {
     async fn login_and_unlock(&self, ui: &dyn LoginInteractor) -> Result<()>;
     async fn lock(&self) -> Result<()>;
     async fn sync(&self) -> Result<()>;
+    /// Re-reads one item from the server into the cache (a cheap single read instead of a
+    /// full sync). The default falls back to [`Self::sync`].
+    async fn refresh_item(&self, _id: Uuid) -> Result<()> {
+        self.sync().await
+    }
     async fn list_items(&self) -> Result<Vec<ItemSummary>>;
     /// Resolves a full reference (by id or name) to exactly one item.
     async fn resolve(&self, r: &ItemRef) -> Result<ItemSummary>;

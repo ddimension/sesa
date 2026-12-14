@@ -46,6 +46,11 @@
       "help": "Share a secret with a third party through a Send. Every share needs an approval."
     },
     {
+      "id": "sync",
+      "title": "Vault sync",
+      "help": "How the cache follows the server when live notifications are unavailable (for example a reverse proxy that does not pass websockets)."
+    },
+    {
       "id": "limits",
       "title": "Limits",
       "help": "Size limits."
@@ -779,6 +784,25 @@
       "guarded": true,
       "guard_key": "send.url_to_agent",
       "restart": false,
+      "relay_only": false
+    },
+    {
+      "key": "sync.poll_interval",
+      "section": "sync",
+      "kind": {
+        "type": "duration",
+        "min": 30,
+        "max": 3600,
+        "allow_once": false
+      },
+      "default": "5m",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "While live notifications are not connected, check the server revision this often (30s to 1h) and sync only when it changed.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": true,
       "relay_only": false
     },
     {

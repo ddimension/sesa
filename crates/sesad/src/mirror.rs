@@ -421,7 +421,8 @@ impl Inner {
         if entry.backend.status().await != BackendStatus::Unlocked {
             return;
         }
-        if let Err(e) = entry.backend.sync().await {
+        // A fresh single-item read is enough (and cheap), no full sync.
+        if let Err(e) = entry.backend.refresh_item(item_id).await {
             tracing::warn!("cannot confirm a missing grant block with a fresh read: {e}");
             return;
         }

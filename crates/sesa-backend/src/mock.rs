@@ -212,6 +212,8 @@ pub enum Call {
     Login,
     Lock,
     Sync,
+    /// Single-item refresh (`refresh_item`).
+    RefreshItem(Uuid),
     ListItems,
     Resolve(String),
     ReadFields(Uuid, Vec<FieldSelector>),
@@ -787,6 +789,13 @@ impl VaultBackend for MockBackend {
         Ok(())
     }
 
+    async fn refresh_item(&self, id: Uuid) -> Result<()> {
+        let mut s = self.begin(Call::RefreshItem(id))?;
+        // Like a sync: the fresh read replaces any stale cached agent fields.
+        s.stale_agent_fields.clear();
+        Ok(())
+    }
+
     async fn sync_info(&self) -> crate::SyncInfo {
         let s = self.st();
         let up = s.status == BackendStatus::Unlocked;
@@ -798,6 +807,12 @@ impl VaultBackend for MockBackend {
                 crate::NotificationsState::Off
             },
             last_error: None,
+            mode: if up {
+                crate::SyncMode::Live
+            } else {
+                crate::SyncMode::Off
+            },
+            ..Default::default()
         }
     }
 

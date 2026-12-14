@@ -511,6 +511,28 @@ pub struct AccountReport {
     /// Unlock methods allowed for a full unlock, in the order offered.
     #[serde(default)]
     pub unlock_methods: Vec<UnlockMethod>,
+    /// Last successful check of the server revision date.
+    #[serde(default)]
+    pub last_revision_check: Option<DateTime<Utc>>,
+    /// `live` (hub connected), `polling` (hub down, revision polled) or `off`.
+    #[serde(default)]
+    pub sync_mode: sesa_backend::SyncMode,
+    /// Full syncs, single-item refreshes and failed requests since unlock.
+    #[serde(default)]
+    pub full_syncs: u64,
+    #[serde(default)]
+    pub item_refreshes: u64,
+    #[serde(default)]
+    pub server_errors: u64,
+    /// Consecutive failed notification hub handshakes.
+    #[serde(default)]
+    pub hub_failures: u32,
+    /// Why the hub is not connected (short, no secrets).
+    #[serde(default)]
+    pub hub_error: Option<String>,
+    /// Poll interval in seconds while the hub is down.
+    #[serde(default)]
+    pub poll_interval_secs: Option<u64>,
 }
 
 /// A paired relay (remote host) in the status report.

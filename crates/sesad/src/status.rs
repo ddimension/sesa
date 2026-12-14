@@ -46,6 +46,14 @@ impl Inner {
                 notifications: info.notifications,
                 last_error: info.last_error,
                 unlock_methods: e.cfg.unlock.clone(),
+                last_revision_check: info.last_revision_check,
+                sync_mode: info.mode,
+                full_syncs: info.full_syncs,
+                item_refreshes: info.item_refreshes,
+                server_errors: info.server_errors,
+                hub_failures: info.hub_failures,
+                hub_error: info.hub_error,
+                poll_interval_secs: info.poll_interval_secs,
             });
         }
 

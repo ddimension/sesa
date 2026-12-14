@@ -177,6 +177,35 @@ pub fn render(r: &StatusReport) -> String {
         );
     }
 
+    for a in r
+        .accounts
+        .iter()
+        .filter(|a| a.status == BackendStatus::Unlocked)
+    {
+        let mode = match a.sync_mode {
+            sesa_client::SyncMode::Live => "live updates".to_owned(),
+            sesa_client::SyncMode::Polling => format!(
+                "live updates unavailable{}, polling every {}",
+                a.hub_error
+                    .as_deref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default(),
+                sesa_core::duration::format_secs(a.poll_interval_secs.unwrap_or(0))
+            ),
+            sesa_client::SyncMode::Off => "no sync".to_owned(),
+        };
+        let _ = writeln!(
+            o,
+            "  sync ({}): {mode}; revision checked {}; {} full syncs, {} item refreshes, {} server errors, {} hub failures",
+            a.account,
+            ago(a.last_revision_check, now),
+            a.full_syncs,
+            a.item_refreshes,
+            a.server_errors,
+            a.hub_failures
+        );
+    }
+
     if let Some(h) = &r.hub {
         let _ = writeln!(o, "\nHub (gateways, outbound tunnels)");
         o.push_str(&render_hub(h, now));
@@ -440,6 +469,14 @@ mod tests {
                 notifications: NotificationsState::Reconnecting,
                 last_error: Some("websocket: connection refused".into()),
                 unlock_methods: Vec::new(),
+                last_revision_check: Some(t(7200 - 120)),
+                sync_mode: sesa_client::SyncMode::Polling,
+                full_syncs: 3,
+                item_refreshes: 17,
+                server_errors: 2,
+                hub_failures: 4,
+                hub_error: Some("websocket: HTTP error: 502 Bad Gateway".into()),
+                poll_interval_secs: Some(300),
             }],
             relays: vec![RelayReport {
                 id: AgentId::new(),
@@ -607,6 +644,13 @@ mod tests {
     }
 
     #[test]
+    fn sync_line_explains_polling() {
+        let out = render(&fixture());
+        assert!(out.contains("live updates unavailable (websocket: HTTP error: 502 Bad Gateway), polling every 5m"), "{out}");
+        assert!(out.contains("3 full syncs, 17 item refreshes, 2 server errors, 4 hub failures"));
+    }
+
+    #[test]
     fn json_field_names_are_stable() {
         let v = serde_json::to_value(fixture()).unwrap();
         for k in [
@@ -624,6 +668,9 @@ mod tests {
         assert_eq!(v["counters"]["deliveries"]["run"], 5);
         assert_eq!(v["counters"]["problems"]["denied"], 2);
         assert_eq!(v["accounts"][0]["notifications"], "reconnecting");
+        assert_eq!(v["accounts"][0]["sync_mode"], "polling");
+        assert_eq!(v["accounts"][0]["full_syncs"], 3);
+        assert_eq!(v["accounts"][0]["hub_failures"], 4);
         assert_eq!(v["endpoints"]["ssh_agent"]["identities"], 2);
     }
 }

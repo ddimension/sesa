@@ -2425,7 +2425,11 @@ async fn t67_missing_block_needs_a_fresh_read_before_it_revokes() {
         MockFactory::LOGIN_ID,
     ));
     tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
-    assert!(bk.calls().contains(&Call::Sync), "a fresh read was forced");
+    assert!(
+        bk.calls()
+            .contains(&Call::RefreshItem(MockFactory::LOGIN_ID)),
+        "a fresh read was forced"
+    );
     for id in [a, b] {
         assert_eq!(
             h.daemon.store().grant(id).unwrap().unwrap().status,

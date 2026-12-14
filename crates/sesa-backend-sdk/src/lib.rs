@@ -11,6 +11,7 @@ mod http;
 mod model;
 mod send;
 mod sso;
+mod sync;
 mod watch;
 
 pub use backend::SdkBackend;

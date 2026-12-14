@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use serde_json::Value;
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
     CreatedSend, FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, NewSend,
-    NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, UpdateItem, VaultBackend,
+    NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, SyncMode, UpdateItem, VaultBackend,
 };
 use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
@@ -45,6 +46,7 @@ use crate::device_login;
 use crate::http::{CLIENT_VERSION, Http, map_api_error};
 use crate::model::{CollInfo, Ctx, ItemData};
 use crate::sso;
+use crate::sync::{SyncCtl, SyncOps, hub_retry_delay};
 use crate::watch::{self, Action};
 
 /// Refresh the access token when it expires within this margin.
@@ -104,6 +106,10 @@ struct Inner {
     watcher: StdMutex<Option<JoinHandle<()>>>,
     /// Sync / notification state for the status page.
     sync_state: StdMutex<SyncInfo>,
+    /// Single-flight full syncs, change queue, revision of the last full sync.
+    ctl: Arc<SyncCtl>,
+    /// `[sync] poll_interval` in seconds.
+    poll_secs: AtomicU64,
     login_lock: Mutex<()>,
 }
 
@@ -168,9 +174,19 @@ impl SdkBackend {
                 events,
                 watcher: StdMutex::new(None),
                 sync_state: StdMutex::new(SyncInfo::default()),
+                ctl: Arc::new(SyncCtl::default()),
+                poll_secs: AtomicU64::new(300),
                 login_lock: Mutex::new(()),
             }),
         })
+    }
+
+    /// Sets the interval of the revision poll while the notification hub is not connected
+    /// (`[sync] poll_interval`); read when an account is unlocked.
+    pub fn set_poll_interval(&self, d: Duration) {
+        self.inner
+            .poll_secs
+            .store(d.as_secs().max(1), Ordering::Relaxed);
     }
 
     /// Test support: length of the password history of an item (decrypts the cached cipher).
@@ -276,6 +292,20 @@ impl Inner {
         if let Ok(mut s) = self.sync_state.lock() {
             f(&mut s);
         }
+    }
+
+    /// Counts a failed request (network trouble, 5xx, 429) for the status page.
+    fn count_server_error(&self, e: &BackendError) {
+        if matches!(
+            e,
+            BackendError::Network(_) | BackendError::RateLimited { .. }
+        ) {
+            self.set_sync_state(|s| s.server_errors += 1);
+        }
+    }
+
+    fn poll_interval(&self) -> Duration {
+        Duration::from_secs(self.poll_secs.load(Ordering::Relaxed))
     }
 
     fn note_error(&self, e: &BackendError) {
@@ -388,11 +418,15 @@ impl Inner {
                         None => rb,
                     }
                 })
-                .await?;
+                .await
+                .inspect_err(|e| self.count_server_error(e))?;
             let status = resp.status().as_u16();
             if status == 401 && attempt == 0 {
                 self.refresh_after_401(&tok).await?;
                 continue;
+            }
+            if status >= 500 || status == 429 {
+                self.set_sync_state(|s| s.server_errors += 1);
             }
             let text = resp
                 .text()
@@ -532,11 +566,31 @@ impl Inner {
 
     // ---- unlock / sync ----
 
-    async fn fetch_sync(&self) -> Result<Value> {
+    /// `GET /api/accounts/revision-date`: epoch milliseconds of the last change of the vault.
+    async fn revision_date(&self) -> Result<i64> {
+        let text = self
+            .api_ok(Method::GET, "/accounts/revision-date", None)
+            .await?;
+        let v: Value = serde_json::from_str(text.trim())
+            .map_err(|_| internal("revision date: malformed answer"))?;
+        let rev = v
+            .as_i64()
+            .or_else(|| v.as_f64().map(|f| f as i64))
+            .ok_or_else(|| internal("revision date: not a number"))?;
+        self.set_sync_state(|s| s.last_revision_check = Some(chrono::Utc::now()));
+        Ok(rev)
+    }
+
+    /// Full sync response plus the server revision read just before it (a change during the
+    /// download makes the next check see a newer revision, so nothing is missed). A failing
+    /// revision request is not an error: the next check then simply syncs again.
+    async fn fetch_sync(&self) -> Result<(Value, Option<i64>)> {
+        let rev = self.revision_date().await.ok();
         let text = self
             .api_ok(Method::GET, "/sync?excludeDomains=true", None)
             .await?;
-        serde_json::from_str(&text).map_err(|e| internal(format!("sync response: {e}")))
+        let v = serde_json::from_str(&text).map_err(|e| internal(format!("sync response: {e}")))?;
+        Ok((v, rev))
     }
 
     async fn unlock_crypto(&self, sdk: &Client, sync: &Value, key: UnlockKey) -> Result<()> {
@@ -817,7 +871,7 @@ impl Inner {
         }
     }
 
-    async fn rebuild_cache(&self, sdk: &Client, sync: &Value) -> Result<()> {
+    async fn rebuild_cache(&self, sdk: &Client, sync: &Value, rev: Option<i64>) -> Result<()> {
         let mut ctx = Self::build_ctx(sdk, sync);
         self.merge_admin_collections(sdk, sync, &mut ctx).await;
         let mut items = HashMap::new();
@@ -837,16 +891,19 @@ impl Inner {
         self.set_sync_state(|s| {
             s.last_sync = Some(chrono::Utc::now());
             s.last_error = None;
+            s.full_syncs += 1;
         });
+        self.ctl.note_synced(rev);
         tracing::debug!(account = %self.account, items = n, "cache rebuilt");
         Ok(())
     }
 
+    /// The full sync itself (no single-flight, no window): fetch and rebuild the cache.
     async fn resync(&self) -> Result<()> {
         let r = async {
             let sdk = self.sdk()?;
-            let sync = self.fetch_sync().await?;
-            self.rebuild_cache(&sdk, &sync).await
+            let (sync, rev) = self.fetch_sync().await?;
+            self.rebuild_cache(&sdk, &sync, rev).await
         }
         .await;
         if let Err(e) = &r {
@@ -863,6 +920,7 @@ impl Inner {
             .await?;
         if st == 404 {
             self.remove_item(id);
+            self.ctl.queue.remove(id);
             return Ok(BackendEvent::ItemDeleted(id));
         }
         if !(200..300).contains(&st) {
@@ -885,6 +943,7 @@ impl Inner {
                     .map_err(|_| internal("poisoned"))?
                     .items
                     .insert(id, item);
+                self.set_sync_state(|s| s.item_refreshes += 1);
                 Ok(BackendEvent::ItemChanged(id))
             }
             None => {
@@ -911,7 +970,16 @@ impl Inner {
         if let Ok(mut c) = self.cache.write() {
             *c = Cache::default();
         }
-        self.set_sync_state(|s| s.notifications = NotificationsState::Off);
+        self.ctl.reset();
+        self.set_sync_state(|s| {
+            s.notifications = NotificationsState::Off;
+            s.last_revision_check = None;
+            s.full_syncs = 0;
+            s.item_refreshes = 0;
+            s.server_errors = 0;
+            s.hub_failures = 0;
+            s.hub_error = None;
+        });
         if matches!(event, Some(BackendEvent::LoggedOut)) {
             *self.tokens.lock().await = None;
         }
@@ -1472,25 +1540,16 @@ impl Inner {
 
     // ---- watcher ----
 
-    async fn handle_action(&self, a: Action) -> bool {
+    async fn handle_action(self: &Arc<Self>, a: Action) -> bool {
         match a {
-            Action::Changed(id) => match self.refresh_cipher(id).await {
-                Ok(ev) => self.emit(ev),
-                Err(e) => {
-                    tracing::warn!(error = %e, "cipher refresh failed, full sync");
-                    if self.resync().await.is_ok() {
-                        self.emit(BackendEvent::FullSyncRequired);
-                    }
-                }
-            },
+            // Collected for a moment, then refreshed one by one (or one full sync).
+            Action::Changed(id) => self.ctl.queue.add(id),
             Action::Deleted(id) => {
+                self.ctl.queue.remove(id);
                 self.remove_item(id);
                 self.emit(BackendEvent::ItemDeleted(id));
             }
-            Action::FullSync => match self.resync().await {
-                Ok(()) => self.emit(BackendEvent::FullSyncRequired),
-                Err(e) => tracing::warn!(error = %e, "full sync failed"),
-            },
+            Action::FullSync => self.ctl.request_full_sync(self, Vec::new()),
             Action::LoggedOut => {
                 self.teardown(Some(BackendEvent::LoggedOut)).await;
                 return false;
@@ -1500,8 +1559,24 @@ impl Inner {
         true
     }
 
+    /// Single-item refresh for the trait and the retry queue: re-read, update the cache, emit.
+    async fn refresh_one(&self, id: Uuid) -> Result<()> {
+        match self.refresh_cipher(id).await {
+            Ok(ev) => {
+                self.emit(ev);
+                Ok(())
+            }
+            Err(e) => {
+                self.note_error(&e);
+                Err(e)
+            }
+        }
+    }
+
     /// One websocket session; `Ok(true)` = keep watching, `Ok(false)` = stop for good.
-    async fn watch_once(&self, reconnected: bool) -> Result<bool> {
+    /// `connected` tells the caller whether the handshake succeeded (an error before that is a
+    /// failed connection attempt, e.g. a proxy answering 502).
+    async fn watch_once(self: &Arc<Self>, connected: &mut bool) -> Result<bool> {
         let token = self.access_token().await?;
         let url = self.http.ws_url(token.expose_secret())?;
         let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
@@ -1513,13 +1588,25 @@ impl Inner {
         ws.send(Message::text(watch::HANDSHAKE))
             .await
             .map_err(net)?;
-        tracing::debug!(account = %self.account, "notification hub connected");
-        self.set_sync_state(|s| s.notifications = NotificationsState::Connected);
-        if reconnected {
-            // Events may have been missed while disconnected.
-            self.resync().await?;
-            self.emit(BackendEvent::FullSyncRequired);
+        *connected = true;
+        let failures = self
+            .sync_state
+            .lock()
+            .map(|s| s.hub_failures)
+            .unwrap_or_default();
+        if failures > 0 {
+            tracing::info!(account = %self.account, "notification hub connected again after {failures} failures");
+        } else {
+            tracing::debug!(account = %self.account, "notification hub connected");
         }
+        self.set_sync_state(|s| {
+            s.notifications = NotificationsState::Connected;
+            s.hub_failures = 0;
+            s.hub_error = None;
+        });
+        // Events may have been missed while no session existed: a cheap revision check,
+        // a full sync only when the vault changed.
+        self.ctl.spawn_check(self);
         let mut ping = tokio::time::interval(WS_PING_INTERVAL);
         ping.tick().await;
         loop {
@@ -1545,32 +1632,105 @@ impl Inner {
             }
         }
     }
+
+    /// A failed connection attempt: counts it, remembers the (sanitized) reason and returns the
+    /// number of consecutive failures.
+    fn note_hub_failure(&self, msg: &str) -> u32 {
+        let mut n = 0;
+        self.set_sync_state(|s| {
+            s.hub_failures = s.hub_failures.saturating_add(1);
+            s.hub_error = Some(msg.to_owned());
+            n = s.hub_failures;
+        });
+        n
+    }
+}
+
+#[async_trait]
+impl SyncOps for Inner {
+    async fn revision(&self) -> Result<i64> {
+        self.revision_date()
+            .await
+            .inspect_err(|e| self.note_error(e))
+    }
+    async fn full_sync(&self) -> Result<()> {
+        self.resync().await
+    }
+    async fn refresh_one(&self, id: Uuid) -> Result<()> {
+        Inner::refresh_one(self, id).await
+    }
+    fn hub_connected(&self) -> bool {
+        self.sync_state
+            .lock()
+            .map(|s| s.notifications == NotificationsState::Connected)
+            .unwrap_or(false)
+    }
+    fn announce_full_sync(&self) {
+        self.emit(BackendEvent::FullSyncRequired);
+    }
 }
 
 async fn watch_loop(inner: Arc<Inner>) {
+    // Delay after a session that was connected and then ended.
     let mut backoff = Duration::from_secs(1);
-    let mut reconnected = false;
+    let mut last_hub_error: Option<String> = None;
     loop {
         let started = tokio::time::Instant::now();
-        let res = inner.watch_once(reconnected).await;
+        let mut connected = false;
+        let res = inner.watch_once(&mut connected).await;
+        let mut delay = None;
         match res {
             Ok(false) | Err(BackendError::NotUnlocked) => {
                 inner.set_sync_state(|s| s.notifications = NotificationsState::Off);
                 return;
             }
             Ok(true) => {}
-            Err(e) => {
-                tracing::warn!(account = %inner.account, error = %e, "notification hub error");
+            Err(e) if connected => {
+                tracing::warn!(account = %inner.account, error = %e, "notification hub session ended");
                 inner.note_error(&e);
             }
+            Err(e) => {
+                // The handshake failed (proxy without websocket support: 502, overload: 503, ...).
+                let msg = sanitize_error(&e.to_string());
+                let n = inner.note_hub_failure(&msg);
+                let wait = hub_retry_delay(n);
+                if last_hub_error.as_deref() == Some(msg.as_str()) {
+                    tracing::debug!(account = %inner.account, error = %msg, failures = n, "notification hub still unavailable");
+                } else {
+                    tracing::warn!(account = %inner.account, error = %msg, "notification hub error, polling the server revision every {:?} until it is back", inner.poll_interval());
+                }
+                last_hub_error = Some(msg);
+                inner.note_error(&e);
+                delay = Some(wait);
+            }
+        }
+        if connected {
+            last_hub_error = None;
         }
         inner.set_sync_state(|s| s.notifications = NotificationsState::Reconnecting);
-        if started.elapsed() > Duration::from_secs(30) {
-            backoff = Duration::from_secs(1);
-        }
-        reconnected = true;
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(60));
+        let wait = match delay {
+            Some(d) => d,
+            None => {
+                if started.elapsed() > Duration::from_secs(30) {
+                    backoff = Duration::from_secs(1);
+                }
+                let d = backoff;
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+                d
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Notification hub, revision poll and refresh queue of one unlocked account; ends with the
+/// hub loop (locked / logged out), and is aborted by `teardown`.
+async fn background(inner: Arc<Inner>) {
+    let interval = inner.poll_interval();
+    tokio::select! {
+        () = watch_loop(inner.clone()) => {}
+        () = inner.ctl.clone().poll_loop(inner.clone(), interval) => {}
+        () = inner.ctl.clone().refresh_worker(inner.clone()) => {}
     }
 }
 
@@ -1594,7 +1754,7 @@ fn sanitize_error(msg: &str) -> String {
 
 fn start_watcher(inner: &Arc<Inner>) {
     inner.set_sync_state(|s| s.notifications = NotificationsState::Reconnecting);
-    let h = tokio::spawn(watch_loop(inner.clone()));
+    let h = tokio::spawn(background(inner.clone()));
     if let Some(old) = inner.watcher.lock().ok().and_then(|mut w| w.replace(h)) {
         old.abort();
     }
@@ -1685,10 +1845,10 @@ impl VaultBackend for SdkBackend {
             }
             UnlockMethod::Device => i.device_login(ui, have_session).await?,
         };
-        let sync = i.fetch_sync().await?;
+        let (sync, rev) = i.fetch_sync().await?;
         let sdk = i.new_sdk();
         i.unlock_crypto(&sdk, &sync, key).await?;
-        i.rebuild_cache(&sdk, &sync).await?;
+        i.rebuild_cache(&sdk, &sync, rev).await?;
         *i.sdk.write().map_err(|_| internal("poisoned"))? = Some(sdk);
         start_watcher(i);
         tracing::info!(account = %i.account, "unlocked");
@@ -1721,12 +1881,12 @@ impl VaultBackend for SdkBackend {
         if i.tokens.lock().await.is_none() {
             return Err(BackendError::Auth("session expired".into()));
         }
-        let sync = i.fetch_sync().await?;
+        let (sync, rev) = i.fetch_sync().await?;
         let sdk = i.new_sdk();
         i.unlock_crypto(&sdk, &sync, UnlockKey::UserKey(key.clone()))
             .await?;
         // A wrong key would only fail later at decryption: make sure the account really opens.
-        i.rebuild_cache(&sdk, &sync).await?;
+        i.rebuild_cache(&sdk, &sync, rev).await?;
         *i.sdk.write().map_err(|_| internal("poisoned"))? = Some(sdk);
         start_watcher(i);
         tracing::info!(account = %i.account, "unlocked (quick unlock)");
@@ -1738,14 +1898,19 @@ impl VaultBackend for SdkBackend {
     async fn verify_master_password(&self, password: &SecretString) -> Result<()> {
         let i = &self.inner;
         i.sdk()?;
-        let sync = i.fetch_sync().await?;
+        let (sync, _) = i.fetch_sync().await?;
         let sdk = i.new_sdk();
         i.unlock_crypto(&sdk, &sync, UnlockKey::Password(password.clone()))
             .await
     }
 
     async fn sync(&self) -> Result<()> {
-        self.inner.resync().await
+        // Explicit request: immediate, but single-flight with the automatic syncs.
+        self.inner.ctl.sync_now(self.inner.as_ref()).await
+    }
+
+    async fn refresh_item(&self, id: Uuid) -> Result<()> {
+        self.inner.refresh_one(id).await
     }
 
     async fn list_items(&self) -> Result<Vec<ItemSummary>> {
@@ -1899,11 +2064,20 @@ impl VaultBackend for SdkBackend {
     }
 
     async fn sync_info(&self) -> SyncInfo {
-        self.inner
+        let mut info = self
+            .inner
             .sync_state
             .lock()
             .map(|s| s.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        info.mode = match info.notifications {
+            NotificationsState::Connected => SyncMode::Live,
+            NotificationsState::Reconnecting => SyncMode::Polling,
+            NotificationsState::Off => SyncMode::Off,
+        };
+        info.poll_interval_secs =
+            (info.mode == SyncMode::Polling).then(|| self.inner.poll_interval().as_secs());
+        info
     }
 
     async fn meta_items(&self) -> Result<Vec<MetaItem>> {
@@ -2329,5 +2503,127 @@ impl VaultBackend for SdkBackend {
         i.remove_item(id);
         i.emit(BackendEvent::ItemDeleted(id));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::TokenResponse;
+    use crate::device::MemoryStore;
+
+    /// Minimal HTTP server: `route(path)` gives `(status, body)`; counts requests per path.
+    async fn serve(route: fn(&str) -> (u16, &'static str)) -> (String, Arc<StdMutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let s = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = l.accept().await else {
+                    return;
+                };
+                let s = s.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = c.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                    s.lock().unwrap().push(path.clone());
+                    let (st, body) = route(&path);
+                    let resp = format!(
+                        "HTTP/1.1 {st} X\r\nretry-after: 0\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = c.write_all(resp.as_bytes()).await;
+                    let _ = c.shutdown().await;
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// An unlocked-looking backend (tokens and an empty SDK client, no crypto) for `url`.
+    async fn backend(url: &str) -> SdkBackend {
+        let cfg = sesa_core::config::Config::from_toml_str(&format!(
+            "[[instance]]\nid = \"t\"\nurl = \"{url}\"\n[[account]]\nid = \"a\"\ninstance = \"t\"\nemail = \"a@example.invalid\"\n"
+        ))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let b = SdkBackend::with_store(
+            &cfg.instances[0],
+            &cfg.accounts[0],
+            dir.path(),
+            Arc::new(MemoryStore::new()),
+        )
+        .unwrap();
+        let tok: TokenResponse =
+            serde_json::from_str(r#"{"access_token":"dummy","expires_in":3600}"#).unwrap();
+        *b.inner.tokens.lock().await = Some(Tokens::from_response(&tok));
+        *b.inner.sdk.write().unwrap() = Some(b.inner.new_sdk());
+        b
+    }
+
+    fn count(seen: &Arc<StdMutex<Vec<String>>>, prefix: &str) -> usize {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with(prefix))
+            .count()
+    }
+
+    const ID: &str = "00000000-0000-0000-0000-000000000042";
+
+    #[tokio::test]
+    async fn revision_date_is_read_and_recorded() {
+        let (url, seen) = serve(|p| {
+            if p.ends_with("/accounts/revision-date") {
+                (200, "1700000000123")
+            } else {
+                (404, "")
+            }
+        })
+        .await;
+        let b = backend(&url).await;
+        assert_eq!(b.inner.revision_date().await.unwrap(), 1_700_000_000_123);
+        assert_eq!(count(&seen, "/api/accounts/revision-date"), 1);
+        assert!(b.sync_info().await.last_revision_check.is_some());
+    }
+
+    #[tokio::test]
+    async fn refresh_of_a_vanished_item_removes_it_without_a_full_sync() {
+        let (url, seen) = serve(|_| (404, "")).await;
+        let b = backend(&url).await;
+        let id = Uuid::parse_str(ID).unwrap();
+        let mut rx = b.subscribe();
+        b.refresh_item(id).await.unwrap();
+        assert_eq!(rx.try_recv().unwrap(), BackendEvent::ItemDeleted(id));
+        assert_eq!(count(&seen, "/api/sync"), 0);
+        assert_eq!(count(&seen, "/api/ciphers/"), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_with_503_fails_without_a_full_sync_and_counts_the_error() {
+        let (url, seen) = serve(|_| (503, "")).await;
+        let b = backend(&url).await;
+        let id = Uuid::parse_str(ID).unwrap();
+        let e = b.refresh_item(id).await.unwrap_err();
+        assert!(matches!(e, BackendError::Network(_)), "{e:?}");
+        // the GET itself was retried twice by the HTTP layer
+        assert_eq!(count(&seen, "/api/ciphers/"), 3);
+        assert_eq!(count(&seen, "/api/sync"), 0);
+        assert!(b.sync_info().await.server_errors >= 1);
+    }
+
+    #[tokio::test]
+    async fn explicit_syncs_are_single_flight() {
+        // A sync that fails at the first request still passes the gate once per burst.
+        let (url, seen) = serve(|_| (500, "")).await;
+        let b = backend(&url).await;
+        let (x, y) = tokio::join!(b.sync(), b.sync());
+        assert!(x.is_err() && y.is_err());
+        // revision-date + sync once (a 500 is not retried), not twice
+        assert_eq!(count(&seen, "/api/sync"), 1);
     }
 }
