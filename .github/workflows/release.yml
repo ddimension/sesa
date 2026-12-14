@@ -179,7 +179,8 @@ jobs:
         run: |
           mkdir -p dist
           shopt -s nullglob
-          for f in "$CARGO_TARGET_DIR"/release/bundle/deb/*.deb "$CARGO_TARGET_DIR"/release/bundle/appimage/*.AppImage; do
+          # The cached target dir may hold bundles of older versions: take only this version's files.
+          for f in "$CARGO_TARGET_DIR"/release/bundle/deb/*_"${VERSION}"_*.deb "$CARGO_TARGET_DIR"/release/bundle/appimage/*_"${VERSION}"_*.AppImage; do
             cp "$f" dist/
           done
           ls -l dist
