@@ -193,10 +193,61 @@ async fn approver(ctx: &Ctx) -> Option<Client> {
         .ok()
 }
 
-/// (relay id -> report) from the running daemon, `None` when it is not reachable.
-async fn relay_reports(ctx: &Ctx) -> Option<Vec<sesa_client::proto::RelayReport>> {
-    let c = approver(ctx).await?;
-    Some(c.status_report(None).await.ok()?.relays)
+/// What the local daemon told about the relays.
+enum Daemon {
+    /// Answered; reports per relay id.
+    Running(Vec<sesa_client::proto::RelayReport>),
+    NotRunning,
+    /// Answered, but refuses approver requests without a presence session (ADR 0023).
+    PresenceRequired,
+}
+
+impl Daemon {
+    fn state(&self) -> &'static str {
+        match self {
+            Self::Running(_) => "running",
+            Self::NotRunning => "not_running",
+            Self::PresenceRequired => "presence_required",
+        }
+    }
+
+    /// `"daemon"` of the JSON output: true when the daemon answered at all.
+    fn answered(&self) -> bool {
+        !matches!(self, Self::NotRunning)
+    }
+
+    fn reports(&self) -> Option<&[sesa_client::proto::RelayReport]> {
+        match self {
+            Self::Running(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// Sorts the outcome of the status request into a [`Daemon`] state.
+fn classify(r: Result<Vec<sesa_client::proto::RelayReport>, sesa_client::Error>) -> Daemon {
+    use sesa_client::Error as E;
+    match r {
+        Ok(v) => Daemon::Running(v),
+        Err(E::Server {
+            code: sesa_client::proto::ErrorCode::PresenceRequired,
+            ..
+        }) => Daemon::PresenceRequired,
+        Err(_) => Daemon::NotRunning,
+    }
+}
+
+/// Relay reports from the daemon. On a terminal (not --json) the presence check is asked once
+/// first; without one a daemon that needs it yields `PresenceRequired`, not an error.
+async fn relay_state(ctx: &Ctx) -> Daemon {
+    let Some(c) = approver(ctx).await else {
+        return Daemon::NotRunning;
+    };
+    if ctx.interactive() {
+        // A refused or cancelled check shows up as `presence_required` below.
+        let _ = crate::cmd::presence::ensure(ctx, &c).await;
+    }
+    classify(c.status_report(None).await.map(|r| r.relays))
 }
 
 // ---------------------------------------------------------------- remote scripts
@@ -215,6 +266,13 @@ fn pair_script(bin_dir: &str) -> String {
 fn status_script(bin_dir: &str) -> String {
     format!(
         "PATH={}:\"$PATH\"; export PATH\nsesa --json relay status\n",
+        bin_dir_q(bin_dir)
+    )
+}
+
+fn prune_script(bin_dir: &str) -> String {
+    format!(
+        "PATH={}:\"$PATH\"; export PATH\nsesa --json relay prune\n",
         bin_dir_q(bin_dir)
     )
 }
@@ -337,10 +395,18 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         p.sesa_version.as_deref().unwrap_or("not installed"),
         p.sesad_version.as_deref().unwrap_or("not installed"),
     );
-    match (&p.sshd_streamlocalbindunlink, &p.sshd_allowstreamlocalforwarding) {
-        (None, None) => detail.push_str(
-            "\nsshd settings are not readable (non-root): the server needs `StreamLocalBindUnlink yes` and `AllowStreamLocalForwarding yes` (the default for the latter)",
-        ),
+    let mut sshd_warning: Option<String> = None;
+    match (
+        &p.sshd_streamlocalbindunlink,
+        &p.sshd_allowstreamlocalforwarding,
+    ) {
+        (None, None) => {
+            detail.push_str("\nsshd settings are not readable (non-root)");
+            sshd_warning = Some(
+                "sshd StreamLocalBindUnlink unknown: set it to yes in sshd_config on the host (and keep AllowStreamLocalForwarding at its default yes); without it a stale forward socket can block the next ssh forward (docs/integration/remote-ssh.md)"
+                    .to_owned(),
+            );
+        }
         (u, f) => {
             detail.push_str(&format!(
                 "\nsshd: StreamLocalBindUnlink {}, AllowStreamLocalForwarding {}",
@@ -356,6 +422,9 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         }
     }
     rep.step("probe", "done", &format!("probed {host}"), Some(&detail));
+    if let Some(w) = &sshd_warning {
+        rep.step("sshd_streamlocalbindunlink", "warning", w, None);
+    }
 
     // 2. Binaries.
     let src = probe::load_source(c.source.as_deref());
@@ -609,6 +678,12 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             None,
         );
         rep.step(
+            "prune",
+            "done",
+            &format!("ssh {host} sesa relay prune (stale forward sockets of ended sessions)"),
+            None,
+        );
+        rep.step(
             "record",
             "done",
             &format!(
@@ -724,6 +799,56 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             .as_deref(),
     );
 
+    // 5b. The pairing session is over: its forward socket may be left behind (sshd without
+    // StreamLocalBindUnlink) and would block the next ssh. Warning only.
+    match t.script(&prune_script(&p.bin_dir)) {
+        Ok(o) if o.ok() => {
+            let removed: Vec<String> = serde_json::from_str::<Value>(o.stdout.trim())
+                .ok()
+                .and_then(|v| {
+                    v["removed"].as_array().map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+            if removed.is_empty() {
+                rep.step(
+                    "prune",
+                    "skipped",
+                    "no stale forward sockets on the host",
+                    None,
+                );
+            } else {
+                rep.step(
+                    "prune",
+                    "done",
+                    &format!(
+                        "removed {} stale forward socket(s) on {host}",
+                        removed.len()
+                    ),
+                    Some(&removed.join("\n")),
+                );
+            }
+        }
+        Ok(o) => rep.step(
+            "prune",
+            "warning",
+            "could not remove stale forward sockets on the host",
+            Some(&format!(
+                "run `sesa relay prune` there; {}",
+                o.stderr.lines().next().unwrap_or("")
+            )),
+        ),
+        Err(e) => rep.step(
+            "prune",
+            "warning",
+            "could not remove stale forward sockets on the host",
+            Some(&e),
+        ),
+    }
+
     // 6. Record.
     let rec = Remote {
         name: name.clone(),
@@ -799,7 +924,8 @@ fn installable() -> Option<String> {
 
 pub async fn list(ctx: &Ctx) -> Res<u8> {
     let store = Store::load(&ctx.paths.state_dir).map_err(err)?;
-    let relays = relay_reports(ctx).await;
+    let daemon = relay_state(ctx).await;
+    let relays = daemon.reports();
     let inst = installable();
     let own = sesa_core::version::current();
     let local = inst.clone().unwrap_or(own);
@@ -807,16 +933,14 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
         .remotes
         .iter()
         .map(|r| {
-            let rep = relays
-                .as_ref()
-                .and_then(|v| v.iter().find(|x| Some(x.id.to_string()) == r.relay_id));
+            let rep = relays.and_then(|v| v.iter().find(|x| Some(x.id.to_string()) == r.relay_id));
             let rel = ver::relation(r.version.as_deref(), &local);
             json!({
                 "name": r.name, "ssh_host": r.ssh_host, "remote_user": r.remote_user,
                 "bin_dir": r.bin_dir, "forward_dir": r.forward_dir, "version": r.version,
                 "relay_id": r.relay_id, "added_at": r.added_at,
                 "upgrade_available": inst.is_some() && rel.needs_upgrade(),
-                "paired": rep.is_some(),
+                "paired": relays.map(|_| rep.is_some()),
                 "trust": rep.map(|x| x.trust.clone()),
                 "connected": rep.map(|x| x.connected),
                 "open_connections": rep.map(|x| x.open_connections),
@@ -826,15 +950,22 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
         .collect();
     if ctx.json {
         return print_json(&json!({
-            "daemon": relays.is_some(), "installable_version": inst, "local_version": local, "remotes": rows,
+            "daemon": daemon.answered(), "daemon_state": daemon.state(),
+            "installable_version": inst, "local_version": local, "remotes": rows,
         }));
     }
     if rows.is_empty() {
         println!("no remotes (add one with `sesa remote add <ssh-host>`)");
         return Ok(EXIT_OK);
     }
-    if relays.is_none() {
-        eprintln!("sesa: the daemon is not running: pairing state is not shown");
+    match daemon {
+        Daemon::NotRunning => {
+            eprintln!("sesa: the daemon is not running: pairing state is not shown")
+        }
+        Daemon::PresenceRequired => {
+            eprintln!("sesa: relay pairing: unknown (run `sesa approver unlock`)")
+        }
+        Daemon::Running(_) => {}
     }
     println!(
         "{:<16} {:<22} {:<10} {:<24} {:<9} {:<10} LAST SEEN",
@@ -856,10 +987,10 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
                     ""
                 }
             ),
-            if r["paired"] == true {
-                s("trust")
-            } else {
-                "unpaired".into()
+            match r["paired"].as_bool() {
+                Some(true) => s("trust"),
+                Some(false) => "unpaired".into(),
+                None => "?".into(),
             },
             match r["connected"].as_bool() {
                 Some(true) => "live",
@@ -904,6 +1035,7 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
                 v["forward_live"] = json!(mine.as_ref().is_some_and(|d| d["forward_live"] == true));
                 v["paired"] = json!(mine.as_ref().is_some_and(|d| d["paired"] == true));
                 v["trust"] = mine.as_ref().map_or(Value::Null, |d| d["trust"].clone());
+                v["stale_forwards"] = st["stale_forwards"].clone();
                 v["relay_status"] = st;
             }
             Ok(o) => {
@@ -949,6 +1081,15 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
                     .map(|t| format!("({t})"))
                     .unwrap_or_default(),
             );
+            if let Some(a) = v["stale_forwards"].as_array().filter(|a| !a.is_empty()) {
+                println!(
+                    "  stale forward sockets on the host ({}): the relay removes them within 10 s, or run `sesa relay prune` there; if this repeats set `StreamLocalBindUnlink yes` in sshd_config",
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
         } else {
             println!(
                 "{}: NOT reachable: {}",
@@ -1312,6 +1453,22 @@ fn write_remote_config_raw(t: &dyn Transport, file: &str, content: &str) -> Res<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_states() {
+        use sesa_client::Error as E;
+        use sesa_client::proto::ErrorCode;
+        let d = classify(Ok(Vec::new()));
+        assert_eq!((d.state(), d.answered()), ("running", true));
+        let d = classify(Err(E::Server {
+            code: ErrorCode::PresenceRequired,
+            message: "presence required".into(),
+        }));
+        assert_eq!((d.state(), d.answered()), ("presence_required", true));
+        assert!(d.reports().is_none());
+        let d = classify(Err(E::Config("x".into())));
+        assert_eq!((d.state(), d.answered()), ("not_running", false));
+    }
 
     #[test]
     fn host_validation() {

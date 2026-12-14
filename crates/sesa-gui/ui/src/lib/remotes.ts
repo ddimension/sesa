@@ -1,5 +1,5 @@
 // Helpers of the remote hosts section on the Status page (R1b).
-import type { RemoteAddOutcome, RemoteStep, RemoteView } from './types';
+import type { DaemonState, RemoteAddOutcome, RemoteStep, RemoteView } from './types';
 import { agoLabel } from './status';
 
 /** Host name or ssh alias exactly as for `ssh <host>`: no user, no options (the CLI validates the same). */
@@ -21,7 +21,12 @@ export function forwardLabel(r: Pick<RemoteView, 'connected' | 'paired'>): { tex
   return r.connected ? { text: 'live', cls: 'ok' } : { text: 'no ssh session', cls: '' };
 }
 
-export function pairingLabel(r: Pick<RemoteView, 'paired' | 'trust'>, daemon: boolean): { text: string; cls: string } {
+export function pairingLabel(
+  r: Pick<RemoteView, 'paired' | 'trust'>,
+  daemon: boolean,
+  daemonState?: DaemonState,
+): { text: string; cls: string } {
+  if (daemonState === 'presence_required') return { text: 'unknown \u2013 presence needed', cls: 'warn' };
   if (!daemon) return { text: 'daemon not running', cls: 'warn' };
   if (!r.paired) return { text: 'not paired', cls: 'bad' };
   const t = r.trust === 'legacy' ? 'personal (legacy)' : (r.trust ?? 'paired');

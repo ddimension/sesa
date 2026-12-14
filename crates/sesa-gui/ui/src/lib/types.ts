@@ -1207,17 +1207,22 @@ export interface RemoteView {
   relay_id: string | null;
   added_at: string;
   upgrade_available: boolean;
-  /** The daemon knows this relay (paired and not revoked). */
-  paired: boolean;
+  /** The daemon knows this relay (paired and not revoked); null when the daemon could not tell. */
+  paired: boolean | null;
   trust: string | null;
   connected: boolean | null;
   open_connections: number | null;
   last_seen: string | null;
 }
 
+/** State of the daemon as seen by `sesa remote list`. */
+export type DaemonState = 'running' | 'not_running' | 'presence_required';
+
 export interface RemotesList {
   /** False when the daemon is not reachable: pairing state is unknown. */
   daemon: boolean;
+  /** `presence_required`: the daemon answered but the CLI has no presence session (never from the GUI). */
+  daemon_state?: DaemonState;
   /** Version of the static binaries that `upgrade` would copy (null: none found). */
   installable_version: string | null;
   local_version: string;

@@ -77,6 +77,61 @@ pub fn add_args<'a>(
     Ok(v)
 }
 
+/// Fills the relay state of `sesa remote list --json` output from the daemon's relay reports.
+///
+/// The CLI child has no terminal and therefore no approver presence (ADR 0023), so it cannot
+/// ask the daemon; the GUI can (its own approver connection) and merges the answer by relay id.
+/// `reports == None` means the GUI's daemon connection is down: `daemon` is false and the relay
+/// fields are null.
+pub fn merge_relay_state(list: &mut Value, reports: Option<&[sesa_client::proto::RelayReport]>) {
+    let Some(obj) = list.as_object_mut() else {
+        return;
+    };
+    obj.insert("daemon".into(), Value::Bool(reports.is_some()));
+    obj.insert(
+        "daemon_state".into(),
+        Value::from(if reports.is_some() {
+            "running"
+        } else {
+            "not_running"
+        }),
+    );
+    let Some(rows) = obj.get_mut("remotes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in rows {
+        let Some(r) = row.as_object_mut() else {
+            continue;
+        };
+        let rep = reports.and_then(|v| {
+            let id = r.get("relay_id")?.as_str()?;
+            v.iter().find(|x| x.id.to_string() == id)
+        });
+        r.insert(
+            "paired".into(),
+            reports.map_or(Value::Null, |_| Value::Bool(rep.is_some())),
+        );
+        r.insert(
+            "trust".into(),
+            rep.map_or(Value::Null, |x| Value::from(x.trust.clone())),
+        );
+        r.insert(
+            "connected".into(),
+            rep.map_or(Value::Null, |x| Value::Bool(x.connected)),
+        );
+        r.insert(
+            "open_connections".into(),
+            rep.map_or(Value::Null, |x| Value::from(x.open_connections)),
+        );
+        r.insert(
+            "last_seen".into(),
+            rep.and_then(|x| x.last_seen).map_or(Value::Null, |t| {
+                Value::from(t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+            }),
+        );
+    }
+}
+
 /// The error of the child: with `--json` the CLI prints `{"error": ..}` on stderr; otherwise the
 /// last non-empty line is the best hint.
 fn error_text(stderr: &str) -> String {
@@ -178,5 +233,65 @@ mod tests {
         );
         assert_eq!(error_text("boom\n"), "boom");
         assert_eq!(error_text(""), "sesa remote failed");
+    }
+
+    fn report(
+        id: sesa_core::ids::AgentId,
+        trust: &str,
+        connected: bool,
+    ) -> sesa_client::proto::RelayReport {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "host": "h", "user": "u", "machine_id": "m", "trust": trust,
+            "connected": connected, "open_connections": 2,
+            "last_seen": "2026-12-14T10:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn list_of(ids: &[Option<String>]) -> Value {
+        serde_json::json!({
+            "daemon": false, "daemon_state": "presence_required",
+            "remotes": ids.iter().map(|i| serde_json::json!({
+                "name": "n", "relay_id": i, "paired": null, "trust": null,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn merges_relay_state_by_id() {
+        let a = sesa_core::ids::AgentId::new();
+        let b = sesa_core::ids::AgentId::new();
+        let mut v = list_of(&[Some(a.to_string()), Some(b.to_string()), None]);
+        merge_relay_state(&mut v, Some(&[report(a, "personal", true)]));
+        assert_eq!(v["daemon"], true);
+        assert_eq!(v["daemon_state"], "running");
+        let r = &v["remotes"];
+        assert_eq!(r[0]["paired"], true);
+        assert_eq!(r[0]["trust"], "personal");
+        assert_eq!(r[0]["connected"], true);
+        assert_eq!(r[0]["open_connections"], 2);
+        assert_eq!(r[0]["last_seen"], "2026-12-14T10:00:00Z");
+        assert_eq!(r[1]["paired"], false);
+        assert!(r[1]["trust"].is_null());
+        assert!(r[1]["connected"].is_null());
+        assert_eq!(r[2]["paired"], false);
+    }
+
+    #[test]
+    fn merge_without_daemon_leaves_relay_fields_null() {
+        let a = sesa_core::ids::AgentId::new();
+        let mut v = list_of(&[Some(a.to_string())]);
+        merge_relay_state(&mut v, None);
+        assert_eq!(v["daemon"], false);
+        assert_eq!(v["daemon_state"], "not_running");
+        for k in [
+            "paired",
+            "trust",
+            "connected",
+            "open_connections",
+            "last_seen",
+        ] {
+            assert!(v["remotes"][0][k].is_null(), "{k}");
+        }
     }
 }

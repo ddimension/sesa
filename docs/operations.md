@@ -45,7 +45,7 @@ Design decisions:
 
 ### Upgrading remote hosts
 
-After a new release build: `sesa remote status` shows `differs`/`older` per host, `sesa remote upgrade --all` (or **Upgrade** on the Status page) copies the new static binaries (sha256 verified on the host, atomic rename) and restarts the relay there (`pkill -x sesad` of that user; the CLI starts the new relay on the next use; open agent connections end). Upgrade the desktop daemon first (a new relay against an old daemon fails the hello). `scripts/install.sh` also copies the static folder to `~/.local/share/sesa/remote/linux-x86_64-musl` so `sesa remote` works without the release root.
+Stale forward sockets on a remote host are removed by the relay every 10 s (`sesa relay prune` does it once; see [remote-ssh.md](integration/remote-ssh.md#stale-forward-sockets)). After a new release build: `sesa remote status` shows `differs`/`older` per host, `sesa remote upgrade --all` (or **Upgrade** on the Status page) copies the new static binaries (sha256 verified on the host, atomic rename) and restarts the relay there (`pkill -x sesad` of that user; the CLI starts the new relay on the next use; open agent connections end). Upgrade the desktop daemon first (a new relay against an old daemon fails the hello). `scripts/install.sh` also copies the static folder to `~/.local/share/sesa/remote/linux-x86_64-musl` so `sesa remote` works without the release root.
 
 ## Cleanup (`scripts/clean.sh [--all [--yes]]`)
 

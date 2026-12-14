@@ -1495,6 +1495,9 @@ pub enum RelayCmd {
     },
     /// List all desktops: name, id, key fingerprint, pairing, forward state and trust level
     Status,
+    /// Remove stale forward sockets (`upstream-*.sock` without a listener, left by closed ssh
+    /// sessions) from the forward directory; the relay daemon does this every 10 s
+    Prune,
 }
 
 #[derive(Subcommand, Debug)]

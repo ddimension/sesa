@@ -4,6 +4,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-14
+
+### Fixed
+- GUI: the remotes table showed "daemon not running" (pairing and forward unknown) although the daemon ran. `sesa remote list`, run as a child without a terminal, was refused by the daemon's approver presence check (ADR 0023). The GUI now takes the relay state (`paired`, `trust`, `connected`, `open_connections`, `last_seen`, `daemon`) from its own approver connection and merges it into the CLI's records by relay id (`remotes::merge_relay_state`, unit-tested).
+- CLI: `sesa remote list` distinguishes the daemon states `running`, `not_running` and `presence_required` (new JSON field `daemon_state`; `daemon` stays true when the daemon answered at all). On a terminal it asks for the presence check once; without a terminal or with `--json` it no longer fails or claims "daemon not running": relay fields are null and the human output says "relay pairing: unknown (run `sesa approver unlock`)". The GUI label handles `presence_required` as "unknown - presence needed".
+- Relay: stale forward sockets (`upstream-*.sock` of closed ssh sessions, for example the one left by the pairing session of `sesa remote add`) blocked the next `RemoteForward` when sshd lacks `StreamLocalBindUnlink yes`; the login worked but sesa had no forward. The relay now removes forward sockets whose connect is refused (non-blocking, only real sockets owned by the relay user inside the validated forward directory, symlinks never followed) at start and every 10 s, and logs each removal.
+
+### Added
+- `sesa relay prune [--json]`: removes stale forward sockets once (works without the relay daemon). `sesa remote add` runs it on the host after the pairing session and reports the result (failure is a warning).
+- `sesa relay status` lists forward sockets without a listener as `stale forwards` (JSON `stale_forwards`) with a hint instead of a fake desktop block; `sesa remote status` reports them (it does not prune).
+- `sesa remote add`: when `sshd -T` is not readable, a visible warning step says to set `StreamLocalBindUnlink yes`.
+- Docs: troubleshooting entry for the symptom in `docs/integration/remote-ssh.md`.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

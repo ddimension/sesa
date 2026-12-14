@@ -1,4 +1,4 @@
-//! `sesa relay pair|status` (run on the REMOTE host; ADR 0016, ADR 0018).
+//! `sesa relay pair|status|prune` (run on the REMOTE host; ADR 0016, ADR 0018).
 //!
 //! One remote account can serve several desktops (laptops): every desktop has its own forward
 //! socket in the forward directory and its own key `relays/<desktop id>.key`.
@@ -20,7 +20,41 @@ pub async fn run(ctx: &Ctx, cmd: RelayCmd) -> Res<u8> {
     match cmd {
         RelayCmd::Pair { force, forward } => pair(ctx, force, forward).await,
         RelayCmd::Status => status(ctx).await,
+        RelayCmd::Prune => prune(ctx),
     }
+}
+
+/// Hint shown next to stale forwards.
+const STALE_HINT: &str = "removed by the relay within 10 s; if this repeats after reconnecting, set `StreamLocalBindUnlink yes` in sshd_config";
+
+/// `sesa relay prune`: removes the stale forward sockets once (works without the relay daemon).
+fn prune(ctx: &Ctx) -> Res<u8> {
+    let dir = forward_dir(ctx);
+    if dir.exists()
+        && let Err(e) = forward::validate_forward_dir(&dir, own_uid())
+    {
+        return Err(CliError::err(e));
+    }
+    let (removed, failed) = forward::prune_stale(&dir, own_uid());
+    if ctx.json {
+        print_json(&serde_json::json!({
+            "forward_dir": dir, "removed": removed, "failed": failed,
+        }))?;
+    } else if removed.is_empty() && failed.is_empty() {
+        println!("no stale forward sockets in {}", dir.display());
+    } else {
+        for p in &removed {
+            println!("removed stale forward socket {}", p.display());
+        }
+        for p in &failed {
+            eprintln!("sesa: cannot remove {}", p.display());
+        }
+    }
+    Ok(if failed.is_empty() {
+        EXIT_OK
+    } else {
+        crate::ctx::EXIT_ERROR
+    })
 }
 
 /// Environment variable that names the forward to use (like the agent clients).
@@ -313,8 +347,17 @@ async fn status(ctx: &Ctx) -> Res<u8> {
     let legacy = AgentKey::load(&legacy_path)
         .ok()
         .filter(|k| k.agent_id().is_some());
+    let mut stale: Vec<PathBuf> = Vec::new();
     for f in forwards(ctx) {
         let live = is_live(&f).await;
+        // A socket file nobody listens on is a leftover of a closed ssh session, not a desktop.
+        if !live
+            && forward::is_in_forward_dir(&f, &dir)
+            && forward::probe_listener(&f) == forward::Listener::Refused
+        {
+            stale.push(f);
+            continue;
+        }
         let d = if live { desktop_of(&f).await } else { None };
         let mut row = Row {
             desktop_id: d.as_ref().map(|(i, _)| i.clone()),
@@ -398,7 +441,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         print_json(&serde_json::json!({
             "host": host, "user": user,
             "forward_dir": dir,
-            "desktops": rows,
+            "desktops": rows, "stale_forwards": stale,
             "local_socket": ctx.paths.socket, "relay_running": relay_running,
         }))?;
         return Ok(if ok { EXIT_OK } else { EXIT_UNREACHABLE });
@@ -460,6 +503,13 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         if let Some(t) = &r.trust {
             println!("  trust:      {t}");
         }
+    }
+    if !stale.is_empty() {
+        println!("\nstale forwards:");
+        for f in &stale {
+            println!("  forward:    {} (stale: no listener)", f.display());
+        }
+        println!("  hint:       {STALE_HINT}");
     }
     println!(
         "\nlocal socket: {} ({})",

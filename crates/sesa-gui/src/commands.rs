@@ -623,7 +623,15 @@ async fn sesa_remote(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
 /// Remotes set up with `sesa remote add` plus the relay state of the daemon.
 #[tauri::command]
 pub async fn remotes_list(core: Ctx<'_>) -> Res<serde_json::Value> {
-    sesa_remote(&core, vec!["list".into()]).await
+    // The stored records come from the CLI; the relay state comes from the GUI's own approver
+    // connection (the child has no terminal, hence no CLI presence, ADR 0023).
+    let mut v = sesa_remote(&core, vec!["list".into()]).await?;
+    let reports = match core.client() {
+        Ok(c) => c.status_report(None).await.ok().map(|r| r.relays),
+        Err(_) => None,
+    };
+    crate::remotes::merge_relay_state(&mut v, reports.as_deref());
+    Ok(v)
 }
 
 /// Dry run of `sesa remote add`: probes the host and lists every planned change.

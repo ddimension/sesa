@@ -2,7 +2,9 @@
 
 Status and agreed order of the remaining work. Every package starts only after explicit approval by the user.
 
-## Resume here (state 2026-12-12)
+## Resume here (state 2026-12-14)
+
+- **v0.2.1 (patch, remote/relay fixes) is in the working tree, not committed/tagged:** GUI remotes table takes the relay state from the GUI's own approver connection (no more false "daemon not running"; `remotes::merge_relay_state`); `sesa remote list` reports `daemon_state` (`running|not_running|presence_required`) and asks for presence once on a terminal; the relay prunes stale `upstream-*.sock` forward sockets at start and every 10 s (`sesa_ipc::forward::prune_stale`, ECONNREFUSED only); new `sesa relay prune`, `stale_forwards` in `sesa relay status`, prune step and an sshd `StreamLocalBindUnlink` warning in `sesa remote add`. Version 0.2.1 everywhere, CHANGELOG section `[0.2.1]`. Not verified: a real sshd without `StreamLocalBindUnlink`, no e2e run.
 
 - **CI/release:** public GitHub repository `ddimension/sesa`; CI on every push and pull request, releases built automatically when `main` carries a new version (or on a pushed tag), procedure in [release.md](release.md). Published: v0.1.0 and v0.2.0 (prereleases, Linux only).
 - **T1 (configurable MCP exec timeout) is done in the working tree** (not committed, not installed): `[mcp] max_exec_timeout` (15m, 1s..24h, no unlimited, raise guarded) and `default_exec_timeout` (2m); the daemon delivers them in the hello reply (`ServerHello.mcp_exec`), `sesa mcp` shows them in the `run_with_secrets` schema and clamps with a note; agent rule 23; docs in operations.md ("MCP exec timeouts"). Verification: fmt/clippy clean, `scripts/test.sh` 1001 passed / 13 skipped. A changed value reaches a running MCP server at its next daemon connection.

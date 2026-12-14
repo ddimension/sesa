@@ -29,6 +29,9 @@ describe('remote helpers', () => {
     expect(pairingLabel({ paired: true, trust: 'legacy' }, true).text).toBe('personal (legacy)');
     expect(pairingLabel({ paired: false, trust: null }, true).cls).toBe('bad');
     expect(pairingLabel({ paired: false, trust: null }, false).text).toBe('daemon not running');
+    expect(pairingLabel({ paired: null, trust: null }, true, 'presence_required')).toEqual({ text: 'unknown \u2013 presence needed', cls: 'warn' });
+    expect(pairingLabel({ paired: false, trust: null }, false, 'not_running').text).toBe('daemon not running');
+    expect(pairingLabel({ paired: true, trust: 'shared' }, true, 'running').text).toBe('shared');
   });
 
   it('detects the ssh config change and warnings', () => {

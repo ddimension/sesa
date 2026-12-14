@@ -185,6 +185,34 @@ pub struct Relay {
     /// Jobs sockets (ADR 0030) that are open, and their tasks.
     jobs_sockets: Vec<PathBuf>,
     jobs_tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Removes stale forward sockets (see [`prune_loop`]).
+    prune_task: tokio::task::JoinHandle<()>,
+}
+
+/// How often the relay removes stale forward sockets.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Removes forward sockets without a listener (left by closed ssh sessions) at start and every
+/// [`PRUNE_INTERVAL`]; without `StreamLocalBindUnlink yes` in sshd a stale socket blocks the next
+/// `RemoteForward` of the same path.
+async fn prune_loop(dir: PathBuf) {
+    let mut tick = tokio::time::interval(PRUNE_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let d = dir.clone();
+        let res =
+            tokio::task::spawn_blocking(move || forward::prune_stale(&d, hardening::own_uid()))
+                .await;
+        if let Ok((removed, failed)) = res {
+            for p in removed {
+                tracing::info!(socket = %p.display(), "relay: removed stale forward socket (no listener)");
+            }
+            for p in failed {
+                tracing::warn!(socket = %p.display(), "relay: cannot remove stale forward socket");
+            }
+        }
+    }
 }
 
 impl Relay {
@@ -278,6 +306,7 @@ impl Relay {
                 shutdown_rx.clone(),
             )));
         }
+        let prune_task = tokio::spawn(prune_loop(shared.opts.forward_dir.clone()));
         let task = tokio::spawn(serve(shared, listener, shutdown_rx));
         Ok(Self {
             socket,
@@ -289,6 +318,7 @@ impl Relay {
             vault_tasks,
             jobs_sockets,
             jobs_tasks,
+            prune_task,
         })
     }
 
@@ -314,6 +344,7 @@ impl Relay {
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         self.task.abort();
+        self.prune_task.abort();
         let _ = std::fs::remove_file(&self.socket);
         if let Some(t) = &self.ssh_task {
             t.abort();

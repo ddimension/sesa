@@ -89,7 +89,7 @@
       <thead><tr><th>Host</th><th>Version</th><th>Pairing</th><th>Forward</th><th>Last seen</th><th>Actions</th></tr></thead>
       <tbody>
         {#each data.remotes as r (r.name)}
-          {@const pl = pairingLabel(r, data.daemon)}
+          {@const pl = pairingLabel(r, data.daemon, data.daemon_state)}
           {@const fl = forwardLabel(r)}
           <tr>
             <td class="cut" title="{clean(r.remote_user)}@{clean(r.ssh_host)} (added {ts(r.added_at)})"><b>{clean(r.name)}</b>{#if r.name !== r.ssh_host}<span class="muted"> {clean(r.ssh_host)}</span>{/if}</td>
@@ -105,7 +105,7 @@
         {/each}
       </tbody>
     </table></div>
-    {#if !data.daemon}<p class="muted">The daemon is not reachable: pairing, trust and last seen are unknown.</p>{/if}
+    {#if data.daemon_state === 'presence_required'}<p class="muted">Pairing, trust and last seen are unknown: the daemon needs a presence check (<span class="mono">sesa approver unlock</span>).</p>{:else if !data.daemon}<p class="muted">The daemon is not reachable: pairing, trust and last seen are unknown.</p>{/if}
   {/if}
 </section>
 

@@ -118,6 +118,93 @@ pub fn discover(dir: &Path, uid: u32) -> Vec<PathBuf> {
     out
 }
 
+/// Result of a non-blocking connect to a socket file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// Somebody accepted the connection (or its backlog is full): the socket is alive.
+    Alive,
+    /// `ECONNREFUSED`: the file exists but nobody listens (stale).
+    Refused,
+    /// Anything else (EACCES, EAGAIN, ENOENT, ...): unknown, never treated as stale.
+    Unknown,
+}
+
+/// Connects to the Unix socket at `path` without blocking (`SOCK_NONBLOCK`); the kernel answers a
+/// local connect at once, so no timeout is needed. Only `ECONNREFUSED` means "nobody listens".
+#[allow(unsafe_code)]
+pub fn probe_listener(path: &Path) -> Listener {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: plain socket/connect/close calls on a descriptor owned here and a zeroed,
+    // fully initialised sockaddr_un whose path is NUL-terminated and length-checked.
+    unsafe {
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+            return Listener::Unknown;
+        }
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (d, b) in addr.sun_path.iter_mut().zip(bytes) {
+            *d = *b as libc::c_char;
+        }
+        let fd = libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        );
+        if fd < 0 {
+            return Listener::Unknown;
+        }
+        let rc = libc::connect(
+            fd,
+            (&raw const addr).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        );
+        let errno = if rc == 0 {
+            0
+        } else {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        };
+        libc::close(fd);
+        match errno {
+            0 => Listener::Alive,
+            libc::ECONNREFUSED => Listener::Refused,
+            _ => Listener::Unknown,
+        }
+    }
+}
+
+/// Removes stale forward sockets from `dir`: `upstream-*.sock` files that are sockets (checked
+/// with `symlink_metadata`, symlinks are never followed), owned by `uid`, and whose connect fails
+/// with `ECONNREFUSED`. The directory must pass [`validate_forward_dir`]. Returns the removed
+/// paths (sorted) and the stale ones that could not be removed.
+pub fn prune_stale(dir: &Path, uid: u32) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut removed = Vec::new();
+    let mut failed = Vec::new();
+    for p in stale_forwards(dir, uid) {
+        // Re-check right before unlinking: a live forward may have replaced the file.
+        let still = std::fs::symlink_metadata(&p)
+            .is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
+            && probe_listener(&p) == Listener::Refused;
+        if !still {
+            continue;
+        }
+        match std::fs::remove_file(&p) {
+            Ok(()) => removed.push(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => failed.push(p),
+        }
+    }
+    (removed, failed)
+}
+
+/// The forward sockets of `dir` that currently refuse connections (see [`prune_stale`]).
+pub fn stale_forwards(dir: &Path, uid: u32) -> Vec<PathBuf> {
+    discover(dir, uid)
+        .into_iter()
+        .filter(|p| probe_listener(p) == Listener::Refused)
+        .collect()
+}
+
 /// What the mapping needs to know about a process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcNode {
@@ -315,6 +402,69 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     const UID: u32 = 1001;
+
+    fn private_dir() -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        t
+    }
+
+    #[test]
+    fn prune_removes_only_stale_sockets() {
+        let t = private_dir();
+        let d = t.path();
+        let live_path = d.join("upstream-live.sock");
+        let _live = UnixListener::bind(&live_path).unwrap();
+        let stale_path = d.join("upstream-stale.sock");
+        drop(UnixListener::bind(&stale_path).unwrap());
+        assert!(stale_path.exists());
+        let regular = d.join("upstream-regular.sock");
+        std::fs::write(&regular, b"x").unwrap();
+        let target = d.join("target.sock");
+        drop(UnixListener::bind(&target).unwrap());
+        let link = d.join("upstream-link.sock");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let other = d.join("other-stale.sock");
+        drop(UnixListener::bind(&other).unwrap());
+
+        assert_eq!(stale_forwards(d, own_uid()), vec![stale_path.clone()]);
+        let (removed, failed) = prune_stale(d, own_uid());
+        assert_eq!(removed, vec![stale_path.clone()]);
+        assert!(failed.is_empty());
+        assert!(!stale_path.exists());
+        assert!(live_path.exists());
+        assert!(regular.exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert!(target.exists());
+        assert!(other.exists());
+        // Second run: nothing left to do.
+        assert!(prune_stale(d, own_uid()).0.is_empty());
+    }
+
+    #[test]
+    fn prune_refuses_foreign_uid_and_bad_dir() {
+        let t = private_dir();
+        let stale = t.path().join("upstream-stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        // Another uid owns nothing here: nothing is removed.
+        assert!(prune_stale(t.path(), own_uid() + 1).0.is_empty());
+        assert!(stale.exists());
+        // A directory open to others is not used.
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prune_stale(t.path(), own_uid()).0.is_empty());
+        assert!(stale.exists());
+    }
+
+    #[test]
+    fn probe_listener_states() {
+        let t = private_dir();
+        let p = t.path().join("s.sock");
+        let l = UnixListener::bind(&p).unwrap();
+        assert_eq!(probe_listener(&p), Listener::Alive);
+        drop(l);
+        assert_eq!(probe_listener(&p), Listener::Refused);
+        assert_eq!(probe_listener(&t.path().join("missing")), Listener::Unknown);
+    }
 
     #[derive(Default)]
     struct Fake {

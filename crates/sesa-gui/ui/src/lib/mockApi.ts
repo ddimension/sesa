@@ -1119,7 +1119,7 @@ export class MockApi implements Api {
   onHubPending = async (_cb: unknown) => this.noop();
   private remotes = remoteViews();
   remotesList = async (): Promise<RemotesList> => ({
-    daemon: true, installable_version: '0.0.1+cc3e4a2', local_version: '0.0.1+cc3e4a2',
+    daemon: true, daemon_state: 'running', installable_version: '0.0.1+cc3e4a2', local_version: '0.0.1+cc3e4a2',
     remotes: this.q.has('emptyremotes') ? [] : this.remotes.map((r) => ({ ...r })),
   });
   remoteAddPlan = async (host: string, name?: string): Promise<RemoteAddOutcome> => REMOTE_PLAN(host, name || host);

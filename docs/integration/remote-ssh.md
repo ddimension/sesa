@@ -15,17 +15,18 @@ sesa remote add build --ssh-agent     # also let the relay serve an ssh-agent so
 
 What it does, in order (every step is idempotent; run it again to repair a half-finished setup):
 
-1. **Probe** (`ssh <host>`): remote user, `uname`, existing `sesa`/`sesad` versions and hashes, `sshd -T` values if readable (non-root: it prints the requirement `StreamLocalBindUnlink yes` instead).
+1. **Probe** (`ssh <host>`): remote user, `uname`, existing `sesa`/`sesad` versions and hashes, `sshd -T` values if readable (non-root: it shows a warning step, "sshd StreamLocalBindUnlink unknown: set it to yes", because without it stale forward sockets can block the forward; see [Stale forward sockets](#stale-forward-sockets)).
 2. **Install** the static `sesa` and `sesad` (musl, from `<release>/latest/linux-x86_64-musl/`, built by `scripts/build.sh`; `--source DIR` for another folder) into `--bin-dir` (default `~/.local/bin`), unless the host has the same build (`--no-install` never installs). Upload to a temporary name, sha256 verified on the host, `chmod 755`, atomic rename. Never sudo.
 3. **Remote setup:** forward directory `/tmp/sesa-%r` (mode 0700, `--forward-dir`) and `[relay] forward_dir = "..."` in the remote `~/.config/sesa/config.toml` (created or merged, other content and comments kept, a `.sesa-bak-<time>` copy is made).
 4. **Local ssh config:** the managed file `~/.ssh/config.d/sesa` gets a `Host build` block with `RemoteForward /tmp/sesa-%r/upstream-%C.sock <local sesad.sock>`, `ExitOnForwardFailure no` (a failing forward must not stop your login) and connection multiplexing (`ControlMaster auto`, `ControlPath ~/.ssh/sesa-cm/%C`, `ControlPersist 10m`; the directory is created by `sesa remote add` with mode 0700 and must stay short because the socket path is limited to about 100 bytes, a long ssh dir falls back to `$XDG_RUNTIME_DIR/sesa-cm`). Multiplexing makes every terminal to the host a channel of one connection: the forward is opened once, a second terminal does not replace the socket of the first, and all terminals share the sshd session the relay maps agents to. The master stays up for 10 minutes after the last terminal; `sesa remote remove` closes it (`ssh -O exit`). If your own config already sets `ControlMaster`/`ControlPath`/`ControlPersist` for the host, sesa warns and does not override it (make sure your setting multiplexes, or the single-forward caveat below applies); `~/.ssh/config` gets `Include config.d/sesa` as its **first line** (shown as a diff, asked first, `.sesa-bak-<time>` backup, nothing else touched). If your own config already has a sesa `RemoteForward` for the host, it is reported and not duplicated. `ProxyJump` and your other options for the host keep working. With `--ssh-config PATH` the file `PATH` is used instead and the include is an absolute path (relative includes are resolved against `~/.ssh`).
 5. **Pair:** runs `sesa relay pair` on the host through an ssh session that opens the new forward and waits; approve the pairing on this desktop (GUI Approvals page or `sesa approve`; compare the fingerprint; default trust `shared`, raise it there or later with `sesa agents set <relay> --relay-trust personal`).
-6. **Record** in `<state dir>/remotes.json`.
+6. **Prune:** after the pairing session ended, runs `sesa relay prune` on the host (non-forwarding ssh session) to remove the forward socket the session may have left behind; a failure is only a warning.
+7. **Record** in `<state dir>/remotes.json`.
 
 Afterwards open the forward with a normal `ssh build` (the managed block adds the `RemoteForward`) and run agents there. Manage the remotes:
 
 ```bash
-sesa remote list                     # records + pairing, trust, last seen, "upgrade available"
+sesa remote list                     # records + pairing, trust, last seen, "upgrade available" (JSON: daemon_state running|not_running|presence_required)
 sesa remote status [build]           # ssh check: reachable, remote version vs local, forward live, relay status
 sesa remote upgrade build | --all    # copy newer static binaries, restart the relay on the host
 sesa remote remove build [--uninstall] [--keep-pairing]
@@ -82,7 +83,7 @@ AllowStreamLocalForwarding yes   # default
 StreamLocalBindUnlink yes        # replace a stale socket file, otherwise reconnecting fails
 ```
 
-Without `StreamLocalBindUnlink yes` a socket file left behind by a dropped session makes the next `ssh -R` fail to bind. The directory `/tmp/sesa-<user>` must exist before the first `ssh -R` (sshd does not create it): the relay creates it with mode 0700 when it starts; before that run once `mkdir -m 700 /tmp/sesa-$USER`. The relay uses the directory only if it is owned by the user, has no group/other access and is not a symlink (otherwise it refuses with the reason; /tmp is world-writable, so another user could squat on the name). Choose another directory with `[relay] forward_dir` (then change the `RemoteForward` path accordingly).
+Without `StreamLocalBindUnlink yes` a socket file left behind by a dropped session makes the next `ssh -R` fail to bind (see [Stale forward sockets](#stale-forward-sockets); the relay cleans such leftovers up, but the sshd setting avoids the race altogether). The directory `/tmp/sesa-<user>` must exist before the first `ssh -R` (sshd does not create it): the relay creates it with mode 0700 when it starts; before that run once `mkdir -m 700 /tmp/sesa-$USER`. The relay uses the directory only if it is owned by the user, has no group/other access and is not a symlink (otherwise it refuses with the reason; /tmp is world-writable, so another user could squat on the name). Choose another directory with `[relay] forward_dir` (then change the `RemoteForward` path accordingly).
 
 ### 3. Remote host: configure the relay
 
@@ -230,6 +231,18 @@ WantedBy=default.target
 
 Without autossh: replace the `ExecStart` with `/usr/bin/ssh -N` and the same options; systemd restarts it. `ExitOnForwardFailure=yes` makes a failed bind end the session so that the restart retries (works only with `StreamLocalBindUnlink yes` on the remote). Agent connections that start while the forward is down fail immediately with the message `no upstream ...`; each new connection works again after the forward is back.
 
+## Stale forward sockets
+
+sshd creates the forward socket `upstream-<hash>.sock` on the remote host and, unless `StreamLocalBindUnlink yes` is set, does not always remove it when the ssh session ends. The next `ssh` with the same `RemoteForward` path then cannot bind ("remote port forwarding failed"); with `ExitOnForwardFailure no` (the managed block) the login works but sesa has no forward. A typical case is the socket of the pairing session of `sesa remote add`.
+
+sesa handles this without sshd changes:
+
+- The relay (`sesad --relay`) removes every `upstream-*.sock` in the forward directory whose connect is refused (nobody listens) at start and every 10 seconds. Only real socket files owned by the relay user directly inside the validated forward directory are touched (symlinks and regular files never); errors other than "connection refused" (permission, would block) never lead to a removal. Each removal is logged at info level (path only).
+- `sesa relay prune [--json]` does the same once and works without the relay daemon; `sesa remote add` runs it on the host after the pairing session.
+- `sesa relay status` shows such sockets under `stale forwards` (JSON `stale_forwards`), not as a desktop; `sesa remote status` reports them and never prunes.
+
+A forward that was blocked by a stale socket stays closed until the ssh session reconnects: after the removal run `ssh -O exit <host>` (multiplexing master) or reconnect. If it repeats after every reconnect, set `StreamLocalBindUnlink yes` in `sshd_config` and reload sshd.
+
 ## Troubleshooting
 
 | Message (agent or `sesa relay ...`) | Cause | Fix |
@@ -243,6 +256,7 @@ Without autossh: replace the `ExecStart` with `/usr/bin/ssh -N` and the same opt
 | `the approver role is not available over a relay` (`forbidden`) | `sesa approve`/GUI/`sesa grants ...` was run on the remote host against the relay | Run approver commands on the laptop |
 | `authentication failed` (`unauthorized`) for an agent | Agent not paired/revoked, or its token/key is not valid for this laptop daemon | Pair the agent again through the relay |
 | After `sesa remote add`, the second terminal loses the forward of the first, or `ssh` prints `ControlPath ... too long for Unix domain socket` | No multiplexing (own `ControlMaster no`/another `ControlPath`, or a very long ssh dir) | Let the managed block multiplex (remove your own Control* lines for the host), keep `~/.ssh/sesa-cm` short; `ssh -O check <host>` shows the master, `ssh -O exit <host>` restarts it (also needed after changing the forward) |
+| The login works, but `sesa relay status` on the host shows `stale forwards` / no live forward; or `ssh` warns "remote port forwarding failed" after a dropped session or right after `sesa remote add` | A socket file of an ended session is still in the forward directory and sshd has `StreamLocalBindUnlink no` (default) | Wait up to 10 s (the relay removes it) or run `sesa relay prune` on the host, then reconnect (`ssh -O exit <host>`); permanently set `StreamLocalBindUnlink yes` in `sshd_config` ([Stale forward sockets](#stale-forward-sockets)) |
 | `ssh -R` prints "remote port forwarding failed" | A stale socket exists and `StreamLocalBindUnlink` is off, the directory is missing, or the path is relative/`~` (sshd does not expand) | Set `StreamLocalBindUnlink yes`; `mkdir -m 700 /tmp/sesa-$USER`; use an absolute path |
 | `cannot tell which desktop this request belongs to; run inside the SSH session or set SESA_UPSTREAM=<path>` | The caller is not inside an SSH session with a forward (tmux, cron, systemd) and several forwards (or a shared one) exist | Run inside the session, or `export SESA_UPSTREAM=/tmp/sesa-<user>/upstream-<id>.sock` |
 | `SESA_UPSTREAM must name a forward socket inside ...` | The hint points outside the forward directory | Use a path from `sesa relay status` |
