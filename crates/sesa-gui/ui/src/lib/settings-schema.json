@@ -116,7 +116,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "device_login_timeout_secs",
@@ -134,7 +135,8 @@
       "guarded": true,
       "guard_key": "device_login_timeout",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.max_grant_secs",
@@ -152,7 +154,8 @@
       "guarded": true,
       "guard_key": "policy.max_grant",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.allow_unlimited",
@@ -168,7 +171,8 @@
       "guarded": true,
       "guard_key": "policy.allow_unlimited",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.require_reason",
@@ -184,7 +188,8 @@
       "guarded": true,
       "guard_key": "policy.require_reason",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.default_renew_secs",
@@ -202,7 +207,8 @@
       "guarded": true,
       "guard_key": "policy.default_renew",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.max_renew_secs",
@@ -220,7 +226,8 @@
       "guarded": true,
       "guard_key": "policy.max_renew",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.approval_timeout_secs",
@@ -238,7 +245,8 @@
       "guarded": true,
       "guard_key": "policy.approval_timeout",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.allow_reveal",
@@ -254,7 +262,8 @@
       "guarded": true,
       "guard_key": "policy.allow_reveal",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "policy.verify_max_per_hour",
@@ -272,7 +281,8 @@
       "guarded": true,
       "guard_key": "policy.verify_max_per_hour",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "approver.cli",
@@ -288,7 +298,8 @@
       "guarded": true,
       "guard_key": "approver.cli",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "approver.cli_presence",
@@ -314,7 +325,8 @@
       "guarded": true,
       "guard_key": "approver.cli_presence",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "approver.cli_session",
@@ -333,7 +345,8 @@
       "guarded": true,
       "guard_key": "approver.cli_session",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "approver.cli_session_idle",
@@ -352,7 +365,8 @@
       "guarded": true,
       "guard_key": "approver.cli_session_idle",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "approver.methods",
@@ -391,7 +405,8 @@
       "guarded": true,
       "guard_key": "approver.methods",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "approver.gui_path",
@@ -407,7 +422,8 @@
       "guarded": true,
       "guard_key": "approver.gui_path",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "approver.gui_allow_ld_env",
@@ -423,7 +439,8 @@
       "guarded": true,
       "guard_key": "approver.gui_allow_ld_env",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "quick_unlock.enabled",
@@ -439,7 +456,8 @@
       "guarded": true,
       "guard_key": "quick_unlock.enabled",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "quick_unlock.method",
@@ -469,7 +487,8 @@
       "guarded": true,
       "guard_key": "quick_unlock.method",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "quick_unlock.lifetime_secs",
@@ -487,7 +506,8 @@
       "guarded": true,
       "guard_key": "quick_unlock.lifetime",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "quick_unlock.max_pin_attempts",
@@ -505,7 +525,8 @@
       "guarded": true,
       "guard_key": "quick_unlock.max_pin_attempts",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "lock.on_screen_lock",
@@ -521,7 +542,8 @@
       "guarded": true,
       "guard_key": "lock.on_screen_lock",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "lock.on_sleep",
@@ -537,7 +559,8 @@
       "guarded": true,
       "guard_key": "lock.on_sleep",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "lock.idle_lock_secs",
@@ -556,7 +579,8 @@
       "guarded": true,
       "guard_key": "lock.idle_lock",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "mirror.enabled",
@@ -572,7 +596,8 @@
       "guarded": true,
       "guard_key": "mirror.enabled",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "mirror.on_revoke",
@@ -598,7 +623,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "mirror.throttle_secs",
@@ -616,7 +642,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "inbox.account",
@@ -632,7 +659,8 @@
       "guarded": true,
       "guard_key": "inbox.account",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "inbox.max_open_per_agent",
@@ -650,7 +678,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "inbox.auto_grant",
@@ -680,7 +709,8 @@
       "guarded": true,
       "guard_key": "inbox.auto_grant",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "inbox.existing_item_grant_expiry",
@@ -699,7 +729,8 @@
       "guarded": true,
       "guard_key": "inbox.existing_item_grant_expiry",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "gui.autostart_on_approval",
@@ -715,7 +746,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "send.allowed",
@@ -731,7 +763,8 @@
       "guarded": true,
       "guard_key": "send.allowed",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "send.max_expiry",
@@ -750,7 +783,8 @@
       "guarded": true,
       "guard_key": "send.max_expiry",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "send.max_access_count",
@@ -768,7 +802,8 @@
       "guarded": true,
       "guard_key": "send.max_access_count",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "send.url_to_agent",
@@ -784,7 +819,8 @@
       "guarded": true,
       "guard_key": "send.url_to_agent",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "sync.poll_interval",
@@ -803,7 +839,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": true,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "limits.attachment_max_bytes",
@@ -821,7 +858,8 @@
       "guarded": true,
       "guard_key": "limits.attachment_max_bytes",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "mcp.max_exec_timeout",
@@ -840,7 +878,8 @@
       "guarded": true,
       "guard_key": "mcp.max_exec_timeout",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "mcp.default_exec_timeout",
@@ -859,7 +898,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "ssh_agent.enabled",
@@ -875,7 +915,8 @@
       "guarded": true,
       "guard_key": "ssh_agent.enabled",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "ssh_agent.socket",
@@ -891,7 +932,8 @@
       "guarded": true,
       "guard_key": "ssh_agent.socket",
       "restart": true,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "ssh_agent.expose",
@@ -921,7 +963,8 @@
       "guarded": true,
       "guard_key": "ssh_agent.expose",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "ssh_agent.keys",
@@ -937,7 +980,8 @@
       "guarded": true,
       "guard_key": "ssh_agent.keys",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "ssh_agent.known_hosts",
@@ -953,7 +997,8 @@
       "guarded": true,
       "guard_key": "ssh_agent.known_hosts",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "vault_api.enabled",
@@ -969,7 +1014,8 @@
       "guarded": true,
       "guard_key": "vault_api.enabled",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "vault_api.socket",
@@ -985,7 +1031,8 @@
       "guarded": true,
       "guard_key": "vault_api.socket",
       "restart": true,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "vault_api.tcp",
@@ -1001,7 +1048,8 @@
       "guarded": true,
       "guard_key": "vault_api.tcp",
       "restart": true,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "vault_api.token_ttl",
@@ -1020,7 +1068,8 @@
       "guarded": true,
       "guard_key": "vault_api.token_ttl",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "oidc.max_grant",
@@ -1039,7 +1088,8 @@
       "guarded": true,
       "guard_key": "oidc.max_grant",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "ssh_forward.ssh_clients",
@@ -1057,7 +1107,8 @@
       "guarded": true,
       "guard_key": "ssh_forward.ssh_clients",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "credential_helpers.store",
@@ -1083,7 +1134,8 @@
       "guarded": true,
       "guard_key": "credential_helpers.store",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "credential_helpers.list",
@@ -1109,7 +1161,8 @@
       "guarded": true,
       "guard_key": "credential_helpers.list",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "credential_helpers.allow_http",
@@ -1125,7 +1178,8 @@
       "guarded": true,
       "guard_key": "credential_helpers.allow_http",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "credential_helpers.docker",
@@ -1167,7 +1221,8 @@
       "guarded": true,
       "guard_key": "credential_helpers.docker",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "credential_helpers.git",
@@ -1215,7 +1270,8 @@
       "guarded": true,
       "guard_key": "credential_helpers.git",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "containers.inspect",
@@ -1241,7 +1297,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "containers.runtime_cli",
@@ -1257,7 +1314,8 @@
       "guarded": false,
       "guard_key": null,
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "paths.state_dir",
@@ -1273,7 +1331,8 @@
       "guarded": true,
       "guard_key": "paths.state_dir",
       "restart": true,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "paths.socket",
@@ -1289,7 +1348,8 @@
       "guarded": true,
       "guard_key": "paths.socket",
       "restart": true,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": true
     },
     {
       "key": "relay.shared_max_grant",
@@ -1308,7 +1368,8 @@
       "guarded": true,
       "guard_key": "relay.shared_max_grant",
       "restart": false,
-      "relay_only": false
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "relay.upstream",
@@ -1324,7 +1385,8 @@
       "guarded": true,
       "guard_key": "relay.upstream",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.host",
@@ -1340,7 +1402,8 @@
       "guarded": true,
       "guard_key": "relay.host",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.forward_dir",
@@ -1356,7 +1419,8 @@
       "guarded": true,
       "guard_key": "relay.forward_dir",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.ssh_agent",
@@ -1372,7 +1436,8 @@
       "guarded": true,
       "guard_key": "relay.ssh_agent",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.vault_api",
@@ -1388,7 +1453,8 @@
       "guarded": true,
       "guard_key": "relay.vault_api",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.jobs_socket",
@@ -1404,7 +1470,8 @@
       "guarded": true,
       "guard_key": "relay.jobs_socket",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.jobs_vault_socket",
@@ -1420,7 +1487,8 @@
       "guarded": true,
       "guard_key": "relay.jobs_vault_socket",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.jobs_socket_group",
@@ -1436,7 +1504,8 @@
       "guarded": true,
       "guard_key": "relay.jobs_socket_group",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     },
     {
       "key": "relay.jobs_socket_mode",
@@ -1466,7 +1535,8 @@
       "guarded": true,
       "guard_key": "relay.jobs_socket_mode",
       "restart": false,
-      "relay_only": true
+      "relay_only": true,
+      "host_specific": true
     }
   ]
 }

@@ -196,6 +196,7 @@ async fn decide(
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
+        remote_trust: None,
     })
     .await
 }

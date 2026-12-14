@@ -844,7 +844,7 @@ async fn run_connection(
         };
         inner.touch_activity();
         if conn.caller.relay.is_some() {
-            inner.refresh_relay_trust(&mut conn.caller);
+            inner.refresh_relay_trust(&mut conn.caller, None);
         }
         let reply = handle(inner, &mut conn, &frame).await;
         if wire::write_frame(stream, &reply).await.is_err() {

@@ -18,6 +18,10 @@ import type {
   SettingsSnapshot,
   SettingChange,
   ApplyOutcome,
+  ExportOutcome,
+  ImportOpts,
+  ImportOutcome,
+  ImportPlan,
   SshAgentStatus,
   StatusReport,
   StatusWindow,
@@ -124,6 +128,8 @@ export interface Api {
   listAgents(): Promise<AgentInfo[]>;
   agentSetRenew(agentId: string, renewSecs: number): Promise<void>;
   agentSetRelayTrust(agentId: string, trust: RelayTrustLevel): Promise<void>;
+  /** Sets or clears (`inherit`) the trust override of an agent for requests through a relay (ADR 0033). */
+  agentSetRemoteTrust(agentId: string, trust: RelayTrustLevel | 'inherit'): Promise<void>;
   agentRemove(agentId: string): Promise<void>;
   pickOutput(account: string, itemId: string, entries: MapEntry[], reason: string): Promise<PickOutput>;
   profileList(): Promise<string[]>;
@@ -156,6 +162,12 @@ export interface Api {
   settingsGet(): Promise<SettingsSnapshot>;
   /** Validates and writes setting changes, reloads the daemon and reports a held (weakening) change. */
   settingsApply(changes: SettingChange[]): Promise<ApplyOutcome>;
+  /** Writes the settings export (servers, accounts without login data, settings) to a file, mode 0600 (ADR 0034). */
+  settingsExport(path: string, includeHostSpecific: boolean): Promise<ExportOutcome>;
+  /** Preview of importing an export file: what is added, changed, unchanged or skipped. Writes nothing. */
+  settingsImportPreview(text: string, opts: ImportOpts): Promise<ImportPlan>;
+  /** Imports an export file (merge), reloads the daemon; a weakening is held by the daemon (ADR 0024). */
+  settingsImportApply(text: string, opts: ImportOpts): Promise<ImportOutcome>;
   autostartSet(enabled: boolean): Promise<void>;
   /** Enables/disables the ssh-agent in the config file and reloads the daemon (ADR 0012); resolves with a note. */
   sshAgentSetEnabled(enabled: boolean): Promise<string>;

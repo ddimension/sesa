@@ -22,6 +22,7 @@ mod relay;
 mod remote;
 mod secret;
 mod server;
+mod settings_cmd;
 mod share;
 mod ssh_agent;
 mod status;
@@ -86,6 +87,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Account(c) => server::account(&ctx, c).await,
         Command::Daemon(c) => daemon_cmd::run(&ctx, c).await,
         Command::Config(c) => config_cmd::run(&ctx, c).await,
+        Command::Export(a) => settings_cmd::export(&ctx, a),
+        Command::Import(a) => settings_cmd::import(&ctx, a).await,
         Command::Relay(c) => relay::run(&ctx, c).await,
         Command::Remote(c) => remote::run(&ctx, c).await,
         Command::Hub(c) => hub::run(&ctx, c).await,

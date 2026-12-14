@@ -483,6 +483,7 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
                 scope: None,
                 relay_trust: None,
                 confirm_each_use: false,
+                remote_trust: None,
             }),
         })
         .await;
@@ -547,6 +548,7 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         }),
     };
     assert_eq!(ca.call(decide(true)).await, Response::Ok);

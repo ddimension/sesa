@@ -450,7 +450,7 @@ where
             Next::Request(req) => {
                 inner.touch_activity();
                 if conn.caller.relay.is_some() {
-                    inner.refresh_relay_trust(&mut conn.caller);
+                    inner.refresh_relay_trust(&mut conn.caller, None);
                 }
                 let head = req.method == "HEAD";
                 let mut resp = inner.vault_handle(&conn, &req).await;

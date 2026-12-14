@@ -69,6 +69,10 @@ pub struct DecideInput {
     /// Relay pairing requests: trust level of the new relay pairing (`shared` | `personal`).
     #[serde(default)]
     pub relay_trust: Option<String>,
+    /// Requests through a relay: set the trust override of the requesting (or new) agent with
+    /// this decision (`personal` | `shared`, ADR 0033). `None` = unchanged.
+    #[serde(default)]
+    pub remote_trust: Option<String>,
     /// New grants: every use needs a fresh confirmation (`confirm_each_use`, I1).
     #[serde(default)]
     pub confirm_each_use: bool,
@@ -139,6 +143,14 @@ impl DecideInput {
             .map(|t| {
                 sesa_core::model::RelayTrust::parse(t)
                     .ok_or_else(|| format!("unknown relay trust level `{t}`"))
+            })
+            .transpose()?;
+        d.remote_trust = self
+            .remote_trust
+            .as_deref()
+            .map(|t| {
+                sesa_core::model::RelayTrust::parse(t)
+                    .ok_or_else(|| format!("unknown remote trust level `{t}`"))
             })
             .transpose()?;
         let claims = match &self.claims {
@@ -759,6 +771,7 @@ mod tests {
             scope: None,
             host: None,
             relay_trust: None,
+            remote_trust: None,
             confirm_each_use: false,
             claims: None,
             container: None,

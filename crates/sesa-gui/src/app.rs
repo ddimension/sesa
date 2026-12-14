@@ -354,6 +354,7 @@ pub fn run(background: bool) {
             pages::profile_delete,
             pages::agent_set_renew,
             pages::agent_set_relay_trust,
+            pages::agent_set_remote_trust,
             pages::agent_remove,
             pages::servers_list,
             pages::server_probe,
@@ -383,6 +384,9 @@ pub fn run(background: bool) {
             pages::settings_schema,
             pages::settings_get,
             pages::settings_apply,
+            pages::settings_export,
+            pages::settings_import_preview,
+            pages::settings_import_apply,
             pages::ssh_agent_set_enabled,
         ])
         .setup(move |app| {

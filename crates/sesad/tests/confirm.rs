@@ -301,6 +301,7 @@ async fn grant_flag_edit_dry_run_and_mirror_line() {
             scope: None,
             relay_trust: None,
             confirm_each_use: true,
+            remote_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);

@@ -610,6 +610,7 @@ async fn always_confirm_asks_again_for_every_use() {
             scope: None,
             relay_trust: None,
             confirm_each_use: true,
+            remote_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);
@@ -771,6 +772,7 @@ async fn relay_world(trust: RelayTrust) -> Remote {
             scope: None,
             relay_trust: Some(trust),
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);

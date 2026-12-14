@@ -50,6 +50,8 @@ export interface RemoteCaller {
   trust?: RelayTrustLevel | null;
   /** Longest grant duration through a shared relay, seconds (0 = once only). */
   shared_max_secs?: number | null;
+  /** `trust` comes from a per-agent override (ADR 0033), not from the relay pairing. */
+  trust_override?: boolean;
 }
 
 /** Identity a relay claims at pairing (self-reported). */
@@ -507,6 +509,7 @@ export type AuditKind =
   | 'send_revoked'
   | 'relay_bypass_rejected'
   | 'relay_trust_changed'
+  | 'agent_remote_trust_changed'
   | 'ssh_sign'
   | 'credential_helper'
   | 'secret_verified'
@@ -619,6 +622,8 @@ export interface DecideInput {
   host?: string;
   /** Relay pairing requests: trust level of the new pairing (default shared). */
   relay_trust?: RelayTrustLevel;
+  /** Requests through a relay: trust the requesting agent as a single-user account (ADR 0033). */
+  remote_trust?: RelayTrustLevel;
   /** New grants made by this approval ask for a confirmation of every use. */
   confirm_each_use?: boolean;
   /** CI workloads: `claim=pattern` constraints of the new grant; absent = the daemon proposes some. */
@@ -760,6 +765,8 @@ export interface AgentInfo {
   show_uri_hosts?: boolean;
   /** Access requests outside the scope are denied. */
   restrict_requests?: boolean;
+  /** Trust override for requests of this agent through a relay (ADR 0033); absent = the relay's level. */
+  remote_trust?: RelayTrustLevel | null;
 }
 
 export type VaultScope = 'personal' | { org: { org: string; collection: string | null } };
@@ -1308,6 +1315,8 @@ export interface SettingSchema {
   guard_key: string | null;
   restart: boolean;
   relay_only: boolean;
+  /** Bound to this machine: left out of `sesa export` unless host-specific settings are included. */
+  host_specific: boolean;
 }
 
 export interface SettingsSection {
@@ -1344,6 +1353,49 @@ export interface SettingChange {
 export interface FieldError {
   key: string;
   message: string;
+}
+
+/** One line of the preview of a settings import (ADR 0034). */
+export interface ImportPlanItem {
+  kind: 'server' | 'account' | 'setting';
+  key: string;
+  status: 'added' | 'changed' | 'unchanged' | 'skipped';
+  old: string | null;
+  new: string | null;
+  note: string | null;
+  guarded: boolean;
+  restart: boolean;
+}
+
+export interface ImportPlan {
+  items: ImportPlanItem[];
+  ignored_unknown: string[];
+  source_host: string | null;
+  source_version: string | null;
+  login_accounts: string[];
+  held: { key: string; accepted: string; requested: string }[] | null;
+  changed: boolean;
+}
+
+export interface ImportOpts {
+  overwrite: boolean;
+  include_host_specific: boolean;
+  ignore_unknown: boolean;
+}
+
+export interface ImportOutcome {
+  plan: ImportPlan;
+  backup: string | null;
+  note: string;
+  daemon_running: boolean;
+  pending: PendingConfig | null;
+}
+
+export interface ExportOutcome {
+  path: string;
+  servers: number;
+  accounts: number;
+  settings: number;
 }
 
 export interface ApplyOutcome {

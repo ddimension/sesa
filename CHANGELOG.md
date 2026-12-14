@@ -4,6 +4,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-14
+
+### Added
+- `sesa export [-o FILE] [--include-host-specific] [--json]` and `sesa import FILE [--dry-run] [--yes] [--overwrite] [--include-host-specific] [--ignore-unknown]` ([ADR 0034](docs/adr/0034-settings-export-import.md)): move servers, accounts (without login data) and the settings of `config.toml` to another host. The export is a TOML file (`[sesa_export] format = 1`, header with sesa version, time and source host, mode 0600) that never contains agents, grants, pairings, tokens, keys, passwords, hub or OIDC issuer sections. Settings bound to the machine (paths, sockets, the relay section; new schema flag `host_specific`) are left out unless `--include-host-specific`. Import merges with a preview (added / changed / unchanged / skipped per server, account and setting, old -> new), skips existing servers and accounts unless `--overwrite`, refuses unknown format versions and unknown keys (`--ignore-unknown`), validates the whole result before writing, saves `config.toml.bak-<UTC timestamp>` (0600), writes through the atomic comment-keeping writer and reloads the daemon; weaker guarded settings are held as for `sesa config set`. Prints next steps (`sesa login <account>`, pair agents anew).
+- GUI Settings page: **Export...** (file name, host-specific switch) and **Import...** (choose a file, preview dialog with the options, confirm, next steps; a held weakening opens the usual confirm dialog). Tauri commands `settings_export`, `settings_import_preview`, `settings_import_apply` use the same Rust functions as the CLI.
+- Per-agent trust override for remote agents ([ADR 0033](docs/adr/0033-per-agent-remote-trust.md)): an agent that comes through a shared relay can be marked **trusted (single user)** so that its requests count as `personal` without raising the whole relay; the other direction (limit one agent on a personal relay) works too. Set by an approver: checkbox "Trust this remote agent (single-user account)" in the approval window (with a warning), `sesa approve` key `u`, `sesa decide <id> --approve --remote-trust personal|shared`, Agents page button **Remote trust**, `sesa agents set <agent> --remote-trust inherit|personal|shared`. Approval window and Agents page show the effective trust with "(agent override)"; `sesa agents` has a REMOTE TRUST column. Audit `agent_remote_trust_changed`. Protocol (additive): `Agent.remote_trust`, `AgentInfo.remote_trust`, `RemoteCaller.trust_override`, `Decide.remote_trust`, `Request::SetRemoteTrust`.
+
+### Changed
+- `ListPending` shows the current trust of a waiting request (relay level or agent override) instead of the level at the time of the request.
+- The settings schema entries have a `host_specific` flag (GUI fixture updated).
+
 ## [0.2.2] - 2026-12-14
 
 ### Added

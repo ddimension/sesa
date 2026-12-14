@@ -18,6 +18,7 @@ pub mod paths;
 pub mod profile;
 pub mod project;
 pub mod relay_probe;
+pub mod settings_transfer;
 pub mod sshconf;
 pub mod sys;
 pub mod token;

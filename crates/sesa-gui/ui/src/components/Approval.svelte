@@ -54,6 +54,8 @@
   let hostChoice = $state<'bound' | 'any'>('bound');
   // relay pairing: trust level of the new pairing (ADR 0018), default shared
   let relayTrust = $state<'shared' | 'personal'>('shared');
+  // requests through a shared relay: trust this remote agent as a single-user account (ADR 0033)
+  let trustRemote = $state(false);
   // item-less / multi-part requests
   let items = $state<ListedItem[]>([]);
   let accounts = $state<AccountStatus[]>([]);
@@ -104,7 +106,10 @@
   const container = $derived(!remote ? (current?.caller.container ?? null) : null);
   const ctOpts = $derived(containerOptions(container));
   const dirs = $derived(current ? dirLines(current.caller) : { host: null, inside: null, internal: false });
-  const shared = $derived(remote && relay?.trust === 'shared' && !oidc);
+  const relayShared = $derived(remote && relay?.trust === 'shared' && !oidc);
+  // the approver ticks "trust this remote agent": the shared limits no longer apply to this decision
+  const shared = $derived(relayShared && !trustRemote);
+  const overridden = $derived(remote && !!relay?.trust_override && !oidc);
   const sharedMax = $derived(relay?.shared_max_secs ?? 900);
   // Workload grants are limited by `[oidc] max_grant` (default 30 days) and are never unlimited; the daemon enforces the configured limit.
   const durationOptions = $derived(
@@ -161,6 +166,7 @@
     shownAt = Date.now();
     const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
     relayTrust = 'shared';
+    trustRemote = false;
     duration = p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared' && !p.caller.oidc) ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
@@ -332,6 +338,7 @@
       renew_secs: renewSecs ?? undefined,
       host: widenable && !shared && hostChoice === 'any' ? '*' : undefined,
       relay_trust: relayPairing ? relayTrust : undefined,
+      remote_trust: relayShared && !relayPairing && trustRemote ? ('personal' as const) : undefined,
       ...(grantish
         ? {
             duration,
@@ -458,7 +465,18 @@
         </section>
       {/if}
       {#if shared}
-        <p class="notice forwarded" role="alert"><strong>Shared remote account:</strong> other users of {clean(relay?.relay_user ?? '')}@{clean(remoteHost)} can use this connection. Only once or short grants (up to {formatSecs(sharedMax)}) are offered.</p>
+        <p class="notice forwarded" role="alert"><strong>Shared remote account{overridden ? ' (agent override)' : ''}:</strong> other users of {clean(relay?.relay_user ?? '')}@{clean(remoteHost)} can use this connection. Only once or short grants (up to {formatSecs(sharedMax)}) are offered.</p>
+      {/if}
+      {#if relayShared && !relayPairing}
+        <label class="check remotetrust">
+          <input type="checkbox" bind:checked={trustRemote} onchange={() => { if (!durationOptions.some((d) => d.value === duration)) duration = 'once'; }} />
+          Trust this remote agent (single-user account)
+        </label>
+        {#if trustRemote}
+          <p class="notice forwarded" role="alert"><strong>Warning:</strong> every user of {clean(relay?.relay_user ?? '')}@{clean(remoteHost)} who can read this agent's token can use its grants; they are treated as personal, not limited to {formatSecs(sharedMax)}. Only tick this if the account is yours alone.</p>
+        {/if}
+      {:else if overridden && !shared}
+        <p class="muted note">Trust: personal (agent override). Change it on the Agents page.</p>
       {/if}
       {#if oidc}
         <section class="card oidcbox" aria-label="CI workload" role="note">

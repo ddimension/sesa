@@ -4,7 +4,7 @@
   import { quickLabel, validPin } from '../lib/login';
   import { clean } from '../lib/format';
   import { envLine } from '../lib/ssh';
-  import type { AccountStatus, PendingConfig, QuickMethod, SettingChange, SettingsSchema, SettingsSnapshot, SettingsView, SshAgentStatus } from '../lib/types';
+  import type { AccountStatus, ImportOutcome, PendingConfig, QuickMethod, SettingChange, SettingsSchema, SettingsSnapshot, SettingsView, SshAgentStatus } from '../lib/types';
   import {
     buildChanges,
     conflictText,
@@ -24,6 +24,7 @@
     weakeningMessage,
   } from '../lib/settingsForm';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import SettingsTransfer from './SettingsTransfer.svelte';
 
   let { api, store, onNavigate }: { api: Api; store: Store; onNavigate: (page: string) => void } = $props();
 
@@ -218,6 +219,16 @@
     notice = okText;
     return true;
   }
+  /** A settings import was written: reload the form and confirm what the daemon holds as weaker. */
+  async function afterImport(r: ImportOutcome) {
+    const before = snap;
+    await Promise.all([loadForm(), load(), loadAccounts()]);
+    if (r.pending && before) {
+      held = { pending: r.pending, before };
+      return;
+    }
+    notice = r.daemon_running ? 'Settings imported.' : 'Settings imported. sesad is not running: start it to apply them.';
+  }
   async function confirmHeld() {
     const h = held;
     held = null;
@@ -330,6 +341,7 @@
   <div class="toolbar">
     <input type="search" placeholder="Search settings" aria-label="Search settings" bind:value={query} />
     <button class="small" onclick={() => onNavigate('servers')}>Servers &amp; Accounts</button>
+    <SettingsTransfer {api} onapplied={afterImport} />
   </div>
   <div class="grow body">
     <p class="muted intro">

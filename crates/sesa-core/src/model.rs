@@ -177,6 +177,10 @@ pub struct RemoteCaller {
     /// set by the daemon together with `trust`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_max_secs: Option<u64>,
+    /// `trust` comes from a per-agent override (`Agent::remote_trust`), not from the relay
+    /// pairing; set by the daemon together with `trust` (display only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_override: bool,
 }
 
 impl RemoteCaller {
@@ -387,6 +391,11 @@ pub struct Agent {
     /// authenticates only the relay handshake and never an agent connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RelayInfo>,
+    /// Trust override for requests of this agent that arrive through a relay (ADR 0033): the
+    /// approver marks an agent on a shared relay as single-user (`personal`) or an agent on a
+    /// personal relay as `shared`. `None` = the trust level of the relay applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_trust: Option<RelayTrust>,
 }
 
 /// Grant lifecycle state.
@@ -686,6 +695,9 @@ pub enum AuditKind {
     /// An approver changed the trust level of a paired relay (detail: relay host, old and new
     /// level).
     RelayTrustChanged,
+    /// An approver set or cleared the per-agent trust override for requests that come through a
+    /// relay (detail: old and new override, `inherit` = none).
+    AgentRemoteTrustChanged,
     /// A read through the Vault-compatible API (ADR 0026; detail: `outcome=read|denied|...`,
     /// path and field names, never values).
     VaultApiRead,
@@ -834,6 +846,7 @@ pub(crate) mod testutil {
             agent_type: None,
             scope: Default::default(),
             relay: None,
+            remote_trust: None,
         }
     }
 
@@ -931,6 +944,7 @@ mod tests {
                 }),
                 trust,
                 shared_max_secs: max,
+                trust_override: false,
             }),
             oidc: None,
             container: None,

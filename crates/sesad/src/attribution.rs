@@ -83,6 +83,7 @@ impl Inner {
             agent_type: Some(agent_type.to_owned()),
             scope: Default::default(),
             relay: None,
+            remote_trust: None,
         };
         self.store.put_agent(&a).ok()?;
         Some(a)

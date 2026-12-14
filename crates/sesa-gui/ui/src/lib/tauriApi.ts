@@ -46,6 +46,7 @@ export class TauriApi implements Api {
   listAgents = () => invoke<Awaited<ReturnType<Api['listAgents']>>>('list_agents');
   agentSetRenew = (agentId: string, renewSecs: number) => invoke<void>('agent_set_renew', { agentId, renewSecs });
   agentSetRelayTrust = (agentId: string, trust: string) => invoke<void>('agent_set_relay_trust', { agentId, trust });
+  agentSetRemoteTrust = (agentId: string, trust: string) => invoke<void>('agent_set_remote_trust', { agentId, trust });
   agentRemove = (agentId: string) => invoke<void>('agent_remove', { agentId });
   pickOutput = (account: string, itemId: string, entries: MapEntry[], reason: string) =>
     invoke<Awaited<ReturnType<Api['pickOutput']>>>('pick_output', { account, itemId, entries, reason });
@@ -82,6 +83,9 @@ export class TauriApi implements Api {
   settingsInfo = () => invoke<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
   settingsSchema = () => invoke<Awaited<ReturnType<Api['settingsSchema']>>>('settings_schema');
   settingsGet = () => invoke<Awaited<ReturnType<Api['settingsGet']>>>('settings_get');
+  settingsExport = (path: string, includeHostSpecific: boolean) => invoke<Awaited<ReturnType<Api['settingsExport']>>>('settings_export', { path, includeHostSpecific });
+  settingsImportPreview = (text: string, opts: Parameters<Api['settingsImportPreview']>[1]) => invoke<Awaited<ReturnType<Api['settingsImportPreview']>>>('settings_import_preview', { text, opts });
+  settingsImportApply = (text: string, opts: Parameters<Api['settingsImportApply']>[1]) => invoke<Awaited<ReturnType<Api['settingsImportApply']>>>('settings_import_apply', { text, opts });
   settingsApply = (changes: Parameters<Api['settingsApply']>[0]) => invoke<Awaited<ReturnType<Api['settingsApply']>>>('settings_apply', { changes });
   autostartSet = (enabled: boolean) => invoke<void>('autostart_set', { enabled });
   sshAgentSetEnabled = (enabled: boolean) => invoke<string>('ssh_agent_set_enabled', { enabled });

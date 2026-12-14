@@ -174,6 +174,13 @@ pub enum Command {
     #[command(subcommand)]
     Config(ConfigCmd),
 
+    /// Export the settings (servers, accounts without login data, config.toml settings) as a
+    /// TOML file for another host. Never contains agents, grants, tokens, keys or passwords
+    Export(ExportArgs),
+
+    /// Import settings exported on another host: shows what would change, then asks
+    Import(ImportArgs),
+
     /// Relay mode on a remote host: pair with the laptop daemon, show the relay state
     #[command(subcommand)]
     Relay(RelayCmd),
@@ -822,6 +829,11 @@ pub struct DecideArgs {
     /// Relay pairing only: trust level of the relay (default shared)
     #[arg(long, value_name = "shared|personal", value_parser = parse_trust)]
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// Requests through a relay: trust this remote agent as a single-user account (`personal`)
+    /// or limit it as `shared`, whatever the relay's level (every user of the remote account
+    /// who can read the agent's token can use its grants)
+    #[arg(long, value_name = "personal|shared", value_parser = parse_trust)]
+    pub remote_trust: Option<sesa_core::model::RelayTrust>,
     /// CI workloads: claim constraint of the new grant, `claim=pattern` (repeatable; `*` and `?`
     /// match). Default: project_path, ref_protected and environment of the presented token
     #[arg(long = "claim", value_name = "CLAIM=PATTERN")]
@@ -877,6 +889,10 @@ pub struct ApproveArgs {
     /// Relay pairing only: trust level of the relay (default shared)
     #[arg(long, value_name = "shared|personal", value_parser = parse_trust, requires = "request_id")]
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// Requests through a relay: trust this remote agent as a single-user account (`personal`)
+    /// or limit it as `shared`, whatever the relay's level
+    #[arg(long, value_name = "personal|shared", value_parser = parse_trust, requires = "request_id")]
+    pub remote_trust: Option<sesa_core::model::RelayTrust>,
     /// CI workloads: claim constraint of the new grant, `claim=pattern` (repeatable). Default:
     /// project_path, ref_protected and environment of the presented token
     #[arg(long = "claim", value_name = "CLAIM=PATTERN", requires = "request_id")]
@@ -1142,6 +1158,25 @@ pub struct AgentSetArgs {
     /// only once/short grants bound to that host) or `personal` (one person uses the account)
     #[arg(long, value_name = "shared|personal", value_parser = parse_trust)]
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
+    /// Trust override of this (remote) agent for requests through a relay: `personal`
+    /// (single-user account: treated as personal although the relay is shared), `shared`
+    /// (limited although the relay is personal) or `inherit` (the relay's level applies)
+    #[arg(long, value_name = "inherit|personal|shared", value_parser = parse_remote_trust)]
+    pub remote_trust: Option<RemoteTrustChoice>,
+}
+
+/// Value of `--remote-trust`: an override or `inherit` (no override).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteTrustChoice(pub Option<sesa_core::model::RelayTrust>);
+
+/// Parses `inherit` / `personal` / `shared`.
+pub fn parse_remote_trust(s: &str) -> Result<RemoteTrustChoice, String> {
+    if s.trim() == "inherit" {
+        return Ok(RemoteTrustChoice(None));
+    }
+    sesa_core::model::RelayTrust::parse(s)
+        .map(|t| RemoteTrustChoice(Some(t)))
+        .ok_or_else(|| "expected inherit, personal or shared".to_owned())
 }
 
 /// Parses `shared` / `personal`.
@@ -1227,6 +1262,38 @@ pub enum DaemonCmd {
     /// Make sesad re-read config.toml (SIGHUP). Changes that weaken guarded settings are held
     /// until confirmed (`sesa config pending`)
     Reload,
+}
+
+#[derive(Args, Debug)]
+pub struct ExportArgs {
+    /// Write to this file (mode 0600) instead of standard output
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<std::path::PathBuf>,
+    /// Also export settings that are bound to this machine (paths, sockets, the relay section)
+    #[arg(long)]
+    pub include_host_specific: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ImportArgs {
+    /// Export file (`-` reads standard input)
+    pub file: std::path::PathBuf,
+    /// Only show what would change; write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Do not ask (required without a terminal)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Replace servers and accounts that exist here with a different definition (default: skip
+    /// them)
+    #[arg(long)]
+    pub overwrite: bool,
+    /// Also take settings that are bound to the source machine (paths, sockets, relay section)
+    #[arg(long)]
+    pub include_host_specific: bool,
+    /// Skip keys this version does not know instead of refusing the file
+    #[arg(long)]
+    pub ignore_unknown: bool,
 }
 
 #[derive(Subcommand, Debug)]

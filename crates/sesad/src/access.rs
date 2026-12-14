@@ -1284,7 +1284,7 @@ impl Inner {
                 .as_deref()
                 .or(agent.bindings.host.as_deref())
                 .filter(|h| *h != sesa_core::model::HOST_ANY)
-            && let Some(max) = self.shared_limit_for_host(h)
+            && let Some(max) = self.shared_limit_for_host(h, Some(agent.id))
             && !crate::relay_trust::duration_ok(n.duration, max)
         {
             return bad(crate::relay_trust::refusal(h, max));
@@ -1844,7 +1844,7 @@ impl Inner {
                 .host
                 .as_deref()
                 .filter(|h| *h != sesa_core::model::HOST_ANY)
-            && let Some(max) = self.shared_limit_for_host(h)
+            && let Some(max) = self.shared_limit_for_host(h, Some(g.agent_id))
         {
             // A new validity counts from now (the duration limit is measured from the grant).
             if changed.contains(&"expires") {

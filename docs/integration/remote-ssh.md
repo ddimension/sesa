@@ -161,6 +161,14 @@ For requests through a `shared` relay:
 
 Choose at pairing (GUI select, `sesa approve` key `t`, `sesa decide <id> --approve --relay-trust personal`). Change later: `sesa agents set <relay> --relay-trust shared|personal` (alias `edit`), or the Agents page, button "Trust level"; changes apply to open connections and are audited (`relay_trust_changed`). Pairings made before this version show `personal (legacy)` and behave as before; switch them with `sesa agents set <relay> --relay-trust shared`.
 
+### Trusting one remote agent (single-user account)
+
+The level belongs to the relay, but an approver can override it **per agent** (ADR 0033): an agent that is known to run in a single-user remote account can be marked `personal` although the relay is `shared`. Its requests then get normal grants (the host binding to the relay host stays unless you widen it) while every other agent through the same relay keeps the limit. The other direction is possible too: mark one agent `shared` on a `personal` relay.
+
+- Set it with the approval (GUI checkbox "Trust this remote agent (single-user account)", `sesa approve` key `u`, `sesa decide <id> --approve --remote-trust personal`) or later: `sesa agents set <agent> --remote-trust inherit|personal|shared`, Agents page button "Remote trust". `inherit` removes the override.
+- **Warning:** every user of the remote account who can read the agent's token (or key file) can use that agent's grants, without the shared limits. Only mark an agent whose account is yours alone, or whose token is stored where nobody else can read it.
+- The approval window and the Agents page show the effective trust with "(agent override)"; the change is audited as `agent_remote_trust_changed` (`inherit -> personal`) and applies to open connections. Agents, helpers and relays cannot set it. The ssh-agent and Vault API forwarded through a relay have no agent identity and keep the level of the relay.
+
 ## Migrating from a single desktop
 
 Upgrade the laptop first (a new relay against an old daemon fails the hello signature). An existing `~/.config/sesa/relay.key` keeps working and is moved to `relays/<desktop id>.key` after the first successful handshake; the old `upstream.sock` forward keeps working.

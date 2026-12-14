@@ -929,6 +929,10 @@ pub struct AgentInfo {
     /// Set for a workload agent (ADR 0029).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload: Option<WorkloadInfo>,
+    /// Trust override for requests of this agent through a relay (ADR 0033); `None` = the
+    /// relay's level applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_trust: Option<sesa_core::model::RelayTrust>,
 }
 
 /// A configured OIDC issuer as shown by `sesa oidc issuers` (ADR 0029).
@@ -2039,6 +2043,10 @@ pub enum Request {
         /// New grants: every use needs a fresh confirmation (`confirm_each_use`, I1).
         #[serde(default, skip_serializing_if = "is_false")]
         confirm_each_use: bool,
+        /// Requests through a relay: set the trust override of the requesting agent (for a
+        /// pairing, the new agent) with this decision (ADR 0033). `None` = unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_trust: Option<sesa_core::model::RelayTrust>,
     },
     /// Approves a [`PendingKind::Send`] request with the limits the approver chose (ADR 0015);
     /// creates the Send and answers with [`Response::SendCreated`] (URL and password only for
@@ -2092,6 +2100,14 @@ pub enum Request {
     SetRelayTrust {
         agent_id: AgentId,
         trust: sesa_core::model::RelayTrust,
+    },
+    /// Sets or clears (`trust: None` = inherit the relay's level) the trust override of an
+    /// agent for requests that arrive through a relay (ADR 0033); audited. Answered with
+    /// [`Response::Ok`].
+    SetRemoteTrust {
+        agent_id: AgentId,
+        #[serde(default)]
+        trust: Option<sesa_core::model::RelayTrust>,
     },
     SetRenewInterval {
         agent_id: AgentId,
@@ -2273,6 +2289,7 @@ impl Request {
             Self::ListPending => "list_pending",
             Self::DesktopInfo => "desktop_info",
             Self::SetRelayTrust { .. } => "set_relay_trust",
+            Self::SetRemoteTrust { .. } => "set_remote_trust",
             Self::Decide { .. } => "decide",
             Self::ListAgents => "list_agents",
             Self::RemoveAgent { .. } => "remove_agent",

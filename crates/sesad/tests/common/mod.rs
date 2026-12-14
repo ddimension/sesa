@@ -383,6 +383,7 @@ impl Client {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await
     }
@@ -411,6 +412,7 @@ impl Client {
                 scope: None,
                 relay_trust: None,
                 confirm_each_use: false,
+                remote_trust: None,
             })
             .await;
         assert_eq!(r, Response::Ok);
@@ -537,6 +539,7 @@ impl Client {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await
     }

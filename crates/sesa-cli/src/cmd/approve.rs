@@ -47,6 +47,9 @@ pub struct State {
     pub send: Option<super::share::SendEdit>,
     /// Relay pairing: trust level of the relay (default shared, ADR 0018).
     pub relay_trust: sesa_core::model::RelayTrust,
+    /// Requests through a relay: set the trust override of the requesting agent with this
+    /// decision (`[u]`, ADR 0033); `None` = unchanged.
+    pub remote_trust: Option<sesa_core::model::RelayTrust>,
     /// Claim constraints of a workload's grant (ADR 0029): proposed from the token, editable.
     pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
     /// Container binding of new grants (and of a new agent) for a caller in a local container
@@ -329,6 +332,11 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
             "Trust:    {}\n",
             crate::fmt::relay_trust_label(r.trust)
         ));
+        if r.trust_override {
+            // replaces the closing newline of the line above
+            o.pop();
+            o.push_str(" (agent override)\n");
+        }
         if r.is_shared() {
             o.push_str(&format!(
                 "WARNING:  shared remote account: other users of {}@{} can use this connection.\n          Only `once` or up to {} is offered; the grant is bound to this host.\n",
@@ -422,6 +430,18 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
     let c = &p.caller;
     if c.remote {
         render_remote_caller(&mut o, c);
+        if c.oidc.is_none()
+            && c.relay.is_some()
+            && !matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. })
+        {
+            o.push_str(&format!(
+                "Remote agent trust: {}  ([u] changes: personal = single-user account, every user of that remote account who can read the agent's token can use its grants)\n",
+                st.remote_trust.map_or_else(
+                    || "unchanged".to_owned(),
+                    |t| format!("set {t} with this decision")
+                )
+            ));
+        }
     } else {
         let anchor = c
             .anchor_label
@@ -1300,6 +1320,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
         more: Vec::new(),
         send: super::share::SendEdit::from_kind(&p.kind),
         relay_trust: sesa_core::model::RelayTrust::Shared,
+        remote_trust: None,
         claims: p
             .caller
             .oidc
@@ -1408,6 +1429,18 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                     RelayTrust::Shared
                 };
             }
+            Key::Char('u' | 'U')
+                if p.caller.relay.is_some()
+                    && p.caller.oidc.is_none()
+                    && !matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. }) =>
+            {
+                use sesa_core::model::RelayTrust;
+                st.remote_trust = match st.remote_trust {
+                    None => Some(RelayTrust::Personal),
+                    Some(RelayTrust::Personal) => Some(RelayTrust::Shared),
+                    Some(RelayTrust::Shared) => None,
+                };
+            }
             Key::Char('k' | 'K')
                 if p.caller.oidc.is_some()
                     && !renewing
@@ -1484,6 +1517,7 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
                 if matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. }) {
                     d.relay_trust = Some(st.relay_trust);
                 }
+                d.remote_trust = st.remote_trust;
                 if p.caller.oidc.is_some()
                     && !renewing
                     && !matches!(p.kind, PendingKind::Pairing { .. })
@@ -1858,6 +1892,7 @@ mod tests {
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
             container: None,
+            remote_trust: None,
         }
     }
 
@@ -2156,6 +2191,7 @@ mod tests {
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
             container: None,
+            remote_trust: None,
         };
         let s = render_request(&pending("deploy\nnow"), &st, None);
         for want in [
@@ -2205,6 +2241,7 @@ mod tests {
             route: None,
             trust: None,
             shared_max_secs: None,
+            trust_override: false,
         });
         let s = render_request(&p, &state(), None);
         for want in [
@@ -2263,6 +2300,7 @@ mod tests {
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
             container: None,
+            remote_trust: None,
         };
         let mut p = pending("r");
         p.agent_name = "codex@web".into();
@@ -2303,6 +2341,7 @@ mod tests {
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
             container: None,
+            remote_trust: None,
         };
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));

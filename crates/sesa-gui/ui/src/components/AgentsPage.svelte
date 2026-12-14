@@ -31,6 +31,21 @@
       error = String(e);
     }
   }
+  // per-agent trust override for requests through a relay (ADR 0033)
+  let remoteFor = $state<AgentInfo | null>(null);
+  const remoteLabel = (a: AgentInfo) => (a.remote_trust ? `${a.remote_trust} (agent override)` : 'inherit (the relay level applies)');
+  async function setRemoteTrust(t: RelayTrustLevel | 'inherit') {
+    const a = remoteFor;
+    remoteFor = null;
+    if (!a) return;
+    try {
+      await api.agentSetRemoteTrust(a.id, t);
+      await load();
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  const remoteTrustable = (a: AgentInfo) => !a.relay && !a.workload && (!!hostPill(a.bindings.host) || !!a.remote_trust);
   const renewSecs = $derived(parseRenew(renewText));
   // search scope editor (ADR 0011)
   let scopeFor = $state<AgentInfo | null>(null);
@@ -126,10 +141,10 @@
   <p class="muted">No agents paired yet.</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed" style="min-width: 72rem">
+  <table class="data fixed" style="min-width: 78rem">
     <colgroup>
       <col style="width: 12rem" /><col style="width: 5.5rem" /><col style="width: 5rem" /><col /><col style="width: 6rem" />
-      <col style="width: 9rem" /><col style="width: 4rem" /><col style="width: 3.5rem" /><col style="width: 8rem" /><col style="width: 16rem" />
+      <col style="width: 9rem" /><col style="width: 4rem" /><col style="width: 3.5rem" /><col style="width: 8rem" /><col style="width: 22rem" />
     </colgroup>
     <thead>
       <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th>Search scope</th><th class="act"></th></tr>
@@ -137,7 +152,7 @@
     <tbody>
       {#each agents as a (a.id)}
         <tr>
-          <td class="cut" title={clean(a.display_name)}>{#if a.workload}<span class="pill rel" title="Workload agent: a CI job proved its identity with an OIDC token of issuer {clean(a.workload.issuer)}; no stored secret, every request needs a fresh token">workload</span> {/if}{#if a.relay}<span class="pill rel" title="Paired relay of a remote host: forwards agent requests, never approves">relay</span> {:else if hostPill(a.bindings.host) && !a.workload}<span class="pill rel" title="Bound to {clean(hostLabel(a.bindings.host))}: only requests coming through that relay host match">{a.bindings.host === '*' ? 'any host' : 'remote'}</span> {/if}{clean(a.display_name)}</td>
+          <td class="cut" title={clean(a.display_name)}>{#if a.workload}<span class="pill rel" title="Workload agent: a CI job proved its identity with an OIDC token of issuer {clean(a.workload.issuer)}; no stored secret, every request needs a fresh token">workload</span> {/if}{#if a.relay}<span class="pill rel" title="Paired relay of a remote host: forwards agent requests, never approves">relay</span> {:else if hostPill(a.bindings.host) && !a.workload}<span class="pill rel" title="Bound to {clean(hostLabel(a.bindings.host))}: only requests coming through that relay host match">{a.bindings.host === '*' ? 'any host' : 'remote'}</span> {/if}{#if a.remote_trust}<span class="pill rel" class:shared={a.remote_trust === 'shared'} title="Trust override for requests through a relay: {a.remote_trust} (agent override), the relay's own level is ignored for this agent">{a.remote_trust} (override)</span> {/if}{clean(a.display_name)}</td>
           <td class="mono cut" title={a.id}>{a.id.slice(0, 8)}</td>
           <td class="cut">{a.auth || 'unknown'}</td>
           {#if a.relay}
@@ -154,6 +169,7 @@
           <td class="cut" title={scopeText(a)}>{scopeText(a)}</td>
           <td class="act">
             {#if !a.relay}<button class="small" onclick={() => editScope(a)}>Search scope</button>{:else}<button class="small" onclick={() => (trustFor = a)}>Trust level</button>{/if}
+            {#if remoteTrustable(a)}<button class="small" onclick={() => (remoteFor = a)}>Remote trust</button>{/if}
             <button class="small" onclick={() => edit(a)}>Renew interval</button>
             <button class="small danger" onclick={() => (toRemove = a)}>Remove</button>
           </td>
@@ -196,6 +212,21 @@
         <button onclick={() => (trustFor = null)}>Cancel</button>
         <button onclick={() => setTrust('shared')}>Shared</button>
         <button class="primary" onclick={() => setTrust('personal')}>Personal</button>
+      </div>
+    </div>
+  </div>
+{/if}
+{#if remoteFor}
+  <div class="overlay" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Remote trust" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (remoteFor = null)}>
+      <h2>Remote trust of {clean(remoteFor.display_name)}</h2>
+      <p class="muted">Current: <strong>{remoteLabel(remoteFor)}</strong>.</p>
+      <p>Applies to requests of this agent that arrive through a relay. <strong>inherit</strong>: the trust level of the relay applies. <strong>personal</strong>: treat the agent as a single-user account although the relay is shared; every user of that remote account who can read the agent's token can use its grants. <strong>shared</strong>: limit this agent although the relay is personal.</p>
+      <div class="actions">
+        <button onclick={() => (remoteFor = null)}>Cancel</button>
+        <button onclick={() => setRemoteTrust('inherit')}>Inherit</button>
+        <button onclick={() => setRemoteTrust('shared')}>Shared</button>
+        <button class="primary" onclick={() => setRemoteTrust('personal')}>Personal</button>
       </div>
     </div>
   </div>

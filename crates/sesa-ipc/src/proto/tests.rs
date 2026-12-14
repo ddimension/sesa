@@ -333,6 +333,7 @@ fn requests() -> Vec<Request> {
             )]),
             relay_trust: None,
             confirm_each_use: true,
+            remote_trust: None,
         },
         Request::Decide {
             request_id: RequestId::new(),
@@ -350,6 +351,7 @@ fn requests() -> Vec<Request> {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         },
         Request::ListAgents,
         Request::RemoveAgent {
@@ -736,6 +738,7 @@ fn responses() -> Vec<Response> {
                 restrict_requests: false,
                 relay: None,
                 workload: None,
+                remote_trust: None,
             }],
         },
         Response::GrantUpdated {
@@ -1065,6 +1068,7 @@ fn agent_info_has_no_token_hash() {
         agent_type: None,
         scope: Default::default(),
         relay: None,
+        remote_trust: None,
     };
     let info = AgentInfo {
         id: a.id,
@@ -1081,6 +1085,7 @@ fn agent_info_has_no_token_hash() {
         restrict_requests: false,
         relay: None,
         workload: None,
+        remote_trust: None,
     };
     assert!(
         !serde_json::to_string(&info)

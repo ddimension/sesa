@@ -143,6 +143,7 @@ fn decide_req(
         scope: None,
         relay_trust,
         confirm_each_use: false,
+        remote_trust: None,
     }
 }
 

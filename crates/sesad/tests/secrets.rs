@@ -931,6 +931,7 @@ async fn capture_command_once_denied_and_remembered() {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);
@@ -1060,6 +1061,7 @@ async fn capture_command_needs_a_wildcard_free_command_or_a_pattern() {
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
+        remote_trust: None,
     };
     assert!(is_error(&ap.call(d.clone()).await, ErrorCode::BadRequest));
     if let Request::Decide {

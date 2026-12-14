@@ -467,9 +467,18 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
-        Request::ListPending => Response::Pending {
-            requests: inner.broker.list(),
-        },
+        Request::ListPending => {
+            let mut requests = inner.broker.list();
+            // The trust of a request through a relay can change while it waits (relay level or
+            // agent override): show the current one.
+            for r in &mut requests {
+                if r.caller.relay.is_some() {
+                    let agent = pending_agent(&r.kind);
+                    inner.refresh_relay_trust(&mut r.caller, agent);
+                }
+            }
+            Response::Pending { requests }
+        }
         Request::DesktopInfo => Response::Desktop {
             desktop_id: inner.desktop_id.clone(),
             name: inner
@@ -481,6 +490,13 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::OidcIssuers => inner.oidc_issuers(),
         Request::OidcTest { issuer, jwt } => inner.oidc_test(issuer.as_deref(), jwt.expose()).await,
         Request::SetRelayTrust { agent_id, trust } => set_relay_trust(inner, agent_id, trust).await,
+        Request::SetRemoteTrust { agent_id, trust } => {
+            let _op = inner.op_lock.lock().await;
+            match inner.store_remote_trust(agent_id, trust) {
+                Ok(()) => Response::Ok,
+                Err((code, m)) => err(code, m),
+            }
+        }
         Request::Decide {
             request_id,
             approve,
@@ -497,6 +513,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             scope,
             relay_trust,
             confirm_each_use,
+            remote_trust,
         } => {
             inner
                 .decide(
@@ -517,6 +534,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         remote_host: None,
                         relay_trust,
                         confirm_each_use,
+                        remote_trust,
                     },
                 )
                 .await
@@ -548,6 +566,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         restrict_requests: a.scope.restrict_requests_to_scope,
                         relay: a.relay,
                         workload,
+                        remote_trust: a.remote_trust,
                     });
                 }
                 Response::Agents { agents }
@@ -777,6 +796,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             });
             Response::Ok
         }
+    }
+}
+
+/// The agent a pending request belongs to (`None` for pairings: there is no agent yet).
+fn pending_agent(kind: &sesa_ipc::proto::PendingKind) -> Option<sesa_core::ids::AgentId> {
+    use sesa_ipc::proto::PendingKind as K;
+    match kind {
+        K::Access { agent_id, .. }
+        | K::PickItem { agent_id, .. }
+        | K::Multi { agent_id, .. }
+        | K::CaptureCommand { agent_id, .. }
+        | K::Send { agent_id, .. } => Some(*agent_id),
+        K::Pairing { .. } => None,
     }
 }
 

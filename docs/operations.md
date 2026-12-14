@@ -302,6 +302,27 @@ The daemon keeps an in-memory cache of each unlocked account. How it follows the
 - **Settings editors:** a client that writes `config.toml` can compute the hash (`sesa_core::config_guard::hash_bytes` over the file bytes), send SIGHUP, read the change with `config_pending` and send `config_decide { hash, accept }` after the user confirmed.
 - **Settings editors (G1, [ADR 0025](adr/0025-settings-editor-schema.md)):** the GUI Settings page edits every setting of `config.toml` and follows exactly this flow (write, SIGHUP, confirm dialog, `config_decide`); `sesa config get|set|unset KEY [VALUE]` does the same from a terminal (a held change then needs `sesa config accept` or the GUI). Both keep comments, order and the file mode, validate before writing and write nothing on an error. A setting that is removed (`unset`, GUI **Reset**) falls back to its default; removing a guarded setting can weaken it (for example `policy.require_reason` is `true` by default, so unsetting `require_reason = false` is stricter and unsetting `allow_unlimited = false` is not) and is held like any other change.
 
+## Moving to another host (E1)
+
+`sesa export` and `sesa import` move the settings, not the secrets ([ADR 0034](adr/0034-settings-export-import.md)): servers, accounts without login data and the settings of `config.toml`. Agents, grants, pairings, tokens, relay keys, keyring entries, device ids, master passwords, the state database, the audit log and the inbox stay behind.
+
+```bash
+# old host
+sesa export -o sesa-settings.toml            # add --include-host-specific for paths and sockets (rarely wanted)
+# copy the file (it holds no secrets, but it names your servers and e-mail addresses)
+# new host
+sesa import sesa-settings.toml --dry-run     # preview: added / changed / unchanged / skipped per entry
+sesa import sesa-settings.toml               # asks; --yes without a terminal
+sesa login <account>                         # once per imported account
+sesa pair ...                                # agents and relays are paired anew (sesa remote add, sesa mcp --agent auto)
+```
+
+- **Merge:** servers and accounts that exist here with another definition are skipped (`--overwrite` replaces them); settings of the file replace local values (the preview shows old -> new); keys that the file does not contain stay as they are. An export only holds settings that the file sets explicitly, so the target's defaults apply for the rest.
+- **Host-specific:** `paths.*`, `ssh_agent.socket|known_hosts`, `vault_api.socket|tcp`, `approver.gui_path`, `containers.runtime_cli` and the relay section of relay hosts (`relay.shared_max_grant` is a desktop policy and is exported) are not exported and are skipped on import unless `--include-host-specific`.
+- **Safety:** the file is validated as a whole before anything is written; the old `config.toml` is saved as `config.toml.bak-<UTC timestamp>` (0600) next to it; the write is atomic and keeps comments and the file mode. The guard of [ADR 0024](adr/0024-guarded-configuration-changes.md) applies unchanged: a weaker guarded setting (or a new server URL) is held by the daemon until `sesa config accept` or the GUI confirm dialog; the preview lists what will be held. Without a running daemon the file is written and `sesad` applies it (and holds weakenings) when it starts.
+- **Format:** TOML, header comment, `[sesa_export] format = 1`. A file with another format version or with keys that this sesa does not know is refused (`--ignore-unknown` skips unknown keys).
+- GUI: Settings page, **Export...** and **Import...** (see [gui.md](gui.md#settings)).
+
 ## Status and monitoring (G2)
 
 `sesa status --verbose` (or the **Status** page of the GUI, refreshed every 5 s) shows the daemon (version, uptime), accounts (state, last sync, live notifications connection, last sync error), relays, active agents, counters for 1 h / 24 h / 7 d and the endpoints. For monitoring use the JSON form:

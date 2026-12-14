@@ -302,6 +302,7 @@ async fn decide(
         scope: None,
         relay_trust: None,
         confirm_each_use,
+        remote_trust: None,
     })
     .await
 }
@@ -959,6 +960,7 @@ async fn shared_relay(
             scope: None,
             relay_trust: Some(RelayTrust::Shared),
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);

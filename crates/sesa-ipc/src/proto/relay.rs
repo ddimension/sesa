@@ -114,6 +114,7 @@ impl RelayHello {
             route: self.route.clone(),
             trust: None,
             shared_max_secs: None,
+            trust_override: false,
         }
     }
 }

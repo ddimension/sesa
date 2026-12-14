@@ -219,6 +219,23 @@ pub async fn agent_set_relay_trust(core: Ctx<'_>, agent_id: AgentId, trust: Stri
         .map_err(err)
 }
 
+/// Sets (`personal` | `shared`) or clears (`inherit`) the trust override of an agent for requests
+/// through a relay (ADR 0033); audited by the daemon.
+#[tauri::command]
+pub async fn agent_set_remote_trust(core: Ctx<'_>, agent_id: AgentId, trust: String) -> Res<()> {
+    let trust = match trust.as_str() {
+        "inherit" => None,
+        t => Some(
+            sesa_core::model::RelayTrust::parse(t)
+                .ok_or_else(|| format!("unknown remote trust level `{t}`"))?,
+        ),
+    };
+    core.client()?
+        .set_remote_trust(agent_id, trust)
+        .await
+        .map_err(err)
+}
+
 /// Removes the agent; the daemon revokes its grants.
 #[tauri::command]
 pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId) -> Res<()> {
@@ -704,16 +721,36 @@ pub struct ApplyOutcome {
 }
 
 /// How long to wait for the daemon to announce a held change after the reload (ms).
-fn hold_wait_ms(
-    predicted: Option<&[sesa_core::config_guard::Weakening]>,
-    guarded_changed: bool,
-) -> u64 {
+fn hold_wait_ms(predicted: Option<usize>, guarded_changed: bool) -> u64 {
     match predicted {
-        Some(w) if !w.is_empty() => 3000,
+        Some(n) if n > 0 => 3000,
         Some(_) => 0,
         None if guarded_changed => 1500,
         None => 0,
     }
+}
+
+/// Waits (bounded) until the daemon announces the held change `hash` after a reload; `None` if
+/// nothing is held for that file.
+async fn await_held(
+    core: &Core,
+    hash: &str,
+    predicted: Option<usize>,
+    guarded_changed: bool,
+) -> Option<sesa_client::proto::PendingConfigInfo> {
+    let wait = hold_wait_ms(predicted, guarded_changed);
+    let mut waited = 0;
+    while waited < wait {
+        if let Ok(client) = core.client()
+            && let Ok(Some(p)) = client.config_pending().await
+            && p.hash == hash
+        {
+            return Some(p);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waited += 100;
+    }
+    None
 }
 
 /// Writes setting changes (validated, comments kept), reloads the daemon and reports a change
@@ -740,24 +777,160 @@ pub async fn settings_apply(core: Ctx<'_>, changes: Vec<SettingChange>) -> Res<A
         .config()
         .ok()
         .and_then(|c| predict_held(&core.paths.state_dir, &c));
-    let wait = hold_wait_ms(predicted.as_deref(), guarded_changed);
-    let mut pending = None;
-    let mut waited = 0;
-    while waited < wait {
-        if let Ok(client) = core.client()
-            && let Ok(Some(p)) = client.config_pending().await
-            && p.hash == hash
-        {
-            pending = Some(p);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        waited += 100;
-    }
+    let pending = await_held(
+        &core,
+        &hash,
+        predicted.as_ref().map(Vec::len),
+        guarded_changed,
+    )
+    .await;
     Ok(ApplyOutcome {
         errors: Vec::new(),
         hash: Some(hash),
         note: Some(note),
+        pending,
+    })
+}
+
+// --- settings export and import (ADR 0034) ----------------------------------------------------------
+
+/// Options of an import as the dialog sends them.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ImportOpts {
+    pub overwrite: bool,
+    pub include_host_specific: bool,
+    pub ignore_unknown: bool,
+}
+
+impl From<ImportOpts> for sesa_client::settings_transfer::ImportOptions {
+    fn from(o: ImportOpts) -> Self {
+        Self {
+            overwrite: o.overwrite,
+            include_host_specific: o.include_host_specific,
+            ignore_unknown: o.ignore_unknown,
+        }
+    }
+}
+
+/// What was exported, for the confirmation line of the dialog.
+#[derive(Debug, Serialize)]
+pub struct ExportOutcome {
+    pub path: String,
+    pub servers: usize,
+    pub accounts: usize,
+    pub settings: usize,
+}
+
+/// Writes the settings export to `path` (mode 0600). Settings only, nothing secret.
+#[tauri::command]
+pub fn settings_export(core: Ctx, path: String, include_host_specific: bool) -> Res<ExportOutcome> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("enter a file name".into());
+    }
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(rest))
+            .ok_or("HOME is not set")?,
+        None => PathBuf::from(path),
+    };
+    let cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
+    let data = sesa_client::settings_transfer::export_data(
+        &cf,
+        sesa_client::settings_transfer::ExportOptions {
+            include_host_specific,
+        },
+        env!("CARGO_PKG_VERSION"),
+        chrono::Utc::now(),
+        &sesa_client::settings_transfer::local_host_name(),
+    )
+    .map_err(err)?;
+    let text = data.to_toml().map_err(err)?;
+    sesa_client::fsutil::write_private(&path, text.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(ExportOutcome {
+        path: path.display().to_string(),
+        servers: data.servers.len(),
+        accounts: data.accounts.len(),
+        settings: data.settings.len(),
+    })
+}
+
+/// The preview of importing the export file `text`: what is added, changed, unchanged or skipped.
+/// Writes nothing.
+#[tauri::command]
+pub fn settings_import_preview(
+    core: Ctx,
+    text: String,
+    opts: ImportOpts,
+) -> Res<sesa_client::settings_transfer::ImportPlan> {
+    let imp = sesa_client::settings_transfer::parse_export(&text).map_err(err)?;
+    let cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
+    sesa_client::settings_transfer::plan_import(&cf, &imp, opts.into(), Some(&core.paths.state_dir))
+        .map_err(err)
+}
+
+/// Result of [`settings_import_apply`].
+#[derive(Debug, Serialize)]
+pub struct ImportOutcome {
+    pub plan: sesa_client::settings_transfer::ImportPlan,
+    /// Backup of the previous file, if there was one.
+    pub backup: Option<String>,
+    /// What happened to the daemon reload.
+    pub note: String,
+    pub daemon_running: bool,
+    /// The change the daemon holds because it weakens guarded settings (ADR 0024).
+    pub pending: Option<sesa_client::proto::PendingConfigInfo>,
+}
+
+/// Imports the export file `text` (the same merge as the preview, computed again), reloads the
+/// daemon and reports a held change like [`settings_apply`].
+#[tauri::command]
+pub async fn settings_import_apply(
+    core: Ctx<'_>,
+    text: String,
+    opts: ImportOpts,
+) -> Res<ImportOutcome> {
+    let imp = sesa_client::settings_transfer::parse_export(&text).map_err(err)?;
+    let cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
+    let plan = sesa_client::settings_transfer::plan_import(
+        &cf,
+        &imp,
+        opts.into(),
+        Some(&core.paths.state_dir),
+    )
+    .map_err(err)?;
+    let backup =
+        sesa_client::settings_transfer::commit(&core.paths.config_file, &plan, chrono::Utc::now())
+            .map_err(err)?;
+    let note = reload_daemon(&core.paths.socket).await;
+    let daemon_running = !note.contains("not running");
+    let hash = sesa_core::config_guard::hash_bytes(plan.new_text.as_bytes());
+    let guarded_changed = plan.items.iter().any(|i| {
+        i.guarded
+            && matches!(
+                i.status,
+                sesa_client::settings_transfer::Status::Added
+                    | sesa_client::settings_transfer::Status::Changed
+            )
+    });
+    let pending = if plan.changed && daemon_running {
+        await_held(
+            &core,
+            &hash,
+            plan.held.as_ref().map(Vec::len),
+            guarded_changed,
+        )
+        .await
+    } else {
+        None
+    };
+    Ok(ImportOutcome {
+        plan,
+        backup: backup.map(|b| b.display().to_string()),
+        note,
+        daemon_running,
         pending,
     })
 }

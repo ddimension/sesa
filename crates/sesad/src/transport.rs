@@ -473,7 +473,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         // Authoritative trust level of this pairing (from the daemon's own record).
         let mut remote = remote_caller_context(*relay_id, rh);
         relay_chain = remote_chain(rh);
-        inner.refresh_relay_trust(&mut remote);
+        inner.refresh_relay_trust(&mut remote, None);
         let trust = remote.relay.as_ref().and_then(|r| r.trust);
         let ok = HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
@@ -783,7 +783,11 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         // for every request (the daemon's record is authoritative).
         let conn = if conn.caller.relay.is_some() {
             let mut caller = conn.caller.clone();
-            inner.refresh_relay_trust(&mut caller);
+            let agent = match &conn.role {
+                Role::Agent { agent_id } => Some(*agent_id),
+                _ => None,
+            };
+            inner.refresh_relay_trust(&mut caller, agent);
             Arc::new(Conn {
                 role: conn.role.clone(),
                 approver: conn.approver,

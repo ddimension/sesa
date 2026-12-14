@@ -518,6 +518,8 @@ GUI: **Status** page (same report, refreshed every 5 seconds; a problem counter 
 
   [ADR 0024](adr/0024-guarded-configuration-changes.md), [ADR 0025](adr/0025-settings-editor-schema.md).
 
+- **Move to another host.** `sesa export -o f.toml` on the old host, copy, `sesa import f.toml --dry-run` and `sesa import f.toml` on the new one (GUI: Settings, **Export...** / **Import...**). It carries servers, accounts without login data and settings, never agents, grants or secrets; then `sesa login <account>` and pair your agents again. Existing servers and accounts are kept unless `--overwrite`; weaker guarded settings are held for your confirmation as always. Details: [operations](operations.md#moving-to-another-host-e1), [ADR 0034](adr/0034-settings-export-import.md).
+
 ## 18. Troubleshooting
 
 | Symptom | Check |

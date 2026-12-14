@@ -199,6 +199,7 @@ fn decide_req(
         scope: None,
         relay_trust,
         confirm_each_use: false,
+        remote_trust: None,
     }
 }
 
@@ -963,4 +964,239 @@ async fn legacy_key_file_is_moved_to_its_desktop_on_first_use() {
     let (_c, _) = pair_agent(&dir.path().join("run/sesad.sock"), &mut ap, "agent").await;
     assert!(new.exists(), "moved to relays/<desktop id>.key");
     assert!(!legacy.exists());
+}
+
+// ---------------------------------------------------------------------------------------------
+// per-agent trust override (ADR 0033)
+
+fn with_remote_trust(mut r: Request, t: Option<RelayTrust>) -> Request {
+    if let Request::Decide { remote_trust, .. } = &mut r {
+        *remote_trust = t;
+    }
+    r
+}
+
+async fn agent_info(ap: &mut Client, id: AgentId) -> AgentInfo {
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
+        panic!()
+    };
+    agents.into_iter().find(|a| a.id == id).unwrap()
+}
+
+#[tokio::test]
+async fn agent_override_lifts_the_shared_limit_for_that_agent_only() {
+    let mut o = one(Some(RelayTrust::Shared), common::BASE_CONFIG).await;
+    let (mut a, a_id) = pair_agent(&o.acct.socket(), &mut o.ap, "single-user").await;
+    let (mut b, b_id) = pair_agent(&o.acct.socket(), &mut o.ap, "other").await;
+    let (mut c, c_id) = pair_agent(&o.acct.socket(), &mut o.ap, "chosen").await;
+    let ida = request(&mut o, &mut a).await;
+    let idb = request(&mut o, &mut b).await;
+    let idc = request(&mut o, &mut c).await;
+    // all are limited at first
+    for id in [ida, idb, idc] {
+        let r =
+            o.ap.call(decide_req(id, GrantDuration::For(3600), None, None))
+                .await;
+        assert!(error_message(&r).contains("is shared"));
+    }
+    // the approver marks agent C as trusted with the decision: the 1h grant is allowed
+    assert_eq!(
+        o.ap.call(with_remote_trust(
+            decide_req(idc, GrantDuration::For(3600), None, None),
+            Some(RelayTrust::Personal)
+        ))
+        .await,
+        Response::Ok
+    );
+    assert!(matches!(
+        c.call(Request::WaitDecision { request_id: idc }).await,
+        Response::AccessGranted { .. }
+    ));
+    assert_eq!(
+        agent_info(&mut o.ap, c_id).await.remote_trust,
+        Some(RelayTrust::Personal)
+    );
+    // agent A is marked afterwards (Agents page, `sesa agents set`): audited
+    assert_eq!(
+        o.ap.call(Request::SetRemoteTrust {
+            agent_id: a_id,
+            trust: Some(RelayTrust::Personal)
+        })
+        .await,
+        Response::Ok
+    );
+    let tail = o.h.daemon.audit_tail(100);
+    let ev = tail
+        .iter()
+        .find(|e| e.kind == AuditKind::AgentRemoteTrustChanged && e.agent_id == Some(a_id))
+        .expect("audit event");
+    assert!(
+        ev.detail
+            .as_deref()
+            .unwrap()
+            .contains("inherit -> personal")
+    );
+    // the open request of A is now shown as personal with the override flag; B stays shared
+    let rc = pending_of(&mut o.ap, ida).await.caller.relay.unwrap();
+    assert!(!rc.is_shared() && rc.trust_override && rc.shared_max_secs.is_none());
+    let rb = pending_of(&mut o.ap, idb).await.caller.relay.unwrap();
+    assert!(rb.is_shared() && !rb.trust_override);
+    let r =
+        o.ap.call(decide_req(idb, GrantDuration::For(3600), None, None))
+            .await;
+    assert!(error_message(&r).contains("is shared"));
+    assert_eq!(
+        o.ap.call(decide_req(ida, GrantDuration::For(3600), None, None))
+            .await,
+        Response::Ok
+    );
+    assert_eq!(agent_info(&mut o.ap, b_id).await.remote_trust, None);
+    // grants bound to the relay host: allowed for A, refused for B
+    let add = |agent_id| Request::CreateGrant {
+        agent_id,
+        item: LOGIN.into(),
+        mapping: MAP.into(),
+        reason: Some("test".into()),
+        duration: GrantDuration::For(7200),
+        output_mode: None,
+        command_pattern: None,
+        cwd_prefix: None,
+        container: None,
+        host: Some(HOST.into()),
+        note: None,
+        confirm_each_use: false,
+        claims: Vec::new(),
+    };
+    assert!(matches!(
+        o.ap.call(add(a_id)).await,
+        Response::GrantCreated { .. }
+    ));
+    assert!(error_message(&o.ap.call(add(b_id)).await).contains("is shared"));
+    // the long grants are usable through the shared relay for A (its trust is personal)
+    assert!(matches!(
+        a.access(LOGIN, MAP, true).await,
+        Response::AccessGranted { .. }
+    ));
+    // inherit restores the relay's level: the limit applies again, the grants are ignored
+    assert_eq!(
+        o.ap.call(Request::SetRemoteTrust {
+            agent_id: a_id,
+            trust: None
+        })
+        .await,
+        Response::Ok
+    );
+    assert_eq!(agent_info(&mut o.ap, a_id).await.remote_trust, None);
+    assert!(error_message(&o.ap.call(add(a_id)).await).contains("is shared"));
+    assert!(matches!(
+        a.access(LOGIN, MAP, false).await,
+        Response::AccessPending { .. }
+    ));
+    let tail = o.h.daemon.audit_tail(100);
+    assert!(tail.iter().any(|e| {
+        e.kind == AuditKind::AgentRemoteTrustChanged
+            && e.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("personal -> inherit"))
+    }));
+}
+
+#[tokio::test]
+async fn agent_override_can_lower_a_personal_relay_and_relays_are_refused() {
+    let mut o = one(Some(RelayTrust::Personal), common::BASE_CONFIG).await;
+    let (mut a, a_id) = pair_agent(&o.acct.socket(), &mut o.ap, "agent").await;
+    assert_eq!(
+        o.ap.call(Request::SetRemoteTrust {
+            agent_id: a_id,
+            trust: Some(RelayTrust::Shared)
+        })
+        .await,
+        Response::Ok
+    );
+    let id = request(&mut o, &mut a).await;
+    let rc = pending_of(&mut o.ap, id).await.caller.relay.unwrap();
+    assert!(rc.is_shared() && rc.trust_override);
+    let r =
+        o.ap.call(decide_req(id, GrantDuration::For(3600), None, None))
+            .await;
+    assert!(error_message(&r).contains("is shared"));
+    // a relay record has its own level; unknown agents are refused
+    assert!(matches!(
+        o.ap.call(Request::SetRemoteTrust {
+            agent_id: o.relay_id,
+            trust: Some(RelayTrust::Personal)
+        })
+        .await,
+        Response::Error { .. }
+    ));
+    assert!(matches!(
+        o.ap.call(Request::SetRemoteTrust {
+            agent_id: AgentId::new(),
+            trust: None
+        })
+        .await,
+        Response::Error { .. }
+    ));
+}
+
+#[tokio::test]
+async fn an_agent_cannot_set_its_own_remote_trust() {
+    let mut o = one(Some(RelayTrust::Shared), common::BASE_CONFIG).await;
+    let (mut a, a_id) = pair_agent(&o.acct.socket(), &mut o.ap, "agent").await;
+    let r = a
+        .call(Request::SetRemoteTrust {
+            agent_id: a_id,
+            trust: Some(RelayTrust::Personal),
+        })
+        .await;
+    assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    assert_eq!(agent_info(&mut o.ap, a_id).await.remote_trust, None);
+    // a decision field sent by an agent connection is refused the same way
+    let r = a
+        .call(with_remote_trust(
+            decide_req(RequestId::new(), GrantDuration::Once, None, None),
+            Some(RelayTrust::Personal),
+        ))
+        .await;
+    assert!(matches!(r, Response::Error { .. }), "{r:?}");
+}
+
+#[tokio::test]
+async fn pairing_through_a_relay_can_set_the_override() {
+    let mut o = one(Some(RelayTrust::Shared), common::BASE_CONFIG).await;
+    let (mut p, _) = Client::connect(
+        &o.acct.socket(),
+        ClientAuth::Pairing {
+            display_name: "new".into(),
+        },
+    )
+    .await;
+    let Response::PairPending { request_id, .. } = p
+        .call(Request::PairStart {
+            display_name: "new".into(),
+            public_key: None,
+            project: None,
+            agent_type: None,
+            scope: Vec::new(),
+            relay: None,
+        })
+        .await
+    else {
+        panic!("pair_start")
+    };
+    assert_eq!(
+        o.ap.call(with_remote_trust(
+            decide_req(request_id, GrantDuration::Once, None, None),
+            Some(RelayTrust::Personal)
+        ))
+        .await,
+        Response::Ok
+    );
+    let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
+        panic!("pair_wait")
+    };
+    assert_eq!(
+        agent_info(&mut o.ap, agent_id).await.remote_trust,
+        Some(RelayTrust::Personal)
+    );
 }

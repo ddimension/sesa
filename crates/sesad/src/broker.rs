@@ -68,6 +68,9 @@ pub struct ApproverGrantOpts {
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
     /// New grants (and extended ones): every use needs a fresh confirmation (I1).
     pub confirm_each_use: bool,
+    /// Request through a relay: set the trust override of the requesting (or, for a pairing,
+    /// the new) agent with this decision (ADR 0033). `None` = leave it as it is.
+    pub remote_trust: Option<sesa_core::model::RelayTrust>,
 }
 
 /// Bindings of a new grant or agent: the approver's choice, with the host defaulting to the
@@ -417,6 +420,20 @@ fn reason_text(why: ApprovalReason) -> &'static str {
         ApprovalReason::NoGrant => "no grant",
         ApprovalReason::ManyCompares => "many compares",
         ApprovalReason::ConfirmUse => "confirm use",
+    }
+}
+
+/// The agent a pending request belongs to (`None` for pairings: the agent does not exist yet).
+fn kind_agent_id(kind: &EntryKind) -> Option<AgentId> {
+    match kind {
+        EntryKind::Access { ctx, .. } => Some(ctx.req.agent_id),
+        EntryKind::PickItem { ctx } => Some(ctx.agent_id),
+        EntryKind::Multi { ctx } => Some(ctx.agent_id),
+        EntryKind::MultiApproved { agent_id, .. }
+        | EntryKind::CaptureCommand { agent_id, .. }
+        | EntryKind::SendDone { agent_id, .. } => Some(*agent_id),
+        EntryKind::Send { ctx } => Some(ctx.agent_id),
+        EntryKind::Pairing { .. } => None,
     }
 }
 
@@ -966,7 +983,13 @@ impl Inner {
                     duration
                 };
                 let host = bindings.as_ref().and_then(|b| b.host.as_deref());
-                if let Err(m) = self.check_shared_choice(&pending.caller, dur, host) {
+                if let Err(m) = self.check_shared_choice(
+                    &pending.caller,
+                    kind_agent_id(&kind),
+                    opts.remote_trust,
+                    dur,
+                    host,
+                ) {
                     return bad(m);
                 }
             }
@@ -1002,6 +1025,10 @@ impl Inner {
         {
             return bad(e.to_string());
         }
+        // A relay pairing has its own level (`relay_trust`); the override is for agents.
+        let want_trust = opts.remote_trust.filter(|_| {
+            pending.caller.remote && !matches!(&kind, EntryKind::Pairing { relay: Some(_), .. })
+        });
         let result = match &kind {
             EntryKind::Pairing {
                 display_name,
@@ -1072,6 +1099,7 @@ impl Inner {
                         },
                         (None, None) => AgentAuthKind::BearerToken,
                     },
+                    remote_trust: None,
                 };
                 if let Err(e) = self.store.put_agent(&agent) {
                     return crate::internal(&e);
@@ -1303,6 +1331,19 @@ impl Inner {
                 return bad("a send request is approved with decide_send (it needs limits)");
             }
         };
+        if let Some(t) = want_trust {
+            let subject = match &result.0 {
+                Outcome::Approved {
+                    agent_id: Some(a), ..
+                } => Some(*a),
+                _ => kind_agent_id(&kind),
+            };
+            if let Some(a) = subject
+                && let Err((code, m)) = self.store_remote_trust(a, Some(t))
+            {
+                return err(code, m);
+            }
+        }
         self.broker.resolve(id, result.0, result.1, now);
         let _ = self.events.send(Event::ApprovalResolved {
             request_id: id,

@@ -109,6 +109,10 @@ pub struct SettingSchema {
     pub restart: bool,
     /// Belongs to `sesad --relay` hosts: shown read-only unless this host runs as a relay.
     pub relay_only: bool,
+    /// Bound to this machine (socket and directory paths, the relay section, the container
+    /// CLI, ...): `sesa export` leaves it out unless `--include-host-specific` is given, and
+    /// `sesa import` skips it likewise.
+    pub host_specific: bool,
 }
 
 /// The schema of the whole file, served to the UI.
@@ -231,6 +235,7 @@ struct Def {
     help: &'static str,
     restart: bool,
     relay_only: bool,
+    host_specific: bool,
 }
 
 const fn def(key: &'static str, kind: fn() -> SettingKind, help: &'static str) -> Def {
@@ -242,6 +247,7 @@ const fn def(key: &'static str, kind: fn() -> SettingKind, help: &'static str) -
         help,
         restart: false,
         relay_only: false,
+        host_specific: false,
     }
 }
 
@@ -260,6 +266,12 @@ impl Def {
     }
     const fn relay(mut self) -> Self {
         self.relay_only = true;
+        self.host_specific = true;
+        self
+    }
+    /// Bound to this machine (paths, sockets, binaries), see [`SettingSchema::host_specific`].
+    const fn host(mut self) -> Self {
+        self.host_specific = true;
         self
     }
 }
@@ -655,7 +667,8 @@ const DEFS: &[Def] = &[
         k_path,
         "Installed sesa-gui binary the daemon recognizes as approver.",
     )
-    .null("sesa-gui next to sesad"),
+    .null("sesa-gui next to sesad")
+    .host(),
     def(
         "approver.gui_allow_ld_env",
         k_bool,
@@ -801,7 +814,8 @@ const DEFS: &[Def] = &[
         "Socket path of the ssh-agent.",
     )
     .null("ssh-agent.sock next to the daemon socket")
-    .restart(),
+    .restart()
+    .host(),
     def(
         "ssh_agent.expose",
         k_expose,
@@ -816,7 +830,8 @@ const DEFS: &[Def] = &[
         "ssh_agent.known_hosts",
         k_paths,
         "known_hosts files used to name the destination host of a signature request (read only).",
-    ),
+    )
+    .host(),
     // vault api
     def(
         "vault_api.enabled",
@@ -829,14 +844,16 @@ const DEFS: &[Def] = &[
         "Socket path of the Vault API.",
     )
     .null("vault.sock next to the daemon socket")
-    .restart(),
+    .restart()
+    .host(),
     def(
         "vault_api.tcp",
         k_text,
         "Opt-in loopback listener `127.0.0.1:<port>` for tools that cannot use a Unix socket (any local process can reach it; prefer the socket).",
     )
     .null("off (Unix socket only)")
-    .restart(),
+    .restart()
+    .host(),
     def(
         "vault_api.token_ttl",
         k_vault_ttl,
@@ -891,7 +908,8 @@ const DEFS: &[Def] = &[
         k_path,
         "Absolute path of the container CLI (docker or podman). The names and labels it reports are convenience for scoping, not a boundary against the same user.",
     )
-    .null("docker or podman from PATH"),
+    .null("docker or podman from PATH")
+    .host(),
     // paths
     def(
         "paths.state_dir",
@@ -899,14 +917,16 @@ const DEFS: &[Def] = &[
         "State directory (database, audit log, snapshots).",
     )
     .null("XDG state directory")
-    .restart(),
+    .restart()
+    .host(),
     def(
         "paths.socket",
         k_path,
         "Daemon socket path.",
     )
     .null("XDG runtime directory")
-    .restart(),
+    .restart()
+    .host(),
     // relay
     def(
         "relay.shared_max_grant",
@@ -1055,6 +1075,7 @@ pub fn schema() -> Schema {
                 guard_key,
                 restart: d.restart,
                 relay_only: d.relay_only,
+                host_specific: d.host_specific,
             }
         })
         .collect();
@@ -1075,6 +1096,33 @@ pub fn setting_for_guard_key(guard_key: &str) -> Option<SettingSchema> {
         .settings
         .into_iter()
         .find(|s| s.guard_key == Some(guard_key))
+}
+
+/// A value as shown to humans (`3600 (1h)` for seconds, `(not set: <label>)` for `null`, lists
+/// joined with commas, other values as JSON).
+pub fn display_value(spec: &SettingSchema, v: &Value) -> String {
+    match (&spec.kind, v) {
+        (_, Value::Null) => spec
+            .null_label
+            .map_or_else(|| "(not set)".to_owned(), |l| format!("(not set: {l})")),
+        (SettingKind::Secs { zero, .. }, Value::Number(n)) => match n.as_u64() {
+            Some(0) if zero.is_some() => zero.unwrap_or("0").to_owned(),
+            Some(s) => format!("{s} ({})", format_secs(s)),
+            None => n.to_string(),
+        },
+        (_, Value::String(t)) => t.clone(),
+        (_, Value::Array(a)) if a.iter().all(Value::is_string) => {
+            if a.is_empty() {
+                "[]".to_owned()
+            } else {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        (_, v) => v.to_string(),
+    }
 }
 
 fn is_strings(v: &Value) -> bool {

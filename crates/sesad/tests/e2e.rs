@@ -1677,6 +1677,7 @@ async fn t35_handle_expired_consumed_lease_and_command() {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await;
     assert_eq!(r, Response::Ok);
@@ -2294,6 +2295,7 @@ async fn t64_itemless_targets_can_come_from_different_items() {
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
+        remote_trust: None,
     };
     // validated like a single pick: every target exactly once, nothing extra
     for bad in [

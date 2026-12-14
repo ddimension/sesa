@@ -53,6 +53,7 @@ pub struct SettingsSnapshot {
 }
 
 /// An editable `config.toml` document.
+#[derive(Clone)]
 pub struct ConfigFile {
     pub path: PathBuf,
     doc: DocumentMut,
@@ -68,6 +69,21 @@ fn tables<'a>(doc: &'a mut DocumentMut, key: &str) -> Res<&'a mut ArrayOfTables>
             "`{key}` in the config file is not an array of tables ([[{key}]])"
         ))
     })
+}
+
+/// The TOML table of a config entry, without the listed keys when they are `false`.
+fn entry_table<T: Serialize>(v: &T, drop_false: &[&str]) -> Res<Table> {
+    let text = toml::to_string(v).map_err(|e| Error::Config(e.to_string()))?;
+    let doc = text
+        .parse::<DocumentMut>()
+        .map_err(|e| Error::Config(e.to_string()))?;
+    let mut t = doc.as_table().clone();
+    for k in drop_false {
+        if t.get(k).and_then(Item::as_bool) == Some(false) {
+            t.remove(k);
+        }
+    }
+    Ok(t)
 }
 
 fn str_of<'a>(t: &'a Table, keys: &[&str]) -> Option<&'a str> {
@@ -363,6 +379,54 @@ impl ConfigFile {
         Ok(self.hub_table()?.remove("notify").is_some())
     }
 
+    /// Adds the `[[instance]]` entry, or (`replace`) replaces the one with the same id; an
+    /// existing entry keeps its position and the comments around it. Returns true if an entry
+    /// was replaced. Nothing is validated here (the caller validates the whole document).
+    pub fn put_instance(
+        &mut self,
+        i: &sesa_core::config::InstanceConfig,
+        replace: bool,
+    ) -> Res<bool> {
+        let new = entry_table(i, &["sso"])?;
+        self.put_entry("instance", i.id.as_str(), &["id"], new, replace)
+    }
+
+    /// [`Self::put_instance`] for an `[[account]]` entry.
+    pub fn put_account(
+        &mut self,
+        a: &sesa_core::config::AccountConfig,
+        replace: bool,
+    ) -> Res<bool> {
+        let new = entry_table(a, &["default"])?;
+        self.put_entry("account", a.id.as_str(), &["id", "alias"], new, replace)
+    }
+
+    fn put_entry(
+        &mut self,
+        list: &str,
+        id: &str,
+        id_keys: &[&str],
+        new: Table,
+        replace: bool,
+    ) -> Res<bool> {
+        let aot = tables(&mut self.doc, list)?;
+        let Some(idx) = aot.iter().position(|t| str_of(t, id_keys) == Some(id)) else {
+            aot.push(new);
+            return Ok(false);
+        };
+        if !replace {
+            return Err(Error::Config(format!(
+                "`{id}` already exists in [[{list}]]"
+            )));
+        }
+        if let Some(t) = aot.get_mut(idx) {
+            let decor = t.decor().clone();
+            *t = new;
+            *t.decor_mut() = decor;
+        }
+        Ok(true)
+    }
+
     /// Best-effort parse that ignores validation errors (used for duplicate checks).
     fn config_lenient(&self) -> Config {
         toml::from_str(&self.text()).unwrap_or_default()
@@ -517,7 +581,7 @@ fn str_array(v: &Value) -> Array {
 }
 
 /// The TOML item for a validated JSON value.
-fn to_item(kind: &SettingKind, v: &Value) -> Item {
+pub(crate) fn to_item(kind: &SettingKind, v: &Value) -> Item {
     match kind {
         SettingKind::Bool => value(v.as_bool().unwrap_or(false)),
         SettingKind::Int { .. } | SettingKind::Secs { .. } => {
@@ -550,7 +614,11 @@ fn to_item(kind: &SettingKind, v: &Value) -> Item {
 
 /// Sets (`Some`) or removes (`None`) one setting in the document, keeping comments, key order
 /// and the layout of the neighbours.
-fn set_key(doc: &mut DocumentMut, spec: &SettingSchema, v: Option<&Value>) -> Result<(), String> {
+pub(crate) fn set_key(
+    doc: &mut DocumentMut,
+    spec: &SettingSchema,
+    v: Option<&Value>,
+) -> Result<(), String> {
     let (section, name) = spec
         .key
         .split_once('.')

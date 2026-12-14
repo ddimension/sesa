@@ -12,6 +12,11 @@ import { checkValue, deepEqual } from './settingsForm';
 import schemaJson from './settings-schema.json';
 import type {
   ApplyOutcome,
+  ExportOutcome,
+  ImportOpts,
+  ImportOutcome,
+  ImportPlan,
+  ImportPlanItem,
   SettingChange,
   SettingsSchema,
   SettingsSnapshot,
@@ -1043,6 +1048,28 @@ function hubTargets(): HubTarget[] {
   ];
 }
 
+function mockImportPlan(opts: ImportOpts): ImportPlan {
+  const long = 'https://a-very-long-server-name.with.many.subdomains.example.org/and/a/long/path/for/layout/testing';
+  return {
+    items: [
+      { kind: 'server', key: 'home', status: 'added', old: null, new: long, note: null, guarded: true, restart: false },
+      { kind: 'server', key: 'work', status: opts.overwrite ? 'changed' : 'skipped', old: 'https://old.example.org', new: 'https://sso.example.org (sso)', note: opts.overwrite ? null : 'exists locally with another definition; use --overwrite', guarded: true, restart: false },
+      { kind: 'account', key: 'alice', status: 'added', old: null, new: 'alice@example.org on home, default', note: null, guarded: false, restart: false },
+      { kind: 'setting', key: 'policy.allow_reveal', status: 'changed', old: 'false', new: 'true', note: null, guarded: true, restart: false },
+      { kind: 'setting', key: 'lock.idle_lock_secs', status: 'added', old: 'off', new: '600 (10m)', note: null, guarded: true, restart: false },
+      { kind: 'setting', key: 'send.max_expiry', status: 'unchanged', old: null, new: '2d', note: null, guarded: true, restart: false },
+      { kind: 'setting', key: 'paths.socket', status: opts.include_host_specific ? 'added' : 'skipped', old: null, new: '/run/user/1000/sesa/sesad.sock', note: opts.include_host_specific ? null : 'host-specific; use --include-host-specific', guarded: false, restart: true },
+      ...Array.from({ length: 12 }, (_, i): ImportPlanItem => ({ kind: 'setting', key: `mcp.example_setting_${i}`, status: 'added', old: null, new: String(i), note: null, guarded: false, restart: false })),
+    ],
+    ignored_unknown: [],
+    source_host: 'laptop',
+    source_version: '0.2.3',
+    login_accounts: ['alice'],
+    held: [{ key: 'policy.allow_reveal', accepted: 'false', requested: 'true' }],
+    changed: true,
+  };
+}
+
 export class MockApi implements Api {
   private p = mockParams();
   private inbox = INBOX_ENTRIES();
@@ -1228,6 +1255,10 @@ export class MockApi implements Api {
   listAgents = async (): Promise<AgentInfo[]> => (this.q.has('remotelist') ? AGENTS.slice(0, 1).concat(AGENTS.slice(5)) : AGENTS);
   agentSetRenew = async (): Promise<void> => {};
   agentSetRelayTrust = async (): Promise<void> => {};
+  agentSetRemoteTrust = async (agentId: string, trust: string): Promise<void> => {
+    const a = AGENTS.find((x) => x.id === agentId);
+    if (a) a.remote_trust = trust === 'inherit' ? null : (trust as 'shared' | 'personal');
+  };
   agentRemove = async (): Promise<void> => {};
   pickOutput = async (account: string, itemId: string, entries: { target: string; selector: string }[], reason: string) => {
     const map = entries.map((e) => `${e.target}=${e.selector}`).join(',');
@@ -1277,6 +1308,15 @@ export class MockApi implements Api {
     set: [...this.mockSet],
     hash: `mock-hash-${this.mockHash}`,
     relay_mode: this.q.has('relaymode'),
+  });
+  settingsExport = async (path: string): Promise<ExportOutcome> => ({ path, servers: 2, accounts: 2, settings: 9 });
+  settingsImportPreview = async (_text: string, opts: ImportOpts): Promise<ImportPlan> => mockImportPlan(opts);
+  settingsImportApply = async (_text: string, opts: ImportOpts): Promise<ImportOutcome> => ({
+    plan: mockImportPlan(opts),
+    backup: '/home/user/.config/sesa/config.toml.bak-20261214T102030Z',
+    note: 'sent SIGHUP to sesad (pid 4242); it reloads the configuration',
+    daemon_running: true,
+    pending: null,
   });
   settingsApply = async (changes: SettingChange[]): Promise<ApplyOutcome> => {
     const errors: ApplyOutcome['errors'] = [];

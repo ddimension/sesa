@@ -242,6 +242,7 @@ async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust
             scope: None,
             relay_trust: trust,
             confirm_each_use: false,
+            remote_trust: None,
         })
         .await;
     assert_eq!(res, Response::Ok);

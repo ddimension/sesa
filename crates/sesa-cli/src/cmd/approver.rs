@@ -738,6 +738,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
             .collect(),
         relay_trust: a.relay_trust,
         confirm_each_use: a.confirm_each_use,
+        remote_trust: a.remote_trust,
     })
     .await?;
     if ctx.json {
@@ -773,6 +774,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
             scope: a.scope,
             no_scope: a.no_scope,
             relay_trust: a.relay_trust,
+            remote_trust: a.remote_trust,
             send: a.send,
             confirm_each_use: false,
             claims: a.claims,
@@ -1214,6 +1216,7 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
         "PROJECT".into(),
         "SCOPE".into(),
         "RELAY TRUST".into(),
+        "REMOTE TRUST".into(),
     ]];
     for a in &list {
         rows.push(vec![
@@ -1238,6 +1241,8 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
             a.relay
                 .as_ref()
                 .map_or_else(|| "-".into(), |r| crate::fmt::relay_trust_label(r.trust)),
+            a.remote_trust
+                .map_or_else(|| "-".into(), |t| format!("{t} (override)")),
         ]);
     }
     print!("{}", table(&rows));
@@ -1338,17 +1343,24 @@ fn on_off(b: bool) -> &'static str {
 }
 
 /// `sesa agents set <agent> --show-uri-hosts on|off --restrict-requests on|off
-/// --relay-trust shared|personal` (alias `edit`).
+/// --relay-trust shared|personal --remote-trust inherit|personal|shared` (alias `edit`).
 pub async fn agent_set(ctx: &Ctx, a: crate::cli::AgentSetArgs) -> Res<u8> {
-    if a.show_uri_hosts.is_none() && a.restrict_requests.is_none() && a.relay_trust.is_none() {
+    if a.show_uri_hosts.is_none()
+        && a.restrict_requests.is_none()
+        && a.relay_trust.is_none()
+        && a.remote_trust.is_none()
+    {
         return Err(CliError::err(
-            "nothing to change (use --show-uri-hosts, --restrict-requests and/or --relay-trust)",
+            "nothing to change (use --show-uri-hosts, --restrict-requests, --relay-trust and/or --remote-trust)",
         ));
     }
     let c = ctx.approver().await?;
     let id = resolve_agent(&c, &a.agent).await?;
     if let Some(t) = a.relay_trust {
         c.set_relay_trust(id, t).await?;
+    }
+    if let Some(t) = a.remote_trust {
+        c.set_remote_trust(id, t.0).await?;
     }
     if a.show_uri_hosts.is_some() || a.restrict_requests.is_some() {
         c.set_agent_scope(id, None, a.show_uri_hosts, a.restrict_requests)

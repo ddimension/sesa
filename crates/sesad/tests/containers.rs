@@ -119,6 +119,7 @@ async fn decide_with(ap: &mut Client, id: RequestId, bindings: Option<Bindings>)
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
+        remote_trust: None,
     })
     .await
 }

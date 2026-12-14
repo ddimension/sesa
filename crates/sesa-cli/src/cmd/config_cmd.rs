@@ -8,7 +8,7 @@ use sesa_client::config_edit::{
     ConfigFile, FieldError, SettingChange, predict_held, reload_daemon,
 };
 use sesa_client::proto::PendingConfigInfo;
-use sesa_core::config_schema::{self as schema, SettingKind, SettingSchema};
+use sesa_core::config_schema::{self as schema, SettingSchema};
 
 use super::print_json;
 use crate::cli::ConfigCmd;
@@ -131,28 +131,7 @@ fn lookup(key: &str) -> Res<SettingSchema> {
 
 /// Value as shown on the command line (`3600 (1h)` for seconds).
 fn show(spec: &SettingSchema, v: &Value) -> String {
-    match (&spec.kind, v) {
-        (_, Value::Null) => spec
-            .null_label
-            .map_or_else(|| "(not set)".to_owned(), |l| format!("(not set: {l})")),
-        (SettingKind::Secs { zero, .. }, Value::Number(n)) => match n.as_u64() {
-            Some(0) if zero.is_some() => zero.unwrap_or("0").to_owned(),
-            Some(s) => format!("{s} ({})", sesa_core::duration::format_secs(s)),
-            None => n.to_string(),
-        },
-        (_, Value::String(t)) => t.clone(),
-        (_, Value::Array(a)) if a.iter().all(Value::is_string) => {
-            if a.is_empty() {
-                "[]".to_owned()
-            } else {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        }
-        (_, v) => v.to_string(),
-    }
+    schema::display_value(spec, v)
 }
 
 fn snapshot(ctx: &Ctx) -> Res<sesa_client::config_edit::SettingsSnapshot> {

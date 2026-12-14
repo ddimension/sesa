@@ -307,6 +307,8 @@ pub struct DecideParams {
     pub relay_trust: Option<sesa_core::model::RelayTrust>,
     /// New grants: every use needs a fresh confirmation (I1).
     pub confirm_each_use: bool,
+    /// Requests through a relay: set the trust override of the requesting agent (ADR 0033).
+    pub remote_trust: Option<sesa_core::model::RelayTrust>,
 }
 
 impl DecideParams {
@@ -327,6 +329,7 @@ impl DecideParams {
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
+            remote_trust: None,
         }
     }
 }
@@ -1274,6 +1277,7 @@ impl Client {
             scope: d.scope,
             relay_trust: d.relay_trust,
             confirm_each_use: d.confirm_each_use,
+            remote_trust: d.remote_trust,
         })
         .await
     }
@@ -1333,6 +1337,17 @@ impl Client {
         trust: sesa_core::model::RelayTrust,
     ) -> Result<()> {
         self.call_ok(Request::SetRelayTrust { agent_id, trust })
+            .await
+    }
+
+    /// Sets or clears (`None` = inherit) the trust override of an agent for requests through a
+    /// relay (ADR 0033).
+    pub async fn set_remote_trust(
+        &self,
+        agent_id: AgentId,
+        trust: Option<sesa_core::model::RelayTrust>,
+    ) -> Result<()> {
+        self.call_ok(Request::SetRemoteTrust { agent_id, trust })
             .await
     }
 
