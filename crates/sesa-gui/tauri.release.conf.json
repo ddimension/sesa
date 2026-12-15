@@ -6,7 +6,8 @@
     "targets": ["deb", "appimage"],
     "category": "Utility",
     "shortDescription": "Approval-based access for AI agents to Vaultwarden items",
-    "longDescription": "sesa-gui is the desktop front end of sesa: tray icon, approval window and dashboard for the sesad daemon. Requires the sesa and sesad binaries.",
-    "license": "GPL-3.0-or-later"
+    "longDescription": "sesa-gui is the desktop front end of sesa: tray icon, approval window and dashboard for the sesad daemon. Requires the sesa and sesad binaries (package sesa).",
+    "license": "GPL-3.0-or-later",
+    "linux": {"deb": {"recommends": ["sesa"]}}
   }
 }

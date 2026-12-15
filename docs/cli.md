@@ -176,7 +176,7 @@ Human/approver tool on the desktop; walkthrough in [integration/remote-ssh.md](i
 | `remote upgrade NAME\|--all [--source DIR] [--yes] [--dry-run]` | copy newer static binaries (hash verified), restart the relay on the host, update the record; no-op when current |
 | `remote remove NAME [--uninstall] [--keep-pairing] [--ssh-config PATH] [--yes] [--dry-run]` | remove the managed `Host` block (the file when empty), revoke the relay on the desktop (unless `--keep-pairing`), forget the record; `--uninstall` also deletes the key, and when no other desktop is paired there the binaries, `[relay]` section and forward dir (asks) |
 
-The installable binaries are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` (copied there by `scripts/install.sh`). Environment: `SESA_REMOTE_SSH` (ssh program), `SESA_REMOTE_NO_BATCH` (allow password prompts via `SSH_ASKPASS`).
+The installable binaries are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` (copied there by `scripts/install.sh`), `/usr/lib/sesa/remote/linux-x86_64-musl` (shipped by the `sesa` Debian package). Environment: `SESA_REMOTE_SSH` (ssh program), `SESA_REMOTE_NO_BATCH` (allow password prompts via `SSH_ASKPASS`).
 
 ## Remote hosts: relay (`sesa relay`, `sesad --relay`, P3.1)
 

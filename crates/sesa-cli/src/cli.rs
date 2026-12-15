@@ -1357,7 +1357,8 @@ pub struct RemoteCommon {
     #[arg(long, value_name = "PATH")]
     pub ssh_config: Option<PathBuf>,
     /// Directory with the static `sesa`, `sesad` and SHA256SUMS to install (default: $SESA_REMOTE_BIN_DIR,
-    /// <release root>/latest/linux-x86_64-musl, ~/.local/share/sesa/remote/linux-x86_64-musl)
+    /// <release root>/latest/linux-x86_64-musl, ~/.local/share/sesa/remote/linux-x86_64-musl,
+    /// /usr/lib/sesa/remote/linux-x86_64-musl from the Debian package)
     #[arg(long, value_name = "DIR")]
     pub source: Option<PathBuf>,
     /// Answer every question with yes (also the change of the ssh config file)

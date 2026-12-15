@@ -117,11 +117,15 @@ jobs:
           mkdir -p "dist/$name"
           cp "$DEST/sesa" "$DEST/sesad" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+          # Debian package with the same static binaries (installs next to the GUI's /usr/bin/sesa-gui)
+          scripts/build-deb.sh --source "$DEST" --out dist --ci
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
           name: asset-musl
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
           if-no-files-found: error
 
   build-gui:

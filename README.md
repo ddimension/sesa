@@ -31,6 +31,8 @@ scripts/install.sh          # copies sesa and sesad to ~/bin
 scripts/clean.sh            # cleanup (incremental, old versions)
 ```
 
+**Debian / Ubuntu (amd64):** the release page and `scripts/build-deb.sh` provide `sesa_X.Y.Z_amd64.deb` with the static `sesa` and `sesad` in `/usr/bin`, the credential helper links, the polkit policy for quick unlock, a systemd user unit (`sesad.service`, not enabled: `systemctl --user enable --now sesad`) and the static binaries for `sesa remote add`. Install it together with `sesa-gui_X.Y.Z_amd64.deb` (`sudo apt install ./sesa_X.Y.Z_amd64.deb ./sesa-gui_X.Y.Z_amd64.deb`): the daemon trusts the GUI because `sesa-gui` lies next to `sesad` in `/usr/bin` ([ADR 0035](docs/adr/0035-debian-package.md)).
+
 For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`, enables sccache/mold if installed). `scripts/tools.sh` installs these optional build tools into the cache folder, `scripts/test.sh` runs the tests (nextest if available). There is no `target/` in the project folder.
 
 ## CLI quick start

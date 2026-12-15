@@ -164,6 +164,8 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     {
         v.push(d.join("sesa/remote/linux-x86_64-musl"));
     }
+    // Shipped by the Debian package `sesa` (symlinks to /usr/bin/sesa and /usr/bin/sesad).
+    v.push(PathBuf::from("/usr/lib/sesa/remote/linux-x86_64-musl"));
     v
 }
 
@@ -262,6 +264,19 @@ pub const RESTART_RELAY: &str = "pkill -u \"$(id -u)\" -x sesad >/dev/null 2>&1 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidates_end_with_the_deb_directory() {
+        assert_eq!(
+            source_candidates(None).last().unwrap(),
+            Path::new("/usr/lib/sesa/remote/linux-x86_64-musl")
+        );
+        // An explicit directory is the only candidate.
+        assert_eq!(
+            source_candidates(Some(Path::new("/x"))),
+            vec![PathBuf::from("/x")]
+        );
+    }
 
     #[test]
     fn bin_dir_rules() {

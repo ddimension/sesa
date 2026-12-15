@@ -3,7 +3,8 @@
 # Usage: scripts/build.sh [--release|--debug] [--ci] [--with-gui] [--no-static]
 #   --with-gui   also builds sesa-gui in the build container (scripts/build-gui.sh, needs docker)
 #   --no-static  skip the static musl server build (scripts/build-static.sh, needs docker); it produces
-#                <version>/linux-x86_64-musl/ for `sesa remote add|upgrade`
+#                <version>/linux-x86_64-musl/ for `sesa remote add|upgrade`; with dpkg-deb present it then also
+#                builds <version>/linux-x86_64-deb/sesa_<version>_amd64.deb (scripts/build-deb.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +20,7 @@ for arg in "$@"; do
     --ci) CI=1 ;;
     --with-gui) WITH_GUI=1 ;;
     --no-static) STATIC=0 ;;
-    -h | --help) sed -n '2,7p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,8p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -81,6 +82,12 @@ if [ "$STATIC" -eq 1 ]; then
   STATIC_ARGS=("--$PROFILE" --embedded)
   [ "$CI" -eq 1 ] && STATIC_ARGS+=(--ci)
   "$SCRIPT_DIR/build-static.sh" "${STATIC_ARGS[@]}" >&2 || fail "static build failed (use --no-static to skip)"
+fi
+
+if [ "$STATIC" -eq 1 ] && command -v dpkg-deb >/dev/null 2>&1; then
+  DEB_ARGS=(--source "$SESA_RELEASE_ROOT/$FULL_VERSION/linux-x86_64-musl")
+  [ "$CI" -eq 1 ] && DEB_ARGS+=(--ci)
+  "$SCRIPT_DIR/build-deb.sh" "${DEB_ARGS[@]}" >&2 || fail "deb build failed"
 fi
 
 info "Setting symlink latest"

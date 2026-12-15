@@ -1,4 +1,5 @@
-# Continuous integration: formatting, lint, tests and the Tauri GUI (frontend checks plus Rust checks).
+# Continuous integration: formatting, lint, tests and the Tauri GUI (frontend checks plus Rust checks),
+# plus the Debian package (static build, lintian, install/remove check).
 # The scripts under scripts/ keep their build output below $SESA_RELEASE_ROOT; in CI that is a folder in the runner's
 # temp directory, so scripts/env.sh works unchanged. The Vaultwarden test environment and the e2e script are not
 # used here: tests that need them are #[ignore]d and stay skipped (cargo test / nextest do not run ignored tests).
@@ -126,12 +127,72 @@ jobs:
           # An unreleased version has no section yet (it is created when the release is cut); only report it.
           scripts/changelog-notes.sh "$v" >/dev/null || echo "::notice::CHANGELOG.md has no section for $v yet"
 
+  deb:
+    name: deb (static build, lintian, install check)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select the sesa build root
+        run: echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/sesa/cache/target-musl
+            ${{ runner.temp }}/sesa/cache/cargo-home-musl
+          key: deb-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'contrib/build/Dockerfile.musl', 'rust-toolchain.toml') }}
+          restore-keys: deb-${{ runner.os }}-
+      # scripts/build-static.sh builds in the Alpine container (Docker is available on the hosted runner); its last
+      # stdout line is JSON with the output path (same approach as release.yml).
+      - name: Build the static binaries
+        id: build
+        run: |
+          out="$(scripts/build-static.sh --release --ci)"
+          echo "$out"
+          echo "dest=$(printf '%s' "$out" | tail -n1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')" >> "$GITHUB_OUTPUT"
+      - name: Build the Debian package
+        env:
+          DEST: ${{ steps.build.outputs.dest }}
+        run: scripts/build-deb.sh --source "$DEST" --out dist --ci
+      - name: lintian
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lintian
+          lintian --version
+          # The overrides are shipped in the package itself.
+          lintian --fail-on error dist/sesa_*_amd64.deb
+      - name: Install, verify, remove
+        run: |
+          sudo apt-get install -y polkitd
+          sudo apt-get install -y ./dist/sesa_*_amd64.deb
+          /usr/bin/sesa --version
+          /usr/bin/sesad --version
+          test "$(readlink /usr/bin/git-credential-sesa)" = sesa
+          test -f /usr/share/polkit-1/actions/org.sesa.quick-unlock.policy
+          if command -v pkaction >/dev/null; then
+            pkaction --action-id org.sesa.quick-unlock
+          else
+            echo "::notice::pkaction not found, polkit action check skipped"
+          fi
+          (cd /usr/lib/sesa/remote/linux-x86_64-musl && sha256sum -c SHA256SUMS)
+          # Needs no user session for a syntax check; skipped (not failed) where it cannot run.
+          systemd-analyze verify --user /usr/lib/systemd/user/sesad.service \
+            || echo "::notice::systemd-analyze verify --user not usable on this runner, skipped"
+          sudo apt-get remove -y sesa
+          test ! -e /usr/bin/sesad
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sesa-deb
+          path: dist/*.deb
+          retention-days: 14
+          if-no-files-found: error
+
   # No cargo-deny job: the repository has no deny.toml (open item in docs/operations.md, "Quality checks").
 
   # A push to main that carries a new workspace version (no tag vX.Y.Z yet) tags it and releases it.
   auto-tag:
     name: tag new version
-    needs: [lint, test, gui, version]
+    needs: [lint, test, gui, version, deb]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

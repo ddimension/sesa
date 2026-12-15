@@ -4,6 +4,8 @@ Run agents (`sesa run`, `sesa mcp`, Claude Code, Codex, ...) on a remote host or
 
 ## Quick path: `sesa remote add`
 
+The static binaries to copy are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` and `/usr/lib/sesa/remote/linux-x86_64-musl` (shipped by the `sesa` Debian package as symlinks to `/usr/bin/sesa` and `/usr/bin/sesad`, with a `SHA256SUMS`).
+
 For a host you can reach with `ssh <host>` without a prompt (key or agent, host key accepted), one command on the desktop does steps 1 to 4 of the [manual setup](#setup) below:
 
 ```bash

@@ -11,8 +11,9 @@ Runs on pushes to `main` and on pull requests (a newer pull-request run cancels 
 | `lint` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` |
 | `test` | `scripts/test.sh` (cargo-nextest from `taiki-e/install-action` plus doctests; GitLab template check) |
 | `gui` | `npm ci`, `svelte-check`, `vitest`, `vite build` in `crates/sesa-gui/ui`; then in `crates/sesa-gui` `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (Tauri Linux libraries installed with apt) |
+| `deb` | `scripts/build-static.sh --release --ci` (Docker, Alpine; `cache/target-musl` and `cache/cargo-home-musl` cached with `actions/cache`), `scripts/build-deb.sh`, `lintian --fail-on error` (warnings are shown; tag names differ between lintian versions), then installs the `.deb` with apt and checks `sesa`/`sesad --version`, the `git-credential-sesa` link, the polkit policy (`pkaction`), the remote bundle `SHA256SUMS` and the user unit, and removes it again. Uploads the package as artifact `sesa-deb` (14 days) |
 | `version` | `scripts/check-version.sh` (all version declarations agree); reports a missing CHANGELOG section as a notice only |
-| `auto-tag` | push to `main` only, after all jobs above are green: if tag `vX.Y.Z` for the workspace version does not exist yet, checks versions and the CHANGELOG section and creates the tag at the pushed commit |
+| `auto-tag` | push to `main` only, after all jobs above (including `deb`, so a broken package blocks tagging) are green: if tag `vX.Y.Z` for the workspace version does not exist yet, checks versions and the CHANGELOG section and creates the tag at the pushed commit |
 | `release` | only when `auto-tag` created a tag: calls the release workflow below (`workflow_call`) for that tag |
 
 Design notes:
@@ -46,7 +47,7 @@ Triggered by a pushed tag `v*`, or called by CI (`workflow_call` with input `tag
 |---|---|
 | `verify` | version check, release notes from the CHANGELOG section |
 | `build-gnu` | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (`sesa`, `sesad`, `LICENSE`, `README.md`) built with `scripts/build.sh --release --no-static --ci`; needs the glibc of Ubuntu 24.04 (2.39) or newer |
-| `build-musl` | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz`, fully static, built with `scripts/build-static.sh --release --ci` in the Alpine container (the script fails if a binary is not static); runs on any Linux x86_64 and is what `sesa remote add` copies to remote hosts |
+| `build-musl` | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz`, fully static, built with `scripts/build-static.sh --release --ci` in the Alpine container (the script fails if a binary is not static); runs on any Linux x86_64 and is what `sesa remote add` copies to remote hosts. Also `sesa_X.Y.Z_amd64.deb` from `scripts/build-deb.sh --source "$DEST" --out dist --ci` (same static binaries, polkit policy, user unit; [ADR 0035](adr/0035-debian-package.md)); uploaded with the tarball as artifact `asset-musl`, the `release` job copies every file of every artifact, so the `.deb` becomes a release asset and is listed in `SHA256SUMS` |
 | `build-gui` | `sesa-gui_X.Y.Z_amd64.deb` and `sesa-gui_X.Y.Z_amd64.AppImage` with `tauri build --config tauri.release.conf.json --bundles deb,appimage` (npm frontend build first). `tauri.release.conf.json` switches bundling on (it is off in `tauri.conf.json` for the plain `cargo build`) and names the binary and package `sesa-gui` so it cannot clash with the CLI `sesa` |
 | `sbom` | CycloneDX JSON bills of materials `sesa-X.Y.Z.cdx.json` (CLI), `sesad-X.Y.Z.cdx.json`, `sesa-gui-X.Y.Z.cdx.json` from `cargo-cyclonedx` |
 | `release` | `SHA256SUMS` over all assets; creates the GitHub Release as a **prerelease** with `gh release create` (or edits and re-uploads with `--clobber` if it exists, so a failed run can be re-run) |
@@ -57,4 +58,4 @@ Check a downloaded release: `sha256sum -c SHA256SUMS --ignore-missing`.
 
 ## Not verified locally
 
-The workflows cannot run outside GitHub. Locally verified: `actionlint` (v1.7.12) is clean, `scripts/check-version.sh` and `scripts/changelog-notes.sh`, the commands of the lint, test and GUI jobs, and the `cargo cyclonedx` invocation. Not run: the hosted-runner steps themselves (rust-cache paths, `taiki-e/install-action`, `tauri build` bundling for `.deb`/`.AppImage`, the Docker static build on a runner, `gh release create`). Expect to adjust them on the first runs.
+The workflows cannot run outside GitHub. Locally verified: `actionlint` (v1.7.12) is clean, `scripts/check-version.sh` and `scripts/changelog-notes.sh`, the commands of the lint, test and GUI jobs, and the `cargo cyclonedx` invocation. Not run: the hosted-runner steps themselves (rust-cache paths, `taiki-e/install-action`, `tauri build` bundling for `.deb`/`.AppImage`, the Docker static build on a runner, the whole `deb` job of `ci.yml` (lintian version on the runner, `pkaction` and `systemd-analyze verify --user` availability), `gh release create`). Expect to adjust them on the first runs.
