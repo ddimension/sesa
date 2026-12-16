@@ -29,3 +29,13 @@ A hub (ADR 0027) is a headless `sesad` without inbound ports. Until now every ap
 - Not built: hardware-backed approver keys (TPM/FIDO), per-approver scopes beyond `can_unlock`, a GUI editor for approvers and notify (use `sesa hub approver` on the hub), push-based mobile approval, remote approval of held `hub.*` changes.
 - GUI note: the quick Approve once/Deny on the Hubs page, the target switcher and the per-hub commands `hub_status` / `hub_decide` / `hub_lock` of H1b were replaced in A1b by the unified view (every command takes a `source`, the full approval dialog serves hub requests; [ADR 0036](0036-remote-approvers-on-a-desktop.md)).
 - Allow-list note: the inbox (list, place, discard, placement options) was excluded here; since [ADR 0036](0036-remote-approvers-on-a-desktop.md) it is allowed with `can_unlock`.
+
+## Amendment (0.2.7): relayed SSO redirect
+
+**Problem.** A hub account with `auth = "sso"` signs in with a browser redirect to `http://localhost:<port>` (8065-8070). The hub's listener is on the hub, the browser of a remote approver is on the desktop, so the redirect never arrived.
+
+**Decision.** `LoginPromptKind::OpenBrowser` gets `relay: bool` (serde default false, omitted when false; protocol stays v2). The hub sets it when the login runs for a remote approver (`conn.remote`). Then the hub's backend binds no listener (`LoginInteractor::sso_relay`) and waits for `LoginInteractor::sso_callback`, which the daemon fills from a `login_input` whose value is `sso_callback:<raw query>`. The query goes through the same validation as the loopback redirect (`sso::relayed_code`: state, code, provider error). PKCE verifier and token exchange stay on the hub. The approver (GUI, `sesa login --hub`) binds `127.0.0.1:<port>` for the `redirect_uri` of the URL (only `localhost`/`127.0.0.1`, ports 8065-8070; a busy port fails the login), answers the browser with a small page, sends the query and ends. Shared code: `sesa_core::sso_callback` (parsing, validation, `redirect_target`), `sesa_client::sso_relay` (one-shot listener). Old clients ignore `relay`, so a hub login with an SSO account needs an updated desktop.
+
+**Also fixed.** The SSO wait now ends on `login_cancel` or a closed connection (before: up to 300 s holding the account's login lock and the loopback port, so every retry hung silently at "Contacting sesad..."), and the GUI dialog sends the cancel while the browser wait is shown and always offers **Copy address**.
+
+**Security.** See the threat model: authenticated channel, `can_unlock` required, code single-use and verifier-bound, never logged.

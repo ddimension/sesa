@@ -120,6 +120,18 @@ pub trait LoginInteractor: Send + Sync {
     async fn totp_code(&self, account: &AccountId) -> Result<String>;
     async fn open_browser(&self, url: &str) -> Result<()>;
 
+    /// The approver behind this login is on another machine than the daemon (remote approver,
+    /// ADR 0028 amendment) and catches the SSO redirect itself: the backend then does not wait
+    /// on its own loopback port but for [`LoginInteractor::sso_callback`].
+    fn sso_relay(&self) -> bool {
+        false
+    }
+    /// Waits for the query string (`code=..&state=..`) of the SSO redirect relayed by the
+    /// approver. The backend validates it exactly like a loopback redirect. Default: never.
+    async fn sso_callback(&self) -> Result<String> {
+        std::future::pending().await
+    }
+
     /// Which of the allowed unlock methods to use now (only asked when `allowed` has more
     /// than one entry). Default: the first.
     async fn choose_unlock_method(

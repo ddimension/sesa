@@ -7,7 +7,7 @@ export type LoginState =
   | { phase: 'starting'; account: string }
   | { phase: 'master_password'; account: string; session: string; submitting: boolean }
   | { phase: 'totp'; account: string; session: string; submitting: boolean }
-  | { phase: 'open_browser'; account: string; url: string }
+  | { phase: 'open_browser'; account: string; url: string; session: string | null }
   | { phase: 'quick'; account: string; method: QuickMethod; attemptsLeft: number; submitting: boolean; message: string | null }
   | { phase: 'choose_method'; account: string; session: string; methods: UnlockMethod[] }
   | { phase: 'device_approval'; account: string; session: string; fingerprint: string; timeoutSecs: number }
@@ -28,7 +28,7 @@ export function onLoginEvent(s: LoginState, ev: LoginEvent): LoginState {
         ? { phase: ev.kind, account: s.account, session: ev.session, submitting: false }
         : { phase: 'failed', account: s.account, message: 'invalid prompt from the daemon' };
     case 'open_browser':
-      return { phase: 'open_browser', account: s.account, url: ev.url ?? '' };
+      return { phase: 'open_browser', account: s.account, url: ev.url ?? '', session: ev.session ?? null };
     case 'choose_method': {
       const methods = (ev.methods ?? []).filter((m): m is UnlockMethod => m === 'password' || m === 'device');
       return ev.session && methods.length > 0
@@ -67,6 +67,9 @@ export function validTotp(code: string): boolean {
 
 /** Session of the prompt that is waiting, for cancel when the dialog closes. */
 export function waitingSession(s: LoginState): string | null {
+  // The SSO wait has a session too: closing the dialog must end the wait on the daemon (and free
+  // its login lock and, for a hub login, the listener catching the redirect).
+  if (s.phase === 'open_browser') return s.session;
   return s.phase === 'master_password' || s.phase === 'totp' || s.phase === 'choose_method' || s.phase === 'device_approval' ? s.session : null;
 }
 

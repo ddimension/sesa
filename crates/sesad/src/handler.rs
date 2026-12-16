@@ -389,7 +389,9 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             // A login on a terminal that asked for the master password proves presence: it
             // opens the CLI approver session of that terminal (ADR 0023).
             let term = inner.login_terminal(conn);
-            let (resp, password_given) = inner.login_start(account, id, conn.out.clone()).await;
+            let (resp, password_given) = inner
+                .login_start(account, id, conn.out.clone(), conn.remote.is_some())
+                .await;
             if let (Some(t), true) = (term, password_given) {
                 inner.session_after_login(conn, t);
             }

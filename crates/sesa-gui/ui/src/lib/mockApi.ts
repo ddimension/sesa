@@ -1321,7 +1321,7 @@ export class MockApi implements Api {
   accountAdd = async (_a: AccountInput): Promise<string> => 'ok';
   accountEdit = async (_a: AccountInput): Promise<string> => 'ok';
   accountRemove = async (): Promise<string> => 'ok';
-  // `?login=<account>&ls=choose|device|password|failed` replays the daemon prompts of a login.
+  // `?login=<account>&ls=choose|device|password|failed|sso` replays the daemon prompts of a login.
   private loginCb: ((e: LoginEvent) => void) | null = null;
   loginStart = async (account: string): Promise<void> => {
     const ls = this.q.get('ls') ?? 'password';
@@ -1329,6 +1329,7 @@ export class MockApi implements Api {
     setTimeout(() => {
       if (ls === 'choose') this.loginCb?.(ev('choose_method', { methods: ['password', 'device'] }));
       else if (ls === 'device') this.loginCb?.(ev('device_approval', { fingerprint: 'cherry-lagoon-anvil-meadow-spruce', timeout_secs: 300 }));
+      else if (ls === 'sso') this.loginCb?.(ev('open_browser', { url: 'https://hub.example/identity/connect/authorize?client_id=cli&redirect_uri=http%3A%2F%2Flocalhost%3A8065&state=mock' }));
       else if (ls === 'failed') this.loginCb?.(ev('failed', { message: 'device login denied on the other device' }));
       else this.loginCb?.(ev('master_password'));
     }, 0);

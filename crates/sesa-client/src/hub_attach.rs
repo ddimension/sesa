@@ -69,6 +69,130 @@ pub struct AttachSpec {
     pub local_socket: PathBuf,
     /// The approver socket on the hub.
     pub remote_socket: String,
+    /// What `ssh -G <destination>` resolved (an existing `Host` alias of the user's ssh config);
+    /// `None` writes the destination literally.
+    pub resolved: Option<Resolved>,
+}
+
+/// The parts of `ssh -G <destination>` that the managed block needs (see [`parse_ssh_g`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolved {
+    pub hostname: String,
+    /// Only when not 22.
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub proxy_jump: Option<String>,
+}
+
+/// Parses the output of `ssh -G`: `hostname`, `port` (not 22), `user`, `proxyjump` (not `none`).
+/// `local_user` (the current user) is not copied: ssh uses it anyway.
+pub fn parse_ssh_g(out: &str, local_user: Option<&str>) -> Option<Resolved> {
+    let mut r = Resolved::default();
+    for line in out.lines() {
+        let Some((k, v)) = line.trim().split_once(' ') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.to_ascii_lowercase().as_str() {
+            "hostname" if r.hostname.is_empty() => r.hostname = v.to_owned(),
+            "port" if r.port.is_none() => {
+                r.port = v.parse::<u16>().ok().filter(|p| *p != 22);
+            }
+            "user" if r.user.is_none() && Some(v) != local_user => r.user = Some(v.to_owned()),
+            "proxyjump" if r.proxy_jump.is_none() && !v.eq_ignore_ascii_case("none") => {
+                r.proxy_jump = Some(v.to_owned());
+            }
+            _ => {}
+        }
+    }
+    let safe = |v: &str| !v.is_empty() && !v.chars().any(|c| c.is_control() || c.is_whitespace());
+    (safe(&r.hostname)
+        && r.user.as_deref().is_none_or(safe)
+        && r.proxy_jump.as_deref().is_none_or(safe))
+    .then_some(r)
+}
+
+/// Resolves `destination` with `ssh -G` (no connection is made). `None` if ssh fails or prints
+/// nothing usable; the caller then keeps the destination as it is.
+pub fn resolve_destination(
+    ssh_program: &std::ffi::OsStr,
+    destination: &str,
+    ssh_config: Option<&Path>,
+) -> Option<Resolved> {
+    let mut c = std::process::Command::new(ssh_program);
+    if let Some(f) = ssh_config {
+        c.arg("-F").arg(f);
+    }
+    let out = c
+        .arg("-G")
+        .arg("--")
+        .arg(destination)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let local = std::env::var("USER").ok();
+    parse_ssh_g(&String::from_utf8_lossy(&out.stdout), local.as_deref())
+}
+
+/// The shell snippet that prints the first approver socket that exists on the hub: the headless
+/// hub's group socket, then the one of a desktop hub (`[hub] desktop = true`).
+pub const PROBE_SNIPPET: &str = "for s in /run/sesa-approvers/approver.sock \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sesa/approver.sock\"; do if [ -S \"$s\" ]; then echo \"$s\"; exit 0; fi; done; exit 1";
+
+/// Picks the first absolute path line of the probe output.
+pub fn parse_probe(out: &str) -> Option<String> {
+    out.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('/') && !l.chars().any(|c| c.is_whitespace() || c == ':'))
+        .map(str::to_owned)
+}
+
+/// Asks the hub over ssh (non-interactive, no multiplexing) which approver socket exists.
+pub fn probe_remote_socket(
+    ssh_program: &std::ffi::OsStr,
+    destination: &str,
+    options: &[String],
+    ssh_config: Option<&Path>,
+) -> Option<String> {
+    if core_hub::valid_destination(destination).is_err()
+        || options
+            .iter()
+            .any(|o| core_hub::valid_ssh_option(o).is_err())
+    {
+        return None;
+    }
+    let mut c = std::process::Command::new(ssh_program);
+    if let Some(f) = ssh_config {
+        c.arg("-F").arg(f);
+    }
+    c.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ControlPath=none",
+        "-o",
+        "ClearAllForwardings=yes",
+    ]);
+    for o in options {
+        c.arg("-o").arg(o);
+    }
+    let out = c
+        .arg("--")
+        .arg(destination)
+        .arg(PROBE_SNIPPET)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| parse_probe(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
 }
 
 /// The planned changes of the ssh files.
@@ -145,7 +269,31 @@ pub fn plan_attach(
     for o in &spec.options {
         core_hub::valid_ssh_option(o).map_err(Error::Config)?;
     }
-    let (user, host) = sshconf::split_destination(&spec.destination);
+    let (user, mut host) = sshconf::split_destination(&spec.destination);
+    let mut user = user;
+    let mut options = spec.options.clone();
+    if let Some(r) = &spec.resolved {
+        // The destination may be an alias of the user's ssh config; the block must not depend
+        // on it (and `HostName <alias>` would not resolve): write what ssh made of it.
+        let has = |k: &str| {
+            spec.options.iter().any(|o| {
+                o.split_once('=')
+                    .is_some_and(|(n, _)| n.eq_ignore_ascii_case(k))
+            })
+        };
+        if !has("HostName") {
+            host.clone_from(&r.hostname);
+        }
+        if user.is_none() && !has("User") {
+            user.clone_from(&r.user);
+        }
+        if let (Some(p), false) = (r.port, has("Port")) {
+            options.push(format!("Port={p}"));
+        }
+        if let (Some(j), false) = (&r.proxy_jump, has("ProxyJump")) {
+            options.push(format!("ProxyJump={j}"));
+        }
+    }
     let alias = sshconf::hub_alias(&spec.name);
     let cfg_text = read_opt(&files.config)?;
     let managed_old = read_opt(&files.managed)?;
@@ -162,7 +310,7 @@ pub fn plan_attach(
         name: spec.name.clone(),
         host,
         user,
-        options: spec.options.clone(),
+        options,
         local_socket: spec.local_socket.display().to_string(),
         remote_socket: spec.remote_socket.clone(),
         control_path,
@@ -239,7 +387,65 @@ mod tests {
             options: vec!["Port=2222".into()],
             local_socket: "/run/user/1000/sesa/hubs/hub1.sock".into(),
             remote_socket: "/run/sesa-approvers/approver.sock".into(),
+            resolved: None,
         }
+    }
+
+    #[test]
+    fn ssh_g_output_is_parsed() {
+        let out = "user avalentin\nhostname 192.168.3.44\nport 22\nproxyjump none\nidentityfile ~/.ssh/id\n";
+        let r = parse_ssh_g(out, Some("avalentin")).unwrap();
+        assert_eq!(r.hostname, "192.168.3.44");
+        assert!(r.port.is_none() && r.user.is_none() && r.proxy_jump.is_none());
+        let out = "User admin\nHostName hub.example.org\nPort 2222\nProxyJump jump@bastion\n";
+        let r = parse_ssh_g(out, Some("me")).unwrap();
+        assert_eq!(
+            r,
+            Resolved {
+                hostname: "hub.example.org".into(),
+                port: Some(2222),
+                user: Some("admin".into()),
+                proxy_jump: Some("jump@bastion".into()),
+            }
+        );
+        assert!(parse_ssh_g("port 22\n", None).is_none());
+        assert!(parse_ssh_g("hostname a b\n", None).is_none());
+    }
+
+    #[test]
+    fn a_resolved_alias_replaces_the_literal_host_in_the_block() {
+        let home = tempfile::tempdir().unwrap();
+        let files = SshFiles::resolve(None, Some(home.path())).unwrap();
+        let mut sp = spec();
+        sp.destination = "varus".into();
+        sp.options = vec![];
+        sp.resolved = Some(Resolved {
+            hostname: "192.168.3.44".into(),
+            port: Some(2200),
+            user: Some("avalentin".into()),
+            proxy_jump: None,
+        });
+        let plan = plan_attach(&files, &sp, None).unwrap();
+        assert!(
+            plan.block.contains("HostName 192.168.3.44"),
+            "{}",
+            plan.block
+        );
+        assert!(plan.block.contains("User avalentin") && plan.block.contains("Port 2200"));
+        assert!(!plan.block.contains("HostName varus"));
+        // an explicit user@ wins
+        sp.destination = "root@varus".into();
+        let plan = plan_attach(&files, &sp, None).unwrap();
+        assert!(plan.block.contains("User root") && !plan.block.contains("User avalentin"));
+    }
+
+    #[test]
+    fn the_probe_output_is_parsed() {
+        assert_eq!(
+            parse_probe("motd\n/run/user/1000/sesa/approver.sock\n").as_deref(),
+            Some("/run/user/1000/sesa/approver.sock")
+        );
+        assert!(parse_probe("").is_none() && parse_probe("no socket here\n").is_none());
     }
 
     #[test]

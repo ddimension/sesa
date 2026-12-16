@@ -507,3 +507,7 @@ CI jobs authenticate with an OIDC token instead of a stored credential ([ADR 002
 The `grants` list has a `CONTAINER` column, `sesa status` shows the container of active agents. A connection from a container never gets the approver role (`approver_session_denied`). Config `[containers] inspect = "auto"|"off"`, `runtime_cli = "/abs/path"`; a container whose uid differs from the daemon's is refused and audited as `container_uid_rejected`.
 
 Workload grants are limited by `[oidc] max_grant` (default 30d), never unlimited, also on shared relays.
+
+## SSO login of a hub account (`sesa login --hub NAME <account>`)
+
+For an account with `auth = "sso"` the CLI prints the sign-in URL, opens the browser (best effort) and listens on `127.0.0.1:<port>` (8065-8070, named in the URL) for the redirect. The query is relayed to the hub through the approver connection (`login_input` `sso_callback:<query>`, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md) amendment); the hub does the token exchange. A busy port fails the login; wait up to 5 minutes, Ctrl-C cancels.

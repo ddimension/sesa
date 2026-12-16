@@ -94,6 +94,17 @@
     await beginLogin();
   }
 
+  let urlCopied = $state(false);
+  async function copyUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      urlCopied = true;
+      setTimeout(() => (urlCopied = false), 1500);
+    } catch (e) {
+      notice = `Clipboard not available: ${e}`;
+    }
+  }
+
   function close() {
     closed = true;
     secret = '';
@@ -234,8 +245,10 @@
       <p role="status">Waiting for SSO sign-in in your browser…</p>
       <p class="muted">If no browser opened, open this address yourself:</p>
       <p class="mono">{login.url}</p>
+      {#if hub}<p class="muted">The sign-in finishes on this computer and is relayed to the hub “{hub}”; keep this window open.</p>{/if}
       <div class="actions">
         <button type="button" onclick={close}>Cancel</button>
+        <button type="button" onclick={() => copyUrl((login as { url: string }).url)}>{urlCopied ? 'Copied' : 'Copy address'}</button>
         <button type="button" onclick={() => api.openUrl((login as { url: string }).url)}>Open browser again</button>
       </div>
     {:else if login.phase === 'done'}

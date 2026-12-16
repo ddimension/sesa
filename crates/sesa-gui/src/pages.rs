@@ -19,7 +19,7 @@ use sesa_client::profile::{self, Profile};
 use sesa_client::proto::{
     ListedItem, LoginPromptKind, PROTOCOL_VERSION, QuickUnlockOutcome, SecretValue,
 };
-use sesa_client::{LoginStream, Resolved};
+use sesa_client::{LoginStream, Resolved, sso_relay};
 use sesa_core::config::{
     AccountConfig, AuthMethod, InstanceConfig, LockConfig, MirrorConfig, QuickMethod,
     QuickUnlockConfig, UnlockMethod,
@@ -453,6 +453,30 @@ impl Logins {
 /// How long a login prompt waits for the user.
 const LOGIN_INPUT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Aborts its task when dropped.
+struct AbortOnDrop(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Waits for the browser's redirect and sends its query to the hub as `login_input`. The query
+/// carries the authorization code: it is not logged. A failure cancels the login.
+async fn relay_callback(c: sso_relay::Catcher, client: sesa_client::Client, session: Uuid) {
+    let ok = match c.wait(sso_relay::TIMEOUT).await {
+        Ok(q) => client
+            .login_input(session, sso_relay::relay_input(&q))
+            .await
+            .is_ok(),
+        Err(_) => false,
+    };
+    if !ok {
+        let _ = client.login_cancel(session).await;
+    }
+}
+
 /// Drives one login: forwards prompts to `emit`, waits for answers via `logins`.
 pub async fn run_login(
     account: String,
@@ -460,6 +484,8 @@ pub async fn run_login(
     logins: Arc<Logins>,
     emit: impl Fn(LoginEvent),
 ) {
+    // The listener of a relayed SSO login lives as long as this login.
+    let mut _catcher: Option<AbortOnDrop> = None;
     loop {
         let (session, kind) = match stream.next().await {
             Ok(x) => x,
@@ -493,10 +519,28 @@ pub async fn run_login(
                 None
             }
             LoginPromptKind::Totp => Some("totp"),
-            LoginPromptKind::OpenBrowser { url } => {
+            LoginPromptKind::OpenBrowser { url, relay } => {
+                if relay {
+                    // Hub login: the redirect to localhost must be caught here and relayed
+                    // (ADR 0028 amendment). Without the listener the sign-in cannot finish.
+                    match sso_relay::Catcher::bind(&url).await {
+                        Ok(c) => {
+                            let client = stream.client();
+                            _catcher = Some(AbortOnDrop(tauri::async_runtime::spawn(async move {
+                                relay_callback(c, client, session).await;
+                            })));
+                        }
+                        Err(m) => {
+                            let _ = stream.client().login_cancel(session).await;
+                            return emit(LoginEvent::failed(&account, m));
+                        }
+                    }
+                }
                 open_url_best_effort(&url);
                 let mut ev = LoginEvent::new(&account, "open_browser");
                 ev.url = Some(url);
+                // The session lets the dialog cancel the wait (closes the listener on the hub).
+                ev.session = Some(session.to_string());
                 emit(ev);
                 None
             }

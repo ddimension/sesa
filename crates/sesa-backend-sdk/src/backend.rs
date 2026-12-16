@@ -540,13 +540,35 @@ impl Inner {
     }
 
     async fn sso_login(&self, ui: &dyn LoginInteractor) -> Result<()> {
-        let lb = sso::Loopback::bind().await?;
-        let redirect = sso::redirect_uri(lb.port);
+        // A relayed login (remote approver) is answered by the approver's machine: no listener
+        // here, the redirect URI only names the port the approver has to catch it on.
+        let lb = if ui.sso_relay() {
+            None
+        } else {
+            Some(sso::Loopback::bind().await?)
+        };
+        let port = lb.as_ref().map_or(*sso::PORTS.start(), |l| l.port);
+        let redirect = sso::redirect_uri(port);
         let pkce = sso::new_pkce();
         let state = sso::new_state();
         let url = sso::authorize_url(self.http.base(), &redirect, &state, &pkce.challenge)?;
         ui.open_browser(&url).await?;
-        let code = lb.wait_for_code(&state, sso::TIMEOUT).await?;
+        let code = match &lb {
+            Some(lb) => {
+                // Also ends when the login is cancelled (dialog closed): the listener and the
+                // login lock must not stay held for the whole timeout.
+                let cancelled = async {
+                    while !ui.device_login_cancelled() {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                };
+                tokio::select! {
+                    r = lb.wait_for_code(&state, sso::TIMEOUT) => r?,
+                    () = cancelled => return Err(BackendError::Auth("SSO login cancelled".into())),
+                }
+            }
+            None => sso::wait_relayed(ui, &state, sso::TIMEOUT).await?,
+        };
         drop(lb);
         let mut form = vec![
             ("grant_type", "authorization_code".to_owned()),

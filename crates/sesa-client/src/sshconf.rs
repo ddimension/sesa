@@ -194,7 +194,7 @@ pub fn render_hub_block(b: &HubBlock) -> String {
     ));
     if let Some(c) = &b.control_path {
         t.push_str(&format!(
-            "    # One shared connection: `ssh {}` once (passphrase, 2FA) and the daemon reuses it.\n    ControlMaster auto\n    ControlPath {}\n    ControlPersist {CONTROL_PERSIST}\n",
+            "    # Interactive `ssh {}` shares one connection (host key confirmation, tests). The daemon's link\n    # never uses it: it needs non-interactive authentication (key in an ssh-agent, no 2FA).\n    ControlMaster auto\n    ControlPath {}\n    ControlPersist {CONTROL_PERSIST}\n",
             hub_alias(&b.name),
             quote_arg(c)
         ));

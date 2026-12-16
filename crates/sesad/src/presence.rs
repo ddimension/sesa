@@ -116,17 +116,45 @@ pub fn tty_name(tty_nr: u64) -> String {
     }
 }
 
-/// True if file descriptors 0 and 1 of `pid` are the character device `tty_nr` (the controlling
+/// Why `/proc/<pid>/...` of a client cannot be inspected: a sandbox (a systemd *user* unit with
+/// `PrivateTmp`/`ProtectSystem`/`ProtectHome` runs in a private user namespace) hides it.
+pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (/proc/<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)";
+
+/// True if `e` says that the kernel refused the access (not that the file is missing).
+pub fn is_denied(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+}
+
+/// Result of [`stdio_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdioState {
+    Tty,
+    NotTty,
+    /// `/proc/<pid>/fd/<n>` is refused (EACCES/EPERM): the daemon cannot see the client.
+    Inaccessible,
+}
+
+/// Whether file descriptors 0 and 1 of `pid` are the character device `tty_nr` (the controlling
 /// terminal): a command that reads and writes on a real terminal.
-pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
+pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
     let (major, minor) = tty_major_minor(tty_nr);
-    [0, 1].iter().all(|fd| {
-        std::fs::metadata(format!("/proc/{pid}/fd/{fd}")).is_ok_and(|m| {
-            m.file_type().is_char_device()
-                && libc::major(m.rdev()) == major
-                && libc::minor(m.rdev()) == minor
-        })
-    })
+    for fd in [0, 1] {
+        match std::fs::metadata(format!("/proc/{pid}/fd/{fd}")) {
+            Ok(m)
+                if m.file_type().is_char_device()
+                    && libc::major(m.rdev()) == major
+                    && libc::minor(m.rdev()) == minor => {}
+            Ok(_) => return StdioState::NotTty,
+            Err(e) if is_denied(&e) => return StdioState::Inaccessible,
+            Err(_) => return StdioState::NotTty,
+        }
+    }
+    StdioState::Tty
+}
+
+/// True if file descriptors 0 and 1 of `pid` are the controlling terminal `tty_nr`.
+pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
+    stdio_state(pid, tty_nr) == StdioState::Tty
 }
 
 /// True if `gid` is a private group of the user `own_uid`: `/etc/group` lists no member other
@@ -185,6 +213,8 @@ pub enum NotGui {
     Writable(PathBuf),
     LdEnv,
     EnvUnreadable,
+    /// `/proc/<pid>/exe` is refused (see [`PROC_INACCESSIBLE`]).
+    ProcInaccessible,
 }
 
 /// Checks `candidates` (installed `sesa-gui` paths) against the executable of `pid`.
@@ -196,7 +226,13 @@ pub fn classify_gui(
 ) -> Result<(u64, u64), NotGui> {
     // `metadata` follows the magic link: the file the process really runs (even if it was
     // replaced on disk since).
-    let exe = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|_| NotGui::OtherExecutable)?;
+    let exe = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|e| {
+        if is_denied(&e) {
+            NotGui::ProcInaccessible
+        } else {
+            NotGui::OtherExecutable
+        }
+    })?;
     let mut saw_candidate = false;
     for c in candidates {
         let Ok(real) = std::fs::canonicalize(c) else {
@@ -439,9 +475,15 @@ impl Inner {
         let (start_ticks, class) = match res {
             Ok((s, Ok((dev, ino)))) => (s, Class::Gui { dev, ino }),
             Ok((s, Err(why))) => {
+                if why == NotGui::ProcInaccessible {
+                    tracing::warn!("{PROC_INACCESSIBLE}");
+                }
                 if matches!(
                     why,
-                    NotGui::Writable(_) | NotGui::LdEnv | NotGui::EnvUnreadable
+                    NotGui::Writable(_)
+                        | NotGui::LdEnv
+                        | NotGui::EnvUnreadable
+                        | NotGui::ProcInaccessible
                 ) {
                     let mut ev = self.ev(AuditKind::ApproverSessionDenied);
                     ev.detail = Some(format!(
@@ -480,10 +522,12 @@ impl Inner {
         let cfg = self.cfg();
         if let Class::Gui { dev, ino } = ac.class {
             // Still the same executable (an exec after connecting changes it).
-            let same = std::fs::metadata(format!("/proc/{}/exe", conn.caller.pid))
-                .is_ok_and(|m| m.dev() == dev && m.ino() == ino);
-            if same {
+            let exe = std::fs::metadata(format!("/proc/{}/exe", conn.caller.pid));
+            if exe.as_ref().is_ok_and(|m| m.dev() == dev && m.ino() == ino) {
                 return Ok(());
+            }
+            if exe.as_ref().is_err_and(is_denied) {
+                return Err(err(ErrorCode::Forbidden, PROC_INACCESSIBLE));
             }
             return Err(err(
                 ErrorCode::Forbidden,
@@ -644,10 +688,17 @@ impl Inner {
                 "a presence check needs a terminal (no controlling terminal)",
             ));
         };
-        if !stdio_is_tty(conn.caller.pid, t.tty_nr) {
-            return Err(presence_required(
-                "a presence check needs stdin and stdout on the terminal",
-            ));
+        match stdio_state(conn.caller.pid, t.tty_nr) {
+            StdioState::Tty => {}
+            StdioState::Inaccessible => {
+                tracing::warn!("{PROC_INACCESSIBLE}");
+                return Err(presence_required(PROC_INACCESSIBLE));
+            }
+            StdioState::NotTty => {
+                return Err(presence_required(
+                    "a presence check needs stdin and stdout on the terminal",
+                ));
+            }
         }
         Ok((term, t))
     }
@@ -1049,6 +1100,26 @@ mod tests {
             classify_gui(std::process::id(), own, &[PathBuf::from("/bin/sh")], true),
             Err(NotGui::OtherExecutable)
         );
+    }
+
+    /// A refused `/proc/<pid>` (sandbox, other user) is told apart from "not a terminal".
+    #[test]
+    fn a_refused_proc_entry_is_reported_as_inaccessible() {
+        assert!(is_denied(&std::io::Error::from_raw_os_error(libc::EACCES)));
+        assert!(is_denied(&std::io::Error::from_raw_os_error(libc::EPERM)));
+        assert!(!is_denied(&std::io::Error::from_raw_os_error(libc::ENOENT)));
+        // a process that does not exist is "not a terminal", not "inaccessible"
+        assert_eq!(stdio_state(u32::MAX - 1, 0), StdioState::NotTty);
+        // pid 1 belongs to another user (unless this test runs as root): the kernel refuses
+        if std::fs::metadata("/proc/1/fd/0").is_err_and(|e| is_denied(&e)) {
+            assert_eq!(stdio_state(1, 0), StdioState::Inaccessible);
+        }
+        if std::fs::metadata("/proc/1/exe").is_err_and(|e| is_denied(&e)) {
+            assert_eq!(
+                classify_gui(1, unsafe_uid(), &[PathBuf::from("/bin/sh")], true),
+                Err(NotGui::ProcInaccessible)
+            );
+        }
     }
 
     #[test]

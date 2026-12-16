@@ -25,6 +25,9 @@ pub(crate) struct Session {
     cancel: Arc<AtomicBool>,
 }
 
+/// Prefix of the `login_input` value that relays the SSO redirect query.
+const SSO_CALLBACK_PREFIX: &str = "sso_callback:";
+
 struct Ui {
     cancel: Arc<AtomicBool>,
     device_timeout: Duration,
@@ -35,6 +38,8 @@ struct Ui {
     timeout: Duration,
     /// The master password was asked and answered (a login on a terminal proves presence).
     password_given: AtomicBool,
+    /// The approver is a remote one (other machine): it catches the SSO redirect and relays it.
+    relay: bool,
 }
 
 impl Ui {
@@ -72,8 +77,28 @@ impl LoginInteractor for Ui {
     async fn open_browser(&self, url: &str) -> Result<(), BackendError> {
         self.prompt(LoginPromptKind::OpenBrowser {
             url: url.to_owned(),
+            relay: self.relay,
         });
         Ok(())
+    }
+    fn sso_relay(&self) -> bool {
+        self.relay
+    }
+    async fn sso_callback(&self) -> Result<String, BackendError> {
+        // Only a remote approver gets here; its answer is `sso_callback:<query>`. The query is
+        // never logged (it carries the authorization code) and is validated by the backend.
+        let mut rx = self.input.lock().await;
+        loop {
+            match tokio::time::timeout(self.timeout, rx.recv()).await {
+                Ok(Some(v)) => {
+                    if let Some(q) = v.strip_prefix(SSO_CALLBACK_PREFIX) {
+                        return Ok(q.to_owned());
+                    }
+                }
+                Ok(None) => return Err(BackendError::Auth("login cancelled".into())),
+                Err(_) => return Err(BackendError::Auth("login timed out".into())),
+            }
+        }
     }
     async fn choose_unlock_method(
         &self,
@@ -125,6 +150,7 @@ impl Inner {
         account: AccountId,
         request_id: u64,
         out: mpsc::UnboundedSender<ServerMessage>,
+        relay: bool,
     ) -> (Response, bool) {
         let Some(entry) = self.accounts.get(&account) else {
             return (
@@ -157,6 +183,7 @@ impl Inner {
             input: Mutex::new(rx),
             timeout: self.opts.login_timeout,
             password_given: AtomicBool::new(false),
+            relay,
         };
         let res = entry.backend.login_and_unlock(&ui).await;
         self.login_sessions

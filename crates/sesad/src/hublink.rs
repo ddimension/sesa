@@ -789,11 +789,15 @@ fn ssh_command(program: &OsString, alias: &str) -> tokio::process::Command {
         "ServerAliveCountMax=3",
         "-o",
         "RequestTTY=no",
-        // The supervised process IS the connection: with `ControlMaster auto` + `ControlPersist`
-        // (the managed block, for interactive `ssh <alias>`) ssh would fork a master and the
-        // foreground process would exit with status 0 right after the login, and the daemon
-        // would remove the forward socket the master owns. `ControlMaster=no` still reuses a
-        // master the user started (ControlPath), otherwise it connects directly.
+        // The supervised process IS the connection, never a client of a shared master: with
+        // `ControlMaster auto` + `ControlPersist` (the managed block, for interactive
+        // `ssh <alias>`) ssh would fork a master and the foreground process would exit with
+        // status 0 right after the login; and when ANY master for the same ControlPath (`%C`
+        // hashes the real host, so an interactive `ssh sesa-hub-x` or another block for the
+        // same host counts) is running, ssh would only act as its mux client and exit 0 at once.
+        // So no multiplexing at all: the link authenticates non-interactively (BatchMode).
+        "-o",
+        "ControlPath=none",
         "-o",
         "ControlMaster=no",
         "-o",
@@ -843,11 +847,38 @@ fn failure_text(status: Option<std::process::ExitStatus>, stderr: &str) -> Strin
     }
 }
 
+/// A clean exit of the supervised ssh without any output right after the start: usually a
+/// mux client of a master, or a `Match exec`/`ProxyCommand` that ended, not a real connection.
+fn quick_exit_text(
+    status: Option<std::process::ExitStatus>,
+    stderr: &str,
+    lived: Duration,
+) -> String {
+    let base = failure_text(status, stderr);
+    if status.is_some_and(|s| s.success()) && tail_lines(stderr).is_none() && lived < QUICK_EXIT {
+        format!(
+            "{base}: ssh ended immediately without an error (check `ssh -v sesa-hub-<name>`; the link needs non-interactive authentication: a key in an ssh-agent, no passphrase prompt, no 2FA)"
+        )
+    } else {
+        base
+    }
+}
+
+/// An ssh that ends cleanly within this time never held a connection.
+const QUICK_EXIT: Duration = Duration::from_secs(5);
+
+/// Hint for a forward whose hub socket does not exist: ssh only reports it per connection.
+fn forward_hint(stderr: &str) -> Option<&'static str> {
+    (stderr.contains("open failed") || stderr.contains("connect failed"))
+        .then_some("the hub's approver socket was refused or is missing (check `--socket-path` of `sesa hub attach`: headless hub /run/sesa-approvers/approver.sock, desktop hub $XDG_RUNTIME_DIR/sesa/approver.sock)")
+}
+
 /// The supervised ssh process and what it printed.
 struct SshProc {
     child: tokio::process::Child,
     err: Arc<Mutex<String>>,
     reader: Option<JoinHandle<()>>,
+    started: std::time::Instant,
 }
 
 impl SshProc {
@@ -864,7 +895,7 @@ impl SshProc {
             let _ = tokio::time::timeout(Duration::from_millis(500), r).await;
         }
         let text = self.err.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        failure_text(status, &text)
+        quick_exit_text(status, &text, self.started.elapsed())
     }
 }
 
@@ -924,7 +955,12 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                                 }
                             })
                         });
-                        ssh = Some(SshProc { child, err, reader });
+                        ssh = Some(SshProc {
+                            child,
+                            err,
+                            reader,
+                            started: std::time::Instant::now(),
+                        });
                     }
                     Err(e) => {
                         inner.link_failed(&link, &format!("cannot start ssh: {e}"));
@@ -976,7 +1012,13 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                 s.locked = None;
                 true
             }
-            Err((state, msg)) => {
+            Err((state, mut msg)) => {
+                if let Some(h) = ssh
+                    .as_ref()
+                    .and_then(|p| forward_hint(&p.err.lock().unwrap_or_else(|e| e.into_inner())))
+                {
+                    msg = format!("{msg} ({h})");
+                }
                 let mut s = link.st();
                 s.state = state;
                 s.since = Utc::now();
@@ -1213,5 +1255,42 @@ impl Inner {
         if let Some(l) = self.hublinks.get(name) {
             l.retry.notify_one();
         }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn the_supervised_ssh_never_uses_a_mux_master() {
+        let c = ssh_command(&OsString::from("ssh"), "sesa-hub-x");
+        let args: Vec<String> = c
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(2).any(|w| w == ["-o", "ControlPath=none"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "ControlMaster=no"]));
+    }
+
+    #[test]
+    fn a_silent_immediate_clean_exit_gets_an_explanation() {
+        let ok = std::process::ExitStatus::from_raw(0);
+        let t = quick_exit_text(Some(ok), "", Duration::from_millis(100));
+        assert!(t.contains("ended immediately without an error"), "{t}");
+        // with output, a failure status or a long run the plain text stays
+        assert!(!quick_exit_text(Some(ok), "boom\n", Duration::ZERO).contains("immediately"));
+        let bad = std::process::ExitStatus::from_raw(255 << 8);
+        assert!(!quick_exit_text(Some(bad), "", Duration::ZERO).contains("immediately"));
+        assert!(!quick_exit_text(Some(ok), "", Duration::from_secs(60)).contains("immediately"));
+    }
+
+    #[test]
+    fn a_refused_forward_points_to_the_socket_path() {
+        let h = forward_hint("channel 2: open failed: connect failed: No such file or directory");
+        assert!(h.unwrap().contains("--socket-path"));
+        assert!(forward_hint("something else").is_none());
     }
 }

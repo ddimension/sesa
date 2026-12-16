@@ -6,6 +6,7 @@ use std::io::{BufRead, IsTerminal};
 use dialoguer::{Input, Password, Select};
 use sesa_client::proto::QuickUnlockOutcome;
 use sesa_client::proto::{Event, GrantChanges, LoginPromptKind, PendingKind};
+use sesa_client::sso_relay;
 use sesa_client::{BackendStatus, Client, SecretValue};
 use sesa_core::config::{QuickMethod, UnlockMethod};
 use sesa_core::duration::{GrantDuration, parse_renew};
@@ -110,6 +111,8 @@ pub async fn do_login_with(
     device: bool,
 ) -> Res<u8> {
     let mut stream = c.login_start(account.into()).await?;
+    // Listener of a relayed SSO sign-in (hub login); ends with the login.
+    let mut _catcher: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         let (session, kind) = stream.next().await?;
         match kind {
@@ -193,8 +196,40 @@ pub async fn do_login_with(
                     .interact_text()?;
                 stream.input(session, SecretValue::new(code.trim())).await?;
             }
-            LoginPromptKind::OpenBrowser { url } => {
+            LoginPromptKind::OpenBrowser { url, relay } => {
+                if relay {
+                    // Hub login: the redirect to localhost must be caught on this machine and
+                    // relayed to the hub (ADR 0028 amendment).
+                    match sso_relay::Catcher::bind(&url).await {
+                        Ok(catcher) => {
+                            let c2 = stream.client();
+                            if let Some(old) = _catcher.replace(tokio::spawn(async move {
+                                let ok = match catcher.wait(sso_relay::TIMEOUT).await {
+                                    Ok(q) => c2
+                                        .login_input(session, sso_relay::relay_input(&q))
+                                        .await
+                                        .is_ok(),
+                                    Err(_) => false,
+                                };
+                                if !ok {
+                                    let _ = c2.login_cancel(session).await;
+                                }
+                            })) {
+                                old.abort();
+                            }
+                        }
+                        Err(m) => {
+                            let _ = c.login_cancel(session).await;
+                            return Err(CliError::err(m));
+                        }
+                    }
+                }
                 eprintln!("Open this URL to sign in:\n  {url}");
+                if relay {
+                    eprintln!(
+                        "The sign-in finishes on this machine and is relayed to the hub (waiting up to 5 min)."
+                    );
+                }
                 open_browser(&url);
             }
             LoginPromptKind::Done => {

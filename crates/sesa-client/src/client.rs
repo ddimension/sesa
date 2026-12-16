@@ -403,6 +403,11 @@ impl LoginStream {
         }
     }
 
+    /// A handle for answering or cancelling from another task (relayed SSO sign-in).
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
     /// Answers a master password / TOTP prompt.
     pub async fn input(&self, session: Uuid, value: SecretValue) -> Result<()> {
         self.client.login_input(session, value).await

@@ -1593,8 +1593,14 @@ pub struct ListedItem {
 pub enum LoginPromptKind {
     MasterPassword,
     Totp,
+    /// Sign in with SSO at `url`. With `relay` the daemon is on another machine than the
+    /// approver (hub login of a remote approver): the redirect to `http://localhost:<port>`
+    /// ends up on the approver's machine, which has to catch it and answer with `login_input`
+    /// `sso_callback:<query string>` (ADR 0028 amendment). Old clients ignore `relay`.
     OpenBrowser {
         url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        relay: bool,
     },
     /// Several unlock methods are allowed: answer with `login_input` `password` or `device`.
     ChooseMethod {

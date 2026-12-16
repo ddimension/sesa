@@ -4,11 +4,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-16
+
+### Fixed
+- systemd user units `sesad.service` (and `sesad-hub.user.service`): removed `PrivateTmp`, `ProtectSystem`, `ReadWritePaths` and `ProtectHome`. In a user instance they put the service into a private user namespace in which sesad could not read `/proc/<pid>/fd` and `/proc/<pid>/exe` of its clients, so the CLI presence check failed ("needs stdin and stdout on the terminal") and `sesa-gui` was not recognised as GUI approver. A refused `/proc/<pid>` entry (EACCES/EPERM) is now reported as such ("sesad cannot inspect the calling process ... sandbox / user namespace ...") instead of "not a terminal" or "changed its executable".
+- `sesa hub attach` without `--socket-path` probes the hub over ssh for the approver socket (`/run/sesa-approvers/approver.sock` of a headless hub, then `$XDG_RUNTIME_DIR/sesa/approver.sock` of a desktop hub) and prints the one it uses; if the probe fails it warns and falls back to the headless default. `--dry-run --json` reports `remote_socket`. The hub guide named the wrong path for a desktop hub.
+- `sesa hub attach` resolves the ssh destination with `ssh -G` (no connection) and writes the real `HostName`, `Port` (not 22), `User` (unless `user@` was given) and `ProxyJump` into the managed block, so an existing `Host <target>` alias of the user's ssh config (e.g. `Host varus` / `Hostname 192.168.3.44`) works; the typed target stays in `hubs.json` and `sesa hub targets`.
+- The supervised hub link (`ssh -N`) now runs with `ControlPath=none`: with a shared ssh master for the same host (an interactive `ssh sesa-hub-<name>`, another block for the host) it used to act as a mux client and exit 0 at once ("ssh exited (exit status: 0) without output" forever). A silent clean exit within 5 s now says so and names the requirement (non-interactive authentication: key in an ssh-agent, no 2FA); a refused forward (wrong approver socket on the hub) points to `--socket-path`. The managed block's comment no longer promises that the daemon reuses an interactive connection.
+- SSO login of a hub account through a remote approver (desktop GUI / `sesa login --hub`): the browser redirect to `http://localhost:<port>` reached the desktop instead of the hub and the dialog stayed at "Contacting sesad...". The desktop now catches the redirect on `127.0.0.1:8065-8070` and relays the query to the hub through the approver channel (`OpenBrowser { relay }`, `login_input` `sso_callback:<query>`); the hub validates `state` and `code` and keeps the PKCE verifier (ADR 0028 amendment). A hub login of an SSO account needs desktop and hub on 0.2.7.
+- Cancelling or abandoning an SSO login now ends the wait on the daemon at once; before, the account's login lock and the loopback port stayed held for up to 5 minutes and every retry hung silently ("Contacting sesad...").
+
+### Added
+- Login dialog: **Copy address** for the SSO URL (local and hub logins); closing the dialog cancels the wait.
+- `sesa-client::sso_relay` and `sesa_core::sso_callback` (shared SSO redirect helpers); `LoginInteractor::sso_relay` / `sso_callback`.
+
 ## [0.2.6] - 2026-12-16
 
 ### Fixed
-- polkit presence check and quick unlock failed with "authentication failed" without ever asking for a password when `sesad` runs as a systemd user service or the CLI is used over ssh: `pkcheck` was called for the daemon process, which is in no active logind session. The subject is now the requesting client (`--process pid,start-time,uid` from the peer credentials; refused if the start time is unreadable), the CLI starts `pkttyagent --fallback` on a terminal so the password prompt appears there, and the errors are accurate: no authentication agent and missing policy `org.sesa.quick-unlock` are `Unavailable` (no retry loop) with a hint to use `sesa login <account>`. `SESA_PKTTYAGENT` overrides the agent program.
- The polkit policy now allows `auth_self` also for ssh and inactive sessions (`allow_any`, `allow_inactive`), so the terminal agent can ask there.
+- polkit presence check and quick unlock failed with "authentication failed" without ever asking for a password when `sesad` runs as a systemd user service or the CLI is used over ssh: `pkcheck` was called for the daemon process, which is in no active logind session. The subject is now the requesting client (`--process pid,start-time,uid` from the peer credentials; refused if the start time is unreadable), the CLI starts `pkttyagent --fallback` on a terminal so the password prompt appears there, and the errors are accurate: no authentication agent and missing policy `org.sesa.quick-unlock` are `Unavailable` (no retry loop) with a hint to use `sesa login <account>`. `SESA_PKTTYAGENT` overrides the agent program. The polkit policy now allows `auth_self` also for ssh and inactive sessions (`allow_any`, `allow_inactive`), so the terminal agent can ask there.
+
 ## [0.2.5] - 2026-12-16
 
 ### Added

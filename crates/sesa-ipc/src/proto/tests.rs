@@ -667,6 +667,7 @@ fn responses() -> Vec<Response> {
             session: Uuid::new_v4(),
             kind: LoginPromptKind::OpenBrowser {
                 url: "https://x".into(),
+                relay: true,
             },
         },
         Response::LoginPrompt {

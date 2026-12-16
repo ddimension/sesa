@@ -565,10 +565,32 @@ fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
 
 async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
     use sesa_client::hub_attach::{AttachSpec, plan_attach};
-    let remote = a
-        .socket_path
-        .clone()
-        .unwrap_or_else(|| hub::DEFAULT_REMOTE_APPROVER_SOCKET.to_owned());
+    let ssh_prog = ssh_program();
+    let remote = match a.socket_path.clone() {
+        Some(p) => p,
+        None => {
+            match sesa_client::hub_attach::probe_remote_socket(
+                &ssh_prog,
+                &a.ssh,
+                &a.ssh_options,
+                a.ssh_config.as_deref(),
+            ) {
+                Some(p) => {
+                    if !ctx.json {
+                        println!("approver socket on the hub (probed over ssh): {p}");
+                    }
+                    p
+                }
+                None => {
+                    eprintln!(
+                        "warning: could not find the hub's approver socket over ssh (needs a non-interactive login); using {}. A desktop hub listens on $XDG_RUNTIME_DIR/sesa/approver.sock (e.g. /run/user/1000/sesa/approver.sock): pass `--socket-path`",
+                        hub::DEFAULT_REMOTE_APPROVER_SOCKET
+                    );
+                    hub::DEFAULT_REMOTE_APPROVER_SOCKET.to_owned()
+                }
+            }
+        }
+    };
     let local = ctx
         .paths
         .socket
@@ -583,6 +605,11 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
         options: a.ssh_options.clone(),
         local_socket: local,
         remote_socket: remote.clone(),
+        resolved: sesa_client::hub_attach::resolve_destination(
+            &ssh_prog,
+            &a.ssh,
+            a.ssh_config.as_deref(),
+        ),
     };
     let plan = plan_attach(&files, &spec, runtime_dir().as_deref())?;
     if a.dry_run {
@@ -595,6 +622,7 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
             return print_json(&json!({
                 "dry_run": true, "alias": plan.alias, "block": plan.block,
                 "include": plan.include_line, "modifies_config": plan.modifies_config(),
+                "remote_socket": remote,
                 "public_key": public_key,
             }));
         }

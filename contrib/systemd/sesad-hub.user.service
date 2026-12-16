@@ -12,12 +12,11 @@ ExecStart=%h/bin/sesad --hub --foreground
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
-# Hardening (user instance)
+# Hardening (user instance). No PrivateTmp/ProtectSystem/ProtectHome/ReadWritePaths on purpose:
+# in a user instance systemd implements them with a private user namespace, and sesad then cannot
+# read /proc/<pid>/fd and /proc/<pid>/exe of its clients, so the CLI presence check and the GUI
+# trust check fail. sesad's own hardening (no core dumps, non-dumpable, mlock) still applies.
 NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ReadWritePaths=%S/sesa %t/sesa
-ProtectHome=read-only
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
 RestrictSUIDSGID=yes

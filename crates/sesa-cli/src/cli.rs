@@ -1465,7 +1465,8 @@ pub struct HubAttachArgs {
     /// Extra ssh option `Key=Value` (repeatable; allow-list, e.g. Port, IdentityFile, ProxyJump)
     #[arg(long = "ssh-option", value_name = "KEY=VALUE")]
     pub ssh_options: Vec<String>,
-    /// Approver socket on the hub (default /run/sesa-approvers/approver.sock)
+    /// Approver socket on the hub (default: probed over ssh: /run/sesa-approvers/approver.sock of a
+    /// headless hub, else $XDG_RUNTIME_DIR/sesa/approver.sock of a desktop hub)
     #[arg(long, value_name = "PATH")]
     pub socket_path: Option<String>,
     /// Name this desktop claims on the hub (default: the host name)

@@ -253,6 +253,7 @@ mod mock_factory {
     pub struct MockFactory {
         unlocked: bool,
         totp: Option<String>,
+        sso: bool,
         device: Option<(bool, u64)>,
         created: Mutex<HashMap<AccountId, Arc<MockBackend>>>,
         count: AtomicUsize,
@@ -277,6 +278,13 @@ mod mock_factory {
         /// Backends require this TOTP code at login.
         pub fn with_totp(mut self, code: &str) -> Self {
             self.totp = Some(code.to_owned());
+            self
+        }
+
+        /// Backends sign in with SSO first (`OpenBrowser`; a relayed login also waits for the
+        /// redirect query `MOCK_SSO_CALLBACK`).
+        pub fn with_sso(mut self) -> Self {
+            self.sso = true;
             self
         }
 
@@ -334,6 +342,9 @@ mod mock_factory {
             let mut b = MockBackend::new(account.id.clone());
             if let Some(t) = &self.totp {
                 b = b.with_totp(t);
+            }
+            if self.sso {
+                b = b.with_sso();
             }
             for i in demo_items() {
                 b = b.with_item(i);

@@ -6,14 +6,13 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
 use secrecy::SecretString;
-use sesa_backend::{BackendError, Result};
+use sesa_backend::{BackendError, LoginInteractor, Result};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
-/// Loopback ports the Bitwarden clients use for the SSO redirect.
-pub const PORTS: std::ops::RangeInclusive<u16> = 8065..=8070;
+pub use sesa_core::sso_callback::PORTS;
 /// How long we wait for the browser to come back.
 pub const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -66,54 +65,38 @@ pub fn authorize_url(base: &str, redirect: &str, state: &str, challenge: &str) -
     Ok(u.into())
 }
 
-/// Result of parsing the browser's redirect request.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Callback {
-    /// `?code&state`.
-    Code { code: String, state: String },
-    /// `?error=...` from the identity provider.
-    Error(String),
-    /// Anything else (favicon, probes): answered with 404, we keep waiting.
-    Other,
-}
+pub use sesa_core::sso_callback::{Callback, PAGE, parse_request_line, response};
 
-/// Parses the request line (`GET /?code=..&state=.. HTTP/1.1`).
-pub fn parse_request_line(line: &str) -> Callback {
-    let mut parts = line.split_whitespace();
-    if parts.next() != Some("GET") {
-        return Callback::Other;
-    }
-    let Some(target) = parts.next() else {
-        return Callback::Other;
-    };
-    let Ok(u) = Url::parse(&format!("http://localhost{target}")) else {
-        return Callback::Other;
-    };
-    let (mut code, mut state, mut error) = (None, None, None);
-    for (k, v) in u.query_pairs() {
-        match k.as_ref() {
-            "code" => code = Some(v.into_owned()),
-            "state" => state = Some(v.into_owned()),
-            "error" => error = Some(v.into_owned()),
-            _ => {}
+/// Waits for the authorization code relayed by the approver (hub login of a remote approver,
+/// ADR 0028 amendment). The query goes through the same checks as the loopback redirect.
+/// Ends early when the login is cancelled.
+pub async fn wait_relayed(
+    ui: &dyn LoginInteractor,
+    expected_state: &str,
+    timeout: Duration,
+) -> Result<SecretString> {
+    let cancelled = async {
+        while !ui.device_login_cancelled() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
-    }
-    match (code, state, error) {
-        (Some(code), Some(state), _) => Callback::Code { code, state },
-        (_, _, Some(e)) => Callback::Error(e),
-        _ => Callback::Other,
-    }
+    };
+    let query = tokio::select! {
+        r = tokio::time::timeout(timeout, ui.sso_callback()) => {
+            r.map_err(|_| BackendError::Auth("SSO login timed out".into()))??
+        }
+        () = cancelled => return Err(BackendError::Auth("SSO login cancelled".into())),
+    };
+    relayed_code(&query, expected_state)
 }
 
-const PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>sesa</title></head>\
-<body><p>Login complete. You can close this window.</p></body></html>";
-
-fn response(status: &str, body: &str) -> String {
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
-Connection: close\r\nCache-Control: no-store\r\n\r\n{body}",
-        body.len()
+/// Validates a relayed callback query (`code=..&state=..` or `error=..`).
+pub fn relayed_code(query: &str, expected_state: &str) -> Result<SecretString> {
+    sesa_core::sso_callback::check(
+        sesa_core::sso_callback::parse_query(query.trim_start_matches('?')),
+        expected_state,
     )
+    .map(SecretString::from)
+    .map_err(BackendError::Auth)
 }
 
 /// Bound loopback listener.
@@ -293,5 +276,95 @@ mod tests {
         let lb = Loopback::bind().await.unwrap();
         let r = lb.wait_for_code("s", Duration::from_millis(50)).await;
         assert!(matches!(r, Err(BackendError::Auth(_))));
+    }
+
+    #[test]
+    fn relayed_callback_validation() {
+        use secrecy::ExposeSecret;
+        assert_eq!(
+            relayed_code("code=C0DE&state=good", "good")
+                .unwrap()
+                .expose_secret(),
+            "C0DE"
+        );
+        assert_eq!(
+            relayed_code("?code=C0DE&state=good", "good")
+                .unwrap()
+                .expose_secret(),
+            "C0DE"
+        );
+        let e = |q| relayed_code(q, "good").unwrap_err().to_string();
+        assert!(e("code=x&state=evil").contains("state mismatch"));
+        assert!(e("error=access_denied").contains("access_denied"));
+        assert!(e("state=good").contains("no code"));
+        assert!(e("").contains("no code"));
+    }
+
+    struct Relay {
+        query: Option<&'static str>,
+        cancelled: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl LoginInteractor for Relay {
+        async fn master_password(&self, _: &sesa_core::ids::AccountId) -> Result<SecretString> {
+            unreachable!()
+        }
+        async fn totp_code(&self, _: &sesa_core::ids::AccountId) -> Result<String> {
+            unreachable!()
+        }
+        async fn open_browser(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn sso_relay(&self) -> bool {
+            true
+        }
+        async fn sso_callback(&self) -> Result<String> {
+            match self.query {
+                Some(q) => Ok(q.to_owned()),
+                None => std::future::pending().await,
+            }
+        }
+        fn device_login_cancelled(&self) -> bool {
+            self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_relayed_validates_times_out_and_cancels() {
+        use secrecy::ExposeSecret;
+        let ok = Relay {
+            query: Some("code=A&state=s"),
+            cancelled: Default::default(),
+        };
+        let r = wait_relayed(&ok, "s", Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(r.expose_secret(), "A");
+        let bad = Relay {
+            query: Some("code=A&state=other"),
+            cancelled: Default::default(),
+        };
+        assert!(
+            wait_relayed(&bad, "s", Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+        let idle = Relay {
+            query: None,
+            cancelled: Default::default(),
+        };
+        let e = wait_relayed(&idle, "s", Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("timed out"));
+        let gone = Relay {
+            query: None,
+            cancelled: true.into(),
+        };
+        let e = wait_relayed(&gone, "s", Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("cancelled"));
     }
 }

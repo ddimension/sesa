@@ -20,6 +20,7 @@ pub mod project;
 pub mod relay_probe;
 pub mod settings_transfer;
 pub mod sshconf;
+pub mod sso_relay;
 pub mod sys;
 pub mod token;
 pub mod valuefile;

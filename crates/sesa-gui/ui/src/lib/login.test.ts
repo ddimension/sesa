@@ -28,8 +28,11 @@ describe('login dialog state machine', () => {
   });
 
   it('browser flow shows the url, then finishes', () => {
-    let s = onLoginEvent(startLogin('alice'), ev('open_browser', { url: 'https://sso.example/x' }));
-    expect(s).toEqual({ phase: 'open_browser', account: 'alice', url: 'https://sso.example/x' });
+    let s = onLoginEvent(startLogin('alice'), ev('open_browser', { url: 'https://sso.example/x', session: 'b1' }));
+    expect(s).toEqual({ phase: 'open_browser', account: 'alice', url: 'https://sso.example/x', session: 'b1' });
+    // closing the dialog cancels the wait on the daemon
+    expect(waitingSession(s)).toBe('b1');
+    expect(waitingSession(onLoginEvent(startLogin('alice'), ev('open_browser', { url: 'https://x' })))).toBeNull();
     s = onLoginEvent(s, ev('failed', { message: 'denied' }));
     expect(s).toEqual({ phase: 'failed', account: 'alice', message: 'denied' });
   });

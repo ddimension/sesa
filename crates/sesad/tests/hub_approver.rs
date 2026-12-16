@@ -1361,3 +1361,84 @@ async fn remote_approver_reads_settings_without_secrets() {
     let text = serde_json::to_string(&view).unwrap();
     assert!(!text.contains("-----BEGIN") && !text.contains("PRIVATE KEY"));
 }
+
+#[tokio::test]
+async fn sso_login_of_a_remote_approver_is_relayed_and_a_local_one_is_not() {
+    use sesa_backend::mock::MOCK_SSO_CALLBACK;
+    let hub = start_hub("", MockFactory::new().with_sso()).await;
+    let anna = Desk::new(BASE_CONFIG).await;
+    let ben = Desk::new(BASE_CONFIG).await;
+    enroll(&hub, "", &[("anna", &anna, true), ("ben", &ben, false)]).await;
+    let mut ca = anna.attach(&hub, "hub1", "anna").await;
+    let mut cb = ben.attach(&hub, "hub1", "ben").await;
+    anna.wait_state(&mut ca, "hub1", "attached").await;
+    ben.wait_state(&mut cb, "hub1", "attached").await;
+    let hub_req = |request| Request::Hub {
+        hub: "hub1".into(),
+        request: Box::new(request),
+    };
+
+    // without `can_unlock` no sign-in can be started at all
+    let r = cb
+        .call(hub_req(Request::LoginStart {
+            account: "alice".into(),
+        }))
+        .await;
+    assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
+
+    // a remote approver is asked to relay the redirect
+    let id = ca
+        .send(hub_req(Request::LoginStart {
+            account: "alice".into(),
+        }))
+        .await;
+    let Response::LoginPrompt {
+        session,
+        kind: LoginPromptKind::OpenBrowser { relay, .. },
+    } = ca.recv(id).await
+    else {
+        panic!("expected the open_browser prompt")
+    };
+    assert!(relay);
+    // a wrong query fails the login (validated on the hub), a prefix-less input is ignored
+    ca.call(hub_req(Request::LoginInput {
+        session,
+        value: SecretValue::new("ignored"),
+    }))
+    .await;
+    assert_eq!(
+        ca.call(hub_req(Request::LoginInput {
+            session,
+            value: SecretValue::new(format!("sso_callback:{MOCK_SSO_CALLBACK}")),
+        }))
+        .await,
+        Response::Ok
+    );
+    let Response::LoginPrompt {
+        kind: LoginPromptKind::MasterPassword,
+        ..
+    } = ca.recv(id).await
+    else {
+        panic!("expected the master password prompt after the relayed callback")
+    };
+    ca.call(hub_req(Request::LoginCancel { session })).await;
+
+    // a login on the hub itself keeps the old behaviour
+    let mut local = hub.approver().await;
+    let id = local
+        .send(Request::LoginStart {
+            account: "alice".into(),
+        })
+        .await;
+    let r = local.recv(id).await;
+    assert!(
+        matches!(
+            r,
+            Response::LoginPrompt {
+                kind: LoginPromptKind::OpenBrowser { relay: false, .. },
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+}

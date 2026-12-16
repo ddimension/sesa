@@ -735,6 +735,13 @@ impl VaultBackend for MockBackend {
         }
         if sso {
             ui.open_browser("https://mock.invalid/sso").await?;
+            if ui.sso_relay() {
+                // Relayed login: the approver delivers the redirect query (dummy code).
+                let q = ui.sso_callback().await?;
+                if q != MOCK_SSO_CALLBACK {
+                    return Err(BackendError::Auth("SSO callback rejected".into()));
+                }
+            }
         }
         let pw: SecretString = ui.master_password(&self.account).await?;
         if pw.expose_secret() != master {
@@ -1620,6 +1627,9 @@ impl LoginInteractor for ScriptedInteractor {
         Ok(())
     }
 }
+
+/// The redirect query the mock accepts for a relayed SSO login.
+pub const MOCK_SSO_CALLBACK: &str = "code=MOCKCODE&state=MOCKSTATE";
 
 #[cfg(test)]
 mod tests {
