@@ -633,6 +633,17 @@ impl PendingQueue {
         true
     }
 
+    /// Replaces a queued request with its newer version (same id); false if it is not queued.
+    pub fn update(&mut self, p: PendingApproval) -> bool {
+        match self.0.iter_mut().find(|x| x.id == p.id) {
+            Some(x) => {
+                *x = p;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn remove(&mut self, id: RequestId) -> bool {
         let n = self.0.len();
         self.0.retain(|p| p.id != id);
@@ -727,6 +738,8 @@ mod tests {
                 verify: None,
                 confirm_use: None,
             },
+            findings: Vec::new(),
+            review_state: Default::default(),
         }
     }
 
@@ -1073,6 +1086,12 @@ mod tests {
         let p2 = pending(ApprovalReason::NoGrant);
         let new = q.replace(vec![p.clone(), p2.clone()]);
         assert_eq!(new.len(), 1);
+        // the model review finished: the queued request is replaced by its newer version
+        let mut upd = p.clone();
+        upd.review_state = sesa_client::proto::ReviewState::Done;
+        assert!(q.update(upd.clone()));
+        assert_eq!(q.to_vec()[0], upd);
+        assert!(!q.update(pending(ApprovalReason::NoGrant)));
         assert!(q.remove(p.id) && !q.remove(p.id));
         assert_eq!(q.to_vec(), vec![p2]);
     }

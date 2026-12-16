@@ -494,6 +494,7 @@ impl Client {
 
     fn hello(kind: ClientKind, auth: ClientAuth) -> ClientHello {
         ClientHello {
+            features: sesa_ipc::proto::client_features(),
             version: PROTOCOL_VERSION,
             client: kind,
             auth,

@@ -662,6 +662,9 @@ impl Inner {
             }
             Decision::NeedApproval { why } => {
                 drop(op);
+                let item_hosts = self
+                    .item_hosts(&p.account, p.summary.id, p.req.command.as_deref())
+                    .await;
                 let ctx = AccessCtx {
                     account: p.account,
                     item_id: p.summary.id,
@@ -677,6 +680,7 @@ impl Inner {
                     outside_scope: p.outside_scope,
                     verify: None,
                     confirm,
+                    item_hosts,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -915,6 +919,13 @@ impl Inner {
                     }
                     HandleDecision::NeedApproval { why } => {
                         drop(op);
+                        let item_hosts = self
+                            .item_hosts(
+                                &grant.item.item_ref.account,
+                                summary.id,
+                                req.command.as_deref(),
+                            )
+                            .await;
                         let ctx = AccessCtx {
                             account: grant.item.item_ref.account.clone(),
                             item_id: summary.id,
@@ -930,6 +941,7 @@ impl Inner {
                             outside_scope: false,
                             verify: None,
                             confirm,
+                            item_hosts,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {

@@ -5,6 +5,7 @@
   import { ALL, bySource, multiSource } from '../lib/sources';
   import SourceFilter from './SourceFilter.svelte';
   import SourcePill from './SourcePill.svelte';
+  import { badgeText, isReviewing, worstSeverity } from '../lib/review';
 
   let { api, store }: { api: Api; store: Store } = $props();
 
@@ -57,6 +58,12 @@
           {:else}
             wants to pair (code <span class="mono">{clean(p.kind.code)}</span>)
           {/if}
+          {#if badgeText(p.findings)}
+            <span class="rbadge {worstSeverity(p.findings)}" title="Advisory review findings: open the request to read them">! {badgeText(p.findings)}</span>
+          {/if}
+          {#if isReviewing(p.review_state)}
+            <span class="muted" title="The local model is still reviewing; its findings appear here when ready">(model reviewing...)</span>
+          {/if}
           <div class="muted">received {ts(p.created_at)}</div>
         </div>
         <button class="primary" onclick={() => review(p.source, p.id)}>Review</button>
@@ -72,4 +79,8 @@
   .txt { min-width: 0; overflow-wrap: anywhere; }
   li button { flex: none; }
   .srcpill-wrap { margin-right: .4rem; }
+  .rbadge { display: inline-block; font-size: .75rem; font-weight: 600; padding: 0 .4rem; border-radius: 999px; border: 1px solid currentColor; margin-top: .2rem; }
+  .rbadge.high { color: var(--danger); background: var(--danger-bg); }
+  .rbadge.warn { color: var(--warn); background: var(--warn-bg); }
+  .rbadge.info { color: var(--muted); }
 </style>

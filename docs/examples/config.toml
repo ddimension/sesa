@@ -46,6 +46,24 @@ enabled = true
 on_revoke = "status"          # "status" | "remove"
 # throttle_secs = 3600        # default: the agent's renew interval
 
+# Advisory review of approval requests (ADR 0037): deterministic rules compare the command and the
+# reason with the request and show findings (network upload, host mismatch, encoding, env dump, ...)
+# in the approval. Findings never approve or block anything. Turning this off is guarded (ADR 0024).
+[review]
+rules = true
+
+# Optional review by a local language model (ADR 0037, R2): request metadata (reason, command, item
+# name, hosts, field and variable names; never values) goes to an OpenAI-compatible endpoint and the
+# answer is shown as advisory findings. Off by default. Switching it off, lowering auto_deny to "off"
+# and changing endpoint / api_key_file while enabled are guarded (ADR 0024).
+[review.llm]
+enabled = false
+endpoint = "http://127.0.0.1:11434/v1"   # POST <endpoint>/chat/completions (Ollama, vLLM, llama.cpp server)
+# model = "qwen2.5:7b"                    # required when enabled
+timeout = "20s"                           # 1s..120s; the request is shown without waiting
+# api_key_file = "/home/me/.config/sesa/llm-key"   # bearer token, mode 0600/0400, owned by you
+auto_deny = "off"                         # "off" | "high": deny a request automatically when any finding is high
+
 [lock]
 on_screen_lock = true         # lock all accounts when the screen/session locks (Linux)
 on_sleep = true               # lock all accounts before suspend (Linux)
@@ -65,7 +83,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # confirms it in the GUI or with `sesa config accept`; stricter values apply at once. The first
 # start accepts the file as it is. Guarded: all keys of [policy], [approver], [quick_unlock],
 # [lock], [send], [ssh_agent], [credential_helpers], [limits], `[mcp] max_exec_timeout`, [ssh_forward], [relay], [paths],
-# `[mirror] enabled`, `device_login_timeout_secs`, `[inbox] account`, and the url/sso of existing
+# `[mirror] enabled`, `[review] rules`, `device_login_timeout_secs`, `[inbox] account`, and the url/sso of existing
 # [[instance]] and the instance/email/auth/unlock/quick_unlock of existing [[account]] entries.
 #
 # Approver outside the GUI (ADR 0023). The sesa GUI is recognized by its executable and needs no

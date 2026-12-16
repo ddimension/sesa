@@ -785,6 +785,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::Subscribe => {
             let mut rx = inner.events.subscribe();
             let out = conn.out.clone();
+            let features = conn.features.clone();
             // An approver that listens for events counts as "an approver client is connected"
             // (GUI autostart on approval).
             let watcher = (conn.role == Role::Approver).then(|| inner.gui.watcher());
@@ -793,6 +794,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 loop {
                     tokio::select! {
                         ev = rx.recv() => match ev {
+                            // events that older clients cannot decode go only to clients that announced them
+                            Ok(ev) if !ev.wanted_by(&features) => {}
                             Ok(ev) => {
                                 if out.send(sesa_ipc::proto::ServerMessage::Event(ev)).is_err() { break }
                             }

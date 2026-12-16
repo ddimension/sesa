@@ -31,6 +31,11 @@
       "help": "Write grants into the vault items as custom fields."
     },
     {
+      "id": "review",
+      "title": "Request review",
+      "help": "Advisory findings on approval requests (never a decision)."
+    },
+    {
       "id": "inbox",
       "title": "Inbox",
       "help": "Agent-created secrets wait in a vault folder until you place them."
@@ -641,6 +646,138 @@
       "help": "Minimum time between last_access / last_renew writes.",
       "guarded": false,
       "guard_key": null,
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.rules",
+      "section": "review",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Check approval requests with deterministic rules and show advisory findings (never decides).",
+      "guarded": true,
+      "guard_key": "review.rules",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.enabled",
+      "section": "review",
+      "kind": {
+        "type": "bool"
+      },
+      "default": false,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Also ask a local language model to review approval requests (metadata only, advisory).",
+      "guarded": true,
+      "guard_key": "review.llm.enabled",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.endpoint",
+      "section": "review",
+      "kind": {
+        "type": "text"
+      },
+      "default": "http://127.0.0.1:11434/v1",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Base URL of an OpenAI-compatible API (Ollama, vLLM, llama.cpp server); sesad posts to <endpoint>/chat/completions.",
+      "guarded": true,
+      "guard_key": "review.llm.endpoint",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.model",
+      "section": "review",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "none",
+      "unit": null,
+      "help": "Model name sent to the endpoint (required when enabled).",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.timeout",
+      "section": "review",
+      "kind": {
+        "type": "duration",
+        "min": 1,
+        "max": 120,
+        "allow_once": false
+      },
+      "default": "20s",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "How long to wait for the model (1s to 2m); the request is shown without waiting.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.api_key_file",
+      "section": "review",
+      "kind": {
+        "type": "path"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "no token",
+      "unit": null,
+      "help": "File with a bearer token for the endpoint (mode 0600 or 0400, owned by you).",
+      "guarded": true,
+      "guard_key": "review.llm.api_key_file",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.auto_deny",
+      "section": "review",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "off",
+            "help": "findings are advisory only"
+          },
+          {
+            "value": "high",
+            "help": "deny the request automatically when any finding has severity high"
+          }
+        ]
+      },
+      "default": "off",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "off: findings are advisory only; high: deny a request automatically when any finding is high.",
+      "guarded": true,
+      "guard_key": "review.llm.auto_deny",
       "restart": false,
       "relay_only": false,
       "host_specific": false

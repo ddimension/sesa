@@ -627,6 +627,7 @@ async fn raw_relay(
     write_frame(
         &mut wr,
         &ClientHello {
+            features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Relay,
             auth: ClientAuth::Relay {
@@ -721,6 +722,7 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
     write_frame(
         &mut wr,
         &ClientHello {
+            features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Relay,
             auth: ClientAuth::Relay {
@@ -779,6 +781,7 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
     write_frame(
         &mut wr,
         &ClientHello {
+            features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
             auth: ClientAuth::Relay {
@@ -804,6 +807,7 @@ async fn approver_hello_after_a_valid_relay_handshake_is_forbidden() {
     write_frame(
         &mut wr,
         &ClientHello {
+            features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
             auth: ClientAuth::Approver {

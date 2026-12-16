@@ -282,6 +282,17 @@ impl Core {
                         self.set_hub_list(hub, list);
                     }
                 }
+                // the local model review of a request on the hub finished: swap in the new version
+                Event::ApprovalUpdated { pending } => {
+                    let mut list = lock(&self.hub_pending)
+                        .get(hub)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(x) = list.iter_mut().find(|p| p.id == pending.id) {
+                        *x = (**pending).clone();
+                        self.set_hub_list(hub, list);
+                    }
+                }
                 Event::ApprovalResolved { request_id, .. }
                 | Event::ApprovalDecidedBy { request_id, .. } => {
                     let mut list = lock(&self.hub_pending)
@@ -322,6 +333,9 @@ impl Core {
                     self.sink.new_request(pending);
                     self.queue_changed();
                 }
+            }
+            Event::ApprovalUpdated { pending } if lock(&self.queue).update((**pending).clone()) => {
+                self.queue_changed();
             }
             Event::ApprovalResolved { request_id, .. } if lock(&self.queue).remove(*request_id) => {
                 self.queue_changed();

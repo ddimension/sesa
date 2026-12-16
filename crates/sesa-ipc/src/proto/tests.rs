@@ -36,6 +36,8 @@ fn pending(kind: PendingKind) -> PendingApproval {
         created_at: ts(),
         expires_at: ts(),
         kind,
+        findings: Vec::new(),
+        review_state: Default::default(),
     }
 }
 
@@ -807,6 +809,9 @@ fn events() -> Vec<Event> {
             request_id: RequestId::new(),
             outcome: ApprovalOutcome::TimedOut,
         },
+        Event::ApprovalUpdated {
+            pending: Box::new(access_pending()),
+        },
         Event::GrantChanged {
             grant_id: GrantId::new(),
             status: GrantStatus::Revoked,
@@ -898,6 +903,7 @@ fn handshake_roundtrips() {
             ClientKind::Relay,
         ] {
             roundtrip(&ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client,
                 auth: auth.clone(),
@@ -1021,6 +1027,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
     assert!(!format!("{resp:?}").contains("v4lue"));
     assert!(serde_json::to_string(&resp).unwrap().contains("v4lue"));
     let hello = ClientHello {
+        features: Vec::new(),
         version: 1,
         client: ClientKind::Cli,
         auth: ClientAuth::AgentToken {
@@ -1098,6 +1105,7 @@ fn agent_info_has_no_token_hash() {
 async fn frames_carry_protocol_messages() {
     let (mut c, mut s) = duplex(1 << 16);
     let hello = ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Mcp,
         auth: ClientAuth::AgentToken {
@@ -1320,6 +1328,7 @@ fn helper_messages_roundtrip_and_stay_additive() {
     );
     assert_eq!(serde_json::from_str::<Request>(&j).unwrap(), req);
     let hello = ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
         auth: ClientAuth::Helper {
@@ -1464,6 +1473,7 @@ fn verify_wire_forms_and_redaction() {
 #[test]
 fn ssh_agent_relay_variants_roundtrip() {
     let h = ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Relay,
         auth: ClientAuth::SshAgent,
@@ -1479,6 +1489,7 @@ fn ssh_agent_relay_variants_roundtrip() {
 #[test]
 fn vault_api_variants_roundtrip() {
     let h = ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Relay,
         auth: ClientAuth::VaultApi,
@@ -1505,6 +1516,7 @@ fn vault_api_variants_roundtrip() {
 #[test]
 fn remote_approver_wire_forms() {
     roundtrip(&ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
         auth: ClientAuth::RemoteApprover {
@@ -1623,6 +1635,7 @@ fn remote_approver_allow_list() {
 #[test]
 fn oidc_hello_roundtrips_and_hides_the_token() {
     let hello = ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
         auth: ClientAuth::Oidc {
@@ -1654,4 +1667,90 @@ fn oidc_hello_roundtrips_and_hides_the_token() {
     };
     let j = serde_json::to_string(&r).unwrap();
     assert_eq!(serde_json::from_str::<Response>(&j).unwrap(), r);
+}
+
+#[test]
+fn review_findings_are_additive() {
+    // No findings: the field is not serialized, and an old peer's message reads as empty.
+    let p = access_pending();
+    let j = serde_json::to_string(&p).unwrap();
+    assert!(!j.contains("findings"), "{j}");
+    let old: PendingApproval = serde_json::from_str(&j).unwrap();
+    assert!(old.findings.is_empty());
+
+    // With findings: stable snake_case wire names, roundtrip.
+    let mut p = access_pending();
+    p.findings = vec![
+        ReviewFinding {
+            source: ReviewSource::Rules,
+            severity: ReviewSeverity::High,
+            code: "network_exfil".into(),
+            message: "m".into(),
+        },
+        ReviewFinding {
+            source: ReviewSource::Llm,
+            severity: ReviewSeverity::Info,
+            code: "x".into(),
+            message: "n".into(),
+        },
+    ];
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["findings"][0]["source"], "rules");
+    assert_eq!(v["findings"][0]["severity"], "high");
+    assert_eq!(v["findings"][1]["source"], "llm");
+    assert_eq!(v["findings"][1]["severity"], "info");
+    assert_eq!(serde_json::from_value::<PendingApproval>(v).unwrap(), p);
+    assert!(
+        ReviewSeverity::High > ReviewSeverity::Warn && ReviewSeverity::Warn > ReviewSeverity::Info
+    );
+}
+
+#[test]
+fn review_state_is_additive() {
+    let p = access_pending();
+    assert_eq!(p.review_state, ReviewState::None);
+    let j = serde_json::to_string(&p).unwrap();
+    assert!(!j.contains("review_state"), "{j}");
+    let mut p = access_pending();
+    p.review_state = ReviewState::Running;
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["review_state"], "running");
+    assert_eq!(serde_json::from_value::<PendingApproval>(v).unwrap(), p);
+    for (s, w) in [(ReviewState::Done, "done"), (ReviewState::Failed, "failed")] {
+        assert_eq!(serde_json::to_value(s).unwrap(), w);
+    }
+}
+
+#[test]
+fn unknown_event_types_decode_to_unknown() {
+    let e: Event = serde_json::from_str(r#"{"type":"some_future_event","x":1}"#).unwrap();
+    assert_eq!(e, Event::Unknown);
+    let m: ServerMessage =
+        serde_json::from_str(r#"{"kind":"event","type":"some_future_event"}"#).unwrap();
+    assert_eq!(m, ServerMessage::Event(Event::Unknown));
+}
+
+#[test]
+fn hello_features_are_additive_and_gate_approval_updated() {
+    // a 0.2.4 hello has no features
+    let j = r#"{"version":2,"client":"cli","auth":{"type":"vault_api"}}"#;
+    let h: ClientHello = serde_json::from_str(j).unwrap();
+    assert!(h.features.is_empty());
+    assert!(!serde_json::to_string(&h).unwrap().contains("features"));
+    let mut h2 = h.clone();
+    h2.features = client_features();
+    let v = serde_json::to_value(&h2).unwrap();
+    assert_eq!(v["features"][0], "approval_updated");
+    assert_eq!(serde_json::from_value::<ClientHello>(v).unwrap(), h2);
+    // only clients that announced the feature may get the event (also wrapped in `hub`)
+    let upd = Event::ApprovalUpdated {
+        pending: Box::new(access_pending()),
+    };
+    let hub = Event::Hub {
+        hub: "h".into(),
+        event: Box::new(upd.clone()),
+    };
+    assert!(upd.wanted_by(&client_features()) && hub.wanted_by(&client_features()));
+    assert!(!upd.wanted_by(&[]) && !hub.wanted_by(&[]));
+    assert!(Event::InboxChanged.wanted_by(&[]));
 }

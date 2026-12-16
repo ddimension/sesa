@@ -614,6 +614,23 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 }
             ),
         };
+        let what = if r.review_state == sesa_client::proto::ReviewState::Running {
+            format!("{what} [local model reviewing]")
+        } else {
+            what
+        };
+        let what = if r.findings.is_empty() {
+            what
+        } else {
+            format!(
+                "{what} {}",
+                r.findings
+                    .iter()
+                    .map(crate::cmd::approve::finding_line)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        };
         rows.push(vec![
             r.id.to_string(),
             r.agent_name.clone(),

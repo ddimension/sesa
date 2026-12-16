@@ -220,6 +220,9 @@ impl Inner {
                         }
                     };
                     let p = *p;
+                    let item_hosts = self
+                        .item_hosts(&p.account, p.summary.id, p.req.command.as_deref())
+                        .await;
                     planned.push(Planned {
                         ctx: AccessCtx {
                             account: p.account,
@@ -236,6 +239,7 @@ impl Inner {
                             outside_scope: p.outside_scope,
                             verify: None,
                             confirm,
+                            item_hosts,
                         },
                         backend: p.backend,
                         summary: p.summary,
@@ -334,6 +338,13 @@ impl Inner {
                             };
                         }
                     };
+                    let item_hosts = self
+                        .item_hosts(
+                            &grant.item.item_ref.account,
+                            summary.id,
+                            req.command.as_deref(),
+                        )
+                        .await;
                     planned.push(Planned {
                         ctx: AccessCtx {
                             account: grant.item.item_ref.account.clone(),
@@ -350,6 +361,7 @@ impl Inner {
                             outside_scope: false,
                             verify: None,
                             confirm,
+                            item_hosts,
                         },
                         backend,
                         summary,

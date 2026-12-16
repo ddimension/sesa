@@ -58,6 +58,8 @@ pub enum ConfigError {
     BadRelay(String),
     #[error("[hub] {0}")]
     BadHub(String),
+    #[error("[review] {0}")]
+    BadReview(String),
     #[error("[containers] {0}")]
     BadContainers(String),
     #[error("[oidc] {0}")]
@@ -441,6 +443,144 @@ impl Default for MirrorConfig {
 impl MirrorConfig {
     pub fn effective_throttle(&self, agent_renew_secs: u64) -> u64 {
         self.throttle_secs.unwrap_or(agent_renew_secs)
+    }
+}
+
+/// `[review]`: advisory checks of approval requests (ADR 0037).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewConfig {
+    /// Deterministic rules compare the command and the reason with the request and attach
+    /// findings to the approval (advisory only, never a decision). Turning this off is guarded.
+    pub rules: bool,
+    /// Optional review by a local language model (ADR 0037, package R2).
+    pub llm: ReviewLlmConfig,
+}
+
+impl Default for ReviewConfig {
+    fn default() -> Self {
+        Self {
+            rules: true,
+            llm: ReviewLlmConfig::default(),
+        }
+    }
+}
+
+/// `[review] auto_deny`: whether a request is denied automatically because of its findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewAutoDeny {
+    /// Findings are advisory only.
+    #[default]
+    Off,
+    /// A request is denied when any finding has severity `high`.
+    High,
+}
+
+/// Bounds of `[review.llm] timeout` in seconds.
+pub const REVIEW_LLM_TIMEOUT_BOUNDS: std::ops::RangeInclusive<u64> = 1..=120;
+
+/// `[review.llm]`: review of approval requests by a local OpenAI-compatible model. Only
+/// metadata is sent (never values); the result is advisory (ADR 0037).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewLlmConfig {
+    pub enabled: bool,
+    /// Base URL of an OpenAI-compatible API; the daemon POSTs to `<endpoint>/chat/completions`.
+    pub endpoint: String,
+    /// Model name; required when enabled.
+    pub model: Option<String>,
+    /// `<n>[smhd]`, 1s to 120s.
+    pub timeout: String,
+    /// File with a bearer token (mode 0600 or 0400, owned by the user), read at use time.
+    pub api_key_file: Option<PathBuf>,
+    /// `high`: deny a request automatically when any finding has severity high.
+    pub auto_deny: ReviewAutoDeny,
+}
+
+impl Default for ReviewLlmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "http://127.0.0.1:11434/v1".into(),
+            model: None,
+            timeout: "20s".into(),
+            api_key_file: None,
+            auto_deny: ReviewAutoDeny::Off,
+        }
+    }
+}
+
+impl ReviewLlmConfig {
+    pub fn timeout_secs(&self) -> Result<u64, ConfigError> {
+        let bad = || ConfigError::BadReview("llm.timeout must be between 1s and 2m".into());
+        let n = crate::duration::parse_secs(&self.timeout).map_err(|_| bad())?;
+        if REVIEW_LLM_TIMEOUT_BOUNDS.contains(&n) {
+            Ok(n)
+        } else {
+            Err(bad())
+        }
+    }
+
+    /// The parsed endpoint (http or https only).
+    pub fn endpoint_url(&self) -> Result<url::Url, ConfigError> {
+        let u = url::Url::parse(self.endpoint.trim()).map_err(|_| {
+            ConfigError::BadReview("llm.endpoint must be an http or https URL".into())
+        })?;
+        if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+            return Err(ConfigError::BadReview(
+                "llm.endpoint must be an http or https URL".into(),
+            ));
+        }
+        Ok(u)
+    }
+
+    /// The endpoint host is this machine (`localhost`, 127.0.0.0/8, `::1`). An unparsable
+    /// endpoint counts as not loopback.
+    pub fn endpoint_is_loopback(&self) -> bool {
+        let Ok(u) = self.endpoint_url() else {
+            return false;
+        };
+        match u.host() {
+            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(a)) => a.is_loopback(),
+            Some(url::Host::Ipv6(a)) => a.is_loopback(),
+            None => false,
+        }
+    }
+
+    /// Plain http to a host that is not loopback: the metadata crosses the network unprotected.
+    pub fn endpoint_is_cleartext_remote(&self) -> bool {
+        let Ok(u) = self.endpoint_url() else {
+            return false;
+        };
+        if u.scheme() != "http" {
+            return false;
+        }
+        match u.host() {
+            Some(url::Host::Domain(d)) => !d.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(a)) => !a.is_loopback(),
+            Some(url::Host::Ipv6(a)) => !a.is_loopback(),
+            None => true,
+        }
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        self.timeout_secs()?;
+        if self.api_key_file.as_ref().is_some_and(|p| !p.is_absolute()) {
+            return Err(ConfigError::BadReview(
+                "llm.api_key_file must be an absolute path".into(),
+            ));
+        }
+        if self.enabled {
+            self.endpoint_url()?;
+            if self.model.as_deref().is_none_or(|m| m.trim().is_empty()) {
+                return Err(ConfigError::BadReview(
+                    "llm.model is required when llm.enabled is true".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1402,6 +1542,8 @@ pub struct Config {
     pub accounts: Vec<AccountConfig>,
     pub policy: Policy,
     pub mirror: MirrorConfig,
+    /// Advisory review of approval requests (ADR 0037).
+    pub review: ReviewConfig,
     pub lock: LockConfig,
     pub inbox: InboxConfig,
     pub gui: GuiConfig,
@@ -1443,6 +1585,7 @@ impl Default for Config {
             accounts: Vec::new(),
             policy: Policy::default(),
             mirror: MirrorConfig::default(),
+            review: ReviewConfig::default(),
             lock: LockConfig::default(),
             inbox: InboxConfig::default(),
             gui: GuiConfig::default(),
@@ -1512,6 +1655,7 @@ impl Config {
         self.credential_helpers.validate()?;
         self.shared_max_grant_secs()?;
         self.vault_api.validate()?;
+        self.review.llm.validate()?;
         self.containers.validate()?;
         self.oidc.validate()?;
         if let Some(r) = &self.relay {
@@ -1916,6 +2060,41 @@ url = "http://b.example"
             );
         }
         assert!(Config::from_toml_str("[relay]\njobs_socket_mode = \"0666\"\n").is_ok());
+    }
+
+    #[test]
+    fn review_llm_defaults_and_validation() {
+        let d = Config::default();
+        assert!(!d.review.llm.enabled);
+        assert_eq!(d.review.llm.timeout_secs().unwrap(), 20);
+        assert_eq!(d.review.llm.auto_deny, ReviewAutoDeny::Off);
+        let ok = |t: &str| Config::from_toml_str(&format!("[review.llm]\n{t}\n"));
+        // a model is required when enabled; disabled needs nothing
+        assert!(ok("enabled = true").is_err());
+        assert!(ok("enabled = true\nmodel = \" \"").is_err());
+        assert!(ok("enabled = true\nmodel = \"m\"").is_ok());
+        assert!(ok("endpoint = \"ftp://x\"").is_ok());
+        assert!(ok("enabled = true\nmodel = \"m\"\nendpoint = \"ftp://x\"").is_err());
+        assert!(ok("enabled = true\nmodel = \"m\"\nendpoint = \"nonsense\"").is_err());
+        assert!(ok("timeout = \"0s\"").is_err());
+        assert!(ok("timeout = \"3m\"").is_err());
+        assert!(ok("timeout = \"120s\"").is_ok());
+        assert!(ok("api_key_file = \"rel/key\"").is_err());
+        assert!(ok("auto_deny = \"high\"").is_ok());
+        assert!(ok("auto_deny = \"all\"").is_err());
+        let remote = |u: &str| {
+            ReviewLlmConfig {
+                endpoint: u.into(),
+                ..Default::default()
+            }
+            .endpoint_is_cleartext_remote()
+        };
+        assert!(!remote("http://127.0.0.1:11434/v1"));
+        assert!(!remote("http://localhost:11434/v1"));
+        assert!(!remote("http://[::1]:8000/v1"));
+        assert!(!remote("https://llm.example/v1"));
+        assert!(remote("http://llm.example/v1"));
+        assert!(remote("http://10.0.0.5:8000/v1"));
     }
 
     #[test]

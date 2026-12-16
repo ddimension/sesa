@@ -1133,6 +1133,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
         write_frame(
             &mut wr,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::Relay {
@@ -1160,6 +1161,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
         write_frame(
             &mut wr,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Cli,
                 auth: ClientAuth::AgentToken {

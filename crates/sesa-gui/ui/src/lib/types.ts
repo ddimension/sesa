@@ -435,6 +435,19 @@ export interface PickGroup {
   mapping: string;
 }
 
+/** Advisory observation about a request (ADR 0037); never approves, denies or blocks. */
+export type ReviewSeverity = 'info' | 'warn' | 'high';
+export type ReviewSource = 'rules' | 'llm';
+/** State of the local model review (R2); absent = no model review. */
+export type ReviewState = 'none' | 'running' | 'done' | 'failed';
+export interface ReviewFinding {
+  source: ReviewSource;
+  severity: ReviewSeverity;
+  /** Stable snake_case identifier (`network_exfil`, ...). */
+  code: string;
+  message: string;
+}
+
 export interface PendingApproval {
   id: Id;
   agent_name: string;
@@ -442,6 +455,10 @@ export interface PendingApproval {
   created_at: string;
   expires_at: string;
   kind: PendingKind;
+  /** Absent when nothing stood out (or the review is off). */
+  findings?: ReviewFinding[];
+  /** `running` while the local model is still reviewing (its findings follow live). */
+  review_state?: ReviewState;
 }
 
 export interface FieldDescriptor {
@@ -527,7 +544,8 @@ export type AuditKind =
   | 'config_accepted'
   | 'config_change_held'
   | 'config_change_accepted'
-  | 'config_change_rejected';
+  | 'config_change_rejected'
+  | 'review_llm';
 
 export interface AuditEvent {
   timestamp: string;
@@ -586,6 +604,7 @@ export type DaemonEvent =
   | { type: 'approval_decided_by'; request_id: Id; by: string; outcome: ApprovalOutcome }
   | { type: 'new_approval_request'; pending: PendingApproval }
   | { type: 'approval_resolved'; request_id: Id; outcome: ApprovalOutcome }
+  | { type: 'approval_updated'; pending: PendingApproval }
   | { type: 'grant_changed'; grant_id: Id; status: string }
   | { type: 'lock_state_changed'; account: string; status: string }
   | { type: 'audit'; event: AuditEvent }

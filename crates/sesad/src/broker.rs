@@ -143,6 +143,8 @@ pub struct AccessCtx {
     /// A live grant covers the request, but the item policy or the grant asks for a fresh
     /// confirmation of this use (I1, ADR 0020).
     pub confirm: Option<sesa_ipc::proto::ConfirmUseInfo>,
+    /// Host names of the item's URIs, for the request review (ADR 0037); empty = unknown.
+    pub item_hosts: Vec<String>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -245,6 +247,8 @@ struct Entry {
     token: Option<SecretString>,
     claimed: bool,
     resolved_at: Option<DateTime<Utc>>,
+    /// Text for the agent when the request was denied automatically (request review).
+    deny_reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -268,8 +272,40 @@ impl Broker {
                 token: None,
                 claimed: false,
                 resolved_at: None,
+                deny_reason: None,
             },
         );
+    }
+
+    /// Changes an open request (the local model review adds findings); returns the changed
+    /// request, or `None` when it is unknown or already decided.
+    pub(crate) fn update_open(
+        &self,
+        id: RequestId,
+        f: impl FnOnce(&mut PendingApproval),
+    ) -> Option<PendingApproval> {
+        let mut m = self.m();
+        let e = m.get_mut(&id).filter(|e| e.resolved_at.is_none())?;
+        f(&mut e.pending);
+        Some(e.pending.clone())
+    }
+
+    /// Denies an open request with a text for the agent; false if it is not open.
+    pub(crate) fn resolve_denied(&self, id: RequestId, reason: String, now: DateTime<Utc>) -> bool {
+        let mut m = self.m();
+        match m.get_mut(&id) {
+            Some(e) if e.resolved_at.is_none() => {
+                e.resolved_at = Some(now);
+                e.deny_reason = Some(reason);
+                e.tx.send_replace(Some(Outcome::Denied));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn deny_reason(&self, id: RequestId) -> Option<String> {
+        self.m().get(&id).and_then(|e| e.deny_reason.clone())
     }
 
     pub fn list(&self) -> Vec<PendingApproval> {
@@ -437,7 +473,7 @@ fn kind_agent_id(kind: &EntryKind) -> Option<AgentId> {
     }
 }
 
-fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
+pub(crate) fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
     match kind {
         EntryKind::Access { ctx, .. } => {
             ev.agent_id = Some(ctx.req.agent_id);
@@ -505,6 +541,54 @@ impl Inner {
         }
     }
 
+    /// Denies request `id` when `[review.llm] auto_deny = "high"` and a finding is high. A
+    /// denial only: a review can never approve (ADR 0037).
+    pub(crate) fn maybe_auto_deny(
+        &self,
+        id: RequestId,
+        findings: &[sesa_ipc::proto::ReviewFinding],
+    ) {
+        if !self.would_auto_deny(findings) {
+            return;
+        }
+        let Some((kind, _)) = self.broker.open_kind(id) else {
+            return;
+        };
+        let high: Vec<_> = findings
+            .iter()
+            .filter(|f| f.severity == sesa_ipc::proto::ReviewSeverity::High)
+            .cloned()
+            .collect();
+        let codes = crate::review::codes(&high);
+        if !self.broker.resolve_denied(
+            id,
+            format!("denied by request review ({codes})"),
+            self.clock.now(),
+        ) {
+            return;
+        }
+        let use_denied = match &kind {
+            EntryKind::Access { ctx, .. } => ctx.confirm.clone(),
+            _ => None,
+        };
+        let mut ev = self.ev(if use_denied.is_some() {
+            AuditKind::UseDenied
+        } else {
+            AuditKind::ApprovalDenied
+        });
+        if let Some(ci) = &use_denied {
+            ev.grant_id = Some(ci.grant_id);
+        }
+        audit_subject(&mut ev, &kind);
+        ev.approver = Some("request-review".into());
+        ev.detail = Some(format!("auto-denied by request review: {codes}"));
+        self.audit.record(ev);
+        let _ = self.events.send(Event::ApprovalResolved {
+            request_id: id,
+            outcome: ApprovalOutcome::Denied,
+        });
+    }
+
     /// Registers an access approval request and notifies approvers.
     pub fn submit_access(
         self: &Arc<Self>,
@@ -514,6 +598,59 @@ impl Inner {
     ) -> RequestId {
         let now = self.clock.now();
         let id = ctx.req.id;
+        // ssh-agent and credential-helper requests carry no agent-written reason or command
+        let findings = if ctx.ssh.is_some() || ctx.helper.is_some() {
+            Vec::new()
+        } else {
+            let env: Vec<String> = ctx
+                .req
+                .mapping
+                .entries()
+                .iter()
+                .map(|e| e.target.as_str().to_owned())
+                .collect();
+            self.review(&crate::review::ReviewInput {
+                reason: &ctx.req.reason,
+                command: ctx.req.command.as_deref(),
+                item_hosts: &ctx.item_hosts,
+                env_names: &env,
+                mode: Some(ctx.req.mode),
+            })
+        };
+        let llm_state = if ctx.ssh.is_some() || ctx.helper.is_some() {
+            sesa_ipc::proto::ReviewState::None
+        } else {
+            self.llm_state_for(&findings)
+        };
+        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+            let env: Vec<String> = ctx
+                .req
+                .mapping
+                .entries()
+                .iter()
+                .map(|e| e.target.as_str().to_owned())
+                .collect();
+            let fields = ctx
+                .req
+                .mapping
+                .entries()
+                .iter()
+                .map(|e| e.selector.to_string())
+                .collect();
+            crate::review::llm::LlmRequest::from_input(
+                agent_name,
+                &crate::review::ReviewInput {
+                    reason: &ctx.req.reason,
+                    command: ctx.req.command.as_deref(),
+                    item_hosts: &ctx.item_hosts,
+                    env_names: &env,
+                    mode: Some(ctx.req.mode),
+                },
+                vec![ctx.display.clone()],
+                fields,
+                &findings,
+            )
+        });
         let pending = PendingApproval {
             id,
             agent_name: agent_name.to_owned(),
@@ -542,15 +679,18 @@ impl Inner {
                 verify: ctx.verify.as_ref().map(|v| Box::new(v.info(why))),
                 confirm_use: ctx.confirm.clone(),
             },
+            findings: findings.clone(),
+            review_state: llm_state,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.req.agent_id);
         ev.item = Some(ctx.display.clone());
         ev.caller = Some(ctx.req.caller.summary());
         ev.detail = Some(format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             reason_text(why),
             render_note(&ctx.renders),
+            crate::review::audit_note(&findings),
             ctx.verify.as_ref().map_or_else(String::new, |v| format!(
                 "; compare only ({})",
                 v.audit_label()
@@ -573,6 +713,7 @@ impl Inner {
             pending: Box::new(pending),
         });
         self.schedule_timeout(id);
+        self.review_followup(id, &findings, llm_state, llm_req);
         id
     }
 
@@ -586,6 +727,29 @@ impl Inner {
     ) -> RequestId {
         let now = self.clock.now();
         let id = RequestId::new();
+        let findings = self.review(&crate::review::ReviewInput {
+            reason: &a.reason,
+            command: Some(&a.command),
+            item_hosts: &[],
+            env_names: &[],
+            mode: None,
+        });
+        let llm_state = self.llm_state_for(&findings);
+        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+            crate::review::llm::LlmRequest::from_input(
+                agent_name,
+                &crate::review::ReviewInput {
+                    reason: &a.reason,
+                    command: Some(&a.command),
+                    item_hosts: &[],
+                    env_names: &[],
+                    mode: None,
+                },
+                Vec::new(),
+                Vec::new(),
+                &findings,
+            )
+        });
         let pending = PendingApproval {
             id,
             agent_name: agent_name.to_owned(),
@@ -603,14 +767,17 @@ impl Inner {
                 captures: a.captures.clone(),
                 reason: a.reason.clone(),
             },
+            findings: findings.clone(),
+            review_state: llm_state,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(agent_id);
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
-            "capture_command captures={}; {}",
+            "capture_command captures={}; {}{}",
             a.captures.len(),
-            a.captures.join(",")
+            a.captures.join(","),
+            crate::review::audit_note(&findings)
         ));
         self.audit.record(ev);
         self.broker.insert(
@@ -624,6 +791,7 @@ impl Inner {
             pending: Box::new(pending),
         });
         self.schedule_timeout(id);
+        self.review_followup(id, &findings, llm_state, llm_req);
         id
     }
 
@@ -647,6 +815,40 @@ impl Inner {
     pub fn submit_pick(self: &Arc<Self>, ctx: PickCtx, agent_name: &str) -> RequestId {
         let now = self.clock.now();
         let id = ctx.id;
+        let env: Vec<String> = ctx.targets.iter().map(|t| t.target.to_string()).collect();
+        // a `uri:` request names the host the credential is for
+        let hosts: Vec<String> = ctx
+            .uri
+            .as_deref()
+            .and_then(sesa_core::uri_match::host_only)
+            .into_iter()
+            .collect();
+        let findings = self.review(&crate::review::ReviewInput {
+            reason: &ctx.reason,
+            command: ctx.command.as_deref(),
+            item_hosts: &hosts,
+            env_names: &env,
+            mode: Some(ctx.mode),
+        });
+        let llm_state = self.llm_state_for(&findings);
+        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+            crate::review::llm::LlmRequest::from_input(
+                agent_name,
+                &crate::review::ReviewInput {
+                    reason: &ctx.reason,
+                    command: ctx.command.as_deref(),
+                    item_hosts: &hosts,
+                    env_names: &env,
+                    mode: Some(ctx.mode),
+                },
+                ctx.hint.iter().map(|h| format!("(hint) {h}")).collect(),
+                ctx.targets
+                    .iter()
+                    .filter_map(|t| t.selector.as_ref().map(ToString::to_string))
+                    .collect(),
+                &findings,
+            )
+        });
         let pending = PendingApproval {
             id,
             agent_name: agent_name.to_owned(),
@@ -694,12 +896,14 @@ impl Inner {
                 not_found: ctx.not_found.clone(),
                 stale_id: ctx.stale_id,
             },
+            findings: findings.clone(),
+            review_state: llm_state,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
         ev.caller = Some(ctx.caller.summary());
         ev.detail = Some(format!(
-            "{}, targets={}{}",
+            "{}, targets={}{}{}",
             ctx.uri.as_deref().map_or_else(
                 || "item-less request".to_owned(),
                 |u| format!(
@@ -713,7 +917,8 @@ impl Inner {
                 .map(|t| t.target.as_str())
                 .collect::<Vec<_>>()
                 .join(","),
-            render_note(&ctx.renders)
+            render_note(&ctx.renders),
+            crate::review::audit_note(&findings)
         ));
         self.audit.record(ev);
         self.broker
@@ -722,6 +927,7 @@ impl Inner {
             pending: Box::new(pending),
         });
         self.schedule_timeout(id);
+        self.review_followup(id, &findings, llm_state, llm_req);
         id
     }
 
@@ -750,6 +956,50 @@ impl Inner {
                 selector: t.selector.as_ref().map(ToString::to_string),
             })
             .collect();
+        let mut env: Vec<String> = ctx
+            .parts
+            .iter()
+            .flat_map(|p| p.ctx.req.mapping.entries().iter())
+            .map(|e| e.target.as_str().to_owned())
+            .collect();
+        env.extend(pick_targets.iter().map(|t| t.target.clone()));
+        let mut hosts: Vec<String> = ctx
+            .parts
+            .iter()
+            .flat_map(|p| p.ctx.item_hosts.iter().cloned())
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        let findings = self.review(&crate::review::ReviewInput {
+            reason: &ctx.reason,
+            command: ctx.command.as_deref(),
+            item_hosts: &hosts,
+            env_names: &env,
+            mode: Some(ctx.mode),
+        });
+        let llm_state = self.llm_state_for(&findings);
+        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+            let items = ctx.parts.iter().map(|p| p.ctx.display.clone()).collect();
+            let fields = ctx
+                .parts
+                .iter()
+                .flat_map(|p| p.ctx.req.mapping.entries().iter())
+                .map(|e| e.selector.to_string())
+                .collect();
+            crate::review::llm::LlmRequest::from_input(
+                agent_name,
+                &crate::review::ReviewInput {
+                    reason: &ctx.reason,
+                    command: ctx.command.as_deref(),
+                    item_hosts: &hosts,
+                    env_names: &env,
+                    mode: Some(ctx.mode),
+                },
+                items,
+                fields,
+                &findings,
+            )
+        });
         let pending = PendingApproval {
             id,
             agent_name: agent_name.to_owned(),
@@ -771,12 +1021,14 @@ impl Inner {
                 command: ctx.command.clone(),
                 renders: ctx.renders.clone(),
             },
+            findings: findings.clone(),
+            review_state: llm_state,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
         ev.caller = Some(ctx.caller.summary());
         ev.detail = Some(format!(
-            "multi-part request, {} part(s) ({} need approval){}{}",
+            "multi-part request, {} part(s) ({} need approval){}{}{}",
             ctx.parts.len() + usize::from(ctx.pick.is_some()),
             ctx.parts.iter().filter(|p| p.covered.is_none()).count()
                 + usize::from(ctx.pick.is_some()),
@@ -791,7 +1043,8 @@ impl Inner {
                         .join(",")
                 ))
                 .unwrap_or_default(),
-            render_note(&ctx.renders)
+            render_note(&ctx.renders),
+            crate::review::audit_note(&findings)
         ));
         self.audit.record(ev);
         self.broker
@@ -800,6 +1053,7 @@ impl Inner {
             pending: Box::new(pending),
         });
         self.schedule_timeout(id);
+        self.review_followup(id, &findings, llm_state, llm_req);
         id
     }
 
@@ -844,6 +1098,8 @@ impl Inner {
                 fingerprint,
                 workload: workload.clone(),
             },
+            findings: Vec::new(),
+            review_state: Default::default(),
         };
         self.broker.insert(
             pending.clone(),
@@ -899,7 +1155,10 @@ impl Inner {
                 not_found("nobody picked a replacement before the approval timed out")
             }
             Outcome::Denied => Response::AccessDenied {
-                reason: "denied by approver".into(),
+                reason: self
+                    .broker
+                    .deny_reason(id)
+                    .unwrap_or_else(|| "denied by approver".into()),
             },
             Outcome::TimedOut => Response::AccessDenied {
                 reason: "approval timed out".into(),
@@ -1907,6 +2166,7 @@ impl Inner {
                 outside_scope,
                 verify: None,
                 confirm: None,
+                item_hosts: Vec::new(),
             });
         }
         for t in &p.targets {

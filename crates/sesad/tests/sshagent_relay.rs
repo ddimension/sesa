@@ -226,6 +226,7 @@ impl Setup {
         write_frame(
             &mut s,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::Relay {
@@ -252,6 +253,7 @@ impl Setup {
         write_frame(
             &mut s,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::SshAgent,

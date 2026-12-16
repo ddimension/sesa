@@ -119,6 +119,25 @@ impl H {
         sesad::approver::read(self.daemon.state_dir()).unwrap()
     }
 
+    /// An approver that announces no optional features (a 0.2.4 client).
+    pub async fn approver_legacy(&self) -> Client {
+        let (mut c, reply) = Client::connect_features(
+            self.daemon.socket_path(),
+            PROTOCOL_VERSION,
+            ClientKind::Cli,
+            ClientAuth::Approver {
+                secret: SecretValue::new(self.secret()),
+            },
+            None,
+            None,
+            Vec::new(),
+        )
+        .await;
+        assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
+        c.call(Request::Subscribe).await;
+        c
+    }
+
     pub async fn approver(&self) -> Client {
         let (mut c, reply) = Client::connect(
             self.daemon.socket_path(),
@@ -253,11 +272,25 @@ impl Client {
         proof: Option<Prover<'_>>,
         hints: Option<ClientHints>,
     ) -> (Self, HelloReply) {
+        Self::connect_features(sock, version, kind, auth, proof, hints, client_features()).await
+    }
+
+    /// Like `connect_full_kind` with an explicit feature list (empty = a 0.2.4 client).
+    pub async fn connect_features(
+        sock: &std::path::Path,
+        version: u32,
+        kind: ClientKind,
+        auth: ClientAuth,
+        proof: Option<Prover<'_>>,
+        hints: Option<ClientHints>,
+        features: Vec<String>,
+    ) -> (Self, HelloReply) {
         let s = UnixStream::connect(sock).await.unwrap();
         let (mut rd, mut wr) = s.into_split();
         write_frame(
             &mut wr,
             &ClientHello {
+                features,
                 version,
                 client: kind,
                 auth,

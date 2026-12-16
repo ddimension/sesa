@@ -44,6 +44,8 @@ pub struct Conn {
     pub remote: Option<Arc<crate::remote_approver::RemoteApprover>>,
     pub caller: CallerContext,
     pub out: mpsc::UnboundedSender<ServerMessage>,
+    /// Optional protocol features the client announced in its hello.
+    pub features: Vec<String>,
 }
 
 /// Creates the socket (dir 0700, socket 0600). A stale socket is removed only if nobody answers.
@@ -752,6 +754,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         remote,
         caller,
         out: out_tx,
+        features: hello.features.clone(),
     });
     let mut tasks = JoinSet::new();
     loop {
@@ -794,6 +797,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
                 remote: conn.remote.clone(),
                 caller,
                 out: conn.out.clone(),
+                features: conn.features.clone(),
             })
         } else {
             conn.clone()

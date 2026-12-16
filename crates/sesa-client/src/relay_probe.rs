@@ -69,6 +69,7 @@ pub async fn probe(forward: &Path, key: &AgentKey, identity: (String, String, St
         write_frame(
             &mut s,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::Relay {

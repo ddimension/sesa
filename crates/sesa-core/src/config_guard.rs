@@ -92,6 +92,11 @@ pub const GUARDED_KEYS: &[&str] = &[
     "relay.jobs_vault_socket",
     "relay.jobs_socket_group",
     "relay.jobs_socket_mode",
+    "review.rules",
+    "review.llm.enabled",
+    "review.llm.auto_deny",
+    "review.llm.endpoint",
+    "review.llm.api_key_file",
     "hub.gateway",
     "hub.desktop",
     "hub.approver",
@@ -166,6 +171,10 @@ pub struct GuardedSettings {
     pub quick_unlock: QuickUnlockConfig,
     pub lock: LockConfig,
     pub mirror_enabled: bool,
+    /// `[review] rules` (ADR 0037).
+    pub review_rules: bool,
+    /// `[review.llm]` (ADR 0037, R2).
+    pub review_llm: crate::config::ReviewLlmConfig,
     pub send: SendConfig,
     pub ssh_agent: SshAgentConfig,
     pub vault_api: VaultApiConfig,
@@ -206,6 +215,8 @@ impl GuardedSettings {
             quick_unlock: c.quick_unlock.clone(),
             lock: c.lock.clone(),
             mirror_enabled: c.mirror.enabled,
+            review_rules: c.review.rules,
+            review_llm: c.review.llm.clone(),
             send: c.send.clone(),
             ssh_agent: c.ssh_agent.clone(),
             vault_api: c.vault_api.clone(),
@@ -764,6 +775,56 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &mut c.mirror.enabled,
         cmp_protective_off,
         show_bool,
+    );
+
+    // advisory request review (ADR 0037): turning the rules off hides findings
+    hold(
+        out,
+        "review.rules",
+        &a.review_rules,
+        &mut c.review.rules,
+        cmp_protective_off,
+        show_bool,
+    );
+    // local model review (ADR 0037, R2): switching it off or the auto-deny down hides protection;
+    // a new endpoint or key file sends the request metadata somewhere else
+    // while enabled any change is held; turning it on together with another endpoint or key
+    // file is held too unless the endpoint is this machine
+    let llm_on = a.review_llm.enabled;
+    let llm_moves = c.review.llm.enabled && !c.review.llm.endpoint_is_loopback();
+    hold(
+        out,
+        "review.llm.enabled",
+        &a.review_llm.enabled,
+        &mut c.review.llm.enabled,
+        cmp_protective_off,
+        show_bool,
+    );
+    hold(
+        out,
+        "review.llm.auto_deny",
+        &a.review_llm.auto_deny,
+        &mut c.review.llm.auto_deny,
+        |a, r| {
+            *a == crate::config::ReviewAutoDeny::High && *r == crate::config::ReviewAutoDeny::Off
+        },
+        |v| format!("{v:?}").to_lowercase(),
+    );
+    hold(
+        out,
+        "review.llm.endpoint",
+        &a.review_llm.endpoint,
+        &mut c.review.llm.endpoint,
+        |a, r| (llm_on || llm_moves) && a != r,
+        show_str,
+    );
+    hold(
+        out,
+        "review.llm.api_key_file",
+        &a.review_llm.api_key_file,
+        &mut c.review.llm.api_key_file,
+        |a, r| (llm_on || llm_moves) && a != r,
+        show_path,
     );
 
     // send
@@ -2051,6 +2112,83 @@ mod tests {
         let (eff, w) = guard(&off, &cfg("[hub]\ndesktop = true\n"));
         assert!(w.is_empty() && eff.hub_desktop());
         let (_, w) = guard(&acc, &cfg("[hub]\ndesktop = true\n"));
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn review_llm_guards() {
+        let on = "[review.llm]\nenabled = true\nmodel = \"m\"\nauto_deny = \"high\"\n";
+        let acc = GuardedSettings::from_config(&cfg(on));
+        // switching off, lowering the auto-deny, a new endpoint or key file: held
+        let (eff, w) = guard(
+            &acc,
+            &cfg("[review.llm]\nmodel = \"m\"\nauto_deny = \"high\"\n"),
+        );
+        assert_eq!(keys(&w), ["review.llm.enabled"]);
+        assert!(eff.review.llm.enabled);
+        let (eff, w) = guard(&acc, &cfg("[review.llm]\nenabled = true\nmodel = \"m\"\n"));
+        assert_eq!(keys(&w), ["review.llm.auto_deny"]);
+        assert_eq!(
+            eff.review.llm.auto_deny,
+            crate::config::ReviewAutoDeny::High
+        );
+        let (eff, w) = guard(
+            &acc,
+            &cfg(&format!(
+                "{on}endpoint = \"http://10.0.0.5:11434/v1\"\napi_key_file = \"/k\"\n"
+            )),
+        );
+        assert_eq!(keys(&w), ["review.llm.endpoint", "review.llm.api_key_file"]);
+        assert_eq!(eff.review.llm.endpoint, "http://127.0.0.1:11434/v1");
+        assert_eq!(eff.review.llm.api_key_file, None);
+        // model and timeout are free
+        let (_, w) = guard(&acc, &cfg(&on.replace("\"m\"", "\"other\"")));
+        assert!(w.is_empty());
+        // turning it on is not held with a loopback endpoint (default or explicit)...
+        let off = GuardedSettings::from_config(&Config::default());
+        let (eff, w) = guard(&off, &cfg(on));
+        assert!(w.is_empty() && eff.review.llm.enabled);
+        let (_, w) = guard(
+            &off,
+            &cfg(&format!(
+                "{on}endpoint = \"http://localhost:8080/v1\"\napi_key_file = \"/k\"\n"
+            )),
+        );
+        assert!(w.is_empty());
+        // ...but turning it on while pointing it elsewhere is
+        let (eff, w) = guard(
+            &off,
+            &cfg(&format!(
+                "{on}endpoint = \"https://llm.example/v1\"\napi_key_file = \"/k\"\n"
+            )),
+        );
+        assert_eq!(keys(&w), ["review.llm.endpoint", "review.llm.api_key_file"]);
+        assert_eq!(eff.review.llm.endpoint, "http://127.0.0.1:11434/v1");
+        assert_eq!(eff.review.llm.api_key_file, None);
+        assert!(eff.review.llm.enabled);
+        // an endpoint that is already accepted stays unheld when nothing changes
+        let moved = GuardedSettings::from_config(&cfg(&format!(
+            "{on}endpoint = \"https://llm.example/v1\"\n"
+        )));
+        let (_, w) = guard(
+            &moved,
+            &cfg(&format!("{on}endpoint = \"https://llm.example/v1\"\n")),
+        );
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn review_rules_off_is_held() {
+        let acc = GuardedSettings::from_config(&cfg(""));
+        assert!(acc.review_rules);
+        let (eff, w) = guard(&acc, &cfg("[review]\nrules = false\n"));
+        assert_eq!(keys(&w), ["review.rules"]);
+        assert!(eff.review.rules);
+        // turning it on or keeping it is not a weakening
+        let off = GuardedSettings::from_config(&cfg("[review]\nrules = false\n"));
+        let (eff, w) = guard(&off, &cfg(""));
+        assert!(w.is_empty() && eff.review.rules);
+        let (_, w) = guard(&acc, &cfg("[review]\nrules = true\n"));
         assert!(w.is_empty());
     }
 }

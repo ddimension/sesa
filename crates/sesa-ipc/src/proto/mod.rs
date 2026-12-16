@@ -217,6 +217,19 @@ pub struct ClientHello {
     /// trusted on their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hints: Option<ClientHints>,
+    /// Optional protocol features the client understands (additive; older clients omit the
+    /// list). The daemon sends an event that older clients cannot decode only to connections
+    /// that announced its feature, see [`FEATURE_APPROVAL_UPDATED`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+}
+
+/// Feature: the client understands [`Event::ApprovalUpdated`] (ADR 0037, R2).
+pub const FEATURE_APPROVAL_UPDATED: &str = "approval_updated";
+
+/// Features announced by this build of the client library.
+pub fn client_features() -> Vec<String> {
+    vec![FEATURE_APPROVAL_UPDATED.to_owned()]
 }
 
 /// Reported by the client in its hello.
@@ -1494,6 +1507,57 @@ pub struct TargetHint {
     pub selector: Option<String>,
 }
 
+/// Who produced a [`ReviewFinding`] (ADR 0037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSource {
+    /// Deterministic local rules.
+    Rules,
+    /// A local language model (ADR 0037, package R2).
+    Llm,
+}
+
+/// State of the asynchronous review by a local language model (ADR 0037, package R2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    /// No model review for this request (disabled, or a kind that is not reviewed).
+    #[default]
+    None,
+    /// The model is still reviewing; its findings follow in an `approval_updated` event.
+    Running,
+    /// The model answered; its findings (if any) are in `findings`.
+    Done,
+    /// The model review failed (the failure is also listed as an info finding).
+    Failed,
+}
+
+impl ReviewState {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// How much attention a [`ReviewFinding`] deserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSeverity {
+    Info,
+    Warn,
+    High,
+}
+
+/// An advisory observation about an approval request (ADR 0037). Findings never approve, deny
+/// or block anything; `message` may quote a short sanitized excerpt of agent-controlled text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewFinding {
+    pub source: ReviewSource,
+    pub severity: ReviewSeverity,
+    /// Stable snake_case identifier of the check (`network_exfil`, `encoding`, ...).
+    pub code: String,
+    pub message: String,
+}
+
 /// A request awaiting a decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingApproval {
@@ -1503,6 +1567,12 @@ pub struct PendingApproval {
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub kind: PendingKind,
+    /// Advisory review findings (ADR 0037); empty when nothing stood out or review is off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<ReviewFinding>,
+    /// State of the local model review (`none` is omitted).
+    #[serde(default, skip_serializing_if = "ReviewState::is_none")]
+    pub review_state: ReviewState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2818,6 +2888,12 @@ pub enum Event {
         request_id: RequestId,
         outcome: ApprovalOutcome,
     },
+    /// An open request changed: the local model review finished and added findings
+    /// (ADR 0037, R2). Only sent while `[review.llm]` is enabled; approvers replace the
+    /// request with the same id. Older peers do not know this event.
+    ApprovalUpdated {
+        pending: Box<PendingApproval>,
+    },
     GrantChanged {
         grant_id: GrantId,
         status: GrantStatus,
@@ -2857,13 +2933,27 @@ pub enum Event {
     HubState {
         target: HubTargetInfo,
     },
+    /// An event type this build does not know (a newer daemon). Clients ignore it.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Event {
+    /// Whether a connection that announced `features` may receive this event. Events that
+    /// older clients cannot decode are held back from them (also when wrapped in `Hub`).
+    pub fn wanted_by(&self, features: &[String]) -> bool {
+        match self {
+            Self::ApprovalUpdated { .. } => features.iter().any(|f| f == FEATURE_APPROVAL_UPDATED),
+            Self::Hub { event, .. } => event.wanted_by(features),
+            _ => true,
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::NewApprovalRequest { .. } => "new_approval_request",
             Self::ApprovalResolved { .. } => "approval_resolved",
+            Self::ApprovalUpdated { .. } => "approval_updated",
             Self::GrantChanged { .. } => "grant_changed",
             Self::LockStateChanged { .. } => "lock_state_changed",
             Self::Audit { .. } => "audit",
@@ -2873,6 +2963,7 @@ impl Event {
             Self::ApprovalDecidedBy { .. } => "approval_decided_by",
             Self::Hub { .. } => "hub",
             Self::HubState { .. } => "hub_state",
+            Self::Unknown => "unknown",
         }
     }
 }

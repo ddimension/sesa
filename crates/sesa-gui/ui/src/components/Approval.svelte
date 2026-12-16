@@ -26,6 +26,7 @@
   import MappingEditor from './MappingEditor.svelte';
   import SendRequest from './SendRequest.svelte';
   import SendResultDialog from './SendResultDialog.svelte';
+  import Findings from './Findings.svelte';
   import { initSendEdit, sendProblems, toDecision, type SendEdit } from '../lib/send';
   import type { SendResult } from '../lib/types';
 
@@ -967,6 +968,7 @@
       {#if widenable && hostChoice === 'any'}
         <p class="notice forwarded" role="alert"><strong>Any host:</strong> callers on every host, local and remote, will match this approval.</p>
       {/if}
+      <Findings findings={current?.findings} state={current?.review_state} />
       {#if error}<p class="banner error" role="alert">{error}</p>{/if}
       <div class="btns">
         <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus={!useConf}>{useConf ? 'Deny (Esc)' : 'Deny (Enter / Esc)'}</button>

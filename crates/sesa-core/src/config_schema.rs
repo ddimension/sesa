@@ -155,6 +155,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "Write grants into the vault items as custom fields.",
     },
     SectionInfo {
+        id: "review",
+        title: "Request review",
+        help: "Advisory findings on approval requests (never a decision).",
+    },
+    SectionInfo {
         id: "inbox",
         title: "Inbox",
         help: "Agent-created secrets wait in a vault folder until you place them.",
@@ -401,6 +406,24 @@ fn k_shared_grant() -> SettingKind {
         min: 1,
         max: crate::config::MAX_SHARED_MAX_GRANT_SECS,
         allow_once: true,
+    }
+}
+fn k_llm_timeout() -> SettingKind {
+    SettingKind::Duration {
+        min: *crate::config::REVIEW_LLM_TIMEOUT_BOUNDS.start(),
+        max: *crate::config::REVIEW_LLM_TIMEOUT_BOUNDS.end(),
+        allow_once: false,
+    }
+}
+fn k_auto_deny() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("off", "findings are advisory only"),
+            (
+                "high",
+                "deny the request automatically when any finding has severity high",
+            ),
+        ]),
     }
 }
 fn k_on_revoke() -> SettingKind {
@@ -728,6 +751,44 @@ const DEFS: &[Def] = &[
         "Minimum time between last_access / last_renew writes.",
     )
     .null("agent renew interval"),
+    // review
+    def(
+        "review.rules",
+        k_bool,
+        "Check approval requests with deterministic rules and show advisory findings (never decides).",
+    ),
+    def(
+        "review.llm.enabled",
+        k_bool,
+        "Also ask a local language model to review approval requests (metadata only, advisory).",
+    ),
+    def(
+        "review.llm.endpoint",
+        k_text,
+        "Base URL of an OpenAI-compatible API (Ollama, vLLM, llama.cpp server); sesad posts to <endpoint>/chat/completions.",
+    ),
+    def(
+        "review.llm.model",
+        k_text,
+        "Model name sent to the endpoint (required when enabled).",
+    )
+    .null("none"),
+    def(
+        "review.llm.timeout",
+        k_llm_timeout,
+        "How long to wait for the model (1s to 2m); the request is shown without waiting.",
+    ),
+    def(
+        "review.llm.api_key_file",
+        k_path,
+        "File with a bearer token for the endpoint (mode 0600 or 0400, owned by you).",
+    )
+    .null("no token"),
+    def(
+        "review.llm.auto_deny",
+        k_auto_deny,
+        "off: findings are advisory only; high: deny a request automatically when any finding is high.",
+    ),
     // inbox
     def(
         "inbox.account",

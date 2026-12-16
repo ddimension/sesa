@@ -20,6 +20,8 @@ SSH keys stored in Vaultwarden can be used through an optional ssh-agent served 
 
 An agent can check whether a deployed value still matches the vault without seeing it (`sesa verify`, MCP `verify_secret`: only match / no match, [ADR 0019](docs/adr/0019-verify-and-secret-ids.md)); items carry a stable `secret_id` the agent can remember, and an item that is not found makes the user pick it.
 
+The approval also shows advisory findings from deterministic local rules (a command that uploads data, dumps the environment, contacts a host that is not one of the item's hosts, re-encodes or writes output, missing reason); they never decide anything and can be switched off with `[review] rules = false` (guarded); an optional local language model (`[review.llm]`, for example Ollama, off by default, metadata only, advisory, optional auto-deny of `high` findings) can add its own findings, see [ADR 0037](docs/adr/0037-request-review.md).
+
 An agent can share a granted secret with a third party through a Bitwarden Send (`sesa share`, MCP `share_via_send`): off by default (`[send] allowed`), always a fresh approval, the value never passes the agent, see [ADR 0015](docs/adr/0015-share-via-send.md).
 
 ## Quick start

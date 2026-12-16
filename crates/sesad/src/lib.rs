@@ -36,6 +36,7 @@ pub mod relay;
 mod relay_trust;
 pub mod remote_approver;
 pub mod reserved;
+pub mod review;
 pub mod scope;
 pub mod secrets;
 pub mod send;
@@ -219,6 +220,8 @@ pub struct Inner {
     pub(crate) activity: activity::Activity,
     /// Callers in local containers: detection and the inspect cache (ADR 0031).
     pub(crate) containers: container::Containers,
+    /// Local model review of requests: concurrency limit (ADR 0037, R2).
+    pub(crate) llm: review::llm::LlmState,
 }
 
 impl Inner {
@@ -258,6 +261,11 @@ impl Inner {
         let cfg = Arc::new(cfg);
         *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         inner.announce_presence_mode();
+        if cfg.review.llm.enabled && cfg.review.llm.endpoint_is_cleartext_remote() {
+            tracing::warn!(
+                "[review.llm] endpoint is plain http to a host that is not loopback: request metadata (reason, command, item names) crosses the network unencrypted; use https or a local endpoint"
+            );
+        }
         let rec = inner
             .accounts
             .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
@@ -378,6 +386,7 @@ impl Daemon {
             started_at,
             activity: activity::Activity::default(),
             containers: container::Containers::new(opts.container_proc_root),
+            llm: review::llm::LlmState::default(),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![

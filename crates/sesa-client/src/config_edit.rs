@@ -551,25 +551,60 @@ fn item_at<'a>(root: &'a Table, key: &str) -> Option<&'a Item> {
     }
 }
 
-/// The table of a key's section (`policy` for `policy.allow_reveal`), created when `create`.
+/// The table of a key's section (`policy` for `policy.allow_reveal`, `review.llm` for
+/// `review.llm.model`), created when `create`.
 fn section_of<'a>(
     doc: &'a mut DocumentMut,
     section: &str,
     create: bool,
 ) -> Result<Option<&'a mut dyn TableLike>, String> {
-    let root = doc.as_table_mut();
-    if !root.contains_key(section) {
+    let path: Vec<&str> = section.split('.').collect();
+    table_at(doc.as_table_mut(), &path, create, section)
+}
+
+fn table_at<'a>(
+    t: &'a mut dyn TableLike,
+    path: &[&str],
+    create: bool,
+    whole: &str,
+) -> Result<Option<&'a mut dyn TableLike>, String> {
+    let Some((first, rest)) = path.split_first() else {
+        return Ok(Some(t));
+    };
+    if !t.contains_key(first) {
         if !create {
             return Ok(None);
         }
-        let mut t = Table::new();
-        t.set_implicit(false);
-        root.insert(section, Item::Table(t));
+        let mut n = Table::new();
+        // a parent that only holds a sub-table is written as `[review.llm]` alone
+        n.set_implicit(!rest.is_empty());
+        t.insert(first, Item::Table(n));
     }
-    root.get_mut(section)
+    let next = t
+        .get_mut(first)
         .and_then(Item::as_table_like_mut)
-        .map(Some)
-        .ok_or_else(|| format!("`{section}` in the config file is not a table"))
+        .ok_or_else(|| format!("`{whole}` in the config file is not a table"))?;
+    table_at(next, rest, create, whole)
+}
+
+/// Removes the (nested) section tables that became empty and carry no comment.
+fn prune_sections(doc: &mut DocumentMut, section: &str) {
+    let path: Vec<&str> = section.split('.').collect();
+    for depth in (1..=path.len()).rev() {
+        let Ok(Some(parent)) = table_at(doc.as_table_mut(), &path[..depth - 1], false, section)
+        else {
+            return;
+        };
+        let child = path[depth - 1];
+        let empty = parent
+            .get(child)
+            .and_then(Item::as_table_like)
+            .is_some_and(|t| t.is_empty());
+        if !empty || has_comment(parent.get(child)) {
+            return;
+        }
+        parent.remove(child);
+    }
 }
 
 fn str_array(v: &Value) -> Array {
@@ -621,7 +656,7 @@ pub(crate) fn set_key(
 ) -> Result<(), String> {
     let (section, name) = spec
         .key
-        .split_once('.')
+        .rsplit_once('.')
         .map_or((None, spec.key.as_str()), |(s, n)| (Some(s), n));
     let is_empty_list = matches!(spec.kind, SettingKind::Tables { .. })
         && v.and_then(Value::as_array).is_some_and(Vec::is_empty);
@@ -641,8 +676,8 @@ pub(crate) fn set_key(
                     t.remove(name);
                     let empty = t.is_empty();
                     let keep = sec == "relay" && relay_keys;
-                    if empty && !keep && !has_comment(doc.as_table().get(sec)) {
-                        doc.as_table_mut().remove(sec);
+                    if empty && !keep {
+                        prune_sections(doc, sec);
                     }
                 }
             }
@@ -1158,7 +1193,13 @@ mod tests {
         for spec in &sch.settings {
             let (_d, mut c) = file(BASE);
             let example = schema::example_value(spec);
-            c.apply_settings(&[set(&spec.key, example.clone())])
+            // enabling the model review needs a model (validated together)
+            let needs_model = spec.key == "review.llm.enabled";
+            let mut changes = vec![set(&spec.key, example.clone())];
+            if needs_model {
+                changes.push(set("review.llm.model", json!("m")));
+            }
+            c.apply_settings(&changes)
                 .unwrap_or_else(|e| panic!("{}: {e:?}", spec.key));
             let cfg = Config::load(&c.path).unwrap_or_else(|e| panic!("{}: {e}", spec.key));
             let snap = ConfigFile::load(&c.path).unwrap().get_settings();
@@ -1187,7 +1228,11 @@ mod tests {
             }
             drop(cfg);
             // and back to the default
-            c.apply_settings(&[unset(&spec.key)]).unwrap();
+            let mut unsets = vec![unset(&spec.key)];
+            if needs_model {
+                unsets.push(unset("review.llm.model"));
+            }
+            c.apply_settings(&unsets).unwrap();
             let snap = ConfigFile::load(&c.path).unwrap().get_settings();
             assert!(!snap.set.contains(&spec.key), "{} still set", spec.key);
             assert_eq!(&snap.values[&spec.key], &spec.default, "{}", spec.key);

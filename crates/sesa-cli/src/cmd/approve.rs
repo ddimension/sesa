@@ -867,7 +867,50 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             o.push_str(&format!("\n[a] approve all   [d] deny (default){pick_key}   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n"));
         }
     }
+    // Advisory review findings go right above the key line.
+    let block = findings_block(&p.findings, p.review_state);
+    if !block.is_empty() {
+        let at = o.rfind("\n\n[").map_or(o.len(), |i| i + 1);
+        o.insert_str(at, &block);
+    }
     o
+}
+
+/// One line per review finding (`! high network_exfil: ...`) under a heading; empty without
+/// findings. Advisory only (ADR 0037); the text is sanitized again for the terminal.
+pub fn findings_block(
+    findings: &[sesa_client::proto::ReviewFinding],
+    state: sesa_client::proto::ReviewState,
+) -> String {
+    let running = state == sesa_client::proto::ReviewState::Running;
+    if findings.is_empty() && !running {
+        return String::new();
+    }
+    let mut o = String::from("Review (advisory, never decides):\n");
+    for f in findings {
+        o.push_str(&format!("  {}\n", finding_line(f)));
+    }
+    if running {
+        // The prompt does not redraw: findings of the model that arrive later show up when
+        // the request is shown again (`sesa pending`, or the next `sesa approve`).
+        o.push_str("  local model reviewing... (its findings may follow; see `sesa pending`)\n");
+    }
+    o
+}
+
+/// `! high network_exfil: message` (`[llm]` marks a finding of the language model).
+pub fn finding_line(f: &sesa_client::proto::ReviewFinding) -> String {
+    use sesa_client::proto::{ReviewSeverity, ReviewSource};
+    let sev = match f.severity {
+        ReviewSeverity::High => "high",
+        ReviewSeverity::Warn => "warn",
+        ReviewSeverity::Info => "info",
+    };
+    let src = match f.source {
+        ReviewSource::Rules => "",
+        ReviewSource::Llm => " [llm]",
+    };
+    format!("! {sev} {}{src}: {}", clean(&f.code), clean(&f.message))
 }
 
 /// `Renders:  N file(s): names` (template names only), empty without renders.
@@ -1786,6 +1829,12 @@ fn absorb(
         Event::NewApprovalRequest { pending } if seen.insert(pending.id) => {
             queue.push_back(*pending)
         }
+        // the local model review finished: queued requests carry its findings
+        Event::ApprovalUpdated { pending } => {
+            if let Some(q) = queue.iter_mut().find(|q| q.id == pending.id) {
+                *q = *pending;
+            }
+        }
         Event::ApprovalResolved { request_id, .. } => {
             done.insert(request_id);
         }
@@ -1825,6 +1874,11 @@ pub async fn run(ctx: &Ctx) -> Res<u8> {
         if done.contains(&p.id) {
             continue;
         }
+        // show the latest findings (the local model may have answered while it was queued)
+        let p = match c.list_pending().await {
+            Ok(l) => l.into_iter().find(|x| x.id == p.id).unwrap_or(p),
+            Err(_) => p,
+        };
         if let Flow::Quit = decide_one(&c, p).await? {
             return Ok(EXIT_OK);
         }
@@ -1875,6 +1929,8 @@ mod tests {
                 verify: None,
                 confirm_use: None,
             },
+            findings: Vec::new(),
+            review_state: Default::default(),
         }
     }
 
@@ -2145,6 +2201,50 @@ mod tests {
             assert!(s.contains(want), "missing `{want}` in\n{s}");
         }
         assert!(!s.contains('\x1b'));
+    }
+
+    #[test]
+    fn review_findings_are_listed_above_the_keys() {
+        use sesa_client::proto::{ReviewFinding, ReviewSeverity, ReviewSource};
+        let mut p = pending("r");
+        let plain = render_request(&p, &state(), None);
+        assert!(!plain.contains("Review"), "{plain}");
+        p.findings = vec![
+            ReviewFinding {
+                source: ReviewSource::Rules,
+                severity: ReviewSeverity::High,
+                code: "network_exfil".into(),
+                message: "curl can send data\x1b[2J".into(),
+            },
+            ReviewFinding {
+                source: ReviewSource::Llm,
+                severity: ReviewSeverity::Info,
+                code: "x".into(),
+                message: "m".into(),
+            },
+        ];
+        let s = render_request(&p, &state(), None);
+        let review = s.find("Review (advisory").expect("block");
+        let keys = s.find("[a] approve").expect("keys");
+        assert!(review < keys, "{s}");
+        assert!(
+            s.contains("! high network_exfil: curl can send data?[2J"),
+            "{s}"
+        );
+        assert!(s.contains("! info x [llm]: m"), "{s}");
+        assert!(!s.contains('\x1b'));
+    }
+
+    #[test]
+    fn running_model_review_is_announced() {
+        use sesa_client::proto::ReviewState;
+        let mut p = pending("r");
+        p.review_state = ReviewState::Running;
+        let s = render_request(&p, &state(), None);
+        assert!(s.contains("Review (advisory"), "{s}");
+        assert!(s.contains("local model reviewing..."), "{s}");
+        p.review_state = ReviewState::Done;
+        assert!(!render_request(&p, &state(), None).contains("Review"));
     }
 
     #[test]

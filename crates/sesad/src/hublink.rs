@@ -1018,6 +1018,7 @@ async fn session(
     })?;
     let (mut rd, mut wr) = stream.into_split();
     let hello = ClientHello {
+        features: sesa_ipc::proto::client_features(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
         auth: ClientAuth::RemoteApprover {

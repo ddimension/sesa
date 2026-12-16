@@ -350,6 +350,7 @@ impl Inner {
                         ..vctx
                     })),
                     confirm,
+                    item_hosts: Vec::new(),
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {

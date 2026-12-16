@@ -324,6 +324,7 @@ async fn closed_connection_is_reported() {
         // dropped: connection closes
     });
     let hello = ClientHello {
+        features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
         auth: sesa_client::proto::ClientAuth::Pairing {
@@ -337,6 +338,7 @@ async fn closed_connection_is_reported() {
     let missing = Client::connect(
         &dir.path().join("none"),
         ClientHello {
+            features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
             auth: sesa_client::proto::ClientAuth::Pairing {

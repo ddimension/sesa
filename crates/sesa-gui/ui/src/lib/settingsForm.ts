@@ -17,8 +17,10 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 
 /** `policy.max_grant_secs` -> `Max grant`. */
 export function labelOf(spec: SettingSchema): string {
-  const last = spec.key.split('.').pop() ?? spec.key;
-  const words = last.replace(/_secs$/, '').replace(/_/g, ' ').trim();
+  // keys below a sub-table (`review.llm.model`) keep the sub-table in the label
+  const parts = spec.key.split('.');
+  const last = (parts.length > 2 ? parts.slice(1) : parts.slice(-1)).join(' ');
+  const words = last.replace(/_secs$/, '').replace(/_/g, ' ').replace(/^llm\b/, 'LLM').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

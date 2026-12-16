@@ -770,6 +770,9 @@ pub enum AuditKind {
     /// A connection from a container with another uid than the daemon's was dropped (detail:
     /// container id, uid, how to fix it; ADR 0031).
     ContainerUidRejected,
+    /// The local model review of a request finished (ADR 0037, R2; detail: `review_llm=<codes>`
+    /// or `review_llm=failed:<reason>`, never messages or the prompt).
+    ReviewLlm,
 }
 
 /// Audit log entry. Never contains secret values.

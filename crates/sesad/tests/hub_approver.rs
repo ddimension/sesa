@@ -218,6 +218,7 @@ async fn raw_hello(
     write_frame(
         &mut wr,
         &ClientHello {
+            features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
             auth,

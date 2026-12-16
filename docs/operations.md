@@ -295,11 +295,31 @@ The daemon keeps an in-memory cache of each unlocked account. How it follows the
 
 `timeout_secs` of `0` or below is refused. The daemon sends both effective values (after the guard) in the hello reply to MCP clients (`ServerHello.mcp_exec`, additive field); `sesa mcp` shows them in the `run_with_secrets` schema (`maximum`) and description ("default 120, max 900 on this machine") and falls back to 120/900 with an older daemon. The values are read when the MCP server connects to the daemon; a changed setting reaches a running MCP server when it reconnects (agent restart or daemon restart). Both keys are editable with `sesa config set mcp.max_exec_timeout 1h` and in the GUI Settings page.
 
+## Review by a local model (R2, [ADR 0037](adr/0037-request-review.md))
+Optional second opinion on approval requests: the daemon asks a local OpenAI-compatible model whether the reason fits the command and the requested data, and shows its answer as advisory findings ("source: local model") next to the rule findings. Off by default.
+
+1. Run a local model server, for example Ollama: `ollama pull qwen2.5:7b` (any instruct model that can answer in JSON; small models make more mistakes).
+2. Enable it in `config.toml` and reload (`sesa daemon reload`):
+   ```toml
+   [review.llm]
+   enabled = true
+   model = "qwen2.5:7b"
+   # endpoint = "http://127.0.0.1:11434/v1"   # default (Ollama); vLLM and llama.cpp server use /v1 as well
+   # timeout = "20s"                          # 1s..120s
+   # api_key_file = "/home/me/.config/sesa/llm-key"  # bearer token, 0600/0400, owned by you
+   # auto_deny = "high"                       # optional, see below
+   ```
+   Or with the CLI, model first (enabling without a model is refused): `sesa config set review.llm.model qwen2.5:7b`, then `sesa config set review.llm.enabled true`.
+3. A request is shown at once with "Local model is reviewing..." (GUI) or `[local model reviewing]` (`sesa pending`); the findings arrive in the GUI window and on the Approvals page without reloading. A failed review (timeout, connection, HTTP error, unusable answer) shows the info finding `llm_review_failed` with the reason. The audit log has `review_llm` events with finding codes only.
+- **What is sent:** agent name, reason, command, item name, item hosts, requested field names and variable names, access mode, rule finding codes. Never values, notes, TOTP or attachments. Keep the endpoint on the machine (loopback) or use https; the daemon warns about plain http to another host. It does not follow redirects and ignores proxy variables.
+- **`auto_deny = "high"`:** a request is denied automatically (`denied by request review (<codes>)`, audit approver `request-review`) when any finding of the rules or the model has severity high. It never approves anything. Use it only if you accept that a false `high` finding blocks a request; setting it back to `off` and changing `endpoint` / `api_key_file` (and enabling with a non-loopback endpoint) need a confirmation (guard).
+- **Mixed versions:** the update arrives as the event `approval_updated`, sent only to clients that announced the feature in their hello; older clients (0.2.4) are not disconnected, they just do not get the update and show the state at render time.
+
 ## Guarded configuration changes (S1b)
 
 `sesad` holds changes of `config.toml` that make a security setting weaker until an approver confirms them ([ADR 0024](adr/0024-guarded-configuration-changes.md)); stricter changes and unrelated settings apply on SIGHUP as before. The accepted values are kept in `<state dir>/config-accepted.toml` (0600, written by the daemon; do not edit it).
 
-- **What is guarded:** the weakening direction of `[policy]`, `[approver]`, `[quick_unlock]`, `[lock]`, `[mirror] enabled`, `[send]`, `[ssh_agent]`, `[credential_helpers]`, `[limits]`, `[mcp] max_exec_timeout`, `[relay]`, `[ssh_forward]`, the URL, SSO flag and account data of existing servers and accounts, and `[paths]`. The list is in the ADR; `docs/examples/config.toml` marks the settings.
+- **What is guarded:** the weakening direction of `[policy]`, `[approver]`, `[quick_unlock]`, `[lock]`, `[mirror] enabled`, `[review] rules`, `[review.llm]` (switching it off, `auto_deny` high -> off, a changed `endpoint` or `api_key_file` while enabled, or enabling with a non-loopback endpoint), `[send]`, `[ssh_agent]`, `[credential_helpers]`, `[limits]`, `[mcp] max_exec_timeout`, `[relay]`, `[ssh_forward]`, the URL, SSO flag and account data of existing servers and accounts, and `[paths]`. The list is in the ADR; `docs/examples/config.toml` marks the settings.
 - **Seeing it:** the GUI shows a banner "Configuration change waiting for confirmation" on every page, a card with the accepted and requested values on the Status page, an OS notification and a tray badge. `sesa status` warns, `sesa config pending` prints the table, the daemon log has a `weakens guarded settings` warning and the audit log `config_change_held`. After `sesa daemon reload` (SIGHUP) check `sesa config pending`.
 - **Deciding:** GUI buttons Accept (second click confirms) / Reject, or `sesa config accept [--yes]` / `sesa config reject` (presence session, ADR 0023). A reject dismisses the change until the file changes again. If the file changed after the daemon recorded the change, accept answers `conflict`: reload and decide again.
 - **First start and upgrades:** on the first start (no snapshot, no `sesa.db`, no `approver.key`) the file is accepted as it is. After an upgrade from a version without the guard there is no snapshot: the defaults are the baseline, so settings that are weaker than the defaults (for example `cli_presence = "off"` or `allow_reveal = true`) are held at the first start and need one confirmation in the GUI.

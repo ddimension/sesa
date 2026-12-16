@@ -350,6 +350,8 @@ impl Inner {
                 url_to_agent: cfg.send.url_to_agent,
                 outside_scope: ctx.outside_scope,
             },
+            findings: Vec::new(),
+            review_state: Default::default(),
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);

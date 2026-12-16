@@ -698,6 +698,7 @@ async fn query_desktop(path: &Path) -> Option<(String, String, bool)> {
         write_frame(
             &mut s,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::Pairing {
@@ -780,6 +781,7 @@ async fn handshake(
         write_frame(
             &mut up,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::Relay {
@@ -1006,6 +1008,7 @@ async fn open_ssh_upstream(
         write_frame(
             &mut up,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::SshAgent,
@@ -1144,6 +1147,7 @@ async fn open_vault_upstream(
         write_frame(
             &mut up,
             &ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
                 auth: ClientAuth::VaultApi,
@@ -1346,6 +1350,7 @@ mod jobs_tests {
         use sesa_ipc::proto::SecretValue;
         let hello = |auth| {
             serde_json::to_vec(&ClientHello {
+                features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Cli,
                 auth,

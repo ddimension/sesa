@@ -50,6 +50,8 @@ describe('rendering from the schema', () => {
   it('derives labels and controls from the kind', () => {
     expect(labelOf(spec('policy.max_grant_secs'))).toBe('Max grant');
     expect(labelOf(spec('policy.allow_reveal'))).toBe('Allow reveal');
+    expect(labelOf(spec('review.llm.api_key_file'))).toBe('LLM api key file');
+    expect(labelOf(spec('review.llm.enabled'))).toBe('LLM enabled');
     expect(controlOf(spec('policy.allow_reveal'))).toBe('bool');
     expect(controlOf(spec('approver.cli_presence'))).toBe('select');
     expect(controlOf(spec('approver.methods'))).toBe('order');
