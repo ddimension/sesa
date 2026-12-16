@@ -155,6 +155,9 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # `sesad --relay`). Manage the entries with `sesa hub gateway add|list|remove|test` (adding or changing
 # one is a guarded change: `sesa config accept`); the host key is confirmed when the gateway is added.
 # [hub]
+# desktop = false   # true (ADR 0036): stay a normal desktop (GUI launcher, screen-lock locking) and run the hub
+#                   # features below next to it, e.g. an office PC approved from a laptop. Read at daemon start
+#                   # (`sesa daemon restart`); true -> false is a guarded change. `sesad --hub` is always headless.
 #
 # [[hub.gateway]]
 # name = "runner-1"                      # letters, digits, - _
@@ -172,7 +175,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [[hub.approver]]
 # name = "laptop-anna"                   # letters, digits, - _
 # pubkey = "ssh-ed25519 AAAA... sesa-approver@laptop"
-# can_unlock = false                     # may also unlock and lock the hub's vault (master password over the connection)
+# can_unlock = false                     # may also unlock and lock the hub's vault (master password over the connection) and use the inbox (list, place, discard)
 #
 # Notification on new approval requests (guarded: a new or changed destination is held). https only (http for localhost).
 # [hub.notify]

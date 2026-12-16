@@ -120,6 +120,13 @@
         <button class="small" onclick={() => go('status')}>Review</button>
       </div>
     {/if}
+    {#each Object.keys(store.hubConfigPending) as h (h)}
+      <div class="banner warn" role="alert">
+        <strong>Configuration change waiting for confirmation on {clean(h)}.</strong>
+        {bannerText(store.hubConfigPending[h])}
+        <button class="small" onclick={() => go('status')}>Review</button>
+      </div>
+    {/each}
     {#if store.unlockNeeded}
       <div class="banner warn" role="status">
         <strong>Unlock needed.</strong>
@@ -140,11 +147,11 @@
     {:else if page === 'activity'}
       <ActivityPage {store} filter={activityFilter} onClear={() => (activityFilter = null)} />
     {:else if page === 'grants'}
-      <GrantsPage {api} />
+      <GrantsPage {api} {store} />
     {:else if page === 'agents'}
-      <AgentsPage {api} />
+      <AgentsPage {api} {store} />
     {:else if page === 'items'}
-      <ItemsPage {api} />
+      <ItemsPage {api} {store} />
     {:else if page === 'servers'}
       <ServersPage {api} />
     {:else if page === 'settings'}

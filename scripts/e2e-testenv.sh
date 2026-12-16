@@ -1620,6 +1620,103 @@ EOS
   kill "$STUB" 2>/dev/null; wait "$STUB" 2>/dev/null; pkill -x nc 2>/dev/null
   kill "$(cat "$A/sshd.pid" 2>/dev/null)" 2>/dev/null
 }
+# ---------------- hub desktop mode (A1, ADR 0036) ----------------
+# Same topology as the remote approvers above, but the "office" daemon is a normal desktop daemon with
+# `[hub] desktop = true` (own HOME/state/socket under $W/office, account alice, vault unlocked) instead of
+# a headless hub. A sshd of the "office host" listens on 127.0.0.1:18026; a "laptop" daemon ($W/laptop)
+# attaches with `sesa hub attach office` and decides requests of an agent on the office daemon with the
+# CLI (`sesa --hub office ...`). No graphical session exists in the container (no DISPLAY or
+# WAYLAND_DISPLAY), so the GUI launcher is configured but never starts anything. SettingsGet has no CLI
+# and is covered by the sesad integration test (hub_approver.rs). Needs: $W $SESA $SESAD $ALICE_PW $SSH_PW.
+hub_desktop() {
+  local O="$W/office" L="$W/laptop" OS="$W/office-sesa" LS="$W/laptop-sesa" OP="" LP="" A="$W/officesshd"
+  have_hubsshd() { [ -x /usr/sbin/sshd ] && command -v nc >/dev/null 2>&1; }
+  have_hubsshd || apt-get install -y -qq --no-install-recommends openssh-server netcat-openbsd >/dev/null 2>&1
+  if ! have_hubsshd; then skip "hub desktop mode (openssh-server not installable in the container)"; return 0; fi
+  mkdir -p "$O/config/sesa" "$O/state/sesa" "$O/run" "$O/home" "$L/config/sesa" "$L/state/sesa" "$L/run" "$L/home" "$L/ssh" "$A" /run/sshd
+  chmod 700 "$O" "$O/state/sesa" "$O/run" "$L" "$L/state/sesa" "$L/run" "$L/ssh" "$A"
+  cat >"$L/ssh-wrapper" <<EOS
+#!/bin/bash
+exec ssh -F "$L/ssh/config" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=VERBOSE "\$@" 2>>"$L/ssh.err"
+EOS
+  chmod 700 "$L/ssh-wrapper"; : >"$L/ssh/config"; chmod 600 "$L/ssh/config"
+  local D n dir
+  for n in office laptop; do
+    dir="$W/$n"
+    cat >"$W/$n-sesa" <<EOS
+#!/bin/bash
+export XDG_CONFIG_HOME="$dir/config" XDG_STATE_HOME="$dir/state" XDG_RUNTIME_DIR="$dir/run" HOME="$dir/home" SESA_SOCKET="$dir/run/sesad.sock" SESA_STATE_DIR="$dir/state/sesa" SESA_NO_AUTOSTART=1
+exec "$SESA" "\$@"
+EOS
+    chmod 700 "$W/$n-sesa"
+  done
+  ssh-keygen -q -t ed25519 -N '' -f "$A/hostkey"; ssh-keygen -q -t ed25519 -N '' -f "$A/client"; cp "$A/client.pub" "$A/authorized_keys"
+  printf '%s\n' 'Port 18026' 'ListenAddress 127.0.0.1' "HostKey $A/hostkey" "AuthorizedKeysFile $A/authorized_keys" "PidFile $A/sshd.pid" 'StrictModes no' 'PermitRootLogin prohibit-password' 'StreamLocalBindUnlink yes' 'LogLevel VERBOSE' 'AllowTcpForwarding local' 'AllowStreamLocalForwarding local' 'PermitTTY no' 'UsePAM no' >"$A/sshd_config"
+  /usr/sbin/sshd -f "$A/sshd_config" -E "$A/sshd.log"; sleep 1
+  check "hub desktop: a sshd of the office host answers on 127.0.0.1:18026" bash -c "[ -s '$A/sshd.pid' ] && ssh -F /dev/null -i '$A/client' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 18026 root@127.0.0.1 true"
+  local ACC='[[instance]]\nid = "vw-sso"\nurl = "http://localhost:18080"\nsso = true\n\n[[account]]\nid = "alice"\ninstance = "vw-sso"\nemail = "alice@sesa.test"\nauth = "password"\ndefault = true\n'
+  printf "$ACC"'\n[hub]\ndesktop = true\n\n[approver]\ncli_presence = "off"\n' >"$O/config/sesa/config.toml"; chmod 600 "$O/config/sesa/config.toml"
+  printf "$ACC"'\n[approver]\ncli_presence = "off"\n' >"$L/config/sesa/config.toml"; chmod 600 "$L/config/sesa/config.toml"
+  # no graphical session: the GUI launcher has nothing to start
+  ( unset DISPLAY WAYLAND_DISPLAY; export XDG_CONFIG_HOME="$O/config" XDG_STATE_HOME="$O/state" XDG_RUNTIME_DIR="$O/run" HOME="$O/home" SESA_STATE_DIR="$O/state/sesa"
+    exec "$SESAD" --foreground --socket "$O/run/sesad.sock" >"$W/office.log" 2>&1 ) &
+  OP=$!
+  ( unset DISPLAY WAYLAND_DISPLAY; export XDG_CONFIG_HOME="$L/config" XDG_STATE_HOME="$L/state" XDG_RUNTIME_DIR="$L/run" HOME="$L/home" SESA_STATE_DIR="$L/state/sesa" SESA_HUB_SSH="$L/ssh-wrapper"
+    exec "$SESAD" --foreground --socket "$L/run/sesad.sock" >"$W/laptop.log" 2>&1 ) &
+  LP=$!
+  off_diag() {
+    echo "-- office log"; tail -n 12 "$W/office.log" 2>&1; echo "-- laptop log"; tail -n 8 "$W/laptop.log" 2>&1
+    echo "-- laptop targets"; "$LS" hub targets 2>&1; echo "-- laptop ssh stderr"; tail -n 8 "$L/ssh.err" 2>&1; echo "-- office hub status"; "$OS" hub status 2>&1 | tail -n 8
+    echo "-- office audit (approver)"; grep -E 'approver' "$O/state/sesa/audit.jsonl" 2>&1 | tail -n 6 | cut -c1-250
+  }
+  check "hub desktop: both daemons start; the office daemon logs 'hub features on a desktop' (no hub-headless line)" bash -c "for i in \$(seq 100); do '$OS' status >/dev/null 2>&1 && '$LS' status >/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1" || { off_diag >&2; kill $OP $LP 2>/dev/null; return 0; }
+  check "hub desktop: the log says hub features on a desktop and not headless" bash -c "grep -q 'hub features on a desktop' '$W/office.log' && ! grep -q 'hub mode: headless' '$W/office.log'"
+  check "hub desktop: sesa hub status on the office shows mode desktop with remote approvers" bash -c "'$OS' hub status | grep -q 'mode: desktop with remote approvers'" || off_diag >&2
+  check "hub desktop: unlock both vaults" bash -c "printf '%s\n' '$ALICE_PW' | '$OS' login alice --password-stdin >/dev/null && printf '%s\n' '$ALICE_PW' | '$LS' login alice --password-stdin >/dev/null"
+  local OPTS=(--ssh-option "Port=18026" --ssh-option "IdentityFile=$A/client" --ssh-option IdentitiesOnly=yes)
+  "$LS" --json hub attach office --ssh root@127.0.0.1 "${OPTS[@]}" --socket-path "$O/run/approver.sock" --approver-name laptop --ssh-config "$L/ssh/config" --yes >"$W/office-attach.json" 2>"$W/office-attach.err"
+  local KEY; KEY="$(tr -d '\n' <"$W/office-attach.json" | sed -e 's/.*"public_key": *"\([^"]*\)".*/\1/')"
+  check "hub desktop: the laptop attached and got a public key; not enrolled yet" bash -c "case '$KEY' in ssh-ed25519\ *) true;; *) false;; esac && for i in \$(seq 80); do '$LS' hub targets | grep office | grep -q 'not_enrolled' && exit 0; sleep 0.25; done; exit 1" || off_diag >&2
+  # first enrollment WITHOUT can_unlock
+  check "hub desktop: sesa hub approver add (no can_unlock) is held, then accepted" bash -c "'$OS' hub approver add laptop --pubkey '$KEY' | grep -q 'guarded change' && '$OS' config pending | grep -q 'hub.approver' && '$OS' config accept --yes >/dev/null"
+  check "hub desktop: the laptop attaches (state attached)" bash -c "for i in \$(seq 120); do '$LS' hub targets | grep office | grep -q ' attached ' && exit 0; sleep 0.25; done; '$LS' hub targets >&2; exit 1" || off_diag >&2
+  check "hub desktop: sesa --hub office status shows the office daemon (unlocked, alice)" bash -c "'$LS' --hub office status | grep -qi 'alice' && '$LS' --hub office status | grep -qi unlocked" || off_diag >&2
+  check "hub desktop: the office hub status lists the approver with a connection" bash -c "'$OS' hub status | grep -q 'approver laptop .*: [1-9] connection'"
+  # a local agent on the office daemon, paired and decided from the laptop
+  "$OS" pair --name office-agent >"$W/office-pair.out" 2>&1 &
+  local PP=$!
+  off_decide() { # $1 file, rest: decide options
+    local f="$1" i id; shift
+    for ((i = 0; i < 300; i++)); do
+      "$LS" --hub office pending --json >"$f.tmp" 2>/dev/null
+      id="$(tr -d ' \n' <"$f.tmp" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+      if [ -n "$id" ]; then mv "$f.tmp" "$f"; "$LS" --hub office decide "$id" --approve "$@" >"$f.decide" 2>&1; local rc=$?; echo "decide rc=$rc: $(head -c 300 "$f.decide")" >&2; return $rc; fi
+      sleep 0.1
+    done
+    return 1
+  }
+  check "hub desktop: the pairing of an agent on the office daemon is approved from the laptop" bash -c "$(declare -f off_decide); LS='$LS'; off_decide '$W/office-pair.json' --renew 1h" || off_diag >&2
+  wait $PP
+  "$OS" run --agent office-agent --item testenv-ssh --map X=password --reason e2e-office -- sh -c 'printf %s "$X"' >"$W/office-run.out" 2>"$W/office-run.err" &
+  local PR=$!
+  check "hub desktop: the agent request is decided from the laptop with duration 15m and output mode masked" bash -c "$(declare -f off_decide); LS='$LS'; off_decide '$W/office-run.json' --duration 15m --output-mode masked && tr -d ' \n' <'$W/office-run.json' | grep -q 'testenv-ssh'" || off_diag >&2
+  wait $PR
+  check "hub desktop: the agent got its masked result (concealed, no dummy password in the output)" bash -c "grep -q 'concealed by sesa' '$W/office-run.out' && ! grep -qF -- '$SSH_PW' '$W/office-run.out' '$W/office-run.err'"
+  check "hub desktop: the grant lives on the office daemon with the decision of the laptop in its audit" bash -c "'$OS' grants | grep -q 'testenv-ssh' && '$OS' log -n 200 | grep -q 'approver=laptop' && ! '$LS' grants | grep -q 'testenv-ssh'"
+  # rights: the CLI has no remote inbox command (`--hub` supports status, pending, decide, unlock, lock, grants,
+  # ...; the inbox is GUI only and covered by hub_approver.rs), so the can_unlock right is checked with lock/unlock,
+  # which share the rights check (needs_unlock_right) with the inbox.
+  check "hub desktop: without can_unlock the laptop may not lock the office vault (refused, still unlocked)" bash -c "! '$LS' --hub office lock >'$W/office-lock-no.out' 2>&1 && grep -q 'can_unlock' '$W/office-lock-no.out' && '$OS' status | grep -q unlocked"
+  check "hub desktop: re-enroll with --can-unlock (held, then accepted)" bash -c "'$OS' hub approver remove laptop >/dev/null && '$OS' hub approver add laptop --pubkey '$KEY' --can-unlock | grep -q 'guarded change' && '$OS' config accept --yes >/dev/null && for i in \$(seq 120); do '$LS' hub targets | grep office | grep -q ' attached ' && exit 0; sleep 0.25; done; exit 1" || off_diag >&2
+  check "hub desktop: with can_unlock the laptop locks and unlocks the office vault remotely" bash -c "for i in \$(seq 40); do '$LS' --hub office lock >/dev/null 2>&1 && break; sleep 0.25; done; '$OS' status | grep -q locked && printf '%s\n' '$ALICE_PW' | '$LS' --hub office login alice --password-stdin >/dev/null && '$OS' status | grep -q unlocked" || off_diag >&2
+  # guard: desktop true -> false is held
+  sed -i 's/^desktop = true/desktop = false/' "$O/config/sesa/config.toml"; kill -HUP "$OP" 2>/dev/null; sleep 1
+  check "hub desktop: switching desktop off is held (sesa config pending shows hub.desktop), the daemon stays desktop" bash -c "'$OS' config pending | grep -q 'hub.desktop' && '$OS' hub status | grep -q 'mode: desktop with remote approvers'" || off_diag >&2
+  check "hub desktop: a remote approver cannot accept the hub.desktop change" bash -c "! '$LS' --hub office config accept --yes >'$W/office-acc.out' 2>&1; '$OS' config pending | grep -q 'hub.desktop'" || off_diag >&2
+  check "hub desktop: the master password and the dummy password are in no log or audit" bash -c "! grep -qF -e '$ALICE_PW' -e '$SSH_PW' '$W/office.log' '$W/laptop.log' '$O/state/sesa/audit.jsonl' '$L/state/sesa/audit.jsonl'"
+  kill "$OP" "$LP" 2>/dev/null; wait "$OP" "$LP" 2>/dev/null
+  kill "$(cat "$A/sshd.pid" 2>/dev/null)" 2>/dev/null
+}
 e2e_relay() {
   local R=/tmp/sesa-relay
   export SSHPASS="$SSH_PW"
@@ -1734,6 +1831,7 @@ EOS" >/dev/null 2>&1
   check "relay ssh-agent without the ssh forward: the agent answers FAILURE (ssh-add -L fails, no key)" bash -c "export SSHPASS='$SSH_PW'; ! sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \"SSH_AUTH_SOCK=$R/run/sesa/ssh-agent.sock ssh-add -L\" 2>&1 | grep -q 'ssh-ed25519\\|ssh-rsa'"
   check "relay without the ssh forward: clear 'no upstream' error" bash -c "export SSHPASS='$SSH_PW'; sshpass -e ssh $SSH_OPTS -o LogLevel=ERROR sesa@127.0.0.1 \". $R/env.sh; sesa run --agent relay-agent --item testenv-ssh --map X=password --reason e2e -- true\" 2>&1 | grep -q 'no upstream'"
   e2e_hub
+  hub_desktop
   rssh "pkill -f '^([^ ]+ --library-path [^ ]+ )?[^ ]*sesad( .*)? --relay'; rm -rf $R /tmp/sesa-sesa" >/dev/null 2>&1
 }
 e2e_vault

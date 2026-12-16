@@ -5,7 +5,8 @@
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { StatusReport, StatusWindow } from '../lib/types';
-  import { bannerText, shortHash } from '../lib/configGuard';
+  import HeldConfig from './HeldConfig.svelte';
+  import HubStatusSection from './HubStatusSection.svelte';
   import RemotesSection from './RemotesSection.svelte';
   import LoginDialog from './LoginDialog.svelte';
   import {
@@ -29,26 +30,21 @@
   let recorded = $state<string[]>([]);
   const otherRelays = $derived(report ? report.relays.filter((r) => !recorded.includes(r.id)) : []);
 
-  // Held configuration change (ADR 0024): accepting needs a second click.
-  let confirming = $state(false);
-  let deciding = $state(false);
-  let decideError = $state<string | null>(null);
-  async function decide(accept: boolean) {
-    const p = store.configPending;
-    if (!p) return;
-    deciding = true;
-    decideError = null;
+  // Held configuration change (ADR 0024) of this computer.
+  async function decideConfig(hash: string, accept: boolean) {
     try {
-      store.configPending = await api.configDecide(p.hash, accept);
-      confirming = false;
+      store.configPending = await api.configDecide(hash, accept);
     } catch (e) {
-      decideError = String(e);
       await store.loadConfigPending();
+      throw e;
     } finally {
-      deciding = false;
       void load();
     }
   }
+  // layout harness: `?mock&scroll=hub` brings the first hub section into view
+  $effect(() => {
+    if (store.hubs.length > 0 && new URLSearchParams(location.search).get('scroll') === 'hub') setTimeout(() => document.querySelector('.hubsec')?.scrollIntoView(), 300);
+  });
   // layout harness: `?mock&scroll=approver` brings the CLI approver card into view
   $effect(() => {
     if (report && new URLSearchParams(location.search).get('scroll') === 'approver') document.getElementById('cli-approver')?.scrollIntoView();
@@ -108,40 +104,14 @@
 </div>
 {#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
 
+<div class="scroll body">
+{#if store.hubs.length > 0}<h2 class="srchead">This computer</h2>{/if}
 {#if !report}
   {#if !error}<p class="muted">Loading…</p>{/if}
 {:else}
-  <div class="scroll body">
     {#if store.configPending}
       {@const p = store.configPending}
-      <section class="card held" role="alert" aria-label="Configuration change waiting for confirmation">
-        <h2>Configuration change waiting for confirmation</h2>
-        <p>{bannerText(p)} Requested {ts(p.requested_at)} <span class="muted">(file hash {shortHash(p.hash)})</span></p>
-        <div class="xscroll tbl"><table class="data fixed" style="min-width: 28rem">
-          <colgroup><col style="width: 38%" /><col /><col /></colgroup>
-          <thead><tr><th>Setting</th><th>In effect</th><th>Requested</th></tr></thead>
-          <tbody>
-            {#each p.weakenings as w (w.key)}
-              <tr>
-                <td class="cut mono" title={clean(w.key)}>{clean(w.key)}</td>
-                <td class="cut" title={clean(w.accepted)}>{clean(w.accepted)}</td>
-                <td class="cut req" title={clean(w.requested)}>{clean(w.requested)}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table></div>
-        {#if decideError}<p class="banner error" role="alert">{clean(decideError)}</p>{/if}
-        <div class="actions">
-          {#if confirming}
-            <span class="warnline">Apply these weaker settings?</span>
-            <button class="danger" onclick={() => decide(true)} disabled={deciding}>Yes, apply</button>
-            <button onclick={() => (confirming = false)} disabled={deciding}>Cancel</button>
-          {:else}
-            <button class="primary" onclick={() => (confirming = true)} disabled={deciding}>Accept…</button>
-            <button onclick={() => decide(false)} disabled={deciding}>Reject</button>
-          {/if}
-        </div>
-      </section>
+      <HeldConfig {p} ondecide={decideConfig} />
     {/if}
     {#if report.config?.accept_flag}
       <p class="banner warn" role="alert"><b>Started with <code>--accept-config</code>:</b> the daemon accepted the configuration file without a confirmation of its guarded settings. Restart it normally (<span class="mono">sesa daemon restart</span>) to enable the check again.</p>
@@ -326,8 +296,11 @@
         </dl>
       </section>
     {/if}
-  </div>
 {/if}
+{#each store.hubs as h (h.name)}
+  <HubStatusSection {api} {store} hub={h} />
+{/each}
+</div>
 
 {#if loginFor}
   <LoginDialog {api} account={loginFor} onclose={() => { loginFor = null; void load(); }} />
@@ -339,16 +312,13 @@
   .body { padding: .6rem; display: grid; gap: .6rem; align-content: start; }
   .body section { min-width: 0; }
   h2 { font-size: 1rem; margin: 0 0 .4rem; }
+  h2.srchead { font-size: 1.1rem; margin: 0; }
   h3 { font-size: .85rem; margin: .5rem 0 .3rem; color: var(--muted); font-weight: 600; }
   .seg { display: inline-flex; gap: .2rem; }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .8rem; margin: 0; }
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   .warnline { color: var(--warn); font-size: .85rem; margin-top: .2rem; }
-  .held { border-color: var(--warn); }
-  .held p { margin: 0 0 .4rem; }
-  .held .actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-top: .5rem; }
-  .req { color: var(--danger); font-weight: 600; }
   .tbl { margin-bottom: 0; }
   .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .4rem; }
   .tiles li { border: 1px solid var(--border); border-radius: 8px; padding: .3rem .5rem; display: flex; flex-direction: column; min-width: 0; }

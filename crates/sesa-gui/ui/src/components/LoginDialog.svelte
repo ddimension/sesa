@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import type { Api } from '../lib/api';
+  import { LOCAL, type Api } from '../lib/api';
   import {
     onLoginEvent,
     quickLabel,
@@ -17,7 +17,10 @@
   } from '../lib/login';
   import type { QuickUnlockInfo } from '../lib/types';
 
-  let { api, account, hub, onclose }: { api: Api; account: string; hub?: string; onclose: () => void } = $props();
+  let { api, account, onclose }: { api: Api; account: string; onclose: () => void } = $props();
+  // A dialog bound to an attached hub: master password and TOTP go to the hub through the local daemon (package A1b).
+  // svelte-ignore state_referenced_locally
+  const hub = api.source === LOCAL ? undefined : api.source;
 
   // svelte-ignore state_referenced_locally
   let login = $state<LoginState>(startLogin(account));
@@ -33,7 +36,7 @@
 
   async function beginLogin() {
     try {
-      await api.loginStart(account, hub);
+      await api.loginStart(account);
     } catch (e) {
       login = submitFailed(login, String(e));
     }

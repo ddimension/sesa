@@ -1048,6 +1048,11 @@ impl RelayConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HubConfig {
+    /// `desktop = true` (package A1, ADR 0036): the daemon stays a normal desktop (GUI launcher,
+    /// screen-lock and suspend locking) and runs the hub features of this section next to it
+    /// (approver socket, notifications, gateways). Default false: `[hub]` means headless hub.
+    /// Read at daemon start; a change needs `sesa daemon restart`.
+    pub desktop: bool,
     /// `[[hub.gateway]]`: the relay hosts this hub serves.
     #[serde(rename = "gateway")]
     pub gateways: Vec<HubGateway>,
@@ -1633,6 +1638,17 @@ impl Config {
         self.hub.is_some()
     }
 
+    /// True if `[hub] desktop = true`: the hub features run on a daemon that stays a desktop.
+    pub fn hub_desktop(&self) -> bool {
+        self.hub.as_ref().is_some_and(|h| h.desktop)
+    }
+
+    /// Whether the daemon runs headless (ADR 0027): `sesad --hub` always, a `[hub]` section
+    /// unless it sets `desktop = true`. Headless = no GUI launcher, no screen-lock locking.
+    pub fn headless(&self, cli_hub: bool) -> bool {
+        cli_hub || (self.is_hub() && !self.hub_desktop())
+    }
+
     /// The configured gateways (empty without a `[hub]` section).
     pub fn hub_gateways(&self) -> &[HubGateway] {
         self.hub.as_ref().map_or(&[], |h| h.gateways.as_slice())
@@ -1795,6 +1811,22 @@ url = "http://b.example"
         ] {
             assert!(Config::from_toml_str(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn hub_desktop_decides_headless() {
+        let plain = Config::default();
+        assert!(!plain.hub_desktop() && !plain.headless(false) && plain.headless(true));
+        let hub = Config::from_toml_str("[hub]\n").unwrap();
+        assert!(
+            !hub.hub_desktop() && hub.headless(false),
+            "[hub] alone is headless"
+        );
+        let desk = Config::from_toml_str("[hub]\ndesktop = true\n").unwrap();
+        assert!(desk.is_hub() && desk.hub_desktop());
+        assert!(!desk.headless(false), "desktop = true keeps the desktop");
+        assert!(desk.headless(true), "--hub is headless regardless");
+        assert!(Config::from_toml_str("[hub]\ndesktop = \"yes\"\n").is_err());
     }
 
     #[test]

@@ -138,14 +138,17 @@ async fn run() -> Result<(), String> {
     if let Some(p) = std::env::var_os("SESA_HUB_SSH") {
         opts.hub.ssh_program = p;
     }
-    let hub_mode = cli.hub || opts.config.is_hub();
-    if hub_mode {
+    // Hub features (approver socket, notifications, gateways) follow `--hub` or `[hub]`.
+    opts.hub_mode = cli.hub || opts.config.is_hub();
+    if opts.config.headless(cli.hub) {
         // Headless (ADR 0027): no GUI, no screen-lock / suspend events; tunnels follow `[hub]`.
-        opts.hub_mode = true;
         opts.session_source = None;
         tracing::info!("hub mode: headless, outbound tunnels to the configured gateways");
     } else {
         opts.gui_launcher = Some(Arc::new(sesad::gui_launch::ProcessLauncher::new()));
+        if opts.hub_mode {
+            tracing::info!("hub features on a desktop (`[hub] desktop = true`, ADR 0036)");
+        }
     }
     opts.config_path = (config_file.exists() || !cli.mock).then_some(config_file);
     let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;

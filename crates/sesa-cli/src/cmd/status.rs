@@ -346,7 +346,11 @@ pub fn render(r: &StatusReport) -> String {
 
 /// Gateway table of a hub (`sesa status`, `sesa hub status`).
 pub fn render_hub(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> String {
-    let mut o = render_hub_gateways(h, now);
+    let mut o = String::new();
+    if h.desktop {
+        o.push_str("  mode: desktop with remote approvers (screen-lock locking stays)\n");
+    }
+    o.push_str(&render_hub_gateways(h, now));
     if let Some(sock) = &h.approver_socket {
         let _ = writeln!(o, "  approver socket: {sock}");
     }
@@ -604,6 +608,7 @@ mod tests {
         up.paired = true;
         up.relay_host = Some("ci-1".into());
         r.hub = Some(HubReport {
+            desktop: true,
             gateways: vec![up, down],
             approvers: vec![sesa_client::proto::HubApproverReport {
                 name: "laptop".into(),
@@ -618,6 +623,7 @@ mod tests {
         let out = render(&r);
         for needle in [
             "Hub (gateways, outbound tunnels)",
+            "mode: desktop with remote approvers",
             "runner-1",
             "sesa@runner-1",
             "up ",

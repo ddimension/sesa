@@ -405,6 +405,15 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::ConfigPending => Response::ConfigPending {
             pending: inner.guard.pending_info(),
         },
+        Request::SettingsGet => {
+            let cfg = inner.cfg();
+            Response::Settings {
+                view: sesa_ipc::proto::SettingsView {
+                    values: sesa_core::config_schema::public_values(&cfg),
+                    relay_mode: cfg.is_relay(),
+                },
+            }
+        }
         Request::ConfigDecide { hash, accept } => {
             let actor = match conn.approver.map(|a| a.class) {
                 Some(crate::presence::Class::Gui { .. }) => crate::config_guard::Actor::Gui,

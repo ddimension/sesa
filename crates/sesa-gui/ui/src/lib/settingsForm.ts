@@ -199,6 +199,7 @@ export function controlOf(spec: SettingSchema): FieldView['control'] {
 }
 
 export function readOnlyReason(spec: SettingSchema, snap: SettingsSnapshot): string | null {
+  if (snap.read_only_source) return `Read-only here: edit it on ${snap.read_only_source} itself.`;
   if (spec.relay_only && !snap.relay_mode) return 'Belongs to remote hosts that run sesad --relay; edit it there.';
   return null;
 }

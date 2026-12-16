@@ -35,6 +35,8 @@ export function expiryText(g: Grant): string {
 }
 
 export interface GrantRow {
+  /** `local` or the attached hub the grant lives on (package A1b). */
+  source: string;
   grant: Grant;
   agent: string;
   item: string;
@@ -46,11 +48,12 @@ export interface GrantRow {
   exec: boolean;
 }
 
-export function grantRows(grants: Grant[], agents: AgentInfo[]): GrantRow[] {
+export function grantRows(grants: Grant[], agents: AgentInfo[], source = 'local'): GrantRow[] {
   const byId = new Map(agents.map((a) => [a.id, a]));
   return grants.map((g) => {
     const a = byId.get(g.agent_id);
     return {
+      source,
       grant: g,
       agent: a?.display_name ?? g.agent_id.slice(0, 8),
       item: g.kind === 'exec' ? 'Command approval' : g.item.display_name,
@@ -68,7 +71,7 @@ export function filterGrants(rows: GrantRow[], query: string, onlyActive: boolea
   return rows.filter((r) => {
     if (onlyActive && r.grant.status !== 'active') return false;
     if (!q) return true;
-    return [r.agent, r.item, r.account, r.instance, r.targets, r.grant.reason, r.grant.status, r.grant.command_pattern ?? '', bindingText(r.grant.bindings.container)]
+    return [r.agent, r.item, r.account, r.instance, r.targets, r.grant.reason, r.grant.status, r.source, r.grant.command_pattern ?? '', bindingText(r.grant.bindings.container)]
       .some((s) => s.toLowerCase().includes(q));
   });
 }
@@ -99,7 +102,7 @@ export interface GrantGroup {
 export function groupRows(rows: GrantRow[]): GrantGroup[] {
   const groups = new Map<string, GrantGroup>();
   for (const r of rows) {
-    const key = `${r.grant.agent_id}\u0000${r.grant.item.item_ref}`;
+    const key = `${r.source}\u0000${r.grant.agent_id}\u0000${r.grant.item.item_ref}`;
     let g = groups.get(key);
     if (!g) {
       g = { key, agent: r.agent, item: r.item, rows: [] };

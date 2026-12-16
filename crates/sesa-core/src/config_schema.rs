@@ -1053,6 +1053,35 @@ pub fn effective_values(cfg: &Config) -> Map<String, Value> {
         .collect()
 }
 
+/// Last key segments that denote secret material; such settings never leave the daemon through
+/// [`public_values`] (the schema has none today, the filter keeps it so when one is added).
+const SECRET_LIKE: &[&str] = &[
+    "password",
+    "passphrase",
+    "secret",
+    "private_key",
+    "api_key",
+    "client_secret",
+    "pin",
+];
+
+/// True if a setting key or a string value looks like secret material.
+fn secret_like(key: &str, value: &Value) -> bool {
+    let leaf = key.rsplit('.').next().unwrap_or(key);
+    SECRET_LIKE.contains(&leaf)
+        || value
+            .as_str()
+            .is_some_and(|s| s.contains("-----BEGIN") && s.contains("PRIVATE KEY"))
+}
+
+/// [`effective_values`] without anything secret-like: what a remote approver may read.
+pub fn public_values(cfg: &Config) -> Map<String, Value> {
+    effective_values(cfg)
+        .into_iter()
+        .filter(|(k, v)| !secret_like(k, v))
+        .collect()
+}
+
 /// The full schema.
 pub fn schema() -> Schema {
     let defaults = default_tree();
@@ -1415,6 +1444,27 @@ pub fn example_value(s: &SettingSchema) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_values_hide_secret_like_settings() {
+        let cfg = Config::default();
+        // nothing in the schema is secret-like today: every setting stays visible
+        assert_eq!(public_values(&cfg).len(), effective_values(&cfg).len());
+        // the filter itself
+        assert!(secret_like("x.password", &Value::Null));
+        assert!(secret_like(
+            "x.y",
+            &json!("-----BEGIN OPENSSH PRIVATE KEY-----")
+        ));
+        assert!(!secret_like("vault_api.token_ttl", &json!(60)));
+        // no setting key of the schema ends in a secret-like word
+        assert!(
+            schema()
+                .settings
+                .iter()
+                .all(|s| !secret_like(&s.key, &Value::Null))
+        );
+    }
 
     /// Leaf paths of the serialized default configuration.
     fn leaves(prefix: &str, v: &Value, out: &mut Vec<String>) {

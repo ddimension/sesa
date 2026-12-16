@@ -410,6 +410,7 @@ impl Inner {
             v
         });
         Some(HubReport {
+            desktop: self.gui.has_launcher(),
             gateways,
             approvers,
             approver_socket: self.approver_socket_open().map(|p| p.display().to_string()),

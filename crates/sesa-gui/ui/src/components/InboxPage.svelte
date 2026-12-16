@@ -2,6 +2,10 @@
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
+  import { LOCAL } from '../lib/api';
+  import { ALL, bySource, gather, multiSource } from '../lib/sources';
+  import SourceFilter from './SourceFilter.svelte';
+  import SourcePill from './SourcePill.svelte';
   import { clean, ts } from '../lib/format';
   import {
     NO_FILTERS,
@@ -42,15 +46,30 @@
   let placing = $state<string | null>(null);
   let toDiscard = $state<InboxEntry | null>(null);
   let bulk = $state<'place' | 'discard' | null>(null);
+  // Entries of this computer and the attached hubs share one list; actions go to the entry's source.
+  let srcFilter = $state(ALL);
+  const showSource = $derived(multiSource(store.sources));
+  const apiFor = (s: string) => api.forSource(s);
+  const srcById = $derived(new Map(store.inbox.map((e) => [e.secret.secret_id, e.source])));
+  const srcOf = (e: InboxEntry) => srcById.get(e.secret.secret_id) ?? LOCAL;
+  const entries = $derived(bySource(store.inbox, srcFilter));
   const project = (e: InboxEntry) => agents.find((a) => a.id === e.agent_id)?.project ?? null;
-  const shown = $derived(applyFilters(store.inbox, query, filters, project));
+  const shown = $derived(applyFilters(entries, query, filters, project));
   const groups = $derived(groupByProject(shown, project));
-  const choices = $derived(filterChoices(store.inbox, project));
+  const choices = $derived(filterChoices(entries, project));
   const shownIds = $derived(entryIds(shown));
   const shownState = $derived(selectionState(shownIds, selected));
   const chosen = $derived(store.inbox.filter((e) => selected.has(e.secret.secret_id)));
   const hidden = $derived(chosen.filter((e) => !shownIds.includes(e.secret.secret_id)).length);
   const placeEntry = $derived(store.inbox.find((x) => x.secret.secret_id === placing) ?? null);
+  const chosenSources = $derived([...new Set(chosen.map(srcOf))]);
+  function bulkPlace() {
+    if (chosenSources.length > 1) {
+      notice = 'Place entries of one source at a time: the folders and collections differ per source. Select entries of this computer or of one hub.';
+      return;
+    }
+    bulk = 'place';
+  }
 
   // Entries placed or discarded elsewhere leave the selection.
   $effect(() => {
@@ -76,7 +95,15 @@
 
   onMount(() => {
     void store.loadInbox();
-    api.listAgents().then((a) => (agents = a)).catch(() => {});
+    void loadAgents();
+  });
+
+  async function loadAgents() {
+    agents = (await gather(store.sources, (s) => apiFor(s).listAgents())).rows;
+  }
+  $effect(() => {
+    void store.sources.length;
+    void loadAgents();
   });
 
   function created(e: InboxEntry): string {
@@ -96,7 +123,7 @@
   async function bulkDiscard() {
     bulk = null;
     const todo = chosen.map((e) => ({ id: e.secret.secret_id, name: entryName(e) }));
-    const out = await runSequential(todo, (id) => api.inboxDiscard(id));
+    const out = await runSequential(todo, (id) => apiFor(srcById.get(id) ?? LOCAL).inboxDiscard(id));
     const bad = out.filter((o) => !o.ok);
     selected = new Set(bad.map((o) => o.id));
     notice = bulkSummary(out, 'discarded') + (bad.length ? ` (${[...new Set(bad.map((o) => o.error))].join('; ')})` : '');
@@ -110,7 +137,7 @@
     toDiscard = null;
     if (!e) return;
     try {
-      await api.inboxDiscard(e.secret.secret_id);
+      await apiFor(srcOf(e)).inboxDiscard(e.secret.secret_id);
       error = null;
       await store.loadInbox();
     } catch (x) {
@@ -140,6 +167,7 @@
 {:else}
   <div class="toolbar">
     <input type="search" placeholder="Search agent, purpose, item, origin…" aria-label="Search inbox" bind:value={query} />
+    <SourceFilter sources={store.sources} bind:value={srcFilter} />
     <select aria-label="Filter by agent" bind:value={filters.agent}>
       <option value="">All agents</option>
       {#each choices.agents as a (a)}<option value={a}>{clean(a)}</option>{/each}
@@ -161,7 +189,7 @@
       <button class="small" onclick={() => { filters = { ...NO_FILTERS }; query = ''; }}>Clear filters</button>
     {/if}
     <label class="check"><input type="checkbox" bind:checked={grouped} /> Group by project</label>
-    <span class="muted">{shown.length} of {store.inbox.length}</span>
+    <span class="muted">{shown.length} of {entries.length}</span>
   </div>
   <div class="selbar" class:active={chosen.length > 0} role="region" aria-label="Selection">
     <button class="small" onclick={() => (selected = setIds(selected, shownIds, true))} disabled={shown.length === 0}>Select all filtered ({shown.length})</button>
@@ -170,20 +198,20 @@
       <strong class="count">{chosen.length} selected{#if hidden > 0} <span class="muted">({hidden} hidden by filters)</span>{/if}</strong>
       <button class="small" onclick={() => (selected = new Set())}>Clear selection</button>
       <span class="grow"></span>
-      <button class="small primary" onclick={() => (bulk = 'place')}>Place…</button>
+      <button class="small primary" onclick={bulkPlace}>Place…</button>
       <button class="small danger" onclick={() => (bulk = 'discard')}>Discard…</button>
     {/if}
   </div>
   {#if notice}<p class="banner warn" role="status"><span class="lines">{notice}</span> <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
   <div class="scroll">
-    <table class="data fixed" style="min-width: 64rem">
+    <table class="data fixed" style="min-width: {showSource ? 71 : 64}rem">
       <colgroup>
-        <col style="width: 2.25rem" /><col style="width: 11rem" /><col /><col style="width: 15rem" /><col style="width: 9.5rem" /><col style="width: 9.5rem" /><col style="width: 11.5rem" />
+        <col style="width: 2.25rem" />{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 11rem" /><col /><col style="width: 15rem" /><col style="width: 9.5rem" /><col style="width: 9.5rem" /><col style="width: 11.5rem" />
       </colgroup>
       <thead>
         <tr>
           <th class="sel"><input type="checkbox" aria-label="Select all filtered entries" checked={shownState === 'all'} indeterminate={shownState === 'some'} disabled={shown.length === 0} onchange={(ev) => (selected = setIds(selected, shownIds, ev.currentTarget.checked))} /></th>
-          <th>Agent</th><th>Purpose</th><th>Target</th><th>Origin</th><th>Created</th><th class="act"></th>
+          {#if showSource}<th>Source</th>{/if}<th>Agent</th><th>Purpose</th><th>Target</th><th>Origin</th><th>Created</th><th class="act"></th>
         </tr>
       </thead>
       <tbody>
@@ -193,7 +221,7 @@
             {@const gs = selectionState(gids, selected)}
             <tr class="grp">
               <td class="sel"><input type="checkbox" aria-label="Select project {g.label}" checked={gs === 'all'} indeterminate={gs === 'some'} onchange={(ev) => (selected = setIds(selected, gids, ev.currentTarget.checked))} /></td>
-              <td colspan="6">
+              <td colspan={showSource ? 7 : 6}>
                 <button class="twist" aria-expanded={!collapsed.has(g.key)} onclick={() => toggleGroup(g.key)}>{collapsed.has(g.key) ? '▸' : '▾'}</button>
                 <strong title={g.key || 'Agents without a project'}>{g.label}</strong>
                 <span class="muted">{g.entries.length} {g.entries.length === 1 ? 'entry' : 'entries'}</span>
@@ -205,6 +233,7 @@
               {@const o = originInfo(e.secret.origin)}
               <tr class="clickable" class:picked={selected.has(e.secret.secret_id)} onclick={() => (placing = e.secret.secret_id)}>
                 <td class="sel" onclick={(ev) => ev.stopPropagation()}><input type="checkbox" aria-label="Select {clean(entryName(e))}" checked={selected.has(e.secret.secret_id)} onchange={() => (selected = toggleId(selected, e.secret.secret_id))} /></td>
+                {#if showSource}<td><SourcePill source={srcOf(e)} /></td>{/if}
                 <td class="cut"><div title={clean(e.agent_name)}>{clean(e.agent_name)}</div>{#if project(e) && !grouped}<div class="mono muted" title={clean(project(e))}>{clean(project(e))}</div>{/if}</td>
                 <td><div class="clamp2" title={clean(e.secret.purpose)}>{clean(e.secret.purpose) || '-'}</div></td>
                 <td class="cut">
@@ -223,7 +252,7 @@
             {/each}
           {/if}
         {:else}
-          <tr><td colspan="7" class="muted">No entry matches the search and filters.</td></tr>
+          <tr><td colspan={showSource ? 8 : 7} class="muted">No entry matches the search and filters.</td></tr>
         {/each}
       </tbody>
     </table>
@@ -231,10 +260,10 @@
 {/if}
 
 {#if placeEntry}
-  <PlaceDialog {api} entry={placeEntry} project={project(placeEntry)} onclose={() => (placing = null)} ondone={done} />
+  <PlaceDialog api={apiFor(srcOf(placeEntry))} entry={placeEntry} project={project(placeEntry)} onclose={() => (placing = null)} ondone={done} />
 {/if}
 {#if bulk === 'place' && chosen.length > 0}
-  <BulkPlaceDialog {api} entries={chosen} onclose={() => (bulk = null)} ondone={bulkDone} />
+  <BulkPlaceDialog api={apiFor(chosenSources[0] ?? LOCAL)} entries={chosen} onclose={() => (bulk = null)} ondone={bulkDone} />
 {/if}
 {#if bulk === 'discard' && chosen.length > 0}
   <ConfirmDialog

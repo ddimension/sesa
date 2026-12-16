@@ -20,6 +20,7 @@ use crate::logic::{
     check_reprompt_all, check_ssh_decision, chosen_items, find_item, find_sesad, is_renewal,
     is_use_confirmation,
 };
+use crate::source::Source;
 use crate::windows;
 
 type Res<T> = Result<T, String>;
@@ -35,13 +36,18 @@ pub fn connection(core: Ctx) -> ConnState {
 }
 
 #[tauri::command]
-pub async fn status(core: Ctx<'_>) -> Res<Vec<AccountStatus>> {
-    core.client()?.status().await.map_err(err)
+pub async fn status(core: Ctx<'_>, source: Option<String>) -> Res<Vec<AccountStatus>> {
+    core.client_for(source.as_deref())
+        .await?
+        .status()
+        .await
+        .map_err(err)
 }
 
+/// Approvals waiting on the source: this computer's queue or the attached hub's list.
 #[tauri::command]
-pub fn list_pending(core: Ctx) -> Vec<PendingApproval> {
-    core.pending()
+pub fn list_pending(core: Ctx, source: Option<String>) -> Res<Vec<PendingApproval>> {
+    Ok(core.pending_of(&Source::parse(source.as_deref())?))
 }
 
 /// Everything the approval window needs besides the request itself.
@@ -61,16 +67,29 @@ pub struct ApprovalContext {
 }
 
 #[tauri::command]
-pub async fn approval_context(core: Ctx<'_>, request_id: RequestId) -> Res<ApprovalContext> {
+pub async fn approval_context(
+    core: Ctx<'_>,
+    request_id: RequestId,
+    source: Option<String>,
+) -> Res<ApprovalContext> {
     let p = core
-        .pending_by_id(request_id)
+        .pending_in(source.as_deref(), request_id)
         .ok_or("request is no longer pending")?;
-    let client = core.client()?;
-    let default_renew = core
-        .paths
-        .config
-        .as_ref()
-        .map_or(3600, |c| c.policy.default_renew_secs);
+    let client = core.client_for(source.as_deref()).await?;
+    // The policy default of the daemon that owns the request (a hub's comes from its settings).
+    let default_renew = match Source::parse(source.as_deref())? {
+        Source::Local => core
+            .paths
+            .config
+            .as_ref()
+            .map_or(3600, |c| c.policy.default_renew_secs),
+        Source::Hub(_) => client
+            .settings_get()
+            .await
+            .ok()
+            .and_then(|v| v.values.get("policy.default_renew_secs")?.as_u64())
+            .unwrap_or(3600),
+    };
     let PendingKind::Access {
         agent_id,
         item_display,
@@ -113,8 +132,13 @@ pub async fn approval_context(core: Ctx<'_>, request_id: RequestId) -> Res<Appro
 /// Sends the decision. Re-validates everything the frontend claims (unlimited and reveal
 /// confirmation, re-prompt item name) so a buggy or compromised frontend cannot skip it.
 #[tauri::command]
-pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bool>) -> Res<()> {
-    let pending = core.pending_by_id(input.request_id);
+pub async fn decide(
+    core: Ctx<'_>,
+    input: DecideInput,
+    confirm_reveal: Option<bool>,
+    source: Option<String>,
+) -> Res<()> {
+    let pending = core.pending_in(source.as_deref(), input.request_id);
     let approve = input.approve;
     let mut params = input.clone().into_params()?;
     if approve && let Some(p) = &pending {
@@ -148,7 +172,7 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
             if *mode == AccessMode::Reveal && confirm_reveal != Some(true) {
                 return Err("reveal requests need an explicit confirmation".into());
             }
-            let client = core.client()?;
+            let client = core.client_for(source.as_deref()).await?;
             let items = client.list_items(None).await.unwrap_or_default();
             params.note = check_reprompt(find_item(&items, p), input.reprompt_name.as_deref())?;
         } else if matches!(
@@ -162,13 +186,17 @@ pub async fn decide(core: Ctx<'_>, input: DecideInput, confirm_reveal: Option<bo
             if mode == AccessMode::Reveal && confirm_reveal != Some(true) {
                 return Err("reveal requests need an explicit confirmation".into());
             }
-            let client = core.client()?;
+            let client = core.client_for(source.as_deref()).await?;
             let items = client.list_items(None).await.unwrap_or_default();
             let chosen = chosen_items(&items, p, &input);
             params.note = check_reprompt_all(&chosen, &input.reprompt_names)?;
         }
     }
-    core.client()?.decide(params).await.map_err(err)
+    core.client_for(source.as_deref())
+        .await?
+        .decide(params)
+        .await
+        .map_err(err)
 }
 
 /// Result of approving a send request, for the approver's result dialog only. URL and
@@ -188,13 +216,14 @@ pub async fn decide_send(
     core: Ctx<'_>,
     request_id: RequestId,
     input: SendDecisionInput,
+    source: Option<String>,
 ) -> Res<SendResult> {
     let p = core
-        .pending_by_id(request_id)
+        .pending_in(source.as_deref(), request_id)
         .ok_or("request is no longer pending")?;
     let decision = build_send_decision(&p.kind, &input)?;
     // Keep the approval window open: it shows the URL and password once.
-    let client = core.client()?;
+    let client = core.client_for(source.as_deref()).await?;
     windows::hold_approval(true);
     let r = match client.decide_send(request_id, decision).await {
         Ok(r) => r,
@@ -233,14 +262,26 @@ pub async fn ssh_agent_info(core: Ctx<'_>) -> Res<sesa_client::SshAgentStatus> {
 pub async fn status_report(
     core: Ctx<'_>,
     window: Option<sesa_client::proto::StatusWindow>,
+    source: Option<String>,
 ) -> Res<sesa_client::proto::StatusReport> {
-    core.client()?.status_report(window).await.map_err(err)
+    core.client_for(source.as_deref())
+        .await?
+        .status_report(window)
+        .await
+        .map_err(err)
 }
 
 /// The configuration change the daemon holds for a confirmation, if any (ADR 0024).
 #[tauri::command]
-pub async fn config_pending(core: Ctx<'_>) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
-    core.client()?.config_pending().await.map_err(err)
+pub async fn config_pending(
+    core: Ctx<'_>,
+    source: Option<String>,
+) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
+    core.client_for(source.as_deref())
+        .await?
+        .config_pending()
+        .await
+        .map_err(err)
 }
 
 /// Accepts or rejects the held configuration change identified by `hash` (ADR 0024).
@@ -249,26 +290,42 @@ pub async fn config_decide(
     core: Ctx<'_>,
     hash: String,
     accept: bool,
+    source: Option<String>,
 ) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .config_decide(&hash, accept)
         .await
         .map_err(err)
 }
 
 #[tauri::command]
-pub async fn list_grants(core: Ctx<'_>) -> Res<Vec<Grant>> {
-    core.client()?.list_all_grants().await.map_err(err)
+pub async fn list_grants(core: Ctx<'_>, source: Option<String>) -> Res<Vec<Grant>> {
+    core.client_for(source.as_deref())
+        .await?
+        .list_all_grants()
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub async fn revoke(core: Ctx<'_>, grant_id: GrantId) -> Res<()> {
-    core.client()?.revoke(grant_id).await.map_err(err)
+pub async fn revoke(core: Ctx<'_>, grant_id: GrantId, source: Option<String>) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .revoke(grant_id)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub async fn update_grant(core: Ctx<'_>, grant_id: GrantId, changes: GrantChanges) -> Res<Grant> {
-    core.client()?
+pub async fn update_grant(
+    core: Ctx<'_>,
+    grant_id: GrantId,
+    changes: GrantChanges,
+    source: Option<String>,
+) -> Res<Grant> {
+    core.client_for(source.as_deref())
+        .await?
         .update_grant(grant_id, changes)
         .await
         .map_err(err)
@@ -311,14 +368,19 @@ pub struct CreateGrantInput {
 
 /// Creates a grant for an agent without a request (`sesa grants add`).
 #[tauri::command]
-pub async fn create_grant(core: Ctx<'_>, input: CreateGrantInput) -> Res<Grant> {
+pub async fn create_grant(
+    core: Ctx<'_>,
+    input: CreateGrantInput,
+    source: Option<String>,
+) -> Res<Grant> {
     let duration: sesa_core::duration::GrantDuration = input
         .expires
         .as_deref()
         .unwrap_or("1h")
         .parse()
         .map_err(|e: sesa_core::duration::DurationError| e.to_string())?;
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .create_grant(sesa_client::CreateGrantParams {
             agent_id: input.agent_id,
             item: input.item,
@@ -353,13 +415,21 @@ pub async fn set_item_policy(
 }
 
 #[tauri::command]
-pub async fn list_agents(core: Ctx<'_>) -> Res<Vec<AgentInfo>> {
-    core.client()?.list_agents().await.map_err(err)
+pub async fn list_agents(core: Ctx<'_>, source: Option<String>) -> Res<Vec<AgentInfo>> {
+    core.client_for(source.as_deref())
+        .await?
+        .list_agents()
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
-pub async fn audit_tail(core: Ctx<'_>, n: usize) -> Res<Vec<AuditEvent>> {
-    core.client()?.audit_tail(n.min(1000)).await.map_err(err)
+pub async fn audit_tail(core: Ctx<'_>, n: usize, source: Option<String>) -> Res<Vec<AuditEvent>> {
+    core.client_for(source.as_deref())
+        .await?
+        .audit_tail(n.min(1000))
+        .await
+        .map_err(err)
 }
 
 /// Items with field descriptors (names and types), never values.
@@ -368,8 +438,10 @@ pub async fn list_items(
     core: Ctx<'_>,
     account: Option<AccountId>,
     scope_of: Option<sesa_core::ids::AgentId>,
+    source: Option<String>,
 ) -> Res<Vec<ListedItem>> {
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .list_items_scoped(account, scope_of)
         .await
         .map_err(err)
@@ -377,8 +449,15 @@ pub async fn list_items(
 
 /// Names and placement of all items per account (search scope picker; metadata only).
 #[tauri::command]
-pub async fn scope_catalog(core: Ctx<'_>) -> Res<Vec<sesa_client::proto::CatalogAccount>> {
-    core.client()?.scope_catalog().await.map_err(err)
+pub async fn scope_catalog(
+    core: Ctx<'_>,
+    source: Option<String>,
+) -> Res<Vec<sesa_client::proto::CatalogAccount>> {
+    core.client_for(source.as_deref())
+        .await?
+        .scope_catalog()
+        .await
+        .map_err(err)
 }
 
 /// Result of `scope_preview`.
@@ -394,9 +473,11 @@ pub async fn scope_preview(
     core: Ctx<'_>,
     entries: Vec<sesa_core::scope::ScopeEntry>,
     limit: Option<usize>,
+    source: Option<String>,
 ) -> Res<ScopePreviewOut> {
     let (total, items) = core
-        .client()?
+        .client_for(source.as_deref())
+        .await?
         .scope_preview(entries, limit)
         .await
         .map_err(err)?;
@@ -411,16 +492,22 @@ pub async fn agent_set_scope(
     entries: Option<Vec<sesa_core::scope::ScopeEntry>>,
     show_uri_hosts: Option<bool>,
     restrict_requests: Option<bool>,
+    source: Option<String>,
 ) -> Res<()> {
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .set_agent_scope(agent_id, entries, show_uri_hosts, restrict_requests)
         .await
         .map_err(err)
 }
 
 #[tauri::command]
-pub async fn lock(core: Ctx<'_>, account: Option<AccountId>) -> Res<()> {
-    core.client()?.lock(account).await.map_err(err)
+pub async fn lock(core: Ctx<'_>, account: Option<AccountId>, source: Option<String>) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .lock(account)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -440,8 +527,12 @@ pub fn mapping_suggest(prefix: String, selectors: Vec<String>) -> Res<Vec<MapEnt
 
 /// Open inbox entries (metadata and proposals, never values).
 #[tauri::command]
-pub async fn inbox_list(core: Ctx<'_>) -> Res<Vec<InboxEntry>> {
-    core.client()?.inbox_list().await.map_err(err)
+pub async fn inbox_list(core: Ctx<'_>, source: Option<String>) -> Res<Vec<InboxEntry>> {
+    core.client_for(source.as_deref())
+        .await?
+        .inbox_list()
+        .await
+        .map_err(err)
 }
 
 /// Folders, organizations and writable collections per unlocked account (picker data).
@@ -449,8 +540,13 @@ pub async fn inbox_list(core: Ctx<'_>) -> Res<Vec<InboxEntry>> {
 pub async fn placement_options(
     core: Ctx<'_>,
     account: Option<AccountId>,
+    source: Option<String>,
 ) -> Res<Vec<AccountPlacements>> {
-    core.client()?.placement_options(account).await.map_err(err)
+    core.client_for(source.as_deref())
+        .await?
+        .placement_options(account)
+        .await
+        .map_err(err)
 }
 
 /// Result of `inbox_place`.
@@ -469,9 +565,11 @@ pub async fn inbox_place(
     core: Ctx<'_>,
     secret_id: SecretId,
     placement: Placement,
+    source: Option<String>,
 ) -> Res<PlacedItem> {
     let (account, item_id, item_name, notes) = core
-        .client()?
+        .client_for(source.as_deref())
+        .await?
         .inbox_place_notes(secret_id, placement)
         .await
         .map_err(err)?;
@@ -485,8 +583,12 @@ pub async fn inbox_place(
 
 /// Discards an inbox entry: deletes the staged value permanently and revokes its grants.
 #[tauri::command]
-pub async fn inbox_discard(core: Ctx<'_>, secret_id: SecretId) -> Res<()> {
-    core.client()?.inbox_discard(secret_id).await.map_err(err)
+pub async fn inbox_discard(core: Ctx<'_>, secret_id: SecretId, source: Option<String>) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .inbox_discard(secret_id)
+        .await
+        .map_err(err)
 }
 
 /// Starts `sesad --foreground` detached (from `~/bin` or `PATH`).
@@ -522,9 +624,34 @@ pub fn open_dashboard(app: AppHandle) -> Res<()> {
     windows::open_dashboard(&app).map_err(err)
 }
 
+/// Opens the approval window, optionally at one request (`focus_source` / `focus_id`: the
+/// request clicked on the Approvals page, of this computer or an attached hub).
 #[tauri::command]
-pub fn open_approval(app: AppHandle) -> Res<()> {
+pub fn open_approval(
+    app: AppHandle,
+    focus_source: Option<String>,
+    focus_id: Option<String>,
+) -> Res<()> {
+    if let Some(request_id) = focus_id {
+        let source = Source::parse(focus_source.as_deref())?;
+        windows::focus_request(
+            &app,
+            windows::FocusRequest {
+                source: match source {
+                    Source::Local => crate::source::LOCAL.to_owned(),
+                    Source::Hub(h) => h,
+                },
+                request_id,
+            },
+        );
+    }
     windows::open_approval(&app).map_err(err)
+}
+
+/// The request the approval window was asked to show (taken once; `None` = the first one).
+#[tauri::command]
+pub fn approval_focus() -> Option<windows::FocusRequest> {
+    windows::take_focus()
 }
 
 #[tauri::command]
@@ -537,7 +664,7 @@ pub fn close_approval(app: AppHandle) {
 #[tauri::command]
 pub fn release_approval(app: AppHandle, core: Ctx) {
     windows::hold_approval(false);
-    if core.pending().is_empty() {
+    if core.pending().is_empty() && core.hub_pending_all().is_empty() {
         windows::close_approval(&app);
     }
 }

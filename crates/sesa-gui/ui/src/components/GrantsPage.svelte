@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { constraintsText } from '../lib/claims';
-  import type { Api } from '../lib/api';
+  import { LOCAL, type Api } from '../lib/api';
+  import type { Store } from '../lib/store.svelte';
+  import { ALL, bySource, gather, multiSource } from '../lib/sources';
+  import SourceFilter from './SourceFilter.svelte';
+  import SourceErrors from './SourceErrors.svelte';
+  import SourcePill from './SourcePill.svelte';
   import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel } from '../lib/grants';
   import { bindingText } from '../lib/container';
   import { onDaemonEvents } from '../lib/live';
@@ -13,7 +18,7 @@
   import GrantEditDialog from './GrantEditDialog.svelte';
   import SendsSection from './SendsSection.svelte';
 
-  let { api }: { api: Api } = $props();
+  let { api, store }: { api: Api; store: Store } = $props();
 
   let rows = $state<ReturnType<typeof grantRows>>([]);
   let mirrorOn = $state<boolean | null>(null);
@@ -21,21 +26,31 @@
   let onlyActive = $state(true);
   let error = $state<string | null>(null);
   let toRevoke = $state<Grant | null>(null);
+  let toRevokeSource = $state(LOCAL);
   let editing = $state<string | null>(null);
-  let agents = $state<AgentInfo[]>([]);
+  // agents by source (the "New grant" dialog offers the agents of the chosen source)
+  let agentsOf = $state<Record<string, AgentInfo[]>>({});
+  let srcFilter = $state(ALL);
+  let createSource = $state(LOCAL);
+  let sourceErrors = $state<Record<string, string>>({});
+  const showSource = $derived(multiSource(store.sources));
+  const apiFor = (s: string) => api.forSource(s);
+  const agents = $derived(agentsOf[createSource] ?? []);
   let items = $state<ListedItem[]>([]);
   // `creating`: the "New grant" dialog; `duplicating`: "Duplicate" of that grant id
   let creating = $state(false);
   let duplicating = $state<string | null>(null);
   let collapsed = $state(new Set<string>());
   const dupRow = $derived(rows.find((r) => r.grant.id === duplicating) ?? null);
+  const dupAgents = $derived(dupRow ? (agentsOf[dupRow.source] ?? []) : []);
   const editRow = $derived(rows.find((r) => r.grant.id === editing) ?? null);
   // Screenshot harness: `?mock&edit=<grant id>` opens the edit dialog directly.
   const q = new URLSearchParams(location.search);
   if (q.has('mock') && q.get('edit')) editing = q.get('edit');
   if (q.has('mock') && q.has('new')) creating = true;
   if (q.has('mock') && q.get('dup')) duplicating = q.get('dup');
-  const shown = $derived(filterGrants(rows, query, onlyActive));
+  const shown = $derived(filterGrants(bySource(rows, srcFilter), query, onlyActive));
+  const cols = $derived(12 + (showSource ? 1 : 0));
   const groups = $derived(groupRows(shown));
   function toggleGroup(key: string) {
     const n = new Set(collapsed);
@@ -45,22 +60,25 @@
   }
 
   async function load() {
-    try {
-      const [g, a] = await Promise.all([api.listGrants(), api.listAgents()]);
-      agents = a;
-      rows = grantRows(g, a);
-      error = null;
-      // for the item policy toggle of the group headers; the toggle is hidden without it
-      items = await api.listItems().catch(() => items);
-    } catch (e) {
-      error = String(e);
-    }
+    const byAgents: Record<string, AgentInfo[]> = {};
+    const g = await gather(store.sources, async (s) => {
+      const a = apiFor(s);
+      const [gr, ag] = await Promise.all([a.listGrants(), a.listAgents()]);
+      byAgents[s] = ag;
+      return grantRows(gr, ag, s);
+    });
+    rows = g.rows;
+    agentsOf = byAgents;
+    sourceErrors = g.errors;
+    error = null;
+    // for the item policy toggle of the group headers (item policy is local only); hidden without it
+    items = await api.listItems().catch(() => items);
   }
   void load();
   onMount(() => {
     api.settingsInfo().then((s: SettingsView) => (mirrorOn = s.mirror.enabled)).catch(() => {});
     let off: (() => void) | undefined;
-    void onDaemonEvents(api, ['grant_changed', 'approval_resolved'], load).then((u) => (off = u));
+    void onDaemonEvents(api, ['grant_changed', 'approval_resolved', 'hub_state'], load).then((u) => (off = u));
     return () => off?.();
   });
 
@@ -79,7 +97,7 @@
     toRevoke = null;
     if (!g) return;
     try {
-      await api.revoke(g.id);
+      await apiFor(toRevokeSource).revoke(g.id);
       await load();
     } catch (e) {
       error = String(e);
@@ -100,22 +118,27 @@
 <div class="toolbar">
   <input type="search" placeholder="Search agent, item, account, field, reason…" aria-label="Search grants" bind:value={query} />
   <label><input type="checkbox" bind:checked={onlyActive} /> Active only</label>
+  <SourceFilter sources={store.sources} bind:value={srcFilter} />
   <button onclick={load}>Refresh</button>
+  {#if showSource}<SourceFilter sources={store.sources.filter((s) => s.reachable)} bind:value={createSource} all={false} label="Source of the new grant" />{/if}
   <button class="primary" onclick={() => (creating = true)} disabled={agents.length === 0} title={agents.length === 0 ? 'No agents are paired yet' : ''}>New grant</button>
 </div>
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
+<SourceErrors errors={sourceErrors} />
 {#if shown.length === 0}
   <p class="muted">No grants{rows.length > 0 ? ' match the filter' : ''}.</p>
 {:else}
   <div class="scroll" style="min-height: 7rem">
-  <table class="data fixed" style="min-width: 92rem">
+  <table class="data fixed" style="min-width: {showSource ? 99 : 92}rem">
     <colgroup>
+      {#if showSource}<col style="width: 7rem" />{/if}
       <col style="width: 10.5rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />
       <col style="width: 8rem" /><col style="width: 9rem" /><col style="width: 6.5rem" /><col style="width: 9rem" />
       <col style="width: 3.5rem" /><col style="width: 4rem" /><col style="width: 5.5rem" /><col style="width: 14rem" />
     </colgroup>
     <thead>
       <tr>
+        {#if showSource}<th>Source</th>{/if}
         <th>Agent</th><th>Item</th><th>Account</th><th>Targets</th><th>Expires</th><th>Lease expires</th>
         <th>Output</th><th>Command / host</th><th>Uses</th><th>Mirror</th><th>Status</th><th class="act"></th>
       </tr>
@@ -124,9 +147,9 @@
       {#each groups as gr (gr.key)}
         {@const multi = gr.rows.length > 1}
         {#if multi}
-          {@const li = findItemByRef(items, gr.rows[0].grant.item.item_ref)}
+          {@const li = gr.rows[0].source === LOCAL ? findItemByRef(items, gr.rows[0].grant.item.item_ref) : undefined}
           <tr class="grouphead">
-            <td colspan="12" class="cut">
+            <td colspan={cols} class="cut">
               <button class="twisty" aria-expanded={!collapsed.has(gr.key)} aria-label="Toggle {gr.item}" onclick={() => toggleGroup(gr.key)}>{collapsed.has(gr.key) ? '▸' : '▾'}</button>
               <strong>{clean(gr.agent)}</strong> · {clean(gr.item)} <span class="pill">{gr.rows.length} grants</span>
               {#if li?.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}
@@ -137,6 +160,7 @@
         {/if}
         {#each multi && collapsed.has(gr.key) ? [] : gr.rows as r (r.grant.id)}
           <tr class="clickable" class:child={multi} onclick={() => (editing = r.grant.id)}>
+            {#if showSource}<td><SourcePill source={r.source} /></td>{/if}
             <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}{#if r.grant.bindings.container} <span class="pill" title="Bound to a container: {clean(bindingText(r.grant.bindings.container))}">container</span>{/if}</td>
             <td class="cut" title="{clean(r.item)}: {clean(r.grant.reason)}">
               {#if multi}
@@ -163,7 +187,7 @@
               <button class="small" onclick={(e) => { e.stopPropagation(); editing = r.grant.id; }}>{r.grant.status === 'active' || r.grant.status === 'expired' ? 'Edit' : 'View'}</button>
               {#if !r.exec}<button class="small" onclick={(e) => { e.stopPropagation(); duplicating = r.grant.id; }}>Duplicate</button>{/if}
               {#if r.grant.status === 'active'}
-                <button class="small danger" onclick={(e) => { e.stopPropagation(); toRevoke = r.grant; }}>Revoke</button>
+                <button class="small danger" onclick={(e) => { e.stopPropagation(); toRevoke = r.grant; toRevokeSource = r.source; }}>Revoke</button>
               {/if}
             </td>
           </tr>
@@ -175,13 +199,13 @@
 {/if}
 <SendsSection {api} />
 {#if editRow}
-  <GrantEditDialog {api} row={editRow} {mirrorOn} onclose={() => (editing = null)} onsaved={saved} />
+  <GrantEditDialog api={apiFor(editRow.source)} row={editRow} mirrorOn={editRow.source === LOCAL ? mirrorOn : null} onclose={() => (editing = null)} onsaved={saved} />
 {/if}
 {#if creating && agents.length > 0}
-  <GrantCreateDialog {api} {agents} onclose={() => (creating = false)} oncreated={created} />
+  <GrantCreateDialog api={apiFor(createSource)} {agents} onclose={() => (creating = false)} oncreated={created} />
 {/if}
 {#if dupRow}
-  <GrantCreateDialog {api} {agents} source={dupRow} onclose={() => (duplicating = null)} oncreated={created} />
+  <GrantCreateDialog api={apiFor(dupRow.source)} agents={dupAgents} source={dupRow} onclose={() => (duplicating = null)} oncreated={created} />
 {/if}
 {#if toRevoke}
   <ConfirmDialog

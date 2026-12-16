@@ -12,6 +12,7 @@ use sesa_core::ids::RequestId;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::logic::{PendingQueue, backoff};
+use crate::source::{Source, check_attached};
 
 /// State of the daemon connection as shown in the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -124,6 +125,38 @@ impl Core {
             self.sink.hub_request(hub, p);
         }
         self.hub_queue_changed();
+    }
+
+    /// Connection to the daemon that owns `source` (`None` / `local`: this computer; otherwise
+    /// an attached hub, through the local daemon). Unknown or unreachable hubs give a clear
+    /// error (package A1b).
+    pub async fn client_for(&self, source: Option<&str>) -> Result<Client, String> {
+        match Source::parse(source)? {
+            Source::Local => self.client(),
+            Source::Hub(h) => {
+                let (_, targets) = self
+                    .client()?
+                    .hub_targets()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                check_attached(&targets, &h)?;
+                self.hub_client(&h).await
+            }
+        }
+    }
+
+    /// Approvals waiting at `source`.
+    pub fn pending_of(&self, source: &Source) -> Vec<PendingApproval> {
+        match source {
+            Source::Local => self.pending(),
+            Source::Hub(h) => lock(&self.hub_pending).get(h).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// A pending request of `source` by id (`None` for an unknown source or request).
+    pub fn pending_in(&self, source: Option<&str>, id: RequestId) -> Option<PendingApproval> {
+        let src = Source::parse(source).ok()?;
+        self.pending_of(&src).into_iter().find(|p| p.id == id)
     }
 
     pub fn conn_state(&self) -> ConnState {

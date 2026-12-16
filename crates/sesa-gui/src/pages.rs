@@ -106,8 +106,9 @@ pub async fn pick_output(
     item_id: Uuid,
     entries: Vec<MapEntry>,
     reason: String,
+    source: Option<String>,
 ) -> Res<PickOutput> {
-    let client = core.client()?;
+    let client = core.client_for(source.as_deref()).await?;
     let items = client
         .list_items(Some(account.clone()))
         .await
@@ -200,9 +201,15 @@ pub fn profile_delete(core: Ctx, name: String) -> Res<()> {
 // --- agents ---------------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn agent_set_renew(core: Ctx<'_>, agent_id: AgentId, renew_secs: u64) -> Res<()> {
+pub async fn agent_set_renew(
+    core: Ctx<'_>,
+    agent_id: AgentId,
+    renew_secs: u64,
+    source: Option<String>,
+) -> Res<()> {
     check_renew(renew_secs).map_err(err)?;
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .set_renew_interval(agent_id, renew_secs)
         .await
         .map_err(err)
@@ -210,10 +217,16 @@ pub async fn agent_set_renew(core: Ctx<'_>, agent_id: AgentId, renew_secs: u64) 
 
 /// Changes the trust level of a paired relay (`shared` | `personal`); audited by the daemon.
 #[tauri::command]
-pub async fn agent_set_relay_trust(core: Ctx<'_>, agent_id: AgentId, trust: String) -> Res<()> {
+pub async fn agent_set_relay_trust(
+    core: Ctx<'_>,
+    agent_id: AgentId,
+    trust: String,
+    source: Option<String>,
+) -> Res<()> {
     let trust = sesa_core::model::RelayTrust::parse(&trust)
         .ok_or_else(|| format!("unknown relay trust level `{trust}`"))?;
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .set_relay_trust(agent_id, trust)
         .await
         .map_err(err)
@@ -222,7 +235,12 @@ pub async fn agent_set_relay_trust(core: Ctx<'_>, agent_id: AgentId, trust: Stri
 /// Sets (`personal` | `shared`) or clears (`inherit`) the trust override of an agent for requests
 /// through a relay (ADR 0033); audited by the daemon.
 #[tauri::command]
-pub async fn agent_set_remote_trust(core: Ctx<'_>, agent_id: AgentId, trust: String) -> Res<()> {
+pub async fn agent_set_remote_trust(
+    core: Ctx<'_>,
+    agent_id: AgentId,
+    trust: String,
+    source: Option<String>,
+) -> Res<()> {
     let trust = match trust.as_str() {
         "inherit" => None,
         t => Some(
@@ -230,7 +248,8 @@ pub async fn agent_set_remote_trust(core: Ctx<'_>, agent_id: AgentId, trust: Str
                 .ok_or_else(|| format!("unknown remote trust level `{t}`"))?,
         ),
     };
-    core.client()?
+    core.client_for(source.as_deref())
+        .await?
         .set_remote_trust(agent_id, trust)
         .await
         .map_err(err)
@@ -238,8 +257,12 @@ pub async fn agent_set_remote_trust(core: Ctx<'_>, agent_id: AgentId, trust: Str
 
 /// Removes the agent; the daemon revokes its grants.
 #[tauri::command]
-pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId) -> Res<()> {
-    core.client()?.remove_agent(agent_id).await.map_err(err)
+pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId, source: Option<String>) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .remove_agent(agent_id)
+        .await
+        .map_err(err)
 }
 
 // --- servers and accounts ---------------------------------------------------------------------
@@ -509,13 +532,10 @@ pub async fn login_start(
     core: Ctx<'_>,
     logins: State<'_, Arc<Logins>>,
     account: AccountId,
-    hub: Option<String>,
+    source: Option<String>,
 ) -> Res<()> {
-    // `hub`: unlock an account of an attached hub through the local daemon (ADR 0028).
-    let client = match hub.as_deref().filter(|h| crate::hubs::valid_hub_name(h)) {
-        Some(h) => core.hub_client(h).await?,
-        None => core.client()?,
-    };
+    // `source`: unlock an account of an attached hub through the local daemon (ADR 0028).
+    let client = core.client_for(source.as_deref()).await?;
     let stream = client.login_start(account.clone()).await.map_err(err)?;
     let logins = logins.inner().clone();
     tauri::async_runtime::spawn(run_login(account.to_string(), stream, logins, move |ev| {
@@ -533,9 +553,14 @@ pub fn login_input(logins: State<'_, Arc<Logins>>, session: Uuid, value: String)
 /// Abandons a prompt (dialog closed): the login task ends with "login cancelled". Also tells the
 /// daemon to stop waiting for the other device ("login with device").
 #[tauri::command]
-pub async fn login_cancel(core: Ctx<'_>, logins: State<'_, Arc<Logins>>, session: Uuid) -> Res<()> {
+pub async fn login_cancel(
+    core: Ctx<'_>,
+    logins: State<'_, Arc<Logins>>,
+    session: Uuid,
+    source: Option<String>,
+) -> Res<()> {
     drop(logins.take(session));
-    if let Ok(c) = core.client() {
+    if let Ok(c) = core.client_for(source.as_deref()).await {
         let _ = c.login_cancel(session).await;
     }
     Ok(())
@@ -700,10 +725,37 @@ pub fn settings_schema() -> sesa_core::config_schema::Schema {
 
 /// Effective values, explicitly set keys and the file hash for the settings page.
 #[tauri::command]
-pub fn settings_get(core: Ctx) -> Res<SettingsSnapshot> {
-    Ok(ConfigFile::load(&core.paths.config_file)
-        .map_err(err)?
-        .get_settings())
+pub async fn settings_get(core: Ctx<'_>, source: Option<String>) -> Res<SettingsSnapshot> {
+    match crate::source::Source::parse(source.as_deref())? {
+        crate::source::Source::Local => Ok(ConfigFile::load(&core.paths.config_file)
+            .map_err(err)?
+            .get_settings()),
+        crate::source::Source::Hub(h) => {
+            let view = core
+                .client_for(source.as_deref())
+                .await?
+                .settings_get()
+                .await
+                .map_err(err)?;
+            Ok(hub_settings_snapshot(&h, view))
+        }
+    }
+}
+
+/// The read-only settings of a hub in the shape of the settings page. There is no file on this
+/// computer: `set` is empty and the hash is not used (nothing can be written).
+pub fn hub_settings_snapshot(
+    hub: &str,
+    view: sesa_client::proto::SettingsView,
+) -> SettingsSnapshot {
+    SettingsSnapshot {
+        file: format!("config of the hub {hub} (read-only)"),
+        config_error: None,
+        values: view.values,
+        set: Vec::new(),
+        hash: String::new(),
+        relay_mode: view.relay_mode,
+    }
 }
 
 /// Result of [`settings_apply`].

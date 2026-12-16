@@ -27,3 +27,5 @@ A hub (ADR 0027) is a headless `sesad` without inbound ports. Until now every ap
 - Hub-id pinning is TOFU on the desktop; a hub that is rebuilt needs `sesa hub detach` and `attach` again.
 - The e2e topology uses a real `sshd` in the test container and the same `ssh -L` path as production (see [test environment](../test-environment.md)).
 - Not built: hardware-backed approver keys (TPM/FIDO), per-approver scopes beyond `can_unlock`, a GUI editor for approvers and notify (use `sesa hub approver` on the hub), push-based mobile approval, remote approval of held `hub.*` changes.
+- GUI note: the quick Approve once/Deny on the Hubs page, the target switcher and the per-hub commands `hub_status` / `hub_decide` / `hub_lock` of H1b were replaced in A1b by the unified view (every command takes a `source`, the full approval dialog serves hub requests; [ADR 0036](0036-remote-approvers-on-a-desktop.md)).
+- Allow-list note: the inbox (list, place, discard, placement options) was excluded here; since [ADR 0036](0036-remote-approvers-on-a-desktop.md) it is allowed with `can_unlock`.

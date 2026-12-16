@@ -93,6 +93,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "relay.jobs_socket_group",
     "relay.jobs_socket_mode",
     "hub.gateway",
+    "hub.desktop",
     "hub.approver",
     "hub.approver_group",
     "hub.approver_socket",
@@ -1058,6 +1059,15 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &mut hub.gateways,
         |a, r| cmp_gains(a, r),
         |v| show_gateways(v),
+    );
+    // desktop mode (ADR 0036): true -> false makes the daemon headless (no screen-lock locking)
+    hold(
+        out,
+        "hub.desktop",
+        &a.hub.desktop,
+        &mut hub.desktop,
+        |a, r| *a && !*r,
+        |v| v.to_string(),
     );
     // remote approvers (ADR 0028): a new approver, another key or `can_unlock` is a new way to
     // approve; removing one applies at once
@@ -2025,5 +2035,22 @@ mod tests {
             ),
         );
         assert_eq!(keys(&w), ["hub.notify"]);
+    }
+
+    #[test]
+    fn hub_desktop_false_after_true_is_held() {
+        let acc = GuardedSettings::from_config(&cfg("[hub]\ndesktop = true\n"));
+        let (eff, w) = guard(&acc, &cfg("[hub]\n"));
+        assert_eq!(keys(&w), ["hub.desktop"]);
+        assert!(eff.hub_desktop());
+        let (eff, w) = guard(&acc, &cfg("[hub]\ndesktop = false\n"));
+        assert_eq!(keys(&w), ["hub.desktop"]);
+        assert!(eff.hub_desktop());
+        // turning it on, or keeping it, is not a weakening
+        let off = GuardedSettings::from_config(&cfg("[hub]\n"));
+        let (eff, w) = guard(&off, &cfg("[hub]\ndesktop = true\n"));
+        assert!(w.is_empty() && eff.hub_desktop());
+        let (_, w) = guard(&acc, &cfg("[hub]\ndesktop = true\n"));
+        assert!(w.is_empty());
     }
 }

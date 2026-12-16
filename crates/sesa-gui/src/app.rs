@@ -178,7 +178,7 @@ impl UiSink for TauriSink {
         self.pending.store(pending.len(), Ordering::SeqCst);
         let _ = self.app.emit("sesa://pending", pending);
         self.refresh_tray();
-        if pending.is_empty() {
+        if pending.is_empty() && self.hub_pending.load(Ordering::SeqCst) == 0 {
             self.on_main(windows::close_approval);
         }
     }
@@ -188,6 +188,9 @@ impl UiSink for TauriSink {
             .store(pending.values().map(Vec::len).sum(), Ordering::SeqCst);
         let _ = self.app.emit("sesa://hub_pending", pending);
         self.refresh_tray();
+        if pending.is_empty() && self.pending.load(Ordering::SeqCst) == 0 {
+            self.on_main(windows::close_approval);
+        }
     }
 
     fn hub_request(&self, hub: &str, p: &PendingApproval) {
@@ -201,6 +204,12 @@ impl UiSink for TauriSink {
             .title(format!("{title} (hub: {hub})"))
             .body(body)
             .show();
+        // The approval window handles hub requests with the full dialog (package A1b).
+        self.on_main(|app| {
+            if let Err(e) = windows::open_approval(app) {
+                log(&format!("cannot open the approval window: {e}"));
+            }
+        });
     }
 
     fn new_request(&self, p: &PendingApproval) {
@@ -344,6 +353,7 @@ pub fn run(background: bool) {
             commands::restart_daemon,
             commands::open_dashboard,
             commands::open_approval,
+            commands::approval_focus,
             commands::close_approval,
             commands::release_approval,
             commands::app_info,
@@ -366,9 +376,6 @@ pub fn run(background: bool) {
             pages::account_remove,
             crate::hubs::hub_targets,
             crate::hubs::hub_pending,
-            crate::hubs::hub_status,
-            crate::hubs::hub_decide,
-            crate::hubs::hub_lock,
             crate::hubs::hub_attach_plan,
             crate::hubs::hub_attach,
             crate::hubs::hub_detach,

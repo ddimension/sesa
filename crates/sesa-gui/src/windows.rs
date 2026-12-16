@@ -2,8 +2,10 @@
 //! an initialization script).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const DASHBOARD: &str = "dashboard";
 pub const APPROVAL: &str = "approval";
@@ -14,6 +16,27 @@ static HOLD_APPROVAL: AtomicBool = AtomicBool::new(false);
 
 pub fn hold_approval(hold: bool) {
     HOLD_APPROVAL.store(hold, Ordering::SeqCst);
+}
+
+/// The request the approval window should show first (clicked on the Approvals page).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FocusRequest {
+    pub source: String,
+    pub request_id: String,
+}
+
+static FOCUS: Mutex<Option<FocusRequest>> = Mutex::new(None);
+
+/// Remembers the request to show (read by a window that is just created or reloaded) and tells
+/// a window that is already showing.
+pub fn focus_request(app: &AppHandle, f: FocusRequest) {
+    *FOCUS.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
+    let _ = app.emit_to(APPROVAL, "sesa://approval_focus", f);
+}
+
+/// Takes the pending focus request (once).
+pub fn take_focus() -> Option<FocusRequest> {
+    FOCUS.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 fn view_script(view: &str) -> String {

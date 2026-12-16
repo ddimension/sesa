@@ -780,7 +780,6 @@ async fn remote_approvers_get_no_local_only_requests_and_losing_the_enrollment_e
         request: Box::new(request),
     };
     for req in [
-        Request::InboxList,
         Request::ApproverPresence,
         Request::QuickUnlock {
             account: "alice".into(),
@@ -1225,4 +1224,139 @@ async fn a_failing_ssh_of_a_link_is_reported_with_its_stderr() {
         d.contains("hub=hub1") && d.contains("Connection refused"),
         "{d}"
     );
+}
+
+struct NoGui;
+
+impl sesad::gui_launch::GuiLauncher for NoGui {
+    fn launch(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn is_running(&self) -> bool {
+        false
+    }
+}
+
+/// `[hub] desktop = true` (ADR 0036): a desktop daemon (GUI launcher as `main` sets it for
+/// `!Config::headless`) serves a remote approver on the approver socket.
+#[tokio::test]
+async fn a_desktop_daemon_serves_remote_approvers() {
+    let toml = hub_cfg("desktop = true");
+    assert!(
+        !sesa_core::config::Config::from_toml_str(&toml)
+            .unwrap()
+            .headless(false)
+    );
+    let office = H::start_opts(&toml, MockFactory::new().unlocked(), None, |o| {
+        tunables(o);
+        o.gui_launcher = Some(std::sync::Arc::new(NoGui));
+    })
+    .await;
+    let laptop = Desk::new(BASE_CONFIG).await;
+    // the approver socket is open and private
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(approver_sock(&office))
+            .unwrap()
+            .permissions(),
+    ) & 0o777;
+    assert_eq!(mode, 0o600);
+    enroll(&office, "desktop = true", &[("laptop", &laptop, true)]).await;
+    let mut c = laptop.attach(&office, "office", "laptop").await;
+    let t = laptop.wait_state(&mut c, "office", "attached").await;
+    assert!(t.can_unlock, "{t:?}");
+    let r = c
+        .call(Request::Hub {
+            hub: "office".into(),
+            request: Box::new(Request::ListPending),
+        })
+        .await;
+    assert!(matches!(r, Response::Pending { .. }), "{r:?}");
+    // the status reports the desktop mode and the approver
+    let mut ap = office.approver().await;
+    let Response::StatusReport { report } = ap.call(Request::StatusReport { window: None }).await
+    else {
+        panic!()
+    };
+    let h = report.hub.unwrap();
+    assert!(h.desktop && h.approver_socket.is_some());
+    assert!(h.approvers.iter().any(|a| a.name == "laptop"));
+    // switching `desktop` off is held (it would drop the screen-lock locking)
+    std::fs::write(&office.config_path, hub_cfg("")).unwrap();
+    let r = office.daemon.reload_config().await.unwrap();
+    assert!(r.held.iter().any(|k| k.contains("hub.desktop")), "{r:?}");
+}
+
+/// Remote inbox (ADR 0036): list, place and discard need `can_unlock`; the item policy stays
+/// closed for every remote approver.
+#[tokio::test]
+async fn remote_inbox_needs_the_unlock_right() {
+    let hub = start_hub("", MockFactory::new().unlocked()).await;
+    let anna = Desk::new(BASE_CONFIG).await;
+    let ben = Desk::new(BASE_CONFIG).await;
+    enroll(&hub, "", &[("anna", &anna, true), ("ben", &ben, false)]).await;
+    let mut ca = anna.attach(&hub, "hub1", "anna").await;
+    let mut cb = ben.attach(&hub, "hub1", "ben").await;
+    anna.wait_state(&mut ca, "hub1", "attached").await;
+    ben.wait_state(&mut cb, "hub1", "attached").await;
+    let via = |request| Request::Hub {
+        hub: "hub1".into(),
+        request: Box::new(request),
+    };
+    let id = sesa_core::ids::SecretId::new();
+    let inbox = [
+        Request::InboxList,
+        Request::InboxPlace {
+            secret_id: id,
+            placement: Default::default(),
+        },
+        Request::InboxDiscard { secret_id: id },
+        Request::PlacementOptions { account: None },
+    ];
+    for req in inbox {
+        let r = cb.call(via(req.clone())).await;
+        assert_eq!(code(&r), Some(ErrorCode::Forbidden), "ben {req:?}: {r:?}");
+        let r = ca.call(via(req.clone())).await;
+        assert_ne!(code(&r), Some(ErrorCode::Forbidden), "anna {req:?}: {r:?}");
+    }
+    let r = ca.call(via(Request::InboxList)).await;
+    assert!(matches!(r, Response::Inbox { .. }), "{r:?}");
+    let r = ca
+        .call(via(Request::SetItemPolicy {
+            item: "x".into(),
+            confirm: Default::default(),
+        }))
+        .await;
+    assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
+}
+
+/// Remote settings (package A1b): a remote approver reads the hub's effective settings, read-only
+/// and without secret values; there is no request to write them.
+#[tokio::test]
+async fn remote_approver_reads_settings_without_secrets() {
+    let hub = start_hub("", MockFactory::new().unlocked()).await;
+    let anna = Desk::new(BASE_CONFIG).await;
+    enroll(&hub, "", &[("anna", &anna, false)]).await;
+    let mut ca = anna.attach(&hub, "hub1", "anna").await;
+    anna.wait_state(&mut ca, "hub1", "attached").await;
+    let r = ca
+        .call(Request::Hub {
+            hub: "hub1".into(),
+            request: Box::new(Request::SettingsGet),
+        })
+        .await;
+    let Response::Settings { view } = r else {
+        panic!("settings expected: {r:?}")
+    };
+    assert!(view.values.contains_key("policy.allow_reveal"));
+    // no key names secret material and no value carries key material (the values "pin" and
+    // "password" of `approver.methods` are method names)
+    for k in view.values.keys() {
+        let leaf = k.rsplit('.').next().unwrap();
+        assert!(
+            !["password", "secret", "passphrase", "private_key"].contains(&leaf),
+            "{k}"
+        );
+    }
+    let text = serde_json::to_string(&view).unwrap();
+    assert!(!text.contains("-----BEGIN") && !text.contains("PRIVATE KEY"));
 }

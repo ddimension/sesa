@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Api } from '../lib/api';
+  import { LOCAL, type Api } from '../lib/api';
+  import SourceFilter from './SourceFilter.svelte';
   import type { Store } from '../lib/store.svelte';
   import { quickLabel, validPin } from '../lib/login';
   import { clean } from '../lib/format';
@@ -28,6 +29,10 @@
 
   let { api, store, onNavigate }: { api: Api; store: Store; onNavigate: (page: string) => void } = $props();
 
+  // Settings of one source: this computer (editable) or an attached hub (read-only; edit it on the hub itself).
+  // svelte-ignore state_referenced_locally
+  let src = $state(location.search.includes('mock') && new URLSearchParams(location.search).get('src') ? new URLSearchParams(location.search).get('src')! : LOCAL);
+  const hubMode = $derived(src !== LOCAL);
   let s = $state<SettingsView | null>(null);
   let schema = $state<SettingsSchema | null>(null);
   let snap = $state<SettingsSnapshot | null>(null);
@@ -73,7 +78,8 @@
   }
   async function loadForm() {
     try {
-      [schema, snap] = await Promise.all([schema ? Promise.resolve(schema) : api.settingsSchema(), api.settingsGet()]);
+      [schema, snap] = await Promise.all([schema ? Promise.resolve(schema) : api.settingsSchema(), api.forSource(src).settingsGet()]);
+      if (snap && src !== LOCAL) snap = { ...snap, read_only_source: src };
     } catch (e) {
       error = String(e);
     }
@@ -98,6 +104,18 @@
       if (q.has('autosave')) setTimeout(() => void save(), 100);
     }
   })();
+
+  // another source: reload the form (unsaved edits belong to this computer and are discarded)
+  // svelte-ignore state_referenced_locally
+  let lastSrc = src;
+  $effect(() => {
+    if (src === lastSrc) return;
+    lastSrc = src;
+    discard();
+    snap = null;
+    error = null;
+    void loadForm();
+  });
 
   const isOpen = (id: string) => searching || open[id] === true;
   const toggle = (id: string) => (open[id] = !open[id]);
@@ -340,14 +358,22 @@
 {#if schema && snap}
   <div class="toolbar">
     <input type="search" placeholder="Search settings" aria-label="Search settings" bind:value={query} />
-    <button class="small" onclick={() => onNavigate('servers')}>Servers &amp; Accounts</button>
-    <SettingsTransfer {api} onapplied={afterImport} />
+    <SourceFilter sources={store.sources} bind:value={src} all={false} label="Source of the settings" />
+    {#if !hubMode}
+      <button class="small" onclick={() => onNavigate('servers')}>Servers &amp; Accounts</button>
+      <SettingsTransfer {api} onapplied={afterImport} />
+    {/if}
   </div>
   <div class="grow body">
+    {#if hubMode}
+      <p class="banner warn" role="status">These are the effective settings of the hub <strong>{clean(src)}</strong>, read-only. Edit them on {clean(src)} itself (<span class="mono">sesa config</span> there, or its own GUI).</p>
+    {/if}
+    {#if !hubMode}
     <p class="muted intro">
       Every setting of <span class="mono">{snap.file}</span> can be changed here; comments in the file are kept. A <span class="shield" title="guarded">{@render shield()}</span> marks a guarded setting: a weaker
       value waits for your confirmation. Servers and accounts are on their own page.
     </p>
+    {/if}
     {#each views as v (v.id)}
       <section class="group" id={v.id === 'ssh_agent' ? 'ssh-agent' : `sec-${v.id}`}>
         <button class="gh" aria-expanded={isOpen(v.id)} onclick={() => toggle(v.id)}>
@@ -359,7 +385,7 @@
           <div class="gb">
             <p class="muted sechelp">{v.help}</p>
 
-            {#if v.id === 'ssh_agent' && s}
+            {#if v.id === 'ssh_agent' && s && !hubMode}
               <label class="check">
                 <input type="checkbox" checked={s.ssh_agent.enabled} disabled={saving} onchange={toggleSsh} />
                 Serve an ssh-agent on a separate socket
@@ -379,6 +405,7 @@
               <p class="muted">Every signature needs your approval, like a secret access. Be careful with <span class="mono">ssh -A</span> (agent forwarding): a forwarded connection lets the remote host ask for signatures; the approval window shows when a request is forwarded.</p>
             {/if}
 
+            <fieldset class="fs" disabled={hubMode}>
             {#each v.fields as f (f.key)}
               {@const id = `f-${f.key}`}
               <div class="field2" class:wide={f.control === 'tables'} class:modified={f.modified} class:ro={f.readOnly !== null} data-key={f.key}>
@@ -465,8 +492,9 @@
                 {#if f.error}<div class="err ferr" role="alert">{f.error}</div>{/if}
               </div>
             {/each}
+            </fieldset>
 
-            {#if v.id === 'general'}
+            {#if v.id === 'general' && !hubMode}
               <div class="field2">
                 <div class="meta">
                   <label for="autostart">Start with the desktop session</label>
@@ -479,7 +507,7 @@
               <p class="muted">Accounts can allow unlocking by approval on another logged-in device (<span class="mono">unlock = ["password", "device"]</span> per account).</p>
             {/if}
 
-            {#if v.id === 'quick_unlock'}
+            {#if v.id === 'quick_unlock' && !hubMode}
               <p class="muted">
                 After a lock (screen lock, sleep, idle or manual) the decrypted key stays in memory, wrapped by a PIN (Argon2id) or released by polkit / fingerprint, so you can unlock without the master
                 password. A daemon restart needs the full login. Without a PIN (polkit / fingerprint) the wrapping key sits in the daemon's memory: this keeps casual access away but not someone who can read that memory (see the threat model).
@@ -520,7 +548,7 @@
               {/if}
             {/if}
 
-            {#if v.id === 'ssh_agent' && sshInfo}
+            {#if v.id === 'ssh_agent' && sshInfo && !hubMode}
               {#if sshInfo.identities.length === 0}
                 <p class="muted">No SSH-key items in the unlocked accounts.</p>
               {:else}
@@ -545,7 +573,7 @@
     {/each}
     {#if views.length === 0}<p class="muted">No setting matches “{query}”.</p>{/if}
 
-    {#if !searching && s}
+    {#if !searching && s && !hubMode}
       <section class="group about">
         <h2>About</h2>
         <table class="data">
@@ -597,6 +625,7 @@
 {/snippet}
 
 <style>
+  fieldset.fs { border: 0; margin: 0; padding: 0; min-width: 0; }
   .wrap { overflow-wrap: anywhere; }
   .copyrow { display: flex; gap: .4rem; align-items: center; margin: .5rem 0; }
   .copyrow input { flex: 1; min-width: 0; font-size: .85rem; padding: .3rem .4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; }

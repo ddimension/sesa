@@ -111,6 +111,11 @@ impl Drop for ApproverWatch {
 }
 
 impl GuiOnDemand {
+    /// True if a GUI launcher is configured (a desktop daemon; hub mode is headless).
+    pub fn has_launcher(&self) -> bool {
+        self.launcher.is_some()
+    }
+
     /// `graphical` tells whether a graphical session is available (default
     /// [`graphical_session`]).
     pub fn new(

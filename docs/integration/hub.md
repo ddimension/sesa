@@ -186,7 +186,7 @@ Unknown or revoked keys are refused and audited (`remote_approver_refused`). Rem
 
 ### 4. Use it
 - `sesa --hub office pending | approve | decide <id> --approve | unlock alice | lock | status | grants | agents | log | config pending|accept`.
-- GUI: page "Hubs" (target switcher, hub status, Unlock/Lock, Attach hub); hub approvals appear in the Approvals list tagged `hub: office`, in notifications and in the tray count.
+- GUI: **the laptop's GUI shows the hub next to this computer** on every page (Approvals, Status, Grants, Agents, Activity, Inbox, Items, Settings read-only), see [Unified GUI view](#unified-gui-view-a1b); the page "Hubs" manages the attachment (Attach hub, state, Detach). Hub approvals appear in the Approvals list with the pill `office`, open the full approval dialog, raise a notification and count in the tray.
 - The presence rules of your desktop apply (GUI trusted, CLI needs `sesa approver unlock`); the hub trusts the desktop that holds the key.
 - Remote unlock (`can_unlock` only): the master password and TOTP travel over the ssh-protected connection and are never logged; the audit names the approver (`approver=<name>` on the unlock event). SSO accounts need the browser callback on the hub's `localhost:8065`: use `auth = password` (+ TOTP) or API key + master password for hub accounts, or forward the port while logging in (`ssh -L 8065:localhost:8065 admin@hub`). Quick unlock is not offered for a hub.
 
@@ -198,6 +198,30 @@ detail      = "minimal"                             # "names" adds agent and ite
 token_file  = "/etc/sesa/ntfy.token"                # bearer token, read per send; never inline
 ```
 https only (http is accepted for localhost). One message per burst of approval requests (5 s window, at least 30 s apart, only while something is still pending); ntfy gets text with `Title`/`Tags`, the webhook gets JSON (`event`, `hub`, `pending`, `message`, with `names` also `items`). Never a secret value. Audit: `hub_notify_sent` / `hub_notify_failed` (channel, count; no URL, no token). The setting is guarded: a new or changed destination is held until accepted. Note the metadata leak to the notification service (see the [threat model](../security/threat-model.md)).
+
+## Office PC with remote approval from the laptop ([ADR 0036](../adr/0036-remote-approvers-on-a-desktop.md))
+The office PC stays a full desktop (own `sesad`, vault, `sesa-gui`, screen-lock locking) and the laptop approves and unlocks it remotely; agents on the office PC keep using the local daemon, grants, pairings and audit live only there.
+
+1. **Office PC**, `config.toml`: `[hub]` with `desktop = true` (the hub features run, the daemon stays a desktop), then `sesa daemon restart` (the mode is read at start; `sesa hub status` shows "mode: desktop with remote approvers"). `sesad --hub` is always headless, do not use it here. Turning `desktop` off again is a guarded change.
+2. **Laptop:** `sesa hub attach office --ssh <office host>` (vault unlocked); it prints the public key. The office PC needs an ssh server reachable from the laptop; the approver socket is `<runtime dir>/approver.sock` of the office user (0600, ssh as that user).
+3. **Office PC:** `sesa hub approver add laptop --pubkey 'ssh-ed25519 AAAA...' --can-unlock`, then `sesa config accept` (a new approver is guarded and only accepted at the office PC itself).
+4. **Laptop:** `sesa hub targets` shows `attached`; use `sesa --hub office pending|approve|unlock|...` or the laptop's GUI (all pages show the office PC next to the laptop, [Unified GUI view](#unified-gui-view-a1b)). The first decision wins, the local GUI and the laptop can both decide.
+5. **Old relay setup, no longer needed:** if the office PC was a relay host of the laptop (`sesa remote add office ...`, run on the laptop), remove that entry on the **laptop**: `sesa remote list`, then `sesa remote remove office` (revokes the relay pairing and removes the managed ssh block with the `RemoteForward`; `--uninstall` also deletes the relay binaries in the remote bin directory, the relay key and the `[relay]` section on the office PC, after asking; `--keep-pairing` keeps the pairing). Without `--uninstall`, delete the `[relay]` section from the office PC's `config.toml` by hand, otherwise the CLI there keeps autostarting `sesad --relay`.
+
+What a remote approver may do (ADR 0028, ADR 0036): decide and read what an approver decides or reads (pending requests, grants, agents, items, audit, scope catalog, status). With `can_unlock` it may also unlock and lock the vault and **use the inbox** (`InboxList`, `InboxPlace`, `InboxDiscard`, `PlacementOptions`: place or discard new secrets). `can_unlock` keeps its name and now covers both; without it these requests are refused with "this remote approver may not unlock or write to the vault (can_unlock)". `SetItemPolicy`, presence and quick-unlock requests stay closed. Changes are audited (`remote_approver_action`). **Settings:** a remote approver can *read* the office PC's effective settings (`SettingsGet`, no secrets; the GUI Settings page shows them read-only with a source selector) but there is no request to write them: the office configuration is edited on the office PC (a held change is accepted remotely with `ConfigDecide`, except `hub.*` keys).
+
+### Unified GUI view (A1b)
+With the office PC attached (`sesa hub attach`, steps above) the laptop's `sesa-gui` shows both computers in one window, in parallel:
+
+| Page | What you see for the office PC |
+|---|---|
+| Approvals | requests of both computers in one list, pill `local` / `office`; **Review** opens the full approval dialog for the office request (grant duration, mapping, pairing scope, Send ...); a new office request pops up the approval window |
+| Status | a section "Hub office": state, accounts with **Unlock** / **Lock** (needs `can_unlock`), held configuration change, active agents |
+| Grants, Agents, Activity, Inbox | rows of both computers with a Source column and the filter All / This computer / office; edit, revoke, place, discard act on the office PC |
+| Items | source selector (default this computer) |
+| Settings | source selector; the office settings are read-only ("edit it on office itself") |
+
+Servers & accounts, quick unlock, remote hosts, the ssh-agent, Sends, item policy and export/import always act on the laptop only. If the office PC is unreachable (ssh down, vault locked, key not enrolled) its pages show a small banner and the laptop's own data stays usable; the inbox of the office PC needs `can_unlock` and shows the refusal otherwise. Not verified with two real machines.
 
 ## CI jobs with OIDC tokens (H2)
 Jobs on a gateway can authenticate with their GitLab `id_tokens` instead of a stored credential: configure `[[oidc.issuer]]` on the **hub** (it validates the token and needs outbound HTTPS to the issuer for the JWKS; the gateway needs no configuration). Workload pairings and access requests arrive as ordinary approvals of the gateway's tunnel (remote approvers see the claims); workload agents are accepted on `shared` gateways, with grants limited by `[oidc] max_grant`. Runner hosts (docker executor) give their job containers dedicated jobs sockets that accept OIDC identities only; setup: [gitlab-runner.md](gitlab-runner.md) ([ADR 0030](../adr/0030-gitlab-runner-gateways.md)). See [gitlab-ci.md](gitlab-ci.md) and [ADR 0029](../adr/0029-oidc-workload-identity.md).

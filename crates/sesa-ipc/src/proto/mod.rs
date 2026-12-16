@@ -694,6 +694,10 @@ pub struct HubGatewayReport {
 /// Hub section of the status report (ADR 0027): present when the daemon runs as a hub.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubReport {
+    /// The daemon is a desktop (GUI launcher, screen-lock locking) that also runs the hub
+    /// features (`[hub] desktop = true`, ADR 0036); false = headless hub. Additive.
+    #[serde(default)]
+    pub desktop: bool,
     pub gateways: Vec<HubGatewayReport>,
     /// Enrolled remote approvers and whether they are connected (ADR 0028).
     #[serde(default)]
@@ -2203,6 +2207,10 @@ pub enum Request {
     /// The held configuration change, if any (ADR 0024). Answered with
     /// [`Response::ConfigPending`].
     ConfigPending,
+    /// The effective settings of the daemon's configuration, read-only (package A1b). Approver
+    /// only; remote approvers may read it. Answered with [`Response::Settings`]; the values
+    /// never contain secrets (see `sesa_core::config_schema::public_values`).
+    SettingsGet,
     /// Accepts (`accept = true`) or rejects the held configuration change. `hash` must be the
     /// hash of the pending change (answered with `conflict` otherwise). Accepting re-reads the
     /// file and installs it only if it still has that hash. Answered with
@@ -2308,6 +2316,7 @@ impl Request {
             Self::ApproverUnlock { .. } => "approver_unlock",
             Self::ApproverLock => "approver_lock",
             Self::ConfigPending => "config_pending",
+            Self::SettingsGet => "settings_get",
             Self::ConfigDecide { .. } => "config_decide",
             Self::HubTunnelRestart { .. } => "hub_tunnel_restart",
             Self::Hub { .. } => "hub",
@@ -2344,7 +2353,8 @@ impl Request {
 impl Request {
     /// Requests a remote approver may send to a hub (ADR 0028): everything an approver decides
     /// or reads, but nothing that is local to the hub host (presence sessions, quick unlock),
-    /// writes vault items (inbox, placements, item policy) or chains to another hub.
+    /// changes the item policy or chains to another hub. The inbox (list, place, discard) is
+    /// allowed but needs the `can_unlock` right (ADR 0036, [`Self::needs_unlock_right`]).
     pub fn remote_approver_allowed(&self) -> bool {
         self.is_approver_only()
             && !matches!(
@@ -2354,10 +2364,6 @@ impl Request {
                     | Self::ApproverLock
                     | Self::SetQuickUnlock { .. }
                     | Self::QuickUnlock { .. }
-                    | Self::InboxList
-                    | Self::InboxPlace { .. }
-                    | Self::InboxDiscard { .. }
-                    | Self::PlacementOptions { .. }
                     | Self::SetItemPolicy { .. }
                     | Self::Hub { .. }
                     | Self::HubTargets
@@ -2368,7 +2374,8 @@ impl Request {
     }
 
     /// Requests that need the `can_unlock` right of a remote approver: they carry or follow the
-    /// master password, or lock the vault.
+    /// master password, lock the vault or use the inbox (place, discard, list: they write to or
+    /// reveal the vault's new items, ADR 0036).
     pub fn needs_unlock_right(&self) -> bool {
         matches!(
             self,
@@ -2376,8 +2383,23 @@ impl Request {
                 | Self::LoginInput { .. }
                 | Self::LoginCancel { .. }
                 | Self::Lock { .. }
+                | Self::InboxList
+                | Self::InboxPlace { .. }
+                | Self::InboxDiscard { .. }
+                | Self::PlacementOptions { .. }
         )
     }
+}
+
+/// The effective settings of a daemon as the settings page shows them read-only (answer of
+/// [`Request::SettingsGet`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsView {
+    /// Effective values by `config.toml` key (secret-like keys are omitted).
+    pub values: serde_json::Map<String, serde_json::Value>,
+    /// The daemon runs as a relay (`[relay]` section with relay keys).
+    #[serde(default)]
+    pub relay_mode: bool,
 }
 
 /// Attributes of a grant an approver may change. `None` = leave unchanged; for the nullable
@@ -2610,6 +2632,10 @@ pub enum Response {
     OidcTested {
         info: Box<OidcTestInfo>,
     },
+    /// Answer of [`Request::SettingsGet`].
+    Settings {
+        view: SettingsView,
+    },
     /// Answer of [`Request::ConfigPending`] and [`Request::ConfigDecide`].
     ConfigPending {
         pending: Option<PendingConfigInfo>,
@@ -2753,6 +2779,7 @@ impl Response {
             Self::OidcIssuers { .. } => "oidc_issuers",
             Self::OidcTested { .. } => "oidc_tested",
             Self::ConfigPending { .. } => "config_pending",
+            Self::Settings { .. } => "settings",
             Self::HubTargets { .. } => "hub_targets",
             Self::HubAttached { .. } => "hub_attached",
             Self::Audit { .. } => "audit",

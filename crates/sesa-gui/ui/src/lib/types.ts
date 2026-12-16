@@ -1199,6 +1199,8 @@ export interface StatusReport {
   };
   /** Hub mode (ADR 0027, 0028): tunnels, enrolled approvers and notification channels. */
   hub?: {
+    /** The hub is a desktop with remote approvers (ADR 0036). */
+    desktop?: boolean;
     gateways: { name: string; ssh: string; state: string; last_error?: string | null }[];
     approvers: { name: string; fingerprint: string; can_unlock: boolean; connections: number; last_seen: string | null }[];
     approver_socket?: string | null;
@@ -1341,6 +1343,8 @@ export interface SettingsSnapshot {
   hash: string;
   /** This host runs as a relay. */
   relay_mode: boolean;
+  /** Set by the GUI for the settings of an attached hub: the page shows them read-only (package A1b). */
+  read_only_source?: string;
 }
 
 /** `value: null` removes the key (the default applies again). */

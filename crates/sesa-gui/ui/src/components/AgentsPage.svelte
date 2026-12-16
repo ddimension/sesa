@@ -1,45 +1,56 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
+  import type { Store } from '../lib/store.svelte';
+  import { ALL, bySource, gather, multiSource, type Tagged } from '../lib/sources';
+  import SourceFilter from './SourceFilter.svelte';
+  import SourceErrors from './SourceErrors.svelte';
+  import SourcePill from './SourcePill.svelte';
   import { MAX_RENEW_SECS, MIN_RENEW_SECS, formatSecs, parseRenew } from '../lib/duration';
   import { grantCounts, hostLabel, hostPill } from '../lib/grants';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
-  import type { AgentInfo, RelayTrustLevel, ScopeEntry } from '../lib/types';
+  import type { AgentInfo, Grant, RelayTrustLevel, ScopeEntry } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ScopePicker from './ScopePicker.svelte';
 
-  let { api }: { api: Api } = $props();
+  let { api, store }: { api: Api; store: Store } = $props();
+  const apiFor = (s: string) => api.forSource(s);
+  type TAgent = Tagged<AgentInfo>;
 
   const PRESETS = ['5m', '15m', '1h', '4h', '1d', '7d', '30d'];
-  let agents = $state<AgentInfo[]>([]);
+  let agents = $state<TAgent[]>([]);
+  let srcFilter = $state(ALL);
+  let sourceErrors = $state<Record<string, string>>({});
+  const showSource = $derived(multiSource(store.sources));
+  const shown = $derived(bySource(agents, srcFilter));
   let counts = $state(new Map<string, number>());
   let error = $state<string | null>(null);
-  let editing = $state<AgentInfo | null>(null);
+  let editing = $state<TAgent | null>(null);
   let renewText = $state('');
-  let toRemove = $state<AgentInfo | null>(null);
-  let trustFor = $state<AgentInfo | null>(null);
+  let toRemove = $state<TAgent | null>(null);
+  let trustFor = $state<TAgent | null>(null);
   const trustLabel = (a: AgentInfo) => (a.relay?.trust ?? 'personal (legacy)');
   async function setTrust(t: RelayTrustLevel) {
     const a = trustFor;
     trustFor = null;
     if (!a) return;
     try {
-      await api.agentSetRelayTrust(a.id, t);
+      await apiFor(a.source).agentSetRelayTrust(a.id, t);
       await load();
     } catch (e) {
       error = String(e);
     }
   }
   // per-agent trust override for requests through a relay (ADR 0033)
-  let remoteFor = $state<AgentInfo | null>(null);
+  let remoteFor = $state<TAgent | null>(null);
   const remoteLabel = (a: AgentInfo) => (a.remote_trust ? `${a.remote_trust} (agent override)` : 'inherit (the relay level applies)');
   async function setRemoteTrust(t: RelayTrustLevel | 'inherit') {
     const a = remoteFor;
     remoteFor = null;
     if (!a) return;
     try {
-      await api.agentSetRemoteTrust(a.id, t);
+      await apiFor(a.source).agentSetRemoteTrust(a.id, t);
       await load();
     } catch (e) {
       error = String(e);
@@ -48,14 +59,14 @@
   const remoteTrustable = (a: AgentInfo) => !a.relay && !a.workload && (!!hostPill(a.bindings.host) || !!a.remote_trust);
   const renewSecs = $derived(parseRenew(renewText));
   // search scope editor (ADR 0011)
-  let scopeFor = $state<AgentInfo | null>(null);
+  let scopeFor = $state<TAgent | null>(null);
   let scopeEntries = $state<ScopeEntry[]>([]);
   let showHosts = $state(false);
   let restrict = $state(false);
   let scopeBusy = $state(false);
   let scopeError = $state<string | null>(null);
 
-  function editScope(a: AgentInfo) {
+  function editScope(a: TAgent) {
     scopeFor = a;
     scopeEntries = (a.scope ?? []).map((i) => ({ ...i.entry }));
     showHosts = a.show_uri_hosts ?? false;
@@ -67,7 +78,7 @@
     scopeBusy = true;
     scopeError = null;
     try {
-      await api.agentSetScope(scopeFor.id, $state.snapshot(scopeEntries) as ScopeEntry[], showHosts, restrict);
+      await apiFor(scopeFor.source).agentSetScope(scopeFor.id, $state.snapshot(scopeEntries) as ScopeEntry[], showHosts, restrict);
       scopeFor = null;
       await load();
     } catch (e) {
@@ -82,14 +93,17 @@
   };
 
   async function load() {
-    try {
-      const [a, g] = await Promise.all([api.listAgents(), api.listGrants()]);
-      agents = a;
-      counts = grantCounts(g);
-      error = null;
-    } catch (e) {
-      error = String(e);
-    }
+    const grants: Grant[] = [];
+    const g = await gather(store.sources, async (s) => {
+      const a = apiFor(s);
+      const [ag, gr] = await Promise.all([a.listAgents(), a.listGrants()]);
+      grants.push(...gr);
+      return ag;
+    });
+    agents = g.rows;
+    counts = grantCounts(grants);
+    sourceErrors = g.errors;
+    error = null;
   }
   void load();
   // Screenshot harness: `?mock&scope=<agent index>` opens the scope editor directly.
@@ -99,11 +113,11 @@
   }
   onMount(() => {
     let off: (() => void) | undefined;
-    void onDaemonEvents(api, ['grant_changed', 'approval_resolved'], load).then((u) => (off = u));
+    void onDaemonEvents(api, ['grant_changed', 'approval_resolved', 'hub_state'], load).then((u) => (off = u));
     return () => off?.();
   });
 
-  function edit(a: AgentInfo) {
+  function edit(a: TAgent) {
     editing = a;
     renewText = formatSecs(a.renew_interval_secs);
   }
@@ -111,7 +125,7 @@
     if (!editing || renewSecs === null) return;
     const id = editing.id;
     try {
-      await api.agentSetRenew(id, renewSecs);
+      await apiFor(editing.source).agentSetRenew(id, renewSecs);
       editing = null;
       await load();
     } catch (e) {
@@ -123,7 +137,7 @@
     toRemove = null;
     if (!a) return;
     try {
-      await api.agentRemove(a.id);
+      await apiFor(a.source).agentRemove(a.id);
       await load();
     } catch (e) {
       error = String(e);
@@ -136,22 +150,26 @@
   Pair a new agent from its machine with <code>sesa pair --name &lt;name&gt;</code>; the request appears under Approvals.
   A <span class="pill rel">relay</span> record is a remote host that forwards requests of its agents; agents paired through it are bound to that host.
 </p>
+{#if showSource}<div class="toolbar"><SourceFilter sources={store.sources} bind:value={srcFilter} /></div>{/if}
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
-{#if agents.length === 0}
+<SourceErrors errors={sourceErrors} />
+{#if shown.length === 0}
   <p class="muted">No agents paired yet.</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed" style="min-width: 78rem">
+  <table class="data fixed" style="min-width: {showSource ? 85 : 78}rem">
     <colgroup>
+      {#if showSource}<col style="width: 7rem" />{/if}
       <col style="width: 12rem" /><col style="width: 5.5rem" /><col style="width: 5rem" /><col /><col style="width: 6rem" />
       <col style="width: 9rem" /><col style="width: 4rem" /><col style="width: 3.5rem" /><col style="width: 8rem" /><col style="width: 22rem" />
     </colgroup>
     <thead>
-      <tr><th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th>Search scope</th><th class="act"></th></tr>
+      <tr>{#if showSource}<th>Source</th>{/if}<th>Name</th><th>Id</th><th>Auth</th><th>Project</th><th>Renew interval</th><th>Lease expires</th><th>Last seen</th><th>Grants</th><th>Search scope</th><th class="act"></th></tr>
     </thead>
     <tbody>
-      {#each agents as a (a.id)}
+      {#each shown as a (a.source + '/' + a.id)}
         <tr>
+          {#if showSource}<td><SourcePill source={a.source} /></td>{/if}
           <td class="cut" title={clean(a.display_name)}>{#if a.workload}<span class="pill rel" title="Workload agent: a CI job proved its identity with an OIDC token of issuer {clean(a.workload.issuer)}; no stored secret, every request needs a fresh token">workload</span> {/if}{#if a.relay}<span class="pill rel" title="Paired relay of a remote host: forwards agent requests, never approves">relay</span> {:else if hostPill(a.bindings.host) && !a.workload}<span class="pill rel" title="Bound to {clean(hostLabel(a.bindings.host))}: only requests coming through that relay host match">{a.bindings.host === '*' ? 'any host' : 'remote'}</span> {/if}{#if a.remote_trust}<span class="pill rel" class:shared={a.remote_trust === 'shared'} title="Trust override for requests through a relay: {a.remote_trust} (agent override), the relay's own level is ignored for this agent">{a.remote_trust} (override)</span> {/if}{clean(a.display_name)}</td>
           <td class="mono cut" title={a.id}>{a.id.slice(0, 8)}</td>
           <td class="cut">{a.auth || 'unknown'}</td>
@@ -239,7 +257,7 @@
         What the agent may find with <code>list_items</code> (names, types, field names; never values or notes). Folders and collections include their sub-levels
         (names starting with <code>name/</code>) unless “this level only” is set. Without any entry the agent cannot search; it can still request access without an item.
       </p>
-      <ScopePicker {api} bind:entries={scopeEntries} />
+      <ScopePicker api={apiFor(scopeFor.source)} bind:entries={scopeEntries} />
       <div class="switches">
         <label class="check"><input type="checkbox" bind:checked={showHosts} /> Show URI hosts in search results <span class="muted">(host only, never full URIs)</span></label>
         <label class="check"><input type="checkbox" bind:checked={restrict} /> Warn when a request is outside this scope <span class="muted">(the approval shows a prominent warning and can still be approved; the picker lists in-scope items first)</span></label>

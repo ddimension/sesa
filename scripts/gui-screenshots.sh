@@ -83,6 +83,10 @@ for theme in light dark; do
     # P2.10b: item-less request with a chosen item: card, identity, login with linked fields; uri request with an item chosen
     # P2.12: result dialog of an approved Send (URL and password), also of a send without password
     shot "approval-sendresult-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=sendtext&sendresult&theme=$theme"
+    # A1b (ADR 0036): the approval window with a request of this computer and one of the hub `office-hub` (source pill, queue of two), opened at either
+    for focus in local hub; do
+      shot "approval-unified-$focus-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=access&unified&focus=$focus&theme=$theme"
+    done
     for c in card-1 id-1 lk-1 att-1; do
       shot "approval-pickchoose-$c-$size-$theme" "${size%x*}" "${size#*x}" "view=approval&kind=pick&choose=$c&theme=$theme"
     done
@@ -128,16 +132,16 @@ for theme in light dark; do
     shot "dash-status-mismatch-$size-$theme" "${size%x*}" "${size#*x}" "page=status&mismatch&window=7d&theme=$theme"
     # remote hosts (R1b): section with recorded remotes is the default status page; empty state, add dialog (input, plan with the ssh config diff, running, done, error), remove confirm
     shot "dash-status-noremotes-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptyremotes&theme=$theme"
-    # hubs (H1b, ADR 0028): target switcher with the states attached / ssh down / key not enrolled / hub locked, a hub approval in the
-    # approvals list (tag "hub: <name>"), the unlock dialog of a hub and the attach dialog (input, plan with the ssh block, done with the public key, error)
-    shot "dash-hubs-this-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&theme=$theme"
+    # hubs (H1b, ADR 0028; A1b, ADR 0036): the Hubs page (attachments: states attached / ssh down / key not enrolled / hub locked, none), the attach dialog
+    # (input, plan with the ssh block, done with the public key, error) and the unified view: this computer and the hub `office-hub` on every page
+    # (`unified` attaches office-hub and an unreachable lab hub: source pills, filters, per-source error banner)
+    shot "dash-hubs-list-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&theme=$theme"
     shot "dash-hubs-none-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&nohubs&theme=$theme"
-    shot "dash-hubs-attached-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=office-hub&theme=$theme"
-    shot "dash-hubs-sshdown-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=lab-hub-with-a-rather-long-name&theme=$theme"
-    shot "dash-hubs-notenrolled-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=dc-hub&theme=$theme"
-    shot "dash-hubs-locked-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=vault-hub&theme=$theme"
-    shot "dash-hubs-unlock-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&hub=vault-hub&unlockhub&theme=$theme"
-    shot "dash-hubs-approval-$size-$theme" "${size%x*}" "${size#*x}" "page=approvals&theme=$theme"
+    for p in approvals status grants agents activity inbox items settings; do
+      shot "dash-unified-$p-$size-$theme" "${size%x*}" "${size#*x}" "page=$p&unified&theme=$theme"
+    done
+    shot "dash-unified-status-hub-$size-$theme" "${size%x*}" "${size#*x}" "page=status&unified&scroll=hub&theme=$theme"
+    shot "dash-unified-settings-hub-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&unified&src=office-hub&theme=$theme"
     for st in input plan done error; do
       shot "dash-hubs-attach-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&attachhub=$st&theme=$theme"
     done

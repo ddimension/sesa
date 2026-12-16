@@ -8,6 +8,7 @@ pub mod hubs;
 pub mod logic;
 pub mod pages;
 pub mod remotes;
+pub mod source;
 pub mod windows;
 
 /// Command line: `--version`, `--help`, `--background`. Returns the exit code if the process

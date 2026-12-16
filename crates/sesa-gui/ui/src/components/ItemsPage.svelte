@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Api } from '../lib/api';
+  import { LOCAL, type Api } from '../lib/api';
+  import type { Store } from '../lib/store.svelte';
+  import SourceFilter from './SourceFilter.svelte';
   import { addEmptyRow, addField, assign, emptyBuilder, isValid, problems, removeRow, rename, toEntries, type Builder } from '../lib/builder';
   import { onDaemonEvents } from '../lib/live';
   import { loadProfile, saveProfile, type Selection } from '../lib/pick';
@@ -11,7 +13,13 @@
   import KindPill from './KindPill.svelte';
   import LoginDialog from './LoginDialog.svelte';
 
-  let { api }: { api: Api } = $props();
+  let { api, store }: { api: Api; store: Store } = $props();
+
+  // The items of one source at a time (default: this computer); everything the page asks of the
+  // daemon goes to that source. Profiles and the item policy stay on this computer.
+  let src = $state(LOCAL);
+  const sapi = $derived(api.forSource(src));
+  const hubSource = $derived(src !== LOCAL);
 
   let items = $state<ListedItem[]>([]);
   let accounts = $state<AccountStatus[]>([]);
@@ -40,7 +48,7 @@
 
   async function load() {
     try {
-      [items, accounts] = await Promise.all([api.listItems(), api.status()]);
+      [items, accounts] = await Promise.all([sapi.listItems(), sapi.status()]);
       error = null;
     } catch (e) {
       error = String(e);
@@ -64,9 +72,21 @@
     if (m) void select(m);
   });
   void loadProfiles();
+  let lastSrc = LOCAL;
+  $effect(() => {
+    // another source: forget the selection and load its items
+    if (src === lastSrc) return;
+    lastSrc = src;
+    sel = null;
+    builder = emptyBuilder();
+    out = null;
+    items = [];
+    accounts = [];
+    void load();
+  });
   onMount(() => {
     let off: (() => void) | undefined;
-    void onDaemonEvents(api, ['lock_state_changed'], load).then((u) => (off = u));
+    void onDaemonEvents(api, ['lock_state_changed', 'hub_state'], load).then((u) => (off = u));
     return () => off?.();
   });
 
@@ -98,7 +118,7 @@
       outError = null;
       return;
     }
-    api
+    sapi
       .pickOutput(s.account, s.itemId, entries, r)
       .then((o) => {
         if (my === seq) {
@@ -184,6 +204,9 @@
 </script>
 
 <h1>Items</h1>
+{#if store.sources.length > 1}
+  <div class="toolbar"><SourceFilter sources={store.sources} bind:value={src} all={false} label="Source of the items" /></div>
+{/if}
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
 <div class="split grow">
   <section class="pane" aria-label="Item tree">
@@ -205,9 +228,9 @@
     {:else}
       <h2>{current.item.name} <KindPill kind={current.item.kind} /> <span class="muted">({current.account})</span>
         {#if current.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}</h2>
-      <div class="policy">
+      {#if !hubSource}<div class="policy">
         <button type="button" class="small" onclick={() => void togglePolicy(current)} title="Stores the policy with the item (sesa_policy): every use of it, also with a live grant, asks for a confirmation">{policyButtonLabel(current)}</button>
-      </div>
+      </div>{/if}
       <div class="chips" aria-label="Available fields">
         {#each fields as f (f.selector)}
           <button
@@ -284,7 +307,7 @@
   </section>
 </div>
 {#if loginFor}
-  <LoginDialog {api} account={loginFor} onclose={() => { loginFor = null; void load(); }} />
+  <LoginDialog api={sapi} account={loginFor} onclose={() => { loginFor = null; void load(); }} />
 {/if}
 
 <style>

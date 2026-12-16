@@ -1143,6 +1143,14 @@ impl Client {
         }
     }
 
+    /// The daemon's effective settings, read-only and without secrets (package A1b).
+    pub async fn settings_get(&self) -> Result<sesa_ipc::proto::SettingsView> {
+        match self.call(Request::SettingsGet).await? {
+            Response::Settings { view } => Ok(view),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
     /// Accepts or rejects the held configuration change identified by `hash`; returns the
     /// pending change after the decision (ADR 0024).
     pub async fn config_decide(

@@ -2,15 +2,22 @@
   import type { Store } from '../lib/store.svelte';
   import { auditLine, ts } from '../lib/format';
   import { remoteHostOf } from '../lib/grants';
+  import { ALL, bySource, multiSource } from '../lib/sources';
+  import SourceFilter from './SourceFilter.svelte';
+  import SourceErrors from './SourceErrors.svelte';
+  import SourcePill from './SourcePill.svelte';
   import { PROBLEM_LABELS, isProblemKey, matchesFilter } from '../lib/status';
 
   let { store, filter = null, onClear = () => {} }: { store: Store; filter?: string | null; onClear?: () => void } = $props();
-  const events = $derived(store.audit.filter((e) => matchesFilter(e, filter)));
+  let srcFilter = $state(ALL);
+  const showSource = $derived(multiSource(store.sources));
+  const events = $derived(bySource(store.audit, srcFilter).filter((e) => matchesFilter(e, filter)));
   const filterLabel = $derived(isProblemKey(filter) ? PROBLEM_LABELS[filter] : filter);
 </script>
 
 <h1>Activity</h1>
-{#if store.error}<p class="banner error" role="alert">{store.error}</p>{/if}
+{#if showSource}<div class="toolbar"><SourceFilter sources={store.sources} bind:value={srcFilter} /></div>{/if}
+<SourceErrors errors={store.auditErrors} />
 {#if filter}
   <div class="toolbar">
     <span class="pill">Filter: {filterLabel}</span>
@@ -23,11 +30,12 @@
 {:else}
   <div class="scroll">
   <table class="data fixed">
-    <colgroup><col style="width: 10.5rem" /><col /><col style="width: 35%" /></colgroup>
-    <thead><tr><th>Time</th><th>Event</th><th>Caller</th></tr></thead>
+    <colgroup>{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 10.5rem" /><col /><col style="width: 35%" /></colgroup>
+    <thead><tr>{#if showSource}<th>Source</th>{/if}<th>Time</th><th>Event</th><th>Caller</th></tr></thead>
     <tbody>
-      {#each events as e, i (e.timestamp + i)}
+      {#each events as e, i (e.source + e.timestamp + i)}
         <tr>
+          {#if showSource}<td><SourcePill source={e.source} /></td>{/if}
           <td class="muted cut">{ts(e.timestamp)}</td>
           <td class="cut" title={auditLine(e)}>{auditLine(e)}</td>
           <td class="muted cut" title={e.caller ?? ''}>{#if remoteHostOf(e.caller ?? '') !== null}<span class="pill rem" title="Remote caller: process details are reported by the relay, not verified">remote</span> {/if}{e.caller ?? ''}</td>

@@ -1584,8 +1584,24 @@ fn remote_approver_allow_list() {
     assert!(Request::ListPending.remote_approver_allowed());
     assert!(Request::ConfigPending.remote_approver_allowed());
     assert!(Request::Subscribe.remote_approver_allowed());
+    // settings are readable remotely (read-only, no unlock right), there is no write request
+    assert!(Request::SettingsGet.remote_approver_allowed());
+    assert!(!Request::SettingsGet.needs_unlock_right());
+    assert!(Request::SettingsGet.is_approver_only());
     assert!(!Request::ApproverPresence.remote_approver_allowed());
-    assert!(!Request::InboxList.remote_approver_allowed());
+    // the inbox is allowed, with the unlock right (ADR 0036); the item policy stays closed
+    for r in [
+        Request::InboxList,
+        Request::InboxDiscard {
+            secret_id: Default::default(),
+        },
+        Request::PlacementOptions { account: None },
+    ] {
+        assert!(
+            r.remote_approver_allowed() && r.needs_unlock_right(),
+            "{r:?}"
+        );
+    }
     assert!(
         !Request::Hub {
             hub: "x".into(),

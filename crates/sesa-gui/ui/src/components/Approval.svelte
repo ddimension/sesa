@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import type { Api } from '../lib/api';
+  import { onMount } from 'svelte';
+  import { LOCAL, type Api } from '../lib/api';
+  import { multiSource, type Tagged } from '../lib/sources';
+  import SourcePill from './SourcePill.svelte';
   import type { Store } from '../lib/store.svelte';
   import type { AccountStatus, AgentInfo, ApprovalContext, ListedItem, PendingApproval, ScopeEntry } from '../lib/types';
   import ScopePicker from './ScopePicker.svelte';
@@ -29,9 +32,25 @@
   let { api, store }: { api: Api; store: Store } = $props();
 
   let selected = $state<string | null>(null);
-  const queue = $derived(store.pending);
-  const current = $derived<PendingApproval | undefined>(queue.find((p) => p.id === selected) ?? queue[0]);
-  const index = $derived(current ? queue.findIndex((p) => p.id === current.id) : -1);
+  // One queue of this computer and the attached hubs; the dialog talks to the source of the shown request.
+  const keyOf = (p: Tagged<PendingApproval>) => `${p.source}/${p.id}`;
+  const queue = $derived(store.allPending);
+  const current = $derived<Tagged<PendingApproval> | undefined>(queue.find((p) => keyOf(p) === selected) ?? queue[0]);
+  const index = $derived(current ? queue.findIndex((p) => keyOf(p) === keyOf(current)) : -1);
+  const sapi = $derived(api.forSource(current?.source ?? LOCAL));
+  // The approval window was asked to show one request (clicked on the Approvals page).
+  onMount(() => {
+    let off: (() => void) | undefined;
+    const apply = (f: { source: string; request_id: string } | null) => {
+      if (f) selected = `${f.source}/${f.request_id}`;
+    };
+    void api.approvalFocus().then(apply).catch(() => {});
+    void api.onApprovalFocus((f) => {
+      apply(f);
+      void api.approvalFocus().catch(() => {});
+    }).then((u) => (off = u));
+    return () => off?.();
+  });
 
   let ctx = $state<ApprovalContext | null>(null);
   let rows = $state<Row[]>([]);
@@ -154,7 +173,7 @@
   // (Re)initialise the form whenever the displayed request changes.
   let loadedId: string | null = null;
   $effect(() => {
-    const id = current?.id ?? null;
+    const id = current ? keyOf(current) : null;
     if (id === loadedId) return;
     loadedId = id;
     untrack(() => reset(current));
@@ -198,7 +217,7 @@
     if (!p) return;
     // Screenshot harness (mock only): `&sendresult` shows the result dialog of a send directly.
     if (p.kind.type === 'send' && new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('sendresult')) {
-      void api.decideSend(p.id, toDecision(sendEdit)).then((r) => (sendResult = r));
+      void sapi.decideSend(p.id, toDecision(sendEdit)).then((r) => (sendResult = r));
     }
     if (p.kind.type === 'access' && (p.kind.existing_grants?.length ?? 0) > 0 && p.kind.why !== 'lease_expired') {
       // A handle whose command is not covered: extending that grant is preselected.
@@ -219,10 +238,10 @@
     if (p.kind.type === 'pick_item' || p.kind.type === 'multi') {
       // An agent that warns about requests outside its scope gets the in-scope items first.
       const aid = p.kind.agent_id;
-      void Promise.all([api.listAgents(), api.status()])
+      void Promise.all([sapi.listAgents(), sapi.status()])
         .then(async ([ag, a]) => {
           const restricted = ag.find((x) => x.id === aid)?.restrict_requests === true;
-          const i = await api.listItems(undefined, restricted ? aid : undefined);
+          const i = await sapi.listItems(undefined, restricted ? aid : undefined);
           if (current?.id !== p.id) return;
           items = filterCandidates(i, p.kind.type === 'pick_item' ? p.kind.candidates : undefined);
           accounts = a;
@@ -231,7 +250,7 @@
         .catch((e) => (error = String(e)));
     }
     try {
-      const c = await api.approvalContext(p.id);
+      const c = await sapi.approvalContext(p.id);
       if (current?.id !== p.id) return;
       ctx = c;
       renewText = formatSecs(c.renew_secs);
@@ -312,7 +331,7 @@
     busy = true;
     error = null;
     try {
-      sendResult = await api.decideSend(current.id, toDecision(sendEdit));
+      sendResult = await sapi.decideSend(current.id, toDecision(sendEdit));
     } catch (e) {
       error = String(e);
     } finally {
@@ -369,7 +388,7 @@
       let mapping: string | undefined;
       if (access && !renewing && !ssh && !useConf && edited) mapping = await api.mappingBuild(toEntries(rows));
       const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
-      await api.decide({ ...input, mapping, ...choice }, confirmReveal);
+      await sapi.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
       error = String(e);
     } finally {
@@ -381,7 +400,7 @@
     busy = true;
     error = null;
     try {
-      await api.decide(input);
+      await sapi.decide(input);
     } catch (e) {
       error = String(e);
     } finally {
@@ -408,7 +427,7 @@
   function step(d: number) {
     const n = queue.length;
     if (n < 2) return;
-    selected = queue[(index + d + n) % n].id;
+    selected = keyOf(queue[(index + d + n) % n]);
   }
 
   function denyFocus(node: HTMLElement, on: boolean) {
@@ -430,6 +449,7 @@
       <h1 id="title">
         {#if access}{renewing ? 'Lease renewal' : useConf ? 'Confirm use of a grant' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else if workloadPairing}Workload pairing request{:else}Pairing request{/if}
       </h1>
+      {#if multiSource(store.sources)}<SourcePill source={current.source} />{/if}
       {#if queue.length > 1}
         <div class="queue" role="status">
           <button type="button" class="small" onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
@@ -697,7 +717,7 @@
               <span class="mono">{pairing.proposed_unresolved!.map(clean).join(', ')}</span>
             </p>
           {/if}
-          <ScopePicker {api} bind:entries={scopeEntries} compact />
+          <ScopePicker api={sapi} bind:entries={scopeEntries} compact />
         </details>
       {/if}
 
@@ -710,7 +730,7 @@
             {#if pick.stale_id}<strong>The remembered id is no longer valid.</strong> The item no longer exists or moved out of reach; pick a replacement (the agent is told to update its notes).{:else}<strong>Item not found:</strong> the agent asked for <span class="mono">{clean(pick.not_found)}</span>, which matches nothing. Pick the item it means.{/if}
           </p>
         {/if}
-        <PickPanel {api} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
+        <PickPanel api={sapi} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
       {/if}
 
       {#if oidc && grantish && !extending}

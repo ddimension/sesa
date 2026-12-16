@@ -205,7 +205,7 @@ pub(crate) fn request_allowed(
         inner.audit.record(ev);
         return Err(err(
             ErrorCode::Forbidden,
-            "this approver may not unlock or lock the hub (`can_unlock = false`)",
+            "this remote approver may not unlock or write to the vault (can_unlock)",
         ));
     }
     Ok(())
@@ -220,6 +220,7 @@ fn is_read_only(req: &Request) -> bool {
             | Request::StatusReport { .. }
             | Request::Subscribe
             | Request::ConfigPending
+            | Request::SettingsGet
             | Request::ListAgents
             | Request::ListAllGrants
             | Request::ListItems { .. }
@@ -231,12 +232,15 @@ fn is_read_only(req: &Request) -> bool {
             | Request::ListSends
             | Request::DesktopInfo
             | Request::LoginInput { .. }
+            | Request::InboxList
+            | Request::PlacementOptions { .. }
     )
 }
 
 /// Keys of the guarded settings a remote approver must not accept: they decide who may approve
 /// and where metadata goes, so they need the hub's own terminal.
 const LOCAL_ONLY_KEYS: &[&str] = &[
+    "hub.desktop",
     "hub.approver",
     "hub.approver_group",
     "hub.approver_socket",

@@ -4,7 +4,7 @@
 //
 // Query parameters: `view=approval|dashboard`, `kind=access|pairing|capture|reveal|mismatch|notcovered|
 // renew|reprompt|pick|multi|extend|login` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
-import type { AccountInput, Api, Unsubscribe } from './api';
+import { LOCAL, type AccountInput, type Api, type ApprovalFocus, type Unsubscribe } from './api';
 import { autoTarget } from './mapping';
 import { previewScope } from './scope';
 import { formatSecs } from './duration';
@@ -1071,6 +1071,8 @@ function mockImportPlan(opts: ImportOpts): ImportPlan {
 }
 
 export class MockApi implements Api {
+  /** `local`, or the hub this view of the mock stands for (package A1b). */
+  source: string = LOCAL;
   private p = mockParams();
   private inbox = INBOX_ENTRIES();
   // items with the policy "confirm every use" (ids)
@@ -1111,11 +1113,33 @@ export class MockApi implements Api {
     s.state = 'revoked';
   };
   releaseApproval = async (): Promise<void> => {};
-  private hubs = this.q.has('nohubs') ? [] : hubTargets();
+  // Hubs: the Hubs page shows four states; the unified views (`&unified`) attach two (one reachable,
+  // one with ssh down) so that every page shows merged rows and a per-source error. Other pages have none.
+  private hubs = this.q.has('nohubs') ? [] : this.q.has('unified') ? hubTargets().slice(0, 2) : this.p.page === 'hubs' || this.q.has('hub') ? hubTargets() : [];
   hubTargets = async (): Promise<HubTargets> => ({ public_key: HUB_KEY, targets: this.hubs.map((h) => ({ ...h })) });
   hubPending = async (): Promise<Record<string, PendingApproval[]>> =>
-    this.q.has('nohubs') ? {} : { 'office-hub': [{ ...pending('access'), id: 'hub-req-1', agent_name: 'ci-agent-on-the-gateway' }] };
-  hubStatus = async (hub: string): Promise<StatusReport> => {
+    this.hubs.some((h) => h.name === 'office-hub') ? { 'office-hub': [{ ...pending('access'), id: 'hub-req-1', agent_name: 'ci-agent-on-the-gateway' }] } : {};
+  /** This mock as the attached hub `source`: its own agents, grants, activity, inbox and status. */
+  forSource = (source: string): Api => {
+    if (source === LOCAL) return this;
+    const v = Object.create(this) as MockApi;
+    v.source = source;
+    const pfx = `${source}-`;
+    const agents = (): AgentInfo[] => AGENTS.slice(0, 2).map((a) => ({ ...a, id: pfx + a.id, display_name: `ci-${a.display_name.slice(0, 20)}` }));
+    v.listPending = async () => (await this.hubPending())[source] ?? [];
+    v.listAgents = async () => agents();
+    v.listGrants = async () => GRANTS.slice(0, 3).map((g, i) => ({ ...g, id: pfx + g.id, agent_id: pfx + AGENTS[i % 2].id }));
+    v.auditTail = async () => AUDIT.slice(0, 10).map((e, i) => ({ ...e, agent_id: pfx + AGENTS[i % 2].id })).reverse();
+    v.inboxList = async () => (await this.inboxList()).slice(0, 2).map((e) => ({ ...e, agent_id: pfx + e.agent_id, secret: { ...e.secret, secret_id: pfx + e.secret.secret_id } }));
+    v.statusReport = async () => this.hubReport(source);
+    v.status = async () => (await this.status()).slice(0, 2).map((a, i) => ({ ...a, account: i === 0 ? 'vault' : 'ops', status: i === 0 ? ('unlocked' as const) : ('locked' as const), quick_unlock: null }));
+    v.configPending = async () => null;
+    return v;
+  };
+  // `&focus=hub` shows the request of the hub first (the popup of a hub request)
+  approvalFocus = async (): Promise<ApprovalFocus | null> => (this.q.get('focus') === 'hub' ? { source: 'office-hub', request_id: 'hub-req-1' } : null);
+  onApprovalFocus = async (_cb: unknown) => this.noop();
+  private hubReport = async (hub: string): Promise<StatusReport> => {
     const r = statusReport('24h', false);
     const locked = this.hubs.find((h) => h.name === hub)?.locked === true;
     r.accounts = r.accounts.slice(0, 2).map((a, i) => ({ ...a, account: i === 0 ? 'vault' : 'ops', status: locked ? 'locked' : i === 0 ? 'unlocked' : 'locked' }));
@@ -1124,13 +1148,11 @@ export class MockApi implements Api {
       approvers: [{ name: 'laptop', fingerprint: 'SHA256:abc', can_unlock: true, connections: 1, last_seen: null }, { name: 'desk', fingerprint: 'SHA256:def', can_unlock: false, connections: 0, last_seen: null }],
       approver_socket: '/run/sesa-approvers/approver.sock',
       notify: ['ntfy'],
+      // one hub is a desktop with remote approvers (ADR 0036), the others stay headless
+      desktop: hub === 'office-hub',
     };
     return r;
   };
-  hubDecide = async (hub: string, _requestId: string, _approve: boolean): Promise<void> => {
-    void hub;
-  };
-  hubLock = async (_hub: string, _account?: string): Promise<void> => {};
   hubAttachPlan = async (name: string, ssh: string): Promise<HubAttachPlan> => ({
     dry_run: true,
     alias: `sesa-hub-${name}`,
@@ -1281,7 +1303,7 @@ export class MockApi implements Api {
   accountRemove = async (): Promise<string> => 'ok';
   // `?login=<account>&ls=choose|device|password|failed` replays the daemon prompts of a login.
   private loginCb: ((e: LoginEvent) => void) | null = null;
-  loginStart = async (account: string, _hub?: string): Promise<void> => {
+  loginStart = async (account: string): Promise<void> => {
     const ls = this.q.get('ls') ?? 'password';
     const ev = (kind: LoginEvent['kind'], extra: Partial<LoginEvent> = {}): LoginEvent => ({ account, kind, session: 'mock-session', url: null, message: null, ...extra });
     setTimeout(() => {
@@ -1420,7 +1442,7 @@ export class MockApi implements Api {
     this.inbox = this.inbox.filter((x) => x.secret.secret_id !== secretId);
   };
   openDashboard = async (): Promise<void> => {};
-  openApproval = async (): Promise<void> => {};
+  openApproval = async (_focus?: ApprovalFocus): Promise<void> => {};
   // `?unlock` replays an "unlock needed" event (ssh client asked for a key of a locked account).
   onEvent = async (cb: (ev: DaemonEvent) => void) => {
     if (this.q.has('unlock')) setTimeout(() => cb({ type: 'unlock_needed', account: 'work', reason: 'ssh key requested' }), 50);

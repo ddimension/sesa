@@ -64,7 +64,24 @@ export interface AccountInput {
   default: boolean;
 }
 
+/** The source of this computer's own daemon; every other source is the name of an attached hub (package A1b). */
+export const LOCAL = 'local';
+
+/** A request of a source, by its id. */
+export interface ApprovalFocus {
+  source: string;
+  request_id: string;
+}
+
 export interface Api {
+  /**
+   * The source this API instance talks to: `local` or the name of an attached hub. Targetable calls
+   * (status, approvals, grants, agents, activity, items, inbox, settings read) go to that source;
+   * local-only calls reject for any other source.
+   */
+  readonly source: string;
+  /** The same API bound to another source. */
+  forSource(source: string): Api;
   connection(): Promise<ConnState>;
   status(): Promise<AccountStatus[]>;
   listPending(): Promise<PendingApproval[]>;
@@ -98,11 +115,6 @@ export interface Api {
   hubTargets(): Promise<HubTargets>;
   /** Approvals waiting on the attached hubs, by hub name. */
   hubPending(): Promise<Record<string, PendingApproval[]>>;
-  /** Status report of the hub `hub` (through the local daemon). */
-  hubStatus(hub: string): Promise<StatusReport>;
-  /** Quick decision on a hub approval: deny, or approve once for a plain access request. */
-  hubDecide(hub: string, requestId: string, approve: boolean): Promise<void>;
-  hubLock(hub: string, account?: string): Promise<void>;
   /** Dry run of `sesa hub attach`: the managed ssh block and the public key. */
   hubAttachPlan(name: string, ssh: string): Promise<HubAttachPlan>;
   hubAttach(name: string, ssh: string): Promise<HubAttachResult>;
@@ -145,7 +157,7 @@ export interface Api {
   accountEdit(a: AccountInput): Promise<string>;
   accountRemove(id: string): Promise<string>;
   /** Starts a login; progress arrives via `onLogin`. */
-  loginStart(account: string, hub?: string): Promise<void>;
+  loginStart(account: string): Promise<void>;
   /** Master password / TOTP: flows into Rust only; the caller clears its input afterwards. */
   loginInput(session: string, value: string): Promise<void>;
   /** Aborts the prompt / the wait for the other device ("login with device"). */
@@ -158,7 +170,7 @@ export interface Api {
   settingsInfo(): Promise<SettingsView>;
   /** Schema of config.toml (sections, types, defaults, help, guarded flags). */
   settingsSchema(): Promise<SettingsSchema>;
-  /** Effective values, explicitly set keys and the file hash. */
+  /** Effective values, explicitly set keys and the file hash. For a hub source: its effective settings, read-only (`SettingsGet`). */
   settingsGet(): Promise<SettingsSnapshot>;
   /** Validates and writes setting changes, reloads the daemon and reports a held (weakening) change. */
   settingsApply(changes: SettingChange[]): Promise<ApplyOutcome>;
@@ -188,7 +200,11 @@ export interface Api {
   /** Deletes the staged value permanently and revokes its grants. */
   inboxDiscard(secretId: string): Promise<void>;
   openDashboard(): Promise<void>;
-  openApproval(): Promise<void>;
+  /** Opens the approval window, at one request when given (clicked on the Approvals page). */
+  openApproval(focus?: ApprovalFocus): Promise<void>;
+  /** The request the window was asked to show (taken once). */
+  approvalFocus(): Promise<ApprovalFocus | null>;
+  onApprovalFocus(cb: (f: ApprovalFocus) => void): Promise<Unsubscribe>;
   onEvent(cb: (ev: DaemonEvent) => void): Promise<Unsubscribe>;
   onPending(cb: (list: PendingApproval[]) => void): Promise<Unsubscribe>;
   onLogin(cb: (e: LoginEvent) => void): Promise<Unsubscribe>;
