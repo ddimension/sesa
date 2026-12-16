@@ -1,7 +1,9 @@
 # Build container for the fully static server binaries (sesa, sesad) for x86_64-unknown-linux-musl.
 # Alpine = musl libc; the binaries run on any Linux x86_64 host regardless of its glibc.
 # Build: scripts/build-static.sh (tag sesa-build-musl:alpine). See docs/operations.md.
-FROM alpine:3.22
+# Official Docker library image through the AWS ECR public mirror (no Docker Hub pull limits or
+# anonymous-auth outages on CI runners).
+FROM public.ecr.aws/docker/library/alpine:3.22
 
 ARG RUST_TOOLCHAIN=1.98.1
 ENV RUSTUP_HOME=/opt/rustup \

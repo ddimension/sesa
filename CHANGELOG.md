@@ -18,6 +18,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Login dialog: **Copy address** for the SSO URL (local and hub logins); closing the dialog cancels the wait.
 - `sesa-client::sso_relay` and `sesa_core::sso_callback` (shared SSO redirect helpers); `LoginInteractor::sso_relay` / `sso_callback`.
 
+### Changed
+- The static build container (`contrib/build/Dockerfile.musl`) pulls `alpine:3.22` through the AWS ECR public mirror (`public.ecr.aws/docker/library/alpine`): Docker Hub refused anonymous pulls on the CI runners.
+
 ## [0.2.6] - 2026-12-16
 
 ### Fixed
