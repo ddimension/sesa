@@ -26,6 +26,7 @@ mod settings_cmd;
 mod share;
 mod ssh_agent;
 mod status;
+mod ttyagent;
 mod vault_bridge;
 mod vault_cmd;
 mod verify;

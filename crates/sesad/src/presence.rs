@@ -29,7 +29,7 @@ use sesa_ipc::proto::{
     Request, Response, SecretValue,
 };
 
-use crate::quick::AuthFail;
+use crate::quick::{AuthFail, PeerRef};
 use crate::transport::Conn;
 use crate::{Inner, err};
 
@@ -771,7 +771,9 @@ impl Inner {
             ));
         }
         let secret = secret.map(|s| SecretString::from(s.expose().to_owned()));
-        let verdict = self.verify_presence(method, secret, account).await?;
+        let verdict = self
+            .verify_presence(method, secret, account, conn.local_peer())
+            .await?;
         if let Err(msg) = verdict {
             self.presence.lock().fail(self.clock.now());
             self.deny(conn, &format!("method={} failed", method.as_str()));
@@ -786,6 +788,7 @@ impl Inner {
         method: PresenceMethod,
         secret: Option<SecretString>,
         account: Option<AccountId>,
+        peer: Option<PeerRef>,
     ) -> Result<Result<(), String>, Response> {
         match method {
             PresenceMethod::Pin => {
@@ -849,10 +852,10 @@ impl Inner {
                 let acct = account
                     .or_else(|| self.accounts.all().into_iter().next().map(|(id, _)| id))
                     .unwrap_or_else(|| AccountId::from("presence"));
-                match self.quick.auth.authenticate(qm, &acct).await {
+                match self.quick.auth.authenticate(qm, &acct, peer).await {
                     Ok(()) => Ok(Ok(())),
                     Err(AuthFail::Denied(m)) => Ok(Err(m)),
-                    Err(AuthFail::Unavailable(m)) => Err(err(ErrorCode::Unsupported, m)),
+                    Err(AuthFail::Unavailable(m)) => Err(err(ErrorCode::Unavailable, m)),
                 }
             }
         }

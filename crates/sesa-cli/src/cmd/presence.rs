@@ -82,6 +82,24 @@ async fn open_session(
             methods_label(&info.methods)
         )));
     }
+    // polkit: a terminal agent asks for the password when no desktop agent serves this session.
+    let agent = if method == PresenceMethod::Polkit {
+        Some(super::ttyagent::TtyAgent::start().await)
+    } else {
+        None
+    };
+    let res = prompt_loop(c, method, account).await;
+    if let Some(a) = agent {
+        a.stop().await;
+    }
+    res
+}
+
+async fn prompt_loop(
+    c: &Client,
+    method: PresenceMethod,
+    account: Option<String>,
+) -> Res<ApproverPresenceInfo> {
     for attempt in 1..=MAX_PROMPTS {
         let secret = prompt_for(method)?;
         match c

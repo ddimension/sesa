@@ -155,12 +155,100 @@ pub enum AuthFail {
     Unavailable(String),
 }
 
+/// The local client process a polkit check is made for (from `SO_PEERCRED` of the connection).
+/// polkit decides by the logind session of the subject, so it must be the requesting client
+/// (which sits in the user's session), not the daemon (often a session-less systemd user service).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerRef {
+    pub pid: u32,
+    pub uid: u32,
+    /// Start time of the process in clock ticks (`/proc/<pid>/stat` field 22) as seen when it
+    /// connected; read from `/proc` at check time if `None`.
+    pub start_ticks: Option<u64>,
+}
+
 /// Authentication that releases a keyless quick unlock (polkit / fingerprint).
 #[async_trait]
 pub trait QuickAuth: Send + Sync {
     /// Whether `method` can work on this system (checked when enabling).
     fn check_available(&self, method: QuickMethod) -> Result<(), String>;
-    async fn authenticate(&self, method: QuickMethod, account: &AccountId) -> Result<(), AuthFail>;
+    /// `peer` is the local client that asked (polkit subject); `None` only if there is no local
+    /// peer (relay caller, internal use): the daemon's own process is the subject then.
+    async fn authenticate(
+        &self,
+        method: QuickMethod,
+        account: &AccountId,
+        peer: Option<PeerRef>,
+    ) -> Result<(), AuthFail>;
+}
+
+/// Start time (stat field 22) of a process from the text of its `/proc/<pid>/stat`.
+pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
+    sesa_ipc::peer::parse_stat(stat)
+        .ok()
+        .map(|f| f.start_time_ticks)
+}
+
+/// The `--process` argument of `pkcheck`: `pid,start-time,uid` (race-free against pid reuse).
+/// `read_stat` returns the content of `/proc/<pid>/stat`. `None` if the start time cannot be
+/// read: the caller refuses then instead of falling back to the bare pid.
+pub(crate) fn polkit_subject(
+    peer: PeerRef,
+    read_stat: impl Fn(u32) -> Option<String>,
+) -> Option<String> {
+    let ticks = match peer.start_ticks.filter(|t| *t != 0) {
+        Some(t) => t,
+        None => start_ticks_from_stat(&read_stat(peer.pid)?)?,
+    };
+    Some(format!("{},{},{}", peer.pid, ticks, peer.uid))
+}
+
+/// Maps the outcome of `pkcheck` (exit code and its output) to a result.
+pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFail> {
+    const NO_AGENT: &str = "polkit could not ask for your password (no authentication agent for \
+        this session); run the command on a desktop terminal, install pkttyagent (polkitd / \
+        pkexec), or use the master password: `sesa login <account>`";
+    const NO_POLICY: &str = "the polkit policy org.sesa.quick-unlock is not installed (Debian \
+        package `sesa` ships it under /usr/share/polkit-1/actions)";
+    let low = output.to_lowercase();
+    match code {
+        Some(0) => Ok(()),
+        Some(127) => Err(AuthFail::Unavailable(
+            "`pkcheck` not found or the polkit policy org.sesa.quick-unlock is not installed"
+                .into(),
+        )),
+        _ if low.contains("unknown action")
+            || low.contains("no such action")
+            || (low.contains("action") && low.contains("not registered"))
+            || low.contains("not a registered action") =>
+        {
+            Err(AuthFail::Unavailable(NO_POLICY.into()))
+        }
+        _ if low.contains("dismissed") => Err(AuthFail::Denied("authentication dismissed".into())),
+        Some(2) => Err(AuthFail::Unavailable(NO_AGENT.into())),
+        Some(1) | Some(3) if low.contains("not authorized") || low.trim().is_empty() => {
+            Err(AuthFail::Denied("authentication failed".into()))
+        }
+        Some(1) | Some(3) => Err(AuthFail::Unavailable(format!(
+            "polkit check failed: {}",
+            first_line(output)
+        ))),
+        c => Err(AuthFail::Unavailable(format!(
+            "authentication helper failed (exit {})",
+            c.map_or_else(|| "signal".into(), |c| c.to_string())
+        ))),
+    }
+}
+
+/// First output line without control characters, at most 200 characters (for messages).
+fn first_line(s: &str) -> String {
+    s.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
 }
 
 /// `pkcheck` (polkit) and `fprintd-verify` (fprintd). Programs can be overridden with
@@ -208,16 +296,30 @@ impl QuickAuth for SystemAuth {
         &self,
         method: QuickMethod,
         _account: &AccountId,
+        peer: Option<PeerRef>,
     ) -> Result<(), AuthFail> {
         let mut cmd = match method {
             QuickMethod::Pin => return Err(AuthFail::Unavailable("not a keyless method".into())),
             QuickMethod::Polkit => {
+                // The subject is the requesting client; the daemon itself only if there is no
+                // local peer (it is in no logind session as a systemd user service).
+                let subject = match peer {
+                    Some(p) => polkit_subject(p, |pid| {
+                        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+                    })
+                    .ok_or_else(|| {
+                        AuthFail::Unavailable(
+                            "cannot read the start time of the requesting process".into(),
+                        )
+                    })?,
+                    None => std::process::id().to_string(),
+                };
                 let mut c = tokio::process::Command::new(program("SESA_PKCHECK", "pkcheck"));
                 c.args([
                     "--action-id",
                     POLKIT_ACTION,
                     "--process",
-                    &std::process::id().to_string(),
+                    &subject,
                     "--allow-user-interaction",
                 ]);
                 c
@@ -226,9 +328,10 @@ impl QuickAuth for SystemAuth {
                 tokio::process::Command::new(program("SESA_FPRINTD_VERIFY", "fprintd-verify"))
             }
         };
+        // Output is captured for the error message only (pkcheck prints no secrets).
         cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         let child = cmd.spawn().map_err(|e| {
             AuthFail::Unavailable(format!("cannot run the authentication helper: {e}"))
@@ -237,16 +340,15 @@ impl QuickAuth for SystemAuth {
             .await
         {
             Ok(Ok(o)) if o.status.success() => Ok(()),
-            Ok(Ok(o)) => match (method, o.status.code()) {
-                // pkcheck: 1 = not authorized, 2 = dismissed; 3 = error (e.g. no agent)
-                (QuickMethod::Polkit, Some(1 | 2)) | (QuickMethod::Fprint, _) => {
-                    Err(AuthFail::Denied("authentication failed".into()))
-                }
-                (_, c) => Err(AuthFail::Unavailable(format!(
-                    "authentication helper failed (exit {})",
-                    c.map_or_else(|| "signal".into(), |c| c.to_string())
-                ))),
-            },
+            Ok(Ok(o)) if method == QuickMethod::Polkit => {
+                let text = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&o.stderr),
+                    String::from_utf8_lossy(&o.stdout)
+                );
+                map_pkcheck(o.status.code(), &text)
+            }
+            Ok(Ok(_)) => Err(AuthFail::Denied("authentication failed".into())),
             Ok(Err(e)) => Err(AuthFail::Unavailable(e.to_string())),
             Err(_) => Err(AuthFail::Denied("authentication timed out".into())),
         }
@@ -611,6 +713,7 @@ impl Inner {
         &self,
         account: AccountId,
         pin: Option<SecretString>,
+        peer: Option<PeerRef>,
     ) -> Response {
         use QuickUnlockOutcome as O;
         let out = |o| Response::QuickUnlock { outcome: o };
@@ -676,7 +779,7 @@ impl Inner {
                 }
             }
             m => {
-                if let Err(f) = self.quick.auth.authenticate(m, &account).await {
+                if let Err(f) = self.quick.auth.authenticate(m, &account, peer).await {
                     return match f {
                         AuthFail::Denied(message) => {
                             let slot = d.slots.get_mut(&account);
@@ -786,5 +889,112 @@ mod tests {
         assert_eq!(a.bytes, b.bytes);
         assert_ne!(a.bytes, c.bytes);
         assert_ne!(a.bytes, d.bytes);
+    }
+}
+
+#[cfg(test)]
+mod polkit_tests {
+    use super::*;
+
+    const STAT: &str = "4242 (my (weird) prog) S 1 4242 4242 34816 4242 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000000 200 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0";
+
+    #[test]
+    fn subject_has_pid_start_and_uid() {
+        let p = PeerRef {
+            pid: 4242,
+            uid: 1000,
+            start_ticks: None,
+        };
+        assert_eq!(
+            polkit_subject(p, |_| Some(STAT.into())).as_deref(),
+            Some("4242,987654,1000")
+        );
+        // a start time known from the connection wins over /proc
+        let p = PeerRef {
+            start_ticks: Some(5),
+            ..p
+        };
+        assert_eq!(polkit_subject(p, |_| None).as_deref(), Some("4242,5,1000"));
+    }
+
+    #[test]
+    fn subject_refused_without_start_time() {
+        let p = PeerRef {
+            pid: 1,
+            uid: 0,
+            start_ticks: None,
+        };
+        assert_eq!(polkit_subject(p, |_| None), None);
+        assert_eq!(polkit_subject(p, |_| Some("garbage".into())), None);
+        let p = PeerRef {
+            start_ticks: Some(0),
+            ..p
+        };
+        assert_eq!(polkit_subject(p, |_| None), None);
+    }
+
+    #[test]
+    fn pkcheck_outcomes() {
+        assert_eq!(map_pkcheck(Some(0), ""), Ok(()));
+        assert!(matches!(
+            map_pkcheck(Some(1), "Not authorized."),
+            Err(AuthFail::Denied(_))
+        ));
+        assert!(matches!(
+            map_pkcheck(Some(3), "Authorization challenge was dismissed"),
+            Err(AuthFail::Denied(m)) if m.contains("dismissed")
+        ));
+        match map_pkcheck(Some(2), "") {
+            Err(AuthFail::Unavailable(m)) => {
+                assert!(m.contains("no authentication agent") && m.contains("pkttyagent"))
+            }
+            o => panic!("{o:?}"),
+        }
+        match map_pkcheck(
+            Some(1),
+            "Error checking for authorization org.sesa.quick-unlock: Unknown action",
+        ) {
+            Err(AuthFail::Unavailable(m)) => assert!(m.contains("not installed")),
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(
+            map_pkcheck(Some(127), ""),
+            Err(AuthFail::Unavailable(m)) if m.contains("`pkcheck` not found")
+        ));
+        assert!(matches!(
+            map_pkcheck(Some(3), "something else broke"),
+            Err(AuthFail::Unavailable(m)) if m.contains("something else broke")
+        ));
+    }
+
+    /// End to end with `SESA_PKCHECK` pointing at a script that records its arguments.
+    #[tokio::test]
+    async fn pkcheck_gets_the_peer_as_subject() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("args");
+        let sh = d.path().join("pk.sh");
+        std::fs::write(
+            &sh,
+            format!("#!/bin/sh\necho \"$@\" > {}\nexit 0\n", out.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: only this test uses SESA_PKCHECK in this test binary.
+        unsafe { std::env::set_var("SESA_PKCHECK", &sh) };
+        let me = std::process::id();
+        let peer = PeerRef {
+            pid: me,
+            uid: 1234,
+            start_ticks: Some(77),
+        };
+        SystemAuth
+            .authenticate(QuickMethod::Polkit, &AccountId::from("a"), Some(peer))
+            .await
+            .unwrap();
+        let args = std::fs::read_to_string(&out).unwrap();
+        assert!(args.contains(&format!("--process {me},77,1234")), "{args}");
+        assert!(args.contains("--allow-user-interaction"));
+        unsafe { std::env::remove_var("SESA_PKCHECK") };
     }
 }

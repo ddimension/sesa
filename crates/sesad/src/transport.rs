@@ -48,6 +48,21 @@ pub struct Conn {
     pub features: Vec<String>,
 }
 
+impl Conn {
+    /// The local client process behind this connection (polkit subject); `None` for a relay or
+    /// remote approver, whose reported pid is not a process of this machine.
+    pub(crate) fn local_peer(&self) -> Option<crate::quick::PeerRef> {
+        if self.remote.is_some() || self.caller.remote {
+            return None;
+        }
+        Some(crate::quick::PeerRef {
+            pid: self.caller.pid,
+            uid: self.caller.uid,
+            start_ticks: self.approver.map(|a| a.start_ticks),
+        })
+    }
+}
+
 /// Creates the socket (dir 0700, socket 0600). A stale socket is removed only if nobody answers.
 pub async fn bind(path: &Path) -> Result<UnixListener> {
     if let Some(dir) = path.parent() {

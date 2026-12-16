@@ -15,7 +15,7 @@ use sesa_core::ids::AccountId;
 use sesa_core::model::AuditKind;
 use sesa_ipc::proto::*;
 use sesad::accounts::{MockFactory, secrets};
-use sesad::quick::{AuthFail, QuickAuth};
+use sesad::quick::{AuthFail, PeerRef, QuickAuth};
 use sesad::session_watch::{ChannelSource, SessionEvent};
 
 const CFG_PIN: &str = "[quick_unlock]\nenabled = true\nmethod = 'pin'\nlifetime_secs = 600\n";
@@ -291,6 +291,8 @@ async fn set_pin_after_login(h: &H) {
 struct FakeAuth {
     ok: AtomicBool,
     unavailable: AtomicBool,
+    /// The polkit subject of every authentication.
+    peers: std::sync::Mutex<Vec<Option<PeerRef>>>,
 }
 
 #[async_trait]
@@ -302,7 +304,13 @@ impl QuickAuth for FakeAuth {
             Ok(())
         }
     }
-    async fn authenticate(&self, _m: QuickMethod, _a: &AccountId) -> Result<(), AuthFail> {
+    async fn authenticate(
+        &self,
+        _m: QuickMethod,
+        _a: &AccountId,
+        peer: Option<PeerRef>,
+    ) -> Result<(), AuthFail> {
+        self.peers.lock().unwrap().push(peer);
         if self.ok.load(Ordering::SeqCst) {
             Ok(())
         } else {
@@ -316,6 +324,7 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
     let fake = Arc::new(FakeAuth {
         ok: AtomicBool::new(false),
         unavailable: AtomicBool::new(false),
+        peers: std::sync::Mutex::default(),
     });
     let (src, tx) = ChannelSource::new();
     let f2 = fake.clone();
@@ -343,6 +352,13 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
     assert_eq!(status(&mut ap).await.status, BackendStatus::Locked);
     fake.ok.store(true, Ordering::SeqCst);
     assert_eq!(quick(&mut ap, None).await, QuickUnlockOutcome::Unlocked);
+    // the polkit subject is the connected client (here this test process), never `None`
+    {
+        let peers = fake.peers.lock().unwrap();
+        let p = peers.last().copied().flatten().expect("a local peer");
+        assert_eq!(p.pid, std::process::id());
+        assert_eq!(p.uid, unsafe { libc::getuid() });
+    }
     assert_eq!(count(&h, Call::Login), 0);
     // switch to fprint (runtime override), unavailable mechanism is refused
     fake.unavailable.store(true, Ordering::SeqCst);

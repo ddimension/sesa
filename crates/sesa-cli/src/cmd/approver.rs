@@ -302,7 +302,16 @@ pub async fn unlock(ctx: &Ctx, a: UnlockArgs) -> Res<u8> {
                 eprintln!("Waiting for {} authentication ...", q.method.as_str());
                 None
             };
-            match c.quick_unlock(account.as_str().into(), pin).await? {
+            let agent = if q.method == QuickMethod::Polkit {
+                Some(super::ttyagent::TtyAgent::start().await)
+            } else {
+                None
+            };
+            let outcome = c.quick_unlock(account.as_str().into(), pin).await;
+            if let Some(a) = agent {
+                a.stop().await;
+            }
+            match outcome? {
                 QuickUnlockOutcome::Unlocked => {
                     if ctx.json {
                         return print_json(

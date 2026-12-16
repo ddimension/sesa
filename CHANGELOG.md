@@ -4,6 +4,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-16
+
+### Fixed
+- polkit presence check and quick unlock failed with "authentication failed" without ever asking for a password when `sesad` runs as a systemd user service or the CLI is used over ssh: `pkcheck` was called for the daemon process, which is in no active logind session. The subject is now the requesting client (`--process pid,start-time,uid` from the peer credentials; refused if the start time is unreadable), the CLI starts `pkttyagent --fallback` on a terminal so the password prompt appears there, and the errors are accurate: no authentication agent and missing policy `org.sesa.quick-unlock` are `Unavailable` (no retry loop) with a hint to use `sesa login <account>`. `SESA_PKTTYAGENT` overrides the agent program.
+ The polkit policy now allows `auth_self` also for ssh and inactive sessions (`allow_any`, `allow_inactive`), so the terminal agent can ask there.
 ## [0.2.5] - 2026-12-16
 
 ### Added

@@ -473,6 +473,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .quick_unlock(
                     account,
                     pin.map(|p| secrecy::SecretString::from(p.expose().to_owned())),
+                    conn.local_peer(),
                 )
                 .await
         }
