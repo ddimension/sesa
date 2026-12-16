@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-16
+
 ### Added
 - Debian package `sesa` ([ADR 0035](docs/adr/0035-debian-package.md)): `scripts/build-deb.sh [--source DIR] [--out DIR] [--ci]` packs the static musl `sesa` and `sesad` into `/usr/bin` (plus the `docker-credential-sesa` and `git-credential-sesa` links), the polkit policy for quick unlock, the systemd user unit `sesad.service` (not enabled) and `/usr/lib/sesa/remote/linux-x86_64-musl` for `sesa remote`. No dependencies, no maintainer scripts; installed next to `sesa-gui` it makes the daemon trust the GUI out of the box. `scripts/build.sh` builds it after the static build, the release workflow attaches it to the release; the `sesa-gui` deb recommends `sesa`. CI job `deb` builds the package on every push and pull request, runs `lintian`, installs and removes it, uploads it as artifact `sesa-deb`, and gates `auto-tag`. `sesa remote` also searches `/usr/lib/sesa/remote/linux-x86_64-musl`.
 
