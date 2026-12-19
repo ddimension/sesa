@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   // "Sends" section of the Grants page (P2.12): Sends created through sesa, with revoke.
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
@@ -57,7 +58,7 @@
     <p class="muted">No Sends created yet. An agent needs your approval for every Send.</p>
   {:else if sends.length > 0}
     <div class="scroll box">
-      <table class="data fixed" style="min-width: 80rem">
+      <table class="data fixed" use:resizableColumns={'sends'} style="min-width: 80rem">
         <colgroup>
           <col style="width: 11rem" /><col style="width: 4.5rem" /><col style="width: 10rem" /><col style="width: 9rem" /><col style="width: 6.5rem" />
           <col style="width: 4rem" /><col style="width: 5rem" /><col style="width: 8rem" /><col style="width: 9rem" /><col style="width: 9rem" /><col style="width: 6.5rem" />

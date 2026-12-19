@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
   import { onDaemonEvents } from '../lib/live';
@@ -109,7 +110,7 @@
 {#if view && view.instances.length === 0}
   <p class="muted">No servers configured yet.</p>
 {:else if view}
-  <div class="xscroll"><table class="data fixed" style="min-width: 36rem">
+  <div class="xscroll"><table class="data fixed" use:resizableColumns={'servers-instances'} style="min-width: 36rem">
     <colgroup><col style="width: 7rem" /><col /><col style="width: 3.5rem" /><col style="width: 5rem" /><col style="width: 8.5rem" /></colgroup>
     <thead><tr><th>Id</th><th>URL</th><th>SSO</th><th>Accounts</th><th class="act"></th></tr></thead>
     <tbody>
@@ -132,7 +133,7 @@
 {#if view && view.accounts.length === 0}
   <p class="muted">No accounts configured yet.</p>
 {:else if view}
-  <div class="xscroll"><table class="data fixed" style="min-width: 52rem">
+  <div class="xscroll"><table class="data fixed" use:resizableColumns={'servers-accounts'} style="min-width: 52rem">
     <colgroup><col style="width: 8rem" /><col style="width: 6rem" /><col /><col style="width: 5rem" /><col style="width: 4.5rem" /><col style="width: 6.5rem" /><col style="width: 12rem" /></colgroup>
     <thead><tr><th>Id</th><th>Server</th><th>Email</th><th>Auth</th><th>Default</th><th>Status</th><th class="act"></th></tr></thead>
     <tbody>

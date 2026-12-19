@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
@@ -205,7 +206,7 @@
   </div>
   {#if notice}<p class="banner warn" role="status"><span class="lines">{notice}</span> <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
   <div class="scroll">
-    <table class="data fixed" style="min-width: {showSource ? 71 : 64}rem">
+    <table class="data fixed" use:resizableColumns={'inbox'} style="min-width: {showSource ? 71 : 64}rem">
       <colgroup>
         <col style="width: 2.25rem" />{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 11rem" /><col /><col style="width: 15rem" /><col style="width: 9.5rem" /><col style="width: 9.5rem" /><col style="width: 11.5rem" />
       </colgroup>

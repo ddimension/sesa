@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
@@ -157,7 +158,7 @@
   <p class="muted">No agents paired yet.</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed" style="min-width: {showSource ? 85 : 78}rem">
+  <table class="data fixed" use:resizableColumns={'agents'} style="min-width: {showSource ? 85 : 78}rem">
     <colgroup>
       {#if showSource}<col style="width: 7rem" />{/if}
       <col style="width: 12rem" /><col style="width: 5.5rem" /><col style="width: 5rem" /><col /><col style="width: 6rem" />

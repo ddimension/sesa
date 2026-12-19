@@ -137,6 +137,8 @@ for theme in light dark; do
     # (`unified` attaches office-hub and an unreachable lab hub: source pills, filters, per-source error banner)
     shot "dash-hubs-list-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&theme=$theme"
     shot "dash-hubs-none-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&nohubs&theme=$theme"
+    # resizable columns (lib/columns.ts): remembered widths (narrow Id/Name, wide Item) with ellipsis cells; default widths are the plain dash-grants shots
+    shot "dash-grants-colwidths-$size-$theme" "${size%x*}" "${size#*x}" "page=grants&colwidths=grants:90,260,100,120,100,100,70,300,50,60,90,200&theme=$theme"
     for p in approvals status grants agents activity inbox items settings; do
       shot "dash-unified-$p-$size-$theme" "${size%x*}" "${size#*x}" "page=$p&unified&theme=$theme"
     done

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import type { Api } from '../lib/api';
   import { clean, ts } from '../lib/format';
   import { forwardLabel, lastSeenLabel, pairingLabel, versionLabel } from '../lib/remotes';
@@ -84,7 +85,7 @@
   {:else if data.remotes.length === 0}
     <p class="muted">No remote host set up. <b>Add remote…</b> installs sesa on a host you reach with ssh and pairs it; or run <span class="mono">sesa remote add &lt;host&gt;</span>.</p>
   {:else}
-    <div class="xscroll tbl"><table class="data fixed" style="min-width: 48rem">
+    <div class="xscroll tbl"><table class="data fixed" use:resizableColumns={'remotes'} style="min-width: 48rem">
       <colgroup><col style="width: 18%" /><col style="width: 22%" /><col style="width: 14%" /><col style="width: 12%" /><col style="width: 12%" /><col /></colgroup>
       <thead><tr><th>Host</th><th>Version</th><th>Pairing</th><th>Forward</th><th>Last seen</th><th>Actions</th></tr></thead>
       <tbody>

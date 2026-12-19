@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import type { Store } from '../lib/store.svelte';
   import { auditLine, ts } from '../lib/format';
   import { remoteHostOf } from '../lib/grants';
@@ -29,7 +30,7 @@
   <p class="muted">{filter ? 'No matching events among the recent ones.' : 'No events yet.'}</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed">
+  <table class="data fixed" use:resizableColumns={'activity'}>
     <colgroup>{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 10.5rem" /><col /><col style="width: 35%" /></colgroup>
     <thead><tr>{#if showSource}<th>Source</th>{/if}<th>Time</th><th>Event</th><th>Caller</th></tr></thead>
     <tbody>

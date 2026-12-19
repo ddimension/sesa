@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import { LOCAL, type Api } from '../lib/api';
   import SourceFilter from './SourceFilter.svelte';
   import type { Store } from '../lib/store.svelte';
@@ -515,7 +516,7 @@
               {#if accounts.length === 0}
                 <p class="muted">No accounts configured yet.</p>
               {:else}
-                <div class="xscroll"><table class="data" style="min-width: 40rem">
+                <div class="xscroll"><table class="data" use:resizableColumns={'settings-accounts'} style="min-width: 40rem">
                   <thead><tr><th>Account</th><th>State</th><th>Method</th><th>Lifetime (h)</th><th>PIN</th><th class="act"></th></tr></thead>
                   <tbody>
                     {#each accounts as a (a.account)}
@@ -552,7 +553,7 @@
               {#if sshInfo.identities.length === 0}
                 <p class="muted">No SSH-key items in the unlocked accounts.</p>
               {:else}
-                <div class="xscroll"><table class="data" style="min-width: 32rem">
+                <div class="xscroll"><table class="data" use:resizableColumns={'settings-ssh'} style="min-width: 32rem">
                   <thead><tr><th>Name</th><th>Type</th><th>Fingerprint</th><th>Listed</th></tr></thead>
                   <tbody>
                     {#each sshInfo.identities as i (i.item_id)}

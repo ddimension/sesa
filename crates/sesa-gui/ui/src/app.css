@@ -111,3 +111,12 @@ input[type='text'], input[type='password'], input[type='url'], input[type='searc
 .page > :not(.scroll):not(.grow) { flex: none; }
 .page > .grow { flex: 1 1 auto; min-height: 0; }
 .page h1 { margin-bottom: .4rem; }
+
+/* Resizable columns (lib/columns.ts): drag handle at the right edge of each header cell. */
+table.data th { position: relative; }
+table.colresized th, table.colresized td.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-resizer { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; user-select: none; }
+.col-resizer::after { content: ''; position: absolute; top: 20%; bottom: 20%; right: 2px; width: 2px; border-radius: 1px; background: var(--border); opacity: 0; transition: opacity .12s; }
+th:hover > .col-resizer::after, .col-resizer:focus-visible::after, .col-resizer.active::after { opacity: 1; }
+.col-resizer:hover::after, .col-resizer.active::after { background: var(--accent, #4a8cff); }
+.col-resizer:focus-visible { outline: none; }

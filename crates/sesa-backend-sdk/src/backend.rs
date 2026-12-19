@@ -767,12 +767,7 @@ impl Inner {
                 continue;
             };
             let read_only = c["readOnly"].as_bool().unwrap_or(false);
-            let name = serde_json::from_value::<CollectionDetailsResponseModel>(c.clone())
-                .ok()
-                .and_then(|m| Collection::try_from(m).ok())
-                .and_then(|col| client.decrypt(col).ok())
-                .map(|v| v.name)
-                .unwrap_or_else(|| id.to_string());
+            let name = decrypt_collection_name(&client, c.clone(), id);
             let org_id = c["organizationId"]
                 .as_str()
                 .and_then(|s| Uuid::parse_str(s).ok());
@@ -871,12 +866,7 @@ impl Inner {
                 j["readOnly"] = false.into();
                 j["hidePasswords"] = false.into();
                 j["manage"] = true.into();
-                let name = serde_json::from_value::<CollectionDetailsResponseModel>(j)
-                    .ok()
-                    .and_then(|m| Collection::try_from(m).ok())
-                    .and_then(|col| client.decrypt(col).ok())
-                    .map(|v| v.name)
-                    .unwrap_or_else(|| id.to_string());
+                let name = decrypt_collection_name(&client, j, id);
                 ctx.collections.insert(
                     id,
                     CollInfo {
@@ -1689,6 +1679,32 @@ impl SyncOps for Inner {
     }
     fn announce_full_sync(&self) {
         self.emit(BackendEvent::FullSyncRequired);
+    }
+}
+
+/// Fills fields the SDK requires but Vaultwarden does not always send (`type` is missing in
+/// `/api/organizations/{id}/collections` and in older `/api/sync` answers): without them the
+/// conversion fails and the collection would be shown by its id.
+fn complete_collection_json(c: &mut Value) {
+    if c["type"].is_null() {
+        // 0 = shared collection (the only kind older servers know)
+        c["type"] = 0.into();
+    }
+}
+
+/// The decrypted name of a collection, or its id (logged) when it cannot be decrypted.
+fn decrypt_collection_name(client: &CollectionsClient, mut c: Value, id: Uuid) -> String {
+    complete_collection_json(&mut c);
+    let res = serde_json::from_value::<CollectionDetailsResponseModel>(c)
+        .map_err(|e| format!("json: {e}"))
+        .and_then(|m| Collection::try_from(m).map_err(|e| format!("parse: {e}")))
+        .and_then(|col| client.decrypt(col).map_err(|e| format!("decrypt: {e}")));
+    match res {
+        Ok(v) => v.name,
+        Err(e) => {
+            tracing::warn!(collection = %id, error = %e, "collection name not decrypted, showing its id");
+            id.to_string()
+        }
     }
 }
 
@@ -2533,6 +2549,32 @@ mod tests {
     use super::*;
     use crate::auth::TokenResponse;
     use crate::device::MemoryStore;
+
+    #[test]
+    fn collection_without_type_converts() {
+        // as Vaultwarden's /api/organizations/{id}/collections returns it: no `type`
+        let mut c = serde_json::json!({
+            "id": "6f1a3c1e-2b4d-4f6a-8c9e-0a1b2c3d4e5f",
+            "organizationId": "1b2c3d4e-5f60-4718-9a0b-c1d2e3f40516",
+            "name": "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "externalId": null,
+            "readOnly": false,
+            "hidePasswords": false,
+            "manage": true,
+        });
+        let m: CollectionDetailsResponseModel = serde_json::from_value(c.clone()).unwrap();
+        assert!(
+            Collection::try_from(m).is_err(),
+            "the SDK rejects a missing type"
+        );
+        complete_collection_json(&mut c);
+        let m: CollectionDetailsResponseModel = serde_json::from_value(c.clone()).unwrap();
+        assert!(Collection::try_from(m).is_ok());
+        // an existing type is kept
+        let mut d = serde_json::json!({ "type": 1 });
+        complete_collection_json(&mut d);
+        assert_eq!(d["type"], 1);
+    }
 
     /// Minimal HTTP server: `route(path)` gives `(status, body)`; counts requests per path.
     async fn serve(route: fn(&str) -> (u16, &'static str)) -> (String, Arc<StdMutex<Vec<String>>>) {

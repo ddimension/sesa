@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { overflowTitle } from '../lib/columns';
   import { onDestroy, untrack } from 'svelte';
   import { onMount } from 'svelte';
   import { LOCAL, type Api } from '../lib/api';
@@ -692,7 +693,7 @@
           {/each}
           {#if parts.covered.length > 0}
             <details>
-              <summary><span class="sum">{parts.covered.length} part{parts.covered.length === 1 ? '' : 's'} covered by grant{parts.covered.length === 1 ? '' : 's'} (nothing to decide)</span></summary>
+              <summary><span class="sum" use:overflowTitle>{parts.covered.length} part{parts.covered.length === 1 ? '' : 's'} covered by grant{parts.covered.length === 1 ? '' : 's'} (nothing to decide)</span></summary>
               {#each parts.covered as p, i (i)}
                 <div class="part muted">
                   {clean(p.item_display ?? p.item)}: <span class="mono">{describe(parseMapping(p.mapping))}</span>
@@ -709,7 +710,7 @@
       {#if pairing && !relayPairing && !workloadPairing}
         <details class="card scopecard" open={(pairing.proposed_scope?.length ?? 0) > 0 || (pairing.proposed_unresolved?.length ?? 0) > 0}>
           <summary>
-            <span class="sum">Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
+            <span class="sum" use:overflowTitle>Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
           </summary>
           <p class="muted note">Items the agent may find with <code>list_items</code> (metadata only). It can be changed later on the Agents page.</p>
           {#if (pairing.proposed_unresolved?.length ?? 0) > 0}
@@ -803,9 +804,9 @@
       <details class="card">
         <summary>
           {#if remote}
-            <span class="sum">Caller: <span class="remote">remote: {clean(remoteHost)}</span> <span class="muted">(reported by relay, unverified)</span></span>
+            <span class="sum" use:overflowTitle>Caller: <span class="remote">remote: {clean(remoteHost)}</span> <span class="muted">(reported by relay, unverified)</span></span>
           {:else}
-            <span class="sum">Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
+            <span class="sum" use:overflowTitle>Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
           {/if}
         </summary>
         {#if remote}
@@ -844,7 +845,7 @@
       {#if access && !ssh && !renewing && !useConf}
         <details class="card" bind:open={showEditor}>
           <summary>
-            <span class="sum">Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
+            <span class="sum" use:overflowTitle>Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
           </summary>
           <p class="mono box muted">{ctx ? ctx.requested.map((e) => `${e.target} ← ${e.selector}`).join(', ') : access.mapping}</p>
           {#if rows.length === 0}

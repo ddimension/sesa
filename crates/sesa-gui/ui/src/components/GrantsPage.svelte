@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableColumns } from '../lib/columns';
   import { onMount } from 'svelte';
   import { constraintsText } from '../lib/claims';
   import { LOCAL, type Api } from '../lib/api';
@@ -129,7 +130,7 @@
   <p class="muted">No grants{rows.length > 0 ? ' match the filter' : ''}.</p>
 {:else}
   <div class="scroll" style="min-height: 7rem">
-  <table class="data fixed" style="min-width: {showSource ? 99 : 92}rem">
+  <table class="data fixed" use:resizableColumns={'grants'} style="min-width: {showSource ? 99 : 92}rem">
     <colgroup>
       {#if showSource}<col style="width: 7rem" />{/if}
       <col style="width: 10.5rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />

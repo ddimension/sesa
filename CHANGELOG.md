@@ -4,7 +4,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-19
+
+### Added
+- GUI: table columns are resizable (drag the right edge of a header cell, double-click resets the column, Left/Right arrows on the focused handle change the width by 16 px; widths are remembered per table in the browser storage of the GUI), and over-long cells show their full text as a tooltip only while they are truncated.
+
 ### Fixed
+- Inbox placement (GUI, CLI): a collection whose name cannot be decrypted was shown by its id without any hint; sesad now logs a warning `collection name not decrypted` with the reason (json, parse or decrypt; never the name or a key). A missing collection `type` (older Vaultwarden answers) now defaults to a shared collection instead of failing. Collections shown by id since a Vaultwarden update are not explained by this yet; the warning is meant to find out why.
 - CI: the release workflow called by CI now receives `APT_REPO_DISPATCH_TOKEN` (a called workflow sees no secrets unless the caller passes them), so a release triggers the APT import right away; 0.2.8 still reported the token as missing.
 
 ## [0.2.8] - 2026-12-19

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { overflowTitle } from '../lib/columns';
   // Search scope picker (ADR 0011): the Items tree extended to multi-select at every level
   // (server, account, vault, organization, collection, folder, item). Folders and collections
   // are recursive by name unless "this level only" is set. A live preview asks the daemon which
@@ -184,7 +185,7 @@
         <summary class="muted">{preview.items.length < preview.total ? `first ${preview.items.length} names` : 'names'}</summary>
         <ul class="names">
           {#each preview.items as i (i.account + i.id)}
-            <li><span class="n">{clean(i.name)}</span> <span class="muted p" title={i.path}>{clean(i.path)}</span></li>
+            <li><span class="n" use:overflowTitle>{clean(i.name)}</span> <span class="muted p" title={i.path}>{clean(i.path)}</span></li>
           {/each}
         </ul>
       </details>
