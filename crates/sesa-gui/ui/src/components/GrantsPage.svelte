@@ -3,7 +3,7 @@
   import { constraintsText } from '../lib/claims';
   import { LOCAL, type Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
-  import { ALL, bySource, gather, multiSource } from '../lib/sources';
+  import { ALL, bySource, gather, multiSource, rowKey } from '../lib/sources';
   import SourceFilter from './SourceFilter.svelte';
   import SourceErrors from './SourceErrors.svelte';
   import SourcePill from './SourcePill.svelte';
@@ -158,7 +158,7 @@
             </td>
           </tr>
         {/if}
-        {#each multi && collapsed.has(gr.key) ? [] : gr.rows as r (r.grant.id)}
+        {#each multi && collapsed.has(gr.key) ? [] : gr.rows as r (rowKey(r.source, r.grant.id))}
           <tr class="clickable" class:child={multi} onclick={() => (editing = r.grant.id)}>
             {#if showSource}<td><SourcePill source={r.source} /></td>{/if}
             <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}{#if r.grant.bindings.container} <span class="pill" title="Bound to a container: {clean(bindingText(r.grant.bindings.container))}">container</span>{/if}</td>

@@ -1,7 +1,7 @@
 // Reactive state shared by the windows (Svelte 5 runes), fed by the API layer.
 import { LOCAL, type Api, type Unsubscribe } from './api';
-import { gatherApi, newestFirst, sourcesOf, tag, type Source, type Tagged } from './sources';
-import type { AuditEvent, ConnState, DaemonEvent, DaemonVersionStatus, HubTarget, InboxEntry, PendingApproval, PendingConfig } from './types';
+import { dedupeBy, gatherApi, newestFirst, sourcesOf, tag, type Shared, type Source, type Tagged } from './sources';
+import type { AuditEvent, ConnState, DaemonEvent, DaemonVersionStatus, HubTarget, InboxEntry, PendingApproval, PendingConfig, SelfStatus } from './types';
 
 /** Entries kept per source in the activity list. */
 const AUDIT_KEEP = 500;
@@ -12,7 +12,7 @@ export class Store {
   /** Recent activity of all sources (package A1b), newest first; every row carries its source. */
   audit = $state<Tagged<AuditEvent>[]>([]);
   /** Open inbox entries (agent-created secrets) of all sources, kept live via `inbox_changed`. */
-  inbox = $state<Tagged<InboxEntry>[]>([]);
+  inbox = $state<Shared<InboxEntry>[]>([]);
   /** Errors of loading the inbox by source (e.g. the inbox account is still locked). */
   inboxErrors = $state<Record<string, string>>({});
   /** Load errors of the activity list by source. */
@@ -32,6 +32,11 @@ export class Store {
   settingsDirty = $state(false);
   /** An ssh client asked for a key of a locked account (ADR 0012); shown as a dismissible banner. */
   unlockNeeded = $state<{ account: string } | null>(null);
+  /** The GUI looking at itself: replaced executable, missing tray (package U4); refreshed every minute. */
+  self = $state<SelfStatus | null>(null);
+  /** Hub whose section the Status page scrolls to (set by the "hub is locked" banner). */
+  focusHub = $state<string | null>(null);
+  private selfTimer: ReturnType<typeof setInterval> | undefined;
   private unlockTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubs: Unsubscribe[] = [];
 
@@ -128,6 +133,8 @@ export class Store {
       await this.api.onHubPending((m) => (this.hubPending = m)),
       await this.api.onEvent((ev) => this.handleEvent(ev)),
     );
+    void this.loadSelf();
+    this.selfTimer = setInterval(() => void this.loadSelf(), 60_000);
     this.conn = await this.api.connection();
     this.pending = await this.api.listPending();
     if (this.conn.state === 'connected') await this.loadAll();
@@ -154,7 +161,8 @@ export class Store {
   /** Reloads the open inbox entries of all sources; a failing source keeps its error and shows no entries. */
   async loadInbox(): Promise<void> {
     const g = await gatherApi(this.api, this.sources, (a) => a.inboxList());
-    this.inbox = g.rows;
+    // The inbox lives in the vault: the same account on this computer and a hub lists the same entries.
+    this.inbox = dedupeBy(g.rows, (r) => r.secret.secret_id);
     this.inboxErrors = g.errors;
   }
 
@@ -164,6 +172,19 @@ export class Store {
     } catch {
       this.configPending = null;
     }
+  }
+
+  async loadSelf(): Promise<void> {
+    try {
+      this.self = await this.api.appSelfStatus();
+    } catch {
+      /* keep the last answer */
+    }
+  }
+
+  async dismissTrayNotice(): Promise<void> {
+    await this.api.dismissHint('tray');
+    if (this.self) this.self = { ...this.self, tray_dismissed: true };
   }
 
   async loadVersion(): Promise<void> {
@@ -190,6 +211,7 @@ export class Store {
 
   stop(): void {
     clearTimeout(this.unlockTimer);
+    clearInterval(this.selfTimer);
     this.unsubs.forEach((u) => u());
     this.unsubs = [];
   }

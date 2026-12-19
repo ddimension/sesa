@@ -15,7 +15,8 @@ use tauri_plugin_notification::NotificationExt;
 use crate::commands;
 use crate::core::{ConnState, Core, UiSink};
 use crate::logic::{
-    config_pending_text, notification_text, pending_label, tooltip, unlock_needed_text,
+    became_locked, config_pending_text, hub_locked_text, notification_text, pending_label, tooltip,
+    unlock_needed_text,
 };
 use crate::pages::{self, Logins};
 use crate::windows;
@@ -46,6 +47,8 @@ struct TauriSink {
     inbox_total: AtomicUsize,
     /// Secret ids of the inbox entries already seen (`None` until the first fetch).
     inbox_known: Mutex<Option<HashSet<SecretId>>>,
+    /// Last known lock state of every attached hub (a notification when one becomes locked).
+    hub_locked: Mutex<std::collections::HashMap<String, Option<bool>>>,
 }
 
 fn log(msg: &str) {
@@ -232,6 +235,25 @@ impl UiSink for TauriSink {
 
     fn event(&self, ev: &Event) {
         let _ = self.app.emit("sesa://event", ev);
+        if let Event::HubState { target } = ev {
+            let before = self
+                .hub_locked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(target.name.clone(), target.locked)
+                .flatten();
+            if became_locked(before, target.locked) {
+                let (title, body) = hub_locked_text(&target.name);
+                // Best effort, like the other notifications.
+                let _ = self
+                    .app
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(body)
+                    .show();
+            }
+        }
         if matches!(ev, Event::InboxChanged) {
             self.check_inbox(true);
         }
@@ -306,6 +328,7 @@ fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
 
 /// Runs the application until the user quits.
 pub fn run(background: bool) {
+    crate::hints::init_start();
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let _ = windows::open_dashboard(app);
@@ -379,6 +402,11 @@ pub fn run(background: bool) {
             crate::hubs::hub_attach_plan,
             crate::hubs::hub_attach,
             crate::hubs::hub_detach,
+            crate::hints::app_self_status,
+            crate::hints::dismiss_hint,
+            crate::hints::app_restart,
+            crate::hints::doctor_run,
+            crate::hints::hub_enroll_terminal,
             pages::login_start,
             pages::login_input,
             pages::login_cancel,
@@ -408,12 +436,14 @@ pub fn run(background: bool) {
                 config_pending: AtomicBool::new(false),
                 inbox_total: AtomicUsize::new(0),
                 inbox_known: Mutex::new(None),
+                hub_locked: Mutex::new(std::collections::HashMap::new()),
             });
             app.manage(sink.clone());
             // The tray is optional (GNOME without the AppIndicator extension, no D-Bus):
             // notification and windows work without it.
-            if let Err(e) = build_tray(&handle, &sink) {
-                log(&format!("tray unavailable: {e}"));
+            match build_tray(&handle, &sink) {
+                Ok(()) => crate::hints::set_tray_created(true),
+                Err(e) => log(&format!("tray unavailable: {e}")),
             }
             let paths = sesa_client::resolve(None, None, |k| std::env::var(k).ok())
                 .map_err(|e| e.to_string())?;

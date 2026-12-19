@@ -270,3 +270,19 @@ jobs:
             gh release create "$TAG" assets/* --verify-tag --prerelease --title "sesa $VERSION" \
               --notes-file artifacts/release-notes/notes.md
           fi
+      # Publish the .deb files in the APT repository (ddimension/debian_repository,
+      # workflow import, list .github/ci/imports there). Needs the secret APT_REPO_DISPATCH_TOKEN: a
+      # fine-grained token with "Contents: read and write" on that repository.
+      # Without it the step only notes it; the repository imports new releases
+      # every 6 hours on its own.
+      - name: Trigger the APT repository import
+        env:
+          TOKEN: ${{ secrets.APT_REPO_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::APT_REPO_DISPATCH_TOKEN is not set; the APT repository picks the release up within 6 hours"
+            exit 0
+          fi
+          jq -n '{event_type: "release-import", client_payload: {repo: "ddimension/sesa"}}' |
+            GH_TOKEN=$TOKEN gh api repos/ddimension/debian_repository/dispatches --input - \
+            || echo "::warning::could not trigger the APT repository import; the import every 6 hours will pick it up"

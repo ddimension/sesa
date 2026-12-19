@@ -4,6 +4,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-19
+
+### Added
+- `sesa doctor [--hub NAME | --all-hubs] [--json]` (U1): read-only diagnosis of the local installation and the attached hubs with a stable id, status (`ok`/`info`/`warn`/`fail`), finding and fix command per check: copies of `sesa`/`sesad`/`sesa-gui` in `PATH` that shadow each other, daemon version and replaced (deleted) daemon binary, a daemon that cannot inspect its clients (sandboxed unit), systemd unit and lingering, polkit policy and agent, GUI trust path, a running GUI of a replaced binary, missing tray host (GNOME), held configuration changes, a leftover `[relay]` section, this machine as hub (mode, approver socket, enrolled approvers) and per attached hub the link error mapped to the troubleshooting hints, the ssh block against `ssh -G`, and the hub's version. Exit code 1 if a check failed. Library entry point `sesa_client::doctor::run`.
+- `sesa hub setup --desktop [--dry-run] [--yes]` (U3): turns the office computer into a desktop hub in one command (`[hub] desktop = true` with the comment-keeping editor, systemd user unit enabled and restarted after confirmation, a hand-started daemon replaced by the unit, lingering check with the exact `sudo loginctl enable-linger` line, attach command for the other computer, hub-side doctor checks).
+- Protocol (additive, no version bump): request `self_check` / response `self_check` (`SelfCheckInfo`: daemon version, executable and "deleted" flag, systemd unit, whether it can read `/proc/<pid>` of the caller, GUI candidates, hub mode, approver socket, enrolled approvers, held configuration keys, attached hubs and the versions they reported). Approver role, needs no presence session, refused for remote approvers. The desktop daemon now remembers the version each hub reports in its handshake.
+- `ConfigFile::set_hub_desktop` in `sesa-client::config_edit`.
+- `sesa hub attach NAME --ssh DEST --enroll [--can-unlock|--no-unlock]` (U2): after attaching, runs `ssh -t DEST "sesa hub approver add '<approver>' --pubkey '<key>' [--can-unlock] && sesa config accept"` in the same terminal (polkit asks there), waits up to 20 s for the link to become `attached`, and points at an old `sesa remote add` entry of the same host (asks, default no; `--yes` never removes). `--can-unlock` is the default with `--enroll`. The key is validated (`ssh-ed25519 ...`, one line, no quote or shell characters) before the command is built; `--dry-run --enroll` prints the command (JSON: `enroll_command`, `resolved_host`). Refused without a terminal.
+- GUI: the attach dialog is a four-step wizard (destination, preview with the resolved HostName and the probed socket, attach, enroll with a copyable command, "Run in terminal" and a live wait for `attached`); optional approver name.
+- GUI hints (U4): banner "A new version of sesa-gui is installed" with **Restart** (executable replaced, or daemon newer than the GUI); dismissible "no tray" notice with the AppIndicator commands (dismissal in `<state dir>/gui-prefs.json`); notification and banner "<hub> is locked" with "Open status", and **Unlock all** in the hub's Status section; **Check setup** on the Status page (runs `sesa doctor --json`).
+- APT repository: releases are published in the signed APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) (suite `trixie`, `apt install sesa sesa-gui`). The repository imports the release `.deb` files (verified against `SHA256SUMS`); the release workflow triggers the import (`repository_dispatch` `release-import`) when the secret `APT_REPO_DISPATCH_TOKEN` is set, otherwise the repository's own import (every 6 hours) picks it up.
+
+### Fixed
+- GUI unified view: the inbox lives in the vault, so the same inbox account on this computer and on an attached hub returned the same entries twice. The badge showed double the count and the Inbox page rendered no list (duplicate keyed rows). Entries are now deduplicated by secret id (this computer preferred, the other sources noted as "+hub"); keyed lists of merged rows are keyed by source and id.
+
+### Changed
+- Docs: the office/laptop hub how-to (`docs/integration/hub.md`) now covers the daemon as systemd user unit with lingering, non-interactive ssh for the link, ssh aliases, accepting the approver over `ssh -t`, SSO from the laptop instead of an ssh terminal, and a troubleshooting table for the errors seen in a real setup; `docs/gui.md` explains the GNOME AppIndicator extension and that closing the window keeps the GUI running.
+
 ## [0.2.7] - 2026-12-16
 
 ### Fixed

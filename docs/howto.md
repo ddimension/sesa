@@ -8,7 +8,7 @@ Reference documents: [CLI](cli.md), [GUI](gui.md), [operations](operations.md), 
 
 The shortest path from download to a first approved request, everything in the desktop GUI.
 
-1. **Install.** Download the release assets from the GitHub release page: the GUI (`sesa-gui_X.Y.Z_amd64.deb` or the `.AppImage`) and `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (contains `sesa` and `sesad`). Install the `.deb` (or make the `.AppImage` executable) and copy `sesa` and `sesad` to `~/bin` (must be on `PATH`). Details: [Install](#2-install).
+1. **Install.** On Debian/Ubuntu: add the APT repository and `sudo apt install sesa sesa-gui` ([Install](#2-install)). Otherwise download the release assets from the GitHub release page: the GUI (`sesa-gui_X.Y.Z_amd64.deb` or the `.AppImage`) and `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (contains `sesa` and `sesad`). Install the `.deb` (or make the `.AppImage` executable) and copy `sesa` and `sesad` to `~/bin` (must be on `PATH`). Details: [Install](#2-install).
 2. **Start the GUI** (`sesa-gui`, or from the application menu). It starts `sesad` itself and opens on the **Status** page. If a banner says "sesad is not running", press **Start sesad**.
 3. **Add your Vaultwarden server.** Sidebar **Servers & Accounts** → **Add server** → enter the URL (e.g. `https://vault.example.com`) → **Test connection** (detects SSO) → **Save**.
 4. **Add your account.** **Add account** → choose the server, enter the email (e.g. `alice@example.com`), choose *master password* or *SSO* → **Save**.
@@ -54,6 +54,25 @@ Roles: the **approver** is you (GUI, or `sesa approve` and friends after a prese
 
 A tag `vX.Y.Z` publishes a prerelease with these assets (details: [release.md](release.md)):
 
+**Debian / Ubuntu (amd64), recommended:** the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) carries every release (`sesa`: `sesad` + `sesa` in `/usr/bin`, polkit policy, systemd user unit; `sesa-gui`); updates come with `apt upgrade`:
+
+```bash
+sudo curl -fsSLo /usr/share/keyrings/ddimension-archive-keyring.gpg \
+    https://ddimension.github.io/debian_repository/ddimension-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/ddimension.sources <<EOF
+Types: deb
+URIs: https://ddimension.github.io/debian_repository
+Suites: trixie
+Components: main
+Signed-By: /usr/share/keyrings/ddimension-archive-keyring.gpg
+EOF
+sudo apt update && sudo apt install sesa sesa-gui
+```
+
+Remove an older copy in `~/bin` or `~/.local/bin` afterwards (`sesa doctor` warns when one shadows `/usr/bin`). After an upgrade restart the daemon (`systemctl --user restart sesad`, this locks all accounts) and quit and restart the GUI (closing the window keeps it running).
+
+Without the repository, from the release page:
+
 | Asset | Contents |
 |---|---|
 | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `sesa`, `sesad` (glibc 2.39 or newer) |
@@ -94,7 +113,7 @@ scripts/install.sh --desktop  # also the application menu entry and icon of the 
 
 - **systemd (optional).** `contrib/systemd/sesad.service` is a user unit; install it manually: `install -Dm644 contrib/systemd/sesad.service ~/.config/systemd/user/sesad.service && systemctl --user enable --now sesad`. A daemon started by systemd has no display, so it never launches the GUI on demand. See [operations](operations.md#systemd-user-unit).
 - **GUI.** Start `sesa-gui` (application menu, or from a shell). It opens the dashboard on the **Status** page (accounts that are locked show **Unlock** / **Log in** there); `sesa-gui --background` starts only the tray icon and opens windows when an approval arrives. The sidebar shows Status, Approvals, Inbox, Grants, Agents, Activity, Items, Servers & Accounts, Hubs and Settings. A second `sesa-gui` only opens the dashboard of the running one. If `sesad` is not running a banner offers **Start sesad**.
-- **Tray.** Menu entries: *Pending approvals (n)*, *Reopen approval window*, *Open dashboard*, *Lock all*, *Quit*. The icon gets a red dot while requests wait. Stock GNOME needs the AppIndicator extension; without a tray the notifications and the approval window still work.
+- **Tray.** Menu entries: *Pending approvals (n)*, *Reopen approval window*, *Open dashboard*, *Lock all*, *Quit*. The icon gets a red dot while requests wait. Stock GNOME needs the AppIndicator extension (`gnome-shell-extension-appindicator`, log in again after enabling it); without a tray the notifications and the approval window still work.
 - **GUI autostart at login:** Settings page, switch *autostart* (writes `~/.config/autostart/sesa-gui.desktop`). The reverse also works: when an approval is pending and no approver is connected, `sesad` starts `sesa-gui` itself if it has a display (`[gui] autostart_on_approval`).
 
 More: [gui.md](gui.md#windows), [operations](operations.md#autostart-p28).

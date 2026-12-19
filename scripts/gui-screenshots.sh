@@ -133,7 +133,7 @@ for theme in light dark; do
     # remote hosts (R1b): section with recorded remotes is the default status page; empty state, add dialog (input, plan with the ssh config diff, running, done, error), remove confirm
     shot "dash-status-noremotes-$size-$theme" "${size%x*}" "${size#*x}" "page=status&emptyremotes&theme=$theme"
     # hubs (H1b, ADR 0028; A1b, ADR 0036): the Hubs page (attachments: states attached / ssh down / key not enrolled / hub locked, none), the attach dialog
-    # (input, plan with the ssh block, done with the public key, error) and the unified view: this computer and the hub `office-hub` on every page
+    # (wizard: input, plan with the ssh block, enroll with the command and the wait, done, error) and the unified view: this computer and the hub `office-hub` on every page
     # (`unified` attaches office-hub and an unreachable lab hub: source pills, filters, per-source error banner)
     shot "dash-hubs-list-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&theme=$theme"
     shot "dash-hubs-none-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&nohubs&theme=$theme"
@@ -142,9 +142,15 @@ for theme in light dark; do
     done
     shot "dash-unified-status-hub-$size-$theme" "${size%x*}" "${size#*x}" "page=status&unified&scroll=hub&theme=$theme"
     shot "dash-unified-settings-hub-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&unified&src=office-hub&theme=$theme"
-    for st in input plan done error; do
+    for st in input plan enroll done error; do
       shot "dash-hubs-attach-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&attachhub=$st&theme=$theme"
     done
+    # usability hints (U4): GUI restart banner, tray notice, locked hub (banner + Unlock all on the status page), setup check
+    shot "dash-hint-restartgui-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&restartgui&theme=$theme"
+    shot "dash-hint-notray-$size-$theme" "${size%x*}" "${size#*x}" "page=status&notray&theme=$theme"
+    shot "dash-hint-hublocked-$size-$theme" "${size%x*}" "${size#*x}" "page=inbox&hublocked&theme=$theme"
+    shot "dash-hint-hublocked-status-$size-$theme" "${size%x*}" "${size#*x}" "page=status&hublocked&scroll=hub&theme=$theme"
+    shot "dash-hint-doctor-$size-$theme" "${size%x*}" "${size#*x}" "page=status&doctor&notray&theme=$theme"
     for st in input plan running done error; do
       shot "dash-remote-add-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=status&addremote=$st&theme=$theme"
     done

@@ -26,3 +26,7 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 - No commits/pushes unless asked. No deployments.
 - Never put secrets in logs, tests, docs or agent context; the test environment uses dummy data only.
 - Sandboxed shells cannot reach host `localhost`; use `scripts/hostnet-run.sh` / `testenv/lib.sh` (`hcurl`) for the test environment.
+
+## Credentials via sesa
+
+- `GitHub token sesa APT dispatch` (sesa item): token that lets the sesa release workflow trigger the APT import in `ddimension/debian_repository`. The same value is the GitHub Actions secret `APT_REPO_DISPATCH_TOKEN` in `ddimension/sesa`; rotate both together. Not needed locally.

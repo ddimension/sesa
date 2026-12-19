@@ -1531,6 +1531,23 @@ fn remote_approver_wire_forms() {
         request: Box::new(Request::ListPending),
     });
     roundtrip(&Request::HubTargets);
+    roundtrip(&Request::SelfCheck);
+    roundtrip(&Response::SelfCheck {
+        info: Box::new(SelfCheckInfo {
+            version: "0.2.8".into(),
+            pid: 4,
+            peer_pid: 5,
+            proc_inspect_ok: false,
+            proc_error: Some("denied".into()),
+            hub_versions: vec![("hub1".into(), "0.2.7".into())],
+            ..Default::default()
+        }),
+    });
+    // additive: an answer of an older field set still parses
+    let old: SelfCheckInfo =
+        serde_json::from_str(r#"{"version":"1","pid":1,"peer_pid":2,"proc_inspect_ok":true}"#)
+            .unwrap();
+    assert!(old.hub_targets.is_empty() && !old.exe_deleted);
     roundtrip(&Request::HubAttach {
         name: "hub1".into(),
         ssh: Some("admin@hub.example.org".into()),

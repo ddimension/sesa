@@ -8,9 +8,11 @@ mod container_integrate;
 pub(crate) mod credhelper;
 mod daemon_cmd;
 mod docker_cmd;
+mod doctor;
 mod git_cmd;
 mod gitlab_runner;
 mod hub;
+mod hub_setup;
 mod inbox;
 mod inbox_bulk;
 mod integrate;
@@ -93,6 +95,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Relay(c) => relay::run(&ctx, c).await,
         Command::Remote(c) => remote::run(&ctx, c).await,
         Command::Hub(c) => hub::run(&ctx, c).await,
+        Command::Doctor { all_hubs } => doctor::run(&ctx, all_hubs).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
         Command::Get(a) => agent::get(&ctx, a).await,
@@ -162,6 +165,7 @@ fn check_hub_command(c: &Command) -> Res<()> {
             | Command::Revoke { .. }
             | Command::Agents { .. }
             | Command::Log { .. }
+            | Command::Doctor { .. }
             | Command::Config(ConfigCmd::Pending | ConfigCmd::Accept { .. } | ConfigCmd::Reject)
     );
     if ok {

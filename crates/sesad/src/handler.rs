@@ -430,6 +430,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         }
         Request::Hub { hub, request } => inner.hub_proxy(conn, id, hub, *request).await,
         Request::HubTargets => inner.hub_targets(),
+        Request::SelfCheck => inner.self_check(conn).await,
         Request::HubAttach {
             name,
             ssh,

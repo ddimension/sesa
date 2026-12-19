@@ -39,6 +39,7 @@ pub async fn run(ctx: &Ctx, cmd: HubCmd) -> Res<u8> {
         HubCmd::Attach(a) => attach(ctx, a).await,
         HubCmd::Detach { name, ssh_config } => detach(ctx, &name, ssh_config.as_deref()).await,
         HubCmd::Targets => targets(ctx).await,
+        HubCmd::Setup(a) => super::hub_setup::run(ctx, a).await,
         HubCmd::Approver(HubApproverCmd::Add {
             name,
             pubkey,
@@ -566,6 +567,18 @@ fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
 async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
     use sesa_client::hub_attach::{AttachSpec, plan_attach};
     let ssh_prog = ssh_program();
+    if a.enroll && !a.dry_run {
+        if ctx.json {
+            return Err(CliError::err(
+                "--enroll is interactive and cannot be combined with --json",
+            )
+            .hint("run the two commands on the hub by hand (see `sesa hub attach` output)"));
+        }
+        if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+            return Err(CliError::err("--enroll needs a terminal (polkit asks there)")
+                .hint("run `sesa hub approver add <name> --pubkey '<key>' --can-unlock` and then `sesa config accept` on the hub by hand"));
+        }
+    }
     let remote = match a.socket_path.clone() {
         Some(p) => p,
         None => {
@@ -618,12 +631,17 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
             Ok(c) => c.hub_targets().await.ok().and_then(|t| t.0),
             Err(_) => None,
         };
+        let enroll_cmd = public_key.as_deref().and_then(|k| {
+            sesa_client::hub_attach::enroll_command(&approver_name(&a), k, !a.no_unlock).ok()
+        });
         if ctx.json {
             return print_json(&json!({
                 "dry_run": true, "alias": plan.alias, "block": plan.block,
                 "include": plan.include_line, "modifies_config": plan.modifies_config(),
                 "remote_socket": remote,
                 "public_key": public_key,
+                "enroll_command": enroll_cmd,
+                "resolved_host": spec.resolved.as_ref().map(|r| r.hostname.clone()),
             }));
         }
         println!(
@@ -637,6 +655,14 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
                 plan.include_line,
                 plan.config_path.display()
             );
+        }
+        if a.enroll {
+            match &enroll_cmd {
+                Some(c) => println!("and run on the hub (ssh -t {}): {c}", a.ssh),
+                None => println!(
+                    "and enroll with `sesa hub approver add ...` on the hub (the key exists after the first attach)"
+                ),
+            }
         }
         return Ok(EXIT_OK);
     }
@@ -676,6 +702,9 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
         plan.managed_path.display()
     );
     println!("approver name on the hub: {}", target.approver_name);
+    if a.enroll {
+        return enroll(ctx, &a, &ssh_prog, &target.approver_name, &public_key).await;
+    }
     println!("\nEnroll this desktop on the hub (on the hub's terminal):");
     println!(
         "  sesa hub approver add {} --pubkey '{public_key}' [--can-unlock]",
@@ -691,6 +720,110 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
         a.name
     );
     Ok(EXIT_OK)
+}
+
+/// The approver name the attach claims (`--approver-name` or the host name).
+fn approver_name(a: &HubAttachArgs) -> String {
+    a.approver_name.clone().unwrap_or_else(|| {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    })
+}
+
+/// `--enroll`: runs the enrollment on the hub over an interactive ssh session, waits for the
+/// link and points at an old `sesa remote` entry of the same host.
+async fn enroll(
+    ctx: &Ctx,
+    a: &HubAttachArgs,
+    ssh_prog: &std::ffi::OsStr,
+    approver: &str,
+    public_key: &str,
+) -> Res<u8> {
+    use sesa_client::hub_attach as ha;
+    let command = ha::enroll_command(approver, public_key, !a.no_unlock)?;
+    let args = ha::enroll_ssh_args(&a.ssh, &a.ssh_options, a.ssh_config.as_deref(), &command)?;
+    println!("\nEnrolling on the hub (ssh -t {}): {command}", a.ssh);
+    let status = std::process::Command::new(ssh_prog)
+        .args(&args)
+        .status()
+        .map_err(|e| CliError::err(format!("cannot run ssh: {e}")))?;
+    if status.code() == Some(127) {
+        return Err(CliError::err("`sesa` was not found on the hub")
+            .hint("install sesa on the hub (it must be in the PATH of a non-interactive ssh login), then run `sesa hub attach` with --enroll again"));
+    }
+    if !status.success() {
+        return Err(CliError::err(format!(
+            "the enrollment on the hub failed ({status})"
+        ))
+        .hint("run the printed command on the hub by hand; `sesa config accept` needs an approver (polkit) there"));
+    }
+    println!("enrolled; waiting for the link ...");
+    let c = ctx.approver_raw().await?;
+    let mut state = String::new();
+    for _ in 0..20 {
+        if let Ok((_, targets)) = c.hub_targets().await
+            && let Some(t) = targets.iter().find(|t| t.name == a.name)
+        {
+            state = t.state.clone();
+            if state == "attached" {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if state == "attached" {
+        println!("hub `{}` is attached", a.name);
+    } else {
+        println!(
+            "hub `{}` is not attached yet (state: {}); `sesa hub targets` shows it. Connect once so that ssh can ask for passphrase and host key: ssh sesa-hub-{}",
+            a.name,
+            if state.is_empty() { "unknown" } else { &state },
+            a.name
+        );
+    }
+    suggest_remote_removal(ctx, a, ssh_prog)?;
+    Ok(EXIT_OK)
+}
+
+/// An old `sesa remote add` entry that resolves to the hub's host is superseded by the hub link:
+/// say so and offer to remove it (only after an explicit yes; `--yes` never removes).
+fn suggest_remote_removal(ctx: &Ctx, a: &HubAttachArgs, ssh_prog: &std::ffi::OsStr) -> Res<()> {
+    use sesa_client::hub_attach as ha;
+    let Ok(store) = super::remote::store::Store::load(&ctx.paths.state_dir) else {
+        return Ok(());
+    };
+    let Some(hub) = ha::resolve_destination(ssh_prog, &a.ssh, a.ssh_config.as_deref()) else {
+        return Ok(());
+    };
+    for r in &store.remotes {
+        let Some(res) = ha::resolve_destination(ssh_prog, &r.ssh_host, r.ssh_config.as_deref())
+        else {
+            continue;
+        };
+        if !ha::same_endpoint(&hub, &res) {
+            continue;
+        }
+        println!(
+            "\nnote: the old relay entry `{0}` (`sesa remote list`) points at the same host; the hub link replaces it.",
+            r.name
+        );
+        if a.yes || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+            println!("remove it with: sesa remote remove {}", r.name);
+            continue;
+        }
+        let yes = dialoguer::Confirm::new()
+            .with_prompt(format!("Run `sesa remote remove {}` now?", r.name))
+            .default(false)
+            .interact()?;
+        if yes {
+            let exe = std::env::current_exe().unwrap_or_else(|_| "sesa".into());
+            let _ = std::process::Command::new(exe)
+                .args(["remote", "remove", &r.name])
+                .status();
+        }
+    }
+    Ok(())
 }
 
 async fn detach(ctx: &Ctx, name: &str, ssh_config: Option<&Path>) -> Res<u8> {

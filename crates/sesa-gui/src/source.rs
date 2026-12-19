@@ -146,6 +146,12 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("mapping_suggest", Pure),
     ("open_url", Pure),
     ("app_info", Pure),
+    // --- usability hints, doctor and the attach wizard's terminal (this computer only)
+    ("app_self_status", LocalOnly),
+    ("dismiss_hint", LocalOnly),
+    ("app_restart", LocalOnly),
+    ("doctor_run", LocalOnly),
+    ("hub_enroll_terminal", LocalOnly),
 ];
 
 #[cfg(test)]
@@ -218,6 +224,7 @@ mod tests {
             include_str!("commands.rs"),
             include_str!("pages.rs"),
             include_str!("hubs.rs"),
+            include_str!("hints.rs"),
         ]
         .into_iter()
         .flat_map(commands_in)

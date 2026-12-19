@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LOCAL, type AccountInput, type ApprovalFocus, type Api, type Unsubscribe } from './api';
-import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, StatusReport } from './types';
+import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -87,8 +87,13 @@ export class TauriApi implements Api {
   loginStart = (account: string) => this.t<void>('login_start', { account });
   hubTargets = () => this.l<HubTargets>('hub_targets');
   hubPending = () => this.l<Record<string, PendingApproval[]>>('hub_pending');
-  hubAttachPlan = (name: string, ssh: string) => this.l<HubAttachPlan>('hub_attach_plan', { name, ssh });
-  hubAttach = (name: string, ssh: string) => this.l<HubAttachResult>('hub_attach', { name, ssh });
+  hubAttachPlan = (name: string, ssh: string, approver?: string) => this.l<HubAttachPlan>('hub_attach_plan', { name, ssh, approver: approver ?? null });
+  hubAttach = (name: string, ssh: string, approver?: string) => this.l<HubAttachResult>('hub_attach', { name, ssh, approver: approver ?? null });
+  hubEnrollTerminal = (ssh: string, approver: string, pubkey: string, canUnlock: boolean) => this.l<string>('hub_enroll_terminal', { ssh, approver, pubkey, canUnlock });
+  appSelfStatus = () => this.l<SelfStatus>('app_self_status');
+  dismissHint = (name: string) => this.l<void>('dismiss_hint', { name });
+  appRestart = () => this.l<void>('app_restart');
+  doctorRun = () => this.l<DoctorCheck[]>('doctor_run');
   hubDetach = (name: string) => this.l<void>('hub_detach', { name });
   onHubPending = (cb: (m: Record<string, PendingApproval[]>) => void) => on<Record<string, PendingApproval[]>>('sesa://hub_pending', cb);
   loginInput = (session: string, value: string) => this.p<void>('login_input', { session, value });

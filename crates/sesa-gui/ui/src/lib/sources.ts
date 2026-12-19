@@ -100,8 +100,43 @@ export function gatherApi<T extends object>(
 /** Filter value of a page: `all` or one source id. */
 export const ALL = 'all';
 
-export function bySource<T extends { source: string }>(rows: T[], filter: string): T[] {
-  return filter === ALL ? rows : rows.filter((r) => r.source === filter);
+export function bySource<T extends { source: string; alsoIn?: string[] }>(rows: T[], filter: string): T[] {
+  return filter === ALL ? rows : rows.filter((r) => r.source === filter || (r.alsoIn?.includes(filter) ?? false));
+}
+
+/** A row that several sources list (the same underlying object), shown once. */
+export type Shared<T> = Tagged<T> & {
+  /** The other sources that list the same row; the row's `source` is the one actions go to. */
+  alsoIn: string[];
+};
+
+/**
+ * Collapses rows that several sources list under the same identity (e.g. the inbox, which lives in
+ * the vault: the same account on this computer and on a hub gives the same entries). One row per
+ * key: the local source wins, otherwise the first source in the order of `rows`. The sources that
+ * list the same row are recorded in `alsoIn`. Row order follows the first occurrence of each key.
+ */
+export function dedupeBy<T extends object>(rows: Tagged<T>[], key: (r: Tagged<T>) => string): Shared<T>[] {
+  const out = new Map<string, Shared<T>>();
+  for (const r of rows) {
+    const k = key(r);
+    const cur = out.get(k);
+    if (!cur) {
+      out.set(k, { ...r, alsoIn: [] });
+    } else if (r.source !== cur.source && !cur.alsoIn.includes(r.source)) {
+      if (r.source === LOCAL) {
+        out.set(k, { ...r, alsoIn: [cur.source, ...cur.alsoIn] });
+      } else {
+        cur.alsoIn.push(r.source);
+      }
+    }
+  }
+  return [...out.values()];
+}
+
+/** Collision-safe key for keyed `{#each}` blocks over rows of several sources. */
+export function rowKey(source: string, id: string): string {
+  return `${source}:${id}`;
 }
 
 /** The filter is only offered (and a source column shown) when a hub is attached. */

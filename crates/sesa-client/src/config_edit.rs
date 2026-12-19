@@ -445,6 +445,14 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Sets `[hub] desktop` (the hub features on a daemon that stays a desktop, ADR 0036),
+    /// keeping comments and other keys; the `[hub]` section is created when missing. Turning
+    /// it on is not a guarded weakening, turning it off is.
+    pub fn set_hub_desktop(&mut self, on: bool) -> Res<()> {
+        self.hub_table()?["desktop"] = value(on);
+        Ok(())
+    }
+
     /// Hash of the current document text (equals the hash of the file once it is written).
     pub fn hash(&self) -> String {
         hash_bytes(self.text().as_bytes())
@@ -888,6 +896,30 @@ mod tests {
         let (_d2, mut c2) = file(SAMPLE);
         c2.set_ssh_agent_enabled(false).unwrap();
         assert!(c2.text().contains("[ssh_agent]"));
+    }
+
+    #[test]
+    fn hub_desktop_keeps_comments_and_other_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("config.toml");
+        std::fs::write(&f, "# mine\n[policy]\nrequire_reason = true # keep\n").unwrap();
+        let mut cf = ConfigFile::load(&f).unwrap();
+        cf.set_hub_desktop(true).unwrap();
+        cf.save().unwrap();
+        let t = std::fs::read_to_string(&f).unwrap();
+        assert!(t.contains("# mine") && t.contains("# keep"), "{t}");
+        assert!(
+            ConfigFile::load(&f)
+                .unwrap()
+                .config()
+                .unwrap()
+                .hub_desktop()
+        );
+        // an existing [hub] section keeps its other keys
+        let mut cf = ConfigFile::load(&f).unwrap();
+        cf.set_hub_desktop(false).unwrap();
+        cf.set_hub_desktop(true).unwrap();
+        assert!(cf.config().unwrap().hub_desktop());
     }
 
     #[test]

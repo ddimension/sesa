@@ -7,3 +7,4 @@ dist/
 crates/sesa-gui/ui/node_modules/
 crates/sesa-gui/ui/dist/
 crates/sesa-gui/gen/
+.sesa/

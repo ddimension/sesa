@@ -1,0 +1,126 @@
+//! `Request::SelfCheck`: the facts of the running daemon that `sesa doctor` cannot see from
+//! outside (can the daemon read `/proc/<pid>` of its clients, is its binary replaced, which
+//! systemd unit it runs in). Read-only, no secrets.
+
+use std::sync::Arc;
+
+use sesa_ipc::proto::{Response, SelfCheckInfo};
+
+use crate::Inner;
+use crate::transport::Conn;
+
+/// Splits a `readlink` of `/proc/<pid>/exe` into the path and whether the file was replaced.
+pub(crate) fn split_deleted(link: &str) -> (String, bool) {
+    match link.strip_suffix(" (deleted)") {
+        Some(p) => (p.to_owned(), true),
+        None => (link.to_owned(), false),
+    }
+}
+
+/// The systemd unit (`sesad.service`) of a `/proc/<pid>/cgroup` text; `None` outside a unit.
+pub(crate) fn unit_from_cgroup(text: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|l| l.rsplit(':').next())
+        .flat_map(|path| path.rsplit('/'))
+        .find(|seg| seg.ends_with(".service") || seg.ends_with(".scope") || seg.ends_with(".slice"))
+        .filter(|seg| seg.ends_with(".service"))
+        .map(str::to_owned)
+}
+
+/// Checks that the daemon can inspect the process `pid` the way the presence and GUI trust
+/// checks do. `Err` carries the reason.
+pub(crate) fn inspect_peer(pid: u32) -> Result<(), String> {
+    if pid == 0 {
+        return Err("the peer pid is unknown".to_owned());
+    }
+    for what in ["exe", "fd/0"] {
+        match std::fs::metadata(format!("/proc/{pid}/{what}")) {
+            Ok(_) => {}
+            // A closed stdin is not a sandbox.
+            Err(e) if what == "fd/0" && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("/proc/{pid}/{what}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+impl Inner {
+    pub(crate) async fn self_check(self: &Arc<Self>, conn: &Arc<Conn>) -> Response {
+        let cfg = self.cfg();
+        let pid = std::process::id();
+        let (exe, exe_deleted) = std::fs::read_link("/proc/self/exe")
+            .ok()
+            .map(|p| split_deleted(&p.to_string_lossy()))
+            .map_or((None, false), |(p, d)| (Some(p), d));
+        let peer = conn.caller.pid;
+        let inspect = tokio::task::spawn_blocking(move || inspect_peer(peer))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let hub = self.hub_report();
+        let (hub_targets, hub_versions) = self.doctor_targets();
+        let guard = self.guard.report();
+        Response::SelfCheck {
+            info: Box::new(SelfCheckInfo {
+                version: sesa_core::version::current(),
+                pid,
+                exe,
+                exe_deleted,
+                peer_pid: peer,
+                proc_inspect_ok: inspect.is_ok(),
+                proc_error: inspect.err(),
+                systemd_unit: std::fs::read_to_string("/proc/self/cgroup")
+                    .ok()
+                    .and_then(|t| unit_from_cgroup(&t)),
+                gui_candidates: crate::presence::default_gui_paths(&cfg.approver)
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect(),
+                hub: hub.is_some(),
+                hub_desktop: hub.as_ref().is_some_and(|h| h.desktop),
+                approver_socket: hub.as_ref().and_then(|h| h.approver_socket.clone()),
+                approvers: hub.map(|h| h.approvers).unwrap_or_default(),
+                held_keys: guard.pending_keys,
+                hub_targets,
+                hub_versions,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_suffix() {
+        assert_eq!(
+            split_deleted("/usr/bin/sesad (deleted)"),
+            ("/usr/bin/sesad".into(), true)
+        );
+        assert_eq!(
+            split_deleted("/usr/bin/sesad"),
+            ("/usr/bin/sesad".into(), false)
+        );
+    }
+
+    #[test]
+    fn unit_names() {
+        assert_eq!(
+            unit_from_cgroup(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/sesad.service\n"
+            ),
+            Some("sesad.service".into())
+        );
+        assert_eq!(
+            unit_from_cgroup("0::/user.slice/user-1000.slice/session-3.scope\n"),
+            None
+        );
+        assert_eq!(unit_from_cgroup(""), None);
+    }
+
+    #[test]
+    fn own_process_is_inspectable() {
+        assert!(inspect_peer(std::process::id()).is_ok());
+        assert!(inspect_peer(0).is_err());
+    }
+}

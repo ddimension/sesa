@@ -193,6 +193,15 @@ pub enum Command {
     #[command(subcommand)]
     Hub(HubCmd),
 
+    /// Check the installation (binaries in PATH, daemon, systemd unit, polkit, GUI and tray) and
+    /// the attached hubs; prints ok/warn/fail per check with the command that fixes it. Changes
+    /// nothing; exit code 1 if a check failed. `--hub NAME` checks that attached hub.
+    Doctor {
+        /// Check all attached hubs (link, ssh block, version)
+        #[arg(long)]
+        all_hubs: bool,
+    },
+
     // ---- agent ----
     /// Pair this agent with the daemon (waits for approval)
     Pair(PairArgs),
@@ -1453,6 +1462,23 @@ pub enum HubCmd {
     /// Hub: manage the enrolled remote approvers (`[[hub.approver]]`)
     #[command(subcommand)]
     Approver(HubApproverCmd),
+    /// Make this computer a desktop hub that other computers approve for: `[hub] desktop = true`,
+    /// the systemd user unit enabled and restarted, lingering checked; prints the attach command
+    /// for the other computer
+    Setup(HubSetupArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct HubSetupArgs {
+    /// Set up this computer as a desktop hub (a normal desktop with remote approvers)
+    #[arg(long, required = true)]
+    pub desktop: bool,
+    /// Show what would be done; change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Do not ask before the daemon is restarted ("restarting locks all accounts")
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1481,6 +1507,16 @@ pub struct HubAttachArgs {
     /// Do not ask before the `Include` line is added to the ssh configuration
     #[arg(long)]
     pub yes: bool,
+    /// Enroll this desktop on the hub right away: runs `ssh -t DEST sesa hub approver add ... &&
+    /// sesa config accept` in this terminal (polkit asks there), then waits for the link
+    #[arg(long)]
+    pub enroll: bool,
+    /// With --enroll: the approver may also unlock and lock the hub's vault (default)
+    #[arg(long, requires = "enroll", conflicts_with = "no_unlock")]
+    pub can_unlock: bool,
+    /// With --enroll: enroll without the unlock permission
+    #[arg(long, requires = "enroll")]
+    pub no_unlock: bool,
 }
 
 #[derive(Subcommand, Debug)]

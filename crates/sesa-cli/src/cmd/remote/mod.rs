@@ -11,7 +11,7 @@ mod flow;
 pub(super) mod probe;
 mod rconfig;
 use sesa_client::sshconf;
-mod store;
+pub(crate) mod store;
 mod transport;
 mod ver;
 

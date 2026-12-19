@@ -8,6 +8,7 @@
   import HeldConfig from './HeldConfig.svelte';
   import HubStatusSection from './HubStatusSection.svelte';
   import RemotesSection from './RemotesSection.svelte';
+  import SetupCheck from './SetupCheck.svelte';
   import LoginDialog from './LoginDialog.svelte';
   import {
     PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, syncCounters, syncModeNote, trustLabel,
@@ -105,6 +106,7 @@
 {#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
 
 <div class="scroll body">
+<SetupCheck {api} {store} />
 {#if store.hubs.length > 0}<h2 class="srchead">This computer</h2>{/if}
 {#if !report}
   {#if !error}<p class="muted">Loading…</p>{/if}

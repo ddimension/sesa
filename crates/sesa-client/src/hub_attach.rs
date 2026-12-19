@@ -195,6 +195,84 @@ pub fn probe_remote_socket(
         .flatten()
 }
 
+/// `ssh-ed25519 AAAA...` with an optional comment, single line, nothing a shell could use
+/// inside single quotes (`^ssh-ed25519 [A-Za-z0-9+/=]+( [^'"\\$`]*)?$`).
+pub fn valid_enroll_pubkey(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("ssh-ed25519 ") else {
+        return false;
+    };
+    let (blob, comment) = match rest.split_once(' ') {
+        Some((b, c)) => (b, Some(c)),
+        None => (rest, None),
+    };
+    !blob.is_empty()
+        && blob
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        && comment.is_none_or(|c| {
+            !c.chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\'' | '"' | '\\' | '$' | '`'))
+        })
+}
+
+/// The one-line command that enrolls this desktop on the hub (`sesa hub approver add ... &&
+/// sesa config accept`), to run there (`ssh -t DEST <this>`). Everything from outside is
+/// validated first and single-quoted.
+pub fn enroll_command(approver: &str, pubkey: &str, can_unlock: bool) -> Result<String> {
+    if approver.is_empty()
+        || approver.len() > 64
+        || !approver
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(Error::Config(format!(
+            "invalid approver name `{approver}` (letters, digits, `-`, `_`)"
+        )));
+    }
+    if !valid_enroll_pubkey(pubkey) {
+        return Err(Error::Config(
+            "not a single-line ssh-ed25519 public key".into(),
+        ));
+    }
+    Ok(format!(
+        "sesa hub approver add '{approver}' --pubkey '{pubkey}'{} && sesa config accept",
+        if can_unlock { " --can-unlock" } else { "" }
+    ))
+}
+
+/// The ssh argument vector (after the program name) that runs [`enroll_command`] interactively
+/// (`-t`: polkit asks through pkttyagent in this terminal). `destination` and `options` are
+/// checked like in the attach plan.
+pub fn enroll_ssh_args(
+    destination: &str,
+    options: &[String],
+    ssh_config: Option<&Path>,
+    command: &str,
+) -> Result<Vec<std::ffi::OsString>> {
+    core_hub::valid_destination(destination).map_err(Error::Config)?;
+    let mut v: Vec<std::ffi::OsString> = Vec::new();
+    if let Some(f) = ssh_config {
+        v.push("-F".into());
+        v.push(f.into());
+    }
+    v.push("-t".into());
+    for o in options {
+        core_hub::valid_ssh_option(o).map_err(Error::Config)?;
+        v.push("-o".into());
+        v.push(o.into());
+    }
+    v.push("--".into());
+    v.push(destination.into());
+    v.push(command.into());
+    Ok(v)
+}
+
+/// Whether two resolved ssh destinations are the same endpoint (host name case-insensitive and
+/// port; the user does not matter). Used to find an old `sesa remote` relay entry of the hub.
+pub fn same_endpoint(a: &Resolved, b: &Resolved) -> bool {
+    a.hostname.eq_ignore_ascii_case(&b.hostname) && a.port.unwrap_or(22) == b.port.unwrap_or(22)
+}
+
 /// The planned changes of the ssh files.
 #[derive(Debug, Clone)]
 pub struct AttachPlan {
@@ -498,6 +576,61 @@ mod tests {
         assert!(!detach(&files, "hub1").unwrap());
         // the real home was never touched
         assert!(home.path().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn enroll_command_is_quoted_and_validated() {
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOdummy+/= sesa@laptop";
+        assert!(valid_enroll_pubkey(key));
+        assert!(valid_enroll_pubkey("ssh-ed25519 AAAA"));
+        for bad in [
+            "ssh-rsa AAAA",
+            "ssh-ed25519 ",
+            "ssh-ed25519 AAAA;rm -rf /",
+            "ssh-ed25519 AAAA c'x",
+            "ssh-ed25519 AAAA $(x)",
+            "ssh-ed25519 AAAA `x`",
+            "ssh-ed25519 AAAA a\"b",
+            "ssh-ed25519 AAAA a\\b",
+            "ssh-ed25519 AAAA a\nb",
+        ] {
+            assert!(!valid_enroll_pubkey(bad), "{bad:?}");
+            assert!(enroll_command("laptop", bad, true).is_err());
+        }
+        assert_eq!(
+            enroll_command("laptop", key, true).unwrap(),
+            format!(
+                "sesa hub approver add 'laptop' --pubkey '{key}' --can-unlock && sesa config accept"
+            )
+        );
+        assert!(
+            !enroll_command("laptop", key, false)
+                .unwrap()
+                .contains("--can-unlock")
+        );
+        assert!(enroll_command("a b", key, true).is_err());
+        assert!(enroll_command("a';x", key, true).is_err());
+        assert!(enroll_command("", key, true).is_err());
+        let a = enroll_ssh_args("admin@hub", &["Port=2222".into()], None, "x").unwrap();
+        assert_eq!(a[0], "-t");
+        assert_eq!(a[a.len() - 3], "--");
+        assert!(enroll_ssh_args("-oProxyCommand=x", &[], None, "x").is_err());
+        assert!(enroll_ssh_args("h", &["ProxyCommand=x".into()], None, "x").is_err());
+    }
+
+    #[test]
+    fn same_endpoint_compares_host_and_port() {
+        let r = |h: &str, p: Option<u16>| Resolved {
+            hostname: h.into(),
+            port: p,
+            ..Default::default()
+        };
+        assert!(same_endpoint(
+            &r("Hub.Example.org", None),
+            &r("hub.example.org", None)
+        ));
+        assert!(!same_endpoint(&r("hub", None), &r("hub", Some(2222))));
+        assert!(!same_endpoint(&r("hub", None), &r("other", None)));
     }
 
     #[test]

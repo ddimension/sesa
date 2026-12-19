@@ -452,7 +452,10 @@ pub struct ApproverConn {
 pub fn needs_no_session(req: &Request) -> bool {
     matches!(
         req,
-        Request::ApproverPresence | Request::ApproverUnlock { .. } | Request::ApproverLock
+        Request::ApproverPresence
+            | Request::ApproverUnlock { .. }
+            | Request::ApproverLock
+            | Request::SelfCheck
     )
 }
 

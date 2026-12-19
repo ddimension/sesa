@@ -4,6 +4,7 @@
 pub mod app;
 pub mod commands;
 pub mod core;
+pub mod hints;
 pub mod hubs;
 pub mod logic;
 pub mod pages;

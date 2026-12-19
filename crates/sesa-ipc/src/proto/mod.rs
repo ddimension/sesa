@@ -769,6 +769,59 @@ pub struct HubTargetInfo {
     pub since: Option<DateTime<Utc>>,
 }
 
+/// Answer of [`Request::SelfCheck`] (`sesa doctor`): facts only the daemon can know. No secrets,
+/// no values; paths and names only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfCheckInfo {
+    /// Build version of the daemon.
+    pub version: String,
+    pub pid: u32,
+    /// Executable of the daemon (`/proc/self/exe`), without a ` (deleted)` suffix.
+    #[serde(default)]
+    pub exe: Option<String>,
+    /// The file of the running binary was replaced or removed on disk since the start.
+    #[serde(default)]
+    pub exe_deleted: bool,
+    /// Pid of the calling process (the doctor).
+    pub peer_pid: u32,
+    /// The daemon can read `/proc/<peer pid>/exe` and `/proc/<peer pid>/fd` (needed for the
+    /// presence check and the GUI trust check). False in a sandboxed unit.
+    pub proc_inspect_ok: bool,
+    /// Why the inspection failed (`proc_inspect_ok == false`).
+    #[serde(default)]
+    pub proc_error: Option<String>,
+    /// systemd unit the daemon runs in (from its cgroup), e.g. `sesad.service`; `None` = not
+    /// started by systemd.
+    #[serde(default)]
+    pub systemd_unit: Option<String>,
+    /// Installed `sesa-gui` paths the daemon accepts as approver GUI (`[approver] gui_path` or
+    /// next to its own binary).
+    #[serde(default)]
+    pub gui_candidates: Vec<String>,
+    /// The daemon runs hub features (`--hub` or `[hub]`).
+    #[serde(default)]
+    pub hub: bool,
+    /// `[hub] desktop = true`.
+    #[serde(default)]
+    pub hub_desktop: bool,
+    /// Approver socket of the hub, if open.
+    #[serde(default)]
+    pub approver_socket: Option<String>,
+    /// Enrolled remote approvers (name, fingerprint, connections).
+    #[serde(default)]
+    pub approvers: Vec<HubApproverReport>,
+    /// Keys of configuration changes held by the guard (no values).
+    #[serde(default)]
+    pub held_keys: Vec<String>,
+    /// Attached hubs (desktop side).
+    #[serde(default)]
+    pub hub_targets: Vec<HubTargetInfo>,
+    /// Build version the attached hubs reported in their handshake (`hub name`, version);
+    /// absent for hubs that are not connected or too old to report one.
+    #[serde(default)]
+    pub hub_versions: Vec<(String, String)>,
+}
+
 /// Answer of [`Request::StatusReport`] (approver only). Field names are stable: monitoring
 /// scripts read them through `sesa status --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2310,6 +2363,10 @@ pub enum Request {
     /// Desktop daemon: the attached hubs and their states. Answered with
     /// [`Response::HubTargets`].
     HubTargets,
+    /// Read-only self diagnosis for `sesa doctor` (approver role, no approver session needed):
+    /// version, own executable, whether the daemon can inspect the calling process, systemd unit,
+    /// hub state. No secrets. Answered with [`Response::SelfCheck`].
+    SelfCheck,
     /// Desktop daemon: attaches a hub (writes the attach record, creates the approver key when
     /// missing). The ssh configuration is the client's business. Answered with
     /// [`Response::HubAttached`].
@@ -2397,6 +2454,7 @@ impl Request {
             Self::HubTunnelRestart { .. } => "hub_tunnel_restart",
             Self::Hub { .. } => "hub",
             Self::HubTargets => "hub_targets",
+            Self::SelfCheck => "self_check",
             Self::HubAttach { .. } => "hub_attach",
             Self::HubDetach { .. } => "hub_detach",
         }
@@ -2443,6 +2501,7 @@ impl Request {
                     | Self::SetItemPolicy { .. }
                     | Self::Hub { .. }
                     | Self::HubTargets
+                    | Self::SelfCheck
                     | Self::HubAttach { .. }
                     | Self::HubDetach { .. }
                     | Self::OidcTest { .. }
@@ -2724,6 +2783,10 @@ pub enum Response {
         public_key: Option<String>,
         targets: Vec<HubTargetInfo>,
     },
+    /// Answer of [`Request::SelfCheck`].
+    SelfCheck {
+        info: Box<SelfCheckInfo>,
+    },
     /// Answer of [`Request::HubAttach`]: the record and the key to enroll on the hub.
     HubAttached {
         target: HubTargetInfo,
@@ -2857,6 +2920,7 @@ impl Response {
             Self::ConfigPending { .. } => "config_pending",
             Self::Settings { .. } => "settings",
             Self::HubTargets { .. } => "hub_targets",
+            Self::SelfCheck { .. } => "self_check",
             Self::HubAttached { .. } => "hub_attached",
             Self::Audit { .. } => "audit",
             Self::SecretCreated { .. } => "secret_created",

@@ -1,0 +1,697 @@
+//! Local installation checks: binaries in `PATH`, systemd unit and linger, polkit, GUI, tray.
+
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use sesa_core::config::PresenceMethod;
+use sesa_ipc::proto::SelfCheckInfo;
+use sha2::{Digest, Sha256};
+
+use super::{Check, Daemon, Status, run_cmd};
+use crate::paths::Resolved;
+
+// re-export for the daemon checks
+
+// ---- binaries ----
+
+/// One executable found in `PATH`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BinInfo {
+    pub path: PathBuf,
+    /// The file behind the symlinks.
+    pub canonical: PathBuf,
+    /// `<bin> --version` (not run for the GUI).
+    pub version: Option<String>,
+    /// SHA-256 of the file, only computed when several different files are found.
+    pub fingerprint: Option<String>,
+}
+
+pub(crate) struct BinReport {
+    pub name: &'static str,
+    pub check: Check,
+    pub first_version: Option<String>,
+}
+
+/// All executables `name` in the directories of `path` (first = the one that runs), directories
+/// listed twice counted once.
+pub(crate) fn find_in_path(name: &str, path: Option<&str>) -> Vec<PathBuf> {
+    let mut seen = Vec::<PathBuf>::new();
+    let mut out = Vec::new();
+    for d in path.unwrap_or("").split(':').filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(d);
+        if seen.contains(&dir) {
+            continue;
+        }
+        seen.push(dir.clone());
+        let f = dir.join(name);
+        if std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// `sesa 0.2.7+abc` -> `0.2.7+abc`.
+pub(crate) fn parse_version_output(out: &str) -> Option<String> {
+    out.lines()
+        .next()?
+        .split_whitespace()
+        .last()
+        .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(str::to_owned)
+}
+
+fn fingerprint(p: &Path) -> Option<String> {
+    let bytes = std::fs::read(p).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
+pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
+    let mut reports = Vec::new();
+    for name in ["sesa", "sesad", "sesa-gui"] {
+        let mut found: Vec<BinInfo> = Vec::new();
+        for p in find_in_path(name, path) {
+            let canonical = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            // sesa-gui would open a window: never started here.
+            let version = if name == "sesa-gui" {
+                None
+            } else {
+                run_cmd(&p, &["--version"])
+                    .await
+                    .filter(|o| o.ok)
+                    .and_then(|o| parse_version_output(&o.stdout))
+            };
+            found.push(BinInfo {
+                path: p,
+                canonical,
+                version,
+                fingerprint: None,
+            });
+        }
+        let distinct = {
+            let mut c: Vec<&PathBuf> = found.iter().map(|b| &b.canonical).collect();
+            c.sort();
+            c.dedup();
+            c.len()
+        };
+        if distinct > 1 {
+            for b in &mut found {
+                b.fingerprint = fingerprint(&b.canonical);
+            }
+        }
+        reports.push(BinReport {
+            name,
+            first_version: found.first().and_then(|b| b.version.clone()),
+            check: analyze_binary(name, &found),
+        });
+    }
+    reports
+}
+
+/// Decides about the executables of one name. Several copies are fine if they are the same
+/// build; an earlier one that differs shadows the later (usually newer) one.
+pub(crate) fn analyze_binary(name: &str, found: &[BinInfo]) -> Check {
+    let id = format!("bin.{name}");
+    let Some(first) = found.first() else {
+        let c = if name == "sesa" {
+            Check::warn(&id, "`sesa` is not in PATH")
+        } else {
+            Check::info(&id, format!("`{name}` is not in PATH"))
+        };
+        return c
+            .detail("only matters for what starts it by name (autostart, the CLI)")
+            .fix(if name == "sesa-gui" {
+                "install the sesa-gui package, or set `[approver] gui_path`"
+            } else {
+                "install sesa (package or `scripts/install.sh`) and put its directory into PATH"
+            });
+    };
+    let ver = |b: &BinInfo| {
+        b.version
+            .clone()
+            .unwrap_or_else(|| "unknown version".to_owned())
+    };
+    let mut detail = Vec::new();
+    for (i, b) in found.iter().enumerate() {
+        let mut l = format!(
+            "{}{} ({})",
+            if i == 0 { "runs: " } else { "also: " },
+            b.path.display(),
+            ver(b)
+        );
+        if b.canonical != b.path {
+            l.push_str(&format!(" -> {}", b.canonical.display()));
+            if b.canonical.parent() != b.path.parent() {
+                l.push_str(" [symlink into another directory]");
+            }
+        }
+        detail.push(l);
+    }
+    let differs = |a: &BinInfo, b: &BinInfo| {
+        if a.canonical == b.canonical {
+            return false;
+        }
+        match (&a.version, &b.version) {
+            (Some(x), Some(y)) => x != y,
+            _ => a.fingerprint != b.fingerprint,
+        }
+    };
+    let shadowed: Vec<&BinInfo> = found.iter().skip(1).filter(|b| differs(first, b)).collect();
+    if shadowed.is_empty() {
+        let mut c = Check::ok(&id, format!("{} ({})", first.path.display(), ver(first)))
+            .detail(detail.join("\n"));
+        if found
+            .iter()
+            .any(|b| b.canonical != b.path && b.canonical.parent() != b.path.parent())
+        {
+            c.status = Status::Info;
+        }
+        return c;
+    }
+    let old = shadowed[0];
+    Check::warn(
+        &id,
+        format!(
+            "{} ({}) shadows {} ({})",
+            first.path.display(),
+            ver(first),
+            old.path.display(),
+            ver(old)
+        ),
+    )
+    .detail(detail.join("\n"))
+    .fix(format!(
+        "keep one copy: remove or update {} (or reorder PATH); `hash -r` afterwards",
+        first.path.display()
+    ))
+}
+
+// ---- systemd ----
+
+/// What `systemctl --user show sesad.service` says.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct UnitState {
+    pub load: String,
+    pub file_state: String,
+    pub active: String,
+    pub fragment: Option<PathBuf>,
+}
+
+pub(crate) fn parse_systemctl_show(out: &str) -> UnitState {
+    let mut u = UnitState::default();
+    for l in out.lines() {
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
+        };
+        match k {
+            "LoadState" => u.load = v.to_owned(),
+            "UnitFileState" => u.file_state = v.to_owned(),
+            "ActiveState" => u.active = v.to_owned(),
+            "FragmentPath" if !v.is_empty() => u.fragment = Some(PathBuf::from(v)),
+            _ => {}
+        }
+    }
+    u
+}
+
+/// Sandbox directives of a unit file that hide `/proc/<pid>` of the clients from a user unit.
+pub(crate) fn sandbox_directives(unit: &str) -> Vec<String> {
+    const BAD: [&str; 8] = [
+        "PrivateTmp",
+        "ProtectHome",
+        "ProtectSystem",
+        "ReadWritePaths",
+        "ReadOnlyPaths",
+        "PrivateDevices",
+        "ProtectProc",
+        "PrivateUsers",
+    ];
+    unit.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && !l.starts_with(';'))
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let on = !matches!(v.trim(), "" | "no" | "false" | "0" | "off");
+            (BAD.contains(&k.trim()) && on).then(|| l.to_owned())
+        })
+        .collect()
+}
+
+/// The unit against what the daemon reports (`daemon_unit`: the unit it runs in).
+pub(crate) fn unit_check(
+    u: &UnitState,
+    daemon_unit: Option<&str>,
+    daemon_running: bool,
+    sandbox: &[String],
+) -> Check {
+    let id = "systemd.unit";
+    if u.load != "loaded" {
+        return Check::info(id, "no systemd user unit `sesad.service` installed")
+            .detail(if daemon_running {
+                "the daemon was started by hand or by autostart: it does not come back after a reboot"
+            } else {
+                ""
+            })
+            .fix("Debian package: /usr/lib/systemd/user/sesad.service; otherwise `mkdir -p ~/.config/systemd/user && cp contrib/systemd/sesad.service ~/.config/systemd/user/ && systemctl --user daemon-reload`");
+    }
+    if !sandbox.is_empty() {
+        return Check::fail(id, "the unit is sandboxed: sesad cannot inspect its clients")
+            .detail(sandbox.join("; "))
+            .fix("remove these lines (or use the unit of sesa 0.2.7+): `systemctl --user edit --full sesad.service`, then `systemctl --user daemon-reload && systemctl --user restart sesad`");
+    }
+    if !unit_enabled(u) {
+        return Check::warn(
+            id,
+            format!(
+                "sesad.service is installed but not enabled ({})",
+                u.file_state
+            ),
+        )
+        .fix("`systemctl --user enable --now sesad.service`");
+    }
+    if daemon_running && daemon_unit != Some("sesad.service") {
+        return Check::warn(
+            id,
+            "sesad.service is enabled but the running daemon was started another way",
+        )
+        .detail("it does not restart on failure and may collide with the unit at the next login")
+        .fix("`sesa daemon stop && systemctl --user start sesad.service` (locks all accounts)");
+    }
+    if u.active != "active" && !daemon_running {
+        return Check::warn(id, format!("sesad.service is enabled but {}", u.active))
+            .fix("`systemctl --user start sesad.service`; `journalctl --user -u sesad` shows why");
+    }
+    Check::ok(id, "sesad.service is enabled and the daemon runs in it")
+}
+
+pub(crate) fn parse_linger(out: &str) -> Option<bool> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("Linger="))
+        .map(|v| v.trim() == "yes")
+}
+
+/// Without linger the user's systemd instance (and with it sesad) ends at the last logout.
+pub(crate) fn linger_check(linger: Option<bool>, hub_mode: bool, user: &str) -> Check {
+    let id = "systemd.linger";
+    match linger {
+        None => Check::info(id, "lingering could not be determined (no loginctl)"),
+        Some(true) => Check::ok(id, "lingering is enabled: sesad survives logout and reboot"),
+        Some(false) if hub_mode => Check::warn(
+            id,
+            "lingering is off: sesad stops at logout, a remote approver cannot reach this machine then",
+        )
+        .fix(format!("sudo loginctl enable-linger {user}")),
+        Some(false) => Check::info(id, "lingering is off: sesad stops with your last session")
+            .detail("only matters for a desktop that others approve for (hub mode)")
+            .fix(format!("sudo loginctl enable-linger {user}")),
+    }
+}
+
+pub(crate) fn user_name() -> String {
+    std::env::var("USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        // SAFETY: getuid never fails.
+        .unwrap_or_else(|| format!("#{}", unsafe { libc::getuid() }))
+}
+
+pub(crate) async fn systemd(
+    info: Option<&SelfCheckInfo>,
+    hub_mode: bool,
+    daemon_running: bool,
+) -> Vec<Check> {
+    let Some(u) = query_unit().await else {
+        return vec![Check::info(
+            "systemd.unit",
+            "the systemd user instance cannot be queried (no systemctl, or not a login session)",
+        )];
+    };
+    let sandbox = u
+        .fragment
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| sandbox_directives(&t))
+        .unwrap_or_default();
+    let mut v = vec![unit_check(
+        &u,
+        info.and_then(|i| i.systemd_unit.as_deref()),
+        daemon_running,
+        &sandbox,
+    )];
+    v.push(linger_check(query_linger().await, hub_mode, &user_name()));
+    v
+}
+
+pub(crate) async fn query_unit() -> Option<UnitState> {
+    let show = run_cmd(
+        "systemctl",
+        &[
+            "--user",
+            "show",
+            "sesad.service",
+            "-p",
+            "LoadState",
+            "-p",
+            "UnitFileState",
+            "-p",
+            "ActiveState",
+            "-p",
+            "FragmentPath",
+        ],
+    )
+    .await
+    .filter(|o| o.ok)?;
+    Some(parse_systemctl_show(&show.stdout))
+}
+
+pub(crate) async fn query_linger() -> Option<bool> {
+    // SAFETY: getuid never fails.
+    let uid = unsafe { libc::getuid() }.to_string();
+    run_cmd("loginctl", &["show-user", &uid, "-p", "Linger"])
+        .await
+        .filter(|o| o.ok)
+        .and_then(|o| parse_linger(&o.stdout))
+}
+
+pub(crate) fn unit_enabled(u: &UnitState) -> bool {
+    matches!(
+        u.file_state.as_str(),
+        "enabled" | "enabled-runtime" | "linked" | "static" | "alias"
+    )
+}
+
+// ---- polkit ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PkAction {
+    NoPolkit,
+    Missing,
+    Present,
+}
+
+pub(crate) fn polkit_check(
+    wanted: bool,
+    action: PkAction,
+    has_ttyagent: bool,
+    has_pkcheck: bool,
+) -> Vec<Check> {
+    if !wanted {
+        return vec![Check::info(
+            "polkit.action",
+            "polkit is not among [approver] methods (not checked)",
+        )];
+    }
+    let mut v = Vec::new();
+    v.push(match action {
+        PkAction::Present => Check::ok("polkit.action", "the polkit policy org.sesa.quick-unlock is installed"),
+        PkAction::NoPolkit => Check::warn("polkit.action", "polkit is not installed (no pkaction)")
+            .detail("the presence check by polkit cannot work; PIN and password still do")
+            .fix("`sudo apt install polkitd pkexec`, or remove \"polkit\" from [approver] methods"),
+        PkAction::Missing => Check::warn("polkit.action", "the polkit policy org.sesa.quick-unlock is missing")
+            .detail("the Debian package installs it; a `~/bin` install does not")
+            .fix("`sudo install -m 0644 assets/polkit/org.sesa.quick-unlock.policy /usr/share/polkit-1/actions/` (or install the sesa package)"),
+    });
+    if action != PkAction::NoPolkit {
+        if !has_pkcheck {
+            v.push(
+                Check::warn("polkit.pkcheck", "`pkcheck` is not installed")
+                    .fix("`sudo apt install polkitd`"),
+            );
+        }
+        v.push(if has_ttyagent {
+            Check::ok(
+                "polkit.agent",
+                "`pkttyagent` is installed: the password prompt works over ssh",
+            )
+        } else {
+            Check::warn(
+                "polkit.agent",
+                "`pkttyagent` is missing: over ssh polkit has no agent to ask for the password",
+            )
+            .fix("`sudo apt install pkexec` (or use the master password: `sesa login <account>`)")
+        });
+    }
+    v
+}
+
+pub(crate) async fn polkit(methods: &[PresenceMethod], path: Option<&str>) -> Vec<Check> {
+    let wanted = methods.contains(&PresenceMethod::Polkit);
+    let action = if !wanted {
+        PkAction::Present
+    } else {
+        match run_cmd("pkaction", &["--action-id", "org.sesa.quick-unlock"]).await {
+            None => PkAction::NoPolkit,
+            Some(o) if o.ok => PkAction::Present,
+            Some(_) => PkAction::Missing,
+        }
+    };
+    let has =
+        |n: &str| !find_in_path(n, path).is_empty() || Path::new("/usr/bin").join(n).is_file();
+    polkit_check(wanted, action, has("pkttyagent"), has("pkcheck"))
+}
+
+// ---- GUI and tray ----
+
+/// A running `sesa-gui` of this user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GuiProc {
+    pub pid: u32,
+    /// Target of `/proc/<pid>/exe` without the ` (deleted)` suffix.
+    pub exe: String,
+    pub deleted: bool,
+}
+
+pub(crate) fn gui_processes() -> Vec<GuiProc> {
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    // SAFETY: getuid never fails.
+    let me = unsafe { libc::getuid() };
+    let mut v = Vec::new();
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let dir = e.path();
+        if std::fs::metadata(&dir).map(|m| m.uid()).ok() != Some(me) {
+            continue;
+        }
+        let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
+        if comm.trim() != "sesa-gui" {
+            continue;
+        }
+        if let Ok(l) = std::fs::read_link(dir.join("exe")) {
+            let (exe, deleted) = split_deleted(&l.to_string_lossy());
+            v.push(GuiProc { pid, exe, deleted });
+        }
+    }
+    v
+}
+
+/// Trust rule: the daemon accepts only the `sesa-gui` it finds at one of `candidates`.
+pub(crate) fn gui_binary_check(candidates: &[PathBuf], usable: &[bool], graphical: bool) -> Check {
+    let id = "gui.binary";
+    if usable.iter().any(|u| *u) {
+        let p = candidates
+            .iter()
+            .zip(usable)
+            .find(|(_, u)| **u)
+            .map(|(c, _)| c.display().to_string())
+            .unwrap_or_default();
+        return Check::ok(
+            id,
+            format!("sesa-gui is installed where the daemon trusts it: {p}"),
+        );
+    }
+    let list = if candidates.is_empty() {
+        "(none: the daemon's own directory is unknown)".to_owned()
+    } else {
+        candidates
+            .iter()
+            .map(|c| c.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let c = if graphical {
+        Check::warn(
+            id,
+            "no sesa-gui where the daemon trusts it: the GUI is not accepted as approver",
+        )
+    } else {
+        Check::info(
+            id,
+            "no sesa-gui next to the daemon (fine on a machine without a desktop)",
+        )
+    };
+    c.detail(format!("checked: {list}"))
+        .fix("install sesa-gui next to sesad (package or `scripts/install.sh`), or set `[approver] gui_path`")
+}
+
+/// A running GUI that executes a replaced file, or one the daemon would not trust.
+pub(crate) fn gui_running_check(procs: &[GuiProc], candidates: &[PathBuf]) -> Check {
+    let id = "gui.running";
+    if procs.is_empty() {
+        return Check::info(id, "sesa-gui is not running");
+    }
+    if let Some(p) = procs.iter().find(|p| p.deleted) {
+        return Check::warn(
+            id,
+            format!(
+                "sesa-gui (pid {}) still runs a binary that was replaced by an update",
+                p.pid
+            ),
+        )
+        .detail(format!("it runs the old {}", p.exe))
+        .fix("restart the GUI: Quit in the tray menu or `pkill -x sesa-gui`, then start it again");
+    }
+    let cands: Vec<PathBuf> = candidates
+        .iter()
+        .filter_map(|c| std::fs::canonicalize(c).ok())
+        .collect();
+    if !cands.is_empty()
+        && let Some(p) = procs
+            .iter()
+            .find(|p| !cands.iter().any(|c| c == Path::new(&p.exe)))
+    {
+        return Check::warn(
+            id,
+            format!(
+                "sesa-gui (pid {}) runs from {}, not from the path the daemon trusts",
+                p.pid, p.exe
+            ),
+        )
+        .detail("the daemon then treats it as an ordinary client (presence check)")
+        .fix("start the sesa-gui that is installed next to sesad, or set `[approver] gui_path`");
+    }
+    Check::ok(id, format!("sesa-gui is running (pid {})", procs[0].pid))
+}
+
+/// `busctl --user list` / the `gdbus` answer: is the tray watcher on the session bus?
+pub(crate) fn has_watcher(busctl_list: &str) -> bool {
+    busctl_list
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some("org.kde.StatusNotifierWatcher"))
+}
+
+pub(crate) fn parse_name_has_owner(out: &str) -> Option<bool> {
+    let o = out.trim();
+    if o.contains("true") {
+        Some(true)
+    } else if o.contains("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn tray_check(graphical: bool, watcher: Option<bool>) -> Check {
+    let id = "gui.tray";
+    if !graphical {
+        return Check::info(id, "no graphical session: the tray icon is not checked");
+    }
+    match watcher {
+        Some(true) => Check::ok(id, "a tray host (StatusNotifierWatcher) is on the session bus"),
+        Some(false) => Check::warn(
+            id,
+            "no tray host on the session bus: the sesa-gui tray icon will not appear",
+        )
+        .detail("GNOME has none by default; the window and notifications still work")
+        .fix("`sudo apt install gnome-shell-extension-appindicator`, then enable it (Extensions app) and log in again"),
+        None => Check::info(id, "the session bus could not be queried (no busctl/gdbus)"),
+    }
+}
+
+pub(crate) async fn gui(
+    paths: &Resolved,
+    info: Option<&SelfCheckInfo>,
+    daemon: Option<&Daemon>,
+    path: Option<&str>,
+) -> Vec<Check> {
+    let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    let candidates = gui_candidates(paths, info, daemon, path);
+    let usable: Vec<bool> = candidates
+        .iter()
+        .map(|c| {
+            std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .collect();
+    let mut v = vec![
+        gui_binary_check(&candidates, &usable, graphical),
+        gui_running_check(&gui_processes(), &candidates),
+    ];
+    let watcher = if graphical {
+        tray_watcher().await
+    } else {
+        None
+    };
+    v.push(tray_check(graphical, watcher));
+    v
+}
+
+/// Where the daemon looks for `sesa-gui`: what it reports, else `[approver] gui_path`, else
+/// next to its binary.
+fn gui_candidates(
+    paths: &Resolved,
+    info: Option<&SelfCheckInfo>,
+    daemon: Option<&Daemon>,
+    path: Option<&str>,
+) -> Vec<PathBuf> {
+    if let Some(i) = info.filter(|i| !i.gui_candidates.is_empty()) {
+        return i.gui_candidates.iter().map(PathBuf::from).collect();
+    }
+    if let Some(p) = paths
+        .config
+        .as_ref()
+        .and_then(|c| c.approver.gui_path.clone())
+    {
+        return vec![p];
+    }
+    let next_to = |p: PathBuf| p.parent().map(|d| d.join("sesa-gui"));
+    daemon
+        .and_then(|d| d.client.daemon_pid())
+        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+        .and_then(|l| next_to(PathBuf::from(split_deleted(&l.to_string_lossy()).0)))
+        .or_else(|| {
+            find_in_path("sesad", path)
+                .into_iter()
+                .next()
+                .and_then(next_to)
+        })
+        .into_iter()
+        .collect()
+}
+
+async fn tray_watcher() -> Option<bool> {
+    if let Some(o) = run_cmd("busctl", &["--user", "--no-pager", "list"])
+        .await
+        .filter(|o| o.ok)
+    {
+        return Some(has_watcher(&o.stdout));
+    }
+    let o = run_cmd(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ],
+    )
+    .await
+    .filter(|o| o.ok)?;
+    parse_name_has_owner(&o.stdout)
+}
+
+/// Splits the target of `/proc/<pid>/exe` into the path and whether the file was replaced.
+pub(crate) fn split_deleted(link: &str) -> (String, bool) {
+    match link.strip_suffix(" (deleted)") {
+        Some(p) => (p.to_owned(), true),
+        None => (link.to_owned(), false),
+    }
+}

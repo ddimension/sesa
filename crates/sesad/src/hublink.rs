@@ -173,6 +173,8 @@ struct LinkState {
     locked: Option<bool>,
     pending: u32,
     hub_id: Option<String>,
+    /// Build version the hub reported in its handshake (`sesa doctor`).
+    hub_version: Option<String>,
 }
 
 impl LinkState {
@@ -185,6 +187,7 @@ impl LinkState {
             locked: None,
             pending: 0,
             hub_id: None,
+            hub_version: None,
         }
     }
 }
@@ -592,6 +595,20 @@ impl Inner {
     }
 
     // ---- requests ----
+
+    /// Targets and the versions the hubs reported (`sesa doctor`).
+    pub(crate) fn doctor_targets(&self) -> (Vec<HubTargetInfo>, Vec<(String, String)>) {
+        let links = self.hublinks.m();
+        let targets = links.values().map(|l| l.info()).collect();
+        let versions = links
+            .values()
+            .filter_map(|l| {
+                let v = l.st().hub_version.clone()?;
+                Some((l.rec.name.clone(), v))
+            })
+            .collect();
+        (targets, versions)
+    }
 
     pub(crate) fn hub_targets(&self) -> Response {
         // Public part only: known while the vault is locked, from the reference record.
@@ -1127,7 +1144,9 @@ async fn session(
         other => other,
     };
     match reply {
-        HelloReply::Accepted(_) => {}
+        HelloReply::Accepted(sh) => {
+            link.st().hub_version = sh.daemon_version.clone();
+        }
         HelloReply::Rejected {
             code: ErrorCode::Unauthorized,
             ..

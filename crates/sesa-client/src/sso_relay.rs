@@ -133,10 +133,24 @@ mod tests {
         panic!("no free port in the SSO range");
     }
 
+    /// A catcher on a free port of the range. Other test processes (nextest runs tests in
+    /// parallel) bind the same range, so a port found free can be taken a moment later:
+    /// try every port, a few rounds.
+    async fn bind_free() -> (u16, Catcher) {
+        for _ in 0..50 {
+            for p in cb::PORTS {
+                if let Ok(c) = Catcher::bind(&url(p)).await {
+                    return (p, c);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no free port in the SSO range");
+    }
+
     #[tokio::test]
     async fn catches_exactly_the_redirect_and_ignores_probes() {
-        let p = free_port().await;
-        let c = Catcher::bind(&url(p)).await.unwrap();
+        let (p, c) = bind_free().await;
         assert_eq!(c.port, p);
         let h = tokio::spawn(async move { c.wait(Duration::from_secs(10)).await });
         assert!(get(p, "/favicon.ico").await.contains("404"));
@@ -148,8 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn error_redirect_is_relayed_too() {
-        let p = free_port().await;
-        let c = Catcher::bind(&url(p)).await.unwrap();
+        let (p, c) = bind_free().await;
         let h = tokio::spawn(async move { c.wait(Duration::from_secs(10)).await });
         let _ = get(p, "/?error=access_denied").await;
         assert_eq!(h.await.unwrap().unwrap(), "error=access_denied");
@@ -170,8 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn times_out() {
-        let p = free_port().await;
-        let c = Catcher::bind(&url(p)).await.unwrap();
+        let (p, c) = bind_free().await;
         assert!(
             c.wait(Duration::from_millis(50))
                 .await

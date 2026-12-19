@@ -7,6 +7,7 @@
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import { stateClass, stateHint, stateLabel } from '../lib/hubs';
+  import { unlockQueue } from '../lib/hints';
   import { agoLabel, durationLabel } from '../lib/status';
   import type { HubTarget, StatusReport } from '../lib/types';
   import HeldConfig from './HeldConfig.svelte';
@@ -68,10 +69,38 @@
       error = String(e);
     }
   }
+  // "Unlock all": the same login dialog for one account after the other; cancelling stops the run, nothing is unlocked on its own.
+  let queue = $state<string[]>([]);
+  const lockedCount = $derived(report ? unlockQueue(report.accounts).length : 0);
+  function unlockAll() {
+    if (!report) return;
+    const q = unlockQueue(report.accounts);
+    loginFor = q[0] ?? null;
+    queue = q.slice(1);
+  }
+  function loginClosed() {
+    const acc = loginFor;
+    loginFor = null;
+    void load().then(() => {
+      // continue only when the account just handled is unlocked now; a cancel or a failure ends the run
+      const done = report?.accounts.find((a) => a.account === acc)?.status === 'unlocked';
+      if (done && queue.length > 0) {
+        loginFor = queue[0];
+        queue = queue.slice(1);
+      } else queue = [];
+    });
+  }
+  // layout harness: `?mock&hublocked` scrolls to the section
+  $effect(() => {
+    if (store.focusHub === hub.name) {
+      document.getElementById(`hub-${hub.name}`)?.scrollIntoView();
+      store.focusHub = null;
+    }
+  });
   const accState = (s: string) => (s === 'unlocked' ? 'ok' : s === 'locked' ? 'warn' : 'bad');
 </script>
 
-<section class="card hubsec" aria-label="Hub {clean(hub.name)}">
+<section class="card hubsec" id="hub-{hub.name}" aria-label="Hub {clean(hub.name)}">
   <h2>Hub {clean(hub.name)} <span class="pill {stateClass(hub)}">{stateLabel(hub)}</span></h2>
   {#if stateHint(hub, store.hubKey)}<p class="muted">{clean(stateHint(hub, store.hubKey))}</p>{/if}
   {#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
@@ -83,7 +112,12 @@
         <dt>Mode</dt><dd>{report.hub.desktop ? 'desktop with remote approvers' : 'headless hub'}; approvers: {report.hub.approvers.map((a) => clean(a.name)).join(', ') || 'none'}</dd>
       {/if}
     </dl>
-    <h3>Accounts</h3>
+    <h3>Accounts
+      {#if lockedCount > 1 && hub.can_unlock}
+        <button class="small primary unlockall" disabled={loginFor !== null} onclick={unlockAll}>Unlock all ({lockedCount})</button>
+      {/if}
+      {#if queue.length > 0}<span class="muted">next: {queue.map(clean).join(', ')}</span>{/if}
+    </h3>
     {#if report.accounts.length === 0}
       <p class="muted">No accounts configured on the hub.</p>
     {:else}
@@ -132,11 +166,12 @@
 </section>
 
 {#if loginFor}
-  <LoginDialog api={hubApi} account={loginFor} onclose={() => { loginFor = null; void load(); }} />
+  <LoginDialog api={hubApi} account={loginFor} onclose={loginClosed} />
 {/if}
 
 <style>
   .hubsec { min-width: 0; }
+  .unlockall { margin-left: .5rem; }
   h2 { font-size: 1.05rem; margin: 0 0 .4rem; }
   h3 { font-size: .85rem; margin: .5rem 0 .3rem; color: var(--muted); font-weight: 600; }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .8rem; margin: 0; }

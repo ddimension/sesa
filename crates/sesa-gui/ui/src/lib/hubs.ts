@@ -44,3 +44,28 @@ export function stateHint(t: HubTarget, publicKey: string | null): string {
 
 export const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const DEST_RE = /^(?!-)[A-Za-z0-9._:@[\]-]{1,200}$/;
+
+/** `ssh-ed25519 AAAA...` with an optional comment that cannot break out of a quoted shell word (same rule as the CLI). */
+export const PUBKEY_RE = /^ssh-ed25519 [A-Za-z0-9+/=]+( [^'"\\$`\p{Cc}]*)?$/u;
+
+/** The command that enrolls this desktop on the hub; `null` when a part is not safe to put on a command line. */
+export function enrollRemote(approver: string, pubkey: string | null, canUnlock: boolean): string | null {
+  if (!NAME_RE.test(approver) || !pubkey || !PUBKEY_RE.test(pubkey)) return null;
+  return `sesa hub approver add '${approver}' --pubkey '${pubkey}'${canUnlock ? ' --can-unlock' : ''} && sesa config accept`;
+}
+
+/** The line to paste into a terminal of this computer (the remote command is double-quoted: the validated parts contain no `"`, `$`, backtick or backslash). */
+export function enrollLine(dest: string, approver: string, pubkey: string | null, canUnlock: boolean): string | null {
+  const c = enrollRemote(approver, pubkey, canUnlock);
+  return c && DEST_RE.test(dest) ? `ssh -t ${dest} "${c}"` : null;
+}
+
+export type WizardPhase = 'input' | 'checking' | 'plan' | 'running' | 'enroll' | 'done' | 'error';
+export type StepState = 'todo' | 'current' | 'done';
+
+/** The four steps of the attach wizard with their state for a phase. */
+export function wizardSteps(phase: WizardPhase): { label: string; state: StepState }[] {
+  const at = { input: 0, checking: 0, plan: 1, running: 2, enroll: 3, done: 4, error: -1 }[phase];
+  const labels = ['Destination', 'Preview', 'Attach', 'Enroll'];
+  return labels.map((label, i) => ({ label, state: at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo' }));
+}

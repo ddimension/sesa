@@ -39,6 +39,7 @@ pub mod reserved;
 pub mod review;
 pub mod scope;
 pub mod secrets;
+mod selfcheck;
 pub mod send;
 pub mod session_watch;
 pub mod sshagent;

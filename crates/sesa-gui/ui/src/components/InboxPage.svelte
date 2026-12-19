@@ -3,7 +3,7 @@
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
   import { LOCAL } from '../lib/api';
-  import { ALL, bySource, gather, multiSource } from '../lib/sources';
+  import { ALL, bySource, gather, multiSource, pillLabel } from '../lib/sources';
   import SourceFilter from './SourceFilter.svelte';
   import SourcePill from './SourcePill.svelte';
   import { clean, ts } from '../lib/format';
@@ -52,6 +52,7 @@
   const apiFor = (s: string) => api.forSource(s);
   const srcById = $derived(new Map(store.inbox.map((e) => [e.secret.secret_id, e.source])));
   const srcOf = (e: InboxEntry) => srcById.get(e.secret.secret_id) ?? LOCAL;
+  const alsoOf = (e: InboxEntry) => store.inbox.find((x) => x.secret.secret_id === e.secret.secret_id)?.alsoIn ?? [];
   const entries = $derived(bySource(store.inbox, srcFilter));
   const project = (e: InboxEntry) => agents.find((a) => a.id === e.agent_id)?.project ?? null;
   const shown = $derived(applyFilters(entries, query, filters, project));
@@ -233,7 +234,7 @@
               {@const o = originInfo(e.secret.origin)}
               <tr class="clickable" class:picked={selected.has(e.secret.secret_id)} onclick={() => (placing = e.secret.secret_id)}>
                 <td class="sel" onclick={(ev) => ev.stopPropagation()}><input type="checkbox" aria-label="Select {clean(entryName(e))}" checked={selected.has(e.secret.secret_id)} onchange={() => (selected = toggleId(selected, e.secret.secret_id))} /></td>
-                {#if showSource}<td><SourcePill source={srcOf(e)} /></td>{/if}
+                {#if showSource}<td><SourcePill source={srcOf(e)} />{#if alsoOf(e).length}<div class="muted" title="The same entry is also listed by {alsoOf(e).map(pillLabel).join(', ')}">+{alsoOf(e).map(pillLabel).join(', ')}</div>{/if}</td>{/if}
                 <td class="cut"><div title={clean(e.agent_name)}>{clean(e.agent_name)}</div>{#if project(e) && !grouped}<div class="mono muted" title={clean(project(e))}>{clean(project(e))}</div>{/if}</td>
                 <td><div class="clamp2" title={clean(e.secret.purpose)}>{clean(e.secret.purpose) || '-'}</div></td>
                 <td class="cut">

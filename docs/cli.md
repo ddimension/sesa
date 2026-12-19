@@ -217,13 +217,41 @@ Run on the hub (`sesad --hub`, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)
 | `hub approver add <name> --pubkey 'ssh-ed25519 ...' [--can-unlock]` | enrolls a remote approver (`[[hub.approver]]`; a guarded change: `sesa config accept` on the hub terminal) |
 | `hub approver list` | enrolled approvers: name, fingerprint, unlock right, live connections |
 | `hub approver remove <name>` | removes the enrollment; applies at once, its connections end within seconds |
-| `hub attach <name> --ssh <dest> [--ssh-option K=V]... [--socket-path PATH] [--approver-name N] [--ssh-config FILE] [--dry-run] [--yes]` | **desktop:** writes the managed ssh block `Host sesa-hub-<name>` (`LocalForward` of the hub's approver socket, ControlMaster) into `~/.ssh/config.d/sesa`, asks before it adds the `Include` line (a backup is kept), registers the hub with the local daemon and prints the public key and the enrollment command; `--dry-run` shows the plan |
+| `hub attach <name> --ssh <dest> [--ssh-option K=V]... [--socket-path PATH] [--approver-name N] [--ssh-config FILE] [--enroll [--can-unlock\|--no-unlock]] [--dry-run] [--yes]` | **desktop:** writes the managed ssh block `Host sesa-hub-<name>` (`LocalForward` of the hub's approver socket, ControlMaster) into `~/.ssh/config.d/sesa`, asks before it adds the `Include` line (a backup is kept), registers the hub with the local daemon and prints the public key and the enrollment command; `--dry-run` shows the plan. **`--enroll` (U2):** then runs `ssh -t <dest> "sesa hub approver add ... && sesa config accept"` in this terminal (polkit asks there; needs a terminal and `sesa` in the hub's non-interactive PATH) and waits up to 20 s for `attached`; `--can-unlock` (default) / `--no-unlock` sets the approver's unlock right; with `--dry-run` the remote command is printed. An old `sesa remote` entry of the same host is pointed out (removed only after you answer yes). Example: `sesa hub attach office --ssh office --enroll` |
 | `hub detach <name> [--ssh-config PATH]` | **desktop:** removes the attach record and the managed block (the approver key item stays in the vault) |
+| `hub setup --desktop [--dry-run] [--yes]` | **office computer (U3):** makes this machine a desktop hub in one step: sets `[hub] desktop = true` in `config.toml` (comments kept; enabling is not a guarded change), enables and (re)starts the systemd user unit `sesad.service` (a running daemon is restarted only after you confirm: "restarting locks all accounts", or `--yes`; a daemon started by hand is stopped and replaced by the unit; without a unit it prints how to install `contrib/systemd/sesad.service` and falls back to stopping/starting the daemon itself), checks lingering (prints `sudo loginctl enable-linger <user>`, never runs sudo) and ends with the mode, the approver socket, the `sesa hub attach <name> --ssh <this host> --enroll` command for the other computer and the hub-side `sesa doctor` checks. `--dry-run` lists the steps only; `--json` prints the summary (`actions`, `mode`, `approver_socket`, `attach_command`, `held`, `checks`) |
 | `hub targets` | **desktop:** attached hubs with state (`connecting`, `attached`, `ssh_down`, `not_enrolled`, `refused`), vault state, pending count, unlock right, last error; `--json` includes the public key |
 
 Remote approvers (H1b, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md)): `sesa hub attach` on the desktop, `sesa hub approver add` + `sesa config accept` on the hub, then `sesa --hub <name> pending|approve|decide|unlock|lock|status|config pending|config accept ...`. Master password and TOTP are read as for local unlocks (`--password-stdin`) and travel over the connection; they are never logged. Audit lines show `approver=<name>`.
 
 Pairing a gateway: `sesa relay pair` on the gateway, `sesa approve` / `sesa decide` on the hub. `SESA_HUB_SSH` names another ssh program. `sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]` starts the hub headless.
+
+## Diagnosis: `sesa doctor` (U1)
+
+`sesa doctor [--hub NAME | --all-hubs] [--json]` checks the local installation and, on request, the attached hubs, and prints one line per check: `[ok  ]`, `[info]`, `[warn]` or `[fail]`, the check id, the finding, facts below it and the command that fixes it (`->`). It never changes anything, prints no secrets and works with the daemon down (the daemon checks are then skipped with a `fail` on `daemon.running`). Exit code 0 if no check failed, 1 otherwise (`warn` and `info` do not fail).
+
+`--json`: `{"passed": bool, "checks": [{"id", "status", "title", "detail", "fix"}]}`; the ids are stable. The same checks are a library call for other front ends: `sesa_client::doctor::run(Opts) -> Vec<Check>`.
+
+| Id | What it checks |
+|---|---|
+| `bin.sesa`, `bin.sesad`, `bin.sesa-gui` | every copy in `PATH` (`which -a`); an earlier copy with another version (or, for the GUI, other content) shadows a later one (warn); a symlink into another directory is noted; `sesa-gui` is never started |
+| `config.parse` | `config.toml` parses |
+| `daemon.running` | the daemon answers (fail with `sesa daemon start` otherwise) |
+| `daemon.version` | running daemon against this CLI and the installed `sesad` |
+| `daemon.exe` | the running `sesad` file was replaced or deleted by an update (`/proc/<pid>/exe` says "(deleted)"): fail, restart it |
+| `daemon.proc` | the daemon can read `/proc/<pid>` of its clients (presence and GUI trust checks need it); fails in a sandboxed unit. Answered by the new request `self_check` (0.2.8+) |
+| `systemd.unit` | `sesad.service` installed, enabled, active; the running daemon runs in it; sandbox directives (`PrivateTmp`, `ProtectHome`, ...) in the unit file |
+| `systemd.linger` | `loginctl` lingering; a warning when the machine is a hub or desktop hub (sesad stops at logout otherwise) |
+| `polkit.action`, `polkit.pkcheck`, `polkit.agent` | only when `polkit` is among `[approver] methods`: policy `org.sesa.quick-unlock` installed (`pkaction`), `pkcheck`, `pkttyagent` (password prompt over ssh) |
+| `gui.binary`, `gui.running`, `gui.tray` | `sesa-gui` where the daemon trusts it (next to `sesad` or `[approver] gui_path`); a running GUI whose binary was replaced ("Quit in the tray or `pkill -x sesa-gui`") or that runs from another path; the tray host `org.kde.StatusNotifierWatcher` on the session bus of a graphical session (`gnome-shell-extension-appindicator`) |
+| `config.pending`, `config.relay` | held guarded changes (`sesa config pending`); a `[relay]` section left on a machine with its own vault (info) |
+| `hubside.mode`, `hubside.socket`, `hubside.approvers`, `hubside.held` | this machine as a hub: mode (a `[hub]` section the running daemon does not know yet: restart), approver socket path, enrolled approvers and their connections, a held enrollment |
+| `hubs.attached` | without `--hub`/`--all-hubs`: the attached hubs are only listed |
+| `hub.<name>.link` | state of the link and the last error mapped to the troubleshooting hints (hostname not resolvable, ssh exit 0, `open failed` / wrong socket path, `vault_locked`, `not_enrolled`, `refused`, sshd forward policy) |
+| `hub.<name>.ssh` | `ssh -G` of the managed block `sesa-hub-<name>` against the stored destination and the approver socket the daemon expects |
+| `hub.<name>.version` | the hub's version (it reports it in the handshake, 0.2.8+) against this daemon; releases that differ warn (the SSO relay needs 0.2.7+ on both) |
+
+With the global `--hub NAME` (or `--target`) only that hub is checked. Checks that need the daemon do not need an approver session (no presence prompt). Walk-through of the findings: [integration/hub.md](integration/hub.md#troubleshooting-the-officelaptop-setup).
 
 ## Field picker and profiles
 

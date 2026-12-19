@@ -22,6 +22,8 @@ import type {
   SettingsSnapshot,
   RemoteAddOutcome,
   HubAttachPlan,
+  SelfStatus,
+  DoctorCheck,
   HubAttachResult,
   HubTarget,
   HubTargets,
@@ -1135,7 +1137,7 @@ export class MockApi implements Api {
   releaseApproval = async (): Promise<void> => {};
   // Hubs: the Hubs page shows four states; the unified views (`&unified`) attach two (one reachable,
   // one with ssh down) so that every page shows merged rows and a per-source error. Other pages have none.
-  private hubs = this.q.has('nohubs') ? [] : this.q.has('unified') ? hubTargets().slice(0, 2) : this.p.page === 'hubs' || this.q.has('hub') ? hubTargets() : [];
+  private hubs = this.q.has('nohubs') ? [] : this.q.has('hublocked') ? hubTargets().slice(0, 1).map((h) => ({ ...h, locked: true })) : this.q.has('unified') ? hubTargets().slice(0, 2) : this.p.page === 'hubs' || this.q.has('hub') ? hubTargets() : [];
   hubTargets = async (): Promise<HubTargets> => ({ public_key: HUB_KEY, targets: this.hubs.map((h) => ({ ...h })) });
   hubPending = async (): Promise<Record<string, PendingApproval[]>> =>
     this.hubs.some((h) => h.name === 'office-hub') ? { 'office-hub': [{ ...pending('access'), id: 'hub-req-1', agent_name: 'ci-agent-on-the-gateway' }] } : {};
@@ -1150,7 +1152,13 @@ export class MockApi implements Api {
     v.listAgents = async () => agents();
     v.listGrants = async () => GRANTS.slice(0, 3).map((g, i) => ({ ...g, id: pfx + g.id, agent_id: pfx + AGENTS[i % 2].id }));
     v.auditTail = async () => AUDIT.slice(0, 10).map((e, i) => ({ ...e, agent_id: pfx + AGENTS[i % 2].id })).reverse();
-    v.inboxList = async () => (await this.inboxList()).slice(0, 2).map((e) => ({ ...e, agent_id: pfx + e.agent_id, secret: { ...e.secret, secret_id: pfx + e.secret.secret_id } }));
+    // The inbox lives in the vault: with the same account the hub lists the same entries as this
+    // computer (same secret_id), plus one that only the hub knows.
+    v.inboxList = async () => {
+      const all = await this.inboxList();
+      const only = all.slice(2, 3).map((e) => ({ ...e, agent_id: pfx + e.agent_id, secret: { ...e.secret, secret_id: pfx + e.secret.secret_id } }));
+      return [...all.slice(0, 2), ...only];
+    };
     v.statusReport = async () => this.hubReport(source);
     v.status = async () => (await this.status()).slice(0, 2).map((a, i) => ({ ...a, account: i === 0 ? 'vault' : 'ops', status: i === 0 ? ('unlocked' as const) : ('locked' as const), quick_unlock: null }));
     v.configPending = async () => null;
@@ -1173,15 +1181,38 @@ export class MockApi implements Api {
     };
     return r;
   };
-  hubAttachPlan = async (name: string, ssh: string): Promise<HubAttachPlan> => ({
+  hubAttachPlan = async (name: string, ssh: string, _approver?: string): Promise<HubAttachPlan> => ({
     dry_run: true,
     alias: `sesa-hub-${name}`,
     block: `# BEGIN sesa hub ${name}\nHost sesa-hub-${name}\n    HostName ${ssh.split('@').pop()}\n    User ${ssh.includes('@') ? ssh.split('@')[0] : 'admin'}\n    LocalForward ${LONG_PATH}/run/sesa/hubs/${name}.sock /run/sesa-approvers/approver.sock\n    StreamLocalBindUnlink yes\n    ExitOnForwardFailure yes\n    ServerAliveInterval 15\n    ServerAliveCountMax 3\n    ControlMaster auto\n    ControlPath /home/user/.ssh/sesa-cm/%C\n    ControlPersist 10m\n# END sesa hub ${name}\n`,
     include: 'Include config.d/sesa',
     modifies_config: true,
     public_key: HUB_KEY,
+    remote_socket: '/run/user/1000/sesa/approver.sock',
+    resolved_host: ssh.split('@').pop() === 'office' ? 'office.example.org' : ssh.split('@').pop(),
   });
-  hubAttach = async (name: string, _ssh: string): Promise<HubAttachResult> => ({ attached: name, public_key: HUB_KEY, managed_file: '/home/user/.ssh/config.d/sesa' });
+  // `?attachhub=enroll` keeps the new link "not enrolled" (the wizard waits); otherwise it is attached at once.
+  hubAttach = async (name: string, ssh: string, approver?: string): Promise<HubAttachResult> => {
+    const base = hubTargets()[0];
+    this.hubs = [...this.hubs.filter((h) => h.name !== name), { ...base, name, ssh, approver_name: approver || 'laptop', state: this.q.get('attachhub') === 'enroll' ? 'not_enrolled' : 'attached', locked: false, pending: 0 }];
+    return { attached: name, public_key: HUB_KEY, managed_file: '/home/user/.ssh/config.d/sesa' };
+  };
+  hubEnrollTerminal = async (): Promise<string> => 'x-terminal-emulator';
+  // `?restartgui` shows the restart banner, `?notray` the tray notice (until dismissed)
+  private trayDismissed = false;
+  appSelfStatus = async (): Promise<SelfStatus> => ({ replaced: this.q.has('restartgui'), tray_missing: this.q.has('notray'), tray_dismissed: this.trayDismissed });
+  dismissHint = async (): Promise<void> => {
+    this.trayDismissed = true;
+  };
+  appRestart = async (): Promise<void> => {};
+  doctorRun = async (): Promise<DoctorCheck[]> => [
+    { id: 'daemon', status: 'ok', title: 'Daemon is running', detail: 'sesad 0.2.8, protocol 12, socket /run/user/1000/sesa/sesad.sock', fix: null },
+    { id: 'version', status: 'ok', title: 'sesa, sesad and sesa-gui have the same version', detail: '', fix: null },
+    { id: 'tray', status: 'warn', title: 'No tray icon', detail: 'org.kde.StatusNotifierWatcher is not on the session bus (GNOME needs the AppIndicator extension).', fix: 'sudo apt install gnome-shell-extension-appindicator && gnome-extensions enable ubuntu-appindicators@ubuntu.com' },
+    { id: 'polkit', status: 'ok', title: 'polkit agent available', detail: '', fix: null },
+    { id: 'hub.office-hub', status: 'fail', title: 'Hub office-hub: key not enrolled', detail: 'The hub does not know this desktop\'s approver key.', fix: "ssh -t admin@hub.example.org \"sesa hub approver add 'laptop' --pubkey '" + HUB_KEY + "' --can-unlock && sesa config accept\"" },
+    { id: 'ssh-agent', status: 'info', title: 'sesa ssh-agent is not enabled', detail: 'Optional: set [ssh_agent] enabled = true.', fix: null },
+  ];
   hubDetach = async (name: string): Promise<void> => {
     this.hubs = this.hubs.filter((h) => h.name !== name);
   };

@@ -72,7 +72,7 @@ async fn sesa_hub(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
     .map_err(|e| e.to_string())?
 }
 
-fn attach_args(name: &str, ssh: &str, extra: &[&str]) -> Res<Vec<String>> {
+fn attach_args(name: &str, ssh: &str, approver: Option<&str>, extra: &[&str]) -> Res<Vec<String>> {
     if !valid_hub_name(name) || name == crate::source::LOCAL {
         return Err("invalid hub name (letters, digits, `-`, `_`; `local` is reserved)".to_owned());
     }
@@ -85,20 +85,45 @@ fn attach_args(name: &str, ssh: &str, extra: &[&str]) -> Res<Vec<String>> {
         "--ssh".to_owned(),
         ssh.to_owned(),
     ];
+    if let Some(a) = approver.filter(|a| !a.is_empty()) {
+        if !valid_hub_name(a) {
+            return Err("invalid approver name (letters, digits, `-`, `_`)".to_owned());
+        }
+        v.push("--approver-name".to_owned());
+        v.push(a.to_owned());
+    }
     v.extend(extra.iter().map(|s| (*s).to_owned()));
     Ok(v)
 }
 
 /// Dry run of `sesa hub attach`: the managed ssh block and the public key (nothing is written).
 #[tauri::command]
-pub async fn hub_attach_plan(core: Ctx<'_>, name: String, ssh: String) -> Res<serde_json::Value> {
-    sesa_hub(&core, attach_args(&name, &ssh, &["--dry-run"])?).await
+pub async fn hub_attach_plan(
+    core: Ctx<'_>,
+    name: String,
+    ssh: String,
+    approver: Option<String>,
+) -> Res<serde_json::Value> {
+    sesa_hub(
+        &core,
+        attach_args(&name, &ssh, approver.as_deref(), &["--dry-run"])?,
+    )
+    .await
 }
 
 /// `sesa hub attach --yes`: writes the managed ssh block and the attach record.
 #[tauri::command]
-pub async fn hub_attach(core: Ctx<'_>, name: String, ssh: String) -> Res<serde_json::Value> {
-    sesa_hub(&core, attach_args(&name, &ssh, &["--yes"])?).await
+pub async fn hub_attach(
+    core: Ctx<'_>,
+    name: String,
+    ssh: String,
+    approver: Option<String>,
+) -> Res<serde_json::Value> {
+    sesa_hub(
+        &core,
+        attach_args(&name, &ssh, approver.as_deref(), &["--yes"])?,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -121,14 +146,19 @@ mod tests {
         assert!(!valid_hub_name("-x\n"));
         assert!(valid_destination("admin@hub.example.org") && valid_destination("hub:22"));
         assert!(!valid_destination("-oProxyCommand=x") && !valid_destination("a b"));
-        assert!(attach_args("h", "-oX", &[]).is_err());
+        assert!(attach_args("h", "-oX", None, &[]).is_err());
         assert!(
-            attach_args("local", "a@b", &[]).is_err(),
+            attach_args("local", "a@b", None, &[]).is_err(),
             "`local` is the name of this computer"
         );
         assert_eq!(
-            attach_args("h", "a@b", &["--yes"]).unwrap(),
+            attach_args("h", "a@b", None, &["--yes"]).unwrap(),
             ["attach", "h", "--ssh", "a@b", "--yes"]
         );
+        assert_eq!(
+            attach_args("h", "a@b", Some("laptop"), &[]).unwrap(),
+            ["attach", "h", "--ssh", "a@b", "--approver-name", "laptop"]
+        );
+        assert!(attach_args("h", "a@b", Some("a b"), &[]).is_err());
     }
 }

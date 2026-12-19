@@ -694,6 +694,7 @@ impl Client {
                         | Request::Subscribe
                         | Request::Hub { .. }
                         | Request::HubTargets
+                        | Request::SelfCheck
                         | Request::HubAttach { .. }
                         | Request::HubDetach { .. }
                 ) =>
@@ -1186,6 +1187,14 @@ impl Client {
                 public_key,
                 targets,
             } => Ok((public_key, targets)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Self diagnosis of the daemon for `sesa doctor` (no approver session needed).
+    pub async fn self_check(&self) -> Result<sesa_ipc::proto::SelfCheckInfo> {
+        match self.call(Request::SelfCheck).await? {
+            Response::SelfCheck { info } => Ok(*info),
             r => Err(Error::Unexpected(r.type_name())),
         }
     }

@@ -594,6 +594,20 @@ pub fn unlock_needed_text(account: &str) -> (String, String) {
     )
 }
 
+/// Notification text for an attached hub whose vault got locked (screen lock, restart).
+pub fn hub_locked_text(hub: &str) -> (String, String) {
+    (
+        format!("sesa: {} is locked", clean(hub)),
+        "The accounts of this hub are locked. Open the Status page to unlock them.".into(),
+    )
+}
+
+/// True when a hub went from unlocked to locked: only a known `Some(false)` before and
+/// `Some(true)` now counts (the first sight of a hub that is already locked is no event).
+pub fn became_locked(before: Option<bool>, now: Option<bool>) -> bool {
+    before == Some(false) && now == Some(true)
+}
+
 /// Notification text for `Event::ConfigPendingChanged` (a configuration change that weakens
 /// guarded settings waits for a confirmation, ADR 0024). Settings are not named: the keys come
 /// from the configuration file.
@@ -789,6 +803,16 @@ mod tests {
             claims: None,
             container: None,
         }
+    }
+
+    #[test]
+    fn hub_lock_transition() {
+        assert!(became_locked(Some(false), Some(true)));
+        assert!(!became_locked(None, Some(true)));
+        assert!(!became_locked(Some(true), Some(true)));
+        assert!(!became_locked(Some(false), None));
+        assert!(!became_locked(Some(true), Some(false)));
+        assert_eq!(hub_locked_text("of\x1bfice").0, "sesa: of?fice is locked");
     }
 
     #[test]

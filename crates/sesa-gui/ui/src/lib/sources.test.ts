@@ -106,3 +106,35 @@ describe('onDaemonEvents', () => {
     vi.useRealTimers();
   });
 });
+
+describe('dedupeBy / rowKey', () => {
+  const row = (source: string, id: string) => ({ source, secret: { secret_id: id } });
+  const key = (r: { secret: { secret_id: string } }) => r.secret.secret_id;
+
+  it('keeps one row per id, prefers local and records the other sources', async () => {
+    const { dedupeBy } = await import('./sources');
+    const out = dedupeBy([row('office', 'a'), row('office', 'b'), row(LOCAL, 'a')], key);
+    expect(out.map((r) => [r.secret.secret_id, r.source, r.alsoIn])).toEqual([
+      ['a', LOCAL, ['office']],
+      ['b', 'office', []],
+    ]);
+  });
+
+  it('keeps hub-only entries and handles two hubs', async () => {
+    const { dedupeBy } = await import('./sources');
+    const out = dedupeBy([row(LOCAL, 'a'), row('h1', 'a'), row('h2', 'a'), row('h1', 'x'), row('h2', 'x'), row('h2', 'y')], key);
+    expect(out.map((r) => [r.secret.secret_id, r.source, r.alsoIn])).toEqual([
+      ['a', LOCAL, ['h1', 'h2']],
+      ['x', 'h1', ['h2']],
+      ['y', 'h2', []],
+    ]);
+  });
+
+  it('bySource also matches the other sources of a shared row; rowKey separates sources', async () => {
+    const { dedupeBy, rowKey } = await import('./sources');
+    const out = dedupeBy([row(LOCAL, 'a'), row('office', 'a')], key);
+    expect(bySource(out, 'office')).toHaveLength(1);
+    expect(bySource(out, 'lab')).toHaveLength(0);
+    expect(rowKey(LOCAL, '1')).not.toBe(rowKey('office', '1'));
+  });
+});

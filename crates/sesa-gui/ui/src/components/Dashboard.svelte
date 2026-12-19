@@ -2,6 +2,7 @@
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
   import { clean } from '../lib/format';
+  import { guiIsOlder, lockedHubs, restartReason } from '../lib/hints';
   import { bannerText } from '../lib/configGuard';
   import ApprovalsPage from './ApprovalsPage.svelte';
   import ActivityPage from './ActivityPage.svelte';
@@ -64,6 +65,24 @@
     }
   }
 
+  const guiRestart = $derived(restartReason(!!store.self?.replaced, store.version?.daemon_version, store.version?.gui_version));
+  let guiRestarting = $state(false);
+  let guiRestartError = $state<string | null>(null);
+  async function restartGui() {
+    guiRestarting = true;
+    guiRestartError = null;
+    try {
+      await api.appRestart();
+    } catch (e) {
+      guiRestartError = String(e);
+      guiRestarting = false;
+    }
+  }
+  function openHubStatus(name: string) {
+    store.focusHub = name;
+    go('status');
+  }
+
   async function startDaemon() {
     startError = null;
     try {
@@ -104,7 +123,23 @@
         <div class="muted">Retrying automatically.</div>
       </div>
     {/if}
-    {#if store.conn.state === 'connected' && store.version?.mismatch}
+    {#if guiRestart}
+      <div class="banner warn" role="status" aria-label="Restart the GUI">
+        <strong>A new version of sesa-gui is installed.</strong>
+        {guiRestart}
+        <button onclick={restartGui} disabled={guiRestarting}>{guiRestarting ? 'Restarting…' : 'Restart'}</button>
+        {#if guiRestartError}<span role="alert">{guiRestartError}</span>{/if}
+        <div class="muted">The window closes and opens again; accounts stay unlocked.</div>
+      </div>
+    {/if}
+    {#each lockedHubs(store.hubs) as h (h.name)}
+      <div class="banner warn" role="status">
+        <strong>{clean(h.name)} is locked.</strong>
+        Its accounts need to be unlocked again (screen lock or restart of the hub).
+        <button class="small" onclick={() => openHubStatus(h.name)}>Open status</button>
+      </div>
+    {/each}
+    {#if store.conn.state === 'connected' && store.version?.mismatch && !guiIsOlder(store.version.daemon_version, store.version.gui_version)}
       <div class="banner warn" role="status">
         <strong>sesad is outdated.</strong>
         The running daemon is version {store.version.daemon_version ?? 'unknown'}, this GUI is {store.version.gui_version}.

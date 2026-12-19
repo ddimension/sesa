@@ -590,6 +590,29 @@ export interface HubAttachPlan {
   include: string;
   modifies_config: boolean;
   public_key: string | null;
+  /** Approver socket on the hub that the attach would forward. */
+  remote_socket?: string;
+  /** `HostName` that `ssh -G` resolved for the destination (an alias in ~/.ssh/config). */
+  resolved_host?: string | null;
+}
+
+/** The GUI looking at itself (package U4). */
+export interface SelfStatus {
+  /** The installed sesa-gui is not the running one. */
+  replaced: boolean;
+  tray_missing: boolean;
+  tray_dismissed: boolean;
+}
+
+/** One result of the setup check (`sesa doctor`). */
+export interface DoctorCheck {
+  id: string;
+  /** `ok`, `warn`, `fail` or `skip`. */
+  status: string;
+  title: string;
+  detail: string;
+  /** A command or a short instruction that fixes it. */
+  fix: string | null;
 }
 
 export interface HubAttachResult {

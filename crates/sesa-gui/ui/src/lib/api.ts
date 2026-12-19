@@ -1,6 +1,8 @@
 // Abstract API layer: the UI only talks to `Api`. `TauriApi` is used inside the desktop app;
 // a web implementation (HTTP/WebSocket against the daemon's web UI) follows later.
 import type {
+  SelfStatus,
+  DoctorCheck,
   AccountStatus,
   AgentInfo,
   AuthMethod,
@@ -116,8 +118,18 @@ export interface Api {
   /** Approvals waiting on the attached hubs, by hub name. */
   hubPending(): Promise<Record<string, PendingApproval[]>>;
   /** Dry run of `sesa hub attach`: the managed ssh block and the public key. */
-  hubAttachPlan(name: string, ssh: string): Promise<HubAttachPlan>;
-  hubAttach(name: string, ssh: string): Promise<HubAttachResult>;
+  hubAttachPlan(name: string, ssh: string, approver?: string): Promise<HubAttachPlan>;
+  hubAttach(name: string, ssh: string, approver?: string): Promise<HubAttachResult>;
+  /** Opens a terminal that runs the enrollment on the hub (best effort); resolves with the terminal's name. */
+  hubEnrollTerminal(ssh: string, approver: string, pubkey: string, canUnlock: boolean): Promise<string>;
+  /** Executable replaced? tray missing? (package U4) */
+  appSelfStatus(): Promise<SelfStatus>;
+  /** Dismisses a notice for good (`tray`). */
+  dismissHint(name: string): Promise<void>;
+  /** Starts the installed sesa-gui and exits this one. */
+  appRestart(): Promise<void>;
+  /** Runs the setup check (`sesa doctor`). */
+  doctorRun(): Promise<DoctorCheck[]>;
   hubDetach(name: string): Promise<void>;
   onHubPending(cb: (m: Record<string, PendingApproval[]>) => void): Promise<Unsubscribe>;
   /** `scopeOf`: only items inside that agent's search scope (picker for restricted agents). */
