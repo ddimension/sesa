@@ -183,7 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn times_out() {
-        let (p, c) = bind_free().await;
+        let (_, c) = bind_free().await;
         assert!(
             c.wait(Duration::from_millis(50))
                 .await
