@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-19
+
+### Fixed
+- Organizations joined (or confirmed) after an unlock: their key was only loaded at the next unlock, so their items were skipped (`decrypt: Missing Key for Id: Organization(...)`) and their collections were shown by id, e.g. when placing an inbox entry on a hub that had been unlocked for days. A sync whose organization keys differ from the loaded ones now loads them again (`organization keys reloaded after a membership change`).
+- Tests: `doctor::tests::gui_binary_and_running` no longer depends on `/usr/bin/sesa-gui` being absent.
+
 ## [0.2.9] - 2026-12-19
 
 ### Added

@@ -111,6 +111,9 @@ struct Inner {
     /// `[sync] poll_interval` in seconds.
     poll_secs: AtomicU64,
     login_lock: Mutex<()>,
+    /// Encrypted organization keys (org id -> key) last loaded into the SDK; a sync that lists
+    /// other keys (an organization joined or confirmed after the unlock) loads them again.
+    org_keys: StdMutex<serde_json::Map<String, Value>>,
 }
 
 /// Vaultwarden backend based on the Bitwarden SDK (see `docs/vaultwarden-backends.md`).
@@ -177,6 +180,7 @@ impl SdkBackend {
                 ctl: Arc::new(SyncCtl::default()),
                 poll_secs: AtomicU64::new(300),
                 login_lock: Mutex::new(()),
+                org_keys: StdMutex::new(serde_json::Map::new()),
             }),
         })
     }
@@ -679,21 +683,45 @@ impl Inner {
             .initialize_user_crypto(req)
             .await
             .map_err(|_| BackendError::Auth(fail_msg.into()))?;
-        let mut keys = serde_json::Map::new();
-        for o in p["organizations"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(k)) = (o["id"].as_str(), o["key"].as_str()) {
-                keys.insert(id.into(), k.into());
-            }
-        }
+        let keys = org_keys_of(sync);
         if !keys.is_empty() {
-            let organization_keys =
-                serde_json::from_value(Value::Object(keys)).map_err(internal)?;
-            sdk.crypto()
-                .initialize_org_crypto(InitOrgCryptoRequest { organization_keys })
-                .await
-                .map_err(|e| internal(format!("org keys: {e}")))?;
+            Self::load_org_keys(sdk, &keys).await?;
+        }
+        if let Ok(mut k) = self.org_keys.lock() {
+            *k = keys;
         }
         Ok(())
+    }
+
+    async fn load_org_keys(sdk: &Client, keys: &serde_json::Map<String, Value>) -> Result<()> {
+        let organization_keys =
+            serde_json::from_value(Value::Object(keys.clone())).map_err(internal)?;
+        sdk.crypto()
+            .initialize_org_crypto(InitOrgCryptoRequest { organization_keys })
+            .await
+            .map_err(|e| internal(format!("org keys: {e}")))
+    }
+
+    /// Loads the organization keys again when the sync lists others than the SDK has (an
+    /// organization joined or confirmed after the unlock; without this its items and collection
+    /// names stay undecryptable until the next unlock). Failures are logged; the sync goes on.
+    async fn refresh_org_keys(&self, sdk: &Client, sync: &Value) {
+        let keys = org_keys_of(sync);
+        let changed = self.org_keys.lock().map(|k| *k != keys).unwrap_or(false);
+        if !changed || keys.is_empty() {
+            return;
+        }
+        match Self::load_org_keys(sdk, &keys).await {
+            Ok(()) => {
+                tracing::info!(account = %self.account, organizations = keys.len(), "organization keys reloaded after a membership change");
+                if let Ok(mut k) = self.org_keys.lock() {
+                    *k = keys;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(account = %self.account, error = %e, "organization keys could not be reloaded");
+            }
+        }
     }
 
     /// Device login: creates the auth request, shows the fingerprint, waits for the approval
@@ -884,6 +912,7 @@ impl Inner {
     }
 
     async fn rebuild_cache(&self, sdk: &Client, sync: &Value, rev: Option<i64>) -> Result<()> {
+        self.refresh_org_keys(sdk, sync).await;
         let mut ctx = Self::build_ctx(sdk, sync);
         self.merge_admin_collections(sdk, sync, &mut ctx).await;
         let mut items = HashMap::new();
@@ -1680,6 +1709,21 @@ impl SyncOps for Inner {
     fn announce_full_sync(&self) {
         self.emit(BackendEvent::FullSyncRequired);
     }
+}
+
+/// The encrypted organization keys of a sync answer (`profile.organizations[].id/key`).
+fn org_keys_of(sync: &Value) -> serde_json::Map<String, Value> {
+    let mut keys = serde_json::Map::new();
+    for o in sync["profile"]["organizations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(id), Some(k)) = (o["id"].as_str(), o["key"].as_str()) {
+            keys.insert(id.into(), k.into());
+        }
+    }
+    keys
 }
 
 /// Fills fields the SDK requires but Vaultwarden does not always send (`type` is missing in
@@ -2549,6 +2593,20 @@ mod tests {
     use super::*;
     use crate::auth::TokenResponse;
     use crate::device::MemoryStore;
+
+    #[test]
+    fn org_keys_of_lists_id_and_key() {
+        let sync = serde_json::json!({"profile": {"organizations": [
+            {"id": "org-a", "key": "4.AAAA"},
+            {"id": "org-b"},
+            {"id": "org-c", "key": "4.CCCC"},
+        ]}});
+        let k = org_keys_of(&sync);
+        assert_eq!(k.len(), 2);
+        assert_eq!(k["org-a"], "4.AAAA");
+        assert!(!k.contains_key("org-b"));
+        assert!(org_keys_of(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn collection_without_type_converts() {

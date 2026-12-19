@@ -218,8 +218,9 @@ fn gui_binary_and_running() {
         exe: "/opt/x/sesa-gui".into(),
         deleted: false,
     };
-    // the candidate does not exist here, so nothing can be compared: ok
-    assert_eq!(gui_running_check(&[other], &cands).status, Status::Ok);
+    // a candidate that does not exist cannot be compared: ok (not /usr/bin, which may exist)
+    let missing = vec![PathBuf::from("/nonexistent/sesa-test/sesa-gui")];
+    assert_eq!(gui_running_check(&[other], &missing).status, Status::Ok);
 }
 
 #[test]
