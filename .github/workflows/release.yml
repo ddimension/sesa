@@ -14,6 +14,10 @@ on:
         description: "Tag to release (vX.Y.Z)"
         required: true
         type: string
+    secrets:
+      # a called workflow sees only the secrets its caller passes on
+      APT_REPO_DISPATCH_TOKEN:
+        required: false
 
 permissions:
   contents: read

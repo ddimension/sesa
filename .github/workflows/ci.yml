@@ -232,3 +232,5 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.auto-tag.outputs.tag }}
+    secrets:
+      APT_REPO_DISPATCH_TOKEN: ${{ secrets.APT_REPO_DISPATCH_TOKEN }}

@@ -4,6 +4,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- CI: the release workflow called by CI now receives `APT_REPO_DISPATCH_TOKEN` (a called workflow sees no secrets unless the caller passes them), so a release triggers the APT import right away; 0.2.8 still reported the token as missing.
+
 ## [0.2.8] - 2026-12-19
 
 ### Added
