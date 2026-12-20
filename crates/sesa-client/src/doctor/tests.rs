@@ -479,3 +479,38 @@ fn serde_shape_is_stable() {
     assert!(passed(&[Check::warn("a", "b")]));
     assert!(!passed(&[Check::fail("a", "b")]));
 }
+
+#[test]
+fn desktop_entry_cases() {
+    let entry = |exec: &str| format!("[Desktop Entry]\nType=Application\nExec={exec}\nIcon=sesa\n");
+    assert_eq!(
+        desktop_exec(&entry("/x/sesa-gui --background")).as_deref(),
+        Some("/x/sesa-gui")
+    );
+    assert_eq!(desktop_exec("[Desktop Entry]\n"), None);
+    let f = PathBuf::from("/home/u/.local/share/applications/sesa-gui.desktop");
+    // a removed ~/bin copy: warn and offer the rm
+    let gone = vec![(
+        f.clone(),
+        entry("/nonexistent/sesa-test/sesa-gui --background"),
+    )];
+    let c = desktop_entry_check(&gone, true, Some("/nonexistent/sesa-test"));
+    assert_eq!(c.status, Status::Warn);
+    assert!(c.detail.contains(SYSTEM_DESKTOP_ENTRY));
+    assert_eq!(
+        c.fix.as_deref(),
+        Some("rm /home/u/.local/share/applications/sesa-gui.desktop")
+    );
+    // a bare name not on PATH is broken too
+    let bare = vec![(f.clone(), entry("sesa-gui"))];
+    assert_eq!(
+        desktop_entry_check(&bare, false, Some("/nonexistent/sesa-test")).status,
+        Status::Warn
+    );
+    // an entry of another program is ignored
+    let other = vec![(f.clone(), entry("/nonexistent/other"))];
+    assert_eq!(desktop_entry_check(&other, true, None).status, Status::Ok);
+    // nothing at all: info
+    assert_eq!(desktop_entry_check(&[], false, None).status, Status::Info);
+    assert_eq!(desktop_entry_check(&[], true, None).status, Status::Ok);
+}

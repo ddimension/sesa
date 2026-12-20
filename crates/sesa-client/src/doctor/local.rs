@@ -626,7 +626,105 @@ pub(crate) async fn gui(
         None
     };
     v.push(tray_check(graphical, watcher));
+    v.push(desktop_entry_check(
+        &user_desktop_entries(),
+        Path::new(SYSTEM_DESKTOP_ENTRY).exists(),
+        path,
+    ));
     v
+}
+
+/// The desktop entry of the Debian package `sesa-gui`.
+pub(crate) const SYSTEM_DESKTOP_ENTRY: &str = "/usr/share/applications/sesa-gui.desktop";
+
+/// The program a desktop entry starts: the first word of its `Exec=` line.
+pub(crate) fn desktop_exec(content: &str) -> Option<String> {
+    content
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Exec="))
+        .and_then(|e| e.split_whitespace().next())
+        .map(|s| s.trim_matches('"').to_string())
+}
+
+/// sesa entries of this user (menu and autostart): `(file, content)`. A user entry shadows the
+/// package's entry of the same name.
+fn user_desktop_entries() -> Vec<(PathBuf, String)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let dirs = [
+        data.map(|d| d.join("applications")),
+        config.map(|c| c.join("autostart")),
+    ];
+    let mut v = Vec::new();
+    for d in dirs.into_iter().flatten() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !(name.starts_with("sesa") && name.ends_with(".desktop")) {
+                continue;
+            }
+            if let Ok(c) = std::fs::read_to_string(e.path()) {
+                v.push((e.path(), c));
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Menu/autostart entries of `sesa-gui`: a user entry whose program is gone (left behind by
+/// `scripts/install.sh --desktop` after a switch to the Debian package) hides the GUI from the
+/// application menu, as desktops skip entries they cannot start.
+pub(crate) fn desktop_entry_check(
+    user: &[(PathBuf, String)],
+    system_entry: bool,
+    path: Option<&str>,
+) -> Check {
+    let id = "gui.desktop";
+    let broken: Vec<(&PathBuf, String)> = user
+        .iter()
+        .filter_map(|(f, c)| desktop_exec(c).map(|e| (f, e)))
+        .filter(|(_, e)| e.ends_with("sesa-gui"))
+        .filter(|(_, e)| {
+            if e.contains('/') {
+                !Path::new(e).is_file()
+            } else {
+                find_in_path(e, path).is_empty()
+            }
+        })
+        .collect();
+    if let Some((f, e)) = broken.first() {
+        let mut c = Check::warn(
+            id,
+            format!(
+                "the desktop entry {} starts {e}, which does not exist",
+                f.display()
+            ),
+        );
+        if system_entry {
+            c = c.detail(format!(
+                "it hides the menu entry of the sesa-gui package ({SYSTEM_DESKTOP_ENTRY})"
+            ));
+        }
+        let files: Vec<String> = broken
+            .iter()
+            .map(|(f, _)| f.display().to_string())
+            .collect();
+        return c.fix(format!("rm {}", files.join(" ")));
+    }
+    if system_entry || !user.is_empty() {
+        Check::ok(id, "the menu entry of sesa-gui starts an existing binary")
+    } else {
+        Check::info(id, "no menu entry for sesa-gui")
+            .fix("install the sesa-gui package or run `scripts/install.sh --desktop`")
+    }
 }
 
 /// Where the daemon looks for `sesa-gui`: what it reports, else `[approver] gui_path`, else

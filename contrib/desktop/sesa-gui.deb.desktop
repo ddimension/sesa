@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=sesa
+GenericName=Secret approval
+Comment=Approve AI agent access to Vaultwarden items (tray, notifications)
+Exec={{exec}}
+Icon=sesa
+Terminal=false
+Categories=Utility;Security;
+Keywords=sesa;secret;vaultwarden;bitwarden;approval;agent;
+StartupWMClass=sesa-gui
+StartupNotify=true

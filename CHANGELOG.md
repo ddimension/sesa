@@ -4,6 +4,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-20
+
+### Changed
+- Debian package `sesa-gui`: its menu entry is now sesa's own (`contrib/desktop/sesa-gui.deb.desktop`: name *sesa*, generic name *Secret approval*, categories Utility and Security, search keywords) with the sesa icon (`/usr/share/icons/hicolor/scalable/apps/sesa.svg`) instead of the entry Tauri generates.
+
+### Added
+- `sesa doctor` check `gui.desktop`: warns about a menu or autostart entry of the user whose `sesa-gui` no longer exists, e.g. `~/.local/share/applications/sesa-gui.desktop` from `scripts/install.sh --desktop` after a switch to the Debian package; it shadows the package's entry, so the GUI was missing from the application menu. The fix is the `rm` of that file.
+
 ## [0.2.10] - 2026-12-19
 
 ### Fixed
