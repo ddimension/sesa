@@ -16,10 +16,7 @@
         "recommends": [
           "sesa"
         ],
-        "desktopTemplate": "../../contrib/desktop/sesa-gui.deb.desktop",
-        "files": {
-          "/usr/share/icons/hicolor/scalable/apps/sesa.svg": "../../contrib/desktop/icons/sesa.svg"
-        }
+        "desktopTemplate": "../../contrib/desktop/sesa-gui.deb.desktop"
       }
     }
   }
