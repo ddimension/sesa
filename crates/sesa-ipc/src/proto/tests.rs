@@ -59,6 +59,7 @@ fn access_pending() -> PendingApproval {
         outside_scope: true,
         verify: None,
         confirm_use: None,
+        context: None,
     })
 }
 
@@ -94,6 +95,7 @@ fn ssh_pending() -> PendingApproval {
         outside_scope: false,
         verify: None,
         confirm_use: None,
+        context: None,
     })
 }
 
@@ -489,6 +491,23 @@ fn requests() -> Vec<Request> {
             captures: vec!["tok".into()],
             reason: "import".into(),
             wait: true,
+        },
+        Request::SshExecAgentOpen {
+            key: Some("deploy key".into()),
+            command: "ssh web1 uptime".into(),
+            hostname: Some("web1.example.org".into()),
+            port: Some(22),
+            user: Some("root".into()),
+        },
+        Request::SshExecAgentClose { id: "x".into() },
+        Request::SshExecDone {
+            command: "ssh web1 uptime".into(),
+            hostname: None,
+            port: None,
+            user: None,
+            key: "local-agent".into(),
+            exit_code: 0,
+            duration_ms: 12,
         },
         Request::ShareViaSend {
             item: "vw://home/alice/db".into(),
@@ -929,6 +948,7 @@ fn handshake_roundtrips() {
             relay_trust: None,
             relay_trust_legacy: false,
             mcp_exec: None,
+            ssh_exec: None,
         }));
     }
     roundtrip(&HelloReply::Rejected {
@@ -1052,6 +1072,9 @@ fn approver_only_classification() {
                 | "pair_wait"
                 | "create_secret"
                 | "capture_command"
+                | "ssh_exec_agent_open"
+                | "ssh_exec_agent_close"
+                | "ssh_exec_done"
                 | "share_via_send"
                 | "verify_secret"
                 | "list_secrets"

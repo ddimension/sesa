@@ -98,6 +98,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Doctor { all_hubs } => doctor::run(&ctx, all_hubs).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
+        Command::Ssh(a) => agent::ssh(&ctx, a).await,
         Command::Get(a) => agent::get(&ctx, a).await,
         Command::Renew(t) => agent::renew(&ctx, t).await,
         Command::MyGrants(t) => agent::my_grants(&ctx, t).await,

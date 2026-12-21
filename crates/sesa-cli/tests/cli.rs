@@ -822,7 +822,8 @@ async fn mcp_server_never_leaks_values() {
             "create_secret",
             "verify_secret",
             "share_via_send",
-            "run_with_secrets"
+            "run_with_secrets",
+            "ssh_exec"
         ]
     );
     for t in tools.iter().filter(|t| {
@@ -2523,9 +2524,20 @@ async fn mcp_run_with_items_files_nesting_and_sshpass() {
     let r = m.recv().await;
     let out = r["result"]["structuredContent"]["stdout"].as_str().unwrap();
     assert!(out.contains("inner=2"), "{r}");
-    // sshpass -p is refused
+    // ssh is refused with a pointer to ssh_exec (`[ssh_exec] refuse_in_run`, ADR 0038)
     m.call(
         4,
+        "run_with_secrets",
+        serde_json::json!({"grants": ids, "reason": "ssh",
+            "command": "ssh host true"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(tool_text(&r).contains("ssh_exec"), "{r}");
+    // sshpass -p is still refused (the password would be in the process list)
+    m.call(
+        5,
         "run_with_secrets",
         serde_json::json!({"grants": ids, "reason": "ssh",
             "command": "sshpass -p hunter2 ssh host true"}),
@@ -2533,7 +2545,7 @@ async fn mcp_run_with_items_files_nesting_and_sshpass() {
     .await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true);
-    assert!(tool_text(&r).contains("use sshpass -e"), "{r}");
+    assert!(tool_text(&r).contains("sshpass -e"), "{r}");
     let all = m.all_output();
     for s in secrets::ALL {
         assert!(!all.contains(s), "MCP output leaks a value");

@@ -63,7 +63,8 @@ sesa pair --name my-agent                 # agent side; approve the request
 sesa run --item "prod db" --map DB_PASS=password --reason "migrate" -- ./migrate.sh
 # several items in one call (one combined approval), interactive terminal, rendered config file:
 sesa run --item netbox --map NETBOX_TOKEN=password --item switch --map SWITCH_PASS=password -- netboxctl sync
-sesa run --pty --item host --map SSHPASS=password -- sshpass -e ssh admin@host
+sesa ssh --key "deploy key" --reason "check the service" web1 -- systemctl status nginx   # remote command, approved as `ssh web1 systemctl status nginx`
+sesa run --pty --item host --map SSHPASS=password -- sshpass -e ssh admin@host   # password login (until sesa ssh supports passwords)
 sesa run --item "prod db" --map DB_PASS=password --render app.conf.tpl -- ./migrate --config '{{file:app.conf.tpl}}'
 claude mcp add sesa -- sesa mcp --token-file ~/.config/sesa/my-agent.token   # MCP, see docs/integration/claude-code.md
 ```
@@ -82,7 +83,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `crates/sesad` | Daemon (binary `sesad`) |
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
-| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, list_items, request_access, run_with_secrets |
+| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, list_items, request_access, run_with_secrets, ssh_exec |
 | `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |

@@ -50,6 +50,11 @@ impl Cli {
             r.access.order = ordered_tokens(sub);
             r.access.file = r.file.clone();
         }
+        if let Command::Ssh(r) = &mut cli.command
+            && let Some(sub) = matches.subcommand_matches("ssh")
+        {
+            r.access.order = ordered_tokens(sub);
+        }
         cli
     }
 }
@@ -207,6 +212,9 @@ pub enum Command {
     Pair(PairArgs),
     /// Run a command with secrets injected as environment variables (output is masked)
     Run(RunArgs),
+    /// Run a command on a remote host through ssh (approved as `ssh <host> <command>`; vault
+    /// key or local ssh-agent; secrets for the remote command go over ssh's stdin)
+    Ssh(SshArgs),
     /// Print secret values (reveal; denied unless policy allow_reveal = true)
     Get(GetArgs),
     /// Extend the agent lease
@@ -1847,6 +1855,41 @@ pub struct RunArgs {
     pub command: Vec<String>,
 }
 
+/// `sesa ssh [options] <host> -- <command>` (ADR 0038).
+#[derive(Args, Debug)]
+pub struct SshArgs {
+    /// Secrets for the REMOTE command: --item/--map/--grant/--secret/--profile as for `sesa run`
+    /// (optional: without them only the command is approved)
+    #[command(flatten)]
+    pub access: AccessArgs,
+    /// Remote user (default: from the ssh config)
+    #[arg(long, short = 'l', value_name = "USER")]
+    pub user: Option<String>,
+    /// Remote port (default: from the ssh config)
+    #[arg(long, short = 'p', value_name = "PORT")]
+    pub port: Option<u16>,
+    /// SSH-key item of the vault to authenticate with (name, UUID or vw:// reference); offered
+    /// to ssh through a one-shot agent that the approval covers. Default: your own ssh-agent
+    /// (`[ssh_exec] local_agent`)
+    #[arg(long, value_name = "ITEM")]
+    pub key: Option<String>,
+    /// Do not mask secret values in the output
+    #[arg(long)]
+    pub no_mask: bool,
+    /// Do not wait for the approval; exit 6 with the request id if approval is needed
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Do not print `sesa: grant <id>` to stderr
+    #[arg(long)]
+    pub quiet: bool,
+    /// Destination: host name or alias of your ssh config (optionally user@host)
+    #[arg(value_name = "HOST")]
+    pub host: String,
+    /// Remote command (after `--`); several words are joined with spaces like ssh does
+    #[arg(last = true, required = true, value_name = "CMD")]
+    pub command: Vec<String>,
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
 pub enum GetFormat {
     Env,
@@ -1934,6 +1977,41 @@ mod tests {
         .unwrap();
         let Command::Run(r) = c.command else { panic!() };
         assert_eq!(r.command, ["echo", "-n"]);
+    }
+
+    #[test]
+    fn ssh_parses_target_secrets_and_command() {
+        let c = Cli::try_parse_from([
+            "sesa",
+            "ssh",
+            "--user",
+            "root",
+            "-p",
+            "2222",
+            "--key",
+            "deploy key",
+            "--item",
+            "db",
+            "--map",
+            "DB_PASS=password",
+            "--reason",
+            "r",
+            "web1",
+            "--",
+            "systemctl",
+            "status",
+            "nginx",
+        ])
+        .unwrap();
+        let Command::Ssh(r) = c.command else { panic!() };
+        assert_eq!(r.host, "web1");
+        assert_eq!(r.user.as_deref(), Some("root"));
+        assert_eq!(r.port, Some(2222));
+        assert_eq!(r.key.as_deref(), Some("deploy key"));
+        assert_eq!(r.access.item, ["db"]);
+        assert_eq!(r.command, ["systemctl", "status", "nginx"]);
+        // the command is required
+        assert!(Cli::try_parse_from(["sesa", "ssh", "web1"]).is_err());
     }
 
     #[test]

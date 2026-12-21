@@ -281,6 +281,35 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "ssh_exec",
+            "title": "Run a command on a remote host over ssh",
+            "description": "Run ONE command on a remote host through the system `ssh` and return the exit code and the masked output (each stream is cut at 32 KiB). Use this for EVERY remote command instead of `ssh` in your own shell or in run_with_secrets (refused there); only a password login (no key) still goes through run_with_secrets with `sshpass -e` until ssh_exec supports passwords. The host is an ssh destination as `ssh` resolves it (a name or alias of the user's ssh config); you cannot pass ssh options (no -o, -L, -R, -D, -A, -J, -i, no ProxyCommand): sesa builds the ssh command line itself (no agent or port forwarding, no multiplexing, host key checking on, no password prompt). The USER approves the command as the string `ssh <host> <command>` (with `-p PORT` / `user@` in front of the host only if you gave them, and `-i <key fingerprint>` after `ssh` when you use `key`), or a grant with a matching command pattern covers it; the reason is shown. `key` names an SSH-key item of the vault: sesa then offers only that key to the server through a one-shot agent that the approval covers (the private key never leaves sesa). Without `key` the user's own ssh-agent is used if the user allows it ([ssh_exec] local_agent); the approval then says so. Secrets for the REMOTE command are passed with the usual `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments: the values reach the remote command as environment variables over ssh's stdin (never in a command line or in the local environment; the remote needs a POSIX sh and `base64 -d`). `files`/templates and `capture` are not supported. Standard input is not available to the command (it gets /dev/null); there is no terminal (no interactive sessions, no `ssh -t`). The output is masked like run_with_secrets and may be restricted by the approval (masked, exit code only, success/failure only). If access is pending or denied, tell the user and wait; do not try other ways to reach the host.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "Destination: host name or alias as in the user's ssh config (optionally user@host). Must not start with `-`."},
+                    "command": {"type": "string", "description": "The command to run on the remote host (interpreted by the remote login shell; with secrets: by `sh -c`). Pass the exact command; the approval may be bound to it."},
+                    "user": {"type": "string", "description": "Remote user (default: from the ssh config)."},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
+                    "key": {"type": "string", "description": "SSH-key item of the vault (name, UUID or vw:// reference) to authenticate with. Omit to use the user's own ssh-agent."},
+                    "grant": {"type": "string", "description": "grant_id of an earlier result: its secrets are passed to the remote command; for a command grant (pattern like `ssh web1 systemctl status *`) it approves this command."},
+                    "grants": {"type": "array", "items": {"type": "string"}, "description": "Several grant_ids for ONE command."},
+                    "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}, "secret": {"type": "string"}, "mapping": {"type": "string"}}, "required": ["mapping"], "additionalProperties": false}, "description": "Items whose fields the remote command gets as environment variables: [{item, mapping}]."},
+                    "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
+                    "item": {"type": "string", "description": "Item name, UUID, vw:// reference or secret:<secret_id> whose fields the remote command needs."},
+                    "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` then names the environment variable (default SECRET)."},
+                    "mapping": {"type": "string", "description": "Environment mapping for the remote command, e.g. DB_PASS=password."},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: environment variable names the remote command needs; the user picks the item."},
+                    "hint": {"type": "string", "description": "Item-less request: what the item is about."},
+                    "reason": {"type": "string", "description": "Why the command must run on that host; shown to the approver."},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
+                },
+                "required": ["host", "command", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
         }
     ])
 }
@@ -387,6 +416,30 @@ struct RunArgs {
     /// `NAME=selector` pairs delivered as FILES (`{{file:NAME}}`, env var NAME = path).
     file_mapping: Option<String>,
     file_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshArgs {
+    host: String,
+    command: String,
+    user: Option<String>,
+    port: Option<u16>,
+    key: Option<String>,
+    #[serde(alias = "grant_id")]
+    grant: Option<String>,
+    #[serde(default)]
+    grants: Vec<String>,
+    #[serde(default)]
+    items: Vec<ItemArg>,
+    profile: Option<String>,
+    item: Option<String>,
+    secret: Option<String>,
+    mapping: Option<String>,
+    targets: Option<Vec<String>>,
+    hint: Option<String>,
+    reason: String,
+    timeout_secs: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -753,6 +806,7 @@ impl State {
                 note,
             },
         };
+        let workdir = det.workdir.clone();
         let (root, key) = match &ident {
             Identity::Paired { root, key_file, .. } => (root.clone(), Some(key_file.clone())),
             Identity::Unpaired { root, .. } => (root.clone(), None),
@@ -766,9 +820,10 @@ impl State {
             changed
         };
         if changed {
-            // The daemon sees the project as the caller's cwd.
-            if let Err(e) = std::env::set_current_dir(&root) {
-                tracing::warn!("cannot enter project directory {}: {e}", root.display());
+            // The daemon sees the project (or the worktree inside it) as the caller's cwd;
+            // commands run there.
+            if let Err(e) = std::env::set_current_dir(&workdir) {
+                tracing::warn!("cannot enter project directory {}: {e}", workdir.display());
             }
             *self.client.lock().await = None;
         }
@@ -1012,6 +1067,7 @@ impl State {
                     | "list_items"
                     | "request_access"
                     | "run_with_secrets"
+                    | "ssh_exec"
                     | "create_secret"
                     | "share_via_send"
                     | "verify_secret"
@@ -1050,6 +1106,10 @@ impl State {
             },
             "run_with_secrets" => match serde_json::from_value::<RunArgs>(args) {
                 Ok(a) => self.run(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "ssh_exec" => match serde_json::from_value::<SshArgs>(args) {
+                Ok(a) => self.ssh_exec(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             _ => return None,
@@ -1710,6 +1770,45 @@ impl State {
     }
 
     async fn run(&self, a: RunArgs) -> ToolOut {
+        self.run_inner(a, None).await
+    }
+
+    /// `ssh_exec` (ADR 0038): the same machinery as `run_with_secrets`, with the remote command
+    /// as `command` and the ssh target.
+    async fn ssh_exec(&self, a: SshArgs) -> ToolOut {
+        let target = sesa_client::ssh_exec::SshTarget {
+            host: a.host,
+            user: a.user,
+            port: a.port,
+            key: a.key,
+        };
+        let run = RunArgs {
+            grant: a.grant,
+            grants: a.grants,
+            items: a.items,
+            files: Vec::new(),
+            capture: Vec::new(),
+            profile: a.profile,
+            item: a.item,
+            secret: a.secret,
+            mapping: a.mapping,
+            targets: a.targets,
+            hint: a.hint,
+            command: a.command,
+            cwd: None,
+            reason: a.reason,
+            timeout_secs: a.timeout_secs,
+            file_mapping: None,
+            file_mode: None,
+        };
+        self.run_inner(run, Some(target)).await
+    }
+
+    async fn run_inner(
+        &self,
+        a: RunArgs,
+        ssh: Option<sesa_client::ssh_exec::SshTarget>,
+    ) -> ToolOut {
         if a.command.trim().is_empty() {
             return ToolOut::err("`command` must not be empty");
         }
@@ -1717,6 +1816,13 @@ impl State {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if ssh.is_none()
+            && c.ssh_exec_settings().refuse_in_run
+            && let Some(p) =
+                sesa_client::ssh_exec::refused_program(&ExecCommand::Shell(a.command.clone()))
+        {
+            return ToolOut::err(sesa_client::ssh_exec::refusal_message(p));
+        }
         let (timeout_secs, timeout_note) = match resolve_timeout(a.timeout_secs, self.limits()) {
             Ok(t) => t,
             Err(m) => return ToolOut::err(m),
@@ -1737,7 +1843,8 @@ impl State {
             .or_else(|| a.secret.clone())
             .filter(|_| a.items.is_empty() && a.grants.is_empty());
         let reason_text = a.reason.clone();
-        if !capture_only && (single || (a.grants.is_empty() && a.items.is_empty())) {
+        let no_secrets = ssh.is_some() && !single && a.grants.is_empty() && a.items.is_empty();
+        if !capture_only && !no_secrets && (single || (a.grants.is_empty() && a.items.is_empty())) {
             let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
             match self.target(
                 a.grant.as_deref(),
@@ -1794,8 +1901,9 @@ impl State {
                 purpose: c.spec.purpose.clone().unwrap_or_default(),
             });
         }
+        let remote_command = a.command.clone();
         let command = ExecCommand::Shell(a.command);
-        let mut spec = if capture_only {
+        let mut spec = if capture_only || no_secrets {
             ExecSpec::capture_only(a.reason, command)
         } else if targets.len() == 1 {
             match targets.remove(0) {
@@ -1872,7 +1980,11 @@ impl State {
         spec.capture_secrets = captures;
         spec.timeout = Some(Duration::from_secs(timeout_secs));
         spec.max_output = DEFAULT_MAX_OUTPUT;
-        match run_with_secrets(&c, spec).await {
+        let res = match ssh {
+            Some(t) => sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command).await,
+            None => run_with_secrets(&c, spec).await,
+        };
+        match res {
             Ok(ExecResult::Ran(o)) => {
                 for g in &o.grants {
                     self.record_use(&c, g.grant_id).await;

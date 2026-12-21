@@ -335,6 +335,97 @@ async fn model_findings_arrive_after_the_request_and_never_leak_values() {
         .await;
 }
 
+/// Minimal SOCKS5 proxy (no auth, CONNECT only): records the requested destination and connects
+/// every request to `target`, so a `socks5h` destination name needs no DNS.
+async fn mock_socks5(target: std::net::SocketAddr) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let rec = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            let rec = rec.clone();
+            tokio::spawn(async move {
+                let mut b = [0u8; 2];
+                s.read_exact(&mut b).await.unwrap();
+                let mut methods = vec![0u8; b[1] as usize];
+                s.read_exact(&mut methods).await.unwrap();
+                assert_eq!(b[0], 5);
+                s.write_all(&[5, 0]).await.unwrap();
+                let mut head = [0u8; 4];
+                s.read_exact(&mut head).await.unwrap();
+                assert_eq!(&head[..3], &[5, 1, 0], "CONNECT");
+                let dest = match head[3] {
+                    1 => {
+                        let mut a = [0u8; 4];
+                        s.read_exact(&mut a).await.unwrap();
+                        std::net::Ipv4Addr::from(a).to_string()
+                    }
+                    3 => {
+                        let mut n = [0u8; 1];
+                        s.read_exact(&mut n).await.unwrap();
+                        let mut d = vec![0u8; n[0] as usize];
+                        s.read_exact(&mut d).await.unwrap();
+                        String::from_utf8(d).unwrap()
+                    }
+                    t => panic!("address type {t}"),
+                };
+                let mut p = [0u8; 2];
+                s.read_exact(&mut p).await.unwrap();
+                rec.lock()
+                    .unwrap()
+                    .push(format!("{dest}:{}", u16::from_be_bytes(p)));
+                let mut up = tokio::net::TcpStream::connect(target).await.unwrap();
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut s, &mut up).await;
+            });
+        }
+    });
+    (format!("socks5h://127.0.0.1:{port}"), seen)
+}
+
+#[tokio::test]
+async fn model_review_goes_through_the_socks5_proxy() {
+    let m = mock_llm(200, HIGH, Duration::ZERO, false).await;
+    let target: std::net::SocketAddr = m
+        .endpoint
+        .trim_start_matches("http://")
+        .trim_end_matches("/v1")
+        .parse()
+        .unwrap();
+    let (proxy, seen) = mock_socks5(target).await;
+    // a name only the proxy can resolve: the request must not try DNS or a direct connection
+    let endpoint = format!("http://llm.sesa-test.invalid:{}/v1", target.port());
+    let h = H::start(
+        &llm_config(&endpoint, &format!("proxy = \"{proxy}\"")),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let p = submit(&mut agent, &mut ap, "r", "psql -c 'select 1'").await;
+    let Event::ApprovalUpdated { pending } = ap.event_where(is_updated).await else {
+        panic!()
+    };
+    assert_eq!(pending.id, p.id);
+    assert!(
+        pending
+            .findings
+            .iter()
+            .any(|f| f.source == ReviewSource::Llm && f.code == "reason_mismatch"),
+        "{:?}",
+        pending.findings
+    );
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        [format!("llm.sesa-test.invalid:{}", target.port())]
+    );
+    assert_eq!(m.bodies.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn model_that_rejects_json_mode_is_asked_once_more_without_it() {
     let m = mock_llm(200, r#"{"findings":[]}"#, Duration::ZERO, true).await;

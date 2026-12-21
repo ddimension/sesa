@@ -501,6 +501,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             relay_trust: Some(trust.unwrap_or(sesa_core::model::RelayTrust::Personal)),
             relay_trust_legacy: trust.is_none(),
             mcp_exec: None,
+            ssh_exec: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -574,6 +575,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             relay_trust: None,
             relay_trust_legacy: false,
             mcp_exec: None,
+            ssh_exec: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -609,6 +611,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             relay_trust: None,
             relay_trust_legacy: false,
             mcp_exec: None,
+            ssh_exec: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -718,6 +721,13 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
             sesa_ipc::proto::McpExecLimits {
                 default_secs,
                 max_secs,
+            }
+        }),
+        ssh_exec: Some({
+            let c = inner.cfg();
+            sesa_ipc::proto::SshExecSettings {
+                local_agent: c.ssh_exec.local_agent,
+                refuse_in_run: c.ssh_exec.refuse_in_run,
             }
         }),
     });
@@ -895,6 +905,9 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::ListGrants
                 | Request::CreateSecret { .. }
                 | Request::CaptureCommand { .. }
+                | Request::SshExecAgentOpen { .. }
+                | Request::SshExecAgentClose { .. }
+                | Request::SshExecDone { .. }
                 | Request::ShareViaSend { .. }
                 | Request::VerifySecret { .. }
                 | Request::ListSecrets

@@ -550,10 +550,18 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             cwd,
             captures,
             reason,
+            context,
             ..
         } => {
-            o.push_str("Request:  run a command OUTSIDE the agent's sandbox and store its output as new secrets (no secret is injected)\n");
+            if captures.is_empty() {
+                o.push_str("Request:  run a command OUTSIDE the agent's sandbox (no secret is injected, nothing is stored)\n");
+            } else {
+                o.push_str("Request:  run a command OUTSIDE the agent's sandbox and store its output as new secrets (no secret is injected)\n");
+            }
             o.push_str(&format!("Command:  {}\n", clean(command)));
+            if let Some(c) = context {
+                o.push_str(&format!("Context:  {}\n", clean(c)));
+            }
             o.push_str(&format!(
                 "Run in:   {}\n",
                 clean(
@@ -597,6 +605,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             outside_scope,
             verify,
             confirm_use,
+            context,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -659,6 +668,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             match command {
                 Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
                 None => o.push_str("Command:  (not given)\n"),
+            }
+            if let Some(c) = context {
+                o.push_str(&format!("Context:  {}\n", clean(c)));
             }
             o.push_str(&renders_line(renders));
             o.push_str(&format!("Why:      {}\n", why_text(*why)));
@@ -805,6 +817,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             mode,
             command,
             renders,
+            context,
             ..
         } => {
             o.push_str(&format!(
@@ -853,6 +866,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             match command {
                 Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
                 None => o.push_str("Command:  (not given)\n"),
+            }
+            if let Some(c) = context {
+                o.push_str(&format!("Context:  {}\n", clean(c)));
             }
             o.push_str(&renders_line(renders));
             if !pick_targets.is_empty() {
@@ -1928,6 +1944,7 @@ mod tests {
                 outside_scope: false,
                 verify: None,
                 confirm_use: None,
+                context: None,
             },
             findings: Vec::new(),
             review_state: Default::default(),

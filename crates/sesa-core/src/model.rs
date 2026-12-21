@@ -773,6 +773,10 @@ pub enum AuditKind {
     /// The local model review of a request finished (ADR 0037, R2; detail: `review_llm=<codes>`
     /// or `review_llm=failed:<reason>`, never messages or the prompt).
     ReviewLlm,
+    /// An `ssh_exec` run ended, or its one-shot ssh-agent signed (ADR 0038; detail: host,
+    /// resolved hostname/port/user, key fingerprint or `local-agent`, command, exit code,
+    /// duration; never output or values).
+    SshExec,
 }
 
 /// Audit log entry. Never contains secret values.

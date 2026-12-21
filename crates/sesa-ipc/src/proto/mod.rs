@@ -296,6 +296,28 @@ pub struct ServerHello {
     /// daemons and for other clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_exec: Option<McpExecLimits>,
+    /// `[ssh_exec]` settings (ADR 0038); absent from older daemons (clients assume the
+    /// defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_exec: Option<SshExecSettings>,
+}
+
+/// `[ssh_exec]` as the daemon applies it, sent with the hello.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshExecSettings {
+    /// `ssh` may use the caller's own ssh-agent when no vault key is given.
+    pub local_agent: bool,
+    /// `run_with_secrets` / `sesa run` refuse ssh, scp, sftp and sshpass.
+    pub refuse_in_run: bool,
+}
+
+impl Default for SshExecSettings {
+    fn default() -> Self {
+        Self {
+            local_agent: true,
+            refuse_in_run: true,
+        }
+    }
 }
 
 /// Effective `[mcp]` timeouts of `run_with_secrets` in seconds (`default_secs` <= `max_secs`).
@@ -1343,6 +1365,10 @@ pub enum PendingKind {
         /// Set for compare-only requests (`mode` is `verify`, ADR 0019).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         verify: Option<Box<VerifyInfo>>,
+        /// sesa-supplied line for the approver, e.g. the key of an `ssh_exec` (ADR 0038);
+        /// never agent text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
         /// Set when a live grant covers the request but the item policy or the grant asks for
         /// a fresh confirmation of this use (I1): only "allow once" or "deny" apply, no
         /// duration, no new grant.
@@ -1411,6 +1437,9 @@ pub enum PendingKind {
         /// True when `pick_targets` is not empty.
         #[serde(default)]
         needs_item_pick: bool,
+        /// sesa-supplied line for the approver (see `Access`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     /// A capture-only command wants to run outside the agent's sandbox (no secret injected).
     /// Decision: approve once (`duration` once) or remember (`duration` + `command_pattern`
@@ -1423,6 +1452,10 @@ pub enum PendingKind {
         #[serde(default)]
         captures: Vec<String>,
         reason: String,
+        /// One line of sesa-supplied context for the approver (`ssh_exec`: the key that
+        /// authenticates, ADR 0038); never agent text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     /// An agent wants to share a secret with a third party through a Bitwarden Send (ADR 0015).
     /// Always needs a fresh decision (never covered by a grant). The decision carries
@@ -2030,6 +2063,45 @@ pub enum Request {
         reason: String,
         wait: bool,
     },
+    /// `ssh_exec` announces its key (ADR 0038). Sent BEFORE the approval of the command
+    /// (`ssh <host> <command>`, a granted `access` or approved `capture_command`) so that the
+    /// daemon can show the key to the approver. With a vault `key` it opens a one-shot ssh-agent
+    /// socket that lists only that key and signs only after that approval; without a key the
+    /// call only records "local ssh-agent" for the approval text. Answered with
+    /// `ssh_exec_agent`. Vault keys are not available through a relay.
+    SshExecAgentOpen {
+        /// Reference of the SSH-key item; `None` = the caller's own ssh-agent.
+        #[serde(default)]
+        key: Option<String>,
+        /// The approved command string (`ssh <host> <command>`).
+        command: String,
+        /// Destination as resolved with `ssh -G` (display and audit only).
+        #[serde(default)]
+        hostname: Option<String>,
+        #[serde(default)]
+        port: Option<u16>,
+        #[serde(default)]
+        user: Option<String>,
+    },
+    /// Closes a one-shot agent early (it also ends with the connection and after its lifetime).
+    SshExecAgentClose {
+        id: String,
+    },
+    /// Reports the end of an `ssh_exec` run for the audit log (no output, no values).
+    SshExecDone {
+        /// The approved command string.
+        command: String,
+        #[serde(default)]
+        hostname: Option<String>,
+        #[serde(default)]
+        port: Option<u16>,
+        #[serde(default)]
+        user: Option<String>,
+        /// Key fingerprint, or `local-agent` / `none`.
+        key: String,
+        exit_code: i32,
+        duration_ms: u64,
+    },
     /// Share a secret with a third party through a Bitwarden Send (P2.12, ADR 0015). Always
     /// needs a fresh approval (the value leaves the machine). `fields` are selectors
     /// (`password`, `field:token`, ...) or `attachment` is an attachment name; exactly one of
@@ -2403,6 +2475,9 @@ impl Request {
             Self::PairWait { .. } => "pair_wait",
             Self::CreateSecret { .. } => "create_secret",
             Self::CaptureCommand { .. } => "capture_command",
+            Self::SshExecAgentOpen { .. } => "ssh_exec_agent_open",
+            Self::SshExecAgentClose { .. } => "ssh_exec_agent_close",
+            Self::SshExecDone { .. } => "ssh_exec_done",
             Self::ShareViaSend { .. } => "share_via_send",
             Self::VerifySecret { .. } => "verify_secret",
             Self::DecideSend { .. } => "decide_send",
@@ -2473,6 +2548,9 @@ impl Request {
                 | Self::ListGrants
                 | Self::CreateSecret { .. }
                 | Self::CaptureCommand { .. }
+                | Self::SshExecAgentOpen { .. }
+                | Self::SshExecAgentClose { .. }
+                | Self::SshExecDone { .. }
                 | Self::ShareViaSend { .. }
                 | Self::VerifySecret { .. }
                 | Self::ListSecrets
@@ -2846,6 +2924,26 @@ pub enum Response {
     ScopeCatalog {
         accounts: Vec<CatalogAccount>,
     },
+    /// Answer of `ssh_exec_agent_open`: the one-shot agent socket (`IdentityAgent`).
+    SshExecAgent {
+        id: String,
+        /// Socket for `IdentityAgent`; `None` when no key was asked for.
+        #[serde(default)]
+        socket: Option<PathBuf>,
+        #[serde(default)]
+        fingerprint: Option<String>,
+        #[serde(default)]
+        key_name: Option<String>,
+        /// OpenSSH public key line of the key (for `IdentityFile`: ssh then picks exactly this
+        /// key from the agent).
+        #[serde(default)]
+        public_key: Option<String>,
+        /// The command string the approval must name: with a vault key the daemon inserts
+        /// `-i <fingerprint>` after `ssh`, so a grant for one key (or for the local ssh-agent)
+        /// never covers another key. `None` from daemons that do not rewrite it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
     /// Answer of `ssh_agent_info`.
     SshAgentInfo {
         enabled: bool,
@@ -2931,6 +3029,7 @@ impl Response {
             Self::Placements { .. } => "placements",
             Self::SearchResults { .. } => "search_results",
             Self::SshAgentInfo { .. } => "ssh_agent_info",
+            Self::SshExecAgent { .. } => "ssh_exec_agent",
             Self::ScopeCatalog { .. } => "scope_catalog",
             Self::ScopePreview { .. } => "scope_preview",
             Self::ScopeResolved { .. } => "scope_resolved",

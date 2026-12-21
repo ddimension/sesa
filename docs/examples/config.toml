@@ -62,6 +62,7 @@ endpoint = "http://127.0.0.1:11434/v1"   # POST <endpoint>/chat/completions (Oll
 # model = "qwen2.5:7b"                    # required when enabled
 timeout = "20s"                           # 1s..120s; the request is shown without waiting
 # api_key_file = "/home/me/.config/sesa/llm-key"   # bearer token, mode 0600/0400, owned by you
+# proxy = "socks5h://127.0.0.1:1080"      # optional SOCKS5 proxy (socks5h: the proxy resolves the endpoint name); no environment proxies
 auto_deny = "off"                         # "off" | "high": deny a request automatically when any finding is high
 
 [lock]
@@ -82,7 +83,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # makes one of the settings below WEAKER (marked "guarded") is held on reload until an approver
 # confirms it in the GUI or with `sesa config accept`; stricter values apply at once. The first
 # start accepts the file as it is. Guarded: all keys of [policy], [approver], [quick_unlock],
-# [lock], [send], [ssh_agent], [credential_helpers], [limits], `[mcp] max_exec_timeout`, [ssh_forward], [relay], [paths],
+# [lock], [send], [ssh_agent], [ssh_exec], [credential_helpers], [limits], `[mcp] max_exec_timeout`, [ssh_forward], [relay], [paths],
 # `[mirror] enabled`, `[review] rules`, `device_login_timeout_secs`, `[inbox] account`, and the url/sso of existing
 # [[instance]] and the instance/email/auth/unlock/quick_unlock of existing [[account]] entries.
 #
@@ -112,6 +113,14 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # expose = "granted"            # "granted" | "all_in_scope" | "list"
 # keys = ["deploy key"]         # item references, only with expose = "list"
 # known_hosts = ["/home/me/.ssh/known_hosts"]   # default: ~/.ssh/known_hosts, /etc/ssh/ssh_known_hosts
+
+# ssh_exec / sesa ssh (ADR 0038, X1). Both settings are guarded: local_agent false -> true and
+# refuse_in_run true -> false are weakening changes. (X2 adds inventory_account.)
+# [ssh_exec]
+# local_agent = true            # without a vault key (`key`), ssh may use the caller's own ssh-agent
+#                               # (SSH_AUTH_SOCK); the key use is then not approved by sesa
+# refuse_in_run = true          # run_with_secrets / `sesa run` refuse ssh, scp and sftp and point to
+#                               # ssh_exec; `sshpass -e` (password logins) stays allowed until X3
 
 # device_login_timeout_secs = 300   # how long "login with device" waits for the approval
 

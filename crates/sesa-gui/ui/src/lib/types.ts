@@ -164,6 +164,8 @@ export interface CaptureCommandKind {
   /** Names of the secrets the run stores (no values). */
   captures: string[];
   reason: string;
+  /** One line supplied by sesa (ssh_exec: the key), never agent text (ADR 0038). */
+  context?: string | null;
 }
 
 export type SendDeliver = 'agent' | 'approver';
@@ -317,6 +319,8 @@ export type PendingKind =
       verify?: VerifyInfo | null;
       /** Light confirmation: a live grant covers the request but this use needs a fresh confirmation. */
       confirm_use?: ConfirmUse | null;
+      /** One line supplied by sesa (ssh_exec: the key), never agent text (ADR 0038). */
+      context?: string | null;
     }
   | PickItemKind
   | MultiKind
@@ -426,6 +430,8 @@ export interface MultiKind {
   command: string | null;
   renders?: string[];
   needs_item_pick?: boolean;
+  /** One line supplied by sesa (ssh_exec: the key), never agent text (ADR 0038). */
+  context?: string | null;
 }
 
 /** One item of a decision on an item-less request with several targets (P2.6c). */
@@ -545,7 +551,8 @@ export type AuditKind =
   | 'config_change_held'
   | 'config_change_accepted'
   | 'config_change_rejected'
-  | 'review_llm';
+  | 'review_llm'
+  | 'ssh_exec';
 
 export interface AuditEvent {
   timestamp: string;

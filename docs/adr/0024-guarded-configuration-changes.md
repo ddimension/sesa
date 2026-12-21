@@ -28,7 +28,7 @@ Every process of the user can edit `~/.config/sesa/config.toml` and send SIGHUP 
 | `[quick_unlock]` | `enabled` false to true; `method` any change; `lifetime_secs`, `max_pin_attempts` higher; per account: `quick_unlock` (resolved with the global switch) false to true, `unlock` gains a method |
 | `[lock]` | `on_screen_lock`, `on_sleep` true to false; `idle_lock_secs` longer or `0` (disabled) |
 | `[mirror]` | `enabled` true to false |
-| `[review]` | `rules` true to false; `llm.enabled` true to false, `llm.auto_deny` high to off, `llm.endpoint` / `llm.api_key_file` changed while enabled or when enabling with a non-loopback endpoint (ADR 0037) |
+| `[review]` | `rules` true to false; `llm.enabled` true to false, `llm.auto_deny` high to off, `llm.endpoint` / `llm.api_key_file` / `llm.proxy` changed while enabled or when enabling with a non-loopback endpoint or a proxy (ADR 0037) |
 | `[send]` | `allowed` false to true; `max_expiry`, `max_access_count` higher; `url_to_agent` false to true |
 | `[ssh_agent]` | `enabled` false to true; `socket` any change; `expose` broader (`granted` < `list` < `all_in_scope`); `keys`, `known_hosts` gain entries |
 | `[credential_helpers]` | `store` refuse to inbox; `list` empty to granted; `allow_http` false to true; `docker`/`git` entries gained |

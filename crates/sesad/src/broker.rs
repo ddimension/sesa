@@ -678,6 +678,9 @@ impl Inner {
                 outside_scope: ctx.outside_scope,
                 verify: ctx.verify.as_ref().map(|v| Box::new(v.info(why))),
                 confirm_use: ctx.confirm.clone(),
+                context: self
+                    .ssh
+                    .exec_context(ctx.req.agent_id, ctx.req.command.as_deref()),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -766,6 +769,7 @@ impl Inner {
                 cwd: a.cwd.clone(),
                 captures: a.captures.clone(),
                 reason: a.reason.clone(),
+                context: self.ssh.exec_context(agent_id, Some(&a.command)),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -1020,6 +1024,7 @@ impl Inner {
                 mode: ctx.mode,
                 command: ctx.command.clone(),
                 renders: ctx.renders.clone(),
+                context: self.ssh.exec_context(ctx.agent_id, ctx.command.as_deref()),
             },
             findings: findings.clone(),
             review_state: llm_state,

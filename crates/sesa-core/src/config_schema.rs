@@ -195,6 +195,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "The ssh-agent served by the daemon. Every signature needs an approval.",
     },
     SectionInfo {
+        id: "ssh_exec",
+        title: "SSH for agents",
+        help: "ssh_exec / sesa ssh: remote commands that agents run through sesa (the command is approved as `ssh <host> <command>`).",
+    },
+    SectionInfo {
         id: "vault_api",
         title: "Vault API",
         help: "Read-only, Vault-compatible API for tools such as Terraform. Every read needs an approval or a grant.",
@@ -785,6 +790,12 @@ const DEFS: &[Def] = &[
     )
     .null("no token"),
     def(
+        "review.llm.proxy",
+        k_text,
+        "Optional SOCKS5 proxy for the endpoint: socks5://host:port, or socks5h://host:port to resolve the endpoint name at the proxy.",
+    )
+    .null("direct"),
+    def(
         "review.llm.auto_deny",
         k_auto_deny,
         "off: findings are advisory only; high: deny a request automatically when any finding is high.",
@@ -893,6 +904,17 @@ const DEFS: &[Def] = &[
         "known_hosts files used to name the destination host of a signature request (read only).",
     )
     .host(),
+    // ssh_exec
+    def(
+        "ssh_exec.local_agent",
+        k_bool,
+        "Without a vault key, let ssh use the caller's own ssh-agent (SSH_AUTH_SOCK). The key use is then not approved by sesa.",
+    ),
+    def(
+        "ssh_exec.refuse_in_run",
+        k_bool,
+        "Refuse ssh, scp, sftp and sshpass in run_with_secrets / sesa run and point to ssh_exec (false keeps sshpass -e working there).",
+    ),
     // vault api
     def(
         "vault_api.enabled",
@@ -1434,6 +1456,10 @@ pub fn example_value(s: &SettingSchema) -> Value {
     if s.key == "mcp.max_exec_timeout" {
         // must stay above the default of `mcp.default_exec_timeout` (cross field rule)
         return Value::String("1h".to_owned());
+    }
+    if s.key == "review.llm.proxy" {
+        // only SOCKS5 URLs are valid
+        return Value::String("socks5h://127.0.0.1:1080".to_owned());
     }
     match &s.kind {
         SettingKind::Bool => Value::Bool(!s.default.as_bool().unwrap_or(false)),

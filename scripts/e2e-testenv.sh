@@ -373,6 +373,11 @@ expose = "list"
 keys = ["testenv-ssh-key"]
 known_hosts = ["$W/known_hosts"]
 
+# ssh_exec (ADR 0038): some sections run plain `ssh` through `sesa run` (ssh-agent, relay
+# checks), which is refused by default; `sshpass -e` would be allowed anyway.
+[ssh_exec]
+refuse_in_run = false
+
 # Vault-compatible API (H4a, ADR 0026): Unix socket next to the daemon socket.
 [vault_api]
 enabled = true

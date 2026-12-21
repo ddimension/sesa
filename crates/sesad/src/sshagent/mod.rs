@@ -8,6 +8,7 @@
 
 pub mod keys;
 pub mod known_hosts;
+mod oneshot;
 pub mod wire;
 
 use std::collections::HashMap;
@@ -82,6 +83,8 @@ pub struct SshState {
     cache: Mutex<HashMap<(AccountId, Uuid), CachedKey>>,
     notices: Mutex<HashMap<AccountId, Instant>>,
     pub(crate) pseudo: tokio::sync::Mutex<()>,
+    /// Announced `ssh_exec` executions and their one-shot sockets (ADR 0038).
+    exec: Mutex<oneshot::ExecState>,
 }
 
 impl SshState {

@@ -627,6 +627,10 @@
             {/if}
             <dt>Command</dt>
             <dd class="mono box">{access.command ? clean(access.command) : '(not given)'}</dd>
+            {#if access.context}
+              <dt>Key</dt>
+              <dd class="box">{clean(access.context)}</dd>
+            {/if}
             {#if access.grant}
               <dt>Grant</dt>
               <dd class="mono">{access.grant}</dd>
@@ -638,6 +642,10 @@
             <dd class="box">{clean((pick ?? multi)?.reason)}</dd>
             <dt>Command</dt>
             <dd class="mono box">{req?.command ? clean(req.command) : '(not given)'}</dd>
+            {#if multi?.context}
+              <dt>Key</dt>
+              <dd class="box">{clean(multi.context)}</dd>
+            {/if}
             {#if multi?.hint ?? pick?.hint}
               <dt>Hint</dt>
               <dd>{clean(multi?.hint ?? pick?.hint)}</dd>
@@ -651,12 +659,18 @@
             <dd class="mono box">{clean(capture.cwd ?? current.caller.cwd ?? 'unknown')}</dd>
             <dt>Command</dt>
             <dd class="mono box">{clean(capture.command)}</dd>
-            <dt>Captures</dt>
-            <dd class="mono box">{capture.captures.length === 0 ? '(none named)' : capture.captures.map(clean).join(', ')}</dd>
+            {#if capture.context}
+              <dt>Key</dt>
+              <dd class="box">{clean(capture.context)}</dd>
+            {/if}
+            {#if capture.captures.length > 0}
+              <dt>Captures</dt>
+              <dd class="mono box">{capture.captures.map(clean).join(', ')}</dd>
+            {/if}
             <dt>Reason</dt>
             <dd class="box">{clean(capture.reason)}</dd>
             <dd class="span notice" role="note">
-              <strong>Runs outside the agent's sandbox.</strong> No secrets are injected; the output values are captured into the inbox. Approving this never grants access to any vault item.
+              <strong>Runs outside the agent's sandbox.</strong> No secrets are injected;{capture.captures.length > 0 ? ' the output values are captured into the inbox.' : ' nothing is stored.'} Approving this never grants access to any vault item.
             </dd>
           {:else if current.kind.type === 'pairing'}
             {#if current.kind.project}

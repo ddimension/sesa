@@ -494,6 +494,9 @@ pub struct ReviewLlmConfig {
     pub timeout: String,
     /// File with a bearer token (mode 0600 or 0400, owned by the user), read at use time.
     pub api_key_file: Option<PathBuf>,
+    /// Optional SOCKS5 proxy for the endpoint (`socks5://host:port`, `socks5h://host:port` to
+    /// resolve the endpoint name at the proxy); environment proxies are never used.
+    pub proxy: Option<String>,
     /// `high`: deny a request automatically when any finding has severity high.
     pub auto_deny: ReviewAutoDeny,
 }
@@ -506,6 +509,7 @@ impl Default for ReviewLlmConfig {
             model: None,
             timeout: "20s".into(),
             api_key_file: None,
+            proxy: None,
             auto_deny: ReviewAutoDeny::Off,
         }
     }
@@ -533,6 +537,33 @@ impl ReviewLlmConfig {
             ));
         }
         Ok(u)
+    }
+
+    /// The parsed `proxy` (`socks5` or `socks5h`, host and port, nothing else), if set.
+    pub fn proxy_url(&self) -> Result<Option<url::Url>, ConfigError> {
+        let Some(p) = self
+            .proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let bad = || {
+            ConfigError::BadReview(
+                "llm.proxy must be socks5://host:port or socks5h://host:port".into(),
+            )
+        };
+        let u = url::Url::parse(p).map_err(|_| bad())?;
+        let plain = matches!(u.path(), "" | "/") && u.query().is_none() && u.fragment().is_none();
+        if !matches!(u.scheme(), "socks5" | "socks5h")
+            || u.host_str().is_none_or(str::is_empty)
+            || u.port().is_none()
+            || !plain
+        {
+            return Err(bad());
+        }
+        Ok(Some(u))
     }
 
     /// The endpoint host is this machine (`localhost`, 127.0.0.0/8, `::1`). An unparsable
@@ -567,6 +598,7 @@ impl ReviewLlmConfig {
 
     fn validate(&self) -> Result<(), ConfigError> {
         self.timeout_secs()?;
+        self.proxy_url()?;
         if self.api_key_file.as_ref().is_some_and(|p| !p.is_absolute()) {
             return Err(ConfigError::BadReview(
                 "llm.api_key_file must be an absolute path".into(),
@@ -852,6 +884,27 @@ impl Default for SshAgentConfig {
             expose: SshExpose::Granted,
             keys: Vec::new(),
             known_hosts: Vec::new(),
+        }
+    }
+}
+
+/// `ssh_exec` / `sesa ssh` (ADR 0038).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SshExecConfig {
+    /// Without a vault key, `ssh` may use the caller's own ssh-agent (`SSH_AUTH_SOCK`); the key
+    /// use is then not approved by sesa, only the command. `false`: such a call fails.
+    pub local_agent: bool,
+    /// `run_with_secrets` and `sesa run` refuse `ssh`, `scp`, `sftp` and `sshpass` commands and
+    /// point to `ssh_exec` / `sesa ssh`. `false` restores the old behaviour (`sshpass -e`).
+    pub refuse_in_run: bool,
+}
+
+impl Default for SshExecConfig {
+    fn default() -> Self {
+        Self {
+            local_agent: true,
+            refuse_in_run: true,
         }
     }
 }
@@ -1553,6 +1606,8 @@ pub struct Config {
     /// `run_with_secrets` limits of the MCP server.
     pub mcp: McpConfig,
     pub ssh_agent: SshAgentConfig,
+    /// `ssh_exec` / `sesa ssh` (ADR 0038).
+    pub ssh_exec: SshExecConfig,
     /// Vault-compatible read-only API (ADR 0026).
     pub vault_api: VaultApiConfig,
     /// OIDC workload identity: trusted issuers and the grant limit of workload agents (ADR 0029).
@@ -1593,6 +1648,7 @@ impl Default for Config {
             approver: ApproverConfig::default(),
             mcp: McpConfig::default(),
             ssh_agent: SshAgentConfig::default(),
+            ssh_exec: SshExecConfig::default(),
             vault_api: VaultApiConfig::default(),
             oidc: crate::oidc::OidcConfig::default(),
             credential_helpers: CredentialHelpersConfig::default(),
@@ -2095,6 +2151,33 @@ url = "http://b.example"
         assert!(!remote("https://llm.example/v1"));
         assert!(remote("http://llm.example/v1"));
         assert!(remote("http://10.0.0.5:8000/v1"));
+    }
+
+    #[test]
+    fn review_llm_proxy() {
+        let p = |v: &str| {
+            ReviewLlmConfig {
+                proxy: Some(v.into()),
+                ..Default::default()
+            }
+            .proxy_url()
+            .map(|u| u.map(|u| u.to_string()))
+        };
+        assert_eq!(p("").unwrap(), None);
+        assert!(p("socks5://127.0.0.1:1080").unwrap().is_some());
+        assert!(p("socks5h://proxy.example:1080").unwrap().is_some());
+        assert!(p("socks5://user:pw@proxy.example:1080").unwrap().is_some());
+        for bad in [
+            "http://proxy:8080",
+            "socks4://proxy:1080",
+            "socks5://proxy",
+            "socks5://proxy:1080/x",
+            "proxy:1080",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        assert!(Config::from_toml_str("[review.llm]\nproxy = \"socks5h://p:1080\"\n").is_ok());
+        assert!(Config::from_toml_str("[review.llm]\nproxy = \"http://p:1080\"\n").is_err());
     }
 
     #[test]

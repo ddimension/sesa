@@ -4,6 +4,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-21
+
+### Added
+- `ssh_exec` (MCP) and `sesa ssh` ([ADR 0038](docs/adr/0038-ssh-tools-for-agents.md), package X1): remote commands through the system `ssh`, approved as `ssh <host> <command>` (with a vault key `ssh -i <fingerprint> <host> <command>`, so a grant never covers another key) with the usual grants, command patterns, output modes and masking. sesa builds the ssh command line (no agent-supplied options, no forwarding, no multiplexing, host key checking on); an SSH-key item of the vault (`key`) is offered through a one-shot ssh-agent socket that `sesad` serves and arms only after the approval of exactly that command (the approval shows the key; the private key never leaves the daemon), otherwise the caller's own ssh-agent is used (`[ssh_exec] local_agent`); secrets for the remote command travel over ssh's stdin (never in argv or the local environment). New IPC requests `ssh_exec_agent_open` / `ssh_exec_agent_close` / `ssh_exec_done`, `ServerHello.ssh_exec`, `context` line on pending requests, audit kind `ssh_exec`. Vault keys through a relay, stdin, terminals, files, the host inventory, password logins and transfers are not part of X1 (X2-X4).
+- `[ssh_exec]` section: `local_agent` (default true) and `refuse_in_run` (default true); `local_agent` false -> true and `refuse_in_run` true -> false are guarded changes (ADR 0024).
+- `[review.llm] proxy`: optional SOCKS5 proxy for the local-model request review (`socks5://host:port`, or `socks5h://host:port` to resolve the endpoint name at the proxy, e.g. through `ssh -D`). Environment proxies are still ignored; setting, changing or removing the proxy while the review is enabled, or enabling the review with a proxy, is a guarded change (ADR 0024); a proxy password is not shown in the held-change list.
+
+### Changed
+- `run_with_secrets` and `sesa run` refuse commands whose program is `ssh`, `scp` or `sftp` (also after `env`, `exec`, `timeout`, ... and inside `sh -c '...'`) with a pointer to `ssh_exec` / `sesa ssh`. `sshpass -e` (password logins from the vault) keeps working there until password logins arrive in `ssh_exec` (X3); `sshpass -p` stays refused. The MCP server instructions (rule 13) tell agents to use `ssh_exec` for every remote command.
+
+### Fixed
+- Agents in a git worktree inside the repository (Claude Code `.claude/worktrees/<name>`) no longer pair as a new project with a cryptic name: the worktree belongs to the main working tree's project (same pairing, name, grants, `.sesa/`); commands still run in the worktree. Worktrees outside the repository, submodules and worktrees of bare repositories stay separate projects.
+
 ## [0.2.12] - 2026-12-21
 
 ### Fixed

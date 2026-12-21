@@ -292,6 +292,7 @@ sesa run  --grant ID -- CMD ARGS...                 # reuse an approval by its g
 sesa run  --map DB_USER,DB_PASS --hint netbox --reason R -- CMD   # item-less: the approver picks the item
 sesa run  --grant G1 --grant G2 -- CMD                           # several approvals in ONE call
 sesa run  --item A --map NETBOX_TOKEN=password --item B --map SWITCH_PASS=password --reason R -- CMD
+sesa ssh  [--user U] [--port P] [--key ITEM] [--item REF --map M | --grant ID ...] --reason R HOST -- CMD   # remote command (ADR 0038, X1)
 sesa run  --pty ... -- CMD                                      # command on a pseudo terminal
 sesa run  --render app.conf.tpl[:app.conf] ... -- CMD --config '{{file:app.conf.tpl}}'
 sesa run  --item uri:https://netbox.example.org --map NETBOX_TOKEN=password -- CMD   # find the item by URL (P2.10b)
@@ -309,7 +310,7 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 
 **Capture-only runs.** `sesa run --capture NAME[=stdout|first-line|regex:RE]` (repeatable) stores the command's output as a NEW login item NAME (field `password`, origin `captured`); output is buffered and printed masked. Without `--item/--map/--grant/--profile` nothing is injected and an approver must approve the COMMAND (`sesa approve`: command, cwd, capture names; `t` duration, once = this run only; `c` pattern, default the exact command). A longer duration remembers the command pattern as an `exec` grant (`sesa grants` shows kind `exec`; editable, revocable; it never gives access to a secret). If the command fails or nothing can be extracted, nothing is stored (exit 1). With `--item/--map` the capture works as part of a normal run.
 
-**Agent identity.** Agent-role commands (`run`, `secret`, `get`, `list`, `my-grants`, ...) without `--agent`, `--key-file`, `--token-file`, `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN` use the project paired through `.sesa/agent.toml` (git root of the working directory, or `SESA_PROJECT`) and its key file, the same detection as `sesa mcp --agent auto`; otherwise the usual "no agent credentials" error. `SESA_VERBOSE=1` prints the identity used to stderr.
+**Agent identity.** Agent-role commands (`run`, `secret`, `get`, `list`, `my-grants`, ...) without `--agent`, `--key-file`, `--token-file`, `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN` use the project paired through `.sesa/agent.toml` (git root of the working directory, the main working tree for a git worktree inside the repository, or `SESA_PROJECT`) and its key file, the same detection as `sesa mcp --agent auto`; otherwise the usual "no agent credentials" error. `SESA_VERBOSE=1` prints the identity used to stderr.
 
 `sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
 
@@ -383,7 +384,7 @@ sesa run --item pgp --file K=attachment:key.asc -- gpg --import '{{file:K}}'
 
 - `kubectl`: `KUBECONFIG` env or `--kubeconfig`; memfd is fine.
 - `curl --cert/--key`: curl may read a file more than once, so use `memfd` or `tmpfs`, not `fifo`.
-- `ssh -i`: OpenSSH insists on mode 0600 and ownership by the user; `/proc/self/fd/N` of a memfd works in most versions; if not, use `--file-mode tmpfs`. ssh may read the key more than once, so `fifo` is unsuitable.
+- `ssh -i`: since X1 `sesa run` refuses `ssh` while `[ssh_exec] refuse_in_run = true` (default); use `sesa ssh --key deploy host -- CMD` (the key never leaves sesad) or set `refuse_in_run = false`. OpenSSH insists on mode 0600 and ownership by the user; `/proc/self/fd/N` of a memfd works in most versions; if not, use `--file-mode tmpfs`. ssh may read the key more than once, so `fifo` is unsuitable.
 - `gpg --import`, `openssl ... -in`: memfd or tmpfs; `fifo` only for tools that read exactly once.
 - `docker` / `podman`: the container does not see `/proc/self/fd` of the host; pass the content by environment variable where the image supports it, or bind-mount the `tmpfs` file (`-v '{{file:KEY}}:/key:ro'`).
 - `sudo` closes inherited descriptors: use `--file-mode tmpfs` (or run only the tool that needs the secret under sesa, not `sudo` itself).
@@ -394,6 +395,8 @@ sesa run --item pgp --file K=attachment:key.asc -- gpg --import '{{file:K}}'
 
 #### `sshpass`
 
+`sesa run` refuses `ssh`, `scp` and `sftp` by default (`[ssh_exec] refuse_in_run = true`, ADR 0038): use [`sesa ssh`](#sesa-ssh-ssh_exec-adr-0038-x1). Setting `refuse_in_run = false` (a weakening change, held until an approver confirms it) allows them again. `sshpass -e` (password logins with the password from the vault) is not refused: password logins inside `sesa ssh` are package X3, until then this section applies unchanged.
+
 Use `sshpass -e` (password from `SSHPASS`): `sesa run --item ssh-host --map SSHPASS=password -- sshpass -e ssh host cmd`. A command line with `sshpass -p ...` is refused (exit 2, MCP error) with `use sshpass -e (SSHPASS from the environment); -p exposes the password in the process list`; `sesa run --allow-argv-secret` overrides it for the CLI (never for MCP).
 
 `sesa get` uses reveal mode: denied unless `policy.allow_reveal = true` (exit 3). `--format env` prints shell-quoted `KEY='value'` lines; `--json` forces JSON.
@@ -403,6 +406,24 @@ Use `sshpass -e` (password from `SSHPASS`): `sesa run --item ssh-host --map SSHP
 - `--output-mode` / key `o`: `masked` (default) shows masked stdout/stderr and the exit code; `exit-code-only` shows only the exit code (output is read and dropped); `none` shows only success/failure (exit code 0 or 1). It applies to `sesa run` and to the MCP server; the daemon returns it with the access, agents cannot widen it.
 - `--command-pattern` / key `c`: glob over the whole command line, `*` = any run of characters, `?` = one character, no other special characters (an exact command containing `*`/`?` therefore matches more broadly). `sesa run` sends its argv shell-quoted and joined (`sesa run ... -- psql -c 'select 1'` is `psql -c 'select 1'`). A command that does not match, or a request without a command, needs a new approval ("the command is not covered by the existing grant"). `sesa get` (reveal) never matches a command-bound grant. Approving again for the same item replaces the previous output mode and pattern.
 - `sesa grants` and `sesa my-grants` list `OUTPUT` and `COMMAND`; the pending list shows the command.
+
+### `sesa ssh` (`ssh_exec`, [ADR 0038](adr/0038-ssh-tools-for-agents.md), X1)
+
+```bash
+sesa ssh [--user U] [--port P] [--key ITEM] [--reason R] [--no-mask] [--no-wait] [--quiet] HOST -- CMD [ARGS...]
+sesa ssh --item "db admin" --map DB_PASS=password --reason R HOST -- 'psql -h db -c "select 1"'   # secrets for the REMOTE command
+sesa ssh --grant ID HOST -- CMD                      # a grant (item secrets and/or a command pattern like `ssh web1 systemctl status *`)
+```
+
+Runs one command on a remote host through the system `ssh` and prints its masked output (MCP: tool `ssh_exec { host, command, reason, user?, port?, key?, timeout_secs?, grant/grants/items/item+mapping/profile/targets+hint }`). Several words after `--` are joined with spaces like `ssh` does; a single word is passed on as a shell string.
+
+- **Approval.** The command is approved as the string `ssh <host> <command>` (`ssh -p PORT user@host <command>` only when port or user were given, so a pattern `ssh web1 *` never covers another user or port). With `--key` the daemon inserts the key's fingerprint: `ssh -i SHA256:<fp> web1 <command>`, so a grant for one key (or for the local ssh-agent) never covers another key; a pattern for a vault key reads `ssh -i SHA256:<fp> web1 *`. Grants, durations, output modes, command patterns and masking behave exactly as for `sesa run`; without secret inputs the approval is the one of a command without secrets. The approver sees the reason and a context line: `key: <item> (<fingerprint>) from the vault; signs only for this command` or `key: local ssh-agent (not from the vault); sesa does not approve the key use`. The host is resolved with `ssh -G` (hostname, port, user are shown in the audit entry only; names stay as the user wrote them in `~/.ssh/config`).
+- **No ssh options.** sesa builds the command line: `ssh -T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -o StrictHostKeyChecking=yes [-p P] [-l U] -- HOST CMD`. Host and user starting with `-` or containing whitespace or control characters are refused. X1 uses the user's normal `known_hosts` (an unknown host fails: connect once yourself or add the key); the sesa-managed host key file and the first-contact approval are package X2.
+- **Keys.** With `--key ITEM` (an SSH-key item of the vault) sesa announces the key to the daemon before the approval; the daemon serves a one-shot ssh-agent socket in its private socket directory (mode 0600) that lists only that key and signs only after the approval of exactly this command, within 15 minutes and at most 16 times, only for processes below the `sesa ssh` process, and checks the `session-bind` host key against `known_hosts` for the resolved name. `ssh` gets `-o IdentitiesOnly=yes -o IdentityAgent=<socket> -o IdentityFile=<public key file>` (the public key file, in a private temporary directory, makes ssh offer exactly that key). The socket and the file are removed when the run ends, the client disconnects or after an hour; the private key never leaves `sesad`. No second prompt: the approval covers the signature. Through a relay vault keys are not supported yet (error `vault keys for ssh_exec through a relay are not supported yet`). Without `--key` ssh uses the caller's own ssh-agent (`SSH_AUTH_SOCK`) when `[ssh_exec] local_agent = true` (default); with `false` the call fails.
+- **Secrets for the remote command** reach it as environment variables over ssh's stdin, never in argv or in the local `ssh` environment and not in the remote command line: the remote command is a fixed POSIX `sh` bootstrap that reads `NAME=<base64>` lines until a line `.`, exports them and `exec`s `sh -c <your command>` with stdin from `/dev/null`. The remote host needs a POSIX `sh` and `base64 -d` (coreutils, busybox). Without secrets your command is passed as it is. `--file`, `--render`, `--capture` and `--pty` are not available (files come with X4).
+- **Not supported:** stdin for the command (it gets `/dev/null`), a terminal (no `ssh -t`), file transfer, password logins (X3), a host inventory (X2).
+- **Audit:** kind `ssh_exec`: the end of every run (`event=done`: command, resolved hostname/port/user, key fingerprint or `local-agent`, exit code, duration) and every signature of the one-shot agent (`event=sign`: outcome, key fingerprint, host key fingerprint); never output, values or keys.
+- Exit codes as for `sesa run` (the exit code of the remote command, 255 for ssh's own errors, 2 for refused input, 6 pending, 4 denied).
 
 ### MCP server
 

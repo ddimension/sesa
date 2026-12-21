@@ -48,7 +48,7 @@ ssh-encoding = { version = "0.2", features = ["alloc"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 sha2.workspace = true
 subtle = "2"
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["socks"] }
 url.workspace = true
 # OIDC workload identity (ADR 0029): signature verification only (RustCrypto provider, no PEM,
 # no default features); the claim rules are in sesa-core.

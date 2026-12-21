@@ -76,6 +76,20 @@ pub struct CreateSecretParams {
     pub binary: bool,
 }
 
+/// An announced `ssh_exec` execution (see [`Client::ssh_exec_open`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshExecAgent {
+    pub id: String,
+    /// Socket for `IdentityAgent`; `None` without a vault key.
+    pub socket: Option<std::path::PathBuf>,
+    pub fingerprint: Option<String>,
+    pub key_name: Option<String>,
+    /// OpenSSH public key line.
+    pub public_key: Option<String>,
+    /// The command string to approve (with `-i <fingerprint>` for a vault key).
+    pub command: Option<String>,
+}
+
 /// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureApproval {
@@ -169,6 +183,7 @@ pub struct Client {
     daemon_pid: Option<u32>,
     daemon_version: Option<String>,
     mcp_exec: Option<sesa_ipc::proto::McpExecLimits>,
+    ssh_exec: sesa_ipc::proto::SshExecSettings,
 }
 
 /// Responses of one request. Most requests have exactly one; `login_start` streams several.
@@ -447,8 +462,13 @@ impl Client {
             write_frame(&mut wr, &ClientProof { signature }).await?;
             reply = read_frame(&mut rd).await?;
         }
-        let (role, daemon_version, mcp_exec) = match reply {
-            HelloReply::Accepted(h) => (h.role, h.daemon_version, h.mcp_exec),
+        let (role, daemon_version, mcp_exec, ssh_exec) = match reply {
+            HelloReply::Accepted(h) => (
+                h.role,
+                h.daemon_version,
+                h.mcp_exec,
+                h.ssh_exec.unwrap_or_default(),
+            ),
             HelloReply::Rejected { code, message } => {
                 return Err(Error::Rejected { code, message });
             }
@@ -494,6 +514,7 @@ impl Client {
             daemon_pid,
             daemon_version,
             mcp_exec,
+            ssh_exec,
         })
     }
 
@@ -634,6 +655,11 @@ impl Client {
     /// daemon or another client kind).
     pub fn mcp_exec_limits(&self) -> Option<sesa_ipc::proto::McpExecLimits> {
         self.mcp_exec
+    }
+
+    /// `[ssh_exec]` settings the daemon reported in the handshake (defaults for older daemons).
+    pub fn ssh_exec_settings(&self) -> sesa_ipc::proto::SshExecSettings {
+        self.ssh_exec
     }
 
     pub fn daemon_version(&self) -> Option<&str> {
@@ -897,6 +923,83 @@ impl Client {
             out = Self::capture_outcome(self.call(Request::WaitDecision { request_id }).await?)?;
         }
         Ok(out)
+    }
+
+    /// Announces an `ssh_exec` execution before its approval (ADR 0038). With a vault `key` the
+    /// daemon opens a one-shot ssh-agent socket; without one it only records the local
+    /// ssh-agent for the approval text.
+    pub async fn ssh_exec_open(
+        &self,
+        key: Option<String>,
+        command: String,
+        hostname: Option<String>,
+        port: Option<u16>,
+        user: Option<String>,
+    ) -> Result<SshExecAgent> {
+        match check(
+            self.call(Request::SshExecAgentOpen {
+                key,
+                command,
+                hostname,
+                port,
+                user,
+            })
+            .await?,
+        )? {
+            Response::SshExecAgent {
+                id,
+                socket,
+                fingerprint,
+                key_name,
+                public_key,
+                command,
+            } => Ok(SshExecAgent {
+                id,
+                socket,
+                fingerprint,
+                key_name,
+                public_key,
+                command,
+            }),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Closes the one-shot agent of an `ssh_exec` execution.
+    pub async fn ssh_exec_close(&self, id: String) -> Result<()> {
+        match check(self.call(Request::SshExecAgentClose { id }).await?)? {
+            Response::Ok => Ok(()),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Reports the end of an `ssh_exec` run for the audit log.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ssh_exec_done(
+        &self,
+        command: String,
+        hostname: Option<String>,
+        port: Option<u16>,
+        user: Option<String>,
+        key: String,
+        exit_code: i32,
+        duration_ms: u64,
+    ) -> Result<()> {
+        match check(
+            self.call(Request::SshExecDone {
+                command,
+                hostname,
+                port,
+                user,
+                key,
+                exit_code,
+                duration_ms,
+            })
+            .await?,
+        )? {
+            Response::Ok => Ok(()),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
     }
 
     fn share_outcome(r: Response) -> Result<ShareOutcome> {

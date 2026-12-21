@@ -18,7 +18,7 @@ use crate::config::{
     ApproverConfig, AuthMethod, AutoGrant, CliPresence, Config, CredentialHelpersConfig,
     HelperList, HelperStore, HubApprover, HubConfig, HubGateway, HubNotify, LimitsConfig,
     LockConfig, McpConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig,
-    SshExpose, SshForwardConfig, VaultApiConfig,
+    SshExecConfig, SshExpose, SshForwardConfig, VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -70,6 +70,8 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_agent.expose",
     "ssh_agent.keys",
     "ssh_agent.known_hosts",
+    "ssh_exec.local_agent",
+    "ssh_exec.refuse_in_run",
     "vault_api.enabled",
     "vault_api.socket",
     "vault_api.tcp",
@@ -97,6 +99,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "review.llm.auto_deny",
     "review.llm.endpoint",
     "review.llm.api_key_file",
+    "review.llm.proxy",
     "hub.gateway",
     "hub.desktop",
     "hub.approver",
@@ -177,6 +180,8 @@ pub struct GuardedSettings {
     pub review_llm: crate::config::ReviewLlmConfig,
     pub send: SendConfig,
     pub ssh_agent: SshAgentConfig,
+    /// `[ssh_exec]` (ADR 0038); snapshots written before it existed hold the defaults.
+    pub ssh_exec: SshExecConfig,
     pub vault_api: VaultApiConfig,
     /// `[oidc]` (ADR 0029).
     pub oidc: OidcConfig,
@@ -219,6 +224,7 @@ impl GuardedSettings {
             review_llm: c.review.llm.clone(),
             send: c.send.clone(),
             ssh_agent: c.ssh_agent.clone(),
+            ssh_exec: c.ssh_exec.clone(),
             vault_api: c.vault_api.clone(),
             oidc: c.oidc.clone(),
             credential_helpers: c.credential_helpers.clone(),
@@ -342,6 +348,20 @@ fn show_list<T: std::fmt::Display>(v: &[T]) -> String {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+/// A proxy URL without its password.
+fn show_proxy(v: &Option<String>) -> String {
+    let Some(p) = v else {
+        return "(none)".to_owned();
+    };
+    match url::Url::parse(p) {
+        Ok(mut u) if u.password().is_some() => {
+            let _ = u.set_password(Some("***"));
+            u.to_string()
+        }
+        _ => p.clone(),
     }
 }
 
@@ -791,7 +811,8 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     // while enabled any change is held; turning it on together with another endpoint or key
     // file is held too unless the endpoint is this machine
     let llm_on = a.review_llm.enabled;
-    let llm_moves = c.review.llm.enabled && !c.review.llm.endpoint_is_loopback();
+    let llm_moves = c.review.llm.enabled
+        && (!c.review.llm.endpoint_is_loopback() || c.review.llm.proxy.is_some());
     hold(
         out,
         "review.llm.enabled",
@@ -825,6 +846,14 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &mut c.review.llm.api_key_file,
         |a, r| (llm_on || llm_moves) && a != r,
         show_path,
+    );
+    hold(
+        out,
+        "review.llm.proxy",
+        &a.review_llm.proxy,
+        &mut c.review.llm.proxy,
+        |a, r| (llm_on || llm_moves) && a != r,
+        show_proxy,
     );
 
     // send
@@ -909,6 +938,25 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
                     .collect::<Vec<_>>(),
             )
         },
+    );
+
+    // ssh_exec (ADR 0038): the local agent fallback on and the run_with_secrets refusal off are
+    // weaker
+    hold(
+        out,
+        "ssh_exec.local_agent",
+        &a.ssh_exec.local_agent,
+        &mut c.ssh_exec.local_agent,
+        cmp_permissive_on,
+        show_bool,
+    );
+    hold(
+        out,
+        "ssh_exec.refuse_in_run",
+        &a.ssh_exec.refuse_in_run,
+        &mut c.ssh_exec.refuse_in_run,
+        cmp_protective_off,
+        show_bool,
     );
 
     // vault api: enabling it, adding a TCP listener or a longer token lifetime is weaker
@@ -1756,6 +1804,21 @@ mod tests {
     }
 
     #[test]
+    fn ssh_exec_weakenings() {
+        let a = acc("[ssh_exec]\nlocal_agent = false\n");
+        let (e, w) = guard(
+            &a,
+            &cfg("[ssh_exec]\nlocal_agent = true\nrefuse_in_run = false\n"),
+        );
+        assert_eq!(keys(&w), ["ssh_exec.local_agent", "ssh_exec.refuse_in_run"]);
+        assert!(!e.ssh_exec.local_agent && e.ssh_exec.refuse_in_run);
+        // stricter values apply at once
+        let a = acc("");
+        let (e, w) = guard(&a, &cfg("[ssh_exec]\nlocal_agent = false\n"));
+        assert!(w.is_empty() && !e.ssh_exec.local_agent);
+    }
+
+    #[test]
     fn send_ssh_agent_and_helpers() {
         let a = GuardedSettings::default();
         let new = cfg(
@@ -2175,6 +2238,18 @@ mod tests {
             &cfg(&format!("{on}endpoint = \"https://llm.example/v1\"\n")),
         );
         assert!(w.is_empty());
+        // a proxy routes the metadata elsewhere: held while enabled, and when turning it on
+        let proxied = format!("{on}proxy = \"socks5h://user:pw@proxy.example:1080\"\n");
+        let (eff, w) = guard(&acc, &cfg(&proxied));
+        assert_eq!(keys(&w), ["review.llm.proxy"]);
+        assert_eq!(eff.review.llm.proxy, None);
+        assert!(!w[0].requested.contains(":pw@"), "{}", w[0].requested);
+        let (eff, w) = guard(&off, &cfg(&proxied));
+        assert_eq!(keys(&w), ["review.llm.proxy"]);
+        assert_eq!(eff.review.llm.proxy, None);
+        // removing an accepted proxy while enabled is held too (traffic changes path)
+        let (_, w) = guard(&GuardedSettings::from_config(&cfg(&proxied)), &cfg(on));
+        assert_eq!(keys(&w), ["review.llm.proxy"]);
     }
 
     #[test]

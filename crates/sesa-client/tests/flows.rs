@@ -319,6 +319,7 @@ async fn closed_connection_is_reported() {
             relay_trust: None,
             relay_trust_legacy: false,
             mcp_exec: None,
+            ssh_exec: None,
         });
         write_frame(&mut s, &reply).await.unwrap();
         // dropped: connection closes

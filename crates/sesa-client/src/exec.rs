@@ -164,6 +164,10 @@ pub struct ExecSpec {
     pub file_mode: Option<FileMode>,
     /// Fifo mode: number of readers served (default 1).
     pub file_max_reads: u32,
+    /// `ssh_exec` (ADR 0038): `command` is the approved string `ssh <host> <command>`; what
+    /// runs is the ssh argv of the plan, and granted values travel over its stdin instead of
+    /// the environment.
+    pub ssh: Option<crate::ssh_exec::SshPlan>,
 }
 
 impl ExecSpec {
@@ -191,6 +195,7 @@ impl ExecSpec {
             file_targets: Vec::new(),
             file_mode: None,
             file_max_reads: 1,
+            ssh: None,
         }
     }
 
@@ -496,6 +501,22 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             let mut warnings = Vec::new();
             let mut inj = Injection::prepare(&spec, values, &binary)?;
             warnings.extend(inj.files.warnings().iter().cloned());
+            if let Some(plan) = &spec.ssh {
+                if !inj.files.placeholders().is_empty() || !spec.render.is_empty() {
+                    inj.files.cleanup();
+                    return Err(ExecError::Usage(
+                        "ssh_exec does not support files or templates yet".into(),
+                    ));
+                }
+                let pairs: Vec<(String, String)> = inj
+                    .env_values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+                    .collect();
+                let (argv, payload) = plan.build(&pairs).map_err(ExecError::Usage)?;
+                spec.command = ExecCommand::Argv(argv);
+                inj.stdin = payload;
+            }
             let mut rendered: Option<Rendered> = None;
             if !spec.render.is_empty() {
                 if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
@@ -560,6 +581,9 @@ struct Injection {
     /// Patterns masked in addition to `env_values`: text values delivered as files, and the
     /// line patterns of text attachments (see [`crate::masker::attachment_patterns`]).
     extra_mask: Vec<String>,
+    /// `ssh_exec`: bytes written to the child's stdin (the value bootstrap). When set, the
+    /// values are not put into the child's environment.
+    stdin: Option<zeroize::Zeroizing<Vec<u8>>>,
 }
 
 impl Injection {
@@ -625,6 +649,7 @@ impl Injection {
             env_values,
             files,
             extra_mask,
+            stdin: None,
         })
     }
 
@@ -638,8 +663,10 @@ impl Injection {
 
     /// Sets the environment variables and makes the child inherit the memfd descriptors.
     fn apply(&self, cmd: &mut tokio::process::Command) {
-        for (k, v) in &self.env_values {
-            cmd.env(k, v.expose());
+        if self.stdin.is_none() {
+            for (k, v) in &self.env_values {
+                cmd.env(k, v.expose());
+            }
         }
         for (n, p) in self.files.placeholders() {
             cmd.env(n, p);
@@ -711,6 +738,22 @@ async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult,
             Ok(ExecResult::Ran(Box::new(o)))
         }
     }
+}
+
+/// Runs an already approved command without any secret (`ssh_exec` without secret inputs: the
+/// approval of the command was obtained by the caller).
+pub(crate) async fn run_approved(spec: ExecSpec) -> Result<ExecResult, ExecError> {
+    let mut spec = spec;
+    if let Some(plan) = &spec.ssh {
+        let (argv, _) = plan.build(&[]).map_err(ExecError::Usage)?;
+        spec.command = ExecCommand::Argv(argv);
+    }
+    let nil = GrantId::from_uuid(uuid::Uuid::nil());
+    let inj = Injection::prepare(&spec, Vec::new(), &[])?;
+    let mut o = execute(&spec, nil, &inj, OutputMode::Masked).await?;
+    o.item_name = None;
+    o.grants = Vec::new();
+    Ok(ExecResult::Ran(Box::new(o)))
 }
 
 /// Replaces `{{file:NAME}}` by the path of the delivered or rendered file (shell-quoted in a
@@ -799,7 +842,9 @@ async fn execute(
     // Output only reaches the caller in masked mode; otherwise it is drained and dropped.
     let show = mode == OutputMode::Masked;
     let inherit_out = !spec.capture && show && !spec.mask;
-    if spec.capture {
+    if inj.stdin.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else if spec.capture || spec.ssh.is_some() {
         cmd.stdin(Stdio::null());
     } else {
         cmd.stdin(Stdio::inherit());
@@ -813,6 +858,16 @@ async fn execute(
         program: name,
         source,
     })?;
+    if let (Some(payload), Some(mut si)) = (inj.stdin.as_ref(), child.stdin.take()) {
+        // The bootstrap is small; a broken pipe (ssh failed early) is reported by its exit code.
+        let data = payload.to_vec();
+        tokio::spawn(async move {
+            let data = zeroize::Zeroizing::new(data);
+            let _ = si.write_all(&data).await;
+            let _ = si.shutdown().await;
+            drop(data);
+        });
+    }
     let cap = if spec.capture && show {
         spec.max_output
     } else {

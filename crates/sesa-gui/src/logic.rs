@@ -751,6 +751,7 @@ mod tests {
                 outside_scope: false,
                 verify: None,
                 confirm_use: None,
+                context: None,
             },
             findings: Vec::new(),
             review_state: Default::default(),
@@ -1091,6 +1092,7 @@ mod tests {
             cwd: None,
             captures: vec!["TOKEN".into()],
             reason: "r".into(),
+            context: None,
         };
         let (_, body) = notification_text(&c);
         assert_eq!(

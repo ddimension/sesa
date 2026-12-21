@@ -71,6 +71,11 @@
       "help": "The ssh-agent served by the daemon. Every signature needs an approval."
     },
     {
+      "id": "ssh_exec",
+      "title": "SSH for agents",
+      "help": "ssh_exec / sesa ssh: remote commands that agents run through sesa (the command is approved as `ssh <host> <command>`)."
+    },
+    {
       "id": "vault_api",
       "title": "Vault API",
       "help": "Read-only, Vault-compatible API for tools such as Terraform. Every read needs an approval or a grant."
@@ -756,6 +761,23 @@
       "host_specific": false
     },
     {
+      "key": "review.llm.proxy",
+      "section": "review",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "direct",
+      "unit": null,
+      "help": "Optional SOCKS5 proxy for the endpoint: socks5://host:port, or socks5h://host:port to resolve the endpoint name at the proxy.",
+      "guarded": true,
+      "guard_key": "review.llm.proxy",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
       "key": "review.llm.auto_deny",
       "section": "review",
       "kind": {
@@ -1136,6 +1158,40 @@
       "restart": false,
       "relay_only": false,
       "host_specific": true
+    },
+    {
+      "key": "ssh_exec.local_agent",
+      "section": "ssh_exec",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Without a vault key, let ssh use the caller's own ssh-agent (SSH_AUTH_SOCK). The key use is then not approved by sesa.",
+      "guarded": true,
+      "guard_key": "ssh_exec.local_agent",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "ssh_exec.refuse_in_run",
+      "section": "ssh_exec",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Refuse ssh, scp, sftp and sshpass in run_with_secrets / sesa run and point to ssh_exec (false keeps sshpass -e working there).",
+      "guarded": true,
+      "guard_key": "ssh_exec.refuse_in_run",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
     },
     {
       "key": "vault_api.enabled",

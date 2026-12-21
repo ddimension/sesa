@@ -72,7 +72,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
-            inner
+            let ssh_cmd = if dry_run { None } else { command.clone() };
+            let r = inner
                 .access(
                     agent_id,
                     &conn.caller,
@@ -91,7 +92,9 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         renders,
                     },
                 )
-                .await
+                .await;
+            inner.ssh.note_approval(agent_id, ssh_cmd.as_deref(), &r);
+            r
         }
         Request::VaultToken { ttl_secs } => {
             let Role::Agent { agent_id } = conn.role else {
@@ -145,7 +148,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
-            inner
+            let cmd = command.clone();
+            let r = inner
                 .capture_command(
                     agent_id,
                     &conn.caller,
@@ -157,7 +161,53 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         wait,
                     },
                 )
+                .await;
+            inner.ssh.note_approval(agent_id, Some(&cmd), &r);
+            r
+        }
+        Request::SshExecAgentOpen {
+            key,
+            command,
+            hostname,
+            port,
+            user,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner
+                .ssh_exec_open(conn, agent_id, key, command, hostname, port, user)
                 .await
+        }
+        Request::SshExecAgentClose { id } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.ssh_exec_close(agent_id, &id)
+        }
+        Request::SshExecDone {
+            command,
+            hostname,
+            port,
+            user,
+            key,
+            exit_code,
+            duration_ms,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.ssh_exec_done(
+                agent_id,
+                &conn.caller,
+                &command,
+                hostname.as_deref(),
+                port,
+                user.as_deref(),
+                &key,
+                exit_code,
+                duration_ms,
+            )
         }
         Request::ShareViaSend {
             item,
@@ -199,7 +249,9 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
-            inner.finish_access(agent_id, request_id).await
+            let r = inner.finish_access(agent_id, request_id).await;
+            inner.ssh.note_decided(agent_id, request_id, &r);
+            r
         }
         Request::Renew => {
             let Role::Agent { agent_id } = conn.role else {

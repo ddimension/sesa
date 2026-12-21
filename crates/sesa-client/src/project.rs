@@ -51,7 +51,11 @@ pub struct RootInputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detected {
+    /// The project: pairing, name, grants and `.sesa/` belong to it.
     pub root: PathBuf,
+    /// Where the agent works: the git root of the candidate, a linked worktree inside `root`
+    /// when the agent runs in one, else `root`. Commands run here.
+    pub workdir: PathBuf,
     pub source: RootSource,
 }
 
@@ -79,14 +83,25 @@ pub fn detect_root(inp: &RootInputs) -> Result<Detected, RootError> {
         .into_iter()
         .find_map(|(s, d)| d.as_ref().map(|d| (s, d)))
         .ok_or(RootError::Unknown)?;
+    let (root, workdir) = normalize_root_and_workdir(dir, inp.home.as_deref())?;
     Ok(Detected {
-        root: normalize_root(dir, inp.home.as_deref())?,
+        root,
+        workdir,
         source,
     })
 }
 
-/// Canonicalizes `dir`, climbs to the git root (walk up for `.git`) and refuses `/` and `$HOME`.
+/// Canonicalizes `dir`, climbs to the git root (walk up for `.git`), lifts a linked worktree
+/// inside its main working tree to that tree and refuses `/` and `$HOME`.
 pub fn normalize_root(dir: &Path, home: Option<&Path>) -> Result<PathBuf, RootError> {
+    normalize_root_and_workdir(dir, home).map(|(root, _)| root)
+}
+
+/// [`normalize_root`] plus the working directory (the git root before the worktree lift).
+fn normalize_root_and_workdir(
+    dir: &Path,
+    home: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), RootError> {
     let canon = std::fs::canonicalize(dir)
         .map_err(|_| RootError::Refused(dir.to_path_buf(), "directory does not exist"))?;
     let home = home.and_then(|h| std::fs::canonicalize(h).ok());
@@ -102,11 +117,14 @@ pub fn normalize_root(dir: &Path, home: Option<&Path>) -> Result<PathBuf, RootEr
     if let Some(why) = refuse(&canon) {
         return Err(RootError::Refused(canon, why));
     }
-    let root = git_root(&canon).unwrap_or(canon);
+    let workdir = git_root(&canon).unwrap_or(canon);
+    // a linked worktree inside the repository (Claude Code `.claude/worktrees/<name>`) is the
+    // same project as its main working tree: same pairing, name, grants and `.sesa/`
+    let root = main_worktree(&workdir).unwrap_or_else(|| workdir.clone());
     if let Some(why) = refuse(&root) {
         return Err(RootError::Refused(root, why));
     }
-    Ok(root)
+    Ok((root, workdir))
 }
 
 /// Nearest ancestor (including `dir`) that contains `.git` (directory or file).
@@ -114,6 +132,30 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| d.join(".git").exists())
         .map(Path::to_path_buf)
+}
+
+/// The main working tree of the linked worktree `root` when `root` lies inside it: its `.git`
+/// is a file `gitdir: <common>/worktrees/<name>` whose directory has a `commondir` file, and the
+/// common directory is the `.git` directory of a non-bare repository. `None` for a main working
+/// tree, a worktree outside the main working tree (grants bound to the project directory would
+/// not match its paths), a submodule (its git dir has no `commondir`), a bare repository or
+/// anything unreadable. Reads the files only; git is not run.
+pub fn main_worktree(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let gitdir = root.join(gitdir);
+    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    if common.file_name()? != ".git" || !common.is_dir() {
+        return None;
+    }
+    let main = common.parent()?.to_path_buf();
+    // the main working tree must point back at the same git dir (not a bare repo named `.git`)
+    (main.join(".git") == common && main != root && root.starts_with(&main)).then_some(main)
 }
 
 /// `file:///a/b%20c` to `/a/b c` (local paths only).
@@ -513,6 +555,63 @@ mod tests {
         // symlinks are canonicalized
         std::os::unix::fs::symlink(&a, t.path().join("link")).unwrap();
         assert_eq!(normalize_root(&t.path().join("link"), None).unwrap(), a);
+    }
+
+    #[test]
+    fn linked_worktrees_resolve_to_the_main_working_tree() {
+        let t = dirs();
+        let main = t.path().join("repo");
+        std::fs::create_dir_all(main.join(".git/worktrees/bold-oak/")).unwrap();
+        std::fs::create_dir_all(main.join(".git/modules/sub")).unwrap();
+        let main = std::fs::canonicalize(&main).unwrap();
+        // a Claude Code worktree inside the repo, with a subdirectory
+        let wt = main.join(".claude/worktrees/bold-oak");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                main.join(".git/worktrees/bold-oak").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(main.join(".git/worktrees/bold-oak/commondir"), "../..\n").unwrap();
+        assert_eq!(normalize_root(&wt.join("src"), None).unwrap(), main);
+        assert_eq!(normalize_root(&wt, None).unwrap(), main);
+        let d = detect_root(&RootInputs {
+            own_cwd: Some(wt.join("src")),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!((d.root, d.workdir), (main.clone(), wt.clone()));
+        // a worktree outside the repository stays its own project (relative gitdir)
+        let other = std::fs::canonicalize(t.path()).unwrap().join("elsewhere");
+        std::fs::create_dir_all(main.join(".git/worktrees/w2")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(main.join(".git/worktrees/w2/commondir"), "../..").unwrap();
+        std::fs::write(other.join(".git"), "gitdir: ../repo/.git/worktrees/w2\n").unwrap();
+        assert_eq!(main_worktree(&other), None);
+        assert_eq!(normalize_root(&other, None).unwrap(), other);
+        // a submodule stays its own project (no commondir)
+        let sub = main.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert_eq!(normalize_root(&sub, None).unwrap(), sub);
+        // a worktree of a bare repository stays where it is
+        let bare = std::fs::canonicalize(t.path()).unwrap().join("bare.git");
+        std::fs::create_dir_all(bare.join("worktrees/w")).unwrap();
+        std::fs::write(bare.join("worktrees/w/commondir"), "../..").unwrap();
+        let bw = std::fs::canonicalize(t.path()).unwrap().join("bw");
+        std::fs::create_dir_all(&bw).unwrap();
+        std::fs::write(
+            bw.join(".git"),
+            format!("gitdir: {}/worktrees/w", bare.display()),
+        )
+        .unwrap();
+        assert_eq!(normalize_root(&bw, None).unwrap(), bw);
+        // a broken pointer: unchanged
+        std::fs::write(bw.join(".git"), "gitdir: /nonexistent/x").unwrap();
+        assert_eq!(normalize_root(&bw, None).unwrap(), bw);
     }
 
     #[test]

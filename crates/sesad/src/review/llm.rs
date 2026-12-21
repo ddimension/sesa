@@ -260,13 +260,17 @@ async fn complete(cfg: &ReviewLlmConfig, req: &LlmRequest, own_uid: u32) -> Resu
         None => None,
     };
     // no redirects (a token must not follow one), no environment proxies (metadata goes to the
-    // configured endpoint only)
-    let client = reqwest::Client::builder()
+    // configured endpoint only, directly or through the configured SOCKS5 proxy)
+    let proxy = cfg.proxy_url().map_err(|_| "bad proxy".to_owned())?;
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(secs))
         .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .map_err(|_| "http client".to_owned())?;
+        .no_proxy();
+    if let Some(p) = proxy {
+        builder =
+            builder.proxy(reqwest::Proxy::all(p.as_str()).map_err(|_| "bad proxy".to_owned())?);
+    }
+    let client = builder.build().map_err(|_| "http client".to_owned())?;
     let model = cfg.model.clone().unwrap_or_default();
     for json_mode in [true, false] {
         let mut rb = client.post(&url).json(&req.body(&model, json_mode));

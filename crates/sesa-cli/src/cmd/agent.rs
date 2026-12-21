@@ -7,7 +7,7 @@ use sesa_core::model::AccessMode;
 use tokio::io::AsyncWriteExt;
 
 use super::print_json;
-use crate::cli::{AccessArgs, GetArgs, GetFormat, PairArgs, RunArgs, Tok, TokenArg};
+use crate::cli::{AccessArgs, GetArgs, GetFormat, PairArgs, RunArgs, SshArgs, Tok, TokenArg};
 use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_PENDING, Res, write_private};
 use crate::fmt::{dotenv_quote, sh_quote, table, ts, ts_opt};
 use crate::profile;
@@ -476,6 +476,12 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
             .hint("override with --allow-argv-secret if you accept the exposure"));
     }
     let c = ctx.agent(&a.access.token).await?;
+    if c.ssh_exec_settings().refuse_in_run
+        && let Some(p) = sesa_client::ssh_exec::refused_program(&command)
+    {
+        return Err(CliError::new(2, sesa_client::ssh_exec::refusal_message(p))
+            .hint("use `sesa ssh [options] <host> -- <command>`"));
+    }
     eprintln!(
         "sesa: requesting {} (waiting for approval if needed)",
         s.subject()
@@ -562,6 +568,108 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
                     if let Some(id) = &g.secret_id {
                         eprintln!("sesa: remember secret_id {id}");
                     }
+                }
+            }
+            if !a.no_mask && o.unmasked_short > 0 {
+                eprintln!(
+                    "sesa: warning: {} value(s) shorter than {} characters are not masked in the output",
+                    o.unmasked_short,
+                    sesa_client::masker::MIN_LEN
+                );
+            }
+            Ok(u8::try_from(o.exit_code & 0xff).unwrap_or(1))
+        }
+        ExecResult::Pending { request_id } => {
+            if ctx.json {
+                print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
+            } else {
+                println!("pending approval: request {request_id}");
+                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+            }
+            Ok(EXIT_PENDING)
+        }
+        ExecResult::GrantRejected { code, reason } => Err(rejected(code, &reason)),
+        ExecResult::Denied { reason } => Err(CliError::new(
+            EXIT_DENIED,
+            format!("access denied: {reason}"),
+        )),
+    }
+}
+
+/// `sesa ssh` (ADR 0038).
+pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
+    if let Err(m) = exec::check_not_nested() {
+        return Err(CliError::new(2, m));
+    }
+    let acc = &a.access;
+    let has_secrets = !acc.item.is_empty()
+        || !acc.map.is_empty()
+        || !acc.grant.is_empty()
+        || !acc.secret.is_empty()
+        || acc.profile.is_some();
+    let s = if has_secrets {
+        spec(ctx, acc)?
+    } else {
+        if acc.hint.is_some() {
+            return Err(CliError::err("--hint is only for requests without --item"));
+        }
+        Spec {
+            parts: Vec::new(),
+            files: Vec::new(),
+            hint: None,
+            reason: acc.reason.clone(),
+        }
+    };
+    let remote = a.command.join(" ");
+    let command = ExecCommand::Shell(remote.clone());
+    let c = ctx.agent(&a.access.token).await?;
+    eprintln!(
+        "sesa: requesting approval of `ssh {} ...` (waiting for approval if needed)",
+        a.host
+    );
+    let mut es = if s.parts.is_empty() {
+        ExecSpec::capture_only(s.reason.clone(), command)
+    } else if s.parts.len() > 1 {
+        ExecSpec::multi(s.wire_parts(), s.reason.clone(), command)
+    } else {
+        match &s.parts[0] {
+            PartSpec::Grant(g) => ExecSpec::for_grant(*g, s.reason.clone(), command),
+            PartSpec::Item { item, map } => {
+                ExecSpec::new(item.clone(), map.clone(), s.reason.clone(), command)
+            }
+            PartSpec::Pick { map } => {
+                ExecSpec::itemless(map.clone(), s.hint.clone(), s.reason.clone(), command)
+            }
+        }
+    };
+    es.mask = !a.no_mask;
+    es.wait = !a.no_wait;
+    es.env_remove_extra
+        .extend(a.access.token.oidc_token_env.clone());
+    let target = sesa_client::ssh_exec::SshTarget {
+        host: a.host.clone(),
+        user: a.user.clone(),
+        port: a.port,
+        key: a.key.clone(),
+    };
+    let res = sesa_client::ssh_exec::ssh_exec(&c, es, target, remote)
+        .await
+        .map_err(|e| match e {
+            ExecError::Spawn { .. } => {
+                CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string())
+            }
+            ExecError::Client(e) => e.into(),
+            ExecError::Io(e) => e.into(),
+            ExecError::Usage(m) => CliError::new(2, m),
+        })?;
+    match res {
+        ExecResult::Ran(o) => {
+            for w in &o.warnings {
+                eprintln!("sesa: warning: {w}");
+            }
+            if !a.quiet {
+                for g in &o.grants {
+                    eprintln!("sesa: grant {}", g.grant_id);
                 }
             }
             if !a.no_mask && o.unmasked_short > 0 {
