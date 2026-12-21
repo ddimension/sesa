@@ -1,6 +1,7 @@
 //! Command implementations.
 
 mod agent;
+mod agent_setup;
 mod approve;
 mod approver;
 mod config_cmd;
@@ -11,6 +12,8 @@ mod docker_cmd;
 mod doctor;
 mod git_cmd;
 mod gitlab_runner;
+mod hook;
+mod hosts;
 mod hub;
 mod hub_setup;
 mod inbox;
@@ -33,10 +36,15 @@ mod vault_bridge;
 mod vault_cmd;
 mod verify;
 
-use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd};
+use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd, HookCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
 
 pub async fn dispatch(cli: Cli) -> Res<u8> {
+    // The Claude Code hook needs neither a daemon nor a configuration: it must stay fast and
+    // never fail because of them.
+    if let Command::Hook(HookCmd::ClaudeCodePretooluse) = cli.command {
+        return hook::run();
+    }
     let mut ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
     if let Some(h) = cli.hub {
         check_hub_command(&cli.command)?;
@@ -99,6 +107,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
         Command::Ssh(a) => agent::ssh(&ctx, a).await,
+        Command::Scp(a) => agent::scp(&ctx, a).await,
         Command::Get(a) => agent::get(&ctx, a).await,
         Command::Renew(t) => agent::renew(&ctx, t).await,
         Command::MyGrants(t) => agent::my_grants(&ctx, t).await,
@@ -108,11 +117,13 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Verify(a) => verify::run(&ctx, a).await,
         Command::Sends { cmd } => share::sends(&ctx, cmd).await,
         Command::Inbox(c) => inbox::run(&ctx, c).await,
+        Command::Hosts(c) => hosts::run(&ctx, c).await,
         Command::SshAgent(c) => ssh_agent::run(&ctx, c).await,
         Command::Docker(c) => docker_cmd::run(&ctx, c).await,
         Command::Git(c) => git_cmd::run(&ctx, c),
         Command::Vault(c) => vault_cmd::run(&ctx, c).await,
         Command::Oidc(c) => oidc_cmd::run(&ctx, c).await,
+        Command::Hook(_) => hook::run(),
         Command::Integrate { list, cmd } => integrate::run(&ctx, list, cmd).await,
         Command::CredentialHelper { helper, action } => {
             Ok(credhelper::run(&ctx, helper.into_proto(), &action).await)

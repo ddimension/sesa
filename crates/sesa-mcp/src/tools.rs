@@ -246,7 +246,7 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
         {
             "name": "run_with_secrets",
             "title": "Run a command with secrets",
-            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). For sshpass use `sshpass -e` (password from the SSHPASS environment variable); `sshpass -p` is refused. A secret you created (create_secret) is addressed with `secret` (its secret_id) + `mapping` (an environment variable name). `capture` stores a command's output as a NEW secret (e.g. an API token the command prints): the output is never shown to you and is masked; if the command fails or the extraction finds nothing, nothing is stored; the result lists the new secret_id/grant_id. CAPTURE-ONLY: with `capture` and WITHOUT `grant`/`profile`/`item`/`items`/`targets` no secret is injected; this is how you import a value a command prints (e.g. `tr -d '\\n' < secrets/token`) without seeing it. Because sesa runs the command outside your sandbox, the USER must approve the COMMAND itself (once, or remembered for a command pattern); a denied or pending approval stores nothing. Never borrow an unrelated grant for a capture. To import a plain file use create_secret { value_file } instead.",
+            "description": "Run `sh -c <command>` with the secrets injected as environment variables and return the exit code and the masked output (secret values appear as <concealed by sesa>; each stream is cut at 32 KiB). The approval may restrict the output (exit code only, or success/failure only). You never receive secret values: never print, echo or log them (no echo, printenv, env, set -x), never write them to files, commits or replies, and do not try to reconstruct masked output. Pass the exact command you intend to run; the approval may be bound to it. Specify the access with `grant` (the grant_id of an earlier result: remember only that id and reuse it while it is valid), or `profile`, or `item` + `mapping`, or, if you do not know the item, `targets` + `hint` (the user picks the item). The result contains the grant_id. If sesa rejects the grant (unknown_grant, revoked, expired, consumed), call request_access again. If access is pending, denied or expired, tell the user and wait; do not look for other sources. Values are not stored. Several secrets for one command (e.g. a token from one item and a password from another): pass them in THIS one call with `grants` and/or `items`; never nest run_with_secrets or `sesa run` inside another one (refused). For config files that need secrets use `files` (templates rendered into a private temporary file; `{{file:NAME}}` in the command is replaced by its path). `ssh`, `scp`, `sftp` and `sshpass` are refused here (unless the user allowed them): for any remote command, including hosts that need a password, use ssh_exec (commands) or ssh_copy (file transfers), which log in with a key or password from the vault themselves. A secret you created (create_secret) is addressed with `secret` (its secret_id) + `mapping` (an environment variable name). `capture` stores a command's output as a NEW secret (e.g. an API token the command prints): the output is never shown to you and is masked; if the command fails or the extraction finds nothing, nothing is stored; the result lists the new secret_id/grant_id. CAPTURE-ONLY: with `capture` and WITHOUT `grant`/`profile`/`item`/`items`/`targets` no secret is injected; this is how you import a value a command prints (e.g. `tr -d '\\n' < secrets/token`) without seeing it. Because sesa runs the command outside your sandbox, the USER must approve the COMMAND itself (once, or remembered for a command pattern); a denied or pending approval stores nothing. Never borrow an unrelated grant for a capture. To import a plain file use create_secret { value_file } instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -285,7 +285,7 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
         {
             "name": "ssh_exec",
             "title": "Run a command on a remote host over ssh",
-            "description": "Run ONE command on a remote host through the system `ssh` and return the exit code and the masked output (each stream is cut at 32 KiB). Use this for EVERY remote command instead of `ssh` in your own shell or in run_with_secrets (refused there); only a password login (no key) still goes through run_with_secrets with `sshpass -e` until ssh_exec supports passwords. The host is an ssh destination as `ssh` resolves it (a name or alias of the user's ssh config); you cannot pass ssh options (no -o, -L, -R, -D, -A, -J, -i, no ProxyCommand): sesa builds the ssh command line itself (no agent or port forwarding, no multiplexing, host key checking on, no password prompt). The USER approves the command as the string `ssh <host> <command>` (with `-p PORT` / `user@` in front of the host only if you gave them, and `-i <key fingerprint>` after `ssh` when you use `key`), or a grant with a matching command pattern covers it; the reason is shown. `key` names an SSH-key item of the vault: sesa then offers only that key to the server through a one-shot agent that the approval covers (the private key never leaves sesa). Without `key` the user's own ssh-agent is used if the user allows it ([ssh_exec] local_agent); the approval then says so. Secrets for the REMOTE command are passed with the usual `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments: the values reach the remote command as environment variables over ssh's stdin (never in a command line or in the local environment; the remote needs a POSIX sh and `base64 -d`). `files`/templates and `capture` are not supported. Standard input is not available to the command (it gets /dev/null); there is no terminal (no interactive sessions, no `ssh -t`). The output is masked like run_with_secrets and may be restricted by the approval (masked, exit code only, success/failure only). If access is pending or denied, tell the user and wait; do not try other ways to reach the host.",
+            "description": "Run ONE command on a remote host through the system `ssh` and return the exit code and the masked output (each stream is cut at 32 KiB). Use this for EVERY remote command instead of `ssh`, `scp`, `sftp` or `sshpass` in your own shell or in run_with_secrets (refused there). It also handles hosts that need a PASSWORD: sesa takes the password from a vault login item for the host (URI `ssh://host`) and hands it to ssh itself; you never pass, see or type it and never use sshpass. The host is an ssh destination as `ssh` resolves it (a name or alias of the user's ssh config); you cannot pass ssh options (no -o, -L, -R, -D, -A, -J, -i, no ProxyCommand): sesa builds the ssh command line itself (no agent or port forwarding, no multiplexing, host key checking on, no password prompt). The USER approves the command as the string `ssh <host> <command>` (with `-p PORT` / `user@` in front of the host only if you gave them, and `-i <key fingerprint>` after `ssh` when you use `key`), or a grant with a matching command pattern covers it; the reason is shown. `key` (optional) names an SSH-key item of the vault: sesa then offers only that key to the server through a one-shot agent that the approval covers (the private key never leaves sesa). Without `key` sesa chooses the login: the key remembered for the host, an SSH-key item whose `ssh_hosts` field matches the host, a password login from a vault login item with an `ssh://host` URI (a key is tried before the password; one-time codes are answered from the item's TOTP), and if neither exists the user's own ssh-agent (if the user allows it, [ssh_exec] local_agent); if several items fit, the user picks one (the call then returns pending: repeat it after the pick). The approval names the key or password login and `-i <key fingerprint>` / `--password <item id>` appear in the approved string after `ssh`; you cannot claim them yourself. If no login is found the call fails: tell the user to add an SSH-key item with the custom field `ssh_hosts` or a login item with the URI `ssh://host`. Secrets for the REMOTE command are passed with the usual `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments: the values reach the remote command as environment variables over ssh's stdin (never in a command line or in the local environment; the remote needs a POSIX sh and `base64 -d`). `files` (templates rendered locally, uploaded to a private remote directory over the same connection and removed afterwards; `{{file:NAME}}` in the command becomes its remote path; the remote also needs `mktemp -d`) are covered by the same approval, no second prompt; `capture` is not supported. For plain file transfers use ssh_copy. Standard input is not available to the command (it gets /dev/null); there is no terminal (no interactive sessions, no `ssh -t`). The output is masked like run_with_secrets and may be restricted by the approval (masked, exit code only, success/failure only). If access is pending or denied, tell the user and wait; do not try other ways to reach the host. Host keys: sesa keeps its own known hosts (a vault inventory, see list_hosts), not the user's known_hosts. The FIRST ssh_exec to a host also asks the user to approve its host key (a remembered grant never skips that); a CHANGED host key makes the call fail without running anything: tell the user and wait for them to run `sesa hosts rekey`, never work around it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -293,7 +293,7 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
                     "command": {"type": "string", "description": "The command to run on the remote host (interpreted by the remote login shell; with secrets: by `sh -c`). Pass the exact command; the approval may be bound to it."},
                     "user": {"type": "string", "description": "Remote user (default: from the ssh config)."},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
-                    "key": {"type": "string", "description": "SSH-key item of the vault (name, UUID or vw:// reference) to authenticate with. Omit to use the user's own ssh-agent."},
+                    "key": {"type": "string", "description": "SSH-key item of the vault (name, UUID or vw:// reference) to authenticate with. Usually omit it: sesa then chooses the key or password login for the host (see the tool description)."},
                     "grant": {"type": "string", "description": "grant_id of an earlier result: its secrets are passed to the remote command; for a command grant (pattern like `ssh web1 systemctl status *`) it approves this command."},
                     "grants": {"type": "array", "items": {"type": "string"}, "description": "Several grant_ids for ONE command."},
                     "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}, "secret": {"type": "string"}, "mapping": {"type": "string"}}, "required": ["mapping"], "additionalProperties": false}, "description": "Items whose fields the remote command gets as environment variables: [{item, mapping}]."},
@@ -303,6 +303,7 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
                     "mapping": {"type": "string", "description": "Environment mapping for the remote command, e.g. DB_PASS=password."},
                     "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: environment variable names the remote command needs; the user picks the item."},
                     "hint": {"type": "string", "description": "Item-less request: what the item is about."},
+                    "files": {"type": "array", "items": {"type": "object", "properties": {"template": {"type": "string", "description": "Path of a template file (relative to your working directory); `{{ NAME }}` (NAME = a mapped variable) is replaced by the value, optional filter `{{ NAME | json }}` (json, yaml, shell, url)."}}, "required": ["template"], "additionalProperties": false}, "description": "Config files with secret values for the REMOTE command: rendered locally, uploaded to a private remote directory (0700, files 0600, removed afterwards, also on error); `{{file:NAME}}` (NAME = the template's file name; letters, digits, `.`, `_`, `-`) in `command` is replaced by the remote path. Needs secrets (grant/items/item + mapping) for the template values."},
                     "reason": {"type": "string", "description": "Why the command must run on that host; shown to the approver."},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
                 },
@@ -310,8 +311,49 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "ssh_copy",
+            "title": "Copy a file to or from a remote host over ssh",
+            "description": "Copy ONE file (or one directory with `recursive`) between this machine and a remote host through the system `scp -s` (sftp protocol). Use this for EVERY file transfer instead of `scp`, `sftp`, `rsync` or `ssh ... cat` in your own shell or in run_with_secrets (refused there). The host, login (key, password, ssh-agent), host key handling and approval work exactly as for ssh_exec (see there; you pass no ssh options and never see keys or passwords). The USER approves the transfer as the string `scp-up <host>:<remote path> <local path>` or `scp-down <host>:<remote path> <local path>` (with `-p PORT` / `user@` / login markers as for ssh_exec), or a grant with a matching command pattern covers it. LOCAL paths must be INSIDE the project directory (relative paths start in your working directory; no `..`, no symlinks that leave the project; a download never overwrites through a symlink; the target directory must exist); a directory needs `recursive: true` and must contain no symlinks. REMOTE paths are literal names for the sftp server: no globs (`* ? [ ] { }`), no spaces or control characters, not starting with `-`, no shell expansion; transfer several files with several calls or one directory with `recursive`. Transfers are limited by what scp does; the result reports the bytes transferred. Config files that need secret values do not go through ssh_copy: use `files` of ssh_exec. If access is pending or denied, tell the user and wait; do not try other ways to move the file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "Destination: host name or alias as in the user's ssh config (optionally user@host). Must not start with `-`; no `:` or `/`."},
+                    "direction": {"type": "string", "enum": ["upload", "download"], "description": "upload: local_path -> remote_path; download: remote_path -> local_path."},
+                    "local_path": {"type": "string", "description": "Path on this machine, inside the project directory (relative: to your working directory). Upload: the existing file or directory to send. Download: the target file name, or an existing directory (the file lands inside it under its remote name); its directory must exist."},
+                    "remote_path": {"type": "string", "description": "Literal path on the remote host (absolute, or relative to the login directory). No globs, no spaces."},
+                    "recursive": {"type": "boolean", "description": "Copy a directory tree (default false). Needed for directories; the local tree must contain no symlinks."},
+                    "user": {"type": "string", "description": "Remote user (default: from the ssh config)."},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
+                    "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
+                    "reason": {"type": "string", "description": "Why the file must be transferred; shown to the approver."},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
+                },
+                "required": ["host", "direction", "local_path", "remote_path", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "list_hosts",
+            "title": "List the hosts ssh_exec knows",
+            "description": "List the host inventory that sesa keeps in the vault (one entry per host that ssh_exec connected to after the user approved the first contact): the name you used, the resolved host name, port, user, the host key fingerprints (SHA256), the remembered login (`key_item` is the NAME of the vault key item, `password_item` the NAME of the login item whose password worked, or `local_agent: true` for the user's own ssh-agent) and system facts that sesa collected itself (`uname`, OS id and version, pretty name, remote host name). Use it to find out which hosts exist and what they run before you pick commands for ssh_exec; `query` filters by name, host name, user, key, fingerprint or facts. No secrets, no key references, no information about who used a host when. A host that is not listed has not been used with ssh_exec yet (its first ssh_exec asks the user to approve the host key).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Substring (case-insensitive) over name, host name, user, key item name, fingerprints and facts."}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }
     ])
+}
+
+#[derive(Deserialize, Default)]
+struct ListHostsArgs {
+    query: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -438,6 +480,24 @@ struct SshArgs {
     mapping: Option<String>,
     targets: Option<Vec<String>>,
     hint: Option<String>,
+    #[serde(default)]
+    files: Vec<FileArg>,
+    reason: String,
+    timeout_secs: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyArgs {
+    host: String,
+    direction: String,
+    local_path: String,
+    remote_path: String,
+    #[serde(default)]
+    recursive: bool,
+    user: Option<String>,
+    port: Option<u16>,
+    key: Option<String>,
     reason: String,
     timeout_secs: Option<i64>,
 }
@@ -1068,6 +1128,8 @@ impl State {
                     | "request_access"
                     | "run_with_secrets"
                     | "ssh_exec"
+                    | "ssh_copy"
+                    | "list_hosts"
                     | "create_secret"
                     | "share_via_send"
                     | "verify_secret"
@@ -1112,6 +1174,14 @@ impl State {
                 Ok(a) => self.ssh_exec(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
+            "ssh_copy" => match serde_json::from_value::<CopyArgs>(args) {
+                Ok(a) => self.ssh_copy(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "list_hosts" => match serde_json::from_value::<ListHostsArgs>(args) {
+                Ok(a) => self.list_hosts(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
             _ => return None,
         };
         Some(out.into_json())
@@ -1127,6 +1197,11 @@ impl State {
     /// Connected client; reconnects if the connection dropped.
     /// Project root used to resolve `value_file` (same detection as the pairing).
     async fn file_root(&self) -> Result<PathBuf, ToolOut> {
+        self.file_scope().await.map(|d| d.root)
+    }
+
+    /// Project root and working directory (same detection as the pairing).
+    async fn file_scope(&self) -> Result<project::Detected, ToolOut> {
         self.wait_roots().await;
         let anchor = self
             .anchor
@@ -1143,8 +1218,7 @@ impl State {
             home: std::env::var("HOME").ok().map(PathBuf::from),
         };
         project::detect_root(&inputs)
-            .map(|d| d.root)
-            .map_err(|e| ToolOut::err(format!("value_file needs a project directory: {e}")))
+            .map_err(|e| ToolOut::err(format!("local paths need a project directory: {e}")))
     }
 
     async fn client(&self) -> Result<Client, ToolOut> {
@@ -1238,6 +1312,55 @@ impl State {
                 project.len()
             ),
             json!({"grants": items, "project": project, "secrets": secrets, "hint": HANDLE_HINT}),
+        )
+    }
+
+    /// `list_hosts` (ADR 0038, X2): the host inventory without references, agents or machines.
+    async fn list_hosts(&self, a: ListHostsArgs) -> ToolOut {
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let hosts = match c.list_hosts(a.query.filter(|q| !q.trim().is_empty())).await {
+            Ok(h) => h,
+            Err(e) => return self.cerr(e),
+        };
+        let list: Vec<Value> = hosts
+            .iter()
+            .map(|h| {
+                let mut v = json!({
+                    "name": h.name,
+                    "hostname": h.hostname,
+                    "port": h.port,
+                    "user": h.user,
+                    "host_keys": h.host_keys.iter().map(|k| json!({"type": k.key_type, "fingerprint": k.fingerprint})).collect::<Vec<_>>(),
+                    "key_item": h.key_item,
+                    "password_item": h.password_item,
+                    "key_fingerprint": h.key_fingerprint,
+                    "local_agent": h.local_agent,
+                });
+                if let Some(f) = &h.facts {
+                    v["facts"] = json!({
+                        "uname": f.uname,
+                        "os_id": f.os_id,
+                        "os_version_id": f.os_version_id,
+                        "os_pretty_name": f.os_pretty_name,
+                        "hostname": f.hostname,
+                        "collected_at": f.collected_at,
+                    });
+                }
+                if let Some(e) = &h.facts_error {
+                    v["facts_error"] = json!(e);
+                }
+                v
+            })
+            .collect();
+        ToolOut::ok(
+            format!(
+                "{} host(s). Use the name as `host` in ssh_exec (you normally pass no `key`: sesa reuses the remembered login). A host that is not listed asks the user to approve its host key on the first ssh_exec.",
+                list.len()
+            ),
+            json!({"hosts": list}),
         )
     }
 
@@ -1786,7 +1909,7 @@ impl State {
             grant: a.grant,
             grants: a.grants,
             items: a.items,
-            files: Vec::new(),
+            files: a.files,
             capture: Vec::new(),
             profile: a.profile,
             item: a.item,
@@ -1802,6 +1925,88 @@ impl State {
             file_mode: None,
         };
         self.run_inner(run, Some(target)).await
+    }
+
+    /// `ssh_copy` (ADR 0038, X4): one file or directory through `scp -s`; the local side stays
+    /// inside the project directory.
+    async fn ssh_copy(&self, a: CopyArgs) -> ToolOut {
+        use sesa_client::ssh_copy::{CopyRequest, Direction, LocalScope};
+        let Some(direction) = Direction::parse(a.direction.trim()) else {
+            return ToolOut::err("`direction` must be \"upload\" or \"download\"");
+        };
+        let det = match self.file_scope().await {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let (timeout_secs, timeout_note) = match resolve_timeout(a.timeout_secs, self.limits()) {
+            Ok(t) => t,
+            Err(m) => return ToolOut::err(m),
+        };
+        let mut spec = ExecSpec::capture_only(a.reason.clone(), ExecCommand::Shell(String::new()));
+        spec.capture = true;
+        spec.timeout = Some(Duration::from_secs(timeout_secs));
+        spec.max_output = DEFAULT_MAX_OUTPUT;
+        let scope = LocalScope {
+            root: det.root,
+            workdir: det.workdir,
+        };
+        let req = CopyRequest {
+            target: sesa_client::ssh_exec::SshTarget {
+                host: a.host.clone(),
+                user: a.user,
+                port: a.port,
+                key: a.key,
+            },
+            direction,
+            local_path: a.local_path,
+            remote_path: a.remote_path.clone(),
+            recursive: a.recursive,
+        };
+        match sesa_client::ssh_copy::ssh_copy(&c, spec, &scope, req).await {
+            Ok(out) => match out.result {
+                ExecResult::Ran(o) => {
+                    let mut r = ran_result(&o);
+                    let verb = if direction == Direction::Upload {
+                        "uploaded"
+                    } else {
+                        "downloaded"
+                    };
+                    r.data["direction"] = json!(a.direction.trim());
+                    r.data["host"] = json!(a.host);
+                    r.data["remote_path"] = json!(a.remote_path);
+                    r.data["local_path"] = json!(out.local);
+                    r.data["bytes"] = json!(out.bytes);
+                    r.is_error = o.exit_code != 0;
+                    let head = if o.exit_code == 0 {
+                        format!(
+                            "{verb} {} bytes ({} <-> {})\n",
+                            out.bytes.unwrap_or(0),
+                            a.remote_path,
+                            out.local
+                        )
+                    } else {
+                        "the transfer failed\n".to_owned()
+                    };
+                    r.text = format!("{head}{}", r.text);
+                    if let Some(n) = &timeout_note {
+                        r.text.push('\n');
+                        r.text.push_str(n);
+                    }
+                    r
+                }
+                ExecResult::Pending { request_id } => pending(request_id),
+                ExecResult::Denied { reason } => denied(&reason),
+                ExecResult::GrantRejected { code, reason } => grant_rejected(code, &reason),
+            },
+            Err(ExecError::Client(e)) => self.cerr(e),
+            Err(e @ ExecError::Spawn { .. }) => ToolOut::err(e.to_string()),
+            Err(ExecError::Io(e)) => ToolOut::err(format!("I/O error: {e}")),
+            Err(ExecError::Usage(m)) => ToolOut::err(m),
+        }
     }
 
     async fn run_inner(
@@ -1844,6 +2049,11 @@ impl State {
             .filter(|_| a.items.is_empty() && a.grants.is_empty());
         let reason_text = a.reason.clone();
         let no_secrets = ssh.is_some() && !single && a.grants.is_empty() && a.items.is_empty();
+        if no_secrets && !a.files.is_empty() {
+            return ToolOut::err(
+                "`files` are templates for secret values: pass the secrets (grant, item + mapping, ...) they use",
+            );
+        }
         if !capture_only && !no_secrets && (single || (a.grants.is_empty() && a.items.is_empty())) {
             let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
             match self.target(
@@ -2530,6 +2740,72 @@ mod tests {
             t["inputSchema"]["properties"]["deliver"]["enum"],
             json!(["agent", "approver"])
         );
+    }
+
+    #[test]
+    fn list_hosts_is_a_read_only_tool_without_secrets() {
+        let defs = tool_definitions();
+        let t = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "list_hosts")
+            .unwrap();
+        assert_eq!(t["annotations"]["readOnlyHint"], json!(true));
+        assert!(t["inputSchema"]["properties"]["query"].is_object());
+        assert!(t["inputSchema"]["required"].is_null());
+        let d = t["description"].as_str().unwrap();
+        assert!(d.contains("NAME of the vault key item") && d.contains("No secrets"));
+        assert!(serde_json::from_value::<ListHostsArgs>(json!({"query": "web"})).is_ok());
+        assert!(serde_json::from_value::<ListHostsArgs>(json!({})).is_ok());
+    }
+
+    #[test]
+    fn ssh_copy_is_a_tool_with_local_and_remote_paths_and_no_ssh_options() {
+        let defs = tool_definitions();
+        let t = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "ssh_copy")
+            .unwrap();
+        let props = t["inputSchema"]["properties"].as_object().unwrap();
+        for k in [
+            "host",
+            "direction",
+            "local_path",
+            "remote_path",
+            "recursive",
+            "reason",
+        ] {
+            assert!(props.contains_key(k), "{k}");
+        }
+        assert!(!props.contains_key("options") && !props.contains_key("command"));
+        let d = t["description"].as_str().unwrap();
+        assert!(d.contains("INSIDE the project") && d.contains("scp-up") && d.contains("globs"));
+        assert!(
+            serde_json::from_value::<CopyArgs>(json!({
+                "host": "h", "direction": "upload", "local_path": "a", "remote_path": "/b",
+                "reason": "r"
+            }))
+            .is_ok()
+        );
+        // no ssh options, no secrets
+        assert!(
+            serde_json::from_value::<CopyArgs>(json!({
+                "host": "h", "direction": "upload", "local_path": "a", "remote_path": "/b",
+                "reason": "r", "options": "-o x"
+            }))
+            .is_err()
+        );
+        // ssh_exec accepts `files`
+        let e = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "ssh_exec")
+            .unwrap();
+        assert!(e["inputSchema"]["properties"]["files"].is_object());
     }
 
     const L: ExecLimits = ExecLimits {

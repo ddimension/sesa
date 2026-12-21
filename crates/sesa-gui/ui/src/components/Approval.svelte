@@ -646,6 +646,10 @@
               <dt>Key</dt>
               <dd class="box">{clean(multi.context)}</dd>
             {/if}
+            {#if pick?.context}
+              <dt>Login</dt>
+              <dd class="box">{clean(pick.context)}</dd>
+            {/if}
             {#if multi?.hint ?? pick?.hint}
               <dt>Hint</dt>
               <dd>{clean(multi?.hint ?? pick?.hint)}</dd>

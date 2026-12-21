@@ -170,6 +170,19 @@ pub struct PickCtx {
     pub not_found: Option<String>,
     /// The term was a remembered id that is no longer valid.
     pub stale_id: bool,
+    /// Set when the pick chooses the key or the password login of an `ssh_exec` (ADR 0038,
+    /// X3): the decision only records the choice, it creates no grant and reads no value.
+    pub login: Option<LoginPick>,
+    /// sesa-supplied line for the approver (login picks).
+    pub context: Option<String>,
+}
+
+/// What a login pick decides.
+#[derive(Debug, Clone)]
+pub struct LoginPick {
+    pub hostname: String,
+    pub port: u16,
+    pub kind: crate::sshagent::LoginKind,
 }
 
 /// One part of a multi-part request.
@@ -899,6 +912,7 @@ impl Inner {
                 helper: ctx.helper.clone(),
                 not_found: ctx.not_found.clone(),
                 stale_id: ctx.stale_id,
+                context: ctx.context.clone(),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -1419,6 +1433,41 @@ impl Inner {
                     Ok(o) => (o, None),
                     Err(r) => return r,
                 }
+            }
+            EntryKind::PickItem { ctx } if ctx.login.is_some() => {
+                // The choice of a key or password login for `ssh_exec` (ADR 0038, X3): it is
+                // only remembered for the next call of the agent. No grant, no value; the
+                // command itself is approved separately.
+                let Some(login) = &ctx.login else {
+                    return bad("not a login pick");
+                };
+                if opts.extend_grant.is_some() {
+                    return bad("a login pick creates no grant to extend");
+                }
+                let groups = decision_groups(&opts, mapping.as_deref());
+                let acs = match self.pick_groups_to_ctxs(ctx, groups).await {
+                    Ok(c) => c,
+                    Err(r) => return r,
+                };
+                let [ac] = acs.as_slice() else {
+                    return bad("pick exactly one item");
+                };
+                self.ssh
+                    .record_pick(ctx.agent_id, login, ac.account.clone(), ac.item_id, now);
+                self.broker.replace_kind(
+                    id,
+                    EntryKind::CaptureCommand {
+                        agent_id: ctx.agent_id,
+                        command: String::new(),
+                    },
+                );
+                (
+                    Outcome::Approved {
+                        grant_id: None,
+                        agent_id: None,
+                    },
+                    None,
+                )
             }
             EntryKind::PickItem { ctx } => {
                 let groups = decision_groups(&opts, mapping.as_deref());

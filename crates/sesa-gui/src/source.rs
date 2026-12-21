@@ -90,6 +90,12 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("placement_options", Targetable),
     ("inbox_place", Targetable),
     ("inbox_discard", Targetable),
+    // --- ssh host inventory (ADR 0038); the probe runs ssh on this computer
+    ("hosts_list", Targetable),
+    ("host_forget", Targetable),
+    ("host_rekey_preview", Targetable),
+    ("host_rekey", Targetable),
+    ("host_probe", LocalOnly),
     // --- settings: read-only for a hub (`SettingsGet`), everything else is this computer's file
     ("settings_get", Targetable),
     ("settings_schema", Pure),

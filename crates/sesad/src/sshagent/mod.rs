@@ -6,8 +6,10 @@
 //! the pseudo field `ssh.sign` is evaluated against the grants of the attributed agent and
 //! otherwise needs an approval, exactly like a secret access.
 
+mod choose;
 pub mod keys;
 pub mod known_hosts;
+pub mod login;
 mod oneshot;
 pub mod wire;
 
@@ -35,6 +37,8 @@ use crate::broker::{AccessCtx, Outcome};
 use crate::mirror::MirrorJob;
 
 use keys::PubInfo;
+pub use login::LoginKind;
+pub(crate) use oneshot::OpenArgs;
 use wire::{DataKind, Message};
 
 /// `Agent::agent_type` of the built-in pseudo identity for ssh clients that match no

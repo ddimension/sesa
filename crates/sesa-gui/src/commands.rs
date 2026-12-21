@@ -535,6 +535,69 @@ pub async fn inbox_list(core: Ctx<'_>, source: Option<String>) -> Res<Vec<InboxE
         .map_err(err)
 }
 
+/// The host inventory of ssh_exec (ADR 0038): destinations, host key fingerprints, remembered
+/// key, facts. Public data only.
+#[tauri::command]
+pub async fn hosts_list(
+    core: Ctx<'_>,
+    source: Option<String>,
+) -> Res<Vec<sesa_client::proto::HostInfo>> {
+    core.client_for(source.as_deref())
+        .await?
+        .hosts_list(None)
+        .await
+        .map_err(err)
+}
+
+/// Removes a host from the inventory (the next ssh_exec to it is a first contact again).
+#[tauri::command]
+pub async fn host_forget(core: Ctx<'_>, host: String, source: Option<String>) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .host_forget(host)
+        .await
+        .map_err(err)
+}
+
+/// Re-scans a host and returns the stored and the offered host keys (nothing is changed).
+#[tauri::command]
+pub async fn host_rekey_preview(
+    core: Ctx<'_>,
+    host: String,
+    source: Option<String>,
+) -> Res<sesa_client::proto::RekeyPreview> {
+    core.client_for(source.as_deref())
+        .await?
+        .host_rekey_preview(host)
+        .await
+        .map_err(err)
+}
+
+/// Replaces the stored host keys by the offered ones; `confirmed` are the fingerprints the user saw.
+#[tauri::command]
+pub async fn host_rekey(
+    core: Ctx<'_>,
+    host: String,
+    confirmed: Vec<String>,
+    source: Option<String>,
+) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .host_rekey(host, confirmed)
+        .await
+        .map_err(err)
+}
+
+/// Collects the system facts of a host again with a read-only ssh run from THIS computer (the
+/// remembered key or the local ssh-agent); this computer's daemon owns the inventory entry.
+#[tauri::command]
+pub async fn host_probe(core: Ctx<'_>, host: String) -> Res<()> {
+    let c = core.client()?;
+    sesa_client::ssh_exec::probe_host(&c, &host)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Folders, organizations and writable collections per unlocked account (picker data).
 #[tauri::command]
 pub async fn placement_options(

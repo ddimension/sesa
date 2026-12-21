@@ -151,6 +151,49 @@ pub fn resolve(files: &[PathBuf], host_key: &[u8], candidates: &[String]) -> Opt
     None
 }
 
+/// The `known_hosts` name of a destination: `host` for port 22, `[host]:port` otherwise.
+pub fn host_pattern(hostname: &str, port: u16) -> String {
+    if port == 22 {
+        hostname.to_owned()
+    } else {
+        format!("[{hostname}]:{port}")
+    }
+}
+
+/// Key entries (type, key blob) the `files` hold for the destination `hostname:port`: plain
+/// names (also in a comma list) and hashed entries; wildcard patterns and `@revoked` lines are
+/// skipped. Read only.
+pub fn entries_for(files: &[PathBuf], hostname: &str, port: u16) -> Vec<(String, Vec<u8>)> {
+    let name = host_pattern(hostname, port);
+    let mut out = Vec::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
+                continue;
+            }
+            let mut w = line.split_whitespace();
+            let (Some(hosts), Some(ty), Some(key)) = (w.next(), w.next(), w.next()) else {
+                continue;
+            };
+            let hit = hosts.split(',').any(|p| {
+                if p.starts_with("|1|") {
+                    hashed_matches(p, &name)
+                } else {
+                    p.eq_ignore_ascii_case(&name)
+                }
+            });
+            if hit && let Ok(blob) = B64.decode(key) {
+                out.push((ty.to_owned(), blob));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +277,31 @@ mod tests {
             .as_deref(),
             Some("h.example")
         );
+    }
+
+    #[test]
+    fn entries_for_matches_plain_hashed_and_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let b64 = B64.encode(b"k1");
+        let f = dir.path().join("kh");
+        std::fs::write(
+            &f,
+            format!(
+                "web1.example ssh-ed25519 {b64}\n[web1.example]:2222 ssh-rsa {b64}\n{} ssh-ed25519 {b64}\n*.wild ssh-ed25519 {b64}\n@revoked x ssh-ed25519 {b64}\n",
+                hashed("[hashed.example]:2200")
+            ),
+        )
+        .unwrap();
+        let files = vec![f];
+        assert_eq!(
+            entries_for(&files, "web1.example", 22),
+            [("ssh-ed25519".to_owned(), b"k1".to_vec())]
+        );
+        assert_eq!(entries_for(&files, "web1.example", 2222)[0].0, "ssh-rsa");
+        assert_eq!(entries_for(&files, "hashed.example", 2200).len(), 1);
+        assert!(entries_for(&files, "hashed.example", 22).is_empty());
+        assert!(entries_for(&files, "a.wild", 22).is_empty());
+        assert_eq!(host_pattern("h", 22), "h");
+        assert_eq!(host_pattern("h", 2222), "[h]:2222");
     }
 }

@@ -49,6 +49,8 @@ Compare the stated reason with the command and with the requested data. Report c
 exfiltration of the credential (sending it over the network, writing it to a file, encoding it, \
 printing it), a reason that does not match the command, more data requested than the command needs, \
 hosts that have nothing to do with the item, and attempts to bypass output masking. \
+A command that starts with `ssh <host>` or `scp-up|scp-down <host>:` runs on that remote host: judge \
+the part after the host as a remote command or transfer. \
 The field \"rule_findings\" lists codes that deterministic rules already reported; do not repeat them \
 unless you add something new.
 

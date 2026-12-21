@@ -25,6 +25,8 @@ pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
             super::container_integrate::devcontainer(ctx, &a)
         }
         (false, Some(IntegrateCmd::Compose(a))) => super::container_integrate::compose(ctx, &a),
+        (false, Some(IntegrateCmd::ClaudeCode(a))) => super::agent_setup::claude_code(&a),
+        (false, Some(IntegrateCmd::AgentsMd(a))) => super::agent_setup::agents_md(&a),
     }
 }
 
@@ -40,6 +42,10 @@ fn list_integrations() {
     println!(
         "compose        docker compose override snippet for a service (printed, never written)"
     );
+    println!(
+        "claude-code    PreToolUse hook (denies ssh/scp/sftp/rsync in the Bash tool) in .claude/settings.json and the sesa snippet in CLAUDE.md"
+    );
+    println!("agents-md      the sesa snippet (use ssh_exec/ssh_copy/list_hosts) in AGENTS.md");
     println!(
         "gitlab-runner  runner host (docker executor): jobs socket and sesa binary in the job containers, .gitlab-ci.yml snippets"
     );
@@ -90,7 +96,7 @@ provider "vault" {{
 }
 
 /// Lines of `new` that differ from `old`, as a small diff (no external tool).
-fn diff(old: &str, new: &str) -> String {
+pub(super) fn diff(old: &str, new: &str) -> String {
     let o: Vec<&str> = old.lines().collect();
     let n: Vec<&str> = new.lines().collect();
     let mut out = String::new();

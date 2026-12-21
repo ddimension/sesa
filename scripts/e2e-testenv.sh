@@ -374,7 +374,8 @@ keys = ["testenv-ssh-key"]
 known_hosts = ["$W/known_hosts"]
 
 # ssh_exec (ADR 0038): some sections run plain `ssh` through `sesa run` (ssh-agent, relay
-# checks), which is refused by default; `sshpass -e` would be allowed anyway.
+# checks), which is refused by default; `sshpass` (used throughout this script through
+# `sesa run`) is refused by default since X3 as well, so `refuse_in_run = false` re-allows both.
 [ssh_exec]
 refuse_in_run = false
 

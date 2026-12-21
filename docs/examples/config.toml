@@ -114,13 +114,18 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # keys = ["deploy key"]         # item references, only with expose = "list"
 # known_hosts = ["/home/me/.ssh/known_hosts"]   # default: ~/.ssh/known_hosts, /etc/ssh/ssh_known_hosts
 
-# ssh_exec / sesa ssh (ADR 0038, X1). Both settings are guarded: local_agent false -> true and
+# ssh_exec / sesa ssh (ADR 0038, X1-X3). Key choice: custom fields `ssh_hosts` (globs) and `ssh_user`
+# on SSH-key items; password logins: login items with URI ssh://host[:port]. Both settings are guarded: local_agent false -> true and
 # refuse_in_run true -> false are weakening changes. (X2 adds inventory_account.)
 # [ssh_exec]
 # local_agent = true            # without a vault key (`key`), ssh may use the caller's own ssh-agent
 #                               # (SSH_AUTH_SOCK); the key use is then not approved by sesa
 # refuse_in_run = true          # run_with_secrets / `sesa run` refuse ssh, scp and sftp and point to
-#                               # ssh_exec; `sshpass -e` (password logins) stays allowed until X3
+#                               # ssh_exec (password logins included: ssh_exec uses the vault
+#                               # password of a login item with an ssh:// URI); also refuses
+#                               # sshpass. false re-allows ssh, scp, sftp and sshpass
+# inventory_account = "work"    # account whose vault folder `sesa hosts` holds the host inventory
+#                               # (X2); default: the default account. A change is a guarded one (ADR 0024)
 
 # device_login_timeout_secs = 300   # how long "login with device" waits for the approval
 

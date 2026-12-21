@@ -1194,6 +1194,23 @@
       "host_specific": false
     },
     {
+      "key": "ssh_exec.inventory_account",
+      "section": "ssh_exec",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "default account",
+      "unit": null,
+      "help": "Account whose personal vault holds the host inventory (folder \"sesa hosts\", one secure note per host).",
+      "guarded": true,
+      "guard_key": "ssh_exec.inventory_account",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
       "key": "vault_api.enabled",
       "section": "vault_api",
       "kind": {

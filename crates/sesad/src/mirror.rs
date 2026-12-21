@@ -327,6 +327,7 @@ impl Inner {
             loop {
                 match rx.recv().await {
                     Ok(BackendEvent::ItemChanged(id)) => {
+                        me.hosts.invalidate();
                         me.refresh_secrets(&acc).await;
                         if debounce.schedule(id) {
                             let (me, acc, debounce) = (me.clone(), acc.clone(), debounce.clone());
@@ -338,6 +339,7 @@ impl Inner {
                         }
                     }
                     Ok(BackendEvent::ItemDeleted(id)) => {
+                        me.hosts.invalidate();
                         me.refresh_secrets(&acc).await;
                         let grants = me
                             .store
@@ -355,6 +357,7 @@ impl Inner {
                     }
                     Ok(BackendEvent::FullSyncRequired)
                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        me.hosts.invalidate();
                         me.refresh_secrets(&acc).await;
                         me.check_account(&acc).await;
                     }

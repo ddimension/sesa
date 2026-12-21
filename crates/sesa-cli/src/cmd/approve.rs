@@ -749,12 +749,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             helper,
             not_found,
             stale_id,
+            context,
             ..
         } => {
             if let Some(i) = helper {
                 o.push_str(&helper_lines(i));
             }
             o.push_str(&renders_line(renders));
+            if let Some(c) = context {
+                o.push_str(&format!("sesa:     {}\n", clean(c)));
+            }
             if let Some(n) = not_found {
                 if *stale_id {
                     o.push_str(&format!(
@@ -2110,6 +2114,7 @@ mod tests {
             helper: None,
             not_found: None,
             stale_id: false,
+            context: None,
         };
         let mut st = state();
         let s = render_request(&p, &st, None);
@@ -2284,6 +2289,7 @@ mod tests {
             helper: None,
             not_found: Some("vw://h/a/0000".into()),
             stale_id: true,
+            context: None,
         };
         let s = render_request(&p, &state(), None);
         assert!(

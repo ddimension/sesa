@@ -12,6 +12,18 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     // `docker-credential-sesa` / `git-credential-sesa` are `sesa` under another file name.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // `sesa-askpass` is `sesa` under another file name: OpenSSH runs it as `$SSH_ASKPASS` for
+    // the password logins of `ssh_exec` (ADR 0038, X3).
+    if args
+        .first()
+        .is_some_and(|a| sesa_client::askpass::is_helper_name(a))
+    {
+        let prompt = args
+            .get(1)
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return ExitCode::from(u8::try_from(sesa_client::askpass::run(&prompt)).unwrap_or(1));
+    }
     if let Some(kind) = args.first().and_then(|a| cmd::credhelper::argv0_kind(a)) {
         return ExitCode::from(cmd::credhelper::run_argv0(kind, &args));
     }

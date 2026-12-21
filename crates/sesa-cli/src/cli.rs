@@ -215,6 +215,9 @@ pub enum Command {
     /// Run a command on a remote host through ssh (approved as `ssh <host> <command>`; vault
     /// key or local ssh-agent; secrets for the remote command go over ssh's stdin)
     Ssh(SshArgs),
+    /// Copy a file or directory to or from a remote host (sftp; approved as
+    /// `scp-up|scp-down <host>:<remote> <local>`; local paths stay inside the project)
+    Scp(ScpArgs),
     /// Print secret values (reveal; denied unless policy allow_reveal = true)
     Get(GetArgs),
     /// Extend the agent lease
@@ -239,6 +242,9 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<SendsCmd>,
     },
+    /// Host inventory of ssh_exec: list, show, forget, rekey, probe (approver)
+    #[command(subcommand)]
+    Hosts(HostsCmd),
     /// Inbox of agent-created secrets: list, show, place, discard
     #[command(subcommand)]
     Inbox(InboxCmd),
@@ -269,6 +275,9 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<IntegrateCmd>,
     },
+    /// Hooks of agent programs (run by the agent program, not by hand): `claude-code-pretooluse`
+    #[command(subcommand, hide = true)]
+    Hook(HookCmd),
     /// Run a docker / git credential helper action (what `docker-credential-sesa` and
     /// `git-credential-sesa` do; reads stdin, writes the protocol answer to stdout)
     #[command(name = "credential-helper", hide = true)]
@@ -601,6 +610,39 @@ pub struct SecretNewArgs {
     pub remove_source: bool,
     #[command(flatten)]
     pub token: TokenArg,
+}
+
+/// `sesa hosts` (ADR 0038, X2).
+#[derive(Subcommand, Debug)]
+pub enum HostsCmd {
+    /// List the hosts ssh_exec knows (name, destination, host keys, remembered key, system)
+    List {
+        /// Only hosts whose name, destination, user, key, fingerprint or system facts contain this text
+        query: Option<String>,
+    },
+    /// Show one host: destination, host key fingerprints, key, first and last use, system facts
+    Show {
+        /// Name, host name or `host:port`
+        host: String,
+    },
+    /// Remove a host from the inventory (the next ssh_exec to it is a first contact again)
+    Forget {
+        host: String,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Accept the host's new keys after a deliberate change (re-scans, shows old and new
+    /// fingerprints, asks for confirmation)
+    Rekey {
+        host: String,
+        /// Do not ask for confirmation (the new keys are still shown)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Collect the system facts again (read-only ssh run with the remembered key or your own
+    /// ssh-agent)
+    Probe { host: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1869,10 +1911,18 @@ pub struct SshArgs {
     #[arg(long, short = 'p', value_name = "PORT")]
     pub port: Option<u16>,
     /// SSH-key item of the vault to authenticate with (name, UUID or vw:// reference); offered
-    /// to ssh through a one-shot agent that the approval covers. Default: your own ssh-agent
-    /// (`[ssh_exec] local_agent`)
+    /// to ssh through a one-shot agent that the approval covers. Default: sesa chooses (the key
+    /// remembered for the host, an SSH-key item whose `ssh_hosts` field matches, a login item
+    /// with an `ssh://host` URI for a password login; several matches: the approver picks),
+    /// else your own ssh-agent (`[ssh_exec] local_agent`)
     #[arg(long, value_name = "ITEM")]
     pub key: Option<String>,
+    /// Render a config file from a template (`{{ NAME }}`, filters `| json|yaml|shell|url`) and
+    /// upload it to a private remote directory over the same connection (no second approval);
+    /// `{{file:NAME}}` in the command becomes its remote path. Repeatable; needs secrets
+    /// (--item/--map/--grant) for the template values
+    #[arg(long, value_name = "TEMPLATE")]
+    pub render: Vec<String>,
     /// Do not mask secret values in the output
     #[arg(long)]
     pub no_mask: bool,
@@ -1888,6 +1938,37 @@ pub struct SshArgs {
     /// Remote command (after `--`); several words are joined with spaces like ssh does
     #[arg(last = true, required = true, value_name = "CMD")]
     pub command: Vec<String>,
+}
+
+/// `sesa scp [options] SRC DST` (ADR 0038, X4): exactly one side is `host:path`.
+#[derive(Args, Debug)]
+pub struct ScpArgs {
+    /// Remote user (default: from the ssh config)
+    #[arg(long, short = 'l', value_name = "USER")]
+    pub user: Option<String>,
+    /// Remote port (default: from the ssh config)
+    #[arg(long, short = 'P', value_name = "PORT")]
+    pub port: Option<u16>,
+    /// SSH-key item of the vault to authenticate with (as for `sesa ssh`)
+    #[arg(long, value_name = "ITEM")]
+    pub key: Option<String>,
+    /// Copy a directory recursively (no symlinks inside; local side inside the project)
+    #[arg(long, short = 'r')]
+    pub recursive: bool,
+    /// Why the transfer is needed (shown to the approver, audited)
+    #[arg(long, default_value = "")]
+    pub reason: String,
+    /// Do not wait for the approval; exit 6 with the request id if approval is needed
+    #[arg(long)]
+    pub no_wait: bool,
+    #[command(flatten)]
+    pub token: TokenArg,
+    /// Source: a local path or `[user@]host:path`
+    #[arg(value_name = "SRC")]
+    pub src: String,
+    /// Destination: a local path or `[user@]host:path`
+    #[arg(value_name = "DST")]
+    pub dst: String,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
@@ -2012,6 +2093,29 @@ mod tests {
         assert_eq!(r.command, ["systemctl", "status", "nginx"]);
         // the command is required
         assert!(Cli::try_parse_from(["sesa", "ssh", "web1"]).is_err());
+    }
+
+    #[test]
+    fn scp_parses_endpoints_and_options() {
+        let c = Cli::try_parse_from([
+            "sesa",
+            "scp",
+            "-r",
+            "-P",
+            "2222",
+            "--key",
+            "k",
+            "--reason",
+            "r",
+            "db1:/var/b",
+            "./b",
+        ])
+        .unwrap();
+        let Command::Scp(r) = c.command else { panic!() };
+        assert_eq!((r.src.as_str(), r.dst.as_str()), ("db1:/var/b", "./b"));
+        assert_eq!(r.port, Some(2222));
+        assert!(r.recursive);
+        assert!(Cli::try_parse_from(["sesa", "scp", "a"]).is_err());
     }
 
     #[test]
@@ -2247,7 +2351,24 @@ pub enum OidcCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum HookCmd {
+    /// Claude Code PreToolUse hook: reads the hook JSON on stdin and denies `ssh`, `scp`, `sftp`,
+    /// `sshpass` and rsync over ssh in the Bash tool (no daemon, no network). Install it with
+    /// `sesa integrate claude-code --hook`
+    #[command(name = "claude-code-pretooluse")]
+    ClaudeCodePretooluse,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum IntegrateCmd {
+    /// Claude Code: the PreToolUse hook that denies ssh/scp/sftp/rsync in the Bash tool
+    /// (`.claude/settings.json`) and the managed sesa snippet in CLAUDE.md. Without `--hook` and
+    /// `--instructions` both are done
+    #[command(name = "claude-code")]
+    ClaudeCode(ClaudeCodeArgs),
+    /// The managed sesa snippet (use ssh_exec / ssh_copy / list_hosts) in AGENTS.md
+    #[command(name = "agents-md")]
+    AgentsMd(AgentsMdArgs),
     /// Write the Terraform `vault` provider snippet (`sesa_vault.tf`) into a directory
     Terraform(TerraformArgs),
     /// Same as `sesa docker setup`
@@ -2339,6 +2460,42 @@ pub struct GitlabRunnerArgs {
     /// Name of the `[[oidc.issuer]]` on the hub (the Vault role of pattern B)
     #[arg(long, value_name = "NAME", default_value = "gitlab")]
     pub issuer: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ClaudeCodeArgs {
+    /// Project directory (default: the current directory): `<DIR>/.claude/settings.json` and
+    /// `<DIR>/CLAUDE.md`
+    #[arg(long, value_name = "DIR", conflicts_with = "user")]
+    pub project: Option<PathBuf>,
+    /// User level instead: `~/.claude/settings.json` and `~/.claude/CLAUDE.md`
+    #[arg(long)]
+    pub user: bool,
+    /// Only the PreToolUse hook
+    #[arg(long)]
+    pub hook: bool,
+    /// Only the instruction snippet in CLAUDE.md
+    #[arg(long)]
+    pub instructions: bool,
+    /// Show the change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Remove exactly what this command added
+    #[arg(long)]
+    pub remove: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct AgentsMdArgs {
+    /// Project directory (default: the current directory)
+    #[arg(long, value_name = "DIR")]
+    pub project: Option<PathBuf>,
+    /// Show the change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Remove the snippet
+    #[arg(long)]
+    pub remove: bool,
 }
 
 #[derive(Args, Debug)]

@@ -95,6 +95,10 @@ async fn open(agent: &mut Client, key: Option<&str>, command: &str) -> Response 
             hostname: Some("web1.example.org".into()),
             port: Some(22),
             user: Some("root".into()),
+            name: None,
+            wait: false,
+            local_agent: true,
+            delivery: None,
         })
         .await
 }
@@ -291,12 +295,14 @@ async fn the_socket_ends_with_the_connection_and_audit_records_the_run() {
     assert_eq!(
         agent
             .call(Request::SshExecDone {
+                id: None,
                 command: CMD.into(),
                 hostname: Some("web1.example.org".into()),
                 port: Some(22),
                 user: Some("root".into()),
                 key: k.fingerprint(),
                 exit_code: 3,
+                bytes: None,
                 duration_ms: 42,
             })
             .await,
@@ -347,6 +353,10 @@ async fn bad_requests_are_refused() {
             hostname: None,
             port: None,
             user: None,
+            name: None,
+            wait: false,
+            local_agent: true,
+            delivery: None,
         })
         .await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");

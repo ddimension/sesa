@@ -1,0 +1,467 @@
+//! Login choice of `ssh_exec` (ADR 0038, package X3): pure helpers.
+//!
+//! - matching of SSH-key items (`ssh_hosts` / `ssh_user` custom fields) and of login items
+//!   (`uri: ssh://host[:port]`) against the destination,
+//! - the approved command string with the login source markers the DAEMON inserts
+//!   (`ssh -i <fingerprint> --password <item id> [-p PORT] [user@]host command`),
+//! - the classification of the prompts that OpenSSH hands to the askpass helper.
+
+use sesa_core::model::glob_match;
+use uuid::Uuid;
+
+/// Which login a pick or a remembered choice is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoginKind {
+    /// An SSH-key item of the vault.
+    Key,
+    /// A login item whose password ssh gets.
+    Password,
+}
+
+/// The names a destination is known by: what the agent typed, what `ssh -G` resolved and the
+/// inventory name; lower case, without duplicates.
+pub fn dest_names(
+    name: Option<&str>,
+    hostname: Option<&str>,
+    inventory: Option<&str>,
+) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for n in [name, hostname, inventory].into_iter().flatten() {
+        let n = n.trim().to_ascii_lowercase();
+        if !n.is_empty() && !v.contains(&n) {
+            v.push(n);
+        }
+    }
+    v
+}
+
+/// Custom field `ssh_hosts` of an SSH-key item: comma-separated globs over the host names
+/// (`web*`, `*.example.org`, `10.0.0.*`). `names` are the destination's lower-case names.
+pub fn ssh_hosts_match(field: &str, names: &[String]) -> bool {
+    field
+        .split(',')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .any(|p| names.iter().any(|n| glob_match(&p, n)))
+}
+
+/// Custom field `ssh_user` of an SSH-key item: comma-separated remote user names (globs
+/// allowed). An empty field allows every user; an unknown remote user matches only an empty
+/// field.
+pub fn ssh_user_match(field: Option<&str>, user: Option<&str>) -> bool {
+    let list: Vec<&str> = field
+        .map(|f| {
+            f.split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if list.is_empty() {
+        return true;
+    }
+    user.is_some_and(|u| list.iter().any(|p| glob_match(p, u)))
+}
+
+/// A stored URI of a login item names the destination when it has the scheme `ssh://`, the host
+/// is one of the destination's names and the port (if the URI has one) is the destination's.
+/// Other schemes (`https://...`) never provide an ssh password.
+pub fn login_uri_matches(uri: &str, names: &[String], port: u16) -> bool {
+    let uri = uri.trim();
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("ssh") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let hostport = authority.rsplit('@').next().unwrap_or_default();
+    let (host, p) = if let Some(r) = hostport.strip_prefix('[') {
+        // [v6]:port
+        match r.split_once(']') {
+            Some((h, tail)) => (h, tail.strip_prefix(':')),
+            None => return false,
+        }
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (hostport, None),
+        }
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(p) = p.filter(|p| !p.is_empty()) {
+        match p.parse::<u16>() {
+            Ok(p) if p == port => {}
+            _ => return false,
+        }
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    names.contains(&host)
+}
+
+/// The kind of an announced string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    /// `ssh [-p PORT] [user@]host command`
+    Ssh,
+    /// `scp-up [-p PORT] [user@]host:remote local`
+    ScpUp,
+    /// `scp-down [-p PORT] [user@]host:remote local`
+    ScpDown,
+}
+
+impl Verb {
+    /// The verb a command string starts with.
+    pub fn of(command: &str) -> Option<Self> {
+        [Self::Ssh, Self::ScpUp, Self::ScpDown]
+            .into_iter()
+            .find(|v| {
+                command
+                    .strip_prefix(v.word())
+                    .is_some_and(|r| r.starts_with(' '))
+            })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::ScpUp => "scp-up",
+            Self::ScpDown => "scp-down",
+        }
+    }
+
+    /// Between host and the rest: a space for `ssh`, a colon for transfers.
+    fn sep(self) -> char {
+        if self == Self::Ssh { ' ' } else { ':' }
+    }
+}
+
+/// The command string an agent announced, taken apart: `ssh [-p PORT] [user@]host rest` or
+/// `scp-up|scp-down [-p PORT] [user@]host:rest` (`rest` = `<remote> <local>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announced {
+    pub verb: Verb,
+    pub port: Option<String>,
+    pub user: Option<String>,
+    pub host: String,
+    pub rest: String,
+}
+
+/// Parses an announced string for the host `name`; `None` when it has another shape (an option
+/// such as a login marker in front of the host included: an agent can never claim a marker).
+pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
+    let verb = Verb::of(command)?;
+    let body = command.strip_prefix(verb.word())?.strip_prefix(' ')?;
+    let (port, body) = match body.strip_prefix("-p ") {
+        Some(r) => {
+            let (p, rest) = r.split_once(' ')?;
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (Some(p.to_owned()), rest)
+        }
+        None => (None, body),
+    };
+    let (target, rest) = body.split_once(verb.sep())?;
+    if target.starts_with('-') {
+        return None;
+    }
+    let (user, host) = match target.split_once('@') {
+        Some((u, h)) => (Some(u.to_owned()), h),
+        None => (None, target),
+    };
+    if host != name || user.as_deref().is_some_and(str::is_empty) || rest.is_empty() {
+        return None;
+    }
+    Some(Announced {
+        verb,
+        port,
+        user,
+        host: host.to_owned(),
+        rest: rest.to_owned(),
+    })
+}
+
+/// The approved string with the daemon's login markers:
+/// `ssh [-i FINGERPRINT] [--password ITEM-ID] [-p PORT] [user@]host command` (transfers:
+/// `scp-up|scp-down` and `host:remote local`).
+/// `user` overrides the announced user (taken from the password item).
+pub fn build_command(
+    a: &Announced,
+    key_fingerprint: Option<&str>,
+    password_item: Option<Uuid>,
+    user: Option<&str>,
+) -> String {
+    let mut s = String::from(a.verb.word());
+    s.push(' ');
+    if let Some(fp) = key_fingerprint {
+        s.push_str("-i ");
+        s.push_str(fp);
+        s.push(' ');
+    }
+    if let Some(id) = password_item {
+        s.push_str("--password ");
+        s.push_str(&id.to_string());
+        s.push(' ');
+    }
+    if let Some(p) = &a.port {
+        s.push_str("-p ");
+        s.push_str(p);
+        s.push(' ');
+    }
+    if let Some(u) = user.or(a.user.as_deref()) {
+        s.push_str(u);
+        s.push('@');
+    }
+    s.push_str(&a.host);
+    s.push(a.verb.sep());
+    s.push_str(&a.rest);
+    s
+}
+
+/// What OpenSSH asks through the askpass helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    /// The account password (`user@host's password:`, `Password:`).
+    Password,
+    /// A one-time code (`Verification code:`, `OTP:`, `Authenticator code:`).
+    Otp,
+    /// Anything else (key passphrases, host key questions, unknown challenges): never answered.
+    Other,
+}
+
+/// Classifies a prompt of ssh (argv[1] of the askpass program).
+///
+/// Heuristic, on the lower-cased prompt: a passphrase, PIN, host key or yes/no question is
+/// `Other`; a prompt that mentions a verification/authenticator/one-time/token/OTP/2FA/
+/// passcode/"code" is `Otp` (checked BEFORE the password words, so `One-time password:` is a
+/// code); a prompt containing `password` is `Password`; everything else is `Other`.
+pub fn classify_prompt(prompt: &str) -> PromptKind {
+    let p = prompt.to_ascii_lowercase();
+    let words: Vec<&str> = p
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.contains(&w);
+    if has("passphrase")
+        || has("pin")
+        || p.contains("(yes/no")
+        || p.contains("fingerprint")
+        || p.contains("continue connecting")
+    {
+        return PromptKind::Other;
+    }
+    if has("otp")
+        || has("totp")
+        || has("2fa")
+        || has("mfa")
+        || has("code")
+        || has("passcode")
+        || has("token")
+        || has("authenticator")
+        || p.contains("verification")
+        || p.contains("one-time")
+        || p.contains("one time")
+        || p.contains("two-factor")
+        || p.contains("two factor")
+    {
+        return PromptKind::Otp;
+    }
+    if has("password") {
+        return PromptKind::Password;
+    }
+    PromptKind::Other
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn ssh_hosts_globs_match_names_and_addresses() {
+        let n = dest_names(Some("Web1"), Some("web1.example.org"), Some("web1"));
+        assert_eq!(n, ["web1", "web1.example.org"]);
+        assert!(ssh_hosts_match("web*", &n));
+        assert!(ssh_hosts_match("db1, *.EXAMPLE.org", &n));
+        assert!(!ssh_hosts_match("db*,mail.example.org", &n));
+        assert!(!ssh_hosts_match("", &n));
+        assert!(!ssh_hosts_match(" , ", &n));
+        let ip = names(&["10.0.0.7"]);
+        assert!(ssh_hosts_match("10.0.0.*", &ip));
+        assert!(!ssh_hosts_match("10.0.1.*", &ip));
+        // the glob is anchored: `web` is not `web1`
+        assert!(!ssh_hosts_match("web", &n));
+    }
+
+    #[test]
+    fn ssh_user_restricts_the_remote_user() {
+        assert!(ssh_user_match(None, Some("root")));
+        assert!(ssh_user_match(Some(""), None));
+        assert!(ssh_user_match(Some("deploy, root"), Some("root")));
+        assert!(!ssh_user_match(Some("deploy"), Some("root")));
+        assert!(ssh_user_match(Some("dep*"), Some("deploy")));
+        // an unknown user cannot satisfy a restriction
+        assert!(!ssh_user_match(Some("deploy"), None));
+    }
+
+    #[test]
+    fn login_uris_need_the_ssh_scheme_and_the_host() {
+        let n = names(&["web1", "web1.example.org"]);
+        assert!(login_uri_matches("ssh://web1", &n, 22));
+        assert!(login_uri_matches("SSH://Web1.example.org/", &n, 2222));
+        assert!(login_uri_matches("ssh://root@web1:22", &n, 22));
+        assert!(login_uri_matches("ssh://web1:2222", &n, 2222));
+        // the port, when the URI names one, must be the destination's
+        assert!(!login_uri_matches("ssh://web1:2222", &n, 22));
+        assert!(!login_uri_matches("ssh://web1:x", &n, 22));
+        // other schemes, other hosts, no host
+        assert!(!login_uri_matches("https://web1", &n, 22));
+        assert!(!login_uri_matches("web1", &n, 22));
+        assert!(!login_uri_matches("ssh://web2", &n, 22));
+        assert!(!login_uri_matches("ssh://", &n, 22));
+        assert!(!login_uri_matches("ssh://example.org", &n, 22));
+        assert!(login_uri_matches("ssh://[::1]:22", &names(&["::1"]), 22));
+    }
+
+    #[test]
+    fn transfers_are_parsed_and_get_their_markers() {
+        let a = parse_announced("scp-down -p 2222 root@db1:/var/backups/x ./b/x", "db1").unwrap();
+        assert_eq!(a.verb, Verb::ScpDown);
+        assert_eq!(a.port.as_deref(), Some("2222"));
+        assert_eq!(a.user.as_deref(), Some("root"));
+        assert_eq!(a.rest, "/var/backups/x ./b/x");
+        let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
+        assert_eq!(
+            build_command(&a, Some("SHA256:abc"), None, None),
+            "scp-down -i SHA256:abc -p 2222 root@db1:/var/backups/x ./b/x"
+        );
+        assert_eq!(
+            build_command(&a, None, Some(id), Some("deploy")),
+            format!("scp-down --password {id} -p 2222 deploy@db1:/var/backups/x ./b/x")
+        );
+        let up = parse_announced("scp-up db1:/tmp/y ./y", "db1").unwrap();
+        assert_eq!(up.verb, Verb::ScpUp);
+        assert_eq!(
+            build_command(&up, None, None, None),
+            "scp-up db1:/tmp/y ./y"
+        );
+        // an agent can claim neither markers nor another host; the verbs do not mix with ssh
+        for bad in [
+            "scp-up -i SHA256:abc db1:/tmp/y ./y",
+            "scp-up --password 6f2b0d9c-0000-4000-8000-000000000000 db1:/tmp/y ./y",
+            "scp-up db2:/tmp/y ./y",
+            "scp-up db1:",
+            "scp-up db1 /tmp/y ./y",
+            "scp-up -oProxyCommand=x db1:/y ./y",
+            "scp-sideways db1:/y ./y",
+            "scp-up@db1:/y ./y",
+        ] {
+            assert_eq!(parse_announced(bad, "db1"), None, "{bad}");
+        }
+        assert_eq!(Verb::of("ssh web1 ls"), Some(Verb::Ssh));
+        assert_eq!(Verb::of("scp-up h:/a b"), Some(Verb::ScpUp));
+        assert_eq!(Verb::of("scp h:/a b"), None);
+        assert_eq!(Verb::of("ssh"), None);
+    }
+
+    #[test]
+    fn announced_commands_are_parsed_strictly() {
+        let a = parse_announced("ssh web1 uptime -p 1", "web1").unwrap();
+        assert_eq!(
+            (
+                a.port.as_deref(),
+                a.user.as_deref(),
+                a.host.as_str(),
+                a.rest.as_str()
+            ),
+            (None, None, "web1", "uptime -p 1")
+        );
+        let a = parse_announced("ssh -p 2222 root@web1 ls -l /", "web1").unwrap();
+        assert_eq!(a.port.as_deref(), Some("2222"));
+        assert_eq!(a.user.as_deref(), Some("root"));
+        assert_eq!(a.rest, "ls -l /");
+        // an agent can never claim a marker (or any option) in front of the host
+        for bad in [
+            "ssh -i SHA256:abc web1 uptime",
+            "ssh --password 6f2b0d9c-0000-4000-8000-000000000000 web1 uptime",
+            "ssh -oProxyCommand=x web1 uptime",
+            "ssh -p 22 -i SHA256:abc web1 uptime",
+            "ssh -p x web1 uptime",
+            "ssh web2 uptime",
+            "ssh @web1 uptime",
+            "ssh web1",
+            "scp web1 x",
+        ] {
+            assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn markers_are_built_by_the_daemon() {
+        let a = parse_announced("ssh -p 2222 web1 uptime", "web1").unwrap();
+        let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
+        assert_eq!(
+            build_command(&a, None, None, None),
+            "ssh -p 2222 web1 uptime"
+        );
+        assert_eq!(
+            build_command(&a, Some("SHA256:abc"), None, None),
+            "ssh -i SHA256:abc -p 2222 web1 uptime"
+        );
+        assert_eq!(
+            build_command(&a, None, Some(id), Some("root")),
+            format!("ssh --password {id} -p 2222 root@web1 uptime")
+        );
+        assert_eq!(
+            build_command(&a, Some("SHA256:abc"), Some(id), None),
+            format!("ssh -i SHA256:abc --password {id} -p 2222 web1 uptime")
+        );
+        // a key login, a password login and another item are different strings (grants)
+        let other: Uuid = "7f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
+        let k = build_command(&a, Some("SHA256:abc"), None, None);
+        let p = build_command(&a, None, Some(id), None);
+        let p2 = build_command(&a, None, Some(other), None);
+        assert!(k != p && p != p2);
+    }
+
+    #[test]
+    fn prompts_are_classified() {
+        use PromptKind::*;
+        for (p, k) in [
+            ("root@web1's password: ", Password),
+            ("Password: ", Password),
+            ("Password:", Password),
+            ("(root@web1) Password: ", Password),
+            ("Verification code: ", Otp),
+            ("(root@web1) Verification code: ", Otp),
+            ("One-time password (OATH) for `root': ", Otp),
+            ("Authenticator code:", Otp),
+            ("OTP: ", Otp),
+            ("Enter your 2FA token", Otp),
+            ("Passcode: ", Otp),
+            (
+                "Enter passphrase for key '/home/u/.ssh/id_ed25519': ",
+                Other,
+            ),
+            ("Enter PIN for 'token': ", Other),
+            (
+                "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+                Other,
+            ),
+            (
+                "The authenticity of host 'web1' can't be established.",
+                Other,
+            ),
+            ("Answer: ", Other),
+            ("", Other),
+        ] {
+            assert_eq!(classify_prompt(p), k, "{p:?}");
+        }
+    }
+}

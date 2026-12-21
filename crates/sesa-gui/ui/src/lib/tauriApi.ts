@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LOCAL, type AccountInput, type ApprovalFocus, type Api, type Unsubscribe } from './api';
-import type { ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport } from './types';
+import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -116,6 +116,11 @@ export class TauriApi implements Api {
   daemonVersionStatus = () => this.l<DaemonVersionStatus>('daemon_version_status');
   restartDaemon = () => this.l<void>('restart_daemon');
   inboxList = () => this.t<InboxEntry[]>('inbox_list');
+  hostsList = () => this.t<HostInfo[]>('hosts_list');
+  hostForget = (host: string) => this.t<void>('host_forget', { host });
+  hostRekeyPreview = (host: string) => this.t<RekeyPreview>('host_rekey_preview', { host });
+  hostRekey = (host: string, confirmed: string[]) => this.t<void>('host_rekey', { host, confirmed });
+  hostProbe = (host: string) => this.l<void>('host_probe', { host });
   placementOptions = (account?: string) => this.t<AccountPlacements[]>('placement_options', { account: account ?? null });
   setItemPolicy = (item: string, confirm: 'always' | 'off') => this.l<void>('set_item_policy', { item, confirm });
   inboxPlace = (secretId: string, placement: Placement) => this.t<PlacedItem>('inbox_place', { secretId, placement });

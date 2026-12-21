@@ -1,6 +1,6 @@
 # Claude Code
 
-Status: MCP server implemented (P1.5), configuration below follows the Claude Code MCP documentation but was not run against a real Claude Code in this package. Hooks are sketches.
+Status: MCP server implemented (P1.5), configuration below follows the Claude Code MCP documentation but was not run against a real Claude Code in this package. The ssh hook below is implemented (X5), the other hooks are sketches.
 
 ## Quickstart
 
@@ -42,6 +42,17 @@ Claude Code passes the server `instructions` to the model; the tool descriptions
 Typical flow with handles: the first `run_with_secrets { item, mapping, reason, command }` is approved and the result contains `grant_id`; later calls use `run_with_secrets { grant: "<id>", reason, command }` without approval. If the item is unknown, call `request_access { targets: ["DB_USER", "DB_PASS=password"], hint: "netbox", reason }`; the user picks item and fields in `sesa approve`. With per-project pairing the ids are kept in `.sesa/agent.toml` and listed by `list_access`.
 
 Optional idea (not implemented): a PostToolUse hook for the `mcp__sesa__run_with_secrets` tool that scans the tool output for known token shapes and redacts it before it enters the context (defence in depth; the output is already masked by sesa).
+
+## ssh, scp, sftp, rsync (ADR 0038, X5)
+
+```bash
+sesa integrate claude-code --dry-run     # show what would change in ./.claude/settings.json and ./CLAUDE.md
+sesa integrate claude-code               # project: PreToolUse hook + instruction snippet
+sesa integrate claude-code --user        # for all projects (~/.claude/settings.json, ~/.claude/CLAUDE.md)
+sesa integrate claude-code --remove      # take both out again (use --hook / --instructions for one)
+```
+
+The hook (`sesa hook claude-code-pretooluse`, matcher `Bash`) denies `ssh`, `scp`, `sftp`, `sshpass` and rsync over ssh in the Bash tool and tells the model to use `ssh_exec`, `ssh_copy` and `list_hosts`; `sesa ssh|scp|hosts` pass. The snippet in `CLAUDE.md` (between `<!-- BEGIN sesa-ssh -->` markers) says the same in prose. The hook is optional and separate from `[ssh_exec] refuse_in_run`: removing it disables it. It is defense in depth (an agent can still run a script that calls ssh), see the [threat model](../security/threat-model.md#claude-code-hook-for-ssh-adr-0038-x5). `settings.json` contains the absolute path of the `sesa` binary: for a committed project file use `--user` or keep it out of version control. Not run against a real Claude Code in this package (the hook JSON follows the documentation). Other agents: `sesa integrate agents-md` writes the snippet into `AGENTS.md`.
 
 ## Hook points (sketches)
 

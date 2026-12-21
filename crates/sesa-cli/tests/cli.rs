@@ -823,7 +823,9 @@ async fn mcp_server_never_leaks_values() {
             "verify_secret",
             "share_via_send",
             "run_with_secrets",
-            "ssh_exec"
+            "ssh_exec",
+            "ssh_copy",
+            "list_hosts"
         ]
     );
     for t in tools.iter().filter(|t| {
@@ -2535,17 +2537,22 @@ async fn mcp_run_with_items_files_nesting_and_sshpass() {
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true);
     assert!(tool_text(&r).contains("ssh_exec"), "{r}");
-    // sshpass -p is still refused (the password would be in the process list)
-    m.call(
-        5,
-        "run_with_secrets",
-        serde_json::json!({"grants": ids, "reason": "ssh",
-            "command": "sshpass -p hunter2 ssh host true"}),
-    )
-    .await;
-    let r = m.recv().await;
-    assert_eq!(r["result"]["isError"], true);
-    assert!(tool_text(&r).contains("sshpass -e"), "{r}");
+    // sshpass is refused since X3 (-p and -e alike): ssh_exec logs in with vault passwords itself
+    for (id, command) in [
+        (5, "sshpass -p hunter2 ssh host true"),
+        (6, "sshpass -e ssh host true"),
+    ] {
+        m.call(
+            id,
+            "run_with_secrets",
+            serde_json::json!({"grants": ids, "reason": "ssh", "command": command}),
+        )
+        .await;
+        let r = m.recv().await;
+        assert_eq!(r["result"]["isError"], true);
+        let t = tool_text(&r);
+        assert!(t.contains("sshpass") && t.contains("ssh_exec"), "{r}");
+    }
     let all = m.all_output();
     for s in secrets::ALL {
         assert!(!all.contains(s), "MCP output leaks a value");

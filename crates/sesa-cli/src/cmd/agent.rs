@@ -646,6 +646,18 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
     es.wait = !a.no_wait;
     es.env_remove_extra
         .extend(a.access.token.oidc_token_env.clone());
+    es.render = a
+        .render
+        .iter()
+        .map(|r| sesa_render::RenderSpec::parse(r))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| CliError::new(2, format!("invalid --render: {e}")))?;
+    if es.render.iter().any(|r| r.target.is_some()) {
+        return Err(CliError::new(
+            2,
+            "--render TEMPLATE:TARGET is not supported for ssh (the file lives in a private remote directory)",
+        ));
+    }
     let target = sesa_client::ssh_exec::SshTarget {
         host: a.host.clone(),
         user: a.user.clone(),
@@ -677,6 +689,88 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
                     "sesa: warning: {} value(s) shorter than {} characters are not masked in the output",
                     o.unmasked_short,
                     sesa_client::masker::MIN_LEN
+                );
+            }
+            Ok(u8::try_from(o.exit_code & 0xff).unwrap_or(1))
+        }
+        ExecResult::Pending { request_id } => {
+            if ctx.json {
+                print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
+            } else {
+                println!("pending approval: request {request_id}");
+                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+            }
+            Ok(EXIT_PENDING)
+        }
+        ExecResult::GrantRejected { code, reason } => Err(rejected(code, &reason)),
+        ExecResult::Denied { reason } => Err(CliError::new(
+            EXIT_DENIED,
+            format!("access denied: {reason}"),
+        )),
+    }
+}
+
+/// `sesa scp` (ADR 0038, X4).
+pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
+    use sesa_client::ssh_copy::{self, CopyRequest, LocalScope};
+    if let Err(m) = exec::check_not_nested() {
+        return Err(CliError::new(2, m));
+    }
+    let (mut target, direction, remote_path, local_path) =
+        ssh_copy::parse_endpoints(&a.src, &a.dst).map_err(|m| CliError::new(2, m))?;
+    target.user.clone_from(&a.user);
+    target.port = a.port;
+    target.key.clone_from(&a.key);
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let det = sesa_client::project::detect_root(&sesa_client::project::RootInputs {
+        explicit: env(sesa_client::project::ENV_PROJECT).map(std::path::PathBuf::from),
+        own_cwd: std::env::current_dir().ok(),
+        home: env("HOME").map(std::path::PathBuf::from),
+        ..Default::default()
+    })
+    .map_err(|e| CliError::new(2, format!("local paths need a project directory: {e}")))?;
+    let scope = LocalScope {
+        root: det.root,
+        workdir: std::env::current_dir().unwrap_or(det.workdir),
+    };
+    let c = ctx.agent(&a.token).await?;
+    eprintln!("sesa: requesting approval of the transfer (waiting for approval if needed)");
+    let mut es = ExecSpec::capture_only(a.reason.clone(), ExecCommand::Shell(String::new()));
+    es.wait = !a.no_wait;
+    es.env_remove_extra.extend(a.token.oidc_token_env.clone());
+    let out = ssh_copy::ssh_copy(
+        &c,
+        es,
+        &scope,
+        CopyRequest {
+            target,
+            direction,
+            local_path,
+            remote_path,
+            recursive: a.recursive,
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
+        ExecError::Client(e) => e.into(),
+        ExecError::Io(e) => e.into(),
+        ExecError::Usage(m) => CliError::new(2, m),
+    })?;
+    match out.result {
+        ExecResult::Ran(o) => {
+            if !o.stderr.is_empty() {
+                eprint!("{}", o.stderr);
+            }
+            if o.exit_code == 0 {
+                eprintln!(
+                    "sesa: {} {} bytes",
+                    if direction == ssh_copy::Direction::Upload {
+                        "uploaded"
+                    } else {
+                        "downloaded"
+                    },
+                    out.bytes.unwrap_or(0)
                 );
             }
             Ok(u8::try_from(o.exit_code & 0xff).unwrap_or(1))

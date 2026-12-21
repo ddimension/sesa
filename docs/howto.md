@@ -285,8 +285,10 @@ sesa run --map DB_USER,DB_PASS --hint "production database" --reason "migrate" -
 # find the item by URL
 sesa run --item uri:https://netbox.example.com --map NETBOX_TOKEN=password -- ./sync.sh
 
-# interactive tools: command on a pseudo terminal (use sshpass -e, never -p)
-sesa run --pty --item ssh-host --map SSHPASS=password -- sshpass -e ssh admin@host.example.com
+# remote hosts with a password: give the login item the URI ssh://host.example.com, then
+sesa ssh admin@host.example.com -- uptime            # sesa logs in with the vault password (no sshpass needed)
+# (sesa run refuses ssh/scp/sftp/sshpass by default; [ssh_exec] refuse_in_run = false re-allows them,
+#  e.g. `sesa run --pty --item ssh-host --map SSHPASS=password -- sshpass -e ssh admin@host`)
 
 # config file with secrets, rendered to a private temporary file
 sesa run --item db-prod --map DB_USER=username,DB_PASS=password --render app.conf.tpl -- ./migrate --config '{{file:app.conf.tpl}}'

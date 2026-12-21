@@ -203,6 +203,16 @@ impl Inner {
                             why: ApprovalReason::ConfirmUse,
                         };
                     }
+                    if !dry_run
+                        && matches!(decision, Decision::Allow { .. })
+                        && self
+                            .ssh
+                            .first_contact_pending(agent_id, p.req.command.as_deref())
+                    {
+                        decision = Decision::NeedApproval {
+                            why: ApprovalReason::CommandNotCovered,
+                        };
+                    }
                     let state = match decision {
                         Decision::Allow { grant_id } => State::Covered(grant_id),
                         Decision::NeedApproval { why } => State::Needs(why),
@@ -310,6 +320,16 @@ impl Inner {
                         confirm = Some(ci);
                         d = HandleDecision::NeedApproval {
                             why: ApprovalReason::ConfirmUse,
+                        };
+                    }
+                    if !dry_run
+                        && d == HandleDecision::Allow
+                        && self
+                            .ssh
+                            .first_contact_pending(agent_id, req.command.as_deref())
+                    {
+                        d = HandleDecision::NeedApproval {
+                            why: ApprovalReason::CommandNotCovered,
                         };
                     }
                     let state = match d {
@@ -442,6 +462,8 @@ impl Inner {
             helper: None,
             not_found: None,
             stale_id: false,
+            login: None,
+            context: None,
         });
         let ctx = MultiCtx {
             id: combined_id,

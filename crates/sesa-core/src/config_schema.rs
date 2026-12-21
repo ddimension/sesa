@@ -915,6 +915,12 @@ const DEFS: &[Def] = &[
         k_bool,
         "Refuse ssh, scp, sftp and sshpass in run_with_secrets / sesa run and point to ssh_exec (false keeps sshpass -e working there).",
     ),
+    def(
+        "ssh_exec.inventory_account",
+        k_text,
+        "Account whose personal vault holds the host inventory (folder \"sesa hosts\", one secure note per host).",
+    )
+    .null("default account"),
     // vault api
     def(
         "vault_api.enabled",

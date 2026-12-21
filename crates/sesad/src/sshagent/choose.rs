@@ -1,0 +1,314 @@
+//! Which login `ssh_exec` uses when the agent names none (ADR 0038, package X3).
+//!
+//! Key: 1. the remembered one of the inventory, 2. SSH-key items whose custom field `ssh_hosts`
+//! matches the destination (and `ssh_user` the remote user), 3. several matches: the approver
+//! picks. Password (only when the client can hand one to ssh): 1. a remembered pick, 2. the
+//! login item the inventory links, 3. login items with an `ssh://host[:port]` URI for the
+//! destination, 4. several: the approver picks. Without any vault login the caller's own
+//! ssh-agent is used when `[ssh_exec] local_agent` allows it and the client has one; otherwise
+//! the approver picks one of the vault's SSH keys.
+
+use std::sync::Arc;
+
+use sesa_backend::ItemKind;
+use sesa_core::ids::{AccountId, AgentId};
+use sesa_core::item_ref::{ItemKey, ItemRefInput};
+use sesa_core::selector::FieldSelector;
+use sesa_ipc::proto::{ErrorCode, PasswordDelivery, Response};
+use uuid::Uuid;
+
+use super::login::{self, Announced, LoginKind};
+use super::oneshot::{PwLogin, VaultKey};
+use crate::hosts::model::HostRecord;
+use crate::{Inner, err};
+
+/// What the daemon decided.
+pub(super) struct Choice {
+    pub key: Option<Arc<VaultKey>>,
+    pub password: Option<Arc<PwLogin>>,
+    /// The caller's own ssh-agent is part of the login.
+    pub local_agent: bool,
+}
+
+/// A choice the approver has to make.
+pub(super) struct PickRequest {
+    pub kind: LoginKind,
+    pub candidates: Vec<(AccountId, Uuid)>,
+    /// Why the daemon cannot decide (shown to the approver).
+    pub why: String,
+}
+
+pub(super) enum Chosen {
+    Done(Choice),
+    Pick(PickRequest),
+}
+
+/// The destination and the caller's abilities.
+pub(super) struct Dest<'a> {
+    pub announced: &'a Announced,
+    pub names: Vec<String>,
+    pub hostname: &'a str,
+    pub port: u16,
+    /// The remote user ssh will use (agent's, `ssh -G`'s).
+    pub user: Option<String>,
+    pub record: Option<HostRecord>,
+    pub delivery: Option<PasswordDelivery>,
+    /// `[ssh_exec] local_agent` and the caller has an agent.
+    pub local_ok: bool,
+}
+
+impl Inner {
+    /// Decides the login of an `ssh_exec` execution or asks for a pick.
+    pub(super) async fn ssh_exec_choose(
+        &self,
+        agent_id: AgentId,
+        d: &Dest<'_>,
+    ) -> Result<Chosen, Response> {
+        let (idents, locked) = self.ssh_identities(None, true).await;
+        let key_ids: Vec<(AccountId, Uuid)> = idents
+            .iter()
+            .map(|(i, _)| (i.account.clone(), i.summary.id))
+            .collect();
+        let vault_key = |account: &AccountId, id: Uuid| -> Option<Arc<VaultKey>> {
+            idents
+                .iter()
+                .map(|(i, _)| i)
+                .find(|i| i.account == *account && i.summary.id == id)
+                .map(|i| Arc::new(VaultKey::of(i)))
+        };
+
+        // ---- key
+        let mut key: Option<Arc<VaultKey>> = None;
+        let mut local = false;
+        if let Some((a, i)) = self
+            .ssh
+            .take_pick(agent_id, d.hostname, d.port, LoginKind::Key)
+        {
+            key = vault_key(&a, i);
+        }
+        if key.is_none()
+            && let Some(rec) = &d.record
+        {
+            if rec.key.local_agent && d.local_ok {
+                local = true;
+            } else if let Some(r) = rec.key.item_ref.as_deref()
+                && let Ok(want) = r.parse::<ItemRefInput>()
+            {
+                key = idents
+                    .iter()
+                    .map(|(i, _)| i)
+                    .find(|i| {
+                        want.account.as_ref().is_none_or(|a| *a == i.account)
+                            && matches!(&want.item, ItemKey::Id(u) if *u == i.summary.id)
+                    })
+                    .map(|i| Arc::new(VaultKey::of(i)));
+            }
+        }
+        if key.is_none() && !local {
+            let mut matches: Vec<(AccountId, Uuid)> = Vec::new();
+            for (i, _) in &idents {
+                let Some(hosts) = custom_field(i, "ssh_hosts").await else {
+                    continue;
+                };
+                if !login::ssh_hosts_match(&hosts, &d.names) {
+                    continue;
+                }
+                let user = custom_field(i, "ssh_user").await;
+                if login::ssh_user_match(user.as_deref(), d.user.as_deref()) {
+                    matches.push((i.account.clone(), i.summary.id));
+                }
+            }
+            match matches.len() {
+                0 => {}
+                1 => key = vault_key(&matches[0].0, matches[0].1),
+                n => {
+                    return Ok(Chosen::Pick(PickRequest {
+                        kind: LoginKind::Key,
+                        candidates: matches,
+                        why: format!(
+                            "{n} SSH keys have an `ssh_hosts` entry that matches this host; pick the one to use"
+                        ),
+                    }));
+                }
+            }
+        }
+
+        // ---- password
+        let mut password: Option<Arc<PwLogin>> = None;
+        if d.delivery.is_some() {
+            if let Some((a, i)) =
+                self.ssh
+                    .take_pick(agent_id, d.hostname, d.port, LoginKind::Password)
+            {
+                password = self.pw_login(&a, i).await;
+            }
+            if password.is_none()
+                && let Some(r) = d
+                    .record
+                    .as_ref()
+                    .and_then(|r| r.password.item_ref.as_deref())
+                && let Ok(want) = r.parse::<ItemRefInput>()
+                && let Ok((account, _, summary, _)) = self.resolve_item(want).await
+                && summary.kind == ItemKind::Login
+            {
+                // a remembered login does not override the user the agent asked for
+                password = self.pw_login(&account, summary.id).await.filter(|p| {
+                    d.announced
+                        .user
+                        .as_deref()
+                        .is_none_or(|u| p.username.as_deref() == Some(u))
+                });
+            }
+            if password.is_none() {
+                let hits = self.login_candidates(d).await;
+                match hits.len() {
+                    0 => {}
+                    1 => password = self.pw_login(&hits[0].0, hits[0].1).await,
+                    n => {
+                        return Ok(Chosen::Pick(PickRequest {
+                            kind: LoginKind::Password,
+                            candidates: hits,
+                            why: format!(
+                                "{n} login items have an ssh:// URI for this host; pick the one whose password to use"
+                            ),
+                        }));
+                    }
+                }
+            }
+        }
+
+        // A password login exists but this client cannot hand a password to ssh: say so instead
+        // of silently falling back to whatever the user's ssh-agent offers.
+        if key.is_none()
+            && !local
+            && password.is_none()
+            && d.delivery.is_none()
+            && !self.login_candidates(d).await.is_empty()
+        {
+            return Err(err(
+                ErrorCode::Unavailable,
+                format!(
+                    "no login for {}: a login item with an ssh:// URI for this host exists, but this client cannot hand a password to ssh",
+                    d.announced.host
+                ),
+            ));
+        }
+
+        // ---- nothing from the vault
+        if key.is_none() && !local && password.is_none() {
+            if d.local_ok {
+                local = true;
+            } else if !key_ids.is_empty() {
+                return Ok(Chosen::Pick(PickRequest {
+                    kind: LoginKind::Key,
+                    candidates: key_ids,
+                    why: "no SSH key is assigned to this host (custom field `ssh_hosts`) and no ssh-agent of the caller is available; pick the key to use".to_owned(),
+                }));
+            } else {
+                let mut msg = format!(
+                    "no login for {}: no SSH key item with a matching `ssh_hosts` field, no login item with an `ssh://{}` URI{}",
+                    d.announced.host,
+                    d.hostname,
+                    if d.delivery.is_some() {
+                        ""
+                    } else {
+                        " (this client cannot hand a password to ssh)"
+                    }
+                );
+                if !locked.is_empty() {
+                    msg.push_str("; an account is locked: unlock it and retry");
+                }
+                return Err(err(ErrorCode::NotFound, msg));
+            }
+        }
+        // A password login does not also offer the caller's own agent keys: ssh would try them
+        // all first and the approval would name keys the user did not mean.
+        if password.is_some() && key.is_none() {
+            local = false;
+        }
+        Ok(Chosen::Done(Choice {
+            key,
+            password,
+            local_agent: local,
+        }))
+    }
+
+    /// Login items with an `ssh://host[:port]` URI for the destination whose user name fits.
+    async fn login_candidates(&self, d: &Dest<'_>) -> Vec<(AccountId, Uuid)> {
+        let mut hits: Vec<(AccountId, Uuid)> = Vec::new();
+        for s in self.snapshots(None).await {
+            for m in s.items.iter().filter(|m| m.kind == ItemKind::Login) {
+                if !m
+                    .uris
+                    .iter()
+                    .any(|u| login::login_uri_matches(&u.uri, &d.names, d.port))
+                {
+                    continue;
+                }
+                // The user the agent named must be the login's user.
+                if let Some(want) = d.announced.user.as_deref() {
+                    let Some(entry) = self.accounts.get(&s.account) else {
+                        continue;
+                    };
+                    let name = entry
+                        .backend
+                        .read_fields(m.id, &[FieldSelector::Username])
+                        .await
+                        .ok()
+                        .and_then(|v| v.into_iter().next())
+                        .map(|(_, v)| secrecy::ExposeSecret::expose_secret(&v).to_owned());
+                    if name.as_deref() != Some(want) {
+                        continue;
+                    }
+                }
+                hits.push((s.account.clone(), m.id));
+            }
+        }
+        hits.sort();
+        hits.dedup();
+        hits
+    }
+
+    /// The login item with its user name.
+    pub(super) async fn pw_login(&self, account: &AccountId, id: Uuid) -> Option<Arc<PwLogin>> {
+        let entry = self.accounts.get(account)?;
+        let items = entry.backend.list_items().await.ok()?;
+        let it = items
+            .into_iter()
+            .find(|i| i.id == id && i.kind == ItemKind::Login)?;
+        let username = entry
+            .backend
+            .read_fields(id, &[FieldSelector::Username])
+            .await
+            .ok()
+            .and_then(|v| v.into_iter().next())
+            .map(|(_, v)| secrecy::ExposeSecret::expose_secret(&v).trim().to_owned())
+            .filter(|u| !u.is_empty());
+        let resolved = sesa_core::item_ref::ItemRef {
+            instance: entry.instance.id.clone(),
+            account: account.clone(),
+            scope: it.scope.clone(),
+            item: ItemKey::Id(id),
+        };
+        Some(Arc::new(PwLogin {
+            backend: entry.backend.clone(),
+            account: account.clone(),
+            item_id: id,
+            item_ref: resolved.to_string(),
+            name: it.name,
+            username,
+        }))
+    }
+}
+
+/// Value of the custom field `name` (case-insensitive name) of an SSH-key item.
+async fn custom_field(i: &super::Identity, name: &str) -> Option<String> {
+    let sel = i.summary.fields.iter().find_map(|f| match &f.selector {
+        FieldSelector::Custom(c) if c.eq_ignore_ascii_case(name) => Some(f.selector.clone()),
+        _ => None,
+    })?;
+    let v = i.backend.read_fields(i.summary.id, &[sel]).await.ok()?;
+    let (_, v) = v.into_iter().next()?;
+    let v = secrecy::ExposeSecret::expose_secret(&v).trim().to_owned();
+    (!v.is_empty()).then_some(v)
+}

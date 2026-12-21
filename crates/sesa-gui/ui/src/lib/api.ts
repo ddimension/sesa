@@ -1,6 +1,8 @@
 // Abstract API layer: the UI only talks to `Api`. `TauriApi` is used inside the desktop app;
 // a web implementation (HTTP/WebSocket against the daemon's web UI) follows later.
 import type {
+  HostInfo,
+  RekeyPreview,
   SelfStatus,
   DoctorCheck,
   AccountStatus,
@@ -204,6 +206,16 @@ export interface Api {
   restartDaemon(): Promise<void>;
   /** Open inbox entries of agent-created secrets (metadata only, never values). */
   inboxList(): Promise<InboxEntry[]>;
+  /** Host inventory of ssh_exec (ADR 0038): destinations, host key fingerprints, remembered key, facts. */
+  hostsList(): Promise<HostInfo[]>;
+  /** Removes a host from the inventory (`host`: `hostname:port` of a row). */
+  hostForget(host: string): Promise<void>;
+  /** Re-scans a host: stored and offered host keys (nothing is changed). */
+  hostRekeyPreview(host: string): Promise<RekeyPreview>;
+  /** Replaces the stored keys by the offered ones; `confirmed` are the fingerprints the user saw. */
+  hostRekey(host: string, confirmed: string[]): Promise<void>;
+  /** Collects the system facts again (read-only ssh run from THIS computer; local only). */
+  hostProbe(host: string): Promise<void>;
   /** Folders, organizations and writable collections of the unlocked accounts. */
   placementOptions(account?: string): Promise<AccountPlacements[]>;
   /** Sets or clears the item policy "confirm every use" (`sesa_policy`). */

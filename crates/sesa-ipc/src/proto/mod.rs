@@ -6,6 +6,7 @@
 //! Which requests a connection may use depends on its [`Role`]; the server enforces it.
 
 pub mod frame;
+pub mod hosts;
 pub mod relay;
 
 use std::fmt;
@@ -35,6 +36,7 @@ pub use frame::{
     FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, read_frame_raw, write_frame,
     write_frame_raw,
 };
+pub use hosts::{HostFacts, HostInfo, HostKeyInfo, HostSeen, RekeyPreview};
 pub use relay::{
     MAX_RELAY_CHAIN, RELAY_DOMAIN, RelayHello, RelayPeer, RelayProc, key_fingerprint, relay_message,
 };
@@ -300,6 +302,28 @@ pub struct ServerHello {
     /// defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_exec: Option<SshExecSettings>,
+}
+
+/// Where `sesa hosts probe` connects (answer of `host_probe_open`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeTarget {
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+/// How a client hands a vault password to `ssh` (ADR 0038, X3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordDelivery {
+    /// `SSH_ASKPASS` with sesa's helper (OpenSSH 8.4+); the helper asks the daemon over a
+    /// one-shot socket.
+    Askpass,
+    /// `sshpass -e` with `SSHPASS` in the ssh child's environment (older OpenSSH); the client
+    /// fetches the password once with `ssh_exec_password`.
+    Sshpass,
 }
 
 /// `[ssh_exec]` as the daemon applies it, sent with the hello.
@@ -1413,6 +1437,10 @@ pub enum PendingKind {
         /// The term was a remembered id (`secret_id`) that is no longer valid.
         #[serde(default, skip_serializing_if = "is_false")]
         stale_id: bool,
+        /// sesa-supplied line for the approver; set when the pick chooses the key or password
+        /// login of an `ssh_exec` (ADR 0038, X3). Never agent text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     /// One combined approval for a request with several parts (`sesa run --grant G1 --grant
     /// G2`, repeated `--item/--map`). `parts` lists every part that names an item or a grant
@@ -2075,13 +2103,34 @@ pub enum Request {
         key: Option<String>,
         /// The approved command string (`ssh <host> <command>`).
         command: String,
-        /// Destination as resolved with `ssh -G` (display and audit only).
+        /// Destination as resolved with `ssh -G`: the daemon scans its host keys and looks it
+        /// up in the inventory (X2).
         #[serde(default)]
         hostname: Option<String>,
         #[serde(default)]
         port: Option<u16>,
         #[serde(default)]
         user: Option<String>,
+        /// The host as the agent named it (inventory name, X2).
+        #[serde(default)]
+        name: Option<String>,
+        /// Block until the approver answered a login picker (X3); otherwise a picker answers
+        /// `access_pending` and the call is repeated after the pick.
+        #[serde(default)]
+        wait: bool,
+        /// The caller has a usable ssh-agent (`SSH_AUTH_SOCK`); older clients: assumed.
+        #[serde(default = "yes")]
+        local_agent: bool,
+        /// How the client can hand a vault password to ssh; `None` = it cannot (no password
+        /// logins, older clients).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<PasswordDelivery>,
+    },
+    /// The vault password of an approved `ssh_exec` execution, once, for clients that deliver
+    /// it with `sshpass -e` (`PasswordDelivery::Sshpass`). Only after the command was approved,
+    /// only to the announcing client. Answered with `ssh_exec_password`.
+    SshExecPassword {
+        id: String,
     },
     /// Closes a one-shot agent early (it also ends with the connection and after its lifetime).
     SshExecAgentClose {
@@ -2089,6 +2138,10 @@ pub enum Request {
     },
     /// Reports the end of an `ssh_exec` run for the audit log (no output, no values).
     SshExecDone {
+        /// Id of the announced execution (`ssh_exec_agent`); lets the daemon update the
+        /// inventory entry (X2). Absent from older clients.
+        #[serde(default)]
+        id: Option<String>,
         /// The approved command string.
         command: String,
         #[serde(default)]
@@ -2101,6 +2154,26 @@ pub enum Request {
         key: String,
         exit_code: i32,
         duration_ms: u64,
+        /// `ssh_copy` (X4): bytes transferred, measured on the local side.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+    },
+    /// Facts of an announced execution's host, collected by sesa itself after the first
+    /// successful connection (ADR 0038, X2): the raw output of the fixed read-only probe, or
+    /// the reason it failed. The daemon parses it and stores it in the inventory.
+    HostFacts {
+        id: String,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Lists the inventory for an agent (`list_hosts`): names, hostnames, ports, users, host
+    /// key fingerprints, facts and the NAME of the remembered key item; no references, agents
+    /// or machines. Answered with `hosts`.
+    ListHosts {
+        #[serde(default)]
+        query: Option<String>,
     },
     /// Share a secret with a third party through a Bitwarden Send (P2.12, ADR 0015). Always
     /// needs a fresh approval (the value leaves the machine). `fields` are selectors
@@ -2153,6 +2226,42 @@ pub enum Request {
     },
 
     // --- approver role ---
+    /// The host inventory (ADR 0038, X2), complete (account, item, references, who/when).
+    /// Answered with `hosts`.
+    HostsList {
+        #[serde(default)]
+        query: Option<String>,
+    },
+    /// Removes a host from the inventory (the vault item is deleted); the next ssh_exec is a
+    /// first contact again.
+    HostForget {
+        host: String,
+    },
+    /// Re-scans the host keys of a host. Without `confirm`: answered with `host_rekey` (old and
+    /// new keys) and nothing changes. With `confirm` (the fingerprints the approver saw): the
+    /// daemon scans again, and only when the keys are exactly those it replaces the stored keys.
+    HostRekey {
+        host: String,
+        #[serde(default)]
+        confirm: Option<Vec<String>>,
+    },
+    /// Opens a pre-approved one-shot agent for `sesa hosts probe`: the approver's CLI then runs
+    /// the read-only facts probe with the remembered key (or its own ssh-agent). Answered with
+    /// `ssh_exec_agent`; close with `host_probe_close`.
+    HostProbeOpen {
+        host: String,
+    },
+    /// Result of a probe (like [`Request::HostFacts`], from the approver).
+    HostProbeFacts {
+        id: String,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    HostProbeClose {
+        id: String,
+    },
     InboxList,
     InboxPlace {
         secret_id: SecretId,
@@ -2478,6 +2587,15 @@ impl Request {
             Self::SshExecAgentOpen { .. } => "ssh_exec_agent_open",
             Self::SshExecAgentClose { .. } => "ssh_exec_agent_close",
             Self::SshExecDone { .. } => "ssh_exec_done",
+            Self::SshExecPassword { .. } => "ssh_exec_password",
+            Self::HostFacts { .. } => "host_facts",
+            Self::ListHosts { .. } => "list_hosts",
+            Self::HostsList { .. } => "hosts_list",
+            Self::HostForget { .. } => "host_forget",
+            Self::HostRekey { .. } => "host_rekey",
+            Self::HostProbeOpen { .. } => "host_probe_open",
+            Self::HostProbeFacts { .. } => "host_probe_facts",
+            Self::HostProbeClose { .. } => "host_probe_close",
             Self::ShareViaSend { .. } => "share_via_send",
             Self::VerifySecret { .. } => "verify_secret",
             Self::DecideSend { .. } => "decide_send",
@@ -2551,6 +2669,9 @@ impl Request {
                 | Self::SshExecAgentOpen { .. }
                 | Self::SshExecAgentClose { .. }
                 | Self::SshExecDone { .. }
+                | Self::SshExecPassword { .. }
+                | Self::HostFacts { .. }
+                | Self::ListHosts { .. }
                 | Self::ShareViaSend { .. }
                 | Self::VerifySecret { .. }
                 | Self::ListSecrets
@@ -2583,6 +2704,10 @@ impl Request {
                     | Self::HubAttach { .. }
                     | Self::HubDetach { .. }
                     | Self::OidcTest { .. }
+                    // the facts probe runs ssh on the approver's machine, with its socket paths
+                    | Self::HostProbeOpen { .. }
+                    | Self::HostProbeFacts { .. }
+                    | Self::HostProbeClose { .. }
             )
     }
 
@@ -2600,6 +2725,8 @@ impl Request {
                 | Self::InboxPlace { .. }
                 | Self::InboxDiscard { .. }
                 | Self::PlacementOptions { .. }
+                | Self::HostForget { .. }
+                | Self::HostRekey { .. }
         )
     }
 }
@@ -2943,6 +3070,49 @@ pub enum Response {
         /// never covers another key. `None` from daemons that do not rewrite it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// sesa-managed known_hosts file for `UserKnownHostsFile` (generated by the daemon from
+        /// the inventory plus, for a first contact, the scanned keys of the destination; it is
+        /// only used once the approval was given). `None` from daemons without an inventory:
+        /// the user's known_hosts then applies (X1 behaviour).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known_hosts: Option<PathBuf>,
+        /// The host is new to the inventory: the approval is a first contact and the daemon
+        /// creates the entry after it.
+        #[serde(default)]
+        first_contact: bool,
+        /// sesa should collect the system facts after the first successful connection
+        /// (`host_facts`).
+        #[serde(default)]
+        facts_wanted: bool,
+        /// Destination of a probe (`host_probe_open`): hostname, port, user, the key to use.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        probe: Option<ProbeTarget>,
+        /// ssh may use the caller's own ssh-agent (no vault key was found, X3). Older daemons
+        /// do not send it: the local agent applies when there is no `socket`.
+        #[serde(default = "yes")]
+        local_agent: bool,
+        /// The remote user the daemon decided on (taken from the password item when the agent
+        /// named none); the client passes it as `-l`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+        /// Name of the vault login whose password ssh gets (X3); the approval names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_item: Option<String>,
+        /// One-shot socket of sesa's askpass helper (`SSH_ASKPASS`, `PasswordDelivery::Askpass`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        askpass_socket: Option<PathBuf>,
+    },
+    /// Answer of `ssh_exec_password`.
+    SshExecPassword {
+        password: SecretValue,
+    },
+    /// Answer of `hosts_list` / `list_hosts`.
+    Hosts {
+        hosts: Vec<HostInfo>,
+    },
+    /// Answer of `host_rekey` without `confirm`.
+    HostRekey {
+        preview: RekeyPreview,
     },
     /// Answer of `ssh_agent_info`.
     SshAgentInfo {
@@ -3030,6 +3200,9 @@ impl Response {
             Self::SearchResults { .. } => "search_results",
             Self::SshAgentInfo { .. } => "ssh_agent_info",
             Self::SshExecAgent { .. } => "ssh_exec_agent",
+            Self::SshExecPassword { .. } => "ssh_exec_password",
+            Self::Hosts { .. } => "hosts",
+            Self::HostRekey { .. } => "host_rekey",
             Self::ScopeCatalog { .. } => "scope_catalog",
             Self::ScopePreview { .. } => "scope_preview",
             Self::ScopeResolved { .. } => "scope_resolved",
@@ -3102,6 +3275,12 @@ pub enum Event {
     HubState {
         target: HubTargetInfo,
     },
+    /// A security-relevant notice for the desktop (ADR 0038, X2: a changed ssh host key).
+    /// Older clients ignore it (`Unknown`).
+    SecurityNotice {
+        title: String,
+        message: String,
+    },
     /// An event type this build does not know (a newer daemon). Clients ignore it.
     #[serde(other)]
     Unknown,
@@ -3128,6 +3307,7 @@ impl Event {
             Self::Audit { .. } => "audit",
             Self::InboxChanged => "inbox_changed",
             Self::UnlockNeeded { .. } => "unlock_needed",
+            Self::SecurityNotice { .. } => "security_notice",
             Self::ConfigPendingChanged { .. } => "config_pending_changed",
             Self::ApprovalDecidedBy { .. } => "approval_decided_by",
             Self::Hub { .. } => "hub",

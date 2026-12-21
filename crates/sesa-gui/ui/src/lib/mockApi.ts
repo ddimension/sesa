@@ -11,6 +11,8 @@ import { formatSecs } from './duration';
 import { checkValue, deepEqual } from './settingsForm';
 import schemaJson from './settings-schema.json';
 import type {
+  HostInfo,
+  RekeyPreview,
   ApplyOutcome,
   ExportOutcome,
   ImportOpts,
@@ -834,6 +836,35 @@ const MOCK_SET_OVERRIDES: Record<string, unknown> = {
 };
 const mockValues = (): Record<string, unknown> => Object.fromEntries(MOCK_SCHEMA.settings.map((x) => [x.key, x.key in MOCK_SET_OVERRIDES ? MOCK_SET_OVERRIDES[x.key] : x.default]));
 
+// --- ssh host inventory (ADR 0038) ---------------------------------------------------------------
+const hostKeys = (n: string): { key_type: string; fingerprint: string }[] => [
+  { key_type: 'ssh-ed25519', fingerprint: 'SHA256:' + n.repeat(43) },
+  { key_type: 'ssh-rsa', fingerprint: 'SHA256:' + n.toLowerCase().repeat(43) },
+];
+const seen = (at: string, agent: string, machine: string) => ({ at, agent, machine });
+const HOSTS: HostInfo[] = [
+  {
+    name: 'web1', hostname: 'web1.example.org', port: 22, user: 'deploy', host_keys: hostKeys('A'), local_agent: false,
+    key_item: 'Deploy key web fleet', key_fingerprint: 'SHA256:' + 'K'.repeat(43), key_ref: 'vw://work/ssh-deploy',
+    first_seen: seen('2026-12-01T09:12:00Z', 'Claude Code', 'desk'), last_seen: seen('2026-12-20T16:40:00Z', 'Claude Code', 'desk'),
+    facts: { uname: 'Linux 6.1.0-18-amd64 x86_64', os_id: 'debian', os_version_id: '12', os_pretty_name: 'Debian GNU/Linux 12 (bookworm)', hostname: 'web1', collected_at: '2026-12-01T09:13:00Z' },
+    facts_error: null, account: 'work', item_id: 'host-item-1',
+  },
+  {
+    name: 'db-backup', hostname: '10.20.30.40', port: 2222, user: 'root', host_keys: hostKeys('B'), local_agent: true,
+    key_item: null, key_fingerprint: null, key_ref: null, password_item: 'db-backup root login', password_ref: 'vw://work/pw-db',
+    first_seen: seen('2026-12-10T11:00:00Z', 'Claude Code', 'laptop'), last_seen: seen('2026-12-10T11:00:00Z', 'Claude Code', 'laptop'),
+    facts: null, facts_error: 'timed out after 30 s', account: 'work', item_id: 'host-item-2',
+  },
+  {
+    name: 'a-very-long-host-name-of-the-warehouse-cluster-node-17', hostname: 'node17.warehouse.internal.example.org', port: 22, user: null, host_keys: hostKeys('C').slice(0, 1), local_agent: false,
+    key_item: 'Warehouse automation key with a very long item name', key_fingerprint: 'SHA256:' + 'W'.repeat(43), key_ref: 'vw://work/ssh-wh',
+    first_seen: seen('2026-11-20T08:00:00Z', 'ci-agent', 'runner-1'), last_seen: seen('2026-12-19T03:00:00Z', 'ci-agent', 'runner-1'),
+    facts: { uname: 'Linux 5.15.0-91-generic x86_64', os_id: 'ubuntu', os_version_id: '22.04', os_pretty_name: 'Ubuntu 22.04.3 LTS', hostname: 'node17', collected_at: '2026-11-20T08:01:00Z' },
+    facts_error: null, account: 'work', item_id: 'host-item-3',
+  },
+];
+
 // --- inbox (P2.7b): all variants, placement options with a read-only collection ---------------
 const SW_ACCOUNT = 'personal-account-with-long-id';
 const sec = (n: number, selector: string, origin: InboxEntry['secret']['origin'], item_name: string, purpose: string) => ({
@@ -1159,6 +1190,7 @@ export class MockApi implements Api {
       const only = all.slice(2, 3).map((e) => ({ ...e, agent_id: pfx + e.agent_id, secret: { ...e.secret, secret_id: pfx + e.secret.secret_id } }));
       return [...all.slice(0, 2), ...only];
     };
+    v.hostsList = async () => (await this.hostsList()).slice(0, 2);
     v.statusReport = async () => this.hubReport(source);
     v.status = async () => (await this.status()).slice(0, 2).map((a, i) => ({ ...a, account: i === 0 ? 'vault' : 'ops', status: i === 0 ? ('unlocked' as const) : ('locked' as const), quick_unlock: null }));
     v.configPending = async () => null;
@@ -1466,6 +1498,39 @@ export class MockApi implements Api {
             },
       auto_grant_setting: { mode, existing_expiry_secs: 86400 },
     }));
+  };
+  // --- ssh host inventory (ADR 0038): `&emptyhosts` none, `&rekey` makes web1 offer other keys
+  private hostRows: HostInfo[] = HOSTS.map((h) => ({ ...h }));
+  hostsList = async (): Promise<HostInfo[]> => (this.q.has('emptyhosts') ? [] : this.hostRows.map((h) => ({ ...h })));
+  private hostAt = (host: string) => {
+    const h = this.hostRows.find((x) => x.name === host || `${x.hostname}:${x.port}` === host);
+    if (!h) throw new Error(`not_found: no host \`${host}\` in the inventory`);
+    return h;
+  };
+  hostForget = async (host: string): Promise<void> => {
+    const h = this.hostAt(host);
+    this.hostRows = this.hostRows.filter((x) => x !== h);
+  };
+  hostRekeyPreview = async (host: string): Promise<RekeyPreview> => {
+    const h = this.hostAt(host);
+    const changed = this.q.has('rekey') && h.name === 'web1';
+    return { old: h.host_keys, new: changed ? h.host_keys.map((k) => ({ ...k, fingerprint: 'SHA256:' + 'N'.repeat(43) })) : h.host_keys };
+  };
+  hostRekey = async (host: string, confirmed: string[]): Promise<void> => {
+    const h = this.hostAt(host);
+    const pv = await this.hostRekeyPreview(host);
+    if (pv.new.map((k) => k.fingerprint).join() !== confirmed.join()) throw new Error('conflict: the host keys changed again, check the new fingerprints');
+    h.host_keys = pv.new;
+  };
+  hostProbe = async (host: string): Promise<void> => {
+    if (this.source !== LOCAL) throw new Error('host_probe is only available for this computer');
+    const h = this.hostAt(host);
+    if (this.q.has('probefail')) {
+      h.facts_error = 'ssh: connect to host failed: Connection timed out';
+      return;
+    }
+    h.facts_error = null;
+    h.facts = { uname: 'Linux 6.1.0-18-amd64 x86_64', os_id: 'debian', os_version_id: '12', os_pretty_name: 'Debian GNU/Linux 12 (bookworm)', hostname: h.name, collected_at: new Date().toISOString() };
   };
   // `&pl=single` (one writable collection among read-only ones) / `&pl=empty` (only read-only ones)
   placementOptions = async (account?: string): Promise<AccountPlacements[]> => {

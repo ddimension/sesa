@@ -11,6 +11,7 @@
   import InboxPage from './InboxPage.svelte';
   import GrantsPage from './GrantsPage.svelte';
   import AgentsPage from './AgentsPage.svelte';
+  import HostsPage from './HostsPage.svelte';
   import ItemsPage from './ItemsPage.svelte';
   import ServersPage from './ServersPage.svelte';
   import SettingsPage from './SettingsPage.svelte';
@@ -25,6 +26,7 @@
     { id: 'inbox', label: 'Inbox' },
     { id: 'grants', label: 'Grants' },
     { id: 'agents', label: 'Agents' },
+    { id: 'hosts', label: 'Hosts' },
     { id: 'activity', label: 'Activity' },
     { id: 'items', label: 'Items' },
     { id: 'servers', label: 'Servers & Accounts' },
@@ -185,6 +187,8 @@
       <GrantsPage {api} {store} />
     {:else if page === 'agents'}
       <AgentsPage {api} {store} />
+    {:else if page === 'hosts'}
+      <HostsPage {api} {store} />
     {:else if page === 'items'}
       <ItemsPage {api} {store} />
     {:else if page === 'servers'}

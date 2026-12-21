@@ -40,6 +40,8 @@ pub enum ConfigError {
     BadUrl(String),
     #[error("[inbox] account `{0}` is not a configured account")]
     UnknownInboxAccount(String),
+    #[error("[ssh_exec] inventory_account `{0}` is not a configured account")]
+    UnknownInventoryAccount(String),
     #[error("[inbox] {0}")]
     BadInbox(String),
     #[error("[limits] attachment_max_bytes must be between 1 and 16 MiB (16777216)")]
@@ -898,6 +900,9 @@ pub struct SshExecConfig {
     /// `run_with_secrets` and `sesa run` refuse `ssh`, `scp`, `sftp` and `sshpass` commands and
     /// point to `ssh_exec` / `sesa ssh`. `false` restores the old behaviour (`sshpass -e`).
     pub refuse_in_run: bool,
+    /// Account whose personal vault holds the host inventory (folder `sesa hosts`, one secure
+    /// note per host, ADR 0038 X2). Default: the default account.
+    pub inventory_account: Option<AccountId>,
 }
 
 impl Default for SshExecConfig {
@@ -905,6 +910,7 @@ impl Default for SshExecConfig {
         Self {
             local_agent: true,
             refuse_in_run: true,
+            inventory_account: None,
         }
     }
 }
@@ -1776,6 +1782,11 @@ impl Config {
             && !self.accounts.iter().any(|x| &x.id == a)
         {
             return Err(ConfigError::UnknownInboxAccount(a.to_string()));
+        }
+        if let Some(a) = &self.ssh_exec.inventory_account
+            && !self.accounts.iter().any(|x| &x.id == a)
+        {
+            return Err(ConfigError::UnknownInventoryAccount(a.to_string()));
         }
         Ok(())
     }

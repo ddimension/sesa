@@ -690,6 +690,17 @@ impl Inner {
                 why: ApprovalReason::ConfirmUse,
             };
         }
+        // The first contact with an ssh host always needs a fresh approval (ADR 0038, X2).
+        if !dry_run
+            && matches!(decision, Decision::Allow { .. })
+            && self
+                .ssh
+                .first_contact_pending(agent_id, p.req.command.as_deref())
+        {
+            decision = Decision::NeedApproval {
+                why: ApprovalReason::CommandNotCovered,
+            };
+        }
         match decision {
             Decision::Allow { grant_id } => {
                 if dry_run {
@@ -779,7 +790,13 @@ impl Inner {
             .project
             .as_ref()
             .is_none_or(|p| caller.cwd.as_ref().is_some_and(|c| c.starts_with(p)));
-        if now < agent.lease_expires_at && in_project && agent.bindings.matches(caller) {
+        // A first contact with an ssh host is never covered by a grant (ADR 0038, X2).
+        let first_contact = self.ssh.first_contact_pending(agent_id, Some(&a.command));
+        if !first_contact
+            && now < agent.lease_expires_at
+            && in_project
+            && agent.bindings.matches(caller)
+        {
             let grants = self.store.grants_for_agent(agent_id).unwrap_or_default();
             let covering = grants.into_iter().find(|g| {
                 g.kind == sesa_core::model::GrantKind::Exec
@@ -952,6 +969,16 @@ impl Inner {
                     confirm = Some(ci);
                     decision = HandleDecision::NeedApproval {
                         why: ApprovalReason::ConfirmUse,
+                    };
+                }
+                if !dry_run
+                    && decision == HandleDecision::Allow
+                    && self
+                        .ssh
+                        .first_contact_pending(agent_id, req.command.as_deref())
+                {
+                    decision = HandleDecision::NeedApproval {
+                        why: ApprovalReason::CommandNotCovered,
                     };
                 }
                 match decision {
@@ -1158,6 +1185,8 @@ impl Inner {
             helper: a.helper,
             not_found: Some(clean(term, 300)),
             stale_id,
+            login: None,
+            context: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1217,6 +1246,8 @@ impl Inner {
             helper: a.helper,
             not_found: None,
             stale_id: false,
+            login: None,
+            context: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1267,6 +1298,8 @@ impl Inner {
             helper: a.helper,
             not_found: None,
             stale_id: false,
+            login: None,
+            context: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {

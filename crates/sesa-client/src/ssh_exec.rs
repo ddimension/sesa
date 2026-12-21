@@ -8,6 +8,16 @@
 //! served by `sesad`, the private key never leaves it) and delivers granted secret values to the
 //! remote command over ssh's stdin (never in argv or environment on either side).
 //!
+//! Host inventory (X2): the daemon learns the host keys (`ssh-keyscan`), decides first contact
+//! and generates a sesa-managed known_hosts file that `ssh` uses instead of the user's own
+//! (`UserKnownHostsFile`, `StrictHostKeyChecking=yes`); after the first successful connection
+//! this module runs the fixed read-only facts probe with the same identity.
+//!
+//! Logins (X3): the daemon chooses the key (inventory, `ssh_hosts`, picker) and the password
+//! login; this module hands the password to OpenSSH with sesa's askpass helper (`SSH_ASKPASS` +
+//! `SSH_ASKPASS_REQUIRE=force`, OpenSSH 8.4+; see [`crate::askpass`]) or, for older clients,
+//! with `sshpass -e` (`SSHPASS` only in the ssh child's environment).
+//!
 //! Remote requirements for secrets: a POSIX `sh` and `base64 -d` (coreutils or busybox).
 
 use std::path::{Path, PathBuf};
@@ -51,14 +61,56 @@ pub enum Identity {
     },
     /// The caller's own ssh-agent (`SSH_AUTH_SOCK`).
     LocalAgent,
+    /// No key at all (a password login): no agent, no key files.
+    NoKey,
+}
+
+/// How a vault password reaches `ssh` (ADR 0038, X3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PasswordAuth {
+    /// No password login.
+    #[default]
+    None,
+    /// sesa's askpass helper (`SSH_ASKPASS`, OpenSSH 8.4+).
+    Askpass,
+    /// `sshpass -e` (older OpenSSH).
+    Sshpass,
+}
+
+/// A password in memory (zeroized, redacted in `Debug`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Pw(Zeroizing<String>);
+
+impl Pw {
+    pub fn new(s: String) -> Self {
+        Self(Zeroizing::new(s))
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Pw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pw(<redacted>)")
+    }
 }
 
 /// What runs locally: the ssh argv up to and including the destination, plus the agent's
-/// remote command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// remote command and the environment of the ssh child.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SshPlan {
     pub prefix: Vec<String>,
     pub command: String,
+    /// Environment of the ssh child (askpass: `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`,
+    /// `SESA_ASKPASS_SOCKET`; never a password).
+    pub env: Vec<(String, String)>,
+    /// `sshpass -e`: the execution whose password is fetched after the approval
+    /// (`ssh_exec_password`) and handed to the child as `SSHPASS`.
+    pub sshpass_id: Option<String>,
+    pub sshpass: Option<Pw>,
+    /// `ssh_copy`: the two scp path arguments (after `--`); `prefix` is then an scp argv.
+    pub copy: Option<Vec<String>>,
 }
 
 fn bad_word(s: &str) -> bool {
@@ -133,12 +185,48 @@ pub fn validate_command(command: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The ssh argv up to the destination. Pure: no option comes from the agent.
-pub fn build_prefix(t: &SshTarget, identity: &Identity) -> Result<Vec<String>, String> {
+/// The ssh argv up to the destination. Pure: no option comes from the agent. With
+/// `known_hosts` (the daemon's managed file) ssh trusts only the inventory's host keys.
+pub fn build_prefix(
+    t: &SshTarget,
+    identity: &Identity,
+    known_hosts: Option<&Path>,
+    auth: &PasswordAuth,
+) -> Result<Vec<String>, String> {
+    build_args(t, identity, known_hosts, auth, false)
+}
+
+/// The scp argv up to (not including) the `--` before the two paths (`ssh_copy`, X4): `scp -s -q`
+/// (sftp protocol, no progress meter), the same fixed options as [`build_prefix`], `-P PORT`.
+/// The user belongs to the remote spec `user@host:path`, not to an option.
+pub fn build_scp_prefix(
+    t: &SshTarget,
+    identity: &Identity,
+    known_hosts: Option<&Path>,
+    auth: &PasswordAuth,
+) -> Result<Vec<String>, String> {
+    build_args(t, identity, known_hosts, auth, true)
+}
+
+fn build_args(
+    t: &SshTarget,
+    identity: &Identity,
+    known_hosts: Option<&Path>,
+    auth: &PasswordAuth,
+    scp: bool,
+) -> Result<Vec<String>, String> {
     let t = normalize_target(t)?;
-    let mut a: Vec<String> = vec!["ssh".into(), "-T".into()];
+    let mut a: Vec<String> = if scp {
+        vec!["scp".into(), "-s".into(), "-q".into()]
+    } else {
+        vec!["ssh".into(), "-T".into()]
+    };
     for o in [
-        "BatchMode=yes",
+        if *auth == PasswordAuth::None {
+            "BatchMode=yes"
+        } else {
+            "BatchMode=no"
+        },
         "ControlMaster=no",
         "ControlPath=none",
         "ForwardAgent=no",
@@ -150,13 +238,53 @@ pub fn build_prefix(t: &SshTarget, identity: &Identity) -> Result<Vec<String>, S
         a.push("-o".into());
         a.push(o.into());
     }
+    if let Some(kh) = known_hosts {
+        let kh = kh.display().to_string();
+        if kh.contains(char::is_whitespace) || kh.contains(',') {
+            return Err("the managed known_hosts path contains whitespace".into());
+        }
+        for o in [
+            format!("UserKnownHostsFile={kh}"),
+            "GlobalKnownHostsFile=/dev/null".to_owned(),
+            "UpdateHostKeys=no".to_owned(),
+            "CheckHostIP=no".to_owned(),
+            "HashKnownHosts=no".to_owned(),
+            "VerifyHostKeyDNS=no".to_owned(),
+        ] {
+            a.push("-o".into());
+            a.push(o);
+        }
+    }
     if let Some(p) = t.port {
-        a.push("-p".into());
+        a.push(if scp { "-P" } else { "-p" }.into());
         a.push(p.to_string());
     }
-    if let Some(u) = &t.user {
+    if let Some(u) = &t.user
+        && !scp
+    {
         a.push("-l".into());
         a.push(u.clone());
+    }
+    if *auth != PasswordAuth::None {
+        // password logins: one prompt per method; a key (when there is one) is tried first;
+        // keyboard-interactive is on by default and also carries one-time codes
+        for o in [
+            "NumberOfPasswordPrompts=1",
+            if *identity == Identity::NoKey {
+                "PreferredAuthentications=keyboard-interactive,password"
+            } else {
+                "PreferredAuthentications=publickey,keyboard-interactive,password"
+            },
+        ] {
+            a.push("-o".into());
+            a.push(o.into());
+        }
+    }
+    if *identity == Identity::NoKey {
+        for o in ["PubkeyAuthentication=no", "IdentitiesOnly=yes"] {
+            a.push("-o".into());
+            a.push(o.into());
+        }
     }
     if let Identity::Vault {
         socket,
@@ -175,8 +303,10 @@ pub fn build_prefix(t: &SshTarget, identity: &Identity) -> Result<Vec<String>, S
             a.push(o);
         }
     }
-    a.push("--".into());
-    a.push(t.host);
+    if !scp {
+        a.push("--".into());
+        a.push(t.host);
+    }
     Ok(a)
 }
 
@@ -201,8 +331,81 @@ eval "$n=\$v; export $n"
 done
 exec sh -c "$1" sesa-ssh </dev/null"#;
 
+/// Remote bootstrap with files (`ssh_exec` `files`, X4): like [`BOOTSTRAP`], plus lines
+/// `@NAME=<base64>`, which are written (umask 077) into a private directory made with
+/// `mktemp -d` (0700) that is exported as `SESA_FILES` and removed again when the shell exits
+/// (`trap` on EXIT, HUP, INT and TERM). The command then runs as a child (no `exec`, so the
+/// trap fires). Needs `mktemp -d` in addition to `base64 -d`.
+const BOOTSTRAP_FILES: &str = r#"umask 077
+d=$(mktemp -d) || exit 125
+trap 'rm -rf "$d"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+while IFS= read -r l; do
+[ "$l" = . ] && break
+case $l in
+@*)
+l=${l#@}
+n=${l%%=*}
+b=${l#*=}
+case $n in ""|-*|.|..|*[!A-Za-z0-9._-]*) echo "sesa: invalid file name" >&2; exit 125;; esac
+printf %s "$b" | base64 -d >"$d/$n" || exit 125
+;;
+*)
+n=${l%%=*}
+b=${l#*=}
+case $n in ""|[0-9]*|*[!A-Za-z0-9_]*) echo "sesa: invalid variable name" >&2; exit 125;; esac
+v=$(printf %s "$b" | base64 -d && printf x) || exit 125
+v=${v%x}
+eval "$n=\$v; export $n"
+;;
+esac
+done
+SESA_FILES=$d
+export SESA_FILES
+sh -c "$1" sesa-ssh </dev/null"#;
+
 /// Stdin payload of the remote bootstrap (zeroized on drop).
 pub type Payload = Zeroizing<Vec<u8>>;
+
+/// A rendered config file for the remote command (`ssh_exec` `files`).
+#[derive(Debug, Clone)]
+pub struct RemoteFile {
+    /// Name of the placeholder `{{file:NAME}}`; also the file name in the remote directory.
+    pub name: String,
+    pub content: Zeroizing<Vec<u8>>,
+}
+
+/// Largest rendered file / all rendered files of one `ssh_exec` (they travel base64-encoded on
+/// the ssh channel's stdin).
+pub const MAX_REMOTE_FILE: usize = 1 << 20;
+pub const MAX_REMOTE_FILES_TOTAL: usize = 4 << 20;
+
+/// True for a name usable as the remote file name (`[A-Za-z0-9._-]+`, no leading `-`, not
+/// `.`/`..`).
+pub fn valid_remote_file_name(n: &str) -> bool {
+    !n.is_empty()
+        && !n.starts_with('-')
+        && n != "."
+        && n != ".."
+        && n.len() <= 128
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Replaces `{{file:NAME}}` by `"$SESA_FILES/NAME"` (the private remote directory of the
+/// bootstrap).
+pub fn substitute_remote_files(command: &str, files: &[RemoteFile]) -> String {
+    let mut out = command.to_owned();
+    for f in files {
+        out = out.replace(
+            &format!("{{{{file:{}}}}}", f.name),
+            &format!("\"$SESA_FILES/{}\"", f.name),
+        );
+    }
+    out
+}
 
 /// The remote command line and the stdin payload for `env` values. Without values the agent's
 /// command is passed as it is (the remote login shell runs it).
@@ -210,10 +413,52 @@ pub fn remote_command(
     command: &str,
     env: &[(String, String)],
 ) -> Result<(String, Option<Payload>), String> {
-    if env.is_empty() {
+    remote_command_with_files(command, env, &[])
+}
+
+/// [`remote_command`] with rendered files: they are delivered on stdin as `@NAME=<base64>`
+/// lines to the files bootstrap, and `{{file:NAME}}` in `command` becomes the remote path.
+pub fn remote_command_with_files(
+    command: &str,
+    env: &[(String, String)],
+    files: &[RemoteFile],
+) -> Result<(String, Option<Payload>), String> {
+    if env.is_empty() && files.is_empty() {
         return Ok((command.to_owned(), None));
     }
     let mut payload = Zeroizing::new(Vec::new());
+    let mut total = 0usize;
+    for f in files {
+        if !valid_remote_file_name(&f.name) {
+            return Err(format!(
+                "`{}` cannot be a file name on the remote host (use letters, digits, `.`, `_` and `-`)",
+                f.name
+            ));
+        }
+        if f.content.len() > MAX_REMOTE_FILE {
+            return Err(format!(
+                "the rendered file `{}` is larger than {} KiB",
+                f.name,
+                MAX_REMOTE_FILE / 1024
+            ));
+        }
+        total += f.content.len();
+        if total > MAX_REMOTE_FILES_TOTAL {
+            return Err(format!(
+                "the rendered files are larger than {} KiB together",
+                MAX_REMOTE_FILES_TOTAL / 1024
+            ));
+        }
+        payload.push(b'@');
+        payload.extend_from_slice(f.name.as_bytes());
+        payload.push(b'=');
+        payload.extend_from_slice(
+            base64::engine::general_purpose::STANDARD
+                .encode(f.content.as_slice())
+                .as_bytes(),
+        );
+        payload.push(b'\n');
+    }
     for (n, v) in env {
         if !valid_env_name(n) {
             return Err(format!("`{n}` is not a valid environment variable name"));
@@ -228,11 +473,16 @@ pub fn remote_command(
         payload.push(b'\n');
     }
     payload.extend_from_slice(b".\n");
+    let (script, command) = if files.is_empty() {
+        (BOOTSTRAP, command.to_owned())
+    } else {
+        (BOOTSTRAP_FILES, substitute_remote_files(command, files))
+    };
     Ok((
         format!(
             "sh -c {} sesa-ssh {}",
-            shell_quote(BOOTSTRAP),
-            shell_quote(command)
+            shell_quote(script),
+            shell_quote(&command)
         ),
         Some(payload),
     ))
@@ -244,8 +494,30 @@ impl SshPlan {
         &self,
         env: &[(String, String)],
     ) -> Result<(Vec<String>, Option<Payload>), String> {
-        let (remote, payload) = remote_command(&self.command, env)?;
-        let mut argv = self.prefix.clone();
+        self.build_with_files(env, &[])
+    }
+
+    /// [`SshPlan::build`] with rendered files for the remote command. A copy plan
+    /// (`ssh_copy`) runs `scp` with its fixed arguments and takes neither values nor files.
+    pub fn build_with_files(
+        &self,
+        env: &[(String, String)],
+        files: &[RemoteFile],
+    ) -> Result<(Vec<String>, Option<Payload>), String> {
+        let mut argv = Vec::new();
+        if self.sshpass_id.is_some() {
+            argv.extend(["sshpass".to_owned(), "-e".to_owned()]);
+        }
+        argv.extend(self.prefix.iter().cloned());
+        if let Some(copy) = &self.copy {
+            if !env.is_empty() || !files.is_empty() {
+                return Err("ssh_copy takes no secret values or files".into());
+            }
+            argv.push("--".into());
+            argv.extend(copy.iter().cloned());
+            return Ok((argv, None));
+        }
+        let (remote, payload) = remote_command_with_files(&self.command, env, files)?;
         argv.push(remote);
         Ok((argv, payload))
     }
@@ -297,12 +569,30 @@ pub async fn resolve_destination(t: &SshTarget) -> Result<Destination, String> {
 
 // ---------------------------------------------------------------- enforcement
 
-/// Programs `run_with_secrets` refuses while `[ssh_exec] refuse_in_run` is on. `sshpass` (and
-/// the `ssh` it starts) stays allowed until password logins arrive in `ssh_exec` (X3): it is the
-/// only way to log in with a vault password today (`sshpass -e`; `-p` is refused separately).
-const REFUSED: &[&str] = &["ssh", "scp", "sftp"];
+/// Programs `run_with_secrets` refuses while `[ssh_exec] refuse_in_run` is on. `sshpass` is
+/// refused too since X3: `ssh_exec` logs in with vault passwords itself (`sshpass -p` is also
+/// refused separately, even with `refuse_in_run = false`).
+const REFUSED: &[&str] = &["ssh", "scp", "sftp", "sshpass"];
 
-/// The refused program (`ssh`, `scp`, `sftp`) a command runs, looking at the first
+/// True for an `rsync` call that goes over ssh: an argument that is a remote spec
+/// (`[user@]host:path` with a `:` before any `/`, or an `rsync://` URL) or `-e` / `--rsh`.
+/// A local rsync (`rsync -a src/ dst/`) is not refused. Heuristic: it catches the usual forms,
+/// not every spelling (`-e` hidden in a combined short option such as `-ae ssh` is covered, a
+/// remote spec behind a variable expansion is not); the approval of ADR 0012 still guards vault
+/// keys.
+fn rsync_over_ssh(words: &[String]) -> bool {
+    words.iter().skip(1).any(|w| {
+        w == "-e"
+            || w.starts_with("--rsh")
+            // a bundle of short options ending in `e` takes the next word as the remote shell
+            || (w.starts_with('-') && !w.starts_with("--") && w.ends_with('e'))
+            || w.starts_with("rsync://")
+            || (!w.starts_with('-')
+                && w.find(':').is_some_and(|i| i > 0 && !w[..i].contains('/')))
+    })
+}
+
+/// The refused program (`ssh`, `scp`, `sftp`, `sshpass`) a command runs, looking at the first
 /// word of every command segment (after environment assignments and the prefixes `exec`,
 /// `command`, `nohup`, `timeout N`, `env`, `sudo`) and into `sh -c '...'` strings.
 pub fn refused_program(command: &ExecCommand) -> Option<&'static str> {
@@ -381,9 +671,10 @@ fn scan_words(words: &[String], _depth: u8) -> Option<&'static str> {
                 i += 1;
                 continue;
             }
-            // password logins: allowed until X3 (see REFUSED)
-            "sshpass" => return None,
             _ => {}
+        }
+        if base == "rsync" && rsync_over_ssh(&words[i..]) {
+            return Some("rsync");
         }
         return REFUSED.iter().copied().find(|p| *p == base);
     }
@@ -392,6 +683,24 @@ fn scan_words(words: &[String], _depth: u8) -> Option<&'static str> {
 
 /// Message of the refusal in `run_with_secrets` / `sesa run`.
 pub fn refusal_message(program: &str) -> String {
+    if program == "sshpass" {
+        return "`sshpass` is not run through run_with_secrets: ssh_exec (CLI: `sesa ssh [options] <host> -- <command>`) logs in with a password from the vault itself \
+(a login item with an `ssh://host` URI; the password never reaches you) and approves the remote command as `ssh <host> <command>`. \
+(The user can allow it again with [ssh_exec] refuse_in_run = false.)"
+            .to_owned();
+    }
+    if matches!(program, "scp" | "sftp" | "rsync") {
+        return format!(
+            "`{program}` {} is not run through run_with_secrets: use the ssh_copy tool for file transfers (CLI: `sesa scp [options] SRC DST`; local paths inside the project, remote paths literal) or ssh_exec for remote commands; \
+they approve the transfer as `scp-up|scp-down <host>:<remote> <local>`, pick the key or password login from the vault and keep ssh options out of the agent's hands. \
+(The user can allow it again with [ssh_exec] refuse_in_run = false.)",
+            if program == "rsync" {
+                "to or from a remote host"
+            } else {
+                ""
+            }
+        );
+    }
     format!(
         "`{program}` is not run through run_with_secrets: use the ssh_exec tool (CLI: `sesa ssh [options] <host> -- <command>`); \
 it approves the remote command as `ssh <host> <command>`, picks the key (vault or local ssh-agent), keeps ssh options out of the agent's hands and passes secrets for the remote command safely. \
@@ -425,11 +734,79 @@ impl Drop for PrivDir {
 }
 
 fn has_secret_inputs(spec: &ExecSpec) -> bool {
-    spec.item.is_some()
+    !spec.render.is_empty()
+        || spec.item.is_some()
         || spec.grant.is_some()
         || !spec.parts.is_empty()
         || !spec.mapping.trim().is_empty()
         || spec.hint.is_some()
+}
+
+/// Optional overrides of [`ssh_exec`] (tests; the defaults are what production uses).
+#[derive(Debug, Clone, Default)]
+pub struct SshOptions {
+    /// Program that `SSH_ASKPASS` points at (default: a symlink named `sesa-askpass` to the
+    /// running executable, which is `sesa`).
+    pub askpass_program: Option<PathBuf>,
+    /// Password delivery instead of the detection from `ssh -V` / `sshpass`.
+    pub delivery: Option<Option<sesa_ipc::proto::PasswordDelivery>>,
+}
+
+/// OpenSSH version of `ssh -V` (`OpenSSH_9.6p1 Ubuntu-3, OpenSSL ...`): `(major, minor)`.
+pub fn parse_ssh_version(out: &str) -> Option<(u32, u32)> {
+    let rest = out.split("OpenSSH_").nth(1)?;
+    let mut parts = rest.splitn(2, '.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: String = parts
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Some((major, minor.parse().ok()?))
+}
+
+/// `SSH_ASKPASS_REQUIRE` exists since OpenSSH 8.4.
+pub fn askpass_supported(v: (u32, u32)) -> bool {
+    v >= (8, 4)
+}
+
+pub(crate) async fn local_ssh_version() -> Option<(u32, u32)> {
+    static V: tokio::sync::OnceCell<Option<(u32, u32)>> = tokio::sync::OnceCell::const_new();
+    *V.get_or_init(|| async {
+        let out = tokio::process::Command::new("ssh")
+            .arg("-V")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .ok()?;
+        // `ssh -V` prints to stderr
+        parse_ssh_version(&String::from_utf8_lossy(&out.stderr))
+            .or_else(|| parse_ssh_version(&String::from_utf8_lossy(&out.stdout)))
+    })
+    .await
+}
+
+fn program_in_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p).any(|d| {
+            let f = d.join(name);
+            f.is_file()
+                && std::fs::metadata(&f).is_ok_and(|m| {
+                    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+                })
+        })
+    })
+}
+
+/// How this client can hand a vault password to ssh: the askpass helper (OpenSSH 8.4+),
+/// `sshpass -e` (older OpenSSH with sshpass installed) or not at all.
+async fn password_delivery() -> Option<sesa_ipc::proto::PasswordDelivery> {
+    use sesa_ipc::proto::PasswordDelivery as D;
+    match local_ssh_version().await {
+        Some(v) if askpass_supported(v) => Some(D::Askpass),
+        _ if program_in_path("sshpass") => Some(D::Sshpass),
+        _ => None,
+    }
 }
 
 /// Runs `command` on `target` through `ssh`. `spec` carries the secret inputs (`item` +
@@ -437,102 +814,422 @@ fn has_secret_inputs(spec: &ExecSpec) -> bool {
 /// handling (`capture`, `mask`, `max_output`) and `wait`; its `command` is replaced.
 pub async fn ssh_exec(
     client: &Client,
-    mut spec: ExecSpec,
+    spec: ExecSpec,
     target: SshTarget,
     command: String,
+) -> Result<ExecResult, ExecError> {
+    ssh_exec_with(client, spec, target, command, SshOptions::default()).await
+}
+
+/// [`ssh_exec`] with overrides.
+pub async fn ssh_exec_with(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    command: String,
+    opts: SshOptions,
 ) -> Result<ExecResult, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let target = normalize_target(&target).map_err(usage)?;
     validate_command(&command).map_err(usage)?;
-    if !spec.render.is_empty() || !spec.file_targets.is_empty() {
+    if !spec.file_targets.is_empty() {
         return Err(usage(
-            "ssh_exec does not support files or templates yet".into(),
+            "ssh_exec does not support file_mapping; use `files` (templates) for config files"
+                .into(),
+        ));
+    }
+    if spec.render.iter().any(|r| r.target.is_some()) {
+        return Err(usage(
+            "ssh_exec does not support `target` of a file: the file lives in a private remote directory"
+                .into(),
         ));
     }
     if !spec.capture_secrets.is_empty() || spec.pty {
         return Err(usage("ssh_exec does not support capture or --pty".into()));
     }
-    let settings = client.ssh_exec_settings();
-    if target.key.is_none() && !settings.local_agent {
-        return Err(usage(
-            "no vault key was given (`key`) and the local ssh-agent is not allowed ([ssh_exec] local_agent = false)"
-                .into(),
-        ));
-    }
-    let dest = resolve_destination(&target).await.map_err(usage)?;
     let approved = approved_command(&target, &command);
+    run_remote(client, spec, target, approved, Job::Exec { command }, opts)
+        .await
+        .map(|(r, _)| r)
+}
+
+/// What runs on the remote host.
+#[derive(Debug, Clone)]
+pub(crate) enum Job {
+    /// `ssh <host> <command>`.
+    Exec { command: String },
+    /// `scp -s` of one remote path to or from one local path (absolute, already confined).
+    Copy {
+        upload: bool,
+        remote_path: String,
+        local: PathBuf,
+        /// Where the data ends up (upload: the source tree; download: the tree scp writes) to
+        /// count the transferred bytes.
+        measure: PathBuf,
+        recursive: bool,
+    },
+}
+
+/// The shared flow of `ssh_exec` and `ssh_copy`: announce the login to the daemon, get the
+/// approved (marker-carrying) string approved, run the plan, report the end for the audit.
+pub(crate) async fn run_remote(
+    client: &Client,
+    mut spec: ExecSpec,
+    target: SshTarget,
+    approved: String,
+    job: Job,
+    opts: SshOptions,
+) -> Result<(ExecResult, Option<u64>), ExecError> {
+    let usage = |m: String| ExecError::Usage(m);
+    let dest = resolve_destination(&target).await.map_err(usage)?;
     let started = Instant::now();
-    // Announce the key BEFORE the approval so that the approver sees it.
-    let agent = client
-        .ssh_exec_open(
-            target.key.clone(),
-            approved.clone(),
-            dest.hostname.clone(),
-            dest.port,
-            dest.user.clone(),
-        )
+    let delivery = match opts.delivery {
+        Some(d) => d,
+        None => password_delivery().await,
+    };
+    // Announce the login BEFORE the approval so that the approver sees it; the daemon chooses
+    // key and password and returns the command string to approve.
+    let opened = client
+        .ssh_exec_open(sesa_client_open_params(
+            &target, &approved, &dest, spec.wait, delivery,
+        ))
         .await
         .map_err(|e| match e {
             crate::Error::Server {
                 code:
                     sesa_ipc::proto::ErrorCode::Unsupported
                     | sesa_ipc::proto::ErrorCode::NotFound
-                    | sesa_ipc::proto::ErrorCode::Ambiguous,
+                    | sesa_ipc::proto::ErrorCode::Ambiguous
+                    | sesa_ipc::proto::ErrorCode::Conflict
+                    | sesa_ipc::proto::ErrorCode::Unavailable
+                    | sesa_ipc::proto::ErrorCode::Locked,
                 message,
-            } => ExecError::Usage(message),
+            } => ExecError::Usage(if delivery.is_none() && message.starts_with("no login for") {
+                format!(
+                    "{message}. Password logins need OpenSSH 8.4 or newer, or `sshpass` for older versions (neither was found)"
+                )
+            } else {
+                message
+            }),
             e => ExecError::Client(e),
         })?;
-    // with a vault key the daemon binds the key into the approved string
+    let agent = match opened {
+        crate::SshExecOpen::Open(a) => a,
+        crate::SshExecOpen::Pending { request_id } => {
+            return Ok((ExecResult::Pending { request_id }, None));
+        }
+        crate::SshExecOpen::Denied { reason } => {
+            return Ok((ExecResult::Denied { reason }, None));
+        }
+    };
+    // the daemon binds key and password login into the approved string
     let approved = agent.command.clone().unwrap_or(approved);
-    let result = run_announced(client, &mut spec, &target, &command, &approved, &agent).await;
-    let key_label = agent
-        .fingerprint
-        .clone()
-        .unwrap_or_else(|| "local-agent".to_owned());
-    let _ = client.ssh_exec_close(agent.id.clone()).await;
+    let result = run_announced(
+        client, &mut spec, &target, &job, &approved, &agent, delivery, &opts,
+    )
+    .await;
+    let key_label = match (&agent.fingerprint, agent.local_agent, &agent.password_item) {
+        (Some(fp), _, _) => fp.clone(),
+        (None, true, _) => "local-agent".to_owned(),
+        (None, false, Some(_)) => "password".to_owned(),
+        (None, false, None) => "-".to_owned(),
+    };
+    let mut bytes = None;
     if let Ok(ExecResult::Ran(o)) = &result {
+        if let Job::Copy { measure, .. } = &job
+            && o.exit_code == 0
+        {
+            bytes = Some(crate::ssh_copy::tree_size(measure));
+        }
         let _ = client
             .ssh_exec_done(
+                Some(agent.id.clone()),
                 approved,
                 dest.hostname,
                 dest.port,
-                dest.user,
+                agent.user.clone().or(dest.user),
                 key_label,
                 o.exit_code,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                bytes,
             )
             .await;
     }
-    result
+    let _ = client.ssh_exec_close(agent.id.clone()).await;
+    result.map(|r| (r, bytes))
 }
 
+fn sesa_client_open_params(
+    target: &SshTarget,
+    approved: &str,
+    dest: &Destination,
+    wait: bool,
+    delivery: Option<sesa_ipc::proto::PasswordDelivery>,
+) -> crate::SshExecOpenParams {
+    crate::SshExecOpenParams {
+        key: target.key.clone(),
+        command: approved.to_owned(),
+        hostname: dest.hostname.clone(),
+        port: dest.port,
+        user: dest.user.clone(),
+        name: Some(target.host.clone()),
+        wait,
+        // the caller's own ssh setup (agent, default key files) is always there to fall back
+        // on; `[ssh_exec] local_agent` decides whether it may be used
+        local_agent: true,
+        delivery,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_announced(
     client: &Client,
     spec: &mut ExecSpec,
     target: &SshTarget,
-    command: &str,
+    job: &Job,
     approved: &str,
     agent: &crate::SshExecAgent,
+    delivery: Option<sesa_ipc::proto::PasswordDelivery>,
+    opts: &SshOptions,
 ) -> Result<ExecResult, ExecError> {
+    use sesa_ipc::proto::PasswordDelivery as D;
     let dir = PrivDir::create()?;
-    let identity = match (&agent.socket, &agent.public_key) {
+    let identity = identity_for(&dir, agent)?;
+    // the daemon may have taken the remote user from the password item
+    let mut target = target.clone();
+    if target.user.is_none() {
+        target.user.clone_from(&agent.user);
+    }
+    let (auth, env, sshpass_id) = match (&agent.password_item, delivery) {
+        (Some(_), Some(D::Askpass)) => {
+            let Some(sock) = &agent.askpass_socket else {
+                return Err(ExecError::Usage(
+                    "the daemon did not open the askpass socket".into(),
+                ));
+            };
+            let helper = askpass_program(&dir, opts)?;
+            (PasswordAuth::Askpass, askpass_env(&helper, sock), None)
+        }
+        (Some(_), Some(D::Sshpass)) => (PasswordAuth::Sshpass, Vec::new(), Some(agent.id.clone())),
+        (Some(_), None) => {
+            return Err(ExecError::Usage(
+                "this client cannot hand a password to ssh".into(),
+            ));
+        }
+        (None, _) => (PasswordAuth::None, Vec::new(), None),
+    };
+    let (prefix, command, copy) = match job {
+        Job::Exec { command } => (
+            build_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
+                .map_err(ExecError::Usage)?,
+            command.clone(),
+            None,
+        ),
+        Job::Copy {
+            upload,
+            remote_path,
+            local,
+            recursive,
+            ..
+        } => {
+            let mut prefix =
+                build_scp_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
+                    .map_err(ExecError::Usage)?;
+            if *recursive {
+                prefix.push("-r".into());
+            }
+            let remote = crate::ssh_copy::remote_spec(&target, remote_path);
+            let local = local.display().to_string();
+            let args = if *upload {
+                vec![local, remote]
+            } else {
+                vec![remote, local]
+            };
+            (prefix, String::new(), Some(args))
+        }
+    };
+    spec.command = ExecCommand::Shell(approved.to_owned());
+    spec.ssh = Some(SshPlan {
+        prefix: prefix.clone(),
+        command,
+        env: env.clone(),
+        sshpass_id: sshpass_id.clone(),
+        sshpass: None,
+        copy: copy.clone(),
+    });
+    let result = run_approved_ssh(client, spec, approved).await;
+    // System facts (X2): collected by sesa itself after the first successful connection, with
+    // the same identity and known_hosts; failures are recorded, never fatal. A password handed
+    // to `sshpass` is single-use, so no facts for those hosts.
+    if agent.facts_wanted
+        && copy.is_none()
+        && sshpass_id.is_none()
+        && let Ok(ExecResult::Ran(o)) = &result
+        && o.exit_code != 255
+    {
+        let (output, error) = probe_output(&prefix, &env).await;
+        let _ = client.host_facts(agent.id.clone(), output, error).await;
+    }
+    result
+}
+
+/// Environment of an askpass login (the ssh child only).
+pub fn askpass_env(helper: &Path, socket: &Path) -> Vec<(String, String)> {
+    vec![
+        ("SSH_ASKPASS".to_owned(), helper.display().to_string()),
+        ("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned()),
+        (
+            crate::askpass::ENV_SOCKET.to_owned(),
+            socket.display().to_string(),
+        ),
+    ]
+}
+
+/// The program `SSH_ASKPASS` runs: a symlink named `sesa-askpass` to this executable (so the
+/// path needs no quoting and works on a `noexec` runtime directory), or the test override.
+fn askpass_program(dir: &PrivDir, opts: &SshOptions) -> Result<PathBuf, ExecError> {
+    if let Some(p) = &opts.askpass_program {
+        return Ok(p.clone());
+    }
+    let exe = std::env::current_exe()?;
+    let link = dir.0.join(crate::askpass::HELPER_NAME);
+    std::os::unix::fs::symlink(exe, &link)?;
+    Ok(link)
+}
+
+/// The identity ssh authenticates with: the one-shot agent socket of a vault key (its public
+/// key file lives in `dir`), the caller's own ssh-agent, or no key (password login).
+fn identity_for(dir: &PrivDir, agent: &crate::SshExecAgent) -> std::io::Result<Identity> {
+    Ok(match (&agent.socket, &agent.public_key) {
         (Some(sock), Some(pk)) => {
-            let f: &Path = &dir.0;
-            let file = f.join("key.pub");
+            let file = dir.0.join("key.pub");
             std::fs::write(&file, format!("{}\n", pk.trim()))?;
             Identity::Vault {
                 socket: sock.clone(),
                 public_key_file: file,
             }
         }
-        _ => Identity::LocalAgent,
+        _ if agent.local_agent => Identity::LocalAgent,
+        _ => Identity::NoKey,
+    })
+}
+
+/// Fetches the password for `sshpass -e` after the approval (the daemon releases it once, to
+/// the announcing client only).
+pub(crate) async fn fetch_password(client: &Client, plan: &mut SshPlan) -> Result<(), ExecError> {
+    if let Some(id) = plan.sshpass_id.clone()
+        && plan.sshpass.is_none()
+    {
+        let pw = client.ssh_exec_password(id).await?;
+        plan.sshpass = Some(Pw::new(pw.expose().to_owned()));
+    }
+    Ok(())
+}
+
+/// Runs the facts probe ([`sesa_ipc::proto::hosts::FACTS_COMMAND`]) with the argv `prefix` (ssh
+/// up to and including the destination): `(stdout, None)` or `(None, why it failed)`.
+pub async fn probe_output(
+    prefix: &[String],
+    env: &[(String, String)],
+) -> (Option<String>, Option<String>) {
+    let Some((prog, args)) = prefix.split_first() else {
+        return (None, Some("no ssh command".into()));
     };
-    let prefix = build_prefix(target, &identity).map_err(ExecError::Usage)?;
-    spec.command = ExecCommand::Shell(approved.to_owned());
-    spec.ssh = Some(SshPlan {
-        prefix,
-        command: command.to_owned(),
-    });
+    let mut c = tokio::process::Command::new(prog);
+    c.envs(env.iter().map(|(k, v)| (k, v)));
+    c.args(args)
+        .arg(sesa_ipc::proto::hosts::FACTS_COMMAND)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(25), c.output()).await {
+        Err(_) => (None, Some("the facts probe timed out".into())),
+        Ok(Err(e)) => (None, Some(format!("cannot run ssh: {e}"))),
+        Ok(Ok(o)) if o.status.success() => {
+            let mut out = String::from_utf8_lossy(&o.stdout).into_owned();
+            out.truncate(sesa_ipc::proto::hosts::MAX_FACTS_OUTPUT);
+            (Some(out), None)
+        }
+        Ok(Ok(o)) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let last = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            (
+                None,
+                Some(format!(
+                    "ssh exited with {}: {}",
+                    o.status
+                        .code()
+                        .map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
+                    last.chars().take(200).collect::<String>()
+                )),
+            )
+        }
+    }
+}
+
+/// `sesa hosts probe`: runs the facts probe against an inventory host with the remembered key
+/// (or the caller's own ssh-agent) and stores the result through the daemon. `client` is an
+/// approver connection with presence. Errors of the probe itself are recorded as the host's
+/// `facts_error`, not returned.
+pub async fn probe_host(client: &Client, host: &str) -> Result<(), ExecError> {
+    let agent = client
+        .host_probe_open(host.to_owned())
+        .await
+        .map_err(|e| match e {
+            crate::Error::Server {
+                code:
+                    sesa_ipc::proto::ErrorCode::NotFound
+                    | sesa_ipc::proto::ErrorCode::Ambiguous
+                    | sesa_ipc::proto::ErrorCode::Conflict
+                    | sesa_ipc::proto::ErrorCode::Unavailable
+                    | sesa_ipc::proto::ErrorCode::Locked,
+                message,
+            } => ExecError::Usage(message),
+            e => ExecError::Client(e),
+        })?;
+    let r = probe_with(client, &agent).await;
+    let _ = client.host_probe_close(agent.id.clone()).await;
+    r
+}
+
+async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), ExecError> {
+    let Some(t) = agent.probe.clone() else {
+        return Err(ExecError::Usage(
+            "the daemon did not return the probe destination".into(),
+        ));
+    };
+    let dir = PrivDir::create()?;
+    let identity = identity_for(&dir, agent)?;
+    let target = SshTarget {
+        host: t.name,
+        user: t.user,
+        port: Some(t.port),
+        key: None,
+    };
+    let prefix = build_prefix(
+        &target,
+        &identity,
+        agent.known_hosts.as_deref(),
+        &PasswordAuth::None,
+    )
+    .map_err(ExecError::Usage)?;
+    let (output, error) = probe_output(&prefix, &[]).await;
+    client
+        .host_probe_facts(agent.id.clone(), output, error)
+        .await?;
+    Ok(())
+}
+
+async fn run_approved_ssh(
+    client: &Client,
+    spec: &mut ExecSpec,
+    approved: &str,
+) -> Result<ExecResult, ExecError> {
     if has_secret_inputs(spec) {
         return run_with_secrets(client, spec.clone()).await;
     }
@@ -559,7 +1256,7 @@ async fn run_announced(
     match approval {
         CaptureApproval::Pending { request_id } => Ok(ExecResult::Pending { request_id }),
         CaptureApproval::Denied { reason } => Ok(ExecResult::Denied { reason }),
-        CaptureApproval::Approved => crate::exec::run_approved(spec.clone()).await,
+        CaptureApproval::Approved => crate::exec::run_approved(client, spec.clone()).await,
     }
 }
 
@@ -634,7 +1331,7 @@ mod tests {
         let mut x = t("web1");
         x.user = Some("deploy".into());
         x.port = Some(2200);
-        let a = build_prefix(&x, &Identity::LocalAgent).unwrap();
+        let a = build_prefix(&x, &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
         assert_eq!(a[0], "ssh");
         assert!(a.contains(&"-T".to_owned()));
         for o in [
@@ -669,6 +1366,8 @@ mod tests {
                 socket: "/run/user/1/sesa/x-1.sock".into(),
                 public_key_file: "/run/user/1/sesa-ssh-1/key.pub".into(),
             },
+            None,
+            &PasswordAuth::None,
         )
         .unwrap();
         for o in [
@@ -680,7 +1379,47 @@ mod tests {
         }
         assert_eq!(&a[a.len() - 2..], ["--", "web1"]);
         // the destination can never be taken for an option
-        assert!(build_prefix(&t("-oProxyCommand=x"), &Identity::LocalAgent).is_err());
+        assert!(
+            build_prefix(
+                &t("-oProxyCommand=x"),
+                &Identity::LocalAgent,
+                None,
+                &PasswordAuth::None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn prefix_with_the_managed_known_hosts() {
+        let kh = std::path::Path::new("/run/user/1/sesa/kh-1");
+        let a = build_prefix(
+            &t("web1"),
+            &Identity::LocalAgent,
+            Some(kh),
+            &PasswordAuth::None,
+        )
+        .unwrap();
+        for o in [
+            "UserKnownHostsFile=/run/user/1/sesa/kh-1",
+            "GlobalKnownHostsFile=/dev/null",
+            "StrictHostKeyChecking=yes",
+            "UpdateHostKeys=no",
+        ] {
+            assert!(a.iter().any(|w| w == o), "{o}");
+        }
+        // without it the user's known_hosts stays in charge (older daemons)
+        let b = build_prefix(&t("web1"), &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
+        assert!(!b.iter().any(|w| w.starts_with("UserKnownHostsFile")));
+        assert!(
+            build_prefix(
+                &t("web1"),
+                &Identity::LocalAgent,
+                Some(std::path::Path::new("/tmp/a b")),
+                &PasswordAuth::None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -773,6 +1512,179 @@ mod tests {
         assert_eq!(simulate("exit 7", &[("A", "x")]).1, 7);
     }
 
+    /// Runs the files bootstrap locally; returns (stdout, exit code, the remote directory).
+    fn simulate_files(
+        command: &str,
+        env: &[(&str, &str)],
+        files: &[(&str, &[u8])],
+    ) -> (String, i32) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(a, b)| ((*a).into(), (*b).into()))
+            .collect();
+        let files: Vec<RemoteFile> = files
+            .iter()
+            .map(|(n, c)| RemoteFile {
+                name: (*n).into(),
+                content: Zeroizing::new(c.to_vec()),
+            })
+            .collect();
+        let (remote, payload) = remote_command_with_files(command, &env, &files).unwrap();
+        let mut ch = Command::new("sh")
+            .arg("-c")
+            .arg(&remote)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut si = ch.stdin.take().unwrap();
+            if let Some(p) = payload {
+                let _ = si.write_all(&p);
+            }
+        }
+        let o = ch.wait_with_output().unwrap();
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            o.status.code().unwrap_or(-1),
+        )
+    }
+
+    #[test]
+    fn files_bootstrap_writes_private_files_and_cleans_up() {
+        let content = b"user=\"a'b\"\npass=$(id) `x`\n\x00binary\xff\n";
+        // the placeholder becomes the remote path; mode 0600 in a 0700 directory
+        let (out, code) = simulate_files(
+            "cat {{file:app.conf}} | od -An -c | head -c 0; stat -c '%a' {{file:app.conf}} \"$SESA_FILES\"; echo \"$SESA_FILES\"; echo \"$K\"",
+            &[("K", "v")],
+            &[("app.conf", content)],
+        );
+        assert_eq!(code, 0, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "600");
+        assert_eq!(lines[1], "700");
+        assert_eq!(lines[3], "v");
+        // removed afterwards
+        assert!(!std::path::Path::new(lines[2]).exists(), "{}", lines[2]);
+        // exact bytes
+        let (out, _) = simulate_files("base64 {{file:app.conf}}", &[], &[("app.conf", content)]);
+        let got = base64::engine::general_purpose::STANDARD
+            .decode(out.replace('\n', ""))
+            .unwrap();
+        assert_eq!(got, content);
+        // the exit code survives, the directory is removed on failure too
+        let (out, code) = simulate_files("echo \"$SESA_FILES\"; exit 9", &[], &[("a", b"1")]);
+        assert_eq!(code, 9);
+        assert!(!std::path::Path::new(out.trim()).exists());
+        // the secret content is neither in the command line nor in the payload text
+        let (cmd, payload) = remote_command_with_files(
+            "cat {{file:x}}",
+            &[],
+            &[RemoteFile {
+                name: "x".into(),
+                content: Zeroizing::new(b"sup3r-s3cret-content".to_vec()),
+            }],
+        )
+        .unwrap();
+        assert!(!cmd.contains("sup3r-s3cret-content"));
+        assert!(
+            !String::from_utf8(payload.unwrap().to_vec())
+                .unwrap()
+                .contains("sup3r-s3cret-content")
+        );
+        assert!(cmd.contains("\"$SESA_FILES/x\""));
+    }
+
+    #[test]
+    fn remote_file_names_are_validated() {
+        for ok in ["app.conf", "a_b-c", "x1"] {
+            assert!(valid_remote_file_name(ok), "{ok}");
+        }
+        for bad in ["", "-x", ".", "..", "a/b", "a b", "a;b", "$x", "é"] {
+            assert!(!valid_remote_file_name(bad), "{bad}");
+        }
+        let r = remote_command_with_files(
+            "x",
+            &[],
+            &[RemoteFile {
+                name: "a/b".into(),
+                content: Zeroizing::new(vec![]),
+            }],
+        );
+        assert!(r.is_err());
+        let big = RemoteFile {
+            name: "big".into(),
+            content: Zeroizing::new(vec![0; MAX_REMOTE_FILE + 1]),
+        };
+        assert!(remote_command_with_files("x", &[], &[big]).is_err());
+    }
+
+    #[test]
+    fn scp_prefix_is_fixed() {
+        let t = SshTarget {
+            host: "web1".into(),
+            user: Some("root".into()),
+            port: Some(2200),
+            key: None,
+        };
+        let a = build_scp_prefix(&t, &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
+        assert_eq!(&a[..3], ["scp", "-s", "-q"]);
+        for o in [
+            "BatchMode=yes",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "ForwardAgent=no",
+            "ClearAllForwardings=yes",
+            "StrictHostKeyChecking=yes",
+        ] {
+            assert!(a.iter().any(|w| w == o), "{o}");
+        }
+        // the port is -P, the user belongs to the remote spec, the host too
+        let i = a.iter().position(|w| w == "-P").unwrap();
+        assert_eq!(a[i + 1], "2200");
+        assert!(
+            !a.iter()
+                .any(|w| w == "-l" || w == "-p" || w == "web1" || w == "--")
+        );
+        // the argv: prefix, `--`, then the two paths
+        let plan = SshPlan {
+            prefix: a,
+            copy: Some(vec!["/p/a".into(), "root@web1:/tmp/a".into()]),
+            ..Default::default()
+        };
+        let (argv, payload) = plan.build(&[]).unwrap();
+        assert!(payload.is_none());
+        assert_eq!(&argv[argv.len() - 3..], ["--", "/p/a", "root@web1:/tmp/a"]);
+        assert!(plan.build(&[("A".into(), "b".into())]).is_err());
+    }
+
+    #[test]
+    fn rsync_over_ssh_is_refused_local_rsync_is_not() {
+        for c in [
+            "rsync -a dir/ host:/srv/",
+            "rsync -a user@host:/srv/ dir/",
+            "rsync -e ssh a b",
+            "rsync -ae ssh a b",
+            "rsync --rsh=ssh a b",
+            "rsync rsync://host/mod/ x",
+            "cd x && rsync -av a h:b",
+        ] {
+            assert_eq!(refused(c), Some("rsync"), "{c}");
+        }
+        for c in [
+            "rsync -a dir/ other/",
+            "rsync -a ./a:b dest/",
+            "rsync --exclude=a:b -a x y",
+            "echo rsync host:x",
+        ] {
+            assert_eq!(refused(c), None, "{c}");
+        }
+        assert!(refusal_message("rsync").contains("ssh_copy"));
+        assert!(refusal_message("scp").contains("ssh_copy"));
+    }
+
     #[test]
     fn ssh_g_parsing() {
         let d = parse_ssh_g(
@@ -804,7 +1716,14 @@ mod tests {
             ("echo hi; ssh host", "ssh"),
             ("cd /x && scp a b:", "scp"),
             ("bash -c 'ssh host id'", "ssh"),
-            ("sshpass -e ssh h; scp a b:", "scp"),
+            ("sshpass -e ssh h; scp a b:", "sshpass"),
+            // sshpass is refused since X3 (ssh_exec logs in with vault passwords itself)
+            ("sshpass -e ssh host uptime", "sshpass"),
+            ("/usr/bin/sshpass -e scp a h:b", "sshpass"),
+            ("sh -c \"sshpass -e ssh h\"", "sshpass"),
+            ("SSHPASS=x sshpass -e ssh h", "sshpass"),
+            ("env SSHPASS=x sshpass -e ssh h", "sshpass"),
+            ("echo x && sshpass -f f ssh h", "sshpass"),
         ] {
             assert_eq!(refused(c), Some(p), "{c}");
         }
@@ -817,10 +1736,9 @@ mod tests {
             "docker run alpine true",
             "ssh-keygen -l -f x",
             "ls | grep ssh",
-            // password logins stay possible until X3
-            "sshpass -e ssh host uptime",
-            "sh -c \"sshpass -e ssh h\"",
-            "SSHPASS_X=1 sshpass -e scp a h:b",
+            "echo sshpass",
+            "cat sshpass.txt",
+            "man sshpass",
         ] {
             assert_eq!(refused(c), None, "{c}");
         }
@@ -837,5 +1755,121 @@ mod tests {
             Some("scp")
         );
         assert!(refusal_message("ssh").contains("ssh_exec"));
+        let m = refusal_message("sshpass");
+        assert!(m.contains("ssh_exec") && m.contains("password") && m.contains("refuse_in_run"));
+    }
+
+    #[test]
+    fn openssh_versions_are_parsed() {
+        for (out, v) in [
+            (
+                "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024",
+                (9, 6),
+            ),
+            (
+                "OpenSSH_8.4p1 Debian-5+deb11u3, OpenSSL 1.1.1w  11 Sep 2023",
+                (8, 4),
+            ),
+            ("OpenSSH_7.9p1, OpenSSL 1.1.1d  10 Sep 2019", (7, 9)),
+            ("OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1", (10, 0)),
+            ("OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2", (9, 5)),
+        ] {
+            let got = parse_ssh_version(out);
+            // `OpenSSH_for_Windows_9.5` is not a plain version: it must not be taken for one
+            if out.contains("for_Windows") {
+                assert_eq!(got, None, "{out}");
+            } else {
+                assert_eq!(got, Some(v), "{out}");
+            }
+        }
+        assert_eq!(parse_ssh_version("Dropbear v2022.83"), None);
+        assert_eq!(parse_ssh_version(""), None);
+        assert!(
+            askpass_supported((8, 4)) && askpass_supported((9, 0)) && askpass_supported((10, 1))
+        );
+        assert!(!askpass_supported((8, 3)) && !askpass_supported((7, 9)));
+    }
+
+    #[test]
+    fn password_logins_change_the_ssh_options() {
+        let key = Identity::Vault {
+            socket: "/run/user/1/sesa/x-1.sock".into(),
+            public_key_file: "/run/user/1/sesa-ssh-1/key.pub".into(),
+        };
+        let with_key = build_prefix(&t("web1"), &key, None, &PasswordAuth::Askpass).unwrap();
+        assert!(with_key.iter().any(|w| w == "BatchMode=no"));
+        assert!(!with_key.iter().any(|w| w == "BatchMode=yes"));
+        for o in [
+            "NumberOfPasswordPrompts=1",
+            "PreferredAuthentications=publickey,keyboard-interactive,password",
+            "IdentitiesOnly=yes",
+        ] {
+            assert!(with_key.iter().any(|w| w == o), "{o}");
+        }
+        // no key at all: password methods only, no public key authentication, no default keys
+        let none =
+            build_prefix(&t("web1"), &Identity::NoKey, None, &PasswordAuth::Askpass).unwrap();
+        for o in [
+            "PreferredAuthentications=keyboard-interactive,password",
+            "PubkeyAuthentication=no",
+            "IdentitiesOnly=yes",
+        ] {
+            assert!(none.iter().any(|w| w == o), "{o}");
+        }
+        // sshpass uses the same options (the program in front is added by the plan)
+        let sp = build_prefix(&t("web1"), &Identity::NoKey, None, &PasswordAuth::Sshpass).unwrap();
+        assert_eq!(sp, none);
+        // no password: batch mode, no password options
+        let plain =
+            build_prefix(&t("web1"), &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
+        assert!(plain.iter().any(|w| w == "BatchMode=yes"));
+        assert!(
+            !plain
+                .iter()
+                .any(|w| w.starts_with("PreferredAuthentications"))
+        );
+    }
+
+    #[test]
+    fn the_plan_puts_sshpass_in_front_and_keeps_the_password_out_of_argv() {
+        let plan = SshPlan {
+            prefix: vec!["ssh".into(), "-T".into(), "--".into(), "web1".into()],
+            command: "uptime".into(),
+            sshpass_id: Some("x".into()),
+            sshpass: Some(Pw::new("dummy-pass".into())),
+            ..Default::default()
+        };
+        let (argv, payload) = plan.build(&[]).unwrap();
+        assert_eq!(&argv[..3], ["sshpass", "-e", "ssh"]);
+        assert!(!argv.join(" ").contains("dummy-pass"));
+        assert!(payload.is_none());
+        // Debug never shows the password
+        assert!(!format!("{plan:?}").contains("dummy-pass"));
+        let (argv, _) = SshPlan {
+            prefix: vec!["ssh".into()],
+            ..Default::default()
+        }
+        .build(&[])
+        .unwrap();
+        assert_eq!(argv[0], "ssh");
+    }
+
+    #[test]
+    fn askpass_environment_names_helper_and_socket_but_no_password() {
+        let env = askpass_env(
+            std::path::Path::new("/run/user/1/sesa-ssh-x/sesa-askpass"),
+            std::path::Path::new("/run/user/1/sesa/a-1.sock"),
+        );
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(
+            get("SSH_ASKPASS"),
+            Some("/run/user/1/sesa-ssh-x/sesa-askpass")
+        );
+        assert_eq!(get("SSH_ASKPASS_REQUIRE"), Some("force"));
+        assert_eq!(
+            get("SESA_ASKPASS_SOCKET"),
+            Some("/run/user/1/sesa/a-1.sock")
+        );
+        assert_eq!(env.len(), 3);
     }
 }

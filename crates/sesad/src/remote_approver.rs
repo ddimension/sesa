@@ -230,6 +230,7 @@ fn is_read_only(req: &Request) -> bool {
             | Request::ScopeResolve { .. }
             | Request::SshAgentInfo
             | Request::ListSends
+            | Request::HostsList { .. }
             | Request::DesktopInfo
             | Request::LoginInput { .. }
             | Request::InboxList

@@ -88,6 +88,53 @@ pub struct SshExecAgent {
     pub public_key: Option<String>,
     /// The command string to approve (with `-i <fingerprint>` for a vault key).
     pub command: Option<String>,
+    /// sesa-managed known_hosts file for `UserKnownHostsFile` (ADR 0038, X2); `None` from
+    /// older daemons.
+    pub known_hosts: Option<std::path::PathBuf>,
+    /// The host is new to the inventory (the approval is a first contact).
+    pub first_contact: bool,
+    /// sesa should collect the system facts after the first successful connection.
+    pub facts_wanted: bool,
+    /// Destination of a probe (`sesa hosts probe`).
+    pub probe: Option<sesa_ipc::proto::ProbeTarget>,
+    /// ssh may use the caller's own ssh-agent (no vault key was found).
+    pub local_agent: bool,
+    /// The remote user the daemon decided on (from the password item when the agent named
+    /// none); passed to ssh as `-l`.
+    pub user: Option<String>,
+    /// Name of the vault login whose password ssh gets.
+    pub password_item: Option<String>,
+    /// One-shot socket of the askpass helper.
+    pub askpass_socket: Option<std::path::PathBuf>,
+}
+
+/// Answer of [`Client::ssh_exec_open`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
+pub enum SshExecOpen {
+    Open(SshExecAgent),
+    /// The approver has to choose the key or password login first; repeat the call after the
+    /// decision (`request_id`).
+    Pending {
+        request_id: RequestId,
+    },
+    Denied {
+        reason: String,
+    },
+}
+
+/// Parameters of [`Client::ssh_exec_open`].
+#[derive(Debug, Clone)]
+pub struct SshExecOpenParams {
+    pub key: Option<String>,
+    pub command: String,
+    pub hostname: Option<String>,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub name: Option<String>,
+    pub wait: bool,
+    pub local_agent: bool,
+    pub delivery: Option<sesa_ipc::proto::PasswordDelivery>,
 }
 
 /// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
@@ -925,27 +972,41 @@ impl Client {
         Ok(out)
     }
 
-    /// Announces an `ssh_exec` execution before its approval (ADR 0038). With a vault `key` the
-    /// daemon opens a one-shot ssh-agent socket; without one it only records the local
-    /// ssh-agent for the approval text.
-    pub async fn ssh_exec_open(
-        &self,
-        key: Option<String>,
-        command: String,
-        hostname: Option<String>,
-        port: Option<u16>,
-        user: Option<String>,
-    ) -> Result<SshExecAgent> {
-        match check(
-            self.call(Request::SshExecAgentOpen {
-                key,
-                command,
-                hostname,
-                port,
-                user,
+    /// Announces an `ssh_exec` execution before its approval (ADR 0038). The daemon chooses the
+    /// login (explicit `key`, remembered key, `ssh_hosts`, password login, local ssh-agent) and
+    /// returns the command string to approve; an ambiguous choice becomes a picker for the
+    /// approver (`Pending` unless `wait`).
+    pub async fn ssh_exec_open(&self, p: SshExecOpenParams) -> Result<SshExecOpen> {
+        let r = self
+            .call(Request::SshExecAgentOpen {
+                key: p.key,
+                command: p.command,
+                hostname: p.hostname,
+                port: p.port,
+                user: p.user,
+                name: p.name,
+                wait: p.wait,
+                local_agent: p.local_agent,
+                delivery: p.delivery,
             })
-            .await?,
-        )? {
+            .await?;
+        Ok(match r {
+            Response::AccessPending { request_id } => SshExecOpen::Pending { request_id },
+            Response::AccessDenied { reason } => SshExecOpen::Denied { reason },
+            r => SshExecOpen::Open(Self::exec_agent(r)?),
+        })
+    }
+
+    /// The vault password of an approved `ssh_exec` execution, once (for `sshpass -e`).
+    pub async fn ssh_exec_password(&self, id: String) -> Result<SecretValue> {
+        match check(self.call(Request::SshExecPassword { id }).await?)? {
+            Response::SshExecPassword { password } => Ok(password),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    fn exec_agent(r: Response) -> Result<SshExecAgent> {
+        match check(r)? {
             Response::SshExecAgent {
                 id,
                 socket,
@@ -953,6 +1014,14 @@ impl Client {
                 key_name,
                 public_key,
                 command,
+                known_hosts,
+                first_contact,
+                facts_wanted,
+                probe,
+                local_agent,
+                user,
+                password_item,
+                askpass_socket,
             } => Ok(SshExecAgent {
                 id,
                 socket,
@@ -960,9 +1029,97 @@ impl Client {
                 key_name,
                 public_key,
                 command,
+                known_hosts,
+                first_contact,
+                facts_wanted,
+                probe,
+                local_agent,
+                user,
+                password_item,
+                askpass_socket,
             }),
             r => Err(Error::Unexpected(r.type_name())),
         }
+    }
+
+    /// Reports the system facts (raw probe output, or why it failed) of the host of an
+    /// announced execution (ADR 0038, X2).
+    pub async fn host_facts(
+        &self,
+        id: String,
+        output: Option<String>,
+        error: Option<String>,
+    ) -> Result<()> {
+        self.call_ok(Request::HostFacts { id, output, error }).await
+    }
+
+    /// `list_hosts` of an agent: the inventory without references, agents or machines.
+    pub async fn list_hosts(
+        &self,
+        query: Option<String>,
+    ) -> Result<Vec<sesa_ipc::proto::HostInfo>> {
+        match check(self.call(Request::ListHosts { query }).await?)? {
+            Response::Hosts { hosts } => Ok(hosts),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// The complete inventory (approvers).
+    pub async fn hosts_list(
+        &self,
+        query: Option<String>,
+    ) -> Result<Vec<sesa_ipc::proto::HostInfo>> {
+        match check(self.call(Request::HostsList { query }).await?)? {
+            Response::Hosts { hosts } => Ok(hosts),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Removes a host from the inventory (approvers).
+    pub async fn host_forget(&self, host: String) -> Result<()> {
+        self.call_ok(Request::HostForget { host }).await
+    }
+
+    /// Scans the host again and returns the stored and the current keys; nothing changes.
+    pub async fn host_rekey_preview(&self, host: String) -> Result<sesa_ipc::proto::RekeyPreview> {
+        match check(
+            self.call(Request::HostRekey {
+                host,
+                confirm: None,
+            })
+            .await?,
+        )? {
+            Response::HostRekey { preview } => Ok(preview),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Replaces the stored keys when a fresh scan returns exactly the `confirmed` fingerprints.
+    pub async fn host_rekey(&self, host: String, confirmed: Vec<String>) -> Result<()> {
+        self.call_ok(Request::HostRekey {
+            host,
+            confirm: Some(confirmed),
+        })
+        .await
+    }
+
+    /// Opens the pre-approved agent of a facts probe (approvers).
+    pub async fn host_probe_open(&self, host: String) -> Result<SshExecAgent> {
+        Self::exec_agent(self.call(Request::HostProbeOpen { host }).await?)
+    }
+
+    pub async fn host_probe_facts(
+        &self,
+        id: String,
+        output: Option<String>,
+        error: Option<String>,
+    ) -> Result<()> {
+        self.call_ok(Request::HostProbeFacts { id, output, error })
+            .await
+    }
+
+    pub async fn host_probe_close(&self, id: String) -> Result<()> {
+        self.call_ok(Request::HostProbeClose { id }).await
     }
 
     /// Closes the one-shot agent of an `ssh_exec` execution.
@@ -977,6 +1134,7 @@ impl Client {
     #[allow(clippy::too_many_arguments)]
     pub async fn ssh_exec_done(
         &self,
+        id: Option<String>,
         command: String,
         hostname: Option<String>,
         port: Option<u16>,
@@ -984,9 +1142,11 @@ impl Client {
         key: String,
         exit_code: i32,
         duration_ms: u64,
+        bytes: Option<u64>,
     ) -> Result<()> {
         match check(
             self.call(Request::SshExecDone {
+                id,
                 command,
                 hostname,
                 port,
@@ -994,6 +1154,7 @@ impl Client {
                 key,
                 exit_code,
                 duration_ms,
+                bytes,
             })
             .await?,
         )? {

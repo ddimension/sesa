@@ -26,13 +26,18 @@ use sesa_core::item_ref::{ItemKey, ItemRefInput};
 use sesa_core::model::AuditKind;
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::peer::{PeerCred, ProcessInfo};
-use sesa_ipc::proto::{ErrorCode, Response};
+use sesa_ipc::proto::{ErrorCode, PasswordDelivery, Response};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
+use super::login::{self, LoginKind, PromptKind};
 use super::{SshState, keys, known_hosts, wire};
 use crate::Inner;
+use crate::hosts::HostCtx;
+use crate::hosts::LoginUpdate;
+use crate::hosts::model::{KeyLink, PwLink};
 use crate::{bad, err, internal};
 
 /// Hard lifetime of an announced execution.
@@ -48,15 +53,71 @@ const MAX_PENDING: usize = 256;
 /// Longest accepted command string.
 const MAX_COMMAND: usize = 8192;
 
-struct VaultKey {
-    backend: Arc<dyn VaultBackend>,
-    account: AccountId,
-    item_id: Uuid,
-    name: String,
-    fingerprint: String,
-    blob: Vec<u8>,
-    public_key: String,
+pub(super) struct VaultKey {
+    pub(super) backend: Arc<dyn VaultBackend>,
+    pub(super) account: AccountId,
+    pub(super) item_id: Uuid,
+    pub(super) item_ref: String,
+    pub(super) name: String,
+    pub(super) fingerprint: String,
+    pub(super) blob: Vec<u8>,
+    pub(super) public_key: String,
 }
+
+impl VaultKey {
+    pub(super) fn of(i: &super::Identity) -> Self {
+        Self {
+            backend: i.backend.clone(),
+            account: i.account.clone(),
+            item_ref: i.resolved.to_string(),
+            item_id: i.summary.id,
+            name: i.summary.name.clone(),
+            fingerprint: i.info.fingerprint.clone(),
+            blob: i.info.blob.clone(),
+            public_key: i.info.openssh.clone(),
+        }
+    }
+}
+
+/// Key, password login, local agent, the approved command string and the remote user.
+type Decided = (
+    Option<Arc<VaultKey>>,
+    Option<Arc<PwLogin>>,
+    bool,
+    String,
+    Option<String>,
+);
+
+/// Arguments of `SshExecAgentOpen`.
+pub(crate) struct OpenArgs {
+    pub key: Option<String>,
+    pub command: String,
+    pub hostname: Option<String>,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub name: Option<String>,
+    pub wait: bool,
+    pub local_agent: bool,
+    pub delivery: Option<PasswordDelivery>,
+}
+
+/// The login item whose password (and TOTP) ssh gets through askpass (ADR 0038, X3).
+pub(super) struct PwLogin {
+    pub(super) backend: Arc<dyn VaultBackend>,
+    pub(super) account: AccountId,
+    pub(super) item_id: Uuid,
+    pub(super) item_ref: String,
+    pub(super) name: String,
+    pub(super) username: Option<String>,
+}
+
+/// Password prompts answered per execution (ssh asks once per authentication round; jump hosts
+/// and a password change add some).
+const MAX_PASSWORD_PROMPTS: u32 = 3;
+/// One-time code prompts answered per execution.
+const MAX_OTP_PROMPTS: u32 = 3;
+/// A pick of the approver waits this long for the agent's next call.
+const PICK_TTL: Duration = Duration::from_secs(600);
 
 struct Entry {
     agent_id: AgentId,
@@ -70,6 +131,77 @@ struct Entry {
     signs: u32,
     socket: Option<PathBuf>,
     task: Option<JoinHandle<()>>,
+    /// Destination in the host inventory (X2); `None` for clients that do not name the host.
+    host: Option<HostCtx>,
+    /// A pre-approved probe of an approver (`sesa hosts probe`), no command approval.
+    probe: bool,
+    /// The caller's own ssh-agent is part of the login (no vault key was found).
+    local_agent: bool,
+    /// The password login of this execution (X3).
+    password: Option<Arc<PwLogin>>,
+    delivery: Option<PasswordDelivery>,
+    askpass_socket: Option<PathBuf>,
+    askpass_task: Option<JoinHandle<()>>,
+    /// Passwords and codes handed out so far.
+    pw_served: u32,
+    otp_served: u32,
+}
+
+/// An approved first contact whose inventory entry still has to be written.
+pub(crate) struct Creation {
+    ctx: HostCtx,
+    agent: AgentId,
+    key: KeyLink,
+}
+
+impl Entry {
+    fn key_link(&self) -> KeyLink {
+        match &self.key {
+            Some(k) => KeyLink {
+                item_name: Some(k.name.clone()),
+                item_ref: Some(k.item_ref.clone()),
+                fingerprint: Some(k.fingerprint.clone()),
+                local_agent: false,
+            },
+            None if self.local_agent => KeyLink {
+                local_agent: true,
+                ..Default::default()
+            },
+            None => KeyLink::default(),
+        }
+    }
+
+    fn pw_link(&self) -> Option<PwLink> {
+        self.password.as_ref().map(|p| PwLink {
+            item_name: Some(p.name.clone()),
+            item_ref: Some(p.item_ref.clone()),
+        })
+    }
+
+    /// What a successful run teaches the inventory: the password when ssh asked for it (the
+    /// key, if any, did not authenticate), otherwise the key.
+    fn login_update(&self) -> LoginUpdate {
+        if self.pw_served > 0 {
+            LoginUpdate {
+                key: None,
+                password: self.pw_link(),
+            }
+        } else if self.key.is_some() || self.local_agent {
+            LoginUpdate {
+                key: Some(self.key_link()),
+                password: None,
+            }
+        } else {
+            LoginUpdate::default()
+        }
+    }
+}
+
+/// A choice of the approver, remembered until the agent repeats its call.
+struct Pick {
+    account: AccountId,
+    item: Uuid,
+    at: Instant,
 }
 
 /// State of the announced executions (part of [`SshState`]).
@@ -77,6 +209,8 @@ struct Entry {
 pub(super) struct ExecState {
     entries: HashMap<Uuid, Entry>,
     pending: HashMap<RequestId, (AgentId, String, Instant)>,
+    /// Logins the approver picked: (agent, hostname, port, kind).
+    picks: HashMap<(AgentId, String, u16, LoginKind), Pick>,
 }
 
 impl ExecState {
@@ -85,15 +219,21 @@ impl ExecState {
             if let Some(t) = e.task {
                 t.abort();
             }
-            if let Some(s) = e.socket {
-                let _ = std::fs::remove_file(s);
+            if let Some(t) = e.askpass_task {
+                t.abort();
+            }
+            for f in [e.socket, e.askpass_socket].into_iter().flatten() {
+                let _ = std::fs::remove_file(f);
+            }
+            if let Some(h) = e.host {
+                let _ = std::fs::remove_file(h.known_hosts);
             }
         }
     }
 }
 
 fn is_ssh_exec_command(c: &str) -> bool {
-    c.starts_with("ssh ") && !c.contains('\0')
+    login::Verb::of(c).is_some() && !c.contains('\0')
 }
 
 impl SshState {
@@ -112,34 +252,75 @@ impl SshState {
             .entries
             .values()
             .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())?;
-        Some(match &e.key {
-            Some(k) => format!(
+        let mut lines: Vec<String> = Vec::new();
+        match (&e.key, e.local_agent) {
+            (Some(k), _) => lines.push(format!(
                 "key: {} ({}) from the vault; signs only for this command",
                 clean(&k.name),
                 k.fingerprint
+            )),
+            (None, true) => lines.push(
+                "key: local ssh-agent (not from the vault); sesa does not approve the key use"
+                    .to_owned(),
             ),
-            None => "key: local ssh-agent (not from the vault); sesa does not approve the key use"
-                .to_owned(),
+            (None, false) => {}
+        }
+        if let Some(p) = &e.password {
+            lines.push(format!(
+                "password: {} from the vault; handed to ssh only for this command",
+                clean(&p.name)
+            ));
+        }
+        // First contact: the daemon's own host line (scanned keys, user's known_hosts).
+        if let Some(line) = e.host.as_ref().and_then(|h| h.line.as_deref()) {
+            lines.push(line.chars().filter(|c| !c.is_control()).collect::<String>());
+        }
+        (!lines.is_empty()).then(|| lines.join(" | "))
+    }
+
+    /// True while an announced first contact of `agent` for `command` is not approved yet: no
+    /// grant may cover it, it always needs a fresh approval (the host is new to the inventory).
+    pub(crate) fn first_contact_pending(&self, agent: AgentId, command: Option<&str>) -> bool {
+        let Some(command) = command.filter(|c| is_ssh_exec_command(c)) else {
+            return false;
+        };
+        self.exec().entries.values().any(|e| {
+            e.agent_id == agent
+                && e.command == command
+                && e.approved_at.is_none()
+                && e.host.as_ref().is_some_and(|h| h.first_contact)
         })
     }
 
-    fn mark_approved(&self, agent: AgentId, command: &str) {
+    fn mark_approved(&self, agent: AgentId, command: &str) -> Option<Creation> {
         let mut st = self.exec();
-        if let Some(e) = st
+        let e = st
             .entries
             .values_mut()
-            .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())
-        {
-            e.approved_at = Some(Instant::now());
+            .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())?;
+        e.approved_at = Some(Instant::now());
+        let link = e.key_link();
+        let h = e.host.as_mut()?;
+        if h.first_contact && !h.created {
+            h.created = true;
+            return Some(Creation {
+                ctx: h.clone(),
+                agent,
+                key: link,
+            });
         }
+        None
     }
 
     /// Called with the answer to an `access` / `capture_command` of `agent`: a grant or an
     /// approval of an `ssh <host> <command>` string arms the announced execution.
-    pub(crate) fn note_approval(&self, agent: AgentId, command: Option<&str>, r: &Response) {
-        let Some(command) = command.filter(|c| is_ssh_exec_command(c)) else {
-            return;
-        };
+    pub(crate) fn note_approval(
+        &self,
+        agent: AgentId,
+        command: Option<&str>,
+        r: &Response,
+    ) -> Option<Creation> {
+        let command = command.filter(|c| is_ssh_exec_command(c))?;
         match r {
             Response::AccessGranted { .. } | Response::Ok => self.mark_approved(agent, command),
             Response::AccessPending { request_id } => {
@@ -150,30 +331,135 @@ impl SshState {
                     st.pending
                         .insert(*request_id, (agent, command.to_owned(), now));
                 }
+                None
             }
-            _ => {}
+            _ => None,
         }
     }
 
     /// Called with the answer to a `wait_decision`.
-    pub(crate) fn note_decided(&self, agent: AgentId, request: RequestId, r: &Response) {
+    pub(crate) fn note_decided(
+        &self,
+        agent: AgentId,
+        request: RequestId,
+        r: &Response,
+    ) -> Option<Creation> {
         let known = self.exec().pending.get(&request).cloned();
-        let Some((a, command, _)) = known else {
-            return;
-        };
+        let (a, command, _) = known?;
         if a != agent {
-            return;
+            return None;
         }
         match r {
             Response::AccessGranted { .. } | Response::Ok => {
                 self.exec().pending.remove(&request);
-                self.mark_approved(agent, &command);
+                self.mark_approved(agent, &command)
             }
-            Response::AccessPending { .. } => {}
+            Response::AccessPending { .. } => None,
             _ => {
                 self.exec().pending.remove(&request);
+                None
             }
         }
+    }
+
+    /// Remembers the login the approver picked until the agent repeats its call.
+    pub(crate) fn record_pick(
+        &self,
+        agent: AgentId,
+        login: &crate::broker::LoginPick,
+        account: AccountId,
+        item: Uuid,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) {
+        let mut st = self.exec();
+        let now = Instant::now();
+        st.picks
+            .retain(|_, p| now.saturating_duration_since(p.at) < PICK_TTL);
+        st.picks.insert(
+            (
+                agent,
+                login.hostname.to_ascii_lowercase(),
+                login.port,
+                login.kind,
+            ),
+            Pick {
+                account,
+                item,
+                at: now,
+            },
+        );
+    }
+
+    /// The pick of the approver for this agent and destination, once.
+    pub(super) fn take_pick(
+        &self,
+        agent: AgentId,
+        hostname: &str,
+        port: u16,
+        kind: LoginKind,
+    ) -> Option<(AccountId, Uuid)> {
+        let mut st = self.exec();
+        let p = st
+            .picks
+            .remove(&(agent, hostname.to_ascii_lowercase(), port, kind))?;
+        (Instant::now().saturating_duration_since(p.at) < PICK_TTL).then_some((p.account, p.item))
+    }
+
+    /// Checks that `id` is an approved, open execution of a client in the process chain
+    /// `chain` (or of `agent` for the IPC path) with a password login, and counts one answer of
+    /// `kind` against its limits. Returns the login.
+    fn password_gate(
+        &self,
+        id: &Uuid,
+        who: Who<'_>,
+        kind: PromptKind,
+    ) -> Result<Arc<PwLogin>, &'static str> {
+        let mut st = self.exec();
+        let Some(e) = st.entries.get_mut(id) else {
+            return Err("closed");
+        };
+        match who {
+            Who::Chain(chain) => {
+                if !chain.iter().any(|c| c.pid == e.client_pid) {
+                    return Err("not a process of the client");
+                }
+            }
+            Who::Agent(a) => {
+                if e.agent_id != a || e.delivery != Some(PasswordDelivery::Sshpass) {
+                    return Err("not available");
+                }
+            }
+        }
+        if e.probe {
+            return Err("not available");
+        }
+        let armed = e
+            .approved_at
+            .is_some_and(|t| Instant::now().saturating_duration_since(t) < SIGN_WINDOW);
+        if !armed {
+            return Err("the command is not approved");
+        }
+        let Some(p) = e.password.clone() else {
+            return Err("no password login");
+        };
+        match kind {
+            PromptKind::Password => {
+                if e.pw_served >= MAX_PASSWORD_PROMPTS
+                    || (matches!(who, Who::Agent(_)) && e.pw_served > 0)
+                {
+                    return Err("the password was handed out already");
+                }
+                e.pw_served += 1;
+            }
+            PromptKind::Otp => {
+                if e.otp_served >= MAX_OTP_PROMPTS {
+                    return Err("too many one-time code prompts");
+                }
+                e.otp_served += 1;
+            }
+            PromptKind::Other => return Err("not a password or code prompt"),
+        }
+        Ok(p)
     }
 
     /// Stops every announced execution (daemon shutdown).
@@ -191,97 +477,370 @@ fn clean(s: &str) -> String {
 }
 
 impl Inner {
-    /// `SshExecAgentOpen`: registers the announced execution and serves its socket.
-    #[allow(clippy::too_many_arguments)]
+    /// `SshExecAgentOpen`: decides the login, registers the announced execution and serves its
+    /// sockets (one-shot ssh-agent, askpass).
     pub(crate) async fn ssh_exec_open(
         self: &Arc<Self>,
         conn: &Arc<crate::transport::Conn>,
         agent_id: AgentId,
-        key: Option<String>,
-        command: String,
-        hostname: Option<String>,
-        port: Option<u16>,
-        user: Option<String>,
+        a: OpenArgs,
     ) -> Response {
+        let OpenArgs {
+            key,
+            command,
+            hostname,
+            port,
+            user,
+            name,
+            wait,
+            local_agent: caller_agent,
+            delivery,
+        } = a;
         if conn.caller.remote || conn.caller.relay.is_some() {
             return err(
                 ErrorCode::Unsupported,
-                "vault keys for ssh_exec through a relay are not supported yet",
+                "ssh_exec through a relay is not supported yet",
             );
         }
-        if !is_ssh_exec_command(&command)
-            || command.starts_with("ssh -i ")
-            || command.len() > MAX_COMMAND
-        {
+        if !is_ssh_exec_command(&command) || command.len() > MAX_COMMAND {
             return bad("the command must be `ssh <host> <command>` (at most 8 KiB)");
         }
-        let vault = match key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-            None => None,
-            Some(k) => match self.ssh_exec_find_key(k).await {
-                Ok(v) => Some(Arc::new(v)),
-                Err(r) => return r,
-            },
+        let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        let explicit = key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+        let local_ok = self.cfg().ssh_exec.local_agent && caller_agent;
+
+        // ---- the login: explicit key, or the daemon's choice (names the host: X3 clients)
+        let (vault, password, local_agent, command, final_user): Decided = match (name, explicit) {
+            (None, k) => {
+                // X1/X2 clients: the key is explicit or the local agent; no markers claimed.
+                if !command.starts_with("ssh ") || command.starts_with("ssh -") {
+                    return bad("the command must be `ssh <host> <command>` without options");
+                }
+                let vault = match k {
+                    None => None,
+                    Some(k) => match self.ssh_exec_find_key(k).await {
+                        Ok(v) => Some(Arc::new(v)),
+                        Err(r) => return r,
+                    },
+                };
+                let command = match &vault {
+                    Some(k) => format!("ssh -i {} {}", k.fingerprint, &command["ssh ".len()..]),
+                    None => command,
+                };
+                let local = vault.is_none();
+                (vault, None, local, command, None)
+            }
+            (Some(n), k) => {
+                let Some(ann) = login::parse_announced(&command, n) else {
+                    return bad(
+                        "the command must be `ssh [-p PORT] [user@]<host> <command>` or `scp-up|scp-down [-p PORT] [user@]<host>:<remote> <local>` (no options, no login markers)",
+                    );
+                };
+                if let Some(k) = k {
+                    let v = match self.ssh_exec_find_key(k).await {
+                        Ok(v) => Arc::new(v),
+                        Err(r) => return r,
+                    };
+                    let c = login::build_command(&ann, Some(&v.fingerprint), None, None);
+                    (Some(v), None, false, c, ann.user.clone())
+                } else {
+                    let Some(h) = hostname.as_deref() else {
+                        return bad("the resolved host name is missing");
+                    };
+                    let p = port.unwrap_or(22);
+                    let record = self
+                        .hosts_load()
+                        .await
+                        .ok()
+                        .and_then(|all| Inner::find_dest(&all, h, p).cloned());
+                    let dest = super::choose::Dest {
+                        names: login::dest_names(
+                            Some(n),
+                            Some(h),
+                            record.as_ref().map(|r| r.name.as_str()),
+                        ),
+                        announced: &ann,
+                        hostname: h,
+                        port: p,
+                        user: ann.user.clone().or_else(|| user.clone()),
+                        record,
+                        delivery,
+                        local_ok,
+                    };
+                    let mut rounds = 0;
+                    let choice = loop {
+                        match self.ssh_exec_choose(agent_id, &dest).await {
+                            Err(r) => return r,
+                            Ok(super::choose::Chosen::Done(c)) => break c,
+                            Ok(super::choose::Chosen::Pick(req)) => {
+                                rounds += 1;
+                                if rounds > 3 {
+                                    return err(
+                                        ErrorCode::Conflict,
+                                        "the login choice did not settle; try again",
+                                    );
+                                }
+                                let id = self
+                                    .ssh_exec_submit_pick(
+                                        agent_id,
+                                        &conn.caller,
+                                        &dest,
+                                        &command,
+                                        req,
+                                    )
+                                    .await;
+                                let Some(id) = id else {
+                                    return err(
+                                        ErrorCode::Unavailable,
+                                        "cannot ask the approver (the agent is no longer registered)",
+                                    );
+                                };
+                                if !wait {
+                                    return Response::AccessPending { request_id: id };
+                                }
+                                let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
+                                    return err(ErrorCode::NotFound, "unknown request");
+                                };
+                                match crate::broker::wait_outcome(rx).await {
+                                    crate::broker::Outcome::Approved { .. } => {}
+                                    crate::broker::Outcome::TimedOut => {
+                                        return Response::AccessDenied {
+                                            reason: "the login choice timed out".into(),
+                                        };
+                                    }
+                                    crate::broker::Outcome::Denied => {
+                                        return Response::AccessDenied {
+                                            reason: "the login choice was denied".into(),
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    let final_user = ann
+                        .user
+                        .clone()
+                        .or_else(|| choice.password.as_ref().and_then(|p| p.username.clone()));
+                    let c = login::build_command(
+                        &ann,
+                        choice.key.as_ref().map(|k| k.fingerprint.as_str()),
+                        choice.password.as_ref().map(|p| p.item_id),
+                        final_user.as_deref(),
+                    );
+                    (
+                        choice.key,
+                        choice.password,
+                        choice.local_agent,
+                        c,
+                        final_user,
+                    )
+                }
+            }
         };
-        // the key is part of what is approved and bound by grants
-        let command = match &vault {
-            Some(k) => format!("ssh -i {} {}", k.fingerprint, &command["ssh ".len()..]),
-            None => command,
-        };
+        let user = final_user.or(user);
         let id = Uuid::new_v4();
+        let dir = self
+            .daemon_socket
+            .parent()
+            .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+        // Host inventory (X2): scan the host keys, decide first contact, write the managed
+        // known_hosts file. Clients that do not name the host keep the X1 behaviour.
+        let host = match name {
+            None => None,
+            Some(n) => {
+                let Some(h) = hostname.as_deref() else {
+                    return bad("the resolved host name is missing");
+                };
+                let kh = dir.join(format!("kh-{}", &id.simple().to_string()[..12]));
+                match self
+                    .hosts_prepare(n, h, port.unwrap_or(22), user.clone(), kh)
+                    .await
+                {
+                    Ok(c) => Some(c),
+                    Err(r) => return r,
+                }
+            }
+        };
+        let mut files: Vec<PathBuf> = Vec::new();
+        fn cleanup(files: &[PathBuf], h: &Option<HostCtx>) {
+            for f in files {
+                let _ = std::fs::remove_file(f);
+            }
+            if let Some(h) = h {
+                let _ = std::fs::remove_file(&h.known_hosts);
+            }
+        }
+        let short = &id.simple().to_string()[..12];
         let mut socket = None;
         let mut listener = None;
         if vault.is_some() {
-            let dir = self
-                .daemon_socket
-                .parent()
-                .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
-            let path = dir.join(format!("x-{}.sock", &id.simple().to_string()[..12]));
+            let path = dir.join(format!("x-{short}.sock"));
             match crate::transport::bind(&path).await {
                 Ok(l) => {
+                    files.push(path.clone());
                     socket = Some(path);
                     listener = Some(l);
                 }
-                Err(e) => return internal(&e),
+                Err(e) => {
+                    cleanup(&files, &host);
+                    return internal(&e);
+                }
             }
         }
+        let mut askpass_socket = None;
+        let mut askpass_listener = None;
+        if password.is_some() && delivery == Some(PasswordDelivery::Askpass) {
+            let path = dir.join(format!("a-{short}.sock"));
+            match crate::transport::bind(&path).await {
+                Ok(l) => {
+                    files.push(path.clone());
+                    askpass_socket = Some(path);
+                    askpass_listener = Some(l);
+                }
+                Err(e) => {
+                    cleanup(&files, &host);
+                    return internal(&e);
+                }
+            }
+        }
+        let (first_contact, facts_wanted, known_hosts) =
+            host.as_ref().map_or((false, false, None), |h| {
+                (h.first_contact, h.facts_wanted, Some(h.known_hosts.clone()))
+            });
+        let entry = Entry {
+            agent_id,
+            command: command.clone(),
+            hostname,
+            port,
+            user: user.clone(),
+            key: vault.clone(),
+            client_pid: conn.caller.pid,
+            approved_at: None,
+            signs: 0,
+            socket: socket.clone(),
+            task: None,
+            host: host.clone(),
+            probe: false,
+            local_agent,
+            password: password.clone(),
+            delivery,
+            askpass_socket: askpass_socket.clone(),
+            askpass_task: None,
+            pw_served: 0,
+            otp_served: 0,
+        };
+        if let Err(r) = self.exec_install(conn, id, entry, listener, askpass_listener) {
+            cleanup(&files, &host);
+            return r;
+        }
+        Response::SshExecAgent {
+            id: id.to_string(),
+            socket,
+            fingerprint: vault.as_ref().map(|k| k.fingerprint.clone()),
+            key_name: vault.as_ref().map(|k| k.name.clone()),
+            public_key: vault.as_ref().map(|k| k.public_key.clone()),
+            command: Some(command),
+            known_hosts,
+            first_contact,
+            facts_wanted,
+            probe: None,
+            local_agent,
+            user,
+            password_item: password.as_ref().map(|p| p.name.clone()),
+            askpass_socket,
+        }
+    }
+
+    /// Asks the approver to choose the key or the password login (`PendingKind::PickItem`
+    /// with `login` set); `None` when the agent is gone.
+    async fn ssh_exec_submit_pick(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &sesa_core::model::CallerContext,
+        d: &super::choose::Dest<'_>,
+        command: &str,
+        req: super::choose::PickRequest,
+    ) -> Option<RequestId> {
+        let agent = self.store.agent(agent_id).ok().flatten()?;
+        let (target, selector, what) = match req.kind {
+            LoginKind::Key => ("SSH_KEY", FieldSelector::SshPrivateKey, "SSH key"),
+            LoginKind::Password => ("SSH_PASSWORD", FieldSelector::Password, "password login"),
+        };
+        let clean =
+            |t: &str| -> String { t.chars().filter(|c| !c.is_control()).take(200).collect() };
+        let ctx = crate::broker::PickCtx {
+            id: RequestId::new(),
+            agent_id,
+            targets: vec![sesa_core::mapping::TargetSpec {
+                target: sesa_core::mapping::EnvName::new(target).ok()?,
+                selector: Some(selector),
+            }],
+            hint: Some(clean(&d.announced.host)),
+            uri: Some(format!("ssh://{}:{}", clean(d.hostname), d.port)),
+            candidates: req.candidates,
+            reason: format!(
+                "ssh_exec needs to know the {what} for {} ({}:{})",
+                clean(&d.announced.host),
+                clean(d.hostname),
+                d.port
+            ),
+            mode: sesa_core::model::AccessMode::Exec,
+            caller: caller.clone(),
+            command: Some(clean(command)),
+            dry_run: false,
+            created_at: self.clock.now(),
+            renders: Vec::new(),
+            helper: None,
+            not_found: None,
+            stale_id: false,
+            login: Some(crate::broker::LoginPick {
+                hostname: d.hostname.to_owned(),
+                port: d.port,
+                kind: req.kind,
+            }),
+            context: Some(format!(
+                "{}. This only chooses the login; the command is approved next. The choice is remembered for this host once it works.",
+                clean(&req.why)
+            )),
+        };
+        Some(self.submit_pick(ctx, &agent.display_name))
+    }
+
+    /// Registers an execution, starts its socket and ties it to the announcing connection.
+    fn exec_install(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        id: Uuid,
+        entry: Entry,
+        listener: Option<UnixListener>,
+        askpass: Option<UnixListener>,
+    ) -> Result<(), Response> {
         {
             let mut st = self.ssh.exec();
             if st
                 .entries
                 .values()
-                .filter(|e| e.agent_id == agent_id)
+                .filter(|e| e.agent_id == entry.agent_id)
                 .count()
                 >= MAX_OPEN_PER_AGENT
             {
-                if let Some(s) = &socket {
-                    let _ = std::fs::remove_file(s);
-                }
-                return err(
+                return Err(err(
                     ErrorCode::RateLimited,
                     "too many ssh_exec executions are open at the same time",
-                );
+                ));
             }
-            st.entries.insert(
-                id,
-                Entry {
-                    agent_id,
-                    command: command.clone(),
-                    hostname,
-                    port,
-                    user,
-                    key: vault.clone(),
-                    client_pid: conn.caller.pid,
-                    approved_at: None,
-                    signs: 0,
-                    socket: socket.clone(),
-                    task: None,
-                },
-            );
+            st.entries.insert(id, entry);
         }
         if let Some(l) = listener {
             let task = tokio::spawn(serve(self.clone(), l, id));
             if let Some(e) = self.ssh.exec().entries.get_mut(&id) {
                 e.task = Some(task);
+            }
+        }
+        if let Some(l) = askpass {
+            let task = tokio::spawn(askpass_serve(self.clone(), l, id));
+            if let Some(e) = self.ssh.exec().entries.get_mut(&id) {
+                e.askpass_task = Some(task);
             }
         }
         // The execution ends with the connection that announced it, or after its lifetime.
@@ -294,13 +853,163 @@ impl Inner {
             }
             me.ssh.exec().close(&id);
         });
+        Ok(())
+    }
+
+    /// `HostProbeOpen`: a pre-approved one-shot agent for the facts probe of an approver
+    /// (`sesa hosts probe`): the remembered vault key, or the caller's own ssh-agent.
+    pub(crate) async fn host_probe_open(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        host: &str,
+    ) -> Response {
+        let rec = match self.hosts_resolve(host).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let vault = if rec.key.local_agent || rec.key.item_ref.is_none() {
+            None
+        } else {
+            match self
+                .ssh_exec_find_key(rec.key.item_ref.as_deref().unwrap_or_default())
+                .await
+            {
+                Ok(v) => Some(Arc::new(v)),
+                Err(r) => return r,
+            }
+        };
+        let id = Uuid::new_v4();
+        let dir = self
+            .daemon_socket
+            .parent()
+            .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+        let kh = dir.join(format!("kh-{}", &id.simple().to_string()[..12]));
+        let mut ctx = match self
+            .hosts_prepare(&rec.name, &rec.hostname, rec.port, rec.user.clone(), kh)
+            .await
+        {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        ctx.facts_wanted = true;
+        let mut socket = None;
+        let mut listener = None;
+        if vault.is_some() {
+            let path = dir.join(format!("x-{}.sock", &id.simple().to_string()[..12]));
+            match crate::transport::bind(&path).await {
+                Ok(l) => {
+                    socket = Some(path);
+                    listener = Some(l);
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&ctx.known_hosts);
+                    return internal(&e);
+                }
+            }
+        }
+        let entry = Entry {
+            agent_id: AgentId::from_uuid(Uuid::nil()),
+            command: format!("ssh {} {}", rec.name, sesa_ipc::proto::hosts::FACTS_COMMAND),
+            hostname: Some(rec.hostname.clone()),
+            port: Some(rec.port),
+            user: rec.user.clone(),
+            key: vault.clone(),
+            client_pid: conn.caller.pid,
+            approved_at: Some(Instant::now()),
+            signs: 0,
+            socket: socket.clone(),
+            task: None,
+            host: Some(ctx.clone()),
+            probe: true,
+            local_agent: vault.is_none(),
+            password: None,
+            delivery: None,
+            askpass_socket: None,
+            askpass_task: None,
+            pw_served: 0,
+            otp_served: 0,
+        };
+        if let Err(r) = self.exec_install(conn, id, entry, listener, None) {
+            if let Some(s) = &socket {
+                let _ = std::fs::remove_file(s);
+            }
+            let _ = std::fs::remove_file(&ctx.known_hosts);
+            return r;
+        }
         Response::SshExecAgent {
             id: id.to_string(),
             socket,
             fingerprint: vault.as_ref().map(|k| k.fingerprint.clone()),
             key_name: vault.as_ref().map(|k| k.name.clone()),
             public_key: vault.as_ref().map(|k| k.public_key.clone()),
-            command: Some(command),
+            command: None,
+            known_hosts: Some(ctx.known_hosts),
+            first_contact: false,
+            facts_wanted: true,
+            probe: Some(sesa_ipc::proto::ProbeTarget {
+                name: rec.name,
+                hostname: rec.hostname,
+                port: rec.port,
+                user: rec.user,
+            }),
+            local_agent: rec.key.local_agent || vault.is_none(),
+            user: None,
+            password_item: None,
+            askpass_socket: None,
+        }
+    }
+
+    pub(crate) fn host_probe_close(&self, id: &str) -> Response {
+        let Ok(id) = id.parse::<Uuid>() else {
+            return bad("invalid id");
+        };
+        let mut st = self.ssh.exec();
+        if st.entries.get(&id).is_some_and(|e| e.probe) {
+            st.close(&id);
+        }
+        Response::Ok
+    }
+
+    /// Facts reported by the client after the first successful connection (`host_facts`,
+    /// agents; `host_probe_facts`, approvers).
+    pub(crate) async fn ssh_exec_facts(
+        &self,
+        agent_id: Option<AgentId>,
+        id: &str,
+        output: Option<String>,
+        error: Option<String>,
+    ) -> Response {
+        let Ok(id) = id.parse::<Uuid>() else {
+            return bad("invalid id");
+        };
+        let target = {
+            let mut st = self.ssh.exec();
+            let Some(e) = st.entries.get_mut(&id) else {
+                return err(ErrorCode::NotFound, "unknown execution");
+            };
+            // agents report for their own, approved executions; approvers for probes
+            let owner_ok = match agent_id {
+                Some(a) => e.agent_id == a && !e.probe && e.approved_at.is_some(),
+                None => e.probe,
+            };
+            let Some(h) = e.host.as_mut().filter(|h| owner_ok && h.facts_wanted) else {
+                return err(
+                    ErrorCode::Forbidden,
+                    "no facts are expected for this execution",
+                );
+            };
+            h.facts_wanted = false;
+            (h.hostname.clone(), h.port)
+        };
+        self.hosts_set_facts(&target.0, target.1, output.as_deref(), error.as_deref())
+            .await
+    }
+
+    /// Writes the inventory entry of an approved first contact (after the approval was
+    /// observed, before the client runs ssh).
+    pub(crate) async fn ssh_exec_created(&self, c: Option<Creation>) {
+        if let Some(c) = c {
+            self.hosts_add_approved(&c.ctx, c.agent, c.key).await;
         }
     }
 
@@ -339,6 +1048,7 @@ impl Inner {
                 Ok(VaultKey {
                     backend: i.backend,
                     account: i.account,
+                    item_ref: i.resolved.to_string(),
                     item_id: i.summary.id,
                     name: i.summary.name,
                     fingerprint: i.info.fingerprint,
@@ -366,10 +1076,11 @@ impl Inner {
 
     /// Audit record of the end of an `ssh_exec` run.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn ssh_exec_done(
+    pub(crate) async fn ssh_exec_done(
         &self,
         agent_id: AgentId,
         caller: &sesa_core::model::CallerContext,
+        id: Option<&str>,
         command: &str,
         hostname: Option<&str>,
         port: Option<u16>,
@@ -377,17 +1088,27 @@ impl Inner {
         key: &str,
         exit_code: i32,
         duration_ms: u64,
+        bytes: Option<u64>,
     ) -> Response {
         let one_line = |s: &str| -> String {
             s.chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect()
         };
-        let mut ev = self.ev(AuditKind::SshExec);
+        let copy = matches!(
+            login::Verb::of(command),
+            Some(login::Verb::ScpUp | login::Verb::ScpDown)
+        );
+        let mut ev = self.ev(if copy {
+            AuditKind::SshCopy
+        } else {
+            AuditKind::SshExec
+        });
         ev.agent_id = Some(agent_id);
         ev.caller = Some(caller.summary());
+        let bytes = bytes.map_or(String::new(), |b| format!(" bytes={b}"));
         ev.detail = Some(format!(
-            "event=done command={} hostname={} port={} user={} key={} exit={exit_code} duration_ms={duration_ms}",
+            "event=done command={} hostname={} port={} user={} key={} exit={exit_code}{bytes} duration_ms={duration_ms}",
             one_line(command),
             hostname.map_or("-".to_owned(), one_line),
             port.map_or("-".to_owned(), |p| p.to_string()),
@@ -395,6 +1116,22 @@ impl Inner {
             one_line(key),
         ));
         self.audit.record(ev);
+        // A run that reached the host (ssh itself reports failures with 255) refreshes the
+        // inventory entry: last seen and the key that worked.
+        if exit_code != 255
+            && let Some(id) = id.and_then(|i| i.parse::<Uuid>().ok())
+        {
+            let found = {
+                let st = self.ssh.exec();
+                st.entries
+                    .get(&id)
+                    .filter(|e| e.agent_id == agent_id && !e.probe && e.approved_at.is_some())
+                    .and_then(|e| e.host.clone().map(|h| (h, e.login_update())))
+            };
+            if let Some((h, upd)) = found {
+                self.hosts_touch(&h, agent_id, upd).await;
+            }
+        }
         Response::Ok
     }
 
@@ -545,7 +1282,7 @@ async fn sign(
     flags: u32,
 ) -> Result<Vec<u8>, &'static str> {
     // Armed by the approval, within its window, and bounded.
-    let hostname = {
+    let (hostname, inventory_keys) = {
         let mut st = inner.ssh.exec();
         let Some(e) = st.entries.get_mut(&id) else {
             return Err("closed");
@@ -564,7 +1301,15 @@ async fn sign(
             return Err("too many signatures");
         }
         e.signs += 1;
-        e.hostname.clone()
+        (
+            e.hostname.clone(),
+            e.host.as_ref().map(|h| {
+                h.keys
+                    .iter()
+                    .map(crate::hosts::model::HostKey::blob)
+                    .collect::<Vec<_>>()
+            }),
+        )
     };
     // Session-bind host-key check (ADR 0012): the destination's host key must be known for the
     // resolved name; without a bind (old ssh) StrictHostKeyChecking does the job.
@@ -573,17 +1318,27 @@ async fn sign(
         && let Some(b) = binds.iter().find(|b| b.session_id == session_id)
     {
         host_key_fp = Some(b.host_key_fp.clone());
-        if let Some(h) = hostname.as_deref() {
-            let cfg = inner.cfg();
-            let files = if cfg.ssh_agent.known_hosts.is_empty() {
-                known_hosts::default_files()
-            } else {
-                cfg.ssh_agent.known_hosts.clone()
-            };
-            if known_hosts::resolve(&files, &b.host_key, &[h.to_owned()]).is_none() {
-                inner.ssh_exec_audit(&id, "host_key_unknown", host_key_fp.as_deref());
-                return Err("the host key is not known for the destination");
-            }
+        // X2: the destination's host key must be one the inventory holds for it (or the keys of
+        // the approved first contact). Executions without an inventory (older clients) fall
+        // back to the known_hosts files of ADR 0012.
+        let known = match &inventory_keys {
+            Some(blobs) => blobs.contains(&b.host_key),
+            None => match hostname.as_deref() {
+                None => true,
+                Some(h) => {
+                    let cfg = inner.cfg();
+                    let files = if cfg.ssh_agent.known_hosts.is_empty() {
+                        known_hosts::default_files()
+                    } else {
+                        cfg.ssh_agent.known_hosts.clone()
+                    };
+                    known_hosts::resolve(&files, &b.host_key, &[h.to_owned()]).is_some()
+                }
+            },
+        };
+        if !known {
+            inner.ssh_exec_audit(&id, "host_key_unknown", host_key_fp.as_deref());
+            return Err("the host key is not known for the destination");
         }
     }
     if key.backend.status().await != BackendStatus::Unlocked {
@@ -610,4 +1365,165 @@ async fn sign(
     };
     inner.ssh_exec_audit(&id, "signed", host_key_fp.as_deref());
     Ok(signature)
+}
+
+/// Who asks for the password.
+#[derive(Clone, Copy)]
+enum Who<'a> {
+    /// The askpass helper: a process below the announcing client.
+    Chain(&'a [ProcessInfo]),
+    /// The announcing client itself (`ssh_exec_password`, `sshpass -e`).
+    Agent(AgentId),
+}
+
+impl Inner {
+    fn password_audit(&self, id: &Uuid, outcome: &str, kind: &str) {
+        let st = self.ssh.exec();
+        let Some(e) = st.entries.get(id) else {
+            return;
+        };
+        let mut ev = self.ev(AuditKind::SshExec);
+        ev.agent_id = Some(e.agent_id);
+        ev.item = e.password.as_ref().map(|p| p.name.clone());
+        ev.detail = Some(format!(
+            "event=password outcome={outcome} kind={kind} item={} hostname={} port={} user={} command={}",
+            e.password
+                .as_ref()
+                .map_or("-".to_owned(), |p| p.item_id.to_string()),
+            e.hostname.as_deref().unwrap_or("-"),
+            e.port.map_or("-".to_owned(), |p| p.to_string()),
+            e.user.as_deref().unwrap_or("-"),
+            e.command
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>(),
+        ));
+        drop(st);
+        self.audit.record(ev);
+    }
+
+    /// The value ssh asked for: the password, or the item's current TOTP for a one-time code
+    /// prompt. Never logged; the audit names the kind and the item id only.
+    async fn password_value(
+        &self,
+        id: &Uuid,
+        who: Who<'_>,
+        kind: PromptKind,
+    ) -> Result<Zeroizing<String>, String> {
+        let label = if kind == PromptKind::Otp {
+            "otp"
+        } else {
+            "password"
+        };
+        let login = match self.ssh.password_gate(id, who, kind) {
+            Ok(l) => l,
+            Err(why) => {
+                self.password_audit(id, why.replace(' ', "_").as_str(), label);
+                return Err(format!("sesa refuses: {why}"));
+            }
+        };
+        if login.backend.status().await != BackendStatus::Unlocked {
+            self.ssh_unlock_notice(&login.account, "ssh_exec needs the password");
+            self.password_audit(id, "locked", label);
+            return Err("the account is locked: unlock it in sesa and retry".to_owned());
+        }
+        let sel = if kind == PromptKind::Otp {
+            FieldSelector::Totp
+        } else {
+            FieldSelector::Password
+        };
+        match login.backend.read_fields(login.item_id, &[sel]).await {
+            Ok(v) => match v.into_iter().next() {
+                Some((_, s)) => {
+                    self.password_audit(id, "served", label);
+                    Ok(Zeroizing::new(
+                        secrecy::ExposeSecret::expose_secret(&s).to_owned(),
+                    ))
+                }
+                None => {
+                    self.password_audit(id, "empty", label);
+                    Err(format!("the login item has no {label}"))
+                }
+            },
+            Err(_) => {
+                self.password_audit(id, "unavailable", label);
+                Err(if kind == PromptKind::Otp {
+                    "the login item has no TOTP, so sesa cannot answer the one-time code prompt of the host".to_owned()
+                } else {
+                    "the login item has no password".to_owned()
+                })
+            }
+        }
+    }
+
+    /// `SshExecPassword`: the password for `sshpass -e`, once, to the announcing client.
+    pub(crate) async fn ssh_exec_password(&self, agent_id: AgentId, id: &str) -> Response {
+        let Ok(id) = id.parse::<Uuid>() else {
+            return bad("invalid id");
+        };
+        match self
+            .password_value(&id, Who::Agent(agent_id), PromptKind::Password)
+            .await
+        {
+            Ok(v) => Response::SshExecPassword {
+                password: sesa_ipc::proto::SecretValue::new(v.as_str()),
+            },
+            Err(m) => err(ErrorCode::Forbidden, m),
+        }
+    }
+}
+
+async fn askpass_serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+                Ok(peer) => {
+                    tokio::spawn(askpass_connection(inner.clone(), stream, peer, id));
+                }
+                Err(e) => tracing::warn!("ssh_exec askpass: peer identification failed: {e}"),
+            },
+            Err(e) => {
+                tracing::warn!("ssh_exec askpass: accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Longest accepted prompt.
+const MAX_PROMPT: usize = 1024;
+
+/// One helper connection: the prompt (one line) in, `OK\n<value>` or `ERR\n<message>` out.
+async fn askpass_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred, id: Uuid) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
+        inner.reject_other_uid(&peer, "ssh_exec askpass");
+        return;
+    }
+    let (_, chain) = crate::transport::caller_with_chain(&inner, &peer).await;
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(
+        Duration::from_secs(10),
+        (&mut stream).take(MAX_PROMPT as u64).read_to_end(&mut buf),
+    )
+    .await;
+    let reply: Vec<u8> = if read.is_err() {
+        b"ERR\nsesa: the askpass request timed out".to_vec()
+    } else {
+        let prompt = String::from_utf8_lossy(&buf).into_owned();
+        let kind = login::classify_prompt(&prompt);
+        match inner.password_value(&id, Who::Chain(&chain), kind).await {
+            Ok(v) => {
+                let mut out = Zeroizing::new(Vec::with_capacity(v.len() + 4));
+                out.extend_from_slice(b"OK\n");
+                out.extend_from_slice(v.as_bytes());
+                let _ = stream.write_all(&out).await;
+                let _ = stream.shutdown().await;
+                return;
+            }
+            Err(m) => format!("ERR\n{m}").into_bytes(),
+        }
+    };
+    let _ = stream.write_all(&reply).await;
+    let _ = stream.shutdown().await;
 }

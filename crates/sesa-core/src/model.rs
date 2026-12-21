@@ -777,6 +777,22 @@ pub enum AuditKind {
     /// resolved hostname/port/user, key fingerprint or `local-agent`, command, exit code,
     /// duration; never output or values).
     SshExec,
+    /// An `ssh_copy` / `sesa scp` transfer ended (ADR 0038, X4; detail: command string with
+    /// direction, host, remote and local path, resolved hostname/port/user, key fingerprint or
+    /// `local-agent`/`password`, bytes, exit code, duration; never file contents).
+    SshCopy,
+    /// First contact with a host was approved and the inventory entry created (ADR 0038, X2;
+    /// detail: name, hostname, port, host key fingerprints, key; never secrets).
+    SshHostAdded,
+    /// The scanned host keys of a host differ from the inventory; the connection was refused
+    /// (detail: name, hostname, port, old and new fingerprints).
+    SshHostkeyChanged,
+    /// An approver accepted new host keys for a host (`sesa hosts rekey`).
+    SshHostRekeyed,
+    /// An approver removed a host from the inventory.
+    SshHostForgotten,
+    /// System facts of a host were collected or failed (detail: host, fields or the error).
+    SshFactsCollected,
 }
 
 /// Audit log entry. Never contains secret values.

@@ -272,6 +272,16 @@ impl UiSink for TauriSink {
                     .show();
             }
         }
+        if let Event::SecurityNotice { title, message } = ev {
+            // Best effort, like the other notifications (e.g. a changed ssh host key).
+            let _ = self
+                .app
+                .notification()
+                .builder()
+                .title(crate::logic::clean(title))
+                .body(crate::logic::clean(message))
+                .show();
+        }
         if let Event::UnlockNeeded { account, .. } = ev {
             // Best effort, like the other notifications.
             let (title, body) = unlock_needed_text(account.as_str());
@@ -364,6 +374,11 @@ pub fn run(background: bool) {
             commands::agent_set_scope,
             commands::lock,
             commands::inbox_list,
+            commands::hosts_list,
+            commands::host_forget,
+            commands::host_rekey_preview,
+            commands::host_rekey,
+            commands::host_probe,
             commands::placement_options,
             commands::inbox_place,
             commands::set_item_policy,

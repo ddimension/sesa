@@ -137,6 +137,7 @@ fn pick_pending() -> PendingApproval {
         helper: None,
         not_found: Some("netbox".into()),
         stale_id: false,
+        context: None,
     })
 }
 
@@ -498,9 +499,40 @@ fn requests() -> Vec<Request> {
             hostname: Some("web1.example.org".into()),
             port: Some(22),
             user: Some("root".into()),
+            name: Some("web1".into()),
+            wait: true,
+            local_agent: false,
+            delivery: Some(PasswordDelivery::Askpass),
         },
+        Request::SshExecPassword { id: "x".into() },
         Request::SshExecAgentClose { id: "x".into() },
+        Request::HostFacts {
+            id: "x".into(),
+            output: Some("Linux 6.1 x86_64".into()),
+            error: None,
+        },
+        Request::ListHosts {
+            query: Some("web".into()),
+        },
+        Request::HostsList { query: None },
+        Request::HostForget {
+            host: "web1".into(),
+        },
+        Request::HostRekey {
+            host: "web1".into(),
+            confirm: Some(vec!["SHA256:abc".into()]),
+        },
+        Request::HostProbeOpen {
+            host: "web1".into(),
+        },
+        Request::HostProbeFacts {
+            id: "x".into(),
+            output: None,
+            error: Some("timeout".into()),
+        },
+        Request::HostProbeClose { id: "x".into() },
         Request::SshExecDone {
+            id: Some("x".into()),
             command: "ssh web1 uptime".into(),
             hostname: None,
             port: None,
@@ -508,6 +540,7 @@ fn requests() -> Vec<Request> {
             key: "local-agent".into(),
             exit_code: 0,
             duration_ms: 12,
+            bytes: Some(10),
         },
         Request::ShareViaSend {
             item: "vw://home/alice/db".into(),
@@ -1075,6 +1108,9 @@ fn approver_only_classification() {
                 | "ssh_exec_agent_open"
                 | "ssh_exec_agent_close"
                 | "ssh_exec_done"
+                | "ssh_exec_password"
+                | "host_facts"
+                | "list_hosts"
                 | "share_via_send"
                 | "verify_secret"
                 | "list_secrets"

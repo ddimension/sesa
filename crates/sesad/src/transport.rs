@@ -908,6 +908,9 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::SshExecAgentOpen { .. }
                 | Request::SshExecAgentClose { .. }
                 | Request::SshExecDone { .. }
+                | Request::SshExecPassword { .. }
+                | Request::HostFacts { .. }
+                | Request::ListHosts { .. }
                 | Request::ShareViaSend { .. }
                 | Request::VerifySecret { .. }
                 | Request::ListSecrets

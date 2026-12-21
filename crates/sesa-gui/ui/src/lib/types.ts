@@ -397,6 +397,8 @@ export interface PickItemKind {
   candidates?: string[];
   /** The named item was not found (the term as given): the user picks it (ADR 0019). */
   not_found?: string | null;
+  /** What the daemon found out about the choice (ssh_exec key/password logins, ADR 0038). */
+  context?: string | null;
   /** The term was a remembered id that is no longer valid. */
   stale_id?: boolean;
   /** The item is outside the agent's search scope while the agent warns about that. */
@@ -552,7 +554,13 @@ export type AuditKind =
   | 'config_change_accepted'
   | 'config_change_rejected'
   | 'review_llm'
-  | 'ssh_exec';
+  | 'ssh_exec'
+  | 'ssh_copy'
+  | 'ssh_host_added'
+  | 'ssh_hostkey_changed'
+  | 'ssh_host_rekeyed'
+  | 'ssh_host_forgotten'
+  | 'ssh_facts_collected';
 
 export interface AuditEvent {
   timestamp: string;
@@ -639,6 +647,7 @@ export type DaemonEvent =
   | { type: 'lock_state_changed'; account: string; status: string }
   | { type: 'audit'; event: AuditEvent }
   | { type: 'inbox_changed' }
+  | { type: 'security_notice'; title: string; message: string }
   | { type: 'unlock_needed'; account: string; reason: string }
   | { type: 'config_pending_changed'; pending: PendingConfig | null };
 
@@ -1457,4 +1466,54 @@ export interface ApplyOutcome {
   note: string | null;
   /** The change just written, held by the daemon because it weakens guarded settings. */
   pending: PendingConfig | null;
+}
+
+// --- ssh host inventory (ADR 0038, X2) --------------------------------------------------------
+
+export interface HostKeyInfo {
+  key_type: string;
+  fingerprint: string;
+}
+
+export interface HostSeen {
+  at: string;
+  agent: string;
+  machine: string;
+}
+
+export interface HostFacts {
+  uname?: string | null;
+  os_id?: string | null;
+  os_version_id?: string | null;
+  os_pretty_name?: string | null;
+  hostname?: string | null;
+  collected_at?: string | null;
+}
+
+/** One host of the inventory (public data: no key references of the agents' view are hidden here, the approver sees all). */
+export interface HostInfo {
+  name: string;
+  hostname: string;
+  port: number;
+  user?: string | null;
+  host_keys: HostKeyInfo[];
+  local_agent: boolean;
+  key_item?: string | null;
+  key_fingerprint?: string | null;
+  key_ref?: string | null;
+  /** Remembered password login (name of the login item; X3). */
+  password_item?: string | null;
+  password_ref?: string | null;
+  first_seen?: HostSeen | null;
+  last_seen?: HostSeen | null;
+  facts?: HostFacts | null;
+  facts_error?: string | null;
+  account?: string | null;
+  item_id?: string | null;
+}
+
+/** Stored and currently offered host keys of a host (`rekey` preview). */
+export interface RekeyPreview {
+  old: HostKeyInfo[];
+  new: HostKeyInfo[];
 }

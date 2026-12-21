@@ -499,23 +499,18 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             // them with `{{file:NAME}}`); everything lives until the command ended.
             let mut spec = spec;
             let mut warnings = Vec::new();
+            if let Some(plan) = spec.ssh.as_mut() {
+                // `sshpass -e` (older OpenSSH): the password is released after the approval.
+                crate::ssh_exec::fetch_password(client, plan).await?;
+            }
             let mut inj = Injection::prepare(&spec, values, &binary)?;
             warnings.extend(inj.files.warnings().iter().cloned());
-            if let Some(plan) = &spec.ssh {
-                if !inj.files.placeholders().is_empty() || !spec.render.is_empty() {
-                    inj.files.cleanup();
-                    return Err(ExecError::Usage(
-                        "ssh_exec does not support files or templates yet".into(),
-                    ));
-                }
-                let pairs: Vec<(String, String)> = inj
-                    .env_values
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.expose().to_owned()))
-                    .collect();
-                let (argv, payload) = plan.build(&pairs).map_err(ExecError::Usage)?;
-                spec.command = ExecCommand::Argv(argv);
-                inj.stdin = payload;
+            if spec.ssh.is_some() && !inj.files.placeholders().is_empty() {
+                inj.files.cleanup();
+                return Err(ExecError::Usage(
+                    "ssh_exec does not support file_mapping; use `files` (templates) for config files"
+                        .into(),
+                ));
             }
             let mut rendered: Option<Rendered> = None;
             if !spec.render.is_empty() {
@@ -542,6 +537,36 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                 warnings.extend(r.warnings().iter().cloned());
                 rendered = Some(r);
             }
+            if let Some(plan) = &spec.ssh {
+                // `ssh_exec` `files`: the rendered files travel on the ssh channel's stdin to a
+                // private remote directory (same connection, same approval); the local copies
+                // are removed with `rendered` below.
+                let mut remote_files = Vec::new();
+                if let Some(r) = &rendered {
+                    for (name, path) in r.placeholders() {
+                        let content = std::fs::read(&path).map_err(|e| {
+                            ExecError::Usage(format!(
+                                "cannot read the rendered file {name}: {}",
+                                e.kind()
+                            ))
+                        })?;
+                        remote_files.push(crate::ssh_exec::RemoteFile {
+                            name,
+                            content: zeroize::Zeroizing::new(content),
+                        });
+                    }
+                }
+                let pairs: Vec<(String, String)> = inj
+                    .env_values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+                    .collect();
+                let (argv, payload) = plan
+                    .build_with_files(&pairs, &remote_files)
+                    .map_err(ExecError::Usage)?;
+                spec.command = ExecCommand::Argv(argv);
+                inj.stdin = payload;
+            }
             let mut placeholders = inj.files.placeholders();
             if let Some(r) = &rendered {
                 for (n, p) in r.placeholders() {
@@ -553,7 +578,9 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                     placeholders.push((n, p));
                 }
             }
-            spec.command = substitute_command(&spec.command, &placeholders);
+            if spec.ssh.is_none() {
+                spec.command = substitute_command(&spec.command, &placeholders);
+            }
             let res = if spec.capture_secrets.is_empty() {
                 execute(&spec, grant_id, &inj, output_mode).await
             } else {
@@ -614,6 +641,9 @@ impl Injection {
         let mut env_values = Vec::new();
         let mut contents: Vec<(String, LockedBytes)> = Vec::new();
         let mut extra_mask = Vec::new();
+        if let Some(pw) = spec.ssh.as_ref().and_then(|p| p.sshpass.as_ref()) {
+            extra_mask.push(pw.expose().to_owned());
+        }
         for (t, v) in values {
             if !is_file(&t) {
                 env_values.push((t, v));
@@ -742,8 +772,11 @@ async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult,
 
 /// Runs an already approved command without any secret (`ssh_exec` without secret inputs: the
 /// approval of the command was obtained by the caller).
-pub(crate) async fn run_approved(spec: ExecSpec) -> Result<ExecResult, ExecError> {
+pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<ExecResult, ExecError> {
     let mut spec = spec;
+    if let Some(plan) = spec.ssh.as_mut() {
+        crate::ssh_exec::fetch_password(client, plan).await?;
+    }
     if let Some(plan) = &spec.ssh {
         let (argv, _) = plan.build(&[]).map_err(ExecError::Usage)?;
         spec.command = ExecCommand::Argv(argv);
@@ -801,6 +834,15 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
         cmd.current_dir(d);
     }
     cmd.env(ENV_RUN_DEPTH, "1");
+    if let Some(plan) = &spec.ssh {
+        // askpass variables; the sshpass password only for the child (never argv or files)
+        for (k, v) in &plan.env {
+            cmd.env(k, v);
+        }
+        if let Some(pw) = &plan.sshpass {
+            cmd.env("SSHPASS", pw.expose());
+        }
+    }
     if spec.env_clear_tokens {
         cmd.env_remove(ENV_TOKEN)
             .env_remove(ENV_TOKEN_FILE)

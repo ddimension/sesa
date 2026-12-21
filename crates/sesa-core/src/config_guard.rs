@@ -72,6 +72,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_agent.known_hosts",
     "ssh_exec.local_agent",
     "ssh_exec.refuse_in_run",
+    "ssh_exec.inventory_account",
     "vault_api.enabled",
     "vault_api.socket",
     "vault_api.tcp",
@@ -958,6 +959,16 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_protective_off,
         show_bool,
     );
+    // moving the host inventory to another account makes every host a first contact again and
+    // hands the host keys to that account: a change is held
+    hold(
+        out,
+        "ssh_exec.inventory_account",
+        &a.ssh_exec.inventory_account,
+        &mut c.ssh_exec.inventory_account,
+        cmp_changed,
+        show_opt,
+    );
 
     // vault api: enabling it, adding a TCP listener or a longer token lifetime is weaker
     let va = &mut c.vault_api;
@@ -1387,6 +1398,11 @@ fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>)
         && !c.accounts.iter().any(|x| &x.id == ia)
     {
         c.inbox.account = None;
+    }
+    if let Some(ia) = &c.ssh_exec.inventory_account
+        && !c.accounts.iter().any(|x| &x.id == ia)
+    {
+        c.ssh_exec.inventory_account = None;
     }
 }
 

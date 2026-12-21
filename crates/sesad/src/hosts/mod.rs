@@ -1,0 +1,659 @@
+//! Host inventory of `ssh_exec` (ADR 0038, package X2).
+//!
+//! One secure note per host in the vault folder `sesa hosts` of the inventory account
+//! (`[ssh_exec] inventory_account`, default: the default account), shared by desktops, hubs
+//! and relays. The daemon owns the writes; clients use the `hosts_list`, `list_hosts`,
+//! `host_*` requests. The inventory is cached in memory and dropped when the vault changes
+//! (sync, item events), the note layout is described in [`model`].
+
+pub mod facts;
+pub mod model;
+pub mod scan;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use secrecy::{ExposeSecret, SecretString};
+use sesa_backend::{BackendStatus, CreateItem, UpdateItem, VaultBackend};
+use sesa_core::ids::{AccountId, AgentId};
+use sesa_core::model::AuditKind;
+use sesa_core::secret::NewItemKind;
+use sesa_core::selector::FieldSelector;
+use sesa_ipc::proto::{ErrorCode, Event, HostSeen, RekeyPreview, Response};
+use uuid::Uuid;
+
+use self::model::{HostKey, HostRecord, KeyLink, PwLink};
+use crate::access::backend_err;
+use crate::sshagent::known_hosts;
+use crate::{Inner, bad, err};
+
+/// Vault folder of the inventory.
+pub const HOSTS_FOLDER: &str = "sesa hosts";
+/// A host's `last_seen` is written at most this often (the vault is not a log).
+const TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
+/// Text of the managed note.
+const NOTE_TEXT: &str = "Managed by sesa (ssh_exec host inventory, ADR 0038). The host keys in the custom fields are the ones sesa trusts for this destination; change them with `sesa hosts rekey`, not by hand.";
+
+/// Inventory state of the daemon.
+#[derive(Default)]
+pub struct HostsState {
+    cache: Mutex<Option<(AccountId, Vec<HostRecord>)>>,
+    /// Serializes writes to the inventory.
+    write: tokio::sync::Mutex<()>,
+    touched: Mutex<HashMap<(AccountId, Uuid), Instant>>,
+    notices: Mutex<HashMap<String, Instant>>,
+}
+
+impl HostsState {
+    /// Drops the cached inventory (vault changed).
+    pub fn invalidate(&self) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn cached(&self, account: &AccountId) -> Option<Vec<HostRecord>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(a, _)| a == account)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn store(&self, account: AccountId, v: Vec<HostRecord>) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((account, v));
+    }
+}
+
+/// What a successful run teaches the inventory about the login: `Some` replaces the
+/// remembered link, `None` leaves it as it is (X3).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LoginUpdate {
+    pub key: Option<KeyLink>,
+    pub password: Option<PwLink>,
+}
+
+/// What the daemon knows about the destination of an announced `ssh_exec` execution.
+#[derive(Debug, Clone)]
+pub(crate) struct HostCtx {
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    pub user: Option<String>,
+    /// The keys ssh may accept for this destination: the inventory's, or for a first contact
+    /// the scanned ones (valid once the approval is given).
+    pub keys: Vec<HostKey>,
+    pub first_contact: bool,
+    /// The inventory entry was written (first contact only).
+    pub created: bool,
+    pub facts_wanted: bool,
+    pub known_hosts: PathBuf,
+    /// Line for the approver of a first contact.
+    pub line: Option<String>,
+}
+
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect()
+}
+
+impl Inner {
+    // ------------------------------------------------------------------ vault access
+
+    pub(crate) fn hosts_account(&self) -> Result<AccountId, String> {
+        let cfg = self.cfg();
+        match &cfg.ssh_exec.inventory_account {
+            Some(a) => Ok(a.clone()),
+            None => self.accounts.default_account(&cfg),
+        }
+    }
+
+    async fn hosts_backend(&self) -> Result<(AccountId, Arc<dyn VaultBackend>), Response> {
+        let account = self.hosts_account().map_err(bad)?;
+        let Some(entry) = self.accounts.get(&account) else {
+            return Err(bad(format!(
+                "inventory account `{account}` is not configured"
+            )));
+        };
+        if entry.backend.status().await != BackendStatus::Unlocked {
+            return Err(err(
+                ErrorCode::Locked,
+                format!(
+                    "the host inventory lives in account `{account}`, which is locked: unlock it and retry"
+                ),
+            ));
+        }
+        Ok((account, entry.backend))
+    }
+
+    /// The whole inventory (cached).
+    pub(crate) async fn hosts_load(&self) -> Result<Vec<HostRecord>, Response> {
+        let (account, backend) = self.hosts_backend().await?;
+        if let Some(c) = self.hosts.cached(&account) {
+            return Ok(c);
+        }
+        let folders = backend.list_folders().await.map_err(|e| backend_err(&e))?;
+        let mut out = Vec::new();
+        if let Some(f) = folders.iter().find(|f| f.name == HOSTS_FOLDER) {
+            let metas = backend
+                .list_item_meta()
+                .await
+                .map_err(|e| backend_err(&e))?;
+            for m in metas.into_iter().filter(|m| {
+                m.folder == Some(f.id)
+                    && m.org.is_none()
+                    && m.kind == sesa_backend::ItemKind::SecureNote
+            }) {
+                let Ok(vals) = backend.read_fields(m.id, &[FieldSelector::All]).await else {
+                    continue;
+                };
+                let vals: Vec<(FieldSelector, String)> = vals
+                    .into_iter()
+                    .map(|(k, v)| (k, v.expose_secret().to_owned()))
+                    .collect();
+                if let Some(r) = HostRecord::from_fields(account.clone(), m.id, &vals) {
+                    out.push(r);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.hostname.cmp(&b.hostname)));
+        self.hosts.store(account, out.clone());
+        Ok(out)
+    }
+
+    async fn hosts_write(&self, rec: &HostRecord) -> Result<(), Response> {
+        let (_, backend) = self.hosts_backend().await?;
+        backend
+            .update_item(
+                rec.item_id,
+                UpdateItem {
+                    set_fields: rec.to_fields(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| backend_err(&e))?;
+        self.hosts.invalidate();
+        Ok(())
+    }
+
+    async fn hosts_create(&self, mut rec: HostRecord) -> Result<HostRecord, Response> {
+        let (account, backend) = self.hosts_backend().await?;
+        let folders = backend.list_folders().await.map_err(|e| backend_err(&e))?;
+        let folder = match folders.iter().find(|f| f.name == HOSTS_FOLDER) {
+            Some(f) => f.id,
+            None => {
+                backend
+                    .create_folder(HOSTS_FOLDER)
+                    .await
+                    .map_err(|e| backend_err(&e))?
+                    .id
+            }
+        };
+        let id = backend
+            .create_item(CreateItem {
+                name: one_line(&rec.name),
+                kind: NewItemKind::SecureNote,
+                username: None,
+                uris: vec![],
+                notes: None,
+                fields: rec.to_fields(),
+                secret_selector: FieldSelector::Notes,
+                secret_value: SecretString::from(NOTE_TEXT.to_owned()),
+                meta: vec![],
+                folder: Some(folder),
+            })
+            .await
+            .map_err(|e| backend_err(&e))?;
+        rec.account = account;
+        rec.item_id = id;
+        self.hosts.invalidate();
+        Ok(rec)
+    }
+
+    pub(crate) fn find_dest<'a>(
+        all: &'a [HostRecord],
+        hostname: &str,
+        port: u16,
+    ) -> Option<&'a HostRecord> {
+        all.iter()
+            .find(|r| r.port == port && r.hostname.eq_ignore_ascii_case(hostname))
+    }
+
+    /// Resolves the host argument of `hosts show|forget|...`: name, hostname or `hostname:port`.
+    pub(crate) async fn hosts_resolve(&self, arg: &str) -> Result<HostRecord, Response> {
+        let all = self.hosts_load().await?;
+        let arg = arg.trim();
+        let hits: Vec<&HostRecord> = all
+            .iter()
+            .filter(|r| {
+                r.name == arg
+                    || r.hostname.eq_ignore_ascii_case(arg)
+                    || format!("{}:{}", r.hostname, r.port).eq_ignore_ascii_case(arg)
+            })
+            .collect();
+        match hits.as_slice() {
+            [] => Err(err(
+                ErrorCode::NotFound,
+                format!("no host `{arg}` in the inventory (see `sesa hosts list`)"),
+            )),
+            [one] => Ok((*one).clone()),
+            many => Err(err(
+                ErrorCode::Ambiguous,
+                format!(
+                    "several hosts match `{arg}`: {}; use `hostname:port`",
+                    many.iter()
+                        .map(|r| format!("{} ({}:{})", r.name, r.hostname, r.port))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------ listing
+
+    /// `list_hosts` (agents, `full` = false) and `hosts_list` (approvers).
+    pub(crate) async fn hosts_list(&self, query: Option<&str>, full: bool) -> Response {
+        match self.hosts_load().await {
+            Ok(all) => Response::Hosts {
+                hosts: all
+                    .iter()
+                    .filter(|r| query.is_none_or(|q| r.matches(q)))
+                    .map(|r| r.info(full))
+                    .collect(),
+            },
+            Err(r) => r,
+        }
+    }
+
+    // ------------------------------------------------------------------ exec flow
+
+    /// Looks the destination up, scans its host keys and writes the managed known_hosts file
+    /// to `known_hosts_path`. A new host is a first contact; a changed key fails.
+    pub(crate) async fn hosts_prepare(
+        &self,
+        name: &str,
+        hostname: &str,
+        port: u16,
+        user: Option<String>,
+        known_hosts_path: PathBuf,
+    ) -> Result<HostCtx, Response> {
+        if !scan::valid_hostname(hostname) {
+            return Err(bad("the resolved host name is not valid"));
+        }
+        let all = self.hosts_load().await?;
+        let existing = Self::find_dest(&all, hostname, port).cloned();
+        let scanned = scan::scan(hostname, port).await;
+        let (keys, first_contact, line, facts_wanted) = match (&existing, scanned) {
+            (Some(rec), Ok(new)) => {
+                if scan::compare(&rec.keys, &new) == scan::KeyCheck::Changed {
+                    self.hosts_key_changed(rec, &new);
+                    return Err(err(
+                        ErrorCode::Conflict,
+                        format!(
+                            "HOST KEY CHANGED for {} ({hostname}:{port}): the inventory has {}, the host now offers {}. Nothing was run. If the host was reinstalled on purpose, an approver runs `sesa hosts rekey {}`; otherwise treat this as a possible attack.",
+                            rec.name,
+                            fp_list(&rec.keys),
+                            fp_list(&new),
+                            rec.name
+                        ),
+                    ));
+                }
+                (
+                    rec.keys.clone(),
+                    false,
+                    None,
+                    rec.facts.is_none() && rec.facts_error.is_none(),
+                )
+            }
+            // The host cannot be scanned from here (ProxyJump, firewall): ssh itself still
+            // verifies the stored keys (StrictHostKeyChecking=yes).
+            (Some(rec), Err(why)) => {
+                tracing::warn!(
+                    "host key scan of {hostname}:{port} failed, using the inventory: {why}"
+                );
+                (rec.keys.clone(), false, None, false)
+            }
+            (None, Ok(new)) => {
+                let cfg = self.cfg();
+                let files = if cfg.ssh_agent.known_hosts.is_empty() {
+                    known_hosts::default_files()
+                } else {
+                    cfg.ssh_agent.known_hosts.clone()
+                };
+                let state = scan::user_known_hosts(&files, hostname, port, &new);
+                let shown = new
+                    .iter()
+                    .find(|k| k.key_type == "ssh-ed25519")
+                    .or_else(|| new.first())
+                    .map(|k| format!("{} {}", k.key_type, k.fingerprint()))
+                    .unwrap_or_default();
+                let line = format!(
+                    "new host {} ({hostname}:{port}), host key {shown}; known_hosts of the user says: {}",
+                    one_line(name),
+                    state.text()
+                );
+                (new, true, Some(line), true)
+            }
+            (None, Err(why)) => {
+                return Err(err(
+                    ErrorCode::Unavailable,
+                    format!(
+                        "cannot learn the host key of {hostname}:{port} ({why}). The first contact needs a host that `ssh-keyscan` reaches directly (a host behind ProxyJump must be reachable from here once)."
+                    ),
+                ));
+            }
+        };
+        let extra = first_contact.then_some((hostname, port, keys.as_slice()));
+        let text = scan::known_hosts_text(&all, extra);
+        scan::write_private(&known_hosts_path, &text).map_err(|e| crate::internal(&e))?;
+        Ok(HostCtx {
+            name: name.to_owned(),
+            hostname: hostname.to_owned(),
+            port,
+            user,
+            keys,
+            first_contact,
+            created: false,
+            facts_wanted,
+            known_hosts: known_hosts_path,
+            line,
+        })
+    }
+
+    fn hosts_key_changed(&self, rec: &HostRecord, new: &[HostKey]) {
+        let detail = format!(
+            "host={} hostname={} port={} old={} new={}",
+            one_line(&rec.name),
+            rec.hostname,
+            rec.port,
+            fp_list(&rec.keys),
+            fp_list(new)
+        );
+        let mut ev = self.ev(AuditKind::SshHostkeyChanged);
+        ev.detail = Some(detail);
+        self.audit.record(ev);
+        // one desktop notification per host and minute
+        let mut n = self.hosts.notices.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if n.get(&rec.name)
+            .is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_secs(60))
+        {
+            return;
+        }
+        n.insert(rec.name.clone(), now);
+        drop(n);
+        let _ = self.events.send(Event::SecurityNotice {
+            title: "sesa: ssh host key changed".into(),
+            message: format!(
+                "The host key of {} ({}:{}) differs from the inventory; ssh_exec refused to connect.",
+                one_line(&rec.name),
+                rec.hostname,
+                rec.port
+            ),
+        });
+    }
+
+    fn seen(&self, agent: Option<AgentId>) -> HostSeen {
+        let name = agent
+            .and_then(|a| self.store.agent(a).ok().flatten())
+            .map_or_else(|| "approver".to_owned(), |a| a.display_name);
+        HostSeen {
+            at: self.clock.now(),
+            agent: name,
+            machine: self
+                .hostname
+                .clone()
+                .unwrap_or_else(|| "unknown-host".to_owned()),
+        }
+    }
+
+    /// Creates the inventory entry of an approved first contact.
+    pub(crate) async fn hosts_add_approved(&self, ctx: &HostCtx, agent: AgentId, key: KeyLink) {
+        let _w = self.hosts.write.lock().await;
+        // Another approved execution may have created it meanwhile.
+        if let Ok(all) = self.hosts_load().await
+            && Self::find_dest(&all, &ctx.hostname, ctx.port).is_some()
+        {
+            return;
+        }
+        let seen = self.seen(Some(agent));
+        let rec = HostRecord {
+            name: ctx.name.clone(),
+            hostname: ctx.hostname.clone(),
+            port: ctx.port,
+            user: ctx.user.clone(),
+            keys: ctx.keys.clone(),
+            key,
+            password: PwLink::default(),
+            first_seen: Some(seen.clone()),
+            last_seen: Some(seen),
+            facts: None,
+            facts_error: None,
+            account: AccountId::new(""),
+            item_id: Uuid::nil(),
+        };
+        let mut ev = self.ev(AuditKind::SshHostAdded);
+        ev.agent_id = Some(agent);
+        match self.hosts_create(rec).await {
+            Ok(r) => {
+                // the first use is recorded with the entry: no second write for an hour
+                self.hosts
+                    .touched
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert((r.account.clone(), r.item_id), Instant::now());
+                ev.detail = Some(format!(
+                    "host={} hostname={} port={} keys={} key={}",
+                    one_line(&r.name),
+                    r.hostname,
+                    r.port,
+                    fp_list(&r.keys),
+                    key_label(&r.key)
+                ));
+            }
+            Err(e) => {
+                ev.detail = Some(format!(
+                    "failed host={} hostname={} port={}: {}",
+                    one_line(&ctx.name),
+                    ctx.hostname,
+                    ctx.port,
+                    response_text(&e)
+                ));
+            }
+        }
+        self.audit.record(ev);
+    }
+
+    /// After a successful run: remembers the key used and refreshes `last_seen` (rate limited).
+    pub(crate) async fn hosts_touch(&self, ctx: &HostCtx, agent: AgentId, upd: LoginUpdate) {
+        let _w = self.hosts.write.lock().await;
+        let Ok(all) = self.hosts_load().await else {
+            return;
+        };
+        let Some(mut rec) = Self::find_dest(&all, &ctx.hostname, ctx.port).cloned() else {
+            return;
+        };
+        let key_changed = upd.key.as_ref().is_some_and(|k| rec.key != *k)
+            || upd.password.as_ref().is_some_and(|p| rec.password != *p);
+        let due = {
+            let mut t = self.hosts.touched.lock().unwrap_or_else(|e| e.into_inner());
+            let k = (rec.account.clone(), rec.item_id);
+            let now = Instant::now();
+            let due = t
+                .get(&k)
+                .is_none_or(|x| now.saturating_duration_since(*x) >= TOUCH_INTERVAL);
+            if due || key_changed {
+                t.insert(k, now);
+            }
+            due
+        };
+        if !due && !key_changed {
+            return;
+        }
+        if let Some(k) = upd.key {
+            rec.key = k;
+        }
+        if let Some(p) = upd.password {
+            rec.password = p;
+        }
+        if ctx.user.is_some() && rec.user != ctx.user {
+            rec.user.clone_from(&ctx.user);
+        }
+        rec.last_seen = Some(self.seen(Some(agent)));
+        let _ = self.hosts_write(&rec).await;
+    }
+
+    /// Stores collected facts (or the reason they failed) of a host.
+    pub(crate) async fn hosts_set_facts(
+        &self,
+        hostname: &str,
+        port: u16,
+        output: Option<&str>,
+        error: Option<&str>,
+    ) -> Response {
+        let _w = self.hosts.write.lock().await;
+        let all = match self.hosts_load().await {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
+        let Some(mut rec) = Self::find_dest(&all, hostname, port).cloned() else {
+            return err(ErrorCode::NotFound, "the host is not in the inventory");
+        };
+        let mut ev = self.ev(AuditKind::SshFactsCollected);
+        let result = match (output, error) {
+            (Some(o), _) if o.len() <= sesa_ipc::proto::hosts::MAX_FACTS_OUTPUT => {
+                facts::parse(o, self.clock.now())
+            }
+            (Some(_), _) => Err("the probe output is too large".to_owned()),
+            (None, e) => Err(e.map_or_else(|| "no output".to_owned(), one_line)),
+        };
+        match result {
+            Ok(f) => {
+                ev.detail = Some(format!(
+                    "host={} os={} uname={}",
+                    one_line(&rec.name),
+                    f.os_id.as_deref().unwrap_or("-"),
+                    f.uname.as_deref().unwrap_or("-")
+                ));
+                rec.facts = Some(f);
+                rec.facts_error = None;
+            }
+            Err(why) => {
+                ev.detail = Some(format!(
+                    "host={} failed: {}",
+                    one_line(&rec.name),
+                    one_line(&why)
+                ));
+                rec.facts_error = Some(one_line(&why));
+            }
+        }
+        self.audit.record(ev);
+        match self.hosts_write(&rec).await {
+            Ok(()) => Response::Ok,
+            Err(r) => r,
+        }
+    }
+
+    // ------------------------------------------------------------------ approver actions
+
+    pub(crate) async fn hosts_forget(&self, host: &str) -> Response {
+        let _w = self.hosts.write.lock().await;
+        let rec = match self.hosts_resolve(host).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let (_, backend) = match self.hosts_backend().await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        if let Err(e) = backend.delete_item_permanent(rec.item_id).await {
+            return backend_err(&e);
+        }
+        self.hosts.invalidate();
+        let mut ev = self.ev(AuditKind::SshHostForgotten);
+        ev.detail = Some(format!(
+            "host={} hostname={} port={}",
+            one_line(&rec.name),
+            rec.hostname,
+            rec.port
+        ));
+        self.audit.record(ev);
+        Response::Ok
+    }
+
+    /// `host_rekey`: without `confirm` a preview; with `confirm` the keys are replaced when a
+    /// fresh scan returns exactly the confirmed fingerprints.
+    pub(crate) async fn hosts_rekey(&self, host: &str, confirm: Option<Vec<String>>) -> Response {
+        let _w = self.hosts.write.lock().await;
+        let mut rec = match self.hosts_resolve(host).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let new = match scan::scan(&rec.hostname, rec.port).await {
+            Ok(k) => k,
+            Err(why) => return err(ErrorCode::Unavailable, why),
+        };
+        let Some(confirmed) = confirm else {
+            return Response::HostRekey {
+                preview: RekeyPreview {
+                    old: rec.keys.iter().map(HostKey::info).collect(),
+                    new: new.iter().map(HostKey::info).collect(),
+                },
+            };
+        };
+        let mut have: Vec<String> = new.iter().map(HostKey::fingerprint).collect();
+        let mut want = confirmed;
+        have.sort();
+        want.sort();
+        if have != want {
+            return err(
+                ErrorCode::Conflict,
+                "the host keys changed again since you looked at them; run the rekey again",
+            );
+        }
+        let old = rec.keys.clone();
+        rec.keys = new;
+        rec.facts_error = None;
+        if let Err(r) = self.hosts_write(&rec).await {
+            return r;
+        }
+        let mut ev = self.ev(AuditKind::SshHostRekeyed);
+        ev.detail = Some(format!(
+            "host={} hostname={} port={} old={} new={}",
+            one_line(&rec.name),
+            rec.hostname,
+            rec.port,
+            fp_list(&old),
+            fp_list(&rec.keys)
+        ));
+        self.audit.record(ev);
+        Response::Ok
+    }
+}
+
+fn fp_list(keys: &[HostKey]) -> String {
+    keys.iter()
+        .map(|k| format!("{}:{}", k.key_type, k.fingerprint()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn key_label(k: &KeyLink) -> String {
+    if k.local_agent {
+        "local-agent".to_owned()
+    } else {
+        k.fingerprint.clone().unwrap_or_else(|| "-".to_owned())
+    }
+}
+
+fn response_text(r: &Response) -> String {
+    match r {
+        Response::Error { message, .. } => one_line(message),
+        other => other.type_name().to_owned(),
+    }
+}

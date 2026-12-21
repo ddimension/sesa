@@ -77,7 +77,7 @@ Notes: The login rate limit of the test Vaultwarden is raised (`testenv/compose.
 6. MCP: `sesa mcp` via a FIFO, `initialize` + `tools/call run_with_secrets` (approved with `decide`); the reply contains no secret value.
 7. `sesa lock`, daemon stopped, log scanned for secrets.
 
-sshpass section (runs between the MCP step and the revoke step): the throwaway container installs `openssh-client` and `sshpass` with apt (inside the container only; nothing is installed on the host; without network access the section prints `SKIP`). It needs the sshd test container and the seeded item `testenv-ssh`.
+The e2e script sets `[ssh_exec] refuse_in_run = false` because these sections run `sshpass`/`ssh` through `sesa run` (refused by default since X3). sshpass section (runs between the MCP step and the revoke step): the throwaway container installs `openssh-client` and `sshpass` with apt (inside the container only; nothing is installed on the host; without network access the section prints `SKIP`). It needs the sshd test container and the seeded item `testenv-ssh`.
 
 - `sesa run --item testenv-ssh --map SSHPASS=password -- sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 18022 sesa@127.0.0.1 'echo ok; printf %s "<dummy password>"'`: `ok` is printed, the dummy password is masked.
 - The same through MCP `run_with_secrets`.

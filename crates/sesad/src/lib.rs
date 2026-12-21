@@ -23,6 +23,7 @@ pub mod gui_launch;
 pub mod handler;
 pub mod hardening;
 pub mod helper;
+pub mod hosts;
 pub mod hub;
 pub mod hublink;
 pub mod login;
@@ -203,6 +204,8 @@ pub struct Inner {
     pub(crate) version: String,
     pub(crate) gui: gui_launch::GuiOnDemand,
     pub(crate) ssh: sshagent::SshState,
+    /// Host inventory of `ssh_exec` (ADR 0038, X2).
+    pub(crate) hosts: hosts::HostsState,
     /// Vault-compatible API: tokens and listeners (ADR 0026).
     pub(crate) vault: vault_api::VaultState,
     /// OIDC workload identity: key sets and the replay cache (ADR 0029).
@@ -378,6 +381,7 @@ impl Daemon {
             version: opts.version,
             gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
             ssh: sshagent::SshState::default(),
+            hosts: hosts::HostsState::default(),
             vault: vault_api::VaultState::default(),
             oidc: oidc::OidcState::default(),
             helper: helper::HelperState::default(),

@@ -5,6 +5,7 @@
 //! out [`SecretValue`]s the caller asked for.
 
 pub mod agent_key;
+pub mod askpass;
 pub mod client;
 pub mod config_edit;
 pub mod conntest;
@@ -20,6 +21,7 @@ pub mod profile;
 pub mod project;
 pub mod relay_probe;
 pub mod settings_transfer;
+pub mod ssh_copy;
 pub mod ssh_exec;
 pub mod sshconf;
 pub mod sso_relay;
@@ -33,7 +35,7 @@ pub use client::{
     AccessOutcome, AccessParams, CaptureApproval, Client, CreateGrantParams, CreateSecretParams,
     CreatedSecret, DecideParams, HelperParams, LoginStream, PairOutcome, ResponseStream,
     SearchPage, SearchParams, SendApproved, ShareOutcome, ShareParams, SshAgentStatus,
-    SshExecAgent, VerifyOutcome, VerifyParams,
+    SshExecAgent, SshExecOpen, SshExecOpenParams, VerifyOutcome, VerifyParams,
 };
 pub use error::{Error, Result};
 pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};
