@@ -898,6 +898,20 @@ async fn t14_config_reload() {
     assert!(h.daemon.reload_config().await.is_err());
     assert_eq!(status(&mut ap).await, vec!["alice", "bob"]);
 
+    // moving `default` to bob keeps both accounts (and their unlock): nothing re-created
+    let alice_backend = h.factory.backend(&alice()).unwrap();
+    let bob_default = format!(
+        "{}\n[[account]]\nid = \"bob\"\ninstance = \"home\"\nemail = \"b@x\"\nauth = \"password\"\ndefault = true\n",
+        BASE_CONFIG.replace("default = true\n", "")
+    );
+    std::fs::write(&h.config_path, &bob_default).unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert!(rep.added.is_empty() && rep.removed.is_empty(), "{rep:?}");
+    assert!(!alice_backend.calls().contains(&Call::Lock));
+    std::fs::write(&h.config_path, &with_bob).unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert!(rep.added.is_empty() && rep.removed.is_empty(), "{rep:?}");
+
     // remove alice: locked + dropped, grants stay, access denied with a clear reason
     let alice_backend = h.factory.backend(&alice()).unwrap();
     let only_bob = BASE_CONFIG
@@ -2017,6 +2031,45 @@ async fn t39_create_grant_and_validation() {
         ),
         "{r:?}"
     );
+}
+
+/// The GUI's item picker sends the bare item id; an item of a non-default account (`bob`) must
+/// still resolve (it failed with "item not found" before), on a hub as locally.
+#[tokio::test(flavor = "multi_thread")]
+async fn t37b_pick_bare_id_of_non_default_account() {
+    let cfg = format!(
+        "{BASE_CONFIG}\n[[account]]\nid = \"bob\"\ninstance = \"home\"\nemail = \"b@x\"\nauth = \"password\"\n"
+    );
+    let h = H::start(&cfg, MockFactory::new().unlocked()).await;
+    let item = sesa_backend::mock::MockItem::login("only at bob", "bob-user", "bob-pass");
+    let id = item.id;
+    h.factory
+        .backend(&AccountId::new("bob"))
+        .expect("bob backend")
+        .add_item(item);
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessPending { request_id } = agent
+        .access_itemless("U=username,P=password", Some("demo"), false)
+        .await
+    else {
+        panic!()
+    };
+    let r = ap
+        .decide_full(
+            request_id,
+            Some(&id.to_string()),
+            Some("U=username,P=password"),
+            None,
+        )
+        .await;
+    assert_eq!(r, Response::Ok);
+    let Response::AccessGranted { item_name, .. } =
+        agent.call(Request::WaitDecision { request_id }).await
+    else {
+        panic!()
+    };
+    assert_eq!(item_name.as_deref(), Some("only at bob"));
 }
 
 // ---- multi-part requests ----

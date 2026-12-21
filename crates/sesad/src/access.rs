@@ -376,7 +376,64 @@ impl Inner {
 
     /// Resolves `input` to a backend item. Partial references use the default account and
     /// search the personal vault first, then all scopes.
+    /// Resolves an item reference. A bare item id (no account, as the GUI's item picker and
+    /// `sesa run --item <uuid>` send it) that is not in the default account (or whose default
+    /// account is locked) is looked up in the other unlocked accounts: ids are unique, so
+    /// exactly one hit is taken; several hits stay ambiguous.
     pub(crate) async fn resolve_item(
+        &self,
+        input: ItemRefInput,
+    ) -> Result<(AccountId, Arc<dyn VaultBackend>, ItemSummary, ItemRef), Response> {
+        let bare_id = match (&input.account, &input.instance, &input.scope, &input.item) {
+            (None, None, None, ItemKey::Id(id)) => Some(*id),
+            _ => None,
+        };
+        let first = self.resolve_item_in(input.clone()).await;
+        let Some(id) = bare_id else { return first };
+        let retry = match &first {
+            Err(Response::Error { code, .. }) => *code == ErrorCode::NotFound,
+            Err(Response::AccessDenied { .. }) => true,
+            _ => false,
+        };
+        if !retry {
+            return first;
+        }
+        let tried = self.accounts.default_account(&self.cfg()).ok();
+        let mut hits = Vec::new();
+        for (account, entry) in self.accounts.all() {
+            if Some(&account) == tried.as_ref()
+                || entry.backend.status().await != BackendStatus::Unlocked
+            {
+                continue;
+            }
+            let Ok(items) = entry.backend.list_items().await else {
+                continue;
+            };
+            if items.iter().any(|i| i.id == id) {
+                hits.push(account);
+            }
+        }
+        match hits.as_slice() {
+            [account] => {
+                let mut input = input;
+                input.account = Some(account.clone());
+                self.resolve_item_in(input).await
+            }
+            [] => first,
+            _ => Err(err(
+                ErrorCode::Ambiguous,
+                format!(
+                    "item {id} exists in several accounts ({}); name the account",
+                    hits.iter()
+                        .map(|a| a.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )),
+        }
+    }
+
+    async fn resolve_item_in(
         &self,
         input: ItemRefInput,
     ) -> Result<(AccountId, Arc<dyn VaultBackend>, ItemSummary, ItemRef), Response> {

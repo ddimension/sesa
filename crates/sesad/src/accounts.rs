@@ -131,7 +131,9 @@ impl AccountManager {
             .iter()
             .filter(|(id, e)| match wanted.get(id) {
                 None => true,
-                Some((a, inst)) => **a != e.cfg || inst.is_none_or(|i| *i != e.instance),
+                Some((a, inst)) => {
+                    !same_backend(a, &e.cfg) || inst.is_none_or(|i| *i != e.instance)
+                }
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -141,7 +143,9 @@ impl AccountManager {
             }
         }
         for a in &cfg.accounts {
-            if map.contains_key(&a.id) {
+            if let Some(e) = map.get_mut(&a.id) {
+                // kept: settings that do not concern the backend (`default`) take effect in place
+                e.cfg = a.clone();
                 continue;
             }
             let Some(inst) = cfg.instance(&a.instance) else {
@@ -169,6 +173,14 @@ impl AccountManager {
         }
         out
     }
+}
+
+/// Whether a changed account entry can keep its backend (and stay unlocked): only `default`
+/// changed, which decides how bare item references resolve, not how the account connects.
+fn same_backend(wanted: &AccountConfig, running: &AccountConfig) -> bool {
+    let mut w = wanted.clone();
+    w.default = running.default;
+    w == *running
 }
 
 /// Real Vaultwarden backend (Bitwarden SDK); device state lives in `state_dir/devices/`.

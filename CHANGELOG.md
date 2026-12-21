@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-21
+
+### Fixed
+- Approving an item-less request with an item of a non-default account failed with "item not found (NotFound)": the GUI's item picker sends the bare item id, which was only looked up in the default account (seen on the office hub with an item of `work2`). A bare item id that is not in the default account (or whose default account is locked) is now looked up in the other unlocked accounts; item ids are unique, several hits stay ambiguous. Also helps `sesa run --item <uuid>`.
+- Config reload (`SIGHUP`, `systemctl --user reload sesad`): moving `default = true` to another account removed and re-added both accounts, which locked them. A change of `default` alone is now applied in place; the accounts stay unlocked.
+
 ## [0.2.11] - 2026-12-20
 
 ### Changed
