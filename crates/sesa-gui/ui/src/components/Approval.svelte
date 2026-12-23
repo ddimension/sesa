@@ -445,6 +445,21 @@
     }
   }
 
+  // Deep model review on demand (R3): the result arrives with the request update.
+  let deepBusy = $state(false);
+  async function startDeep() {
+    if (!current || deepBusy) return;
+    deepBusy = true;
+    error = null;
+    try {
+      await sapi.reviewDeep(current.id);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      deepBusy = false;
+    }
+  }
+
   function guarded(e: MouseEvent, action: () => unknown) {
     if (guard.clickBlocked(e)) {
       e.preventDefault();
@@ -1011,7 +1026,7 @@
       {#if widenable && hostChoice === 'any'}
         <p class="notice forwarded" role="alert"><strong>Any host:</strong> callers on every host, local and remote, will match this approval.</p>
       {/if}
-      <Findings findings={current?.findings} state={current?.review_state} />
+      <Findings pending={current} ondeep={(e) => guarded(e, startDeep)} busy={deepBusy} />
       {#if error}<p class="banner error" role="alert">{error}</p>{/if}
       <div class="btns">
         <button type="button" class="danger" onclick={(e) => guarded(e, deny)} disabled={busy}>Deny (Esc)</button>

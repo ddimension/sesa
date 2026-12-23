@@ -262,6 +262,8 @@ struct Entry {
     resolved_at: Option<DateTime<Utc>>,
     /// Text for the agent when the request was denied automatically (request review).
     deny_reason: Option<String>,
+    /// Metadata for the model review, kept for the on-demand deep review (R3).
+    llm_req: Option<crate::review::llm::LlmRequest>,
 }
 
 #[derive(Default)]
@@ -286,8 +288,26 @@ impl Broker {
                 claimed: false,
                 resolved_at: None,
                 deny_reason: None,
+                llm_req: None,
             },
         );
+    }
+
+    /// Remembers the model metadata of an open request (for the deep review).
+    pub(crate) fn set_llm_req(&self, id: RequestId, req: crate::review::llm::LlmRequest) {
+        if let Some(e) = self.m().get_mut(&id) {
+            e.llm_req = Some(req);
+        }
+    }
+
+    /// Model metadata and request of an open request.
+    pub(crate) fn llm_req(
+        &self,
+        id: RequestId,
+    ) -> Option<(crate::review::llm::LlmRequest, PendingApproval)> {
+        let m = self.m();
+        let e = m.get(&id).filter(|e| e.resolved_at.is_none())?;
+        Some((e.llm_req.clone()?, e.pending.clone()))
     }
 
     /// Changes an open request (the local model review adds findings); returns the changed
@@ -635,35 +655,37 @@ impl Inner {
         } else {
             self.llm_state_for(&findings)
         };
-        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
-            let env: Vec<String> = ctx
-                .req
-                .mapping
-                .entries()
-                .iter()
-                .map(|e| e.target.as_str().to_owned())
-                .collect();
-            let fields = ctx
-                .req
-                .mapping
-                .entries()
-                .iter()
-                .map(|e| e.selector.to_string())
-                .collect();
-            crate::review::llm::LlmRequest::from_input(
-                agent_name,
-                &crate::review::ReviewInput {
-                    reason: &ctx.req.reason,
-                    command: ctx.req.command.as_deref(),
-                    item_hosts: &ctx.item_hosts,
-                    env_names: &env,
-                    mode: Some(ctx.req.mode),
-                },
-                vec![ctx.display.clone()],
-                fields,
-                &findings,
-            )
-        });
+        let llm_req = (self.cfg().review.llm.enabled && ctx.ssh.is_none() && ctx.helper.is_none())
+            .then(|| {
+                let env: Vec<String> = ctx
+                    .req
+                    .mapping
+                    .entries()
+                    .iter()
+                    .map(|e| e.target.as_str().to_owned())
+                    .collect();
+                let fields = ctx
+                    .req
+                    .mapping
+                    .entries()
+                    .iter()
+                    .map(|e| e.selector.to_string())
+                    .collect();
+                crate::review::llm::LlmRequest::from_input(
+                    agent_name,
+                    &crate::review::ReviewInput {
+                        reason: &ctx.req.reason,
+                        command: ctx.req.command.as_deref(),
+                        item_hosts: &ctx.item_hosts,
+                        env_names: &env,
+                        mode: Some(ctx.req.mode),
+                    },
+                    vec![ctx.display.clone()],
+                    fields,
+                    &findings,
+                )
+                .with_vault_hosts()
+            });
         let pending = PendingApproval {
             id,
             agent_name: agent_name.to_owned(),
@@ -697,6 +719,10 @@ impl Inner {
             },
             findings: findings.clone(),
             review_state: llm_state,
+            review: None,
+            deep_available: self.deep_available(llm_req.is_some()),
+            deep_state: Default::default(),
+            deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.req.agent_id);
@@ -751,7 +777,7 @@ impl Inner {
             mode: None,
         });
         let llm_state = self.llm_state_for(&findings);
-        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+        let llm_req = self.cfg().review.llm.enabled.then(|| {
             crate::review::llm::LlmRequest::from_input(
                 agent_name,
                 &crate::review::ReviewInput {
@@ -786,6 +812,10 @@ impl Inner {
             },
             findings: findings.clone(),
             review_state: llm_state,
+            review: None,
+            deep_available: self.deep_available(llm_req.is_some()),
+            deep_state: Default::default(),
+            deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(agent_id);
@@ -848,7 +878,7 @@ impl Inner {
             mode: Some(ctx.mode),
         });
         let llm_state = self.llm_state_for(&findings);
-        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+        let llm_req = self.cfg().review.llm.enabled.then(|| {
             crate::review::llm::LlmRequest::from_input(
                 agent_name,
                 &crate::review::ReviewInput {
@@ -916,6 +946,10 @@ impl Inner {
             },
             findings: findings.clone(),
             review_state: llm_state,
+            review: None,
+            deep_available: self.deep_available(llm_req.is_some()),
+            deep_state: Default::default(),
+            deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
@@ -996,7 +1030,7 @@ impl Inner {
             mode: Some(ctx.mode),
         });
         let llm_state = self.llm_state_for(&findings);
-        let llm_req = (llm_state == sesa_ipc::proto::ReviewState::Running).then(|| {
+        let llm_req = self.cfg().review.llm.enabled.then(|| {
             let items = ctx.parts.iter().map(|p| p.ctx.display.clone()).collect();
             let fields = ctx
                 .parts
@@ -1017,6 +1051,7 @@ impl Inner {
                 fields,
                 &findings,
             )
+            .with_vault_hosts()
         });
         let pending = PendingApproval {
             id,
@@ -1042,6 +1077,10 @@ impl Inner {
             },
             findings: findings.clone(),
             review_state: llm_state,
+            review: None,
+            deep_available: self.deep_available(llm_req.is_some()),
+            deep_state: Default::default(),
+            deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
@@ -1119,6 +1158,10 @@ impl Inner {
             },
             findings: Vec::new(),
             review_state: Default::default(),
+            review: None,
+            deep_available: false,
+            deep_state: Default::default(),
+            deep: None,
         };
         self.broker.insert(
             pending.clone(),

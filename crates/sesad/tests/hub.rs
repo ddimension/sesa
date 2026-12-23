@@ -48,8 +48,9 @@ impl Fake {
         std::fs::read_to_string(self.dir.path().join("calls.log"))
             .unwrap_or_default()
             .lines()
-            .map(|l| {
-                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            // a line the fake is still writing is skipped (read again on the next poll)
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .map(|v| {
                 (
                     u32::try_from(v["pid"].as_u64().unwrap()).unwrap(),
                     v["args"]
@@ -268,6 +269,8 @@ async fn killed_ssh_and_restart_request_reconnect() {
     let h = start_hub(&fake, &[("gw1", "shared")]).await;
     let mut ap = h.approver().await;
     wait_state(&mut ap, "gw1", "up").await;
+    // the fake records its call itself: the tunnel can report `up` before the record is written
+    wait_for(|| !fake.calls().is_empty()).await;
     let (pid, _) = fake.calls()[0].clone();
     // The ssh process dies: the tunnel goes down, is audited and comes back.
     std::process::Command::new("kill")

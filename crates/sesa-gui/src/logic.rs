@@ -755,6 +755,10 @@ mod tests {
             },
             findings: Vec::new(),
             review_state: Default::default(),
+            review: None,
+            deep_available: false,
+            deep_state: Default::default(),
+            deep: None,
         }
     }
 

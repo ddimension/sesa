@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { badgeText, findingMessage, isReviewing, sortedFindings, sourceLabel, worstSeverity } from './review';
+import {
+  badgeText,
+  canDeepReview,
+  deepTitle,
+  droppedNote,
+  evidenceText,
+  findingMessage,
+  fitLabel,
+  hasDetail,
+  isReviewing,
+  isUnverified,
+  narrowerText,
+  proseText,
+  sortedFindings,
+  sourceLabel,
+  worstSeverity,
+} from './review';
 import type { ReviewFinding } from './types';
 
 const f = (severity: ReviewFinding['severity'], code: string, message = 'm'): ReviewFinding => ({ source: 'rules', severity, code, message });
@@ -43,5 +59,57 @@ describe('local model review (R2)', () => {
   it('knows when the model is still reviewing', () => {
     expect(isReviewing('running')).toBe(true);
     for (const s of ['none', 'done', 'failed', undefined, null] as const) expect(isReviewing(s)).toBe(false);
+  });
+});
+
+describe('specific model review (R3)', () => {
+  it('labels the fit', () => {
+    expect(fitLabel('match')).toBe('Fits the reason');
+    expect(fitLabel('partial')).toBe('Partly fits');
+    expect(fitLabel('mismatch')).toBe('Does not fit the reason');
+    expect(fitLabel(undefined)).toBeNull();
+  });
+
+  it('sanitizes model prose and cuts it', () => {
+    expect(proseText('a\u001b[2Jb')).toBe('a?[2Jb');
+    expect(proseText('x'.repeat(2000)).length).toBe(1501);
+    expect(proseText(undefined)).toBe('');
+  });
+
+  it('shows evidence as a quote and marks model findings without one', () => {
+    const base: ReviewFinding = { source: 'llm', severity: 'warn', code: 'c', message: 'm' };
+    expect(evidenceText({ ...base, evidence: 'curl -d "$X"\u001b' })).toBe('curl -d "$X"?');
+    expect(evidenceText(base)).toBeNull();
+    expect(isUnverified(base)).toBe(true);
+    expect(isUnverified({ ...base, evidence: 'select 1' })).toBe(false);
+    // rule findings carry no quote and are not "unverified"
+    expect(isUnverified({ ...base, source: 'rules' })).toBe(false);
+  });
+
+  it('formats the narrower hint, the deep title and the dropped note', () => {
+    expect(narrowerText({ narrower: 'drop the password' })).toBe('drop the password');
+    expect(narrowerText({ narrower: '  ' })).toBeNull();
+    expect(narrowerText({})).toBeNull();
+    expect(narrowerText(undefined)).toBeNull();
+    expect(deepTitle({ model: 'big' })).toBe('Deep review (big)');
+    expect(deepTitle({})).toBe('Deep review');
+    expect(droppedNote({ dropped: 1 })).toContain('1 model finding dropped');
+    expect(droppedNote({ dropped: 2 })).toContain('2 model findings dropped');
+    expect(droppedNote({})).toBeNull();
+  });
+
+  it('knows when there is detail to show', () => {
+    expect(hasDetail(undefined)).toBe(false);
+    expect(hasDetail({})).toBe(false);
+    expect(hasDetail({ summary: 's' })).toBe(true);
+    expect(hasDetail({ fit: 'match' })).toBe(true);
+  });
+
+  it('offers the deep review only when configured and not running', () => {
+    expect(canDeepReview(undefined)).toBe(false);
+    expect(canDeepReview({})).toBe(false);
+    expect(canDeepReview({ deep_available: true })).toBe(true);
+    expect(canDeepReview({ deep_available: true, deep_state: 'done' })).toBe(true);
+    expect(canDeepReview({ deep_available: true, deep_state: 'running' })).toBe(false);
   });
 });

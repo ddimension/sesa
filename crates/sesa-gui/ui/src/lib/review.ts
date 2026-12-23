@@ -2,7 +2,7 @@
 // shows them only when there are some (no "all clear" state). Texts are re-sanitized here because
 // they may quote agent-controlled text.
 import { clean } from './format';
-import type { ReviewFinding, ReviewSeverity, ReviewSource, ReviewState } from './types';
+import type { PendingApproval, ReviewDetail, ReviewFinding, ReviewFit, ReviewSeverity, ReviewSource, ReviewState } from './types';
 
 const RANK: Record<ReviewSeverity, number> = { high: 0, warn: 1, info: 2 };
 
@@ -44,4 +44,56 @@ export function findingCode(f: ReviewFinding): string {
 /** The local model (R2) has not answered yet; its findings follow live. */
 export function isReviewing(s: ReviewState | undefined | null): boolean {
   return s === 'running';
+}
+
+// --- R3: summary, fit, evidence, narrower hint, deep review ---------------------------------------
+
+/** Text of the fit badge. */
+export function fitLabel(f: ReviewFit | undefined | null): string | null {
+  return f === 'match' ? 'Fits the reason' : f === 'partial' ? 'Partly fits' : f === 'mismatch' ? 'Does not fit the reason' : null;
+}
+
+/** Model text shown to the approver: control characters removed, cut at `max`. */
+export function proseText(s: string | undefined | null, max = 1500): string {
+  const t = clean(s ?? '').trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+/** The quote of a finding, or null when the model quoted nothing (shown as unverified). */
+export function evidenceText(f: ReviewFinding): string | null {
+  const e = proseText(f.evidence, 300);
+  return e === '' ? null : e;
+}
+
+/** A finding of the model without a verified quote. */
+export function isUnverified(f: ReviewFinding): boolean {
+  return f.source === 'llm' && evidenceText(f) === null;
+}
+
+/** The narrower hint (`Narrower: ...`), or null. */
+export function narrowerText(d: ReviewDetail | undefined | null): string | null {
+  const t = proseText(d?.narrower, 600);
+  return t === '' ? null : t;
+}
+
+/** True when a review detail has anything to show. */
+export function hasDetail(d: ReviewDetail | undefined | null): boolean {
+  return !!d && (!!d.summary || !!d.fit || !!d.narrower || (d.findings?.length ?? 0) > 0);
+}
+
+/** The "Deep review" button is offered: a deep model is configured and none runs now. */
+export function canDeepReview(p: Pick<PendingApproval, 'deep_available' | 'deep_state'> | undefined | null): boolean {
+  return !!p?.deep_available && p.deep_state !== 'running';
+}
+
+/** Label of the deep result box: `Deep review (model)`. */
+export function deepTitle(d: ReviewDetail | undefined | null): string {
+  const m = proseText(d?.model, 80);
+  return m === '' ? 'Deep review' : `Deep review (${m})`;
+}
+
+/** Note about findings the daemon dropped because their quote is not in the request. */
+export function droppedNote(d: ReviewDetail | undefined | null): string | null {
+  const n = d?.dropped ?? 0;
+  return n > 0 ? `${n} model finding${n === 1 ? '' : 's'} dropped: the quoted text is not in the request` : null;
 }

@@ -363,6 +363,7 @@ pub fn run(background: bool) {
             commands::list_sends,
             commands::revoke_send,
             commands::list_grants,
+            commands::review_deep,
             commands::revoke,
             commands::update_grant,
             commands::create_grant,

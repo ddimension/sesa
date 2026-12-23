@@ -887,38 +887,104 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             o.push_str(&format!("\n[a] approve all   [d] deny (default){pick_key}   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n"));
         }
     }
-    // Advisory review findings go right above the key line.
-    let block = findings_block(&p.findings, p.review_state);
+    // Advisory review (summary, fit, findings, deep review) goes right above the key line.
+    let block = review_block(p);
     if !block.is_empty() {
         let at = o.rfind("\n\n[").map_or(o.len(), |i| i + 1);
         o.insert_str(at, &block);
     }
+    if p.deep_available
+        && p.deep_state != sesa_client::proto::ReviewState::Running
+        && let Some(i) = o.rfind("[q] quit")
+    {
+        o.insert_str(i, "[v] deep review   ");
+    }
     o
 }
 
-/// One line per review finding (`! high network_exfil: ...`) under a heading; empty without
-/// findings. Advisory only (ADR 0037); the text is sanitized again for the terminal.
-pub fn findings_block(
-    findings: &[sesa_client::proto::ReviewFinding],
-    state: sesa_client::proto::ReviewState,
-) -> String {
-    let running = state == sesa_client::proto::ReviewState::Running;
-    if findings.is_empty() && !running {
+/// The review of a request: the model's summary and fit, one line per finding with its
+/// evidence, the narrower hint, and the deep review when there is one. Empty without any of
+/// it. Advisory only (ADR 0037); the text is sanitized again for the terminal.
+pub fn review_block(p: &PendingApproval) -> String {
+    use sesa_client::proto::ReviewState;
+    let running = p.review_state == ReviewState::Running;
+    let deep_running = p.deep_state == ReviewState::Running;
+    if p.findings.is_empty() && p.review.is_none() && !running && p.deep.is_none() && !deep_running
+    {
         return String::new();
     }
     let mut o = String::from("Review (advisory, never decides):\n");
-    for f in findings {
-        o.push_str(&format!("  {}\n", finding_line(f)));
+    if let Some(r) = &p.review {
+        o.push_str(&detail_lines(r, &[]));
+    }
+    for f in &p.findings {
+        o.push_str(&finding_lines(f));
     }
     if running {
-        // The prompt does not redraw: findings of the model that arrive later show up when
+        // The prompt does not redraw: results of the model that arrive later show up when
         // the request is shown again (`sesa pending`, or the next `sesa approve`).
-        o.push_str("  local model reviewing... (its findings may follow; see `sesa pending`)\n");
+        o.push_str("  local model reviewing... (its result may follow; see `sesa pending`)\n");
+    }
+    if deep_running {
+        o.push_str("  deep review running...\n");
+    }
+    if let Some(d) = &p.deep {
+        o.push_str(&format!(
+            "Deep review ({}):\n",
+            clean(d.model.as_deref().unwrap_or("model"))
+        ));
+        o.push_str(&detail_lines(d, &d.findings));
     }
     o
 }
 
-/// `! high network_exfil: message` (`[llm]` marks a finding of the language model).
+/// Summary, fit and narrower hint of a model review, then `findings` (a deep review's own).
+fn detail_lines(
+    r: &sesa_client::proto::ReviewDetail,
+    findings: &[sesa_client::proto::ReviewFinding],
+) -> String {
+    use sesa_client::proto::ReviewFit;
+    let mut o = String::new();
+    if let Some(t) = &r.summary {
+        o.push_str(&format!("  Summary: {}\n", clean(t)));
+    }
+    if let Some(f) = r.fit {
+        let name = match f {
+            ReviewFit::Match => "match",
+            ReviewFit::Partial => "partial",
+            ReviewFit::Mismatch => "MISMATCH",
+        };
+        match &r.fit_reason {
+            Some(t) => o.push_str(&format!("  Fit:     {name} - {}\n", clean(t))),
+            None => o.push_str(&format!("  Fit:     {name}\n")),
+        }
+    }
+    for f in findings {
+        o.push_str(&finding_lines(f));
+    }
+    if let Some(t) = &r.narrower {
+        o.push_str(&format!("  Narrower: {}\n", clean(t)));
+    }
+    if r.dropped > 0 {
+        o.push_str(&format!(
+            "  ({} model finding(s) dropped: quoted text not in the request)\n",
+            r.dropped
+        ));
+    }
+    o
+}
+
+/// The finding line and, when the model quoted evidence, an indented quote line.
+fn finding_lines(f: &sesa_client::proto::ReviewFinding) -> String {
+    let mut o = format!("  {}\n", finding_line(f));
+    if let Some(e) = &f.evidence {
+        o.push_str(&format!("      > {}\n", clean(e)));
+    }
+    o
+}
+
+/// `! high network_exfil: message` (`[llm]` marks a finding of the language model; `[llm,
+/// unverified]` one that quoted no evidence).
 pub fn finding_line(f: &sesa_client::proto::ReviewFinding) -> String {
     use sesa_client::proto::{ReviewSeverity, ReviewSource};
     let sev = match f.severity {
@@ -926,9 +992,10 @@ pub fn finding_line(f: &sesa_client::proto::ReviewFinding) -> String {
         ReviewSeverity::Warn => "warn",
         ReviewSeverity::Info => "info",
     };
-    let src = match f.source {
-        ReviewSource::Rules => "",
-        ReviewSource::Llm => " [llm]",
+    let src = match (f.source, f.evidence.is_some()) {
+        (ReviewSource::Rules, _) => "",
+        (ReviewSource::Llm, true) => " [llm]",
+        (ReviewSource::Llm, false) => " [llm, no evidence]",
     };
     format!("! {sev} {}{src}: {}", clean(&f.code), clean(&f.message))
 }
@@ -1318,7 +1385,7 @@ fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Re
     }
 }
 
-async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
+async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     // Items outside the search scope of an agent that warns about it are flagged (listed last).
     let scope_of = match &p.kind {
         PendingKind::PickItem { agent_id, .. } | PendingKind::Multi { agent_id, .. } => c
@@ -1468,6 +1535,13 @@ async fn decide_one(c: &Client, p: PendingApproval) -> Res<Flow> {
             Key::Char('d' | 'D') | Key::Enter | Key::Escape => {
                 send(c, DecideParams::deny(p.id)).await;
                 return Ok(Flow::Next);
+            }
+            Key::Char('v' | 'V')
+                if p.deep_available && p.deep_state != sesa_client::proto::ReviewState::Running =>
+            {
+                if !deep_review(c, &mut p).await {
+                    return Ok(Flow::Next);
+                }
             }
             Key::Char('r' | 'R') => {
                 let s: String = Input::new()
@@ -1816,6 +1890,45 @@ fn edit_mapping(p: &PendingApproval, item: Option<&ListedItem>, st: &mut State) 
     Ok(())
 }
 
+/// Asks for the deep review of `p`, waits for the result (the prompt does not redraw on its
+/// own) and stores it in `p`. `false` when the request is gone (decided elsewhere).
+async fn deep_review(c: &Client, p: &mut PendingApproval) -> bool {
+    use sesa_client::proto::ReviewState;
+    if let Err(e) = c.review_deep(p.id).await {
+        println!("-> deep review not started: {e}");
+        return true;
+    }
+    println!("deep review running (a larger model can take a minute)...");
+    // a little over the largest allowed `deep_timeout` (2m)
+    let deadline = Instant::now() + Duration::from_secs(135);
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        match c.list_pending().await {
+            Ok(list) => match list.into_iter().find(|q| q.id == p.id) {
+                Some(q) => {
+                    let done = q.deep_state != ReviewState::Running;
+                    *p = q;
+                    if done {
+                        return true;
+                    }
+                }
+                None => {
+                    println!("-> the request was decided elsewhere");
+                    return false;
+                }
+            },
+            Err(e) => {
+                println!("-> could not read the result: {e}");
+                return true;
+            }
+        }
+        if Instant::now() > deadline {
+            println!("-> still running; see `sesa pending` later");
+            return true;
+        }
+    }
+}
+
 async fn send(c: &Client, d: DecideParams) {
     let approve = d.approve;
     match c.decide(d).await {
@@ -1955,6 +2068,10 @@ mod tests {
             },
             findings: Vec::new(),
             review_state: Default::default(),
+            review: None,
+            deep_available: false,
+            deep_state: Default::default(),
+            deep: None,
         }
     }
 
@@ -2240,12 +2357,14 @@ mod tests {
                 severity: ReviewSeverity::High,
                 code: "network_exfil".into(),
                 message: "curl can send data\x1b[2J".into(),
+                evidence: None,
             },
             ReviewFinding {
                 source: ReviewSource::Llm,
                 severity: ReviewSeverity::Info,
                 code: "x".into(),
                 message: "m".into(),
+                evidence: None,
             },
         ];
         let s = render_request(&p, &state(), None);
@@ -2256,7 +2375,7 @@ mod tests {
             s.contains("! high network_exfil: curl can send data?[2J"),
             "{s}"
         );
-        assert!(s.contains("! info x [llm]: m"), "{s}");
+        assert!(s.contains("! info x [llm, no evidence]: m"), "{s}");
         assert!(!s.contains('\x1b'));
     }
 
@@ -2270,6 +2389,64 @@ mod tests {
         assert!(s.contains("local model reviewing..."), "{s}");
         p.review_state = ReviewState::Done;
         assert!(!render_request(&p, &state(), None).contains("Review"));
+    }
+
+    #[test]
+    fn model_summary_fit_evidence_and_deep_review_are_rendered() {
+        use sesa_client::proto::{
+            ReviewDetail, ReviewFinding, ReviewFit, ReviewSeverity, ReviewSource, ReviewState,
+        };
+        let mut p = pending("r");
+        p.review_state = ReviewState::Done;
+        p.review = Some(ReviewDetail {
+            summary: Some("Runs psql\x1b[2J on this host.".into()),
+            fit: Some(ReviewFit::Mismatch),
+            fit_reason: Some("no migration in the command".into()),
+            narrower: Some("drop the password".into()),
+            dropped: 1,
+            ..Default::default()
+        });
+        p.findings = vec![ReviewFinding {
+            source: ReviewSource::Llm,
+            severity: ReviewSeverity::Warn,
+            code: "read_only".into(),
+            message: "only a select".into(),
+            evidence: Some("select 1".into()),
+        }];
+        let s = render_request(&p, &state(), None);
+        assert!(s.contains("Summary: Runs psql?[2J on this host."), "{s}");
+        assert!(s.contains("Fit:     MISMATCH - no migration"), "{s}");
+        assert!(s.contains("! warn read_only [llm]: only a select"), "{s}");
+        assert!(s.contains("> select 1"), "{s}");
+        assert!(s.contains("Narrower: drop the password"), "{s}");
+        assert!(s.contains("1 model finding(s) dropped"), "{s}");
+        assert!(!s.contains("[v] deep review"), "{s}");
+        assert!(!s.contains('\x1b'));
+        p.deep_available = true;
+        assert!(render_request(&p, &state(), None).contains("[v] deep review   [q] quit"));
+        p.deep_state = ReviewState::Running;
+        let s = render_request(&p, &state(), None);
+        assert!(
+            s.contains("deep review running") && !s.contains("[v] deep review"),
+            "{s}"
+        );
+        p.deep_state = ReviewState::Done;
+        p.deep = Some(ReviewDetail {
+            model: Some("big".into()),
+            summary: Some("Thorough.".into()),
+            findings: vec![ReviewFinding {
+                source: ReviewSource::Llm,
+                severity: ReviewSeverity::High,
+                code: "leak".into(),
+                message: "m".into(),
+                evidence: None,
+            }],
+            ..Default::default()
+        });
+        let s = render_request(&p, &state(), None);
+        assert!(s.contains("Deep review (big):"), "{s}");
+        assert!(s.contains("Summary: Thorough."), "{s}");
+        assert!(s.contains("! high leak [llm, no evidence]: m"), "{s}");
     }
 
     #[test]

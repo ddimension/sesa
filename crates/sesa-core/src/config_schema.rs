@@ -784,6 +784,22 @@ const DEFS: &[Def] = &[
         "How long to wait for the model (1s to 2m); the request is shown without waiting.",
     ),
     def(
+        "review.llm.deep_timeout",
+        k_llm_timeout,
+        "How long to wait for the deep review (1s to 2m).",
+    ),
+    def(
+        "review.llm.deep_model",
+        k_text,
+        "Model for the on-demand deep review button (same endpoint, e.g. a larger model); unset = no deep review.",
+    )
+    .null("no deep review"),
+    def(
+        "review.llm.language",
+        k_text,
+        "Language of the review text (letters, spaces, hyphens), e.g. English or Deutsch.",
+    ),
+    def(
         "review.llm.api_key_file",
         k_path,
         "File with a bearer token for the endpoint (mode 0600 or 0400, owned by you).",

@@ -591,6 +591,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
             Response::Pending { requests }
         }
+        Request::ReviewDeep { request_id } => inner.review_deep(request_id),
         Request::DesktopInfo => Response::Desktop {
             desktop_id: inner.desktop_id.clone(),
             name: inner

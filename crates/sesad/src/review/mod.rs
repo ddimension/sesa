@@ -116,6 +116,7 @@ pub(crate) fn finding(
         severity,
         code: code.to_owned(),
         message: message.into(),
+        evidence: None,
     }
 }
 
@@ -153,6 +154,10 @@ impl Inner {
         state: ReviewState,
         req: Option<llm::LlmRequest>,
     ) {
+        if let Some(r) = &req {
+            // kept for the on-demand deep review
+            self.broker.set_llm_req(id, r.clone());
+        }
         if self.would_auto_deny(findings) {
             self.maybe_auto_deny(id, findings);
         } else if let (ReviewState::Running, Some(req)) = (state, req) {

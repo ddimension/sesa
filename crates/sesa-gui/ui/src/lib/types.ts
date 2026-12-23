@@ -454,6 +454,21 @@ export interface ReviewFinding {
   /** Stable snake_case identifier (`network_exfil`, ...). */
   code: string;
   message: string;
+  /** Verified quote of the request (R3); absent for rules and for model findings that quoted nothing. */
+  evidence?: string;
+}
+/** Whether the command serves the stated reason, according to the model (R3). */
+export type ReviewFit = 'match' | 'partial' | 'mismatch';
+/** Prose of a model review (R3); a deep review also carries its own findings. */
+export interface ReviewDetail {
+  model?: string;
+  summary?: string;
+  fit?: ReviewFit;
+  fit_reason?: string;
+  narrower?: string;
+  findings?: ReviewFinding[];
+  /** Findings dropped because their quote is not in the request. */
+  dropped?: number;
 }
 
 export interface PendingApproval {
@@ -467,6 +482,12 @@ export interface PendingApproval {
   findings?: ReviewFinding[];
   /** `running` while the local model is still reviewing (its findings follow live). */
   review_state?: ReviewState;
+  /** Summary, fit and narrower hint of the quick model review (R3). */
+  review?: ReviewDetail;
+  /** A deep review can be requested (`[review.llm] deep_model` is set). */
+  deep_available?: boolean;
+  deep_state?: ReviewState;
+  deep?: ReviewDetail;
 }
 
 export interface FieldDescriptor {
@@ -554,6 +575,7 @@ export type AuditKind =
   | 'config_change_accepted'
   | 'config_change_rejected'
   | 'review_llm'
+  | 'review_llm_deep'
   | 'ssh_exec'
   | 'ssh_copy'
   | 'ssh_host_added'

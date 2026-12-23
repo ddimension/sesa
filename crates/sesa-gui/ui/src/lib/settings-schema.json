@@ -744,6 +744,60 @@
       "host_specific": false
     },
     {
+      "key": "review.llm.deep_timeout",
+      "section": "review",
+      "kind": {
+        "type": "duration",
+        "min": 1,
+        "max": 120,
+        "allow_once": false
+      },
+      "default": "60s",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "How long to wait for the deep review (1s to 2m).",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.deep_model",
+      "section": "review",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "no deep review",
+      "unit": null,
+      "help": "Model for the on-demand deep review button (same endpoint, e.g. a larger model); unset = no deep review.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "review.llm.language",
+      "section": "review",
+      "kind": {
+        "type": "text"
+      },
+      "default": "English",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Language of the review text (letters, spaces, hyphens), e.g. English or Deutsch.",
+      "guarded": false,
+      "guard_key": null,
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
       "key": "review.llm.api_key_file",
       "section": "review",
       "kind": {

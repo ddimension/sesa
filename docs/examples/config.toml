@@ -64,6 +64,9 @@ timeout = "20s"                           # 1s..120s; the request is shown witho
 # api_key_file = "/home/me/.config/sesa/llm-key"   # bearer token, mode 0600/0400, owned by you
 # proxy = "socks5h://127.0.0.1:1080"      # optional SOCKS5 proxy (socks5h: the proxy resolves the endpoint name); no environment proxies
 auto_deny = "off"                         # "off" | "high": deny a request automatically when any finding is high
+language = "English"                      # language of the summary / findings (letters, spaces, hyphens; max 40)
+# deep_model = "google/gemini-3.1-pro"    # model of the on-demand "Deep review" button (same endpoint); unset = no deep review
+deep_timeout = "60s"                      # 1s..120s, for the deep review
 
 [lock]
 on_screen_lock = true         # lock all accounts when the screen/session locks (Linux)

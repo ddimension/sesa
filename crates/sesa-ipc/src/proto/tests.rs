@@ -38,6 +38,10 @@ fn pending(kind: PendingKind) -> PendingApproval {
         kind,
         findings: Vec::new(),
         review_state: Default::default(),
+        review: None,
+        deep_available: false,
+        deep_state: Default::default(),
+        deep: None,
     }
 }
 
@@ -1763,12 +1767,14 @@ fn review_findings_are_additive() {
             severity: ReviewSeverity::High,
             code: "network_exfil".into(),
             message: "m".into(),
+            evidence: None,
         },
         ReviewFinding {
             source: ReviewSource::Llm,
             severity: ReviewSeverity::Info,
             code: "x".into(),
             message: "n".into(),
+            evidence: Some("curl -d x".into()),
         },
     ];
     let v = serde_json::to_value(&p).unwrap();
@@ -1796,6 +1802,38 @@ fn review_state_is_additive() {
     for (s, w) in [(ReviewState::Done, "done"), (ReviewState::Failed, "failed")] {
         assert_eq!(serde_json::to_value(s).unwrap(), w);
     }
+}
+
+#[test]
+fn deep_review_fields_are_additive_and_the_request_is_approver_only() {
+    let p = access_pending();
+    let j = serde_json::to_string(&p).unwrap();
+    for k in ["\"review\"", "deep_available", "deep_state", "\"deep\""] {
+        assert!(!j.contains(k), "{k} in {j}");
+    }
+    let mut p = access_pending();
+    p.review = Some(ReviewDetail {
+        summary: Some("s".into()),
+        fit: Some(ReviewFit::Partial),
+        ..Default::default()
+    });
+    p.deep_available = true;
+    p.deep_state = ReviewState::Done;
+    p.deep = Some(ReviewDetail {
+        model: Some("big".into()),
+        ..Default::default()
+    });
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["review"]["fit"], "partial");
+    assert_eq!(v["deep_available"], true);
+    assert_eq!(serde_json::from_value::<PendingApproval>(v).unwrap(), p);
+    let r = Request::ReviewDeep {
+        request_id: RequestId::new(),
+    };
+    assert_eq!(r.type_name(), "review_deep");
+    assert!(r.is_approver_only() && r.remote_approver_allowed());
+    let back: Request = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+    assert_eq!(back, r);
 }
 
 #[test]

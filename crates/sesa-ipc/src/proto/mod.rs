@@ -1670,6 +1670,48 @@ pub struct ReviewFinding {
     /// Stable snake_case identifier of the check (`network_exfil`, `encoding`, ...).
     pub code: String,
     pub message: String,
+    /// The part of the request this finding is about, quoted by the model and verified by the
+    /// daemon to occur in the request text (R3). `None` for rule findings and for model
+    /// findings that quoted nothing (shown as unverified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+}
+
+/// Whether the command serves the stated reason, according to the model (R3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewFit {
+    Match,
+    Partial,
+    Mismatch,
+}
+
+/// The prose part of a model review (R3): what the command does and whether it fits the
+/// reason. A deep review (`PendingApproval::deep`) also carries its own findings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDetail {
+    /// Model that produced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<ReviewFit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_reason: Option<String>,
+    /// A narrower command or field set that would still serve the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrower: Option<String>,
+    /// Findings of a deep review (the quick review's findings are `PendingApproval::findings`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<ReviewFinding>,
+    /// Findings the daemon dropped because their evidence is not in the request.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub dropped: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A request awaiting a decision.
@@ -1687,6 +1729,18 @@ pub struct PendingApproval {
     /// State of the local model review (`none` is omitted).
     #[serde(default, skip_serializing_if = "ReviewState::is_none")]
     pub review_state: ReviewState,
+    /// Prose of the quick model review (summary, fit, narrower), R3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewDetail>,
+    /// An on-demand deep review can be requested (`review_deep`): `[review.llm] deep_model` is set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deep_available: bool,
+    /// State of the deep review (`none` is omitted).
+    #[serde(default, skip_serializing_if = "ReviewState::is_none")]
+    pub deep_state: ReviewState,
+    /// Result of the deep review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep: Option<ReviewDetail>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2316,6 +2370,11 @@ pub enum Request {
         pin: Option<SecretValue>,
     },
     ListPending,
+    /// Asks for the deep model review of an open request (ADR 0037, R3). Answered with
+    /// [`Response::Ok`] at once; the result follows in an `approval_updated` event.
+    ReviewDeep {
+        request_id: RequestId,
+    },
     /// Identity of the laptop daemon (desktop id and name): lets a relay pick its key for this
     /// forward. Allowed for the `pairing` role, also through an ssh forward (ADR 0018).
     DesktopInfo,
@@ -2621,6 +2680,7 @@ impl Request {
             Self::SetQuickUnlock { .. } => "set_quick_unlock",
             Self::QuickUnlock { .. } => "quick_unlock",
             Self::ListPending => "list_pending",
+            Self::ReviewDeep { .. } => "review_deep",
             Self::DesktopInfo => "desktop_info",
             Self::SetRelayTrust { .. } => "set_relay_trust",
             Self::SetRemoteTrust { .. } => "set_remote_trust",

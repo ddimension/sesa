@@ -1547,6 +1547,12 @@ impl Client {
         }
     }
 
+    /// Starts the deep model review of an open request (approvers); the result arrives in the
+    /// `deep` field of the pending request (event `approval_updated`).
+    pub async fn review_deep(&self, request_id: RequestId) -> Result<()> {
+        self.call_ok(Request::ReviewDeep { request_id }).await
+    }
+
     pub async fn decide(&self, d: DecideParams) -> Result<()> {
         self.call_ok(Request::Decide {
             request_id: d.request_id,

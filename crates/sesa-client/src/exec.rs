@@ -499,6 +499,10 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             // them with `{{file:NAME}}`); everything lives until the command ended.
             let mut spec = spec;
             let mut warnings = Vec::new();
+            // Installed before any file or link exists, so a signal in any later phase (setup,
+            // spawn, run) is handled and the cleanup below always runs; with the default action
+            // sesa would die and leave the files and links behind.
+            let mut sigs = Signals::install(spec.capture)?;
             if let Some(plan) = spec.ssh.as_mut() {
                 // `sshpass -e` (older OpenSSH): the password is released after the approval.
                 crate::ssh_exec::fetch_password(client, plan).await?;
@@ -582,7 +586,7 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                 spec.command = substitute_command(&spec.command, &placeholders);
             }
             let res = if spec.capture_secrets.is_empty() {
-                execute(&spec, grant_id, &inj, output_mode).await
+                execute(&spec, grant_id, &inj, output_mode, &mut sigs).await
             } else {
                 execute_capturing(client, &spec, grant_id, &inj, output_mode).await
             };
@@ -783,7 +787,8 @@ pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<Exec
     }
     let nil = GrantId::from_uuid(uuid::Uuid::nil());
     let inj = Injection::prepare(&spec, Vec::new(), &[])?;
-    let mut o = execute(&spec, nil, &inj, OutputMode::Masked).await?;
+    let mut sigs = Signals::install(spec.capture)?;
+    let mut o = execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await?;
     o.item_name = None;
     o.grants = Vec::new();
     Ok(ExecResult::Ran(Box::new(o)))
@@ -859,6 +864,7 @@ async fn execute(
     grant_id: GrantId,
     inj: &Injection,
     mode: OutputMode,
+    sigs: &mut Signals,
 ) -> Result<ExecOutcome, ExecError> {
     let make_masker = || {
         if spec.mask {
@@ -935,7 +941,7 @@ async fn execute(
         }
     }
     let pid = child.id();
-    let (status, timed_out) = wait_child(&mut child, pid, spec).await?;
+    let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;
     let mut bufs = Vec::new();
     let mut truncated = false;
     for p in pumps {
@@ -1028,7 +1034,7 @@ async fn execute_capturing(
         read_all(se, MAX_CAPTURE_STDOUT),
     );
     let pid = child.id();
-    let (status, timed_out) = wait_child(&mut child, pid, spec).await?;
+    let (status, timed_out) = wait_child(&mut child, pid, spec, &mut Signals::none()).await?;
     let join = |h: tokio::task::JoinHandle<(Vec<u8>, bool)>| async move {
         tokio::time::timeout(Duration::from_secs(2), h)
             .await
@@ -1253,13 +1259,46 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
         .unwrap_or(1)
 }
 
+/// Handlers for SIGINT, SIGTERM and SIGHUP while a command runs: they are forwarded to the
+/// command, so sesa survives to remove its files and links. Must exist before the first file
+/// is created; a signal that arrives earlier is queued until [`wait_child`] runs.
+struct Signals {
+    int: Option<tokio::signal::unix::Signal>,
+    term: Option<tokio::signal::unix::Signal>,
+    hup: Option<tokio::signal::unix::Signal>,
+}
+
+impl Signals {
+    fn none() -> Self {
+        Self {
+            int: None,
+            term: None,
+            hup: None,
+        }
+    }
+
+    /// `capture` runs (output is collected) keep the default behavior.
+    fn install(capture: bool) -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        if capture {
+            return Ok(Self::none());
+        }
+        Ok(Self {
+            int: Some(signal(SignalKind::interrupt())?),
+            term: Some(signal(SignalKind::terminate())?),
+            hup: Some(signal(SignalKind::hangup())?),
+        })
+    }
+}
+
 async fn wait_child(
     child: &mut tokio::process::Child,
     pid: Option<u32>,
     spec: &ExecSpec,
+    sigs: &mut Signals,
 ) -> Result<(std::process::ExitStatus, bool), ExecError> {
     use std::io::IsTerminal;
-    use tokio::signal::unix::{SignalKind, signal};
+    const HUP: i32 = 1;
     const INT: i32 = 2;
     const TERM: i32 = 15;
     const KILL: i32 = 9;
@@ -1271,14 +1310,6 @@ async fn wait_child(
         }
     };
     tokio::pin!(timeout);
-    let (mut sigint, mut sigterm) = if spec.capture {
-        (None, None)
-    } else {
-        (
-            Some(signal(SignalKind::interrupt())?),
-            Some(signal(SignalKind::terminate())?),
-        )
-    };
     let tty_stdin = std::io::stdin().is_terminal();
     async fn recv(s: &mut Option<tokio::signal::unix::Signal>) {
         match s {
@@ -1298,12 +1329,15 @@ async fn wait_child(
                 let _ = child.start_kill();
                 return Ok((child.wait().await?, true));
             }
-            () = recv(&mut sigint) => {
+            () = recv(&mut sigs.int) => {
                 // A terminal delivers Ctrl-C to the whole foreground group itself.
                 if !tty_stdin && let Some(p) = pid { let _ = crate::sys::signal_process(p, INT); }
             }
-            () = recv(&mut sigterm) => {
+            () = recv(&mut sigs.term) => {
                 if let Some(p) = pid { let _ = crate::sys::signal_process(p, TERM); }
+            }
+            () = recv(&mut sigs.hup) => {
+                if let Some(p) = pid { let _ = crate::sys::signal_process(p, HUP); }
             }
         }
     }

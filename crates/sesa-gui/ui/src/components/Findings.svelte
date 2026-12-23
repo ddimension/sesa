@@ -1,27 +1,98 @@
 <script lang="ts">
-  // Advisory review findings of a request (ADR 0037): shown only when there are some; never
-  // changes the decision. Severity: high red, warn amber, info muted.
-  import type { ReviewFinding, ReviewState } from '../lib/types';
-  import { findingCode, findingMessage, severityLabel, isReviewing, sortedFindings, sourceLabel } from '../lib/review';
+  // Advisory review of a request (ADR 0037): the model's summary first, then the fit badge, the
+  // findings with their quoted evidence, and a narrower hint; the deep review (R3) below. Shown
+  // only when there is something; never changes the decision. Severity: high red, warn amber,
+  // info muted.
+  import type { PendingApproval, ReviewDetail } from '../lib/types';
+  import {
+    canDeepReview,
+    deepTitle,
+    droppedNote,
+    evidenceText,
+    findingCode,
+    findingMessage,
+    fitLabel,
+    hasDetail,
+    isReviewing,
+    isUnverified,
+    narrowerText,
+    proseText,
+    severityLabel,
+    sortedFindings,
+    sourceLabel,
+  } from '../lib/review';
 
-  let { findings, state }: { findings: ReviewFinding[] | undefined; state?: ReviewState } = $props();
-  const list = $derived(sortedFindings(findings));
+  let {
+    pending,
+    ondeep,
+    busy = false,
+  }: {
+    pending: PendingApproval | undefined;
+    /** Starts the deep review; the parent wraps it in the key guard. */
+    ondeep?: (e: MouseEvent) => void;
+    busy?: boolean;
+  } = $props();
+  const list = $derived(sortedFindings(pending?.findings));
+  const detail = $derived(pending?.review);
+  const deep = $derived(pending?.deep);
+  const deepRunning = $derived(isReviewing(pending?.deep_state));
+  const showBox = $derived(
+    list.length > 0 || isReviewing(pending?.review_state) || hasDetail(detail) || !!deep || deepRunning || canDeepReview(pending),
+  );
 </script>
 
-{#if list.length > 0 || isReviewing(state)}
-  <section class="findings" aria-label="Review findings (advisory)">
-    <h2>Review <span class="muted">(advisory, does not decide)</span></h2>
+{#snippet prose(d: ReviewDetail)}
+  {#if d.summary}<p class="summary">{proseText(d.summary)}</p>{/if}
+  {#if d.fit}
+    <p class="fit {d.fit}"><span class="badge">{fitLabel(d.fit)}</span>{#if d.fit_reason} <span class="reason">{proseText(d.fit_reason, 600)}</span>{/if}</p>
+  {/if}
+{/snippet}
+
+{#snippet items(fs: ReturnType<typeof sortedFindings>)}
+  {#if fs.length > 0}
     <ul>
-      {#each list as f, i (i + f.code)}
+      {#each fs as f, i (i + f.code)}
         <li class={f.severity}>
           <span class="sev">{severityLabel(f.severity)}</span>
-          <span class="msg">{findingMessage(f)} <span class="code mono">{findingCode(f)}</span></span>
+          <span class="msg">
+            {findingMessage(f)} <span class="code mono">{findingCode(f)}</span>
+            {#if evidenceText(f)}<code class="evidence mono">{evidenceText(f)}</code>{/if}
+            {#if isUnverified(f)}<span class="unverified muted">no quoted evidence</span>{/if}
+          </span>
           <span class="src muted">source: {sourceLabel(f.source)}</span>
         </li>
       {/each}
     </ul>
-    {#if isReviewing(state)}
+  {/if}
+{/snippet}
+
+{#snippet foot(d: ReviewDetail)}
+  {#if narrowerText(d)}<p class="narrower"><strong>Narrower:</strong> {narrowerText(d)}</p>{/if}
+  {#if droppedNote(d)}<p class="dropped muted">{droppedNote(d)}</p>{/if}
+{/snippet}
+
+{#if showBox}
+  <section class="findings" aria-label="Review (advisory)">
+    <h2>Review <span class="muted">(advisory, does not decide{#if detail?.model}; {proseText(detail.model, 80)}{/if})</span></h2>
+    {#if detail}{@render prose(detail)}{/if}
+    {@render items(list)}
+    {#if detail}{@render foot(detail)}{/if}
+    {#if isReviewing(pending?.review_state)}
       <p class="running muted" role="status"><span class="dots" aria-hidden="true"></span>Local model is reviewing...</p>
+    {/if}
+    {#if canDeepReview(pending) && ondeep}
+      <p class="deepbtn"><button type="button" onclick={ondeep} disabled={busy}>Deep review</button></p>
+    {/if}
+    {#if deepRunning}
+      <p class="running muted" role="status"><span class="dots" aria-hidden="true"></span>Deep review is running (a larger model can take a minute)...</p>
+    {/if}
+    {#if deep}
+      <div class="deep">
+        <h3>{deepTitle(deep)}</h3>
+        {@render prose(deep)}
+        {@render items(sortedFindings(deep.findings))}
+        {@render foot(deep)}
+      </div>
     {/if}
   </section>
 {/if}
@@ -31,6 +102,19 @@
   h2 { margin: 0 0 .2rem; font-size: .85rem; font-weight: 600; }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .2rem; }
   li { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) auto; gap: .5rem; align-items: baseline; font-size: .85rem; border-left: 3px solid transparent; padding-left: .4rem; }
+  h3 { margin: .1rem 0 .2rem; font-size: .85rem; font-weight: 600; }
+  .summary { margin: 0 0 .25rem; font-size: .88rem; overflow-wrap: anywhere; }
+  .fit { margin: 0 0 .3rem; font-size: .85rem; }
+  .fit .badge { font-weight: 600; padding: 0 .4rem; border-radius: 999px; border: 1px solid currentColor; font-size: .78rem; }
+  .fit.match .badge { color: var(--ok, #1a7f37); }
+  .fit.partial .badge { color: var(--warn); }
+  .fit.mismatch .badge { color: var(--danger); }
+  .fit .reason { overflow-wrap: anywhere; }
+  .evidence { display: block; margin-top: .1rem; padding: .05rem .3rem; font-size: .78rem; background: rgba(127, 127, 127, .12); border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .unverified { font-size: .72rem; margin-left: .3rem; }
+  .narrower, .dropped { margin: .3rem 0 0; font-size: .82rem; overflow-wrap: anywhere; }
+  .deepbtn { margin: .35rem 0 0; }
+  .deep { margin-top: .5rem; padding-top: .35rem; border-top: 1px dashed var(--border, #d0d7de); }
   .running { margin: .25rem 0 0; font-size: .8rem; display: flex; align-items: center; gap: .4rem; }
   .dots { width: .6rem; height: .6rem; border-radius: 50%; background: currentColor; opacity: .5; animation: pulse 1.2s ease-in-out infinite; }
   @keyframes pulse { 0%, 100% { opacity: .2; } 50% { opacity: .7; } }

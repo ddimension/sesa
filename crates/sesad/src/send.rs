@@ -352,6 +352,10 @@ impl Inner {
             },
             findings: Vec::new(),
             review_state: Default::default(),
+            review: None,
+            deep_available: false,
+            deep_state: Default::default(),
+            deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);

@@ -39,6 +39,7 @@ export class TauriApi implements Api {
   releaseApproval = () => this.l<void>('release_approval');
   decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
     this.t<void>('decide', { input, confirmReveal });
+  reviewDeep = (requestId: string) => this.t<void>('review_deep', { requestId });
   statusReport = (window?: Parameters<Api['statusReport']>[0]) => this.t<Awaited<ReturnType<Api['statusReport']>>>('status_report', { window: window ?? null });
   configPending = () => this.t<PendingConfig | null>('config_pending');
   configDecide = (hash: string, accept: boolean) => this.t<PendingConfig | null>('config_decide', { hash, accept });

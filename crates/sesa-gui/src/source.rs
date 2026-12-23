@@ -67,6 +67,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("list_pending", Targetable),
     ("approval_context", Targetable),
     ("decide", Targetable),
+    ("review_deep", Targetable),
     ("decide_send", Targetable),
     ("config_pending", Targetable),
     ("config_decide", Targetable),

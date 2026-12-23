@@ -308,6 +308,17 @@ pub async fn list_grants(core: Ctx<'_>, source: Option<String>) -> Res<Vec<Grant
         .map_err(err)
 }
 
+/// Starts the deep model review of an open request (ADR 0037, R3); the result arrives as an
+/// `approval_updated` event.
+#[tauri::command]
+pub async fn review_deep(core: Ctx<'_>, request_id: RequestId, source: Option<String>) -> Res<()> {
+    core.client_for(source.as_deref())
+        .await?
+        .review_deep(request_id)
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn revoke(core: Ctx<'_>, grant_id: GrantId, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref())
