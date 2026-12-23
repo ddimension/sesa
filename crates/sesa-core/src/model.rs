@@ -620,6 +620,64 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|c| *c == '*')
 }
 
+/// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
+/// and including the host token (login markers `-i`, `--password`, `-p`, `user@` kept), then
+/// ` *` for `ssh` or `*` after `host:` for `scp-up` / `scp-down`.
+/// `None` for other commands, malformed strings, or when a glob character (`*`, `?`) is in the
+/// kept part (the pattern could never be narrower than the approved host).
+pub fn ssh_host_pattern(command: &str) -> Option<String> {
+    let command = command.trim();
+    let (verb, rest) = command.split_once(' ')?;
+    let scp = match verb {
+        "ssh" => false,
+        "scp-up" | "scp-down" => true,
+        _ => return None,
+    };
+    let mut toks = rest.split(' ');
+    let mut kept = vec![verb.to_owned()];
+    loop {
+        let t = toks.next()?;
+        match t {
+            "-i" | "--password" | "-p" => {
+                kept.push(t.to_owned());
+                kept.push(toks.next()?.to_owned());
+            }
+            _ => {
+                let target = if scp {
+                    let (h, r) = t.split_once(':')?;
+                    if r.is_empty() && toks.clone().next().is_none() {
+                        return None;
+                    }
+                    h
+                } else {
+                    // a command must follow the host
+                    toks.next()?;
+                    t
+                };
+                let host = target.rsplit('@').next().unwrap_or(target);
+                if target.is_empty() || host.is_empty() || target.starts_with('-') {
+                    return None;
+                }
+                kept.push(if scp {
+                    format!("{target}:")
+                } else {
+                    target.to_owned()
+                });
+                break;
+            }
+        }
+    }
+    let head = kept.join(" ");
+    if head.contains(['*', '?']) {
+        return None;
+    }
+    Some(if scp {
+        format!("{head}*")
+    } else {
+        format!("{head} *")
+    })
+}
+
 /// How the values are to be delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1001,6 +1059,58 @@ mod tests {
         assert!(g.usable_by(&shared));
         g.once = false;
         assert!(g.usable_by(&via_relay("build-1", None, None)));
+    }
+
+    #[test]
+    fn ssh_host_pattern_keeps_markers_and_cannot_widen() {
+        let p = |c: &str| ssh_host_pattern(c);
+        assert_eq!(p("ssh web1 uptime").as_deref(), Some("ssh web1 *"));
+        assert_eq!(
+            p("ssh -i SHA256:abc -p 2222 root@web1 ls -l /").as_deref(),
+            Some("ssh -i SHA256:abc -p 2222 root@web1 *")
+        );
+        assert_eq!(
+            p("ssh --password 0b0e7c64-0000-4000-8000-000000000001 web1 id").as_deref(),
+            Some("ssh --password 0b0e7c64-0000-4000-8000-000000000001 web1 *")
+        );
+        assert_eq!(
+            p("scp-down -i SHA256:abc db1:/var/x /tmp/x").as_deref(),
+            Some("scp-down -i SHA256:abc db1:*")
+        );
+        assert_eq!(p("scp-up u@db1:/a /b").as_deref(), Some("scp-up u@db1:*"));
+        // not ssh, malformed, or glob characters: no suggestion
+        assert_eq!(p("psql -c x"), None);
+        assert_eq!(p("ssh web1"), None);
+        assert_eq!(p("ssh web* ls"), None);
+        assert_eq!(p("ssh w?b1 ls"), None);
+        assert_eq!(p("ssh -i SHA256:a*c web1 ls"), None);
+        assert_eq!(p("scp-up db*:/a /b"), None);
+        assert_eq!(p("scp-up db1 /b"), None);
+        assert_eq!(p("ssh @ ls"), None);
+    }
+
+    #[test]
+    fn ssh_host_pattern_matches_only_its_host_key_user_port() {
+        let pat = ssh_host_pattern("ssh -i SHA256:A -p 2222 root@web1 ls").unwrap();
+        assert!(glob_match(&pat, "ssh -i SHA256:A -p 2222 root@web1 df -h"));
+        assert!(!glob_match(&pat, "ssh -i SHA256:B -p 2222 root@web1 df -h"));
+        assert!(!glob_match(&pat, "ssh -p 2222 root@web1 df -h"));
+        assert!(!glob_match(&pat, "ssh -i SHA256:A -p 22 root@web1 df -h"));
+        assert!(!glob_match(&pat, "ssh -i SHA256:A -p 2222 bob@web1 df -h"));
+        assert!(!glob_match(
+            &pat,
+            "ssh -i SHA256:A -p 2222 root@web10 df -h"
+        ));
+        assert!(!glob_match(&pat, "ssh -i SHA256:A -p 2222 root@web1"));
+        let plain = ssh_host_pattern("ssh web1 ls").unwrap();
+        assert!(glob_match(&plain, "ssh web1 x"));
+        assert!(!glob_match(&plain, "ssh web10 x"));
+        assert!(!glob_match(&plain, "ssh -i SHA256:A web1 x"));
+        let scp = ssh_host_pattern("scp-down -i SHA256:A db1:/a /b").unwrap();
+        assert!(glob_match(&scp, "scp-down -i SHA256:A db1:/other /c"));
+        assert!(!glob_match(&scp, "scp-up -i SHA256:A db1:/other /c"));
+        assert!(!glob_match(&scp, "scp-down -i SHA256:A db10:/other /c"));
+        assert!(!glob_match(&scp, "scp-down -i SHA256:B db1:/other /c"));
     }
 
     #[test]

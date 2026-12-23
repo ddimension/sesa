@@ -29,12 +29,12 @@ Controls:
 
 - **Duration:** once, 15 min, 1 h (default), 8 h, 1 d, 7 d, 30 d, unlimited (unlimited needs an extra confirmation checkbox; the backend refuses it without confirmation).
 - **Renew interval:** prefilled with the agent's current interval (policy default for pairing), `<n>[smhd]`, 1 minute to 30 days.
-- **Output mode:** masked / exit code only / none. **Command pattern:** any command, exactly the requested command, first word + ` *`, or a custom glob (`*`, `?`).
+- **Output mode:** masked / exit code only / none. **Command pattern:** any command, exactly the requested command, first word + ` *`, or a custom glob (`*`, `?`). For `ssh_exec` / `ssh_copy` commands (`ssh ...`, `scp-up ...`, `scp-down ...`) there is also **This host (`ssh -i SHA256:… -p 2222 root@web1 *`)**: everything up to and including the host with its key, password item, port and user stays fixed, so a remembered grant covers every command (or every path for `scp-*`, per direction) on that host and nothing else; it is preselected when the duration is not `once`. First contact with a new host is always asked.
 - **Mapping editor:** the item's fields as rows; uncheck fields, rename target names (convention-based suggestions come from `sesa-core::suggest_mapping`). Invalid or duplicate targets block approval; the final mapping is validated by `sesa-core`.
 - **Re-prompt items:** the item name must be typed; the backend checks it and only then sends `reprompt-confirmed`.
 - Lease renewals (`lease expired`) hide grant parameters ("Approve (renew lease)"). Pairing requests show the code that must match the agent's output; project pairings (`sesa mcp --agent auto`) additionally show "Pairing request: <name> (<agent type>) for project <root>" next to the anchor process, and the notification names the project. The Agents page has a Project column.
 
-Security behavior: **Deny is the default** (focused, Enter and Escape deny); Approve is enabled one second after a request is shown. An unanswered request is denied by the daemon after its timeout. A request resolved elsewhere (CLI, another approver) disappears; the window closes when nothing is pending. Closing the window without deciding leaves the request pending: it stays in the queue, the tray shows the badge/count and the dashboard **Approvals** page lists it; **Reopen approval window** in the tray menu (enabled while something is pending) or **Review** on the Approvals page brings it back.
+Security behavior: **Nothing is denied by accident** (the window never steals focus, see below; only Escape or a click on Deny denies); Approve is enabled one second after a request is shown. An unanswered request is denied by the daemon after its timeout. A request resolved elsewhere (CLI, another approver) disappears; the window closes when nothing is pending. Closing the window without deciding leaves the request pending: it stays in the queue, the tray shows the badge/count and the dashboard **Approvals** page lists it; **Reopen approval window** in the tray menu (enabled while something is pending) or **Review** on the Approvals page brings it back.
 
 ### Item-less, multi-part and extend requests (P2.6d)
 
@@ -86,10 +86,12 @@ When an ssh client asks for a key of a locked account, the daemon sends `unlock_
 
 | Key | Action |
 |---|---|
-| Esc | deny |
-| Enter | deny (when no button/field has focus; on a focused button it activates that button; in a text field it does nothing) |
+| Esc | deny (not during the key guard) |
+| Enter | does nothing by itself; on a focused button it activates that button (not during the key guard), in a text field it keeps its normal meaning |
 | Tab / Shift+Tab | move between controls; Approve is last |
 | Space | toggle checkboxes |
+
+**No focus steal, key guard.** A request that arrives while you work elsewhere opens the approval window (always on top, centered) **without taking the keyboard focus**; the window manager marks it as urgent instead (`request_user_attention`). No button has initial focus. For 1.5 s after the window appears, after a new request is shown and after each time the window gains focus, all keys are ignored; clicks on Approve/Deny are ignored for the first 0.5 s after the window appears. So typing in another terminal cannot deny (or approve) a request. Opening the window yourself (tray *Reopen approval window*, *Review* on the Approvals page) does focus it. Whether a window manager really keeps focus away (GNOME/KDE focus-stealing prevention differs) cannot be guaranteed; the key guard is the safety net.
 
 ## Dashboard pages
 
@@ -284,7 +286,7 @@ Click-through of the windows needs a desktop session; automated tests cover the 
 ## I1: new folder/collection and always confirm ([ADR 0020](adr/0020-always-confirm-and-placement-targets.md))
 - **Placement picker** (place dialog and bulk review): actions *New folder...* (personal vault of the account) and *New collection...* (chosen organization). An inline name field is prefilled with the agent's hint, else its project name, nested under the selected folder/collection as `Parent/Child`; validation (non-empty, no leading/trailing `/`, no `//`, at most 200 characters) is shown inline. Confirming marks the entry "(new)" and selects it; it is created when the entry is placed. A name that exists already selects the existing one ("already exists, selected it"). *New collection...* is disabled with the reason when the account may not create collections in that organization. After placing, the notes from the daemon (created / selected existing) are shown.
 - **Confirm every use**: checkbox in the place dialog; in the bulk review per row and "apply to all"; later a toggle on the Items page (badge "confirm every use") and in the item group header of the Grants page. Grants: checkbox "Confirm every use of this grant" in the approval, grant edit and grant create dialogs, marker in the grants list.
-- **Use confirmation window** (`access` with `why: confirm_use`): compact variant: item, fields, command, agent, process chain, text "Use grant <id> now?" and the reason; default focus *Allow once*, *Deny*; no duration, mapping, output or renew options. Timeout like other approvals.
+- **Use confirmation window** (`access` with `why: confirm_use`): compact variant: item, fields, command, agent, process chain, text "Use grant <id> now?" and the reason; no initial focus (as for every request), *Allow once*, *Deny*; no duration, mapping, output or renew options. Timeout like other approvals.
 
 ## Containers (C1, [ADR 0031](adr/0031-local-container-callers.md))
 - **Approval view.** A request from a local container shows a Container block: runtime, id, name, image (with digest), compose project/service, devcontainer folder and the directory both as the container path and, when a bind mount maps it, the host path (`/workspaces/shop -> /home/me/projects/shop`). Without a mapping the directory is marked container-internal (matches no directory binding). "Details unavailable" means the container CLI could not be used. A request through a relay shows only the reported id.

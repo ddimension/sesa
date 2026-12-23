@@ -33,8 +33,8 @@ use sesa_core::secret::{
 use uuid::Uuid;
 
 pub use frame::{
-    FrameError, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, read_frame_raw, write_frame,
-    write_frame_raw,
+    FrameError, Lenient, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, read_frame_lenient,
+    read_frame_raw, write_frame, write_frame_raw,
 };
 pub use hosts::{HostFacts, HostInfo, HostKeyInfo, HostSeen, RekeyPreview};
 pub use relay::{

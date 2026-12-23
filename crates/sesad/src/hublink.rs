@@ -751,6 +751,21 @@ impl Inner {
                 format!("no attached hub `{hub}` (`sesa hub targets`)"),
             );
         };
+        // A hub that predates the request would drop the connection (older than 0.2.15) or
+        // answer an error: do not send it, tell what to do.
+        if let Some(need) = request_min_version(&request)
+            && let Some(have) = link.st().hub_version.clone()
+            && version_triple(&have).is_some_and(|h| h < need.1)
+        {
+            return err(
+                ErrorCode::Unsupported,
+                format!(
+                    "the hub `{hub}` runs sesad {have}; `{}` needs {} or newer: update the hub",
+                    request.type_name(),
+                    need.0
+                ),
+            );
+        }
         let Some(hc) = link.live() else {
             let s = link.st().clone();
             return err(
@@ -784,6 +799,51 @@ impl Inner {
                 .out
                 .send(ServerMessage::Response(ResponseEnvelope { id, body: r }));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hub versions
+
+/// `major.minor.patch` of a build version (`0.2.14`, `0.2.14-3-gabc`).
+fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.trim().trim_start_matches('v').splitn(3, '.');
+    let num = |s: Option<&str>| {
+        let s = s?;
+        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        s[..end].parse::<u32>().ok()
+    };
+    Some((num(it.next())?, num(it.next())?, num(it.next())?))
+}
+
+/// The first sesad version that knows `req` (the proxy does not send it to an older hub).
+fn request_min_version(req: &Request) -> Option<(&'static str, (u32, u32, u32))> {
+    match req {
+        Request::SshExecAgentOpen { .. }
+        | Request::SshExecAgentClose { .. }
+        | Request::SshExecDone { .. } => Some(("0.2.13", (0, 2, 13))),
+        Request::SshExecPassword { .. }
+        | Request::HostFacts { .. }
+        | Request::ListHosts { .. }
+        | Request::HostsList { .. }
+        | Request::HostForget { .. }
+        | Request::HostRekey { .. }
+        | Request::HostProbeOpen { .. }
+        | Request::HostProbeFacts { .. }
+        | Request::HostProbeClose { .. } => Some(("0.2.14", (0, 2, 14))),
+        _ => None,
+    }
+}
+
+/// A link whose attached session ended within this time did not really work: keep backing off.
+const MIN_HEALTHY_SESSION: Duration = Duration::from_secs(5);
+
+/// Failure counter after a session: reset only when it was attached for a healthy while.
+fn next_failures(failures: u32, ended_after_attach: bool, attached_for: Duration) -> u32 {
+    if ended_after_attach && attached_for >= MIN_HEALTHY_SESSION {
+        0
+    } else {
+        failures.saturating_add(1)
     }
 }
 
@@ -1003,6 +1063,7 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                 }
             }
         }
+        let session_started = std::time::Instant::now();
         let outcome = match stream {
             Some(s) => session(&inner, &link, s).await,
             None => {
@@ -1045,11 +1106,7 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
             }
         };
         inner.emit_hub_state(&link);
-        failures = if ended_after_attach {
-            0
-        } else {
-            failures.saturating_add(1)
-        };
+        failures = next_failures(failures, ended_after_attach, session_started.elapsed());
         let state = link.st().state;
         let mut delay =
             core_hub::backoff_delay(failures.min(10), t.backoff_min, t.backoff_max, 0.0)
@@ -1304,6 +1361,27 @@ mod link_tests {
         let bad = std::process::ExitStatus::from_raw(255 << 8);
         assert!(!quick_exit_text(Some(bad), "", Duration::ZERO).contains("immediately"));
         assert!(!quick_exit_text(Some(ok), "", Duration::from_secs(60)).contains("immediately"));
+    }
+
+    #[test]
+    fn versions_compare_and_gate_requests() {
+        assert_eq!(version_triple("0.2.12"), Some((0, 2, 12)));
+        assert_eq!(version_triple("v0.2.14-3-gabc"), Some((0, 2, 14)));
+        assert_eq!(version_triple("garbage"), None);
+        let (name, min) = request_min_version(&Request::HostsList { query: None }).unwrap();
+        assert_eq!(name, "0.2.14");
+        assert!(version_triple("0.2.12").unwrap() < min);
+        assert!(version_triple("0.2.14").unwrap() >= min);
+        assert!(version_triple("0.10.0").unwrap() >= min);
+        assert!(request_min_version(&Request::Status).is_none());
+    }
+
+    #[test]
+    fn a_session_that_ends_quickly_keeps_backing_off() {
+        let s = Duration::from_secs;
+        assert_eq!(next_failures(3, true, s(1)), 4);
+        assert_eq!(next_failures(3, true, s(60)), 0);
+        assert_eq!(next_failures(3, false, s(60)), 4);
     }
 
     #[test]

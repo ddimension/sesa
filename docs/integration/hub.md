@@ -147,7 +147,17 @@ Note: after a tunnel ends (removal, kill) sshd on the gateway may leave the stal
 | Requests fail with "locked" | the hub is locked (after a restart): `sesa unlock` on the hub |
 | Pairing request never appears | the tunnel is not up, or the relay pairs with another desktop's forward (`--forward`) |
 | `sesa hub targets` shows `ssh_down` (desktop link) | the ERROR column and the GUI target page (Last error) show the ssh exit status and its last stderr lines (`sesa hub targets --json` has the full text, `sesa log` the `hub_link_failed` entries). Typical: `Permission denied (publickey)` (key/`--ssh-option IdentityFile=`), `Connection refused` (host/port), `Warning: remote port forwarding failed` / `channel open failed` (wrong `--socket-path`, or the ssh user is not in `approver_group`; the hub's sshd must permit local forwarding: `AllowTcpForwarding local` (or `yes`) AND `AllowStreamLocalForwarding local`/`yes`; `AllowTcpForwarding no` also denies Unix-socket forwards, the sshd log says "Received request to connect to path ..., but the request was denied" and the desktop shows `Connection reset by peer`). Test by hand: `ssh -v sesa-hub-<name>` (the block has `ControlMaster auto` for this; the daemon's own ssh runs with `ControlMaster=no` and reuses such a master only through `ControlPath`) |
+| Link flaps (`remote_approver_connected` in the hub audit every second or so), GUI says "ssh down" | the hub runs an older sesad than the desktop: see [Mixed versions](#mixed-versions) |
 | `sesa hub gateway add` says the change is held | expected: `sesa config accept` (or the GUI) confirms it; `sesa config pending` shows what |
+
+### Mixed versions
+
+Run the same sesad version on the hub and on every approver desktop. The protocol is additive, but a request an older hub does not know used to end the whole connection (the hub's frame reader failed, up to 0.2.14), so the desktop's link flapped and everything on it showed "ssh down".
+
+- Newer desktop, older hub: the desktop's hub proxy knows from which sesad version the hub understands each request (`ssh_exec` agent requests 0.2.13; host inventory, `ssh_exec` passwords and host probes 0.2.14). It does not send such a request to an older hub but answers `unsupported`: "the hub `office` runs sesad 0.2.12; `hosts_list` needs 0.2.14 or newer: update the hub". The GUI shows that text for the hub on the affected page (for example Hosts); the other pages keep working. `sesa doctor` shows the hub's version.
+- Newer hub, older desktop: fine; the desktop does not send what it does not know.
+- Any sesad newer than 0.2.14 answers an unknown or malformed request with `unsupported` and keeps the connection; against such a hub even a missing table entry does not drop the link.
+- A link that keeps ending shortly after it attached backs off (the failure counter resets only after a session of at least 5 s), and the GUI reloads a page on a hub's state change only when the hub becomes attached again (at most once per 5 s).
 
 Backlog: systemd-creds/TPM quick unlock for a headless unlock, a GUI editor for gateways, approvers and notifications.
 

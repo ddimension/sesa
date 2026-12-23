@@ -24,6 +24,7 @@
   import { OUTPUT_MODES, anchorLabel, clean, ts, whyText } from '../lib/format';
   import type { OutputMode } from '../lib/types';
   import { fitWindow } from '../lib/autosize';
+  import { createKeyGuard } from '../lib/keyGuard';
   import MappingEditor from './MappingEditor.svelte';
   import SendRequest from './SendRequest.svelte';
   import SendResultDialog from './SendResultDialog.svelte';
@@ -41,7 +42,16 @@
   const index = $derived(current ? queue.findIndex((p) => keyOf(p) === keyOf(current)) : -1);
   const sapi = $derived(api.forSource(current?.source ?? LOCAL));
   // The approval window was asked to show one request (clicked on the Approvals page).
+  // input meant for another window must not decide a request that just appeared (F1)
+  const guard = createKeyGuard();
+  guard.shown();
   onMount(() => {
+    const onFocus = () => guard.focused();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') guard.shown();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
     let off: (() => void) | undefined;
     const apply = (f: { source: string; request_id: string } | null) => {
       if (f) selected = `${f.source}/${f.request_id}`;
@@ -51,7 +61,11 @@
       apply(f);
       void api.approvalFocus().catch(() => {});
     }).then((u) => (off = u));
-    return () => off?.();
+    return () => {
+      off?.();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   });
 
   let ctx = $state<ApprovalContext | null>(null);
@@ -62,12 +76,11 @@
   let outputMode = $state<OutputMode>('masked');
   let patternChoice = $state<PatternChoice>('any');
   let customPattern = $state('');
+  let patternTouched = false;
   let repromptName = $state('');
   let confirmReveal = $state(false);
   // new grants made by this approval ask for a confirmation of every use
   let confirmEachUse = $state(false);
-  let allowBtn = $state<HTMLButtonElement | null>(null);
-  let focusedFor: string | null = null;
   let showEditor = $state(false);
   // ssh signature requests: host restriction of a remembered approval
   let sshLimit = $state<SshLimit>('any');
@@ -178,7 +191,20 @@
     const id = current ? keyOf(current) : null;
     if (id === loadedId) return;
     loadedId = id;
+    if (id) guard.shown();
     untrack(() => reset(current));
+  });
+
+  // ssh / scp commands: "this host" is preselected as soon as the approval is remembered
+  $effect(() => {
+    void (current ? keyOf(current) : null); // re-run after reset() for every new request
+    const host = suggestions.host;
+    const remember = duration !== 'once';
+    untrack(() => {
+      if (patternTouched) return;
+      if (host && remember && (patternChoice === 'any' || patternChoice === 'exact')) patternChoice = 'host';
+      else if (!remember && patternChoice === 'host') patternChoice = capture ? 'exact' : 'any';
+    });
   });
 
   async function reset(p: PendingApproval | undefined) {
@@ -195,6 +221,7 @@
     agentInfo = null;
     if (p?.kind.type === 'send') sendEdit = initSendEdit(p.kind);
     customPattern = '';
+    patternTouched = false;
     repromptName = '';
     confirmReveal = false;
     confirmEachUse = false;
@@ -315,13 +342,6 @@
     return out;
   });
   const canApprove = $derived(current !== undefined && reasons.length === 0);
-  // confirm_use: the default focus is "Allow once" as soon as it is enabled
-  $effect(() => {
-    if (useConf && canApprove && allowBtn && focusedFor !== current?.id) {
-      focusedFor = current?.id ?? null;
-      allowBtn.focus();
-    }
-  });
 
   async function deny() {
     if (!current || busy) return;
@@ -410,31 +430,33 @@
     }
   }
 
-  // Enter and Escape deny (the default action). Enter on a focused button or inside a text
-  // field keeps its normal meaning, so the user can still confirm deliberately.
+  // Only Escape denies (never Enter). Enter on a focused button or inside a text field keeps its
+  // normal meaning. All keys are ignored for a moment after the window appears or gains focus.
   function onKey(e: KeyboardEvent) {
+    if (guard.keysBlocked()) {
+      e.preventDefault();
+      return;
+    }
     // the result dialog is open: nothing is denied, and it is only closed with its button
     if (sendResult) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       void deny();
-    } else if (e.key === 'Enter') {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'BUTTON' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
-      e.preventDefault();
-      if (t?.tagName !== 'INPUT') void deny();
     }
+  }
+
+  function guarded(e: MouseEvent, action: () => unknown) {
+    if (guard.clickBlocked(e)) {
+      e.preventDefault();
+      return;
+    }
+    void action();
   }
 
   function step(d: number) {
     const n = queue.length;
     if (n < 2) return;
     selected = keyOf(queue[(index + d + n) % n]);
-  }
-
-  function denyFocus(node: HTMLElement, on: boolean) {
-    if (on) node.focus();
-    return { update: (v: boolean) => v && node.focus() };
   }
 </script>
 
@@ -902,9 +924,10 @@
           </div>
           <div class="opt">
             <label for="pat">Allowed commands</label>
-            <select id="pat" bind:value={patternChoice}>
+            <select id="pat" bind:value={patternChoice} onchange={() => (patternTouched = true)}>
               <option value="any">Any command</option>
               {#if suggestions.exact}<option value="exact" title={suggestions.exact}>Exactly: {suggestions.exact}</option>{/if}
+              {#if suggestions.host}<option value="host" title={suggestions.host}>This host ({suggestions.host})</option>{/if}
               {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
               <option value="custom">Custom pattern...</option>
             </select>
@@ -920,8 +943,9 @@
           </div>
           <div class="opt">
             <label for="cpat">Command pattern</label>
-            <select id="cpat" bind:value={patternChoice} disabled={!remembering}>
+            <select id="cpat" bind:value={patternChoice} disabled={!remembering} onchange={() => (patternTouched = true)}>
               <option value="exact" title={suggestions.exact}>Exactly this command</option>
+              {#if suggestions.host}<option value="host" title={suggestions.host}>This host ({suggestions.host})</option>{/if}
               {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
               <option value="custom">Custom pattern...</option>
             </select>
@@ -990,8 +1014,8 @@
       <Findings findings={current?.findings} state={current?.review_state} />
       {#if error}<p class="banner error" role="alert">{error}</p>{/if}
       <div class="btns">
-        <button type="button" class="danger" onclick={deny} disabled={busy} use:denyFocus={!useConf}>{useConf ? 'Deny (Esc)' : 'Deny (Enter / Esc)'}</button>
-        <button type="button" class="primary" bind:this={allowBtn} onclick={approve} disabled={!canApprove}>
+        <button type="button" class="danger" onclick={(e) => guarded(e, deny)} disabled={busy}>Deny (Esc)</button>
+        <button type="button" class="primary" onclick={(e) => guarded(e, approve)} disabled={!canApprove}>
           {sendReq ? 'Create Send link' : renewing ? 'Approve (renew lease)' : useConf ? 'Allow once' : 'Approve'}
           {#if !approveEnabled(shownAt, now)}&hellip;{/if}
         </button>

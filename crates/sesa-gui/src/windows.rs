@@ -59,9 +59,12 @@ pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Opens (or raises) the approval window: always on top, centered. If the platform refuses
-/// to give it focus the window is still visible and the user is asked for attention.
-pub fn open_approval(app: &AppHandle) -> tauri::Result<()> {
+/// Opens (or raises) the approval window: always on top, centered. A window that opens by
+/// itself because a request arrived (`take_focus` = false) never takes the keyboard focus, so
+/// keystrokes meant for another window do not land in it; the user is asked for attention
+/// instead (`request_user_attention`). `take_focus` = true is for deliberate actions of the
+/// user (tray menu, Approvals page). The page ignores keys for a moment after it gains focus.
+pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(APPROVAL) {
         if !w.is_visible().unwrap_or(true) {
             // Reused window: reload the page so that no state of the previous request is left.
@@ -70,7 +73,11 @@ pub fn open_approval(app: &AppHandle) -> tauri::Result<()> {
         }
         let _ = w.unminimize();
         let _ = w.show();
-        let _ = w.set_focus();
+        if take_focus {
+            let _ = w.set_focus();
+        } else {
+            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+        }
         return Ok(());
     }
     let w = WebviewWindowBuilder::new(app, APPROVAL, WebviewUrl::App("index.html".into()))
@@ -79,7 +86,7 @@ pub fn open_approval(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(520.0, 360.0)
         .always_on_top(true)
         .center()
-        .focused(true)
+        .focused(take_focus)
         .initialization_script(view_script("approval"))
         .build()?;
     // Never destroy the window (that triggers `Gtk-CRITICAL gtk_widget_get_scale_factor`

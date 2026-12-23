@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ALL, LOCAL, bySource, eventSource, gather, multiSource, newestFirst, pillLabel, sourcesOf, tag } from './sources';
-import { onDaemonEvents } from './live';
+import { hubReachGate, onDaemonEvents } from './live';
 import type { HubTarget } from './types';
 
 const hub = (name: string, state = 'attached', canUnlock = true): HubTarget => ({
@@ -136,5 +136,27 @@ describe('dedupeBy / rowKey', () => {
     expect(bySource(out, 'office')).toHaveLength(1);
     expect(bySource(out, 'lab')).toHaveLength(0);
     expect(rowKey(LOCAL, '1')).not.toBe(rowKey('office', '1'));
+  });
+});
+
+describe('hubReachGate', () => {
+  it('fires only when a hub becomes attached, at most once per gap', () => {
+    let t = 0;
+    const gate = hubReachGate(5000, () => t);
+    expect(gate('office', 'connecting')).toBe(false);
+    expect(gate('office', 'attached')).toBe(true);
+    // repeated attached events (lock/pending refreshes) do not reload
+    expect(gate('office', 'attached')).toBe(false);
+    // a flapping hub: down, up within the gap does not reload again
+    t = 1300;
+    expect(gate('office', 'ssh_down')).toBe(false);
+    expect(gate('office', 'attached')).toBe(false);
+    t = 2600;
+    expect(gate('office', 'ssh_down')).toBe(false);
+    expect(gate('office', 'attached')).toBe(false);
+    // after the gap a real recovery reloads
+    t = 9000;
+    expect(gate('office', 'ssh_down')).toBe(false);
+    expect(gate('office', 'attached')).toBe(true);
   });
 });

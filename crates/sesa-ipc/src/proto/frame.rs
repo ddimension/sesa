@@ -81,6 +81,50 @@ where
     out
 }
 
+/// Result of [`read_frame_lenient`]: a frame that parsed, or one that is valid JSON framing but
+/// does not deserialize as `T` (e.g. a request variant of a newer client).
+#[derive(Debug)]
+pub enum Lenient<T> {
+    Ok(T),
+    /// `id` is the envelope's `id` when it could be read; `kind` the `body.type` tag if any.
+    Malformed {
+        id: Option<u64>,
+        kind: Option<String>,
+    },
+}
+
+/// Like [`read_frame`], but a body that does not deserialize as `T` does not fail the read: the
+/// caller can answer it with an error and keep the connection (a request of a newer client must
+/// not drop the connection). Transport errors and bytes that are no JSON object stay errors.
+pub async fn read_frame_lenient<R, T>(r: &mut R) -> Result<Lenient<T>, FrameError>
+where
+    R: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    #[derive(serde::Deserialize)]
+    struct Tag {
+        r#type: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Head {
+        id: Option<u64>,
+        body: Option<Tag>,
+    }
+    let mut body = read_frame_raw(r, MAX_FRAME_LEN).await?;
+    let out = match serde_json::from_slice::<T>(&body) {
+        Ok(v) => Ok(Lenient::Ok(v)),
+        Err(e) => match serde_json::from_slice::<Head>(&body) {
+            Ok(h) => Ok(Lenient::Malformed {
+                id: h.id,
+                kind: h.body.and_then(|b| b.r#type),
+            }),
+            Err(_) => Err(FrameError::Json(e)),
+        },
+    };
+    body.zeroize();
+    out
+}
+
 /// Reads one frame without interpreting it (the bytes are returned as sent; the caller zeroizes
 /// them). Used by the relay, which forwards the agent's first frame unchanged.
 pub async fn read_frame_raw<R>(r: &mut R, max_len: usize) -> Result<Vec<u8>, FrameError>
@@ -140,6 +184,37 @@ mod tests {
         write_frame(&mut a, &m2).await.unwrap();
         assert_eq!(read_frame::<_, Msg>(&mut b).await.unwrap(), m1);
         assert_eq!(read_frame::<_, Msg>(&mut b).await.unwrap(), m2);
+    }
+
+    #[tokio::test]
+    async fn lenient_reads_keep_the_stream_usable() {
+        let (mut a, mut b) = duplex(4096);
+        write_frame(
+            &mut a,
+            &serde_json::json!({"id": 7, "body": {"type": "nope"}}),
+        )
+        .await
+        .unwrap();
+        write_frame(
+            &mut a,
+            &Msg {
+                a: 1,
+                b: "x".into(),
+            },
+        )
+        .await
+        .unwrap();
+        match read_frame_lenient::<_, Msg>(&mut b).await.unwrap() {
+            Lenient::Malformed { id, kind } => {
+                assert_eq!(id, Some(7));
+                assert_eq!(kind.as_deref(), Some("nope"));
+            }
+            Lenient::Ok(_) => panic!("must not parse"),
+        }
+        assert!(matches!(
+            read_frame_lenient::<_, Msg>(&mut b).await.unwrap(),
+            Lenient::Ok(Msg { a: 1, .. })
+        ));
     }
 
     #[tokio::test]

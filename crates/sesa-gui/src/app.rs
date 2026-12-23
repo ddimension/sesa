@@ -209,7 +209,7 @@ impl UiSink for TauriSink {
             .show();
         // The approval window handles hub requests with the full dialog (package A1b).
         self.on_main(|app| {
-            if let Err(e) = windows::open_approval(app) {
+            if let Err(e) = windows::open_approval(app, false) {
                 log(&format!("cannot open the approval window: {e}"));
             }
         });
@@ -227,7 +227,7 @@ impl UiSink for TauriSink {
             .body(body)
             .show();
         self.on_main(|app| {
-            if let Err(e) = windows::open_approval(app) {
+            if let Err(e) = windows::open_approval(app, false) {
                 log(&format!("cannot open the approval window: {e}"));
             }
         });
@@ -310,7 +310,7 @@ fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "pending" | "reopen" => {
-                let _ = windows::open_approval(app);
+                let _ = windows::open_approval(app, true);
             }
             "dashboard" => {
                 let _ = windows::open_dashboard(app);

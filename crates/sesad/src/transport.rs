@@ -15,9 +15,10 @@ use sesa_core::model::{AgentAuthKind, AuditKind};
 use sesa_core::token::TokenHash;
 use sesa_ipc::peer::{AnchorRule, PeerCred, anchor_label, find_anchor, process_chain};
 use sesa_ipc::proto::{
-    CHALLENGE_LEN, ClientAuth, ClientHello, ClientProof, ErrorCode, HelloReply,
+    CHALLENGE_LEN, ClientAuth, ClientHello, ClientProof, ErrorCode, HelloReply, Lenient,
     MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RelayHello, Request, RequestEnvelope, ResponseEnvelope,
-    Role, ServerHello, ServerMessage, auth_message, read_frame, relay_message, write_frame,
+    Role, ServerHello, ServerMessage, auth_message, read_frame, read_frame_lenient, relay_message,
+    write_frame,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
@@ -784,8 +785,22 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
     let mut tasks = JoinSet::new();
     loop {
         let env: RequestEnvelope = tokio::select! {
-            r = read_frame(&mut rd) => match r {
-                Ok(e) => e,
+            r = read_frame_lenient::<_, RequestEnvelope>(&mut rd) => match r {
+                Ok(Lenient::Ok(e)) => e,
+                // A request this daemon does not know (a newer client): answer it and keep the
+                // connection, otherwise the client reconnects in a loop.
+                Ok(Lenient::Malformed { id, kind }) => {
+                    if let Some(id) = id {
+                        let _ = conn.out.send(ServerMessage::Response(ResponseEnvelope {
+                            id,
+                            body: crate::err(
+                                ErrorCode::Unsupported,
+                                unknown_request_text(kind.as_deref(), &inner.version),
+                            ),
+                        }));
+                    }
+                    continue;
+                }
                 Err(_) => break,
             },
             () = kick.notified() => break,
@@ -886,6 +901,17 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
     }
     tasks.abort_all();
     writer.abort();
+}
+
+/// Text of the error for a request frame this daemon cannot deserialize.
+fn unknown_request_text(kind: Option<&str>, version: &str) -> String {
+    let kind: String = kind
+        .unwrap_or("?")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
+    format!("unknown or malformed request `{kind}`; this daemon is version {version}, update it")
 }
 
 /// A connection opened with an OIDC token works until the token's `exp` plus this grace.

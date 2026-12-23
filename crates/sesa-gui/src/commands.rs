@@ -708,7 +708,7 @@ pub fn open_approval(
             },
         );
     }
-    windows::open_approval(&app).map_err(err)
+    windows::open_approval(&app, true).map_err(err)
 }
 
 /// The request the approval window was asked to show (taken once; `None` = the first one).

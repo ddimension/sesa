@@ -4,6 +4,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-23
+
+### Added
+- "This host" command pattern for `ssh_exec` / `ssh_copy` approvals ([ADR 0038](docs/adr/0038-ssh-tools-for-agents.md)): GUI and `sesa approve` suggest `ssh [-i SHA256:…] [--password …] [-p P] [user@]host *` (transfers: `scp-down … host:*`), so a remembered grant covers every command on that host (and only that host, key, user and port). Preselected in the GUI when the duration is not `once`.
+
+### Changed
+- The approval window no longer steals the keyboard focus when a request arrives (it is raised and the window manager is asked for attention), no button has initial focus, Enter no longer denies (only Escape and a click on Deny do), and keys are ignored for 1.5 s after the window appears or gains focus (clicks for 0.5 s after it appears). Typing in another terminal can no longer deny a request.
+
+### Fixed
+- Hub link against older hubs: a desktop (0.2.14) whose attached hub runs an older sesad (0.2.12) reconnected to it about every 1.3 s ("office: ssh down" in the GUI): the hub dropped the whole connection at the first request it could not deserialize (`hosts_list`), the link flapped, and the Hosts page reloaded on every `hub_state` event and sent the request again. Now sesad answers an unknown or malformed request frame with `unsupported` ("unknown or malformed request `x`; this daemon is version V, update it") and keeps the connection (old hubs need the update to get this); the hub proxy does not send requests the hub predates (ssh_exec 0.2.13, host inventory and `ssh_exec` passwords 0.2.14) and answers "the hub `office` runs sesad 0.2.12; `hosts_list` needs 0.2.14 or newer: update the hub"; the link supervisor resets its backoff only after a session that was attached for at least 5 s; the GUI Hosts page reloads on `hub_state` only when a hub becomes attached (at most once per 5 s) and shows the per-source error text.
+
 ## [0.2.14] - 2026-12-21
 
 ### Added

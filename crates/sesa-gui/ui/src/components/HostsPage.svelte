@@ -8,7 +8,7 @@
   import SourceErrors from './SourceErrors.svelte';
   import SourcePill from './SourcePill.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
-  import { onDaemonEvents } from '../lib/live';
+  import { onDaemonEventsGated } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import type { HostInfo, HostKeyInfo, RekeyPreview } from '../lib/types';
 
@@ -56,7 +56,7 @@
   void load();
   onMount(() => {
     let off: (() => void) | undefined;
-    void onDaemonEvents(api, ['security_notice', 'hub_state'], load).then((u) => (off = u));
+    void onDaemonEventsGated(api, ['security_notice', 'hub_state'], load).then((u) => (off = u));
     return () => off?.();
   });
 

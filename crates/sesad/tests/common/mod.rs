@@ -342,6 +342,11 @@ impl Client {
         id
     }
 
+    /// Sends an arbitrary JSON frame (a request of a newer client, a malformed one).
+    pub async fn send_json(&mut self, v: serde_json::Value) {
+        write_frame(&mut self.wr, &v).await.unwrap();
+    }
+
     pub async fn recv(&mut self, id: u64) -> Response {
         if let Some(i) = self.stash.iter().position(|r| r.id == id) {
             return self.stash.remove(i).unwrap().body;

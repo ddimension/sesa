@@ -1282,10 +1282,13 @@ fn pick_output() -> Res<OutputMode> {
     Ok(MODES[i].1)
 }
 
-/// Suggested patterns for a command line: exact, or its first word followed by ` *`.
+/// Suggested patterns for a command line: exact, "this host" (ssh/scp only), or its first word
+/// followed by ` *`.
 pub fn pattern_suggestions(command: &str) -> Vec<String> {
     let c = command.trim();
     let mut v = vec![c.to_owned()];
+    // ssh / scp approvals: everything on this host (ADR 0038)
+    v.extend(sesa_core::model::ssh_host_pattern(c));
     if let Some((first, _)) = c.split_once(' ') {
         v.push(format!("{first} *"));
     }
@@ -2478,6 +2481,22 @@ mod tests {
             ["npm run build", "npm *"]
         );
         assert_eq!(pattern_suggestions("ls"), ["ls"]);
+    }
+
+    #[test]
+    fn pattern_suggestions_offer_this_host_for_ssh() {
+        assert_eq!(
+            pattern_suggestions("ssh -i SHA256:abc web1 uptime"),
+            [
+                "ssh -i SHA256:abc web1 uptime",
+                "ssh -i SHA256:abc web1 *",
+                "ssh *"
+            ]
+        );
+        assert_eq!(
+            pattern_suggestions("scp-down db1:/a /b"),
+            ["scp-down db1:/a /b", "scp-down db1:*", "scp-down *"]
+        );
     }
 
     #[test]
