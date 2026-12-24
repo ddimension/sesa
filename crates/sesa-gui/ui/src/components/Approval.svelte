@@ -17,14 +17,18 @@
   import PickPanel from './PickPanel.svelte';
   import { filterCandidates } from '../lib/itemKind';
   import { useConfirmQuestion, useConfirmReason, useConfirmation } from '../lib/itemPolicy';
-  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
+  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
-  import { type PatternChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
+  import { type PatternChoice, defaultChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
+  import { approveLabel, scopeLabel } from '../lib/approveLabel';
+  import { freshKeys, resolveShown } from '../lib/pin';
+  import { fitLabel, reviewHeader, severityLabel } from '../lib/review';
+  import ClampText from './ClampText.svelte';
   import { OUTPUT_MODES, anchorLabel, clean, ts, whyText } from '../lib/format';
   import type { OutputMode } from '../lib/types';
   import { fitWindow } from '../lib/autosize';
-  import { createKeyGuard } from '../lib/keyGuard';
+  import { APPROVE_ARM_MS, CLICK_GUARD_MS, createKeyGuard, type Decision } from '../lib/keyGuard';
   import MappingEditor from './MappingEditor.svelte';
   import SendRequest from './SendRequest.svelte';
   import SendResultDialog from './SendResultDialog.svelte';
@@ -38,21 +42,64 @@
   // One queue of this computer and the attached hubs; the dialog talks to the source of the shown request.
   const keyOf = (p: Tagged<PendingApproval>) => `${p.source}/${p.id}`;
   const queue = $derived(store.allPending);
-  const current = $derived<Tagged<PendingApproval> | undefined>(queue.find((p) => keyOf(p) === selected) ?? queue[0]);
+  // The shown request is pinned (`selected`): a request that arrives, even one that sorts first,
+  // does not replace the one being read; it only raises the counter. When the shown request is
+  // decided, the one that took its place is shown.
+  let lastIndex = 0;
+  const shownKey = $derived(resolveShown(queue.map(keyOf), selected, lastIndex));
+  const current = $derived<Tagged<PendingApproval> | undefined>(shownKey === null ? undefined : queue.find((p) => keyOf(p) === shownKey));
   const index = $derived(current ? queue.findIndex((p) => keyOf(p) === keyOf(current)) : -1);
+  $effect(() => {
+    if (index >= 0) lastIndex = index;
+  });
+  $effect(() => {
+    if (untrack(() => selected) !== shownKey) selected = shownKey;
+  });
+  // Requests that arrived after the window opened and were not shown yet ("N new").
+  let known = $state<string[]>([]);
+  let seenAny = false;
+  const startedAt = Date.now();
+  const fresh = $derived(freshKeys(queue.map(keyOf), new Set(known)));
+  $effect(() => {
+    const keys = queue.map(keyOf);
+    const shown = shownKey;
+    untrack(() => {
+      // Requests present when the window opens (the hubs' queues arrive a moment later) are not "new".
+      const quiet = !seenAny || Date.now() - startedAt < 2000;
+      if (keys.length > 0) seenAny = true;
+      const add = keys.filter((k) => !known.includes(k) && (quiet || k === shown));
+      if (add.length > 0) known = [...known, ...add];
+    });
+  });
   const sapi = $derived(api.forSource(current?.source ?? LOCAL));
   // The approval window was asked to show one request (clicked on the Approvals page).
   // input meant for another window must not decide a request that just appeared (F1)
   const guard = createKeyGuard();
   guard.shown();
+  // (Re)arms the input guard and shows it: Approve / Deny are dimmed with a thin progress bar until they accept input.
+  function arm() {
+    guard.shown();
+    now = Date.now();
+    armKey += 1;
+  }
+  let armKey = $state(0);
+  let hint = $state<string | null>(null);
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
+  function flashHint() {
+    hint = 'Just opened: input is ignored for a moment so a stray key or click cannot decide.';
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => (hint = null), 2500);
+  }
   onMount(() => {
     const onFocus = () => guard.focused();
     const onVisible = () => {
-      if (document.visibilityState === 'visible') guard.shown();
+      if (document.visibilityState === 'visible') arm();
     };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     let off: (() => void) | undefined;
+    let offShown: (() => void) | undefined;
+    void api.onApprovalShown(() => arm()).then((u) => (offShown = u)).catch(() => {});
     const apply = (f: { source: string; request_id: string } | null) => {
       if (f) selected = `${f.source}/${f.request_id}`;
     };
@@ -63,12 +110,15 @@
     }).then((u) => (off = u));
     return () => {
       off?.();
+      offShown?.();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
   });
 
   let ctx = $state<ApprovalContext | null>(null);
+  // The item could not be read: Approve is not held back any longer (the daemon still validates, e.g. a re-prompt name).
+  let ctxFailed = $state(false);
   let rows = $state<Row[]>([]);
   let duration = $state(DEFAULT_DURATION);
   let confirmUnlimited = $state(false);
@@ -108,7 +158,6 @@
   let newPattern = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let shownAt = $state(Date.now());
   let now = $state(Date.now());
   let wrapEl = $state<HTMLElement | null>(null);
   let headEl = $state<HTMLElement | null>(null);
@@ -116,7 +165,18 @@
   let footEl = $state<HTMLElement | null>(null);
 
   const timer = setInterval(() => (now = Date.now()), 100);
-  onDestroy(() => clearInterval(timer));
+  onDestroy(() => {
+    clearInterval(timer);
+    clearTimeout(hintTimer);
+  });
+  const approveWait = $derived.by(() => {
+    void now;
+    return guard.remaining('approve');
+  });
+  const denyWait = $derived.by(() => {
+    void now;
+    return guard.remaining('deny');
+  });
 
   const access = $derived(current?.kind.type === 'access' ? current.kind : null);
   const pick = $derived(current?.kind.type === 'pick_item' ? current.kind : null);
@@ -191,7 +251,7 @@
     const id = current ? keyOf(current) : null;
     if (id === loadedId) return;
     loadedId = id;
-    if (id) guard.shown();
+    if (id) arm();
     untrack(() => reset(current));
   });
 
@@ -203,21 +263,21 @@
     untrack(() => {
       if (patternTouched) return;
       if (host && remember && (patternChoice === 'any' || patternChoice === 'exact')) patternChoice = 'host';
-      else if (!remember && patternChoice === 'host') patternChoice = capture ? 'exact' : 'any';
+      else if (!remember && patternChoice === 'host') patternChoice = defaultChoice(capture?.command ?? req?.command);
     });
   });
 
   async function reset(p: PendingApproval | undefined) {
     ctx = null;
+    ctxFailed = false;
     error = null;
-    shownAt = Date.now();
     const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
     relayTrust = 'shared';
     trustRemote = false;
     duration = p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared' && !p.caller.oidc) ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
-    patternChoice = p?.kind.type === 'capture_command' ? 'exact' : 'any';
+    patternChoice = defaultChoice(p?.kind.type === 'capture_command' || p?.kind.type === 'access' || p?.kind.type === 'pick_item' || p?.kind.type === 'multi' ? p.kind.command : null);
     agentInfo = null;
     if (p?.kind.type === 'send') sendEdit = initSendEdit(p.kind);
     customPattern = '';
@@ -287,6 +347,8 @@
       // Screenshot harness (mock only): `&editor` opens the field editor.
       if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('editor')) showEditor = true;
     } catch (e) {
+      if (current?.id !== p.id) return;
+      ctxFailed = true;
       error = String(e);
     }
   }
@@ -312,9 +374,22 @@
     };
   });
 
+  // The item is only needed for re-prompt items and the field editor; a renewal or a light confirmation never needs it.
+  const loadingItem = $derived(access !== null && !ctx && !ctxFailed && !renewing && !useConf);
+  const approveText = $derived.by(() => {
+    if (loadingItem) return 'Loading item\u2026';
+    if (sendReq) return 'Create Send link';
+    if (renewing) return 'Approve (renew lease)';
+    if (useConf) return 'Allow once';
+    if (grantish) {
+      if (extending) return 'Approve (extend grant)';
+      return approveLabel(duration, ssh ? null : scopeLabel(patternChoice, !!req?.command?.trim()));
+    }
+    if (capture) return approveLabel(duration, remembering ? scopeLabel(patternChoice, true) : null);
+    return 'Approve';
+  });
   const reasons = $derived.by(() => {
     const out: string[] = [];
-    if (!approveEnabled(shownAt, now)) out.push('wait');
     if (busy) out.push('busy');
     if (pick || multi) {
       if (!pickComplete(pickTargets, groups)) out.push('targets');
@@ -338,10 +413,18 @@
     if (sendReq) {
       if (sendProblems(sendReq, sendEdit).length > 0) out.push('send limits');
     } else if (renewSecs === null) out.push('renew');
-    if (access && !ctx) out.push('loading');
+    if (loadingItem) out.push('loading');
     return out;
   });
   const canApprove = $derived(current !== undefined && reasons.length === 0);
+
+  // Compact summary that stays visible while the long review scrolls (agent, item, command, fit, severity).
+  const reviewHdr = $derived(current && (access || pick || multi || capture) ? reviewHeader(current) : null);
+  const stickyItem = $derived(
+    access ? clean(ssh ? ssh.key_name : (access.item_display ?? access.item)) : multi ? 'several items' : pick ? 'item to be chosen' : 'no vault item',
+  );
+  const stickyCommand = $derived(clean(capture?.command ?? req?.command ?? ''));
+  const stickyTitle = $derived(`${clean(current?.agent_name ?? '')} \u2192 ${stickyItem}${stickyCommand ? `\n${stickyCommand}` : ''}`);
 
   async function deny() {
     if (!current || busy) return;
@@ -435,6 +518,7 @@
   function onKey(e: KeyboardEvent) {
     if (guard.keysBlocked()) {
       e.preventDefault();
+      if (e.key === 'Escape' || e.key === 'Enter') flashHint();
       return;
     }
     // the result dialog is open: nothing is denied, and it is only closed with its button
@@ -460,9 +544,10 @@
     }
   }
 
-  function guarded(e: MouseEvent, action: () => unknown) {
-    if (guard.clickBlocked(e)) {
+  function guarded(e: MouseEvent, action: () => unknown, decision: Decision = 'deny') {
+    if (guard.clickBlocked(e, decision)) {
       e.preventDefault();
+      flashHint();
       return;
     }
     void action();
@@ -491,9 +576,10 @@
       {#if multiSource(store.sources)}<SourcePill source={current.source} />{/if}
       {#if queue.length > 1}
         <div class="queue" role="status">
-          <button type="button" class="small" onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
+          <button type="button" class="small" class:fresh={fresh.length > 0} onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
           Request {index + 1} of {queue.length}
-          <button type="button" class="small" onclick={() => step(1)} aria-label="Next request">&rsaquo;</button>
+          <button type="button" class="small" class:fresh={fresh.length > 0} onclick={() => step(1)} aria-label="Next request">&rsaquo;</button>
+          {#if fresh.length > 0}<span class="newbadge">{fresh.length} new</span>{/if}
         </div>
       {/if}
       <span class="muted expires">expires {ts(current.expires_at)}</span>
@@ -501,6 +587,20 @@
 
     <div class="body">
      <div class="content" bind:this={contentEl}>
+      {#if reviewHdr && !sendReq}
+        <div class="sticky" role="note" aria-label="Request summary">
+          <div class="who" title={stickyTitle}>
+            <strong>{clean(current.agent_name)}</strong>
+            <span class="muted">&rarr;</span>
+            <span class="what">{stickyItem}</span>
+          </div>
+          {#if stickyCommand}<div class="mono cmd" title={stickyCommand}>{stickyCommand}</div>{/if}
+          <div class="badges">
+            {#if reviewHdr.fit}<span class="fitb {reviewHdr.fit}">{fitLabel(reviewHdr.fit)}</span>{/if}
+            {#if reviewHdr.worst}<span class="sevb {reviewHdr.worst}">{severityLabel(reviewHdr.worst)}</span>{/if}
+          </div>
+        </div>
+      {/if}
       {#if sendReq}
         <SendRequest kind={sendReq} agent={current.agent_name} bind:edit={sendEdit} />
       {:else}
@@ -637,7 +737,7 @@
               {#if ctx?.reprompt}<span class="tag">master password re-prompt item</span>{/if}
             </dd>
             <dt>Reason</dt>
-            <dd class="box">{clean(access.reason)}</dd>
+            <dd><ClampText text={clean(access.reason)} /></dd>
             {#if useConf}
               <dt>Fields</dt>
               <dd class="mono box">{describe(parseMapping(ctx ? ctx.requested.map((e) => `${e.target}=${e.selector}`).join(',') : access.mapping))}</dd>
@@ -676,7 +776,7 @@
             <dt>Item</dt>
             <dd>{multi ? 'Several items (see below)' : 'Not named: choose it below'}</dd>
             <dt>Reason</dt>
-            <dd class="box">{clean((pick ?? multi)?.reason)}</dd>
+            <dd><ClampText text={clean((pick ?? multi)?.reason)} /></dd>
             <dt>Command</dt>
             <dd class="mono box">{req?.command ? clean(req.command) : '(not given)'}</dd>
             {#if multi?.context}
@@ -709,7 +809,7 @@
               <dd class="mono box">{capture.captures.map(clean).join(', ')}</dd>
             {/if}
             <dt>Reason</dt>
-            <dd class="box">{clean(capture.reason)}</dd>
+            <dd><ClampText text={clean(capture.reason)} /></dd>
             <dd class="span notice" role="note">
               <strong>Runs outside the agent's sandbox.</strong> No secrets are injected;{capture.captures.length > 0 ? ' the output values are captured into the inbox.' : ' nothing is stored.'} Approving this never grants access to any vault item.
             </dd>
@@ -734,6 +834,7 @@
           {/if}
         </dl>
       </section>
+      <Findings pending={current} ondeep={(e) => guarded(e, startDeep)} busy={deepBusy} />
       {/if}
 
       {#if multi}
@@ -1026,13 +1127,16 @@
       {#if widenable && hostChoice === 'any'}
         <p class="notice forwarded" role="alert"><strong>Any host:</strong> callers on every host, local and remote, will match this approval.</p>
       {/if}
-      <Findings pending={current} ondeep={(e) => guarded(e, startDeep)} busy={deepBusy} />
       {#if error}<p class="banner error" role="alert">{error}</p>{/if}
+      {#if hint}<p class="hint" role="status">{hint}</p>{/if}
       <div class="btns">
-        <button type="button" class="danger" onclick={(e) => guarded(e, deny)} disabled={busy}>Deny (Esc)</button>
-        <button type="button" class="primary" onclick={(e) => guarded(e, approve)} disabled={!canApprove}>
-          {sendReq ? 'Create Send link' : renewing ? 'Approve (renew lease)' : useConf ? 'Allow once' : 'Approve'}
-          {#if !approveEnabled(shownAt, now)}&hellip;{/if}
+        <button type="button" class="danger" class:arming={denyWait > 0} onclick={(e) => guarded(e, deny, 'deny')} disabled={busy} title={denyWait > 0 ? 'Ready in a moment' : undefined}>
+          Deny (Esc)
+          {#if denyWait > 0}{#key armKey}<span class="arm" style="--ms: {CLICK_GUARD_MS}ms" aria-hidden="true"></span>{/key}{/if}
+        </button>
+        <button type="button" class="primary" class:arming={approveWait > 0} onclick={(e) => guarded(e, approve, 'approve')} disabled={!canApprove} title={approveWait > 0 ? 'Ready in a moment' : undefined}>
+          {approveText}
+          {#if approveWait > 0}{#key armKey}<span class="arm" style="--ms: {APPROVE_ARM_MS}ms" aria-hidden="true"></span>{/key}{/if}
         </button>
       </div>
     </footer>
@@ -1044,12 +1148,13 @@
 {/if}
 
 <style>
-  .wrap { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .5rem; padding: .75rem 1rem; max-width: 760px; margin: 0 auto; min-width: 0; }
+  .wrap { height: 100%; display: flex; flex-direction: column; gap: .5rem; padding: .75rem 1rem; max-width: 760px; margin: 0 auto; min-width: 0; }
   .empty { padding: 2rem; text-align: center; }
   header { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; min-width: 0; }
   h1 { margin: 0; font-size: 1.1rem; }
   .expires { margin-left: auto; font-size: .85rem; }
-  .body { overflow: auto; min-height: 0; min-width: 0; }
+  header, footer { flex: none; }
+  .body { flex: 0 1 auto; overflow: auto; min-height: 0; min-width: 0; }
   .content { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
   .content > * { flex: none; }
   .card { padding: .5rem .75rem; min-width: 0; }
@@ -1086,6 +1191,25 @@
   .btns { display: flex; gap: .75rem; flex-wrap: wrap; }
   .btns button { flex: 1 1 10rem; padding: .55rem 1rem; font-weight: 600; white-space: nowrap; }
   .banner { margin: 0; }
+  .hint { margin: 0; padding: .3rem .6rem; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-size: .85rem; }
+  .btns button { position: relative; overflow: hidden; }
+  .btns button.arming { opacity: .65; }
+  .arm { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: currentColor; opacity: .7; transform-origin: left; animation: arm var(--ms) linear forwards; }
+  @keyframes arm { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @media (prefers-reduced-motion: reduce) { .arm { animation: none; transform: scaleX(.5); } }
+  .newbadge { font-size: .75rem; font-weight: 600; padding: 0 .45rem; border-radius: 999px; background: var(--accent, #1f6feb); color: #fff; animation: newpulse 1.4s ease-in-out 3; }
+  button.fresh { outline: 2px solid var(--accent, #1f6feb); outline-offset: 1px; }
+  @keyframes newpulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+  @media (prefers-reduced-motion: reduce) { .newbadge { animation: none; } }
+  .sticky { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .05rem .6rem; align-items: center; padding: .3rem .6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); box-shadow: 0 2px 4px rgba(0, 0, 0, .12); min-width: 0; }
+  .sticky .who { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .sticky .cmd { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: .85rem; }
+  .sticky .badges { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; align-items: flex-end; gap: .15rem; }
+  .fitb, .sevb { font-size: .75rem; font-weight: 600; padding: 0 .4rem; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .fitb.match { color: var(--ok, #1a7f37); }
+  .fitb.partial, .sevb.warn { color: var(--warn); }
+  .fitb.mismatch, .sevb.high { color: var(--danger); }
+  .sevb.info { color: var(--muted); }
   h2 { margin: 0 0 .25rem; font-size: 1rem; }
   .part { padding: .15rem 0; overflow-wrap: anywhere; }
   .part + .part { border-top: 1px solid var(--border); }

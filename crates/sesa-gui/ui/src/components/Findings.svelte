@@ -6,11 +6,14 @@
   import type { PendingApproval, ReviewDetail } from '../lib/types';
   import {
     canDeepReview,
+    collapsedGroups,
     deepTitle,
     droppedNote,
     evidenceText,
+    expandedFindings,
     findingCode,
     findingMessage,
+    groupLabel,
     fitLabel,
     hasDetail,
     isReviewing,
@@ -33,6 +36,20 @@
     busy?: boolean;
   } = $props();
   const list = $derived(sortedFindings(pending?.findings));
+  // Collapsed by default: High findings stay expanded, the others are one line per severity.
+  let expanded = $state(false);
+  let shownFor: string | undefined;
+  $effect(() => {
+    const id = pending?.id;
+    if (id !== shownFor) {
+      shownFor = id;
+      expanded = false;
+    }
+  });
+  const total = $derived(list.length + (pending?.deep?.findings?.length ?? 0));
+  const collapsible = $derived(
+    [...list, ...(pending?.deep?.findings ?? [])].some((f) => f.severity !== 'high'),
+  );
   const detail = $derived(pending?.review);
   const deep = $derived(pending?.deep);
   const deepRunning = $derived(isReviewing(pending?.deep_state));
@@ -48,8 +65,9 @@
   {/if}
 {/snippet}
 
-{#snippet items(fs: ReturnType<typeof sortedFindings>)}
-  {#if fs.length > 0}
+{#snippet items(all: ReturnType<typeof sortedFindings>)}
+  {@const fs = expanded ? all : expandedFindings(all)}
+  {#if fs.length > 0 || (!expanded && collapsedGroups(all).length > 0)}
     <ul>
       {#each fs as f, i (i + f.code)}
         <li class={f.severity}>
@@ -62,6 +80,14 @@
           <span class="src muted">source: {sourceLabel(f.source)}</span>
         </li>
       {/each}
+      {#if !expanded}
+        {#each collapsedGroups(all) as g (g.severity)}
+          <li class="{g.severity} group" title={g.first}>
+            <span class="sev">{groupLabel(g.severity, g.count)}</span>
+            <span class="msg one">{g.first}</span>
+          </li>
+        {/each}
+      {/if}
     </ul>
   {/if}
 {/snippet}
@@ -76,6 +102,9 @@
     <h2>Review <span class="muted">(advisory, does not decide{#if detail?.model}; {proseText(detail.model, 80)}{/if})</span></h2>
     {#if detail}{@render prose(detail)}{/if}
     {@render items(list)}
+    {#if collapsible}
+      <p class="toggle"><button type="button" class="small" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? 'Collapse findings' : `Show all ${total} finding${total === 1 ? '' : 's'}`}</button></p>
+    {/if}
     {#if detail}{@render foot(detail)}{/if}
     {#if isReviewing(pending?.review_state)}
       <p class="running muted" role="status"><span class="dots" aria-hidden="true"></span>Local model is reviewing...</p>
@@ -98,7 +127,7 @@
 {/if}
 
 <style>
-  .findings { border: 1px solid var(--border, #d0d7de); border-radius: 6px; padding: .35rem .6rem; margin: 0 0 .5rem; min-width: 0; }
+  .findings { border: 1px solid var(--border, #d0d7de); border-radius: 6px; padding: .35rem .6rem; margin: 0; min-width: 0; }
   h2 { margin: 0 0 .2rem; font-size: .85rem; font-weight: 600; }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .2rem; }
   li { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) auto; gap: .5rem; align-items: baseline; font-size: .85rem; border-left: 3px solid transparent; padding-left: .4rem; }
@@ -113,6 +142,12 @@
   .evidence { display: block; margin-top: .1rem; padding: .05rem .3rem; font-size: .78rem; background: rgba(127, 127, 127, .12); border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .unverified { font-size: .72rem; margin-left: .3rem; }
   .narrower, .dropped { margin: .3rem 0 0; font-size: .82rem; overflow-wrap: anywhere; }
+  .toggle { margin: .3rem 0 0; }
+  li.group { grid-template-columns: 4.5rem minmax(0, 1fr); }
+  li.group .one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li.group.warn { border-left-color: var(--warn); }
+  li.group.warn .sev { color: var(--warn); }
+  li.group.info .sev { color: var(--muted); }
   .deepbtn { margin: .35rem 0 0; }
   .deep { margin-top: .5rem; padding-top: .35rem; border-top: 1px dashed var(--border, #d0d7de); }
   .running { margin: .25rem 0 0; font-size: .8rem; display: flex; align-items: center; gap: .4rem; }

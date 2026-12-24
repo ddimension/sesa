@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { globMatch, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
+import { defaultChoice, globMatch, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -54,5 +54,14 @@ describe('command patterns', () => {
       'ssh -i SHA256:A -p 2222 root@web10 df',
     ]) expect(globMatch(pat, other), other).toBe(false);
     expect(globMatch('ssh web1 *', 'ssh web10 x')).toBe(false);
+  });
+});
+
+describe('default choice', () => {
+  it('limits a request with a command to exactly that command', () => {
+    expect(defaultChoice('psql -c "select 1"')).toBe('exact');
+    expect(defaultChoice('  ')).toBe('any');
+    expect(defaultChoice(null)).toBe('any');
+    expect(defaultChoice(undefined)).toBe('any');
   });
 });

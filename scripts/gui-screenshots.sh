@@ -43,8 +43,8 @@ trap 'kill $SERVER 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/index.html" >/dev/null 2>&1 && break; sleep 0.1; done
 BASE="http://127.0.0.1:$PORT/index.html"
 
-PAGES=(approvals status inbox grants agents activity items servers settings)
-KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd sshremote pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem vault vaultremote workload workloadaccess container containerplain findings findingsrunning findingsfailed)
+PAGES=(approvals status inbox grants agents hosts activity items servers settings)
+KINDS=(access pairing reveal mismatch notcovered renew reprompt pick multi extend capture ssh sshsig sshfwd sshremote pickuri attach sendtext sendfile sendagent remote relaypair verify verifymany outscope notfound stale confirmuse confirmitem vault vaultremote workload workloadaccess container containerplain findings findingsrunning findingsfailed sshexec sshexecfindings)
 FAIL=0
 CHROME_UI_H="${CHROME_UI_H:-87}"
 # Throwaway Chrome profile + cache outside $HOME: headless Chrome otherwise leaves a
@@ -144,6 +144,12 @@ for theme in light dark; do
     done
     shot "dash-unified-status-hub-$size-$theme" "${size%x*}" "${size#*x}" "page=status&unified&scroll=hub&theme=$theme"
     shot "dash-unified-settings-hub-$size-$theme" "${size%x*}" "${size#*x}" "page=settings&unified&src=office-hub&theme=$theme"
+    # U6: hosts page (list, empty, search, details, rekey confirmation), approvals page bulk deny confirmation
+    shot "dash-hosts-empty-$size-$theme" "${size%x*}" "${size#*x}" "page=hosts&emptyhosts&theme=$theme"
+    shot "dash-hosts-search-$size-$theme" "${size%x*}" "${size#*x}" "page=hosts&search=web&theme=$theme"
+    shot "dash-hosts-detail-$size-$theme" "${size%x*}" "${size#*x}" "page=hosts&hostdetail&theme=$theme"
+    shot "dash-hosts-rekey-$size-$theme" "${size%x*}" "${size#*x}" "page=hosts&rekey&rekeydlg&theme=$theme"
+    shot "dash-approvals-bulkdeny-$size-$theme" "${size%x*}" "${size#*x}" "page=approvals&bulkdeny&theme=$theme"
     for st in input plan enroll done error; do
       shot "dash-hubs-attach-$st-$size-$theme" "${size%x*}" "${size#*x}" "page=hubs&attachhub=$st&theme=$theme"
     done

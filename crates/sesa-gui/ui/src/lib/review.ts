@@ -97,3 +97,50 @@ export function droppedNote(d: ReviewDetail | undefined | null): string | null {
   const n = d?.dropped ?? 0;
   return n > 0 ? `${n} model finding${n === 1 ? '' : 's'} dropped: the quoted text is not in the request` : null;
 }
+
+// --- compact presentation: sticky header, collapsed findings ------------------------------------
+
+/** Findings that stay expanded when the list is collapsed: severity High. */
+export function expandedFindings(f: ReviewFinding[] | undefined | null): ReviewFinding[] {
+  return sortedFindings(f).filter((x) => x.severity === 'high');
+}
+
+export interface SeverityGroup {
+  severity: ReviewSeverity;
+  count: number;
+  /** First message of the group (the one-line summary quotes it). */
+  first: string;
+}
+
+/** The findings below High, one group per severity (most severe first). */
+export function collapsedGroups(f: ReviewFinding[] | undefined | null): SeverityGroup[] {
+  const out: SeverityGroup[] = [];
+  for (const x of sortedFindings(f)) {
+    if (x.severity === 'high') continue;
+    const g = out.find((o) => o.severity === x.severity);
+    if (g) g.count += 1;
+    else out.push({ severity: x.severity, count: 1, first: findingMessage(x) });
+  }
+  return out;
+}
+
+/** `2 Warnings`, `1 Note`, `1 High`. */
+export function groupLabel(severity: ReviewSeverity, count: number): string {
+  const word = severity === 'high' ? 'High' : severity === 'warn' ? (count === 1 ? 'Warning' : 'Warnings') : count === 1 ? 'Note' : 'Notes';
+  return `${count} ${word}`;
+}
+
+export interface ReviewHeader {
+  fit: ReviewFit | null;
+  worst: ReviewSeverity | null;
+  count: number;
+}
+
+/** What the sticky header of a long request shows about its review; `null` without a review. */
+export function reviewHeader(p: Pick<PendingApproval, 'findings' | 'review' | 'deep'> | undefined | null): ReviewHeader | null {
+  if (!p) return null;
+  const fit = p.deep?.fit ?? p.review?.fit ?? null;
+  const count = p.findings?.length ?? 0;
+  if (!fit && count === 0) return null;
+  return { fit, worst: worstSeverity(p.findings), count };
+}

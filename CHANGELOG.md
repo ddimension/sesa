@@ -2,7 +2,21 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.16] - 2026-12-24
+
+### Added
+- U5 approval window usability: a sticky summary (agent, item, command, review fit badge, highest severity) stays visible while a review scrolls; review findings are collapsed by default (High stays expanded, others one line per severity, *Show all* toggle); the Approve button says what it grants (`Approve for 1 hour · this command`); long reasons are clamped to 3 lines with *more*; the shown request is pinned and new requests only raise the counter (`N new` badge); GUI mock kinds `sshexec` and `sshexecfindings`.
+- U6 dashboard lists: the Approvals page shows the command, a risk badge (High risk / Warning), a fit badge (Partly fits / Does not fit), the reason on one line and the age, and offers multi-select with **Deny selected…** and **Deny all from this agent…** (confirmation naming the count; no bulk approve). The Hosts page has a search box, an OS column, relative last-used, ellipsis + tooltips in every cell and a **Grants** button in the host details that opens the Grants page filtered to the host; the screenshot harness covers the Hosts page, bulk deny and the approval kinds `sshexec` / `sshexecfindings`.
+
+### Changed
+- U6: Inbox shows Purpose in its own wider column and Created relative (`2 h ago`, exact time in the tooltip); **Discard** is subdued (red only in the confirmation dialog), as is **Forget** on the Hosts page; **Rekey** moved into the host details dialog.
+- Approval window reading order is request, review, options, buttons; the footer follows the content without a gap.
+- Requests that carry a command preselect *Allowed commands* = exactly that command (GUI and `sesa approve`); ssh/scp keep "This host" when the approval is remembered; requests without a command keep "Any command".
+- The approval window's page is reloaded when it is hidden instead of when it is shown again.
+
+### Fixed
+- Approval window sometimes reacted late: the window waited for the full dashboard load (audit, inbox, version, config of all sources, including hubs over ssh) before it showed anything, `approval_context` listed the items of all accounts and ran its three calls one after the other (for hub requests over the forwarded socket), Approve stayed disabled without telling why (the guards of 0.5 s / 1 s / 1.5 s were silent), and a request arriving first replaced the one being read. The window now starts with a light store, the context is scoped and concurrent, the guards are visible ("arming" bar, hint on a blocked click), and the shown request is pinned.
+- U7: the Status page and `sesa status` no longer show "Last sync error … Connection reset by peer" permanently. The error is cleared by the next successful full sync, item refresh, revision check or websocket connect; a reset of an established websocket session no longer sets the sync error (only the live-updates `hub_error`) and is not shown as a warning until it fails twice in a row. The resolved error stays as muted history for one hour ("Recovered HH:MM after: …"; additive `recovered_error`/`recovered_at` in the status report).
 
 ## [0.2.15] - 2026-12-23
 

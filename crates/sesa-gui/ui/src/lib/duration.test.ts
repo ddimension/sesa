@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DURATIONS, HELPER_DURATION, approveEnabled, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from './duration';
+import { DURATIONS, HELPER_DURATION, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from './duration';
 
 describe('durations', () => {
   it('offers the documented choices, unlimited last', () => {
@@ -25,9 +25,5 @@ describe('durations', () => {
     expect(formatSecs(5400)).toBe('90m');
     expect(formatSecs(90)).toBe('90s');
     expect(formatSecs(86400)).toBe('1d');
-  });
-  it('debounces the approve button for one second', () => {
-    expect(approveEnabled(1000, 1999)).toBe(false);
-    expect(approveEnabled(1000, 2000)).toBe(true);
   });
 });

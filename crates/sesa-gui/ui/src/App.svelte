@@ -15,7 +15,7 @@
     try {
       const a = await getApi();
       const s = new Store(a);
-      await s.start();
+      await s.start({ light: view === 'approval' });
       api = a;
       store = s;
     } catch (e) {

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   badgeText,
+  collapsedGroups,
+  expandedFindings,
+  groupLabel,
+  reviewHeader,
   canDeepReview,
   deepTitle,
   droppedNote,
@@ -111,5 +115,27 @@ describe('specific model review (R3)', () => {
     expect(canDeepReview({ deep_available: true })).toBe(true);
     expect(canDeepReview({ deep_available: true, deep_state: 'done' })).toBe(true);
     expect(canDeepReview({ deep_available: true, deep_state: 'running' })).toBe(false);
+  });
+});
+
+describe('compact review', () => {
+  const list = [f('info', 'a', 'note one'), f('high', 'b'), f('warn', 'c', 'warn one'), f('warn', 'd', 'warn two')];
+  it('keeps only High findings expanded', () => {
+    expect(expandedFindings(list).map((x) => x.code)).toEqual(['b']);
+  });
+  it('summarises the others by severity', () => {
+    expect(collapsedGroups(list)).toEqual([
+      { severity: 'warn', count: 2, first: 'warn one' },
+      { severity: 'info', count: 1, first: 'note one' },
+    ]);
+    expect(groupLabel('warn', 2)).toBe('2 Warnings');
+    expect(groupLabel('info', 1)).toBe('1 Note');
+    expect(groupLabel('high', 1)).toBe('1 High');
+  });
+  it('builds the header from fit and worst severity (the deep review wins)', () => {
+    expect(reviewHeader({ findings: list, review: { fit: 'partial' } as never, deep: undefined })).toEqual({ fit: 'partial', worst: 'high', count: 4 });
+    expect(reviewHeader({ findings: [], review: { fit: 'partial' } as never, deep: { fit: 'mismatch' } as never })?.fit).toBe('mismatch');
+    expect(reviewHeader({ findings: [], review: undefined, deep: undefined })).toBeNull();
+    expect(reviewHeader(undefined)).toBeNull();
   });
 });

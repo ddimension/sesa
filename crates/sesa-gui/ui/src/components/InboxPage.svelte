@@ -7,7 +7,7 @@
   import { ALL, bySource, gather, multiSource, pillLabel } from '../lib/sources';
   import SourceFilter from './SourceFilter.svelte';
   import SourcePill from './SourcePill.svelte';
-  import { clean, ts } from '../lib/format';
+  import { clean, relativeTime, ts } from '../lib/format';
   import {
     NO_FILTERS,
     applyFilters,
@@ -112,6 +112,10 @@
     const [t] = (e.secret.created ?? '').split(' by ');
     return t ? ts(t) : '';
   }
+  function createdAgo(e: InboxEntry): string {
+    const [t] = (e.secret.created ?? '').split(' by ');
+    return t ? relativeTime(t) : '';
+  }
   async function done(notes: string[] = []) {
     placing = null;
     if (notes.length > 0) notice = notes.join('\n');
@@ -206,9 +210,9 @@
   </div>
   {#if notice}<p class="banner warn" role="status"><span class="lines">{notice}</span> <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
   <div class="scroll">
-    <table class="data fixed" use:resizableColumns={'inbox'} style="min-width: {showSource ? 71 : 64}rem">
+    <table class="data fixed" use:resizableColumns={'inbox'} style="min-width: {showSource ? 72 : 65}rem">
       <colgroup>
-        <col style="width: 2.25rem" />{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 11rem" /><col /><col style="width: 15rem" /><col style="width: 9.5rem" /><col style="width: 9.5rem" /><col style="width: 11.5rem" />
+        <col style="width: 2.25rem" />{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 9rem" /><col /><col style="width: 13rem" /><col style="width: 8rem" /><col style="width: 6.5rem" /><col style="width: 11.5rem" />
       </colgroup>
       <thead>
         <tr>
@@ -237,7 +241,7 @@
                 <td class="sel" onclick={(ev) => ev.stopPropagation()}><input type="checkbox" aria-label="Select {clean(entryName(e))}" checked={selected.has(e.secret.secret_id)} onchange={() => (selected = toggleId(selected, e.secret.secret_id))} /></td>
                 {#if showSource}<td><SourcePill source={srcOf(e)} />{#if alsoOf(e).length}<div class="muted" title="The same entry is also listed by {alsoOf(e).map(pillLabel).join(', ')}">+{alsoOf(e).map(pillLabel).join(', ')}</div>{/if}</td>{/if}
                 <td class="cut"><div title={clean(e.agent_name)}>{clean(e.agent_name)}</div>{#if project(e) && !grouped}<div class="mono muted" title={clean(project(e))}>{clean(project(e))}</div>{/if}</td>
-                <td><div class="clamp2" title={clean(e.secret.purpose)}>{clean(e.secret.purpose) || '-'}</div></td>
+                <td class="purpose"><div class="clamp3" title={clean(e.secret.purpose)}>{clean(e.secret.purpose) || '-'}</div></td>
                 <td class="cut">
                   <div><span class="pill {e.kind === 'new' ? 'ok' : 'warn'}">{e.kind === 'new' ? 'new item' : 'existing item'}</span></div>
                   <div title={clean(e.kind === 'new' ? e.proposal?.name : e.target)}>{clean(e.kind === 'new' ? (e.proposal?.name ?? e.secret.item_name) : (e.target ?? ''))}</div>
@@ -245,10 +249,10 @@
                   {#if attachmentInfo(e)}<div class="muted">{attachmentInfo(e)}</div>{/if}
                 </td>
                 <td><span class="pill {o.tone}" title={o.hint}>{o.label}</span>{#if o.tone === 'warn'}<div class="warnText" title={o.hint}>was in model context</div>{/if}</td>
-                <td class="cut" title={created(e)}>{created(e)}</td>
+                <td class="cut" title={created(e)}>{createdAgo(e)}</td>
                 <td class="act">
                   <button class="small primary" onclick={(ev) => { ev.stopPropagation(); placing = e.secret.secret_id; }}>Review…</button>
-                  <button class="small danger" onclick={(ev) => { ev.stopPropagation(); toDiscard = e; }}>Discard</button>
+                  <button class="small subtle" onclick={(ev) => { ev.stopPropagation(); toDiscard = e; }}>Discard…</button>
                 </td>
               </tr>
             {/each}
@@ -291,6 +295,7 @@
   .lines { white-space: pre-line; }
   tr.clickable { cursor: pointer; }
   tr.clickable:hover td { background: var(--bg); }
+  .clamp3 { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .warnText { color: var(--warn); font-size: .8rem; }
   .empty p { margin: .3rem 0 0; }
   .toolbar input[type='search'] { max-width: 18rem; }

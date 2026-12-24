@@ -54,6 +54,8 @@ impl Inner {
                 hub_failures: info.hub_failures,
                 hub_error: info.hub_error,
                 poll_interval_secs: info.poll_interval_secs,
+                recovered_error: info.recovered_error,
+                recovered_at: info.recovered_at,
             });
         }
 

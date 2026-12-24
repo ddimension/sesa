@@ -49,8 +49,3 @@ export function formatSecs(secs: number): string {
   }
   return `${secs}s`;
 }
-
-/** Whether the Approve button may be enabled (1 s debounce against type-ahead). */
-export function approveEnabled(shownAtMs: number, nowMs: number, debounceMs = 1000): boolean {
-  return nowMs - shownAtMs >= debounceMs;
-}

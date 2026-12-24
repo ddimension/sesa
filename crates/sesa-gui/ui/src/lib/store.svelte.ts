@@ -39,6 +39,8 @@ export class Store {
   private selfTimer: ReturnType<typeof setInterval> | undefined;
   private unlockTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubs: Unsubscribe[] = [];
+  /** The approval window needs only the queues and the hub list: no audit, inbox, version or settings (and no hub round trips for them). */
+  private light = false;
 
   constructor(private api: Api) {}
 
@@ -97,12 +99,13 @@ export class Store {
       this.handleEvent(ev.event, ev.hub);
       return;
     }
+    if (this.light && ev.type !== 'hub_state') return;
     if (ev.type === 'audit') this.audit = [{ ...ev.event, source }, ...this.audit].slice(0, AUDIT_KEEP * this.sources.length);
     if (ev.type === 'inbox_changed') void this.loadInbox();
     if (ev.type === 'hub_state') {
       const t = ev.target;
       this.hubs = this.hubs.some((h) => h.name === t.name) ? this.hubs.map((h) => (h.name === t.name ? t : h)) : [...this.hubs, t];
-      if (t.state === 'attached') {
+      if (t.state === 'attached' && !this.light) {
         void this.loadAudit();
         void this.loadInbox();
         void this.loadHubConfigPending(t.name);
@@ -123,21 +126,31 @@ export class Store {
     }
   }
 
-  async start(): Promise<void> {
+  /**
+   * Subscribes to the daemon and loads the queues. With `light` (approval window) the window can
+   * show the local queue as soon as it is known: the hub list and everything else of the dashboard
+   * is neither awaited nor loaded.
+   */
+  async start(opts: { light?: boolean } = {}): Promise<void> {
+    this.light = opts.light === true;
     this.unsubs.push(
       await this.api.onConnection((c) => {
         this.conn = c;
-        if (c.state === 'connected') void this.loadAll();
+        if (c.state === 'connected') void (this.light ? this.loadHubs() : this.loadAll());
       }),
       await this.api.onPending((l) => (this.pending = l)),
       await this.api.onHubPending((m) => (this.hubPending = m)),
       await this.api.onEvent((ev) => this.handleEvent(ev)),
     );
-    void this.loadSelf();
-    this.selfTimer = setInterval(() => void this.loadSelf(), 60_000);
+    if (!this.light) {
+      void this.loadSelf();
+      this.selfTimer = setInterval(() => void this.loadSelf(), 60_000);
+    }
     this.conn = await this.api.connection();
     this.pending = await this.api.listPending();
-    if (this.conn.state === 'connected') await this.loadAll();
+    if (this.conn.state !== 'connected') return;
+    if (this.light) void this.loadHubs();
+    else await this.loadAll();
   }
 
   /** Everything the shell shows, for this computer and the attached hubs (the hubs first: they define the sources). */

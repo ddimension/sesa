@@ -62,6 +62,11 @@ export function patternSuggestions(
   return out;
 }
 
+/** Preselected choice: a request that carries a command is limited to exactly that command. */
+export function defaultChoice(command: string | null | undefined): PatternChoice {
+  return (command ?? '').trim() ? 'exact' : 'any';
+}
+
 /** The pattern to send for a choice; `undefined` = any command. */
 export function resolvePattern(
   choice: PatternChoice,

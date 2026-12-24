@@ -231,6 +231,8 @@ export interface Api {
   /** The request the window was asked to show (taken once). */
   approvalFocus(): Promise<ApprovalFocus | null>;
   onApprovalFocus(cb: (f: ApprovalFocus) => void): Promise<Unsubscribe>;
+  /** The (reused) approval window was just shown again: the page re-arms its input guard. */
+  onApprovalShown(cb: () => void): Promise<Unsubscribe>;
   onEvent(cb: (ev: DaemonEvent) => void): Promise<Unsubscribe>;
   onPending(cb: (list: PendingApproval[]) => void): Promise<Unsubscribe>;
   onLogin(cb: (e: LoginEvent) => void): Promise<Unsubscribe>;

@@ -108,11 +108,35 @@ export function notificationsLabel(n: NotificationsState): string {
  * (`live`) or unknown: `Live updates unavailable (websocket: HTTP error: 502 Bad Gateway),
  * polling every 5 min`.
  */
-export function syncModeNote(a: Pick<StatusAccount, 'status' | 'sync_mode' | 'hub_error' | 'poll_interval_secs'>): string | null {
+export function syncModeNote(a: Pick<StatusAccount, 'status' | 'sync_mode' | 'hub_error' | 'poll_interval_secs'> & { hub_failures?: number }): string | null {
   if (a.status !== 'unlocked' || a.sync_mode !== 'polling') return null;
+  if (isTransientHub(a)) return null;
   const why = a.hub_error ? ` (${a.hub_error})` : '';
   const every = a.poll_interval_secs ? `, polling every ${durationLabel(a.poll_interval_secs)}` : ', polling';
   return `Live updates unavailable${why}${every}`;
+}
+
+/**
+ * A websocket reset that has not failed twice in a row is a transient reconnect, not a problem
+ * (older daemons do not report `hub_failures`: never transient there).
+ */
+export function isTransientHub(a: { hub_failures?: number }): boolean {
+  return a.hub_failures !== undefined && a.hub_failures < 2;
+}
+
+/** How long a resolved error is shown as history. */
+export const RECOVERED_SHOW_MS = 3600_000;
+
+/** `Recovered 14:02 after: <error>` while the history is fresh and no current error exists, else null. */
+export function recoveredNote(
+  a: { last_error: string | null; recovered_error?: string | null; recovered_at?: string | null },
+  nowMs: number,
+): string | null {
+  if (a.last_error || !a.recovered_error || !a.recovered_at) return null;
+  const t = new Date(a.recovered_at).getTime();
+  if (Number.isNaN(t) || nowMs - t > RECOVERED_SHOW_MS) return null;
+  const hhmm = new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `Recovered ${hhmm} after: ${a.recovered_error}`;
 }
 
 /** `3 full syncs, 17 item refreshes, 2 server errors`; null when the daemon reports no counters. */
@@ -123,8 +147,9 @@ export function syncCounters(a: Pick<StatusAccount, 'full_syncs' | 'item_refresh
 }
 
 /** Pill class of the notifications state: only an unlocked account should be connected. */
-export function notificationsClass(a: Pick<StatusAccount, 'notifications' | 'status'>): 'ok' | 'warn' | '' {
+export function notificationsClass(a: Pick<StatusAccount, 'notifications' | 'status'> & { hub_failures?: number }): 'ok' | 'warn' | '' {
   if (a.status !== 'unlocked') return '';
+  if (a.notifications === 'reconnecting' && isTransientHub(a)) return '';
   return a.notifications === 'connected' ? 'ok' : 'warn';
 }
 

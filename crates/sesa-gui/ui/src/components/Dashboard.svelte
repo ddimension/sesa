@@ -46,6 +46,12 @@
     if (page === 'settings' && id !== 'settings' && store.settingsDirty) leaveTo = id;
     else page = id;
   }
+  // Search text the Grants page opens with (set by "Grants" of a host on the Hosts page).
+  let grantsQuery = $state('');
+  function openGrants(query: string) {
+    grantsQuery = query;
+    go('grants');
+  }
   function openActivity(filter: string | null) {
     activityFilter = filter;
     go('activity');
@@ -184,11 +190,11 @@
     {:else if page === 'activity'}
       <ActivityPage {store} filter={activityFilter} onClear={() => (activityFilter = null)} />
     {:else if page === 'grants'}
-      <GrantsPage {api} {store} />
+      <GrantsPage {api} {store} initialQuery={grantsQuery} />
     {:else if page === 'agents'}
       <AgentsPage {api} {store} />
     {:else if page === 'hosts'}
-      <HostsPage {api} {store} />
+      <HostsPage {api} {store} onGrants={openGrants} />
     {:else if page === 'items'}
       <ItemsPage {api} {store} />
     {:else if page === 'servers'}

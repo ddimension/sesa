@@ -67,12 +67,14 @@ pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
 pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(APPROVAL) {
         if !w.is_visible().unwrap_or(true) {
-            // Reused window: reload the page so that no state of the previous request is left.
+            // Reused window: its page was already reset when it was hidden (`hide_approval`).
             hold_approval(false);
-            let _ = w.eval("window.location.reload()");
         }
         let _ = w.unminimize();
         let _ = w.show();
+        // The page arms its input guard (keys and clicks ignored for a moment) on this event:
+        // the page was loaded while hidden, so its own start-up guard is long over.
+        let _ = app.emit_to(APPROVAL, "sesa://approval_shown", ());
         if take_focus {
             let _ = w.set_focus();
         } else {
@@ -95,7 +97,7 @@ pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     w.on_window_event(move |e| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
-            let _ = hidden.hide();
+            hide_approval(&hidden);
         }
     });
     let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
@@ -108,8 +110,16 @@ pub fn close_approval(app: &AppHandle) {
         return;
     }
     if let Some(w) = app.get_webview_window(APPROVAL) {
-        let _ = w.hide();
+        hide_approval(&w);
     }
+}
+
+/// Hides the approval window and reloads its page right away, so that no state of the previous
+/// request is left and the next request finds a ready page (the reload used to happen when the
+/// window was shown again, which made it appear blank while the store of all sources loaded).
+fn hide_approval(w: &tauri::WebviewWindow) {
+    let _ = w.hide();
+    let _ = w.eval("window.location.reload()");
 }
 
 #[cfg(test)]

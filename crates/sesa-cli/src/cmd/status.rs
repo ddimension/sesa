@@ -48,6 +48,24 @@ pub fn duration_label(secs: u64) -> String {
 }
 
 /// How long ago `t` was, relative to `now` (`3 min ago`); `never` for `None`.
+/// How long a resolved error is still shown as history.
+const RECOVERED_SHOW_SECS: i64 = 3600;
+
+/// `recovered 14:02 (5 min ago) after (alice): <error>` while the history is fresh; nothing
+/// while the account has a current error again or the history is older than an hour.
+fn recovered_line(a: &sesa_client::proto::AccountReport, now: DateTime<Utc>) -> Option<String> {
+    let (err, at) = (a.recovered_error.as_deref()?, a.recovered_at?);
+    if a.last_error.is_some() || (now - at).num_seconds() > RECOVERED_SHOW_SECS {
+        return None;
+    }
+    Some(format!(
+        "recovered {} ({}) after ({}): {err}",
+        at.with_timezone(&chrono::Local).format("%H:%M"),
+        ago(Some(at), now),
+        a.account
+    ))
+}
+
 pub fn ago(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     match t {
         None => "never".to_owned(),
@@ -175,6 +193,11 @@ pub fn render(r: &StatusReport) -> String {
             a.account,
             a.last_error.as_deref().unwrap_or("")
         );
+    }
+    for a in &r.accounts {
+        if let Some(line) = recovered_line(a, now) {
+            let _ = writeln!(o, "  {line}");
+        }
     }
 
     for a in r
@@ -481,6 +504,8 @@ mod tests {
                 hub_failures: 4,
                 hub_error: Some("websocket: HTTP error: 502 Bad Gateway".into()),
                 poll_interval_secs: Some(300),
+                recovered_error: None,
+                recovered_at: None,
             }],
             relays: vec![RelayReport {
                 id: AgentId::new(),
@@ -536,6 +561,20 @@ mod tests {
                 inbox: 4,
             },
         }
+    }
+
+    #[test]
+    fn recovered_error_is_history_and_expires() {
+        let mut r = fixture();
+        let a = &mut r.accounts[0];
+        a.last_error = None;
+        a.recovered_error = Some("network error: websocket: Connection reset".into());
+        a.recovered_at = Some(t(7000));
+        let line = recovered_line(a, t(7300)).unwrap();
+        assert!(line.contains("after (alice): network error: websocket: Connection reset"));
+        assert!(recovered_line(a, t(7000 + 3601)).is_none());
+        a.last_error = Some("again".into());
+        assert!(recovered_line(a, t(7300)).is_none());
     }
 
     #[test]

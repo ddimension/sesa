@@ -19,11 +19,12 @@
   import GrantEditDialog from './GrantEditDialog.svelte';
   import SendsSection from './SendsSection.svelte';
 
-  let { api, store }: { api: Api; store: Store } = $props();
+  let { api, store, initialQuery = '' }: { api: Api; store: Store; initialQuery?: string } = $props();
 
   let rows = $state<ReturnType<typeof grantRows>>([]);
   let mirrorOn = $state<boolean | null>(null);
-  let query = $state('');
+  // svelte-ignore state_referenced_locally
+  let query = $state(initialQuery);
   let onlyActive = $state(true);
   let error = $state<string | null>(null);
   let toRevoke = $state<Grant | null>(null);

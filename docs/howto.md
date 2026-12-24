@@ -221,7 +221,7 @@ The MCP server hands the agent a fixed set of rules (never print or store values
 
 ### The approval window
 
-Every request opens the approval window (GUI) or shows up in `sesa approve`: agent, caller process chain, directory, host (`remote:` marker for relays), item, requested fields (names only), command, reason and why the prompt appears. **Nothing is denied by accident** (GUI: only Esc or a click on Deny denies, the window never takes the keyboard focus and ignores keys for 1.5 s after it appears; CLI: Enter/Esc deny); Approve is enabled one second after the window appears. An unanswered request is denied after `[policy] approval_timeout_secs`.
+Every request opens the approval window (GUI) or shows up in `sesa approve`: agent, caller process chain, directory, host (`remote:` marker for relays), item, requested fields (names only), command, reason and why the prompt appears. **Nothing is denied by accident** (GUI: only Esc or a click on Deny denies, the window never takes the keyboard focus and ignores keys for 1.5 s after it appears; CLI: Enter/Esc deny); Approve and Deny are dimmed with a thin progress bar for the first second (Deny: half a second) and a blocked click says so; the Approve button names what it grants (`Approve for 1 hour · this command`), and a request with a command is limited to exactly that command unless you choose another pattern. An unanswered request is denied after `[policy] approval_timeout_secs`.
 
 Decisions you can make while approving:
 

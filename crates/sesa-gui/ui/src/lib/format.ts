@@ -69,3 +69,17 @@ export function formatSize(bytes: number): string {
   }
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[u]}`;
 }
+
+/** Compact age (`just now`, `5 min ago`, `2 h ago`, `3 d ago`); older than 30 days or unparsable: the full timestamp. */
+export function relativeTime(iso: string, now: number = Date.now()): string {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return iso;
+  const s = Math.floor((now - t) / 1000);
+  if (s < 45) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(s / 3600);
+  if (h < 24) return `${h} h ago`;
+  const d = Math.round(s / 86400);
+  return d <= 30 ? `${d} d ago` : ts(iso);
+}

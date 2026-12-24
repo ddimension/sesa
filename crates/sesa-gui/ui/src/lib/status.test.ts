@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './types';
-import { agoLabel, auditClasses, durationLabel, matchesFilter, notificationsClass, sum, syncCounters, syncModeNote, token, trustLabel } from './status';
+import { agoLabel, auditClasses, durationLabel, matchesFilter, notificationsClass, recoveredNote, sum, syncCounters, syncModeNote, token, trustLabel } from './status';
 
 const ev = (kind: AuditEvent['kind'], detail: string | null): AuditEvent => ({ timestamp: '2026-12-10T09:00:00Z', kind, agent_id: null, grant_id: null, item: null, caller: null, detail });
 
@@ -62,6 +62,21 @@ describe('status helpers', () => {
     expect(syncModeNote({ ...polling, sync_mode: 'live' as const })).toBeNull();
     expect(syncModeNote({ ...polling, status: 'locked' })).toBeNull();
     expect(syncModeNote({ status: 'unlocked' })).toBeNull();
+  });
+
+  it('hides transient websocket resets and shows recovered errors as history', () => {
+    const polling = { status: 'unlocked', sync_mode: 'polling' as const, hub_error: 'websocket: reset', poll_interval_secs: 300 };
+    expect(syncModeNote({ ...polling, hub_failures: 1 })).toBeNull();
+    expect(syncModeNote({ ...polling, hub_failures: 2 })).toContain('Live updates unavailable');
+    expect(notificationsClass({ notifications: 'reconnecting', status: 'unlocked', hub_failures: 1 })).toBe('');
+    expect(notificationsClass({ notifications: 'reconnecting', status: 'unlocked', hub_failures: 3 })).toBe('warn');
+    const at = '2026-12-10T09:00:00Z';
+    const base = Date.parse(at);
+    const a = { last_error: null, recovered_error: 'network error: reset', recovered_at: at };
+    expect(recoveredNote(a, base + 60_000)).toMatch(/^Recovered \d\d?[:.]\d\d.* after: network error: reset$/);
+    expect(recoveredNote(a, base + 2 * 3600_000)).toBeNull();
+    expect(recoveredNote({ ...a, last_error: 'again' }, base + 60_000)).toBeNull();
+    expect(recoveredNote({ last_error: null }, base)).toBeNull();
   });
 
   it('formats the sync counters', () => {

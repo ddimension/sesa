@@ -50,6 +50,47 @@ pub fn list_pending(core: Ctx, source: Option<String>) -> Res<Vec<PendingApprova
     Ok(core.pending_of(&Source::parse(source.as_deref())?))
 }
 
+/// Policy default of the renew interval of the daemon that owns the request. A hub's value
+/// comes from its settings (one call over the forwarded socket) and is remembered per hub for
+/// the GUI session.
+async fn default_renew(core: &Core, client: &sesa_client::Client, src: &Source) -> u64 {
+    static HUB_RENEW: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    > = std::sync::LazyLock::new(Default::default);
+    match src {
+        Source::Local => core
+            .paths
+            .config
+            .as_ref()
+            .map_or(3600, |c| c.policy.default_renew_secs),
+        Source::Hub(h) => {
+            let cached = HUB_RENEW
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(h)
+                .copied();
+            if let Some(v) = cached {
+                return v;
+            }
+            match client
+                .settings_get()
+                .await
+                .ok()
+                .and_then(|v| v.values.get("policy.default_renew_secs")?.as_u64())
+            {
+                Some(v) => {
+                    HUB_RENEW
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(h.clone(), v);
+                    v
+                }
+                None => 3600,
+            }
+        }
+    }
+}
+
 /// Everything the approval window needs besides the request itself.
 #[derive(Debug, Serialize)]
 pub struct ApprovalContext {
@@ -76,24 +117,12 @@ pub async fn approval_context(
         .pending_in(source.as_deref(), request_id)
         .ok_or("request is no longer pending")?;
     let client = core.client_for(source.as_deref()).await?;
-    // The policy default of the daemon that owns the request (a hub's comes from its settings).
-    let default_renew = match Source::parse(source.as_deref())? {
-        Source::Local => core
-            .paths
-            .config
-            .as_ref()
-            .map_or(3600, |c| c.policy.default_renew_secs),
-        Source::Hub(_) => client
-            .settings_get()
-            .await
-            .ok()
-            .and_then(|v| v.values.get("policy.default_renew_secs")?.as_u64())
-            .unwrap_or(3600),
-    };
+    let src = Source::parse(source.as_deref())?;
     let PendingKind::Access {
         agent_id,
         item_display,
         mapping,
+        item: item_ref,
         ..
     } = &p.kind
     else {
@@ -102,15 +131,20 @@ pub async fn approval_context(
             selectors: vec![],
             requested: vec![],
             suggested: vec![],
-            renew_secs: default_renew,
+            renew_secs: default_renew(&core, &client, &src).await,
             reprompt: false,
         });
     };
-    let items = client.list_items(None).await.unwrap_or_default();
+    // One round trip of latency instead of three in a row (a hub's calls travel over an ssh
+    // forwarded socket), and only the account of the request instead of every account.
+    let (items, agents, default_renew) = tokio::join!(
+        client.list_items(item_ref.account.clone()),
+        client.list_agents(),
+        default_renew(&core, &client, &src),
+    );
+    let items = items.unwrap_or_default();
     let item = find_item(&items, &p).cloned();
-    let renew_secs = client
-        .list_agents()
-        .await
+    let renew_secs = agents
         .ok()
         .and_then(|a| a.into_iter().find(|x| x.id == *agent_id))
         .map_or(default_renew, |a| a.renew_interval_secs);
@@ -127,6 +161,14 @@ pub async fn approval_context(
         selectors,
         renew_secs,
     })
+}
+
+/// The account an access request names (to list only that account's items).
+fn item_account(p: &PendingApproval) -> Option<AccountId> {
+    match &p.kind {
+        PendingKind::Access { item, .. } => item.account.clone(),
+        _ => None,
+    }
 }
 
 /// Sends the decision. Re-validates everything the frontend claims (unlimited and reveal
@@ -173,7 +215,7 @@ pub async fn decide(
                 return Err("reveal requests need an explicit confirmation".into());
             }
             let client = core.client_for(source.as_deref()).await?;
-            let items = client.list_items(None).await.unwrap_or_default();
+            let items = client.list_items(item_account(p)).await.unwrap_or_default();
             params.note = check_reprompt(find_item(&items, p), input.reprompt_name.as_deref())?;
         } else if matches!(
             &p.kind,

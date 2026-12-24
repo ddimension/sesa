@@ -592,6 +592,12 @@ pub struct AccountReport {
     /// Poll interval in seconds while the hub is down.
     #[serde(default)]
     pub poll_interval_secs: Option<u64>,
+    /// An error that has been resolved since (history, not a current problem; additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_error: Option<String>,
+    /// When `recovered_error` was resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_at: Option<DateTime<Utc>>,
 }
 
 /// A paired relay (remote host) in the status report.

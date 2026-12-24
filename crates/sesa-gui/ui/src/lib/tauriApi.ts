@@ -131,6 +131,7 @@ export class TauriApi implements Api {
     this.l<void>('open_approval', { focusSource: focus?.source ?? null, focusId: focus?.request_id ?? null });
   approvalFocus = () => this.p<ApprovalFocus | null>('approval_focus');
   onApprovalFocus = (cb: (f: ApprovalFocus) => void) => on<ApprovalFocus>('sesa://approval_focus', cb);
+  onApprovalShown = (cb: () => void) => on<null>('sesa://approval_shown', () => cb());
   onEvent = (cb: (ev: DaemonEvent) => void) => on<DaemonEvent>('sesa://event', cb);
   onPending = (cb: (l: PendingApproval[]) => void) => on<PendingApproval[]>('sesa://pending', cb);
   onLogin = (cb: (e: LoginEvent) => void) => on<LoginEvent>('sesa://login', cb);

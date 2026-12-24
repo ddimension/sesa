@@ -1362,15 +1362,36 @@ pub fn pattern_suggestions(command: &str) -> Vec<String> {
     v
 }
 
+/// Preselected command pattern: a request that carries a command is limited to exactly that
+/// command (the GUI does the same); without a command, or for ssh signatures, any command.
+fn default_command_pattern(p: &PendingApproval) -> Option<String> {
+    match &p.kind {
+        PendingKind::Access {
+            command, ssh: None, ..
+        }
+        | PendingKind::PickItem { command, .. }
+        | PendingKind::Multi { command, .. } => command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
 fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Res<Option<String>> {
     let mut items = vec![first.to_owned()];
     let sugg = command.map(pattern_suggestions).unwrap_or_default();
     items.extend(sugg.iter().cloned());
     items.push("custom glob...".to_owned());
+    // The current pattern is preselected when it is one of the suggestions.
+    let default = current
+        .and_then(|c| sugg.iter().position(|s| s == c))
+        .map_or(0, |i| i + 1);
     let i = Select::new()
         .with_prompt("Allow only commands matching")
         .items(&items)
-        .default(0)
+        .default(default)
         .interact()?;
     if i == 0 {
         Ok(None)
@@ -1438,7 +1459,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         renew,
         mapping: None,
         output: OutputMode::Masked,
-        command_pattern: None,
+        command_pattern: default_command_pattern(&p),
         // A command that the handle's grant does not cover: offer to extend that very grant.
         extend: match &p.kind {
             PendingKind::Access {
@@ -2649,6 +2670,22 @@ mod tests {
         let s = render_request(&p, &st, None);
         assert!(s.contains("renew lease") && !s.contains("[t] duration"));
         assert!(s.contains("15m"));
+    }
+
+    #[test]
+    fn command_pattern_defaults_to_exactly_the_command() {
+        let mut p = pending("r");
+        if let PendingKind::Access { command, .. } = &mut p.kind {
+            *command = Some(" psql -c 'select 1' ".into());
+        }
+        assert_eq!(
+            default_command_pattern(&p).as_deref(),
+            Some("psql -c 'select 1'")
+        );
+        if let PendingKind::Access { command, .. } = &mut p.kind {
+            *command = None;
+        }
+        assert_eq!(default_command_pattern(&p), None);
     }
 
     #[test]

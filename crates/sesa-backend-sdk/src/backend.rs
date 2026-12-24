@@ -603,7 +603,10 @@ impl Inner {
             .as_i64()
             .or_else(|| v.as_f64().map(|f| f as i64))
             .ok_or_else(|| internal("revision date: not a number"))?;
-        self.set_sync_state(|s| s.last_revision_check = Some(chrono::Utc::now()));
+        self.set_sync_state(|s| {
+            s.last_revision_check = Some(chrono::Utc::now());
+            s.resolve_sync_error();
+        });
         Ok(rev)
     }
 
@@ -931,7 +934,7 @@ impl Inner {
         *self.cache.write().map_err(|_| internal("poisoned"))? = Cache { items, ctx };
         self.set_sync_state(|s| {
             s.last_sync = Some(chrono::Utc::now());
-            s.last_error = None;
+            s.resolve_sync_error();
             s.full_syncs += 1;
         });
         self.ctl.note_synced(rev);
@@ -984,7 +987,10 @@ impl Inner {
                     .map_err(|_| internal("poisoned"))?
                     .items
                     .insert(id, item);
-                self.set_sync_state(|s| s.item_refreshes += 1);
+                self.set_sync_state(|s| {
+                    s.item_refreshes += 1;
+                    s.resolve_sync_error();
+                });
                 Ok(BackendEvent::ItemChanged(id))
             }
             None => {
@@ -1020,6 +1026,8 @@ impl Inner {
             s.server_errors = 0;
             s.hub_failures = 0;
             s.hub_error = None;
+            s.recovered_error = None;
+            s.recovered_at = None;
         });
         if matches!(event, Some(BackendEvent::LoggedOut)) {
             *self.tokens.lock().await = None;
@@ -1642,8 +1650,7 @@ impl Inner {
         }
         self.set_sync_state(|s| {
             s.notifications = NotificationsState::Connected;
-            s.hub_failures = 0;
-            s.hub_error = None;
+            s.resolve_hub_error();
         });
         // Events may have been missed while no session existed: a cheap revision check,
         // a full sync only when the vault changed.
@@ -1768,8 +1775,12 @@ async fn watch_loop(inner: Arc<Inner>) {
             }
             Ok(true) => {}
             Err(e) if connected => {
+                // A reset of an established session is usually transient: only the live-updates
+                // error is remembered (not the sync error), the failure counter stays 0 and the
+                // next connect moves it to the history.
                 tracing::warn!(account = %inner.account, error = %e, "notification hub session ended");
-                inner.note_error(&e);
+                let msg = sanitize_error(&e.to_string());
+                inner.set_sync_state(|s| s.hub_error = Some(msg));
             }
             Err(e) => {
                 // The handshake failed (proxy without websocket support: 502, overload: 503, ...).
@@ -1782,7 +1793,6 @@ async fn watch_loop(inner: Arc<Inner>) {
                     tracing::warn!(account = %inner.account, error = %msg, "notification hub error, polling the server revision every {:?} until it is back", inner.poll_interval());
                 }
                 last_hub_error = Some(msg);
-                inner.note_error(&e);
                 delay = Some(wait);
             }
         }

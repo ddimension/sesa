@@ -12,7 +12,7 @@
   import SetupCheck from './SetupCheck.svelte';
   import LoginDialog from './LoginDialog.svelte';
   import {
-    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, sum, syncCounters, syncModeNote, trustLabel,
+    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, recoveredNote, sum, syncCounters, syncModeNote, trustLabel,
   } from '../lib/status';
 
   let { api, store, onActivity }: { api: Api; store: Store; onActivity: (filter: string) => void } = $props();
@@ -168,6 +168,8 @@
               {/if}
               {#if a.last_error}
                 <tr><td colspan="7" class="err">Last sync error ({clean(a.account)}): {clean(a.last_error)}</td></tr>
+              {:else if recoveredNote(a, now)}
+                <tr><td colspan="7" class="muted sync-note">{clean(recoveredNote(a, now) ?? '')}</td></tr>
               {/if}
             {/each}
           </tbody>

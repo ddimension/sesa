@@ -292,6 +292,32 @@ pub struct SyncInfo {
     /// Poll interval in seconds while the hub is down; `None` when not applicable.
     #[serde(default)]
     pub poll_interval_secs: Option<u64>,
+    /// The last error that has since been resolved (a later sync, revision check or websocket
+    /// connect succeeded); shown as history, not as a current problem.
+    #[serde(default)]
+    pub recovered_error: Option<String>,
+    /// When `recovered_error` was resolved.
+    #[serde(default)]
+    pub recovered_at: Option<DateTime<Utc>>,
+}
+
+impl SyncInfo {
+    /// A sync / revision request succeeded: the sync error is history now.
+    pub fn resolve_sync_error(&mut self) {
+        if let Some(e) = self.last_error.take() {
+            self.recovered_error = Some(e);
+            self.recovered_at = Some(Utc::now());
+        }
+    }
+
+    /// The notification hub connected: the live-updates error is history now.
+    pub fn resolve_hub_error(&mut self) {
+        self.hub_failures = 0;
+        if let Some(e) = self.hub_error.take() {
+            self.recovered_error = Some(e);
+            self.recovered_at = Some(Utc::now());
+        }
+    }
 }
 
 /// Change notification of a backend.
@@ -630,5 +656,55 @@ pub trait VaultBackend: Send + Sync {
     /// unlock-equivalent check on a throw-away crypto instance). `Auth` if it is wrong.
     async fn verify_master_password(&self, _password: &SecretString) -> Result<()> {
         Err(BackendError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod sync_info_tests {
+    use super::SyncInfo;
+
+    #[test]
+    fn success_moves_the_sync_error_to_history() {
+        let mut s = SyncInfo {
+            last_error: Some("network error: timeout".into()),
+            ..Default::default()
+        };
+        s.resolve_sync_error();
+        assert_eq!(s.last_error, None);
+        assert_eq!(s.recovered_error.as_deref(), Some("network error: timeout"));
+        assert!(s.recovered_at.is_some());
+        // A second success without a new error keeps the history untouched.
+        let at = s.recovered_at;
+        s.resolve_sync_error();
+        assert_eq!(s.recovered_at, at);
+    }
+
+    #[test]
+    fn websocket_reconnect_clears_the_hub_error_and_counter() {
+        // A transient reset of an established session: counter stays 0, error is remembered.
+        let mut s = SyncInfo {
+            hub_error: Some("websocket: IO error: Connection reset by peer".into()),
+            ..Default::default()
+        };
+        s.resolve_hub_error();
+        assert_eq!(s.hub_error, None);
+        assert_eq!(s.hub_failures, 0);
+        assert_eq!(
+            s.recovered_error.as_deref(),
+            Some("websocket: IO error: Connection reset by peer")
+        );
+        // Failed handshakes, then a connect.
+        s.hub_failures = 4;
+        s.hub_error = Some("websocket: HTTP error: 502 Bad Gateway".into());
+        s.resolve_hub_error();
+        assert_eq!(s.hub_failures, 0);
+        assert_eq!(
+            s.recovered_error.as_deref(),
+            Some("websocket: HTTP error: 502 Bad Gateway")
+        );
+        // The hub error does not touch a sync error.
+        s.last_error = Some("x".into());
+        s.resolve_hub_error();
+        assert_eq!(s.last_error.as_deref(), Some("x"));
     }
 }

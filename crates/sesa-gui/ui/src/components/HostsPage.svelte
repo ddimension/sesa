@@ -10,9 +10,10 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import { onDaemonEventsGated } from '../lib/live';
   import { clean, ts } from '../lib/format';
-  import type { HostInfo, HostKeyInfo, RekeyPreview } from '../lib/types';
+  import type { HostInfo, RekeyPreview } from '../lib/types';
+  import { filterHosts, grantsQueryFor, hostKeysText, hostLastUsed, hostOs } from '../lib/hostList';
 
-  let { api, store }: { api: Api; store: Store } = $props();
+  let { api, store, onGrants }: { api: Api; store: Store; onGrants?: (query: string) => void } = $props();
   const apiFor = (s: string) => api.forSource(s);
   type THost = Shared<HostInfo>;
 
@@ -26,7 +27,20 @@
   let toForget = $state<THost | null>(null);
   let rekey = $state<{ host: THost; preview: RekeyPreview } | null>(null);
   const showSource = $derived(multiSource(store.sources));
-  const shown = $derived(bySource(hosts, srcFilter));
+  // Screenshot harness (mock only): `&search=<text>` prefills the search box, `&hostdetail` opens the details of the first host,
+  // `&rekeydlg` opens the rekey confirmation of web1 (together with `&rekey`).
+  const mq = new URLSearchParams(location.search);
+  const mock = mq.has('mock');
+  let query = $state(mock ? (mq.get('search') ?? '') : '');
+  let preDone = false;
+  const bySrc = $derived(bySource(hosts, srcFilter));
+  const shown = $derived(filterHosts(bySrc, query));
+  $effect(() => {
+    if (!mock || preDone || hosts.length === 0) return;
+    preDone = true;
+    if (mq.has('hostdetail')) detail = hosts[0];
+    if (mq.has('rekeydlg')) void startRekey(hosts[0]);
+  });
 
   /** What the actions send to the daemon: unambiguous even when two entries share a name. */
   const dest = (h: HostInfo) => `${h.hostname}:${h.port}`;
@@ -38,9 +52,6 @@
     ].filter(Boolean);
     return parts.length ? parts.join(' + ') : '-';
   };
-  const system = (h: HostInfo) => clean(h.facts?.os_pretty_name ?? h.facts?.uname ?? '') || (h.facts_error ? 'unknown' : '-');
-  const keysText = (k: HostKeyInfo[]) => k.map((x) => `${x.key_type} ${x.fingerprint}`).join('\n');
-  const seenText = (h: HostInfo) => (h.last_seen ? ts(h.last_seen.at) : '-');
 
   async function load() {
     const g = await gatherApi(api, store.sources, (a) => a.hostsList());
@@ -112,18 +123,24 @@
   Hosts that agents reached with <code>ssh_exec</code>. The inventory is kept in your vault (folder <code>sesa hosts</code>), so all your machines share it.
   A host is added only after you approved its first contact (host key fingerprint in the approval); a changed host key blocks the host until you rekey it.
 </p>
-{#if showSource}<div class="toolbar"><SourceFilter sources={store.sources} bind:value={srcFilter} /></div>{/if}
+<div class="toolbar">
+  <input type="search" placeholder="Search name, destination, user, system…" aria-label="Search hosts" bind:value={query} />
+  {#if showSource}<SourceFilter sources={store.sources} bind:value={srcFilter} />{/if}
+  {#if hosts.length > 0}<span class="muted">{shown.length} of {hosts.length}</span>{/if}
+</div>
 {#if error}<p class="banner error" role="alert">{error}</p>{/if}
 {#if note}<p class="banner ok" role="status">{note}</p>{/if}
 <SourceErrors errors={sourceErrors} />
-{#if shown.length === 0}
+{#if hosts.length > 0 && shown.length === 0}
+  <p class="muted">No host matches the search.</p>
+{:else if shown.length === 0}
   <p class="muted">No hosts yet: the first <code>ssh_exec</code> of an agent to a host asks for the approval and adds it.</p>
 {:else}
   <div class="scroll">
-    <table class="data fixed" use:resizableColumns={'hosts'} style="min-width: {showSource ? 90 : 83}rem">
+    <table class="data fixed" use:resizableColumns={'hosts'} style="min-width: {showSource ? 57 : 50}rem">
       <colgroup>
         {#if showSource}<col style="width: 7rem" />{/if}
-        <col style="width: 11rem" /><col style="width: 14rem" /><col style="width: 7rem" /><col style="width: 12rem" /><col /><col style="width: 10rem" /><col style="width: 26rem" />
+        <col style="width: 7rem" /><col style="width: 9rem" /><col style="width: 4.5rem" /><col style="width: 8rem" /><col /><col style="width: 5.5rem" /><col style="width: 12.5rem" />
       </colgroup>
       <thead>
         <tr>{#if showSource}<th>Source</th>{/if}<th>Name</th><th>Destination</th><th>User</th><th>Login</th><th>System</th><th>Last used</th><th class="act"></th></tr>
@@ -137,13 +154,12 @@
             <td class="mono cut" title="{clean(h.hostname)}:{h.port}">{clean(target(h))}</td>
             <td class="cut" title={clean(h.user)}>{clean(h.user) || '-'}</td>
             <td class="cut" title={h.key_fingerprint ? `${keyLabel(h)} (${h.key_fingerprint})` : keyLabel(h)}>{keyLabel(h)}</td>
-            <td class="cut" title={h.facts_error ? `Facts could not be collected: ${clean(h.facts_error)}` : clean(h.facts?.uname)}>{system(h)}</td>
-            <td class="cut" title={h.last_seen ? `${ts(h.last_seen.at)} by ${clean(h.last_seen.agent)} on ${clean(h.last_seen.machine)}` : ''}>{seenText(h)}</td>
+            <td class="cut" title={h.facts_error ? `Facts could not be collected: ${clean(h.facts_error)}` : clean(h.facts?.uname)}>{hostOs(h)}</td>
+            <td class="cut" title={h.last_seen ? `${ts(h.last_seen.at)} by ${clean(h.last_seen.agent)} on ${clean(h.last_seen.machine)}` : ''}>{hostLastUsed(h)}</td>
             <td class="act">
               <button class="small" onclick={() => (detail = h)}>Details</button>
               <button class="small" disabled={b || h.source !== LOCAL} title={h.source !== LOCAL ? 'The probe runs ssh on this computer; open the host from the local source' : 'Collect the system facts again (read-only ssh run with the remembered key)'} onclick={() => probe(h)}>Probe</button>
-              <button class="small" disabled={b} title="Re-scan the host and accept its new keys after a deliberate change" onclick={() => startRekey(h)}>Rekey</button>
-              <button class="small danger" disabled={b} onclick={() => (toForget = h)}>Forget</button>
+              <button class="small subtle" disabled={b} onclick={() => (toForget = h)}>Forget…</button>
             </td>
           </tr>
         {/each}
@@ -159,7 +175,7 @@
       <dl class="facts">
         <dt>Destination</dt><dd class="mono">{clean(detail.hostname)}:{detail.port}</dd>
         <dt>User</dt><dd>{clean(detail.user) || '-'}</dd>
-        <dt>Host keys</dt><dd class="mono keys">{keysText(detail.host_keys)}</dd>
+        <dt>Host keys</dt><dd class="mono keys">{hostKeysText(detail)}</dd>
         <dt>Login</dt><dd>{keyLabel(detail)}{#if detail.key_fingerprint} <span class="mono muted">({detail.key_fingerprint})</span>{/if}</dd>
         {#if detail.first_seen}<dt>First seen</dt><dd>{ts(detail.first_seen.at)} by {clean(detail.first_seen.agent)} on {clean(detail.first_seen.machine)}</dd>{/if}
         {#if detail.last_seen}<dt>Last used</dt><dd>{ts(detail.last_seen.at)} by {clean(detail.last_seen.agent)} on {clean(detail.last_seen.machine)}</dd>{/if}
@@ -173,7 +189,14 @@
         {#if detail.facts_error}<dt>Facts error</dt><dd class="err">{clean(detail.facts_error)}</dd>{/if}
         {#if detail.account}<dt>Inventory</dt><dd class="muted">vault account {clean(detail.account)}, folder <code>sesa hosts</code></dd>{/if}
       </dl>
-      <div class="actions"><button onclick={() => (detail = null)}>Close</button></div>
+      <p class="muted">
+        A changed host key blocks the host until you replace the stored keys. Use Rekey only after a deliberate change (reinstalled or re-keyed host); sesa shows the old and the offered fingerprints first.
+      </p>
+      <div class="actions">
+        {#if detail}{@const d = detail}<button disabled={busy !== null} title="Re-scan the host and accept its new keys after a deliberate change" onclick={() => { detail = null; void startRekey(d); }}>Rekey…</button>{/if}
+        {#if detail && onGrants}{@const d = detail}<button title="Show the grants that mention {clean(grantsQueryFor(d))}" onclick={() => { detail = null; onGrants(grantsQueryFor(d)); }}>Grants</button>{/if}
+        <button onclick={() => (detail = null)}>Close</button>
+      </div>
     </div>
   </div>
 {/if}
@@ -198,6 +221,7 @@
 {/if}
 
 <style>
+  .toolbar input[type='search'] { min-width: 17rem; max-width: 20rem; }
   .modal.wide { width: min(48rem, 95vw); }
   .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .9rem; margin: .4rem 0; }
   .facts dt { color: var(--muted); }

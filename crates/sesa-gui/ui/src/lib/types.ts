@@ -1196,6 +1196,9 @@ export interface StatusAccount {
   /** Why the hub is not connected (short, no secrets). */
   hub_error?: string | null;
   poll_interval_secs?: number | null;
+  /** An error that has been resolved since (history, not a problem); absent on older daemons. */
+  recovered_error?: string | null;
+  recovered_at?: string | null;
 }
 
 export interface StatusRelay {
