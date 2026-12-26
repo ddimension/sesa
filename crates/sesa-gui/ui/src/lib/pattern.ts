@@ -234,3 +234,12 @@ export function commandPatternMatch(pattern: string, command: string): boolean {
   if (pp.rest === '') return cp.rest === '';
   return globMatch(pp.rest, cp.rest);
 }
+
+/**
+ * The approval is blocked until the allowed commands are chosen: a pattern is required
+ * (`needsPattern`) and neither a deliberate choice was made nor a non-empty custom pattern typed.
+ */
+export function patternBlocked(needsPattern: boolean, touched: boolean, choice: PatternChoice, custom: string): boolean {
+  if (!needsPattern || touched) return false;
+  return !(choice === 'custom' && custom.trim() !== '');
+}

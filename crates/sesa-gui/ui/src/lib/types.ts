@@ -399,6 +399,8 @@ export interface PickItemKind {
   not_found?: string | null;
   /** What the daemon found out about the choice (ssh_exec key/password logins, ADR 0038). */
   context?: string | null;
+  /** The pick chooses the key / password login of an ssh_exec: no grant is made (older daemons: absent). */
+  login?: boolean;
   /** The term was a remembered id that is no longer valid. */
   stale_id?: boolean;
   /** The item is outside the agent's search scope while the agent warns about that. */

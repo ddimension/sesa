@@ -141,6 +141,7 @@ fn pick_pending() -> PendingApproval {
         helper: None,
         not_found: Some("netbox".into()),
         stale_id: false,
+        login: false,
         context: None,
     })
 }
@@ -1529,6 +1530,7 @@ fn verify_wire_forms_and_redaction() {
         PendingKind::PickItem {
             not_found: None,
             stale_id: false,
+            login: false,
             ..
         }
     ));

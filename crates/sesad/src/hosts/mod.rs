@@ -93,11 +93,20 @@ pub(crate) struct HostCtx {
     pub line: Option<String>,
 }
 
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if is_hidden(c) { ' ' } else { c })
         .take(200)
         .collect()
+}
+
+/// Control characters (newline, tab, ESC, ...) and invisible / direction-changing format
+/// characters (zero-width, bidi overrides, BOM, soft hyphen) that must not reach an approver.
+pub(crate) fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
 }
 
 impl Inner {
@@ -357,10 +366,11 @@ impl Inner {
         if let Some(r) = conflict {
             first_contact = true;
             let w = format!(
-                "WARNING: `{}` is the inventory host {}:{} but now resolves to {hostname}:{port}",
+                "WARNING: `{}` is the inventory host {}:{} but now resolves to {hostname}:{port}; run `sesa hosts forget {}` if the move is intended",
                 one_line(name),
                 r.hostname,
-                r.port
+                r.port,
+                one_line(&r.name)
             );
             line = Some(line.map_or(w.clone(), |l| format!("{w}; {l}")));
         } else if !name.eq_ignore_ascii_case(hostname) {
@@ -765,5 +775,14 @@ mod label_tests {
         all.push(rec(&n, "localhost", 2202));
         assert!(label_conflict(&all, "localhost", "localhost", 2202).is_none());
         assert_eq!(new_record_name(&[], "web1", "10.0.0.9", 22), "web1");
+    }
+
+    #[test]
+    fn hidden_characters_are_neutralised_for_the_approver() {
+        for c in ['\n', '\t', '\x1b', '\u{200B}', '\u{202E}', '\u{FEFF}'] {
+            assert!(is_hidden(c), "{c:?}");
+        }
+        assert!(!is_hidden('a') && !is_hidden('-') && !is_hidden('ä'));
+        assert_eq!(one_line("web\n1\u{202E}x"), "web 1 x");
     }
 }

@@ -369,6 +369,29 @@ async fn bad_requests_are_refused() {
         let r = open(&mut agent, key, cmd).await;
         assert!(matches!(r, Response::Error { .. }), "{key:?} {cmd}: {r:?}");
     }
+    // control and invisible characters in the announced name never reach an approver
+    for bad_name in [
+        "web1\n",
+        "web1\x1b[2J",
+        "we\tb1",
+        "web1\u{202E}",
+        "web\u{200B}1",
+    ] {
+        let r = agent
+            .call(Request::SshExecAgentOpen {
+                key: None,
+                command: CMD.into(),
+                hostname: Some("web1.example.org".into()),
+                port: Some(22),
+                user: Some("root".into()),
+                name: Some(bad_name.into()),
+                wait: false,
+                local_agent: true,
+                delivery: None,
+            })
+            .await;
+        assert!(matches!(r, Response::Error { .. }), "{bad_name:?}: {r:?}");
+    }
     // approvers cannot announce executions
     let r = ap
         .call(Request::SshExecAgentOpen {

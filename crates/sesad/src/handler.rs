@@ -72,6 +72,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
+            // one value for policy matching, the broker check and the ssh bookkeeping
+            let command = command.map(|c| c.trim().to_owned());
             let ssh_cmd = if dry_run { None } else { command.clone() };
             let r = inner
                 .access(
@@ -149,6 +151,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
+            let command = command.trim().to_owned();
             let cmd = command.clone();
             let r = inner
                 .capture_command(
@@ -181,6 +184,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
+            let command = command.trim().to_owned();
             inner
                 .ssh_exec_open(
                     conn,
@@ -239,6 +243,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
+            let command = command.trim().to_owned();
             inner
                 .ssh_exec_done(
                     agent_id,

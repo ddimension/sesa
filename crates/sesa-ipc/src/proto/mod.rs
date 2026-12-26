@@ -1447,6 +1447,11 @@ pub enum PendingKind {
         /// login of an `ssh_exec` (ADR 0038, X3). Never agent text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        /// True when the pick chooses the key or password login of an `ssh_exec` (ADR 0038):
+        /// it creates no grant, so duration and command pattern have no effect. Absent from
+        /// older daemons (false).
+        #[serde(default, skip_serializing_if = "is_false")]
+        login: bool,
     },
     /// One combined approval for a request with several parts (`sesa run --grant G1 --grant
     /// G2`, repeated `--item/--map`). `parts` lists every part that names an item or a grant

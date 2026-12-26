@@ -37,6 +37,10 @@ describe('extensionDuration (extending a grant keeps its lifetime class)', () =>
     expect(extensionDuration({ once: false, expires_at: null }, all, now)).toBe('unlimited');
     expect(extensionDuration({ once: false, expires_at: null }, all.filter((v) => v !== 'unlimited'), now)).toBe('30d');
   });
+  it('falls back to once when no timed duration is offered', () => {
+    expect(extensionDuration({ once: false, expires_at: at(600) }, ['once'], now)).toBe('once');
+    expect(extensionDuration({ once: false, expires_at: null }, ['once'], now)).toBe('once');
+  });
   it('picks the smallest offered duration covering the remaining time', () => {
     expect(extensionDuration({ once: false, expires_at: at(600) }, all, now)).toBe('15m');
     expect(extensionDuration({ once: false, expires_at: at(3 * 86400) }, all, now)).toBe('7d');

@@ -573,6 +573,13 @@ impl Inner {
         if !is_ssh_exec_command(&command) || command.len() > MAX_COMMAND {
             return bad("the command must be `ssh <host> <command>` (at most 8 KiB)");
         }
+        // checked before trimming: a trailing newline is a control character too
+        if name
+            .as_deref()
+            .is_some_and(|n| n.chars().any(crate::hosts::is_hidden))
+        {
+            return bad("the announced host name contains control or invisible characters");
+        }
         let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty());
         let explicit = key.as_deref().map(str::trim).filter(|k| !k.is_empty());
         let local_ok = self.cfg().ssh_exec.local_agent && caller_agent;

@@ -1364,6 +1364,9 @@ impl Signals {
 
 impl Drop for Signals {
     fn drop(&mut self) {
+        // every exit path (also an early `?` between install and the explicit finish) records
+        // a signal that is still queued
+        self.finish();
         ACTIVE_RUNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -1883,6 +1886,20 @@ mod signal_tests {
         // while the run is still registered, the top level does not raise (another run may be active)
         raise_pending_signal();
         assert_eq!(PENDING_SIGNAL.load(std::sync::atomic::Ordering::SeqCst), 1);
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// An early return that never calls `finish` still records a queued signal (Drop).
+    #[tokio::test]
+    async fn drop_records_a_queued_signal() {
+        let _g = SIGNAL_TESTS.lock().await;
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+        let sigs = Signals::install(true).unwrap();
+        // SAFETY: SIGTERM has a handler (ours).
+        unsafe { libc::raise(libc::SIGTERM) };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(sigs);
+        assert_eq!(PENDING_SIGNAL.load(std::sync::atomic::Ordering::SeqCst), 15);
         PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 

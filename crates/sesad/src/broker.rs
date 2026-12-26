@@ -943,6 +943,7 @@ impl Inner {
                 not_found: ctx.not_found.clone(),
                 stale_id: ctx.stale_id,
                 context: ctx.context.clone(),
+                login: ctx.login.is_some(),
             },
             findings: findings.clone(),
             review_state: llm_state,

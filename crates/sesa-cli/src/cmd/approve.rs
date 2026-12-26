@@ -65,6 +65,8 @@ pub struct State {
 pub struct Edits {
     /// The agent's own renew interval when it is known; an unchanged value is not sent.
     pub renew_orig: Option<u64>,
+    /// The renew interval was set with `[r]`.
+    pub renew_set: bool,
     /// The command pattern was set with `[c]`.
     pub pattern_set: bool,
     /// The duration was set with `[t]`.
@@ -76,20 +78,26 @@ pub struct Edits {
 /// The duration an extension preselects (the daemon replaces the expiry, it cannot keep it):
 /// the smallest offered duration that covers the grant's remaining lifetime; `once` stays
 /// `once`, unlimited stays unlimited (mirror of `extensionDuration` in the GUI).
-pub fn extension_duration(g: &GrantHandle, now: chrono::DateTime<chrono::Utc>) -> GrantDuration {
+/// A shared-relay `limit` (ADR 0018) caps the result: nothing longer than the limit is offered.
+pub fn extension_duration(
+    g: &GrantHandle,
+    now: chrono::DateTime<chrono::Utc>,
+    limit: Option<u64>,
+) -> GrantDuration {
     if g.once {
         return GrantDuration::Once;
     }
+    let clamp = |secs: u64| GrantDuration::For(limit.map_or(secs, |m| secs.min(m)));
     let Some(exp) = g.expires_at else {
-        return GrantDuration::Unlimited;
+        return limit.map_or(GrantDuration::Unlimited, GrantDuration::For);
     };
     let left = (exp - now).num_seconds().max(0).cast_unsigned();
     for secs in [900, 3600, 8 * 3600, 86400, 7 * 86400, 30 * 86400] {
         if secs >= left {
-            return GrantDuration::For(secs);
+            return clamp(secs);
         }
     }
-    GrantDuration::For(30 * 86400)
+    clamp(30 * 86400)
 }
 
 /// Selects the grant to extend (`None` = a new grant) and applies the follow-ups that were not
@@ -100,6 +108,7 @@ pub fn apply_extend(
     existing: &[GrantHandle],
     command: Option<&str>,
     new: Option<GrantId>,
+    limit: Option<u64>,
 ) {
     let grant = new.and_then(|id| existing.iter().find(|g| g.grant_id == id));
     if st.extend.is_none() && grant.is_some() && st.edits.pre_extend.is_none() {
@@ -109,7 +118,7 @@ pub fn apply_extend(
     match grant {
         Some(g) => {
             if !st.edits.duration_set {
-                st.duration = extension_duration(g, chrono::Utc::now());
+                st.duration = extension_duration(g, chrono::Utc::now(), limit);
             }
             if !st.edits.pattern_set {
                 let before = st.edits.pre_extend.as_ref().and_then(|(p, _)| p.clone());
@@ -145,6 +154,14 @@ fn keep_covers(pattern: Option<&str>, command: Option<&str>) -> bool {
     }
 }
 
+/// The renew interval to send with the decision: a pairing always sends it; otherwise only a
+/// value the approver set with `[r]` that differs from the agent's own (an unknown interval is
+/// never overwritten by the 1h default shown).
+fn renew_to_send(p: &PendingApproval, st: &State) -> Option<u64> {
+    let pairing = matches!(p.kind, PendingKind::Pairing { .. });
+    ((pairing || st.edits.renew_set) && Some(st.renew) != st.edits.renew_orig).then_some(st.renew)
+}
+
 /// Why `[a]` is refused: an unsafe "exactly" (wildcards, several lines, too long) or an ssh/scp
 /// string needs a pattern chosen with `[c]` as soon as the approval is remembered (or replaces
 /// a grant's pattern); otherwise the default would silently become "any command".
@@ -162,6 +179,8 @@ fn pattern_needed(p: &PendingApproval, st: &State, existing: &[GrantHandle]) -> 
         {
             Some(c.trim())
         }
+        // a login pick (ssh key / password choice) creates no grant: the pattern has no effect
+        PendingKind::PickItem { login: true, .. } => None,
         PendingKind::PickItem {
             command: Some(c), ..
         }
@@ -915,6 +934,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             not_found,
             stale_id,
             context,
+            login,
             ..
         } => {
             if let Some(i) = helper {
@@ -975,8 +995,15 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 None => o.push_str("Command:  (not given)\n"),
             }
             o.push_str(&picked_lines(st, targets));
-            o.push_str(&settings_lines(st));
-            o.push_str("\n[p] pick item and fields   [a] approve   [d] deny (default)   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n");
+            if *login {
+                // no grant is made: duration, output and pattern have no effect
+                o.push_str(
+                    "\n[p] pick item and fields   [a] approve   [d] deny (default)   [q] quit\n",
+                );
+            } else {
+                o.push_str(&settings_lines(st));
+                o.push_str("\n[p] pick item and fields   [a] approve   [d] deny (default)   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n");
+            }
         }
         PendingKind::Multi {
             parts,
@@ -1748,7 +1775,13 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         },
     ) = (st.extend, &p.kind)
     {
-        apply_extend(&mut st, existing_grants, command.as_deref(), Some(g));
+        apply_extend(
+            &mut st,
+            existing_grants,
+            command.as_deref(),
+            Some(g),
+            shared_limit(&p.caller),
+        );
     }
     eprint!("\x07");
     loop {
@@ -1810,6 +1843,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             p.kind,
             PendingKind::Access { .. } | PendingKind::PickItem { .. } | PendingKind::Multi { .. }
         );
+        let login_pick = matches!(p.kind, PendingKind::PickItem { login: true, .. });
         match key {
             Key::Char('q') | Key::CtrlC => return Ok(Flow::Quit),
             Key::Char('d' | 'D') | Key::Enter | Key::Escape => {
@@ -1829,11 +1863,14 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     .with_initial_text(format_secs(st.renew))
                     .interact_text()?;
                 match parse_renew(&s) {
-                    Ok(v) => st.renew = v,
+                    Ok(v) => {
+                        st.renew = v;
+                        st.edits.renew_set = true;
+                    }
                     Err(e) => eprintln!("{e}"),
                 }
             }
-            Key::Char('t' | 'T') if (is_access && !renewing) || is_capture => {
+            Key::Char('t' | 'T') if (is_access && !renewing && !login_pick) || is_capture => {
                 match pick_duration(shared_limit(&p.caller)) {
                     Ok(d) => {
                         st.duration = d;
@@ -1889,11 +1926,11 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                 st.container =
                     next_container_choice(&container_options(&p.caller), st.container.as_ref());
             }
-            Key::Char('o' | 'O') if is_access && !renewing => match pick_output() {
+            Key::Char('o' | 'O') if is_access && !renewing && !login_pick => match pick_output() {
                 Ok(m) => st.output = m,
                 Err(e) => eprintln!("{}", e.msg),
             },
-            Key::Char('c' | 'C') if (is_access && !renewing) || is_capture => {
+            Key::Char('c' | 'C') if (is_access && !renewing && !login_pick) || is_capture => {
                 let cmd = match &p.kind {
                     PendingKind::CaptureCommand { command, .. } => Some(command.clone()),
                     PendingKind::Access { command, .. }
@@ -1936,7 +1973,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                                 PendingKind::Access { command, .. } => command.as_deref(),
                                 _ => None,
                             };
-                            apply_extend(&mut st, existing_grants, cmd, v);
+                            apply_extend(&mut st, existing_grants, cmd, v, shared_limit(&p.caller));
                         }
                         Err(e) => eprintln!("{}", e.msg),
                     }
@@ -1946,7 +1983,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                 let mut d = DecideParams::deny(p.id);
                 d.approve = true;
                 // Only a changed interval is sent: the agent keeps the value it has.
-                d.renew_secs = (Some(st.renew) != st.edits.renew_orig).then_some(st.renew);
+                // (a pairing has no agent yet: its interval is always sent).
+                d.renew_secs = renew_to_send(&p, &st);
                 if let PendingKind::Access {
                     existing_grants, ..
                 } = &p.kind
@@ -2533,15 +2571,18 @@ mod tests {
         let now = Utc::now();
         let mut g = handle(GrantId::new(), "A=password", None);
         g.once = true;
-        assert_eq!(extension_duration(&g, now), GrantDuration::Once);
+        assert_eq!(extension_duration(&g, now, None), GrantDuration::Once);
         g.once = false;
-        assert_eq!(extension_duration(&g, now), GrantDuration::Unlimited);
+        assert_eq!(extension_duration(&g, now, None), GrantDuration::Unlimited);
         g.expires_at = Some(now + chrono::Duration::minutes(10));
-        assert_eq!(extension_duration(&g, now), GrantDuration::For(900));
+        assert_eq!(extension_duration(&g, now, None), GrantDuration::For(900));
         g.expires_at = Some(now + chrono::Duration::days(3));
-        assert_eq!(extension_duration(&g, now), GrantDuration::For(7 * 86400));
+        assert_eq!(
+            extension_duration(&g, now, None),
+            GrantDuration::For(7 * 86400)
+        );
         g.expires_at = Some(now - chrono::Duration::days(3));
-        assert_eq!(extension_duration(&g, now), GrantDuration::For(900));
+        assert_eq!(extension_duration(&g, now, None), GrantDuration::For(900));
     }
 
     #[test]
@@ -2556,27 +2597,91 @@ mod tests {
         let mut st = state();
         st.command_pattern = Some("psql -c 'select 1'".into());
         st.duration = GrantDuration::For(3600);
-        apply_extend(&mut st, &existing, cmd, Some(g1));
+        apply_extend(&mut st, &existing, cmd, Some(g1), None);
         assert_eq!(st.duration, GrantDuration::For(86400 * 7));
         assert_eq!(st.command_pattern.as_deref(), Some("psql *"));
         // back to "new": the previous values return
-        apply_extend(&mut st, &existing, cmd, None);
+        apply_extend(&mut st, &existing, cmd, None, None);
         assert_eq!(st.duration, GrantDuration::For(3600));
         assert_eq!(st.command_pattern.as_deref(), Some("psql -c 'select 1'"));
         // a pattern set with [c] is never overwritten
         st.command_pattern = Some("psql -c *".into());
         st.edits.pattern_set = true;
-        apply_extend(&mut st, &existing, cmd, Some(g1));
+        apply_extend(&mut st, &existing, cmd, Some(g1), None);
         assert_eq!(st.command_pattern.as_deref(), Some("psql -c *"));
-        apply_extend(&mut st, &existing, cmd, None);
+        apply_extend(&mut st, &existing, cmd, None, None);
         assert_eq!(st.command_pattern.as_deref(), Some("psql -c *"));
         // a grant whose pattern does not cover the command keeps the earlier choice
         let other = GrantId::new();
         let existing2 = vec![handle(other, "A=password", Some("npm *"))];
         let mut st = state();
         st.command_pattern = Some("psql -c 'select 1'".into());
-        apply_extend(&mut st, &existing2, cmd, Some(other));
+        apply_extend(&mut st, &existing2, cmd, Some(other), None);
         assert_eq!(st.command_pattern.as_deref(), Some("psql -c 'select 1'"));
+    }
+
+    #[test]
+    fn extension_duration_respects_the_shared_limit() {
+        let now = Utc::now();
+        let mut g = handle(GrantId::new(), "A=password", None);
+        g.once = false;
+        assert_eq!(
+            extension_duration(&g, now, Some(3600)),
+            GrantDuration::For(3600),
+            "unlimited is capped"
+        );
+        g.expires_at = Some(now + chrono::Duration::days(3));
+        assert_eq!(
+            extension_duration(&g, now, Some(900)),
+            GrantDuration::For(900)
+        );
+        assert_eq!(
+            extension_duration(&g, now, Some(30 * 86400)),
+            GrantDuration::For(7 * 86400)
+        );
+    }
+
+    #[test]
+    fn renew_interval_is_sent_only_when_set_or_pairing() {
+        let p = pending("r");
+        let mut st = state();
+        st.edits.renew_orig = None; // the agent's interval is unknown
+        assert_eq!(renew_to_send(&p, &st), None, "the 1h default is not sent");
+        st.edits.renew_set = true;
+        st.renew = 7200;
+        assert_eq!(renew_to_send(&p, &st), Some(7200));
+        st.edits.renew_orig = Some(7200);
+        assert_eq!(renew_to_send(&p, &st), None, "unchanged");
+    }
+
+    #[test]
+    fn login_pick_needs_no_pattern() {
+        let mut p = pending("r");
+        p.kind = PendingKind::PickItem {
+            agent_id: sesa_core::ids::AgentId::new(),
+            targets: vec![],
+            hint: None,
+            uri: None,
+            candidates: vec![],
+            reason: "r".into(),
+            mode: AccessMode::Exec,
+            command: Some("ssh web1 ls /var/log/*.gz".into()),
+            needs_item_pick: true,
+            renders: vec![],
+            helper: None,
+            not_found: None,
+            stale_id: false,
+            login: true,
+            context: None,
+        };
+        let st = state();
+        assert!(!pattern_needed(&p, &st, &[]));
+        let s = render_request(&p, &st, None);
+        assert!(!s.contains("[c] command pattern"), "{s}");
+        if let PendingKind::PickItem { login, .. } = &mut p.kind {
+            *login = false;
+        }
+        assert!(pattern_needed(&p, &st, &[]));
     }
 
     #[test]
@@ -2661,6 +2766,7 @@ mod tests {
             helper: None,
             not_found: None,
             stale_id: false,
+            login: false,
             context: None,
         };
         let mut st = state();
@@ -2896,6 +3002,7 @@ mod tests {
             helper: None,
             not_found: Some("vw://h/a/0000".into()),
             stale_id: true,
+            login: false,
             context: None,
         };
         let s = render_request(&p, &state(), None);

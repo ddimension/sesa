@@ -113,9 +113,13 @@ fn clean_language(s: &str) -> String {
     if sesa_core::config::review_language_is_valid(t) {
         t.to_owned()
     } else {
-        tracing::warn!(
-            "review.llm.language must be one or two ASCII words (at most 20 characters); using English"
-        );
+        // once per process: every review calls this
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "review.llm.language must be one or two ASCII words (at most 20 characters); using English"
+            );
+        });
         "English".to_owned()
     }
 }

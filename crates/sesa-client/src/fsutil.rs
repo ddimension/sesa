@@ -61,38 +61,78 @@ pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<(
     Ok(())
 }
 
-/// Lexically normalises `p` (removes `.` and resolves `..`), without touching the file system.
-fn lexical(p: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut out = std::path::PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
+/// Longest link chain [`resolve_fully`] follows.
+const MAX_LINK_HOPS: usize = 40;
+
+/// Path components as owned tokens (`/` for the root), for [`resolve_fully`].
+fn tokens(p: &std::path::Path) -> Vec<std::ffi::OsString> {
+    p.components().map(|c| c.as_os_str().to_owned()).collect()
 }
 
-/// Where a write to `path` goes when a symlink at `path` may only be followed to a target inside
-/// one of `roots` (compared after resolving the roots; a dangling target is normalised
-/// lexically). A plain file or a missing path is its own target. A link that leaves the roots is
-/// refused with the resolved path in the message.
+/// `realpath` that tolerates missing files: every directory and link on the way is resolved
+/// physically (`..` applies to the resolved path), links at any position (also dangling ones)
+/// are followed at most [`MAX_LINK_HOPS`] times, components that do not exist are kept as they
+/// are. `path` must be absolute.
+fn resolve_fully(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    // stack of the components still to do, next one last
+    let mut todo: Vec<std::ffi::OsString> = tokens(path);
+    todo.reverse();
+    let mut out = std::path::PathBuf::new();
+    let mut hops = 0;
+    while let Some(c) = todo.pop() {
+        if c == "/" {
+            out = std::path::PathBuf::from("/");
+        } else if c == "." {
+        } else if c == ".." {
+            out.pop();
+        } else {
+            let cand = out.join(&c);
+            if std::fs::symlink_metadata(&cand).is_ok_and(|m| m.file_type().is_symlink()) {
+                hops += 1;
+                if hops > MAX_LINK_HOPS {
+                    return Err(std::io::Error::other(format!(
+                        "{}: too many levels of symbolic links",
+                        path.display()
+                    )));
+                }
+                let mut t = tokens(&std::fs::read_link(&cand)?);
+                t.reverse();
+                todo.extend(t);
+            } else {
+                out = cand;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Where a write to `path` goes when links (a symlink at `path`, or a symlinked directory in
+/// its parents) may only be followed to a target inside one of `roots` (compared after
+/// resolving the roots). The path is made absolute and resolved fully (parents physically, the
+/// final link chain hop by hop, also a dangling one). A path without any link is its own target
+/// (returned as given). A target outside the roots is refused with the resolved path in the
+/// message.
 pub fn resolve_link_within(
     path: &std::path::Path,
     roots: &[&std::path::Path],
 ) -> std::io::Result<std::path::PathBuf> {
-    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    if !is_link {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let target = resolve_fully(&abs)?;
+    // already canonical: no link anywhere on the way
+    if target == abs {
         return Ok(path.to_path_buf());
     }
-    let target = lexical(&resolve_link(path));
     let inside = roots.iter().any(|r| {
-        let r = std::fs::canonicalize(r).unwrap_or_else(|_| lexical(r));
-        target.starts_with(&r)
+        let r = if r.is_absolute() {
+            r.to_path_buf()
+        } else {
+            std::env::current_dir().map_or_else(|_| r.to_path_buf(), |c| c.join(r))
+        };
+        resolve_fully(&r).is_ok_and(|rr| target.starts_with(rr))
     });
     if inside {
         Ok(target)
@@ -100,7 +140,7 @@ pub fn resolve_link_within(
         Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
-                "{} is a symlink to {}, which is outside {}; not writing through it",
+                "{} resolves to {}, which is outside {}; not writing through it",
                 path.display(),
                 target.display(),
                 roots
@@ -219,6 +259,62 @@ mod tests {
             "keep"
         );
         assert!(!outside.join("new").exists() && !outside.join("c").exists());
+    }
+
+    #[test]
+    fn link_chains_dir_symlinks_and_relative_roots_are_resolved() {
+        let t = tempfile::tempdir().unwrap();
+        let t = std::fs::canonicalize(t.path()).unwrap();
+        let root = t.join("proj");
+        let outside = t.join("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // a chain: inside link -> inside link -> dangling target outside
+        std::os::unix::fs::symlink(outside.join("new"), root.join("hop2")).unwrap();
+        std::os::unix::fs::symlink(root.join("hop2"), root.join("hop1")).unwrap();
+        let e = resolve_link_within(&root.join("hop1"), &[&root]).unwrap_err();
+        assert!(e.to_string().contains("outside"), "{e}");
+        // a directory symlink in the parent escapes, the file itself is no link
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+        for f in ["dir/x.md", "dir/sub/x.md"] {
+            let e = resolve_link_within(&root.join(f), &[&root]).unwrap_err();
+            assert!(e.to_string().contains("outside"), "{f}: {e}");
+        }
+        // ... and through a relative dangling link into such a directory
+        std::os::unix::fs::symlink("dir/y.md", root.join("rel.md")).unwrap();
+        assert!(resolve_link_within(&root.join("rel.md"), &[&root]).is_err());
+        // a chain that stays inside is followed to its final target
+        std::os::unix::fs::symlink("real.md", root.join("sub/l1")).unwrap();
+        std::os::unix::fs::symlink("sub/l1", root.join("l2")).unwrap();
+        assert_eq!(
+            resolve_link_within(&root.join("l2"), &[&root]).unwrap(),
+            root.join("sub/real.md")
+        );
+        // a loop is an error, not a hang
+        std::os::unix::fs::symlink("loop2", root.join("loop1")).unwrap();
+        std::os::unix::fs::symlink("loop1", root.join("loop2")).unwrap();
+        assert!(resolve_link_within(&root.join("loop1"), &[&root]).is_err());
+        // a plain path without any link is returned as given
+        assert_eq!(
+            resolve_link_within(&root.join("plain.md"), &[&root]).unwrap(),
+            root.join("plain.md")
+        );
+    }
+
+    #[test]
+    fn relative_dangling_link_with_root_dot_is_followed() {
+        // the only test that changes the working directory of this test binary
+        let t = tempfile::tempdir().unwrap();
+        let t = std::fs::canonicalize(t.path()).unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", t.join("CLAUDE.md")).unwrap();
+        let old = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&t).unwrap();
+        let r = resolve_link_within(
+            std::path::Path::new("CLAUDE.md"),
+            &[std::path::Path::new(".")],
+        );
+        std::env::set_current_dir(old).unwrap();
+        assert_eq!(r.unwrap(), t.join("AGENTS.md"));
     }
 
     #[test]

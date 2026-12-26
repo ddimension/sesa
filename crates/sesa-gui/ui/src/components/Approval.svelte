@@ -20,7 +20,7 @@
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
-  import { type PatternChoice, choiceAvailable, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern } from '../lib/pattern';
+  import { type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
@@ -253,6 +253,9 @@
   const reveal = $derived(req?.mode === 'reveal' && !ssh);
   // grant parameters (duration, output, command pattern) apply to everything but renewals and pairings
   const grantish = $derived((access !== null && !renewing && !useConf) || pick !== null || multi !== null);
+  // a pick that only chooses the key / password login of an ssh_exec creates no grant: duration,
+  // output and pattern have no effect (ADR 0038)
+  const loginPick = $derived(pick?.login === true);
   const widenable = $derived(remote && !oidc && !renewing && (grantish || capture !== null || (pairing !== null && !relayPairing)));
   const pickTargets = $derived(pick?.targets ?? multi?.pick_targets ?? []);
   const parts = $derived(multi ? splitParts(multi.parts) : { open: [], covered: [] });
@@ -273,7 +276,7 @@
   );
   const replacesPattern = $derived(extending && extendGrant !== undefined && (sentPattern ?? null) !== keepPattern);
   // "Exactly" is not offered for a command with wildcards / several lines / over 512 bytes
-  const patNote = $derived(grantish && !ssh ? exactNote(req?.command) : capture && remembering ? exactNote(capture.command) : null);
+  const patNote = $derived(grantish && !loginPick && !ssh ? exactNote(req?.command) : capture && remembering ? exactNote(capture.command) : null);
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
   const errs = $derived(problems(rows));
@@ -298,7 +301,7 @@
   // A pattern must be chosen deliberately when "exactly" is unsafe and the approval is remembered
   // (or replaces a grant's pattern, or ssh/scp where "any command" does not exist).
   const needsPattern = $derived(
-    grantish && !ssh && cmdText !== '' && exactIssue(cmdText) !== null && !keepAvailable && (duration !== 'once' || extending || sshString),
+    grantish && !loginPick && !ssh && cmdText !== '' && exactIssue(cmdText) !== null && !keepAvailable && (duration !== 'once' || extending || sshString),
   );
   // extending a grant: keep its pattern when it covers the command, else the default (replaces it);
   // an unsafe "exactly" leaves the choice empty (custom, blocked) instead of silently widening to "any"
@@ -503,7 +506,7 @@
     if (grantish) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (!ssh && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
-      if (needsPattern && !patternTouched) out.push('pattern');
+      if (patternBlocked(needsPattern, patternTouched, patternChoice, customPattern)) out.push('pattern');
       if (!ssh && (!choiceAvailable(patternChoice, req?.command) || (patternChoice === 'keep' && !keepAvailable))) out.push('pattern');
     }
     if (capture) {
@@ -1151,7 +1154,7 @@
     <footer bind:this={footEl}>
       {#if !sendReq && !useConf}
       <div class="opts">
-        {#if grantish}
+        {#if grantish && !loginPick}
           <div class="opt">
             <label for="dur">Duration</label>
             <select id="dur" bind:value={duration} onchange={() => (durationTouched = true)}>
@@ -1217,10 +1220,10 @@
         </div>
       </div>
       {/if}
-      {#if grantish}
+      {#if grantish && !loginPick}
         <label class="check"><input type="checkbox" bind:checked={confirmEachUse} /> Confirm every use of this grant <span class="muted">({extending ? 'switches it on; a grant that already asks keeps asking' : 'each use asks again'})</span></label>
       {/if}
-      {#if patNote}<p class="notice" role="note">{patNote}{needsPattern && !patternTouched ? ' Choose the allowed commands to continue.' : capture && remembering ? ' Choose a command pattern to remember it.' : ''}</p>{/if}
+      {#if patNote}<p class="notice" role="note">{patNote}{patternBlocked(needsPattern, patternTouched, patternChoice, customPattern) ? ' Choose the allowed commands to continue.' : capture && remembering ? ' Choose a command pattern to remember it.' : ''}</p>{/if}
       {#if extending && extendGrant}
         <p class="notice forwarded" role="alert"><strong>Extending replaces the grant's duration{replacesPattern ? ' and pattern' : ''}:</strong> {extendGrant.once ? 'once' : extendGrant.expires_at ? `until ${ts(extendGrant.expires_at)}` : 'unlimited'} &rarr; {duration === 'once' ? 'once' : duration === 'unlimited' ? 'unlimited' : `${durationPhrase(duration)} from now`}</p>
       {/if}
@@ -1236,10 +1239,10 @@
           <span class="muted">{ctBinding ? 'Works only from a matching container.' : 'No binding: the grant also works from the host and from other containers (subject to the other bindings).'}</span>
         </fieldset>
       {/if}
-      {#if (grantish || remembering) && !ssh && patternChoice === 'custom'}
+      {#if (grantish || remembering) && !loginPick && !ssh && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
-          <input id="cp" type="text" bind:value={customPattern} placeholder="psql *  (* any text, ? one character)" />
+          <input id="cp" type="text" bind:value={customPattern} oninput={() => (patternTouched = true)} placeholder="psql *  (* any text, ? one character)" />
         </div>
       {/if}
       {#if (grantish || capture) && needsUnlimitedConfirm(duration)}

@@ -287,6 +287,7 @@ impl Inner {
                 found = Some("a login");
             }
         }
+        let label = crate::hosts::one_line(&label);
         found.map(|what| {
             format!(
                 "{what} exists for `{label}`, but it does not name the resolved host; its `ssh_hosts` field or ssh:// URI must name `{}` (logins are matched on the resolved host name only)",

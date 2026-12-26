@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceAvailable, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
+import { choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -135,5 +135,16 @@ describe('commandPatternMatch (mirror of command_pattern_match in sesa-core)', (
   it('other commands use plain glob', () => {
     expect(m('psql *', 'psql -c x')).toBe(true);
     expect(m('psql *', 'mysql -c x')).toBe(false);
+  });
+});
+
+describe('patternBlocked', () => {
+  it('blocks until a choice is made or a custom pattern typed', () => {
+    expect(patternBlocked(false, false, 'any', '')).toBe(false);
+    expect(patternBlocked(true, false, 'custom', '')).toBe(true);
+    expect(patternBlocked(true, false, 'custom', '  ')).toBe(true);
+    expect(patternBlocked(true, false, 'custom', 'ls /var/log/*.gz')).toBe(false);
+    expect(patternBlocked(true, true, 'exact', '')).toBe(false);
+    expect(patternBlocked(true, false, 'exact', '')).toBe(true);
   });
 });

@@ -677,9 +677,12 @@ fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
         }
         // `sh -c '...'`, `su -c '...'` and friends: look into words that hold a whole command
         // line.
-        if let Some(i) = words
-            .iter()
-            .position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic" | "--command"))
+        // Only when the segment's command word is a shell or takes `-c` the same way (`grep -c
+        // ssh file` counts matches).
+        if command_word(&words).is_some_and(|c| takes_command_string(&c))
+            && let Some(i) = words
+                .iter()
+                .position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic" | "--command"))
             && i > 0
         {
             let rest = seg
@@ -757,6 +760,69 @@ fn wrapper_option_takes_arg(wrapper: &str, option: &str) -> bool {
         "proxychains" | "proxychains4" => option == "-f",
         _ => false,
     }
+}
+
+/// Programs whose `-c` / `--command` option runs a command line.
+fn takes_command_string(base: &str) -> bool {
+    matches!(
+        base,
+        "sh" | "bash"
+            | "dash"
+            | "zsh"
+            | "ksh"
+            | "mksh"
+            | "ash"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "busybox"
+            | "su"
+            | "runuser"
+            | "flock"
+            | "script"
+    )
+}
+
+/// Base name of the segment's command word: after environment assignments, shell keywords and
+/// wrappers (with their options); `flock` and `chroot` stop the search (their `-c` is the
+/// command string).
+fn command_word(words: &[String]) -> Option<String> {
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        let base = w.rsplit('/').next().unwrap_or(w);
+        let is_assign = w.split_once('=').is_some_and(|(n, _)| {
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        match base {
+            _ if is_assign => i += 1,
+            "then" | "do" | "else" | "elif" | "while" | "until" | "if" | "!" => i += 1,
+            "exec" | "command" | "builtin" | "nohup" | "env" | "sudo" | "doas" | "nice"
+            | "time" | "stdbuf" | "xargs" | "watch" | "setsid" | "ionice" | "strace"
+            | "torsocks" | "proxychains" | "proxychains4" => {
+                i += 1;
+                while let Some(o) = words.get(i).filter(|x| x.starts_with('-') && x.len() > 1) {
+                    i += if wrapper_option_takes_arg(base, o) {
+                        2
+                    } else {
+                        1
+                    };
+                }
+            }
+            "timeout" => {
+                i += 1;
+                while let Some(o) = words.get(i).filter(|x| x.starts_with('-')) {
+                    i += if matches!(o.as_str(), "-s" | "-k" | "--signal" | "--kill-after") {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                i += 1;
+            }
+            _ => return Some(base.to_owned()),
+        }
+    }
+    None
 }
 
 fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
@@ -2054,6 +2120,29 @@ mod tests {
             "sudo ls",
         ] {
             assert_eq!(sh(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn dash_c_is_a_command_string_only_for_shells() {
+        let sh = |c: &str| refused_program(&ExecCommand::Shell(c.into()));
+        for c in [
+            "grep -c ssh /var/log/auth.log",
+            "sudo grep -c ssh /var/log/auth.log",
+            "tail -c 100 ssh.log",
+        ] {
+            assert_eq!(sh(c), None, "{c}");
+        }
+        for c in [
+            "bash -c 'ssh x'",
+            "sh -c \"ssh x\"",
+            "su -c 'ssh x' root",
+            "sudo bash -c \"ssh x\"",
+            "sudo -u root bash -lc 'ssh x'",
+            "busybox sh -c 'ssh x'",
+            "runuser -u bob -- bash -c 'ssh x'",
+        ] {
+            assert_eq!(sh(c), Some("ssh"), "{c}");
         }
     }
 

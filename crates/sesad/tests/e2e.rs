@@ -1117,6 +1117,40 @@ async fn t16_command_binding_and_output_mode() {
     assert_eq!(v.get("command"), Some("psql *"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn trailing_whitespace_of_the_command_is_ignored() {
+    use sesa_core::model::OutputMode;
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
+    let Response::AccessPending { request_id } =
+        agent.access_cmd(LOGIN, MAP, "psql -c 'select 1'  \n").await
+    else {
+        panic!()
+    };
+    let Event::NewApprovalRequest { pending } = ap.event_where(is_access_request).await else {
+        panic!()
+    };
+    let PendingKind::Access { command, .. } = &pending.kind else {
+        panic!()
+    };
+    assert_eq!(command.as_deref(), Some("psql -c 'select 1'"));
+    ap.decide_restricted(request_id, OutputMode::Masked, Some("psql -c 'select 1'"))
+        .await;
+    assert!(matches!(
+        agent.call(Request::WaitDecision { request_id }).await,
+        Response::AccessGranted { .. }
+    ));
+    // the exact pattern covers the same command with or without trailing blanks
+    for cmd in ["psql -c 'select 1'", "psql -c 'select 1' \t"] {
+        let r = agent.access_cmd(LOGIN, MAP, cmd).await;
+        assert!(
+            matches!(r, Response::AccessGranted { .. }),
+            "{cmd:?}: {r:?}"
+        );
+    }
+}
+
 async fn grant_with(
     h: &H,
     ap: &mut Client,

@@ -54,7 +54,7 @@ export function formatSecs(secs: number): string {
  * Duration preselected when a grant is extended (the daemon sets the grant's expiry anew, it
  * cannot "keep" it): the smallest offered duration that covers the grant's remaining time, so a
  * long-lived grant does not silently become `once` or a short one. A `once` grant stays `once`;
- * an unlimited one gets `unlimited` when offered, else the longest offered duration.
+ * an unlimited one gets `unlimited` when offered, else the longest offered duration (`once` when no timed one is offered).
  */
 export function extensionDuration(
   grant: { once: boolean; expires_at: string | null },
@@ -67,7 +67,7 @@ export function extensionDuration(
     .map((v) => ({ v, s: parseSecs(v) ?? 0 }))
     .filter((o) => o.s > 0)
     .sort((a, b) => a.s - b.s);
-  const longest = timed.length > 0 ? timed[timed.length - 1].v : DEFAULT_DURATION;
+  const longest = timed.length > 0 ? timed[timed.length - 1].v : 'once';
   if (grant.expires_at === null) return offered.includes('unlimited') ? 'unlimited' : longest;
   const left = Math.max(0, (Date.parse(grant.expires_at) - nowMs) / 1000);
   return timed.find((o) => o.s >= left)?.v ?? longest;
