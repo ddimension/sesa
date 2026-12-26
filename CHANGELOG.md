@@ -2,6 +2,11 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.17] - 2026-12-26
+
+### Added
+- MCP instructions rule 24: when the user has a problem with sesa itself, the agent points to the public documentation (user guide, troubleshooting section, CLI reference on GitHub) and suggests `sesa doctor` / `sesa status` instead of reading sesa files ([agent-rules.md](docs/integration/agent-rules.md)).
+
 ## [0.2.16] - 2026-12-24
 
 ### Added
