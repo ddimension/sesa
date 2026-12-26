@@ -6,7 +6,8 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 
 ## Storage rules
 
-- Code, docs, configuration, notes and test data live only in this folder (this repository).
+- Code, docs, configuration, notes and test data live only in this folder (this repository). No files are used outside this folder and the build environment below.
+- **No memories outside the project:** persistent notes, decisions and working rules go into this file, `docs/roadmap.md` (state, decisions) or, for private data that must not reach the public repository (host names, addresses, personal setup), `CLAUDE.local.md` in the main checkout (git-ignored). Never into an agent's own memory store.
 - Exceptions:
   - Builds, build cache and release artifacts: `/vol/release/sesa` (`cache/target`, `cache/sccache`, `cache/pnpm-store`, `<version>/<platform>/`, symlink `latest`).
   - Installed binaries: `~/bin` (only via `scripts/install.sh`).
@@ -22,9 +23,11 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 
 - Implement only after explicit approval by the user (per phase/package). Confirming a plan dialog alone is not approval.
 - Implementation via sub-agents on a cheaper model (`model: sonnet`), small packages with detailed briefs; the main session reviews results (diff, `cargo test`, `cargo clippy`).
-- **Docs are mandatory:** every change updates the affected docs in the same package (`README.md`, `docs/**`, `CHANGELOG.md`). New architecture decisions as ADR (`docs/adr/NNNN-title.md`).
+- **Docs are mandatory on every commit:** each commit updates the docs it affects (`README.md`, `docs/**`, `CHANGELOG.md`, `docs/roadmap.md` "Resume here"); a commit without the matching doc update is not made. New architecture decisions as ADR (`docs/adr/NNNN-title.md`).
 - No commits/pushes unless asked. No deployments.
-- **Review before every commit:** before each commit (also release bumps and one-line fixes) review the complete staged diff (`git diff --cached`): correctness, docs and `CHANGELOG.md` in step, no secrets, version files consistent, lockfiles change only what they should. Tell the user what the review checked and found; commit only after that.
+- Once the user has agreed a queue of packages, run them back to back without asking per package; report briefly per finished package. New features or decisions outside the queue still need approval.
+- **Releases are built by CI only:** bump the version (all version files, `scripts/check-version.sh`), changelog and roadmap, commit, push to `main`, then watch CI, the GitHub release and the APT index. No local release builds; local checks for code packages stay.
+- **Review before every commit:** before each commit (also release bumps and one-line fixes) review the complete staged diff (`git diff --cached`): correctness, docs and `CHANGELOG.md` in step (rule above), no secrets, version files consistent, lockfiles change only what they should. Tell the user what the review checked and found; commit only after that.
 - Never put secrets in logs, tests, docs or agent context; the test environment uses dummy data only.
 - Sandboxed shells cannot reach host `localhost`; use `scripts/hostnet-run.sh` / `testenv/lib.sh` (`hcurl`) for the test environment.
 
