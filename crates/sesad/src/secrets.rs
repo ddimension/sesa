@@ -34,7 +34,6 @@ use sesa_ipc::proto::{
 use uuid::Uuid;
 
 use crate::access::backend_err;
-use crate::mirror::{Cause, MirrorJob};
 use crate::{Inner, bad, err, internal};
 
 /// Granted-by text of the automatic grant of an agent-created secret.
@@ -435,22 +434,12 @@ impl Inner {
         {
             return Some(g);
         }
-        let moved_item =
-            g.item.item_ref.account != item_ref.account || g.item.item_ref.item != item_ref.item;
         g.item = ResolvedItem {
             item_ref: item_ref.clone(),
             display_name: item_name.to_owned(),
         };
         g.mapping = new_map;
-        if moved_item {
-            // The mirror block has to be written into the new item first; until then the
-            // reverse check must not mistake its absence for a revocation.
-            let _ = self.store.set_mirror(g.id, "pending", None);
-        }
         self.store.put_grant(&g).ok()?;
-        if moved_item {
-            self.mirror(MirrorJob::grant(g.id, Cause::Changed));
-        }
         Some(g)
     }
 
@@ -809,7 +798,6 @@ impl Inner {
                 grant_id: g.id,
                 status: g.status,
             });
-            self.mirror(MirrorJob::grant(g.id, Cause::Created));
         }
         let _ = self.events.send(Event::InboxChanged);
         Response::SecretCreated {
@@ -1268,7 +1256,7 @@ impl Inner {
             match plan {
                 GrantPlan::Leave => {}
                 GrantPlan::Revoke => {
-                    if self.revoke_grant(g.id, source, true) {
+                    if self.revoke_grant(g.id, source) {
                         n += 1;
                     }
                 }
@@ -1313,12 +1301,6 @@ impl Inner {
                     let _ = self.events.send(Event::GrantChanged {
                         grant_id: g.id,
                         status: g.status,
-                    });
-                    self.mirror(MirrorJob::Grant {
-                        id: g.id,
-                        cause: Cause::Updated,
-                        ctx: Some("approver".to_owned()),
-                        attempt: 0,
                     });
                     n += 1;
                 }
@@ -1748,7 +1730,7 @@ impl Inner {
         }
         for g in self.store.all_grants().unwrap_or_default() {
             if g.secret_id == Some(secret_id) {
-                self.revoke_grant(g.id, "discarded", false);
+                self.revoke_grant(g.id, "discarded");
             }
         }
         if let Err(er) = acc.backend.delete_item_permanent(e.item_id).await {

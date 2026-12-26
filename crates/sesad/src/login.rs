@@ -192,6 +192,7 @@ impl Inner {
             .remove(&session);
         match res {
             Ok(()) => {
+                self.grant_keys_open(&account).await;
                 self.quick_full_unlock(&account).await;
                 let mut ev = self.ev(AuditKind::Unlocked);
                 ev.detail = Some(format!("account={account}"));
@@ -289,6 +290,7 @@ impl Inner {
                 self.quick_wipe(&id, "lock failed").await;
                 continue;
             }
+            self.grant_keys_drop(&id);
             let mut ev = self.ev(AuditKind::Locked);
             ev.detail = Some(match cause {
                 Some(c) => format!("account={id} cause={c}"),

@@ -5,7 +5,6 @@ mod common;
 
 use base64::Engine as _;
 use common::*;
-use sesa_backend::VaultBackend;
 use sesa_backend::mock::MockItem;
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::AccountId;
@@ -15,7 +14,7 @@ use sesa_core::secret::{
 };
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::*;
-use sesad::accounts::{MockFactory, secrets};
+use sesad::accounts::MockFactory;
 use uuid::Uuid;
 
 const ITEM: &str = "vw://home/alice/personal/tls-demo";
@@ -206,42 +205,6 @@ async fn attachments_are_never_revealed() {
         Response::AccessDenied { reason } => assert!(reason.contains("never revealed"), "{reason}"),
         other => panic!("{other:?}"),
     }
-}
-
-#[tokio::test]
-async fn mirror_line_and_audit_never_contain_content() {
-    let (h, id) = harness(BASE_CONFIG).await;
-    let b = h.factory.backend(&alice()).unwrap();
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let r = agent
-        .access_approved(
-            &mut ap,
-            ITEM,
-            "CERT=attachment:dummy.pem",
-            GrantDuration::For(3600),
-        )
-        .await;
-    assert!(matches!(r, Response::AccessGranted { .. }));
-    let mut found = false;
-    for _ in 0..200 {
-        let f = b.agent_fields(id).await.unwrap();
-        if f.iter().any(|(_, v)| v.contains("attachment:dummy.pem")) {
-            found = true;
-            let all: String = f.iter().map(|(_, v)| v.as_str()).collect();
-            assert!(!all.contains("DUMMY CERTIFICATE") && !all.contains(&b64(PEM)));
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(found, "mirror line with attachment:dummy.pem missing");
-    // secret scan over the audit log
-    let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
-    for needle in ["DUMMY CERTIFICATE", "ZHVtbXktY2Vy", &b64(PEM), &b64(BIN)] {
-        assert!(!audit.contains(needle), "audit contains attachment content");
-    }
-    assert!(audit.contains("CERT"));
-    let _ = secrets::ALL;
 }
 
 fn new_target(name: &str, field: &str) -> SecretTarget {

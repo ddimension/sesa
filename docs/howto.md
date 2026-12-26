@@ -261,9 +261,9 @@ GUI: **Grants** page (table with Edit, Duplicate, Revoke, *New grant*; search; g
 
 The CLI approver (`approve`, `decide`, `grants`, `login`, ...) needs a **presence check** on a terminal: the first command asks for your quick-unlock PIN or master password and the session then covers that terminal for `[approver] cli_session` (default 10 minutes). Control it with `sesa approver unlock|lock|status`. Scripts and agents without a terminal cannot approve (by design); `[approver] cli = false` makes the GUI the only approver. [ADR 0023](adr/0023-approver-presence.md).
 
-### The vault mirror and revoking from Vaultwarden
+### Where grants are stored, and revoking
 
-For every grant sesa writes a text custom field `agent_<name>_<grant-id>` into the item in Vaultwarden (agent, fields, expiry, output mode, bindings; never values). The local database is authoritative, but **deleting that field in any Vaultwarden client revokes the grant**. `[mirror] on_revoke` decides whether a revoked field is marked or removed. Format: [grant-field-format.md](grant-field-format.md), [ADR 0004](adr/0004-grant-mirror-in-item.md).
+Grants live in sesa's own database (`sesa.db` in the state directory), every entry signed with a key that sesa keeps in your personal vault (secure note `sesa grant signing key`, folder `sesa`; leave it alone). Nothing about grants is written into your items any more. Revoke in the GUI (Grants page) or with `sesa revoke <grant id>`; deleting the item in Vaultwarden also revokes its grants. After the upgrade from 0.2.18 or older the first unlock moves the old `agent_*` fields out of your items once (backup file `grants-backup-*.json` in the state directory). `sesa grants rekey` rotates the key. Details: [ADR 0039](adr/0039-signed-local-grant-store.md), [operations](operations.md#signed-grant-store-g1-adr-0039).
 
 ## 7. Using secrets
 
@@ -558,6 +558,8 @@ GUI: **Status** page (same report, refreshed every 5 seconds; a problem counter 
 | ssh or git signing hangs | An approval is pending (GUI or `sesa pending`); or the account is locked (`sesa unlock`). |
 | Nested `sesa run` exits 2 | Pass several `--item`/`--grant` to one `sesa run` instead. |
 | Remote host: "connection closed" or no forward | Open the forward with `ssh <host>`; `sesa remote status`. [remote-ssh.md](integration/remote-ssh.md#troubleshooting) |
+| "grant signature invalid" (audit `grant_signature_invalid`, `sesa status`, `sesa doctor`: *grants with an invalid signature are not served*) | The stored grant was changed outside sesa, or it was signed with a key that is gone (the key item `sesa grant signing key` was deleted or replaced, a different vault). The grant is ignored; approve the access again. If you did not change anything, treat it as a possible tampering with `sesa.db` and check `sesa log`. The key item itself must stay in the vault. |
+| "key item cannot be created" / *signing key unavailable* (status, doctor) | The account cannot create personal items (read-only account, offline, folder `sesa` blocked): its grants are not served. Fix the permission or the connection, then unlock again (retried automatically after 5 minutes). Details in the status line. |
 | Container caller: "connection closed" | The container's uid differs from yours (audit event `container_uid_rejected`); see [containers.md](integration/containers.md). |
 
 Exit codes of all commands: [cli.md](cli.md#exit-codes). Open issues and status: [roadmap.md](roadmap.md).

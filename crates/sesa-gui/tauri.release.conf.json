@@ -5,7 +5,8 @@
     "active": true,
     "targets": [
       "deb",
-      "appimage"
+      "appimage",
+      "rpm"
     ],
     "category": "Utility",
     "shortDescription": "Approval-based access for AI agents to Vaultwarden items",
@@ -13,6 +14,18 @@
     "license": "GPL-3.0-or-later",
     "linux": {
       "deb": {
+        "recommends": [
+          "sesa"
+        ],
+        "desktopTemplate": "../../contrib/desktop/sesa-gui.deb.desktop"
+      },
+      "rpm": {
+        "release": "1.el10",
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libayatana-appindicator-gtk3"
+        ],
         "recommends": [
           "sesa"
         ],

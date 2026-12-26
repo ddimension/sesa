@@ -180,10 +180,19 @@ jobs:
             || echo "::notice::systemd-analyze verify --user not usable on this runner, skipped"
           sudo apt-get remove -y sesa
           test ! -e /usr/bin/sesad
+      # AlmaLinux 10 package from the same static binaries (rpmbuild runs in an almalinux:10 container).
+      - name: Build the RPM and install it in almalinux:10
+        env:
+          DEST: ${{ steps.build.outputs.dest }}
+        run: |
+          scripts/build-rpm.sh --source "$DEST" --out dist --ci
+          scripts/smoke-rpm.sh dist/sesa-[0-9]*.rpm
       - uses: actions/upload-artifact@v4
         with:
           name: sesa-deb
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/*.rpm
           retention-days: 14
           if-no-files-found: error
 

@@ -1,5 +1,7 @@
 # Grant field format (GrantMirror)
 
+> **Legacy.** Superseded by [ADR 0039](adr/0039-signed-local-grant-store.md): since the signed grant store sesa no longer writes or reads these fields (only the one-time migration reads them to apply a revocation and then removes the fields of this machine's grants). This page describes what versions up to 0.2.18 wrote.
+
 For each grant there is a custom field in the Vaultwarden item. The local grant DB remains authoritative; Vaultwarden is a mirror and a revocation channel.
 
 ## Format version (`format: sesa/1`)

@@ -66,6 +66,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
             Some(GrantsCmd::Edit(a)) => approver::grant_edit(&ctx, a).await,
             Some(GrantsCmd::Add(a)) => approver::grant_add(&ctx, a).await,
             Some(GrantsCmd::Duplicate(a)) => approver::grant_duplicate(&ctx, a).await,
+            Some(GrantsCmd::Rekey(a)) => approver::grants_rekey(&ctx, a).await,
         },
         Command::Revoke { grant_id } => approver::revoke(&ctx, &grant_id).await,
         Command::Agents { cmd } => match cmd.unwrap_or(AgentsCmd::List) {

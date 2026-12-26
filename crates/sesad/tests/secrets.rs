@@ -243,7 +243,6 @@ async fn create_use_place_new_item() {
     assert!(inbox(&mut ap).await.is_empty());
 
     // still usable by both ids
-    h.daemon.flush_mirror().await;
     let again = vals(&agent.access_grant(gid, None, true).await);
     assert_eq!(again[0].1, value);
     let again = vals(&agent.access(&format!("secret:{sid}"), "PW", true).await);
@@ -325,7 +324,6 @@ async fn existing_item_untouched_until_place() {
             .count(),
         0
     );
-    h.daemon.flush_mirror().await;
     let by_grant = vals(&agent.access_grant(gid, None, true).await);
     assert_eq!(by_grant[0].1, staged);
     let by_secret = vals(&agent.access(&format!("secret:{sid}"), "X", true).await);
@@ -753,7 +751,6 @@ async fn place_into_other_account_moves_the_item() {
     assert!(!a.has_item(src));
     assert_eq!(stored(&bob, item_id, &FieldSelector::Password), value);
     assert!(bob.custom_value(item_id, "sesa_inbox").is_none());
-    h.daemon.flush_mirror().await;
     let r = vals(&agent.access_grant(gid, None, true).await);
     assert_eq!(r[0].1, value);
 }

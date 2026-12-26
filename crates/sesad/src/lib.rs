@@ -1,5 +1,5 @@
 //! `sesad`: the sesa daemon (IPC server, roles, stores, approval broker, access flow, grant
-//! mirror, audit). Backends are plugged in through [`accounts::BackendFactory`].
+//! store, audit). Backends are plugged in through [`accounts::BackendFactory`].
 
 #![deny(unsafe_code)]
 // `Response` is a large enum (the attachment `binary` list pushed it over 128 bytes); the daemon
@@ -19,6 +19,8 @@ mod confirm;
 pub mod container;
 pub mod desktop;
 pub mod error;
+pub mod grantkeys;
+pub mod grantsig;
 pub mod gui_launch;
 pub mod handler;
 pub mod hardening;
@@ -27,7 +29,6 @@ pub mod hosts;
 pub mod hub;
 pub mod hublink;
 pub mod login;
-pub mod mirror;
 pub mod multi;
 mod notify;
 pub mod oidc;
@@ -51,6 +52,7 @@ pub mod sweeper;
 pub mod transport;
 pub mod vault_api;
 pub mod verify;
+pub mod watcher;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -58,11 +60,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use sesa_core::config::Config;
-use sesa_core::ids::{AgentId, GrantId};
+use sesa_core::ids::AgentId;
 use sesa_core::model::{AuditEvent, AuditKind};
 use sesa_core::token::TokenHash;
 use sesa_ipc::proto::{ErrorCode, Event, Response};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 pub use accounts::{AccountManager, BackendFactory};
@@ -71,7 +73,6 @@ pub use error::{Error, Result};
 
 use crate::audit::Audit;
 use crate::broker::Broker;
-use crate::mirror::MirrorJob;
 use crate::store::Store;
 
 pub(crate) fn err(code: ErrorCode, message: impl Into<String>) -> Response {
@@ -178,7 +179,8 @@ pub struct Inner {
     factory: Arc<dyn BackendFactory>,
     pub(crate) broker: Broker,
     pub(crate) events: broadcast::Sender<Event>,
-    pub(crate) mirror_tx: mpsc::UnboundedSender<MirrorJob>,
+    /// Signing keys of the grant store (ADR 0039).
+    pub(crate) grantkeys: grantkeys::GrantKeys,
     pub(crate) approver_hash: TokenHash,
     pub(crate) opts: Tunables,
     /// Serializes policy evaluation + state changes (never held while waiting for approvals).
@@ -264,12 +266,22 @@ impl Inner {
         let inner = self;
         let cfg = Arc::new(cfg);
         *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+        for w in cfg.deprecation_warnings() {
+            tracing::warn!("{w}");
+        }
         inner.announce_presence_mode();
         if cfg.review.llm.enabled && cfg.review.llm.endpoint_is_cleartext_remote() {
             tracing::warn!(
                 "[review.llm] endpoint is plain http to a host that is not loopback: request metadata (reason, command, item names) crosses the network unencrypted; use https or a local endpoint"
             );
         }
+        inner.store.set_exec_account(
+            cfg.accounts
+                .iter()
+                .map(|a| a.id.as_str())
+                .min()
+                .unwrap_or_default(),
+        );
         let rec = inner
             .accounts
             .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
@@ -277,6 +289,7 @@ impl Inner {
         for (id, backend) in rec.removed {
             inner.accounts.stop_watcher(&id);
             inner.quick.forget(&id).await;
+            inner.grant_keys_drop(&id);
             if let Err(e) = backend.lock().await {
                 tracing::warn!(account = %id, "lock on removal failed: {e}");
             }
@@ -299,6 +312,8 @@ impl Inner {
         inner.ssh_reconcile(&self.daemon_socket).await;
         inner.vault_reconcile(&self.daemon_socket).await;
         inner.hub_reconcile();
+        // Accounts that are already unlocked (tests, a restarted backend) get their signing keys.
+        inner.grant_keys_sync().await;
         report
     }
 }
@@ -336,7 +351,6 @@ impl Daemon {
         let store = Store::open(&opts.state_dir.join("sesa.db"))?;
         let (events, _) = broadcast::channel(256);
         let audit = Audit::open(&opts.state_dir.join("audit.jsonl"), events.clone())?;
-        let (mirror_tx, mirror_rx) = mpsc::unbounded_channel();
         let listener = transport::bind(&opts.socket).await?;
         let quick = quick::QuickState::load(&opts.state_dir, opts.quick_auth, opts.quick_kdf);
         let started_at = opts.clock.now();
@@ -353,7 +367,7 @@ impl Daemon {
             factory: opts.factory,
             broker: Broker::default(),
             events,
-            mirror_tx,
+            grantkeys: grantkeys::GrantKeys::default(),
             approver_hash: TokenHash::of(&secret),
             opts: Tunables {
                 pairing_min_interval: opts.pairing_min_interval,
@@ -394,10 +408,11 @@ impl Daemon {
             llm: review::llm::LlmState::default(),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let mut tasks = vec![
-            tokio::spawn(transport::serve(inner.clone(), listener, shutdown_rx)),
-            mirror::spawn_mirror_task(inner.clone(), mirror_rx),
-        ];
+        let mut tasks = vec![tokio::spawn(transport::serve(
+            inner.clone(),
+            listener,
+            shutdown_rx,
+        ))];
         tasks.push(tokio::spawn(session_watch::run(
             inner.clone(),
             opts.session_source,
@@ -406,12 +421,9 @@ impl Daemon {
         let me = inner.clone();
         tasks.push(tokio::spawn(async move {
             let mut sweep = tokio::time::interval(Duration::from_secs(30));
-            let mut reverse = tokio::time::interval(mirror::REVERSE_CHECK_INTERVAL);
             loop {
-                tokio::select! {
-                    _ = sweep.tick() => me.sweep().await,
-                    _ = reverse.tick() => me.check_all().await,
-                }
+                sweep.tick().await;
+                me.sweep().await;
             }
         }));
         let d = Self {
@@ -461,11 +473,6 @@ impl Daemon {
         self.inner.cfg()
     }
 
-    /// Mirror write state of a grant: `pending`, `mirrored` or `not_mirrored`.
-    pub fn mirror_state(&self, id: GrantId) -> Option<String> {
-        self.inner.store.mirror(id).ok().flatten().map(|m| m.state)
-    }
-
     /// Re-reads and validates the configuration file (SIGHUP). Invalid: the old configuration
     /// stays active and the error is returned and logged. Changes that weaken guarded settings
     /// are held until an approver confirms them (ADR 0024); see [`ReloadReport::held`].
@@ -493,21 +500,17 @@ impl Daemon {
             })
     }
 
+    /// Drops the signing keys of `account` and loads them again (key item read, migration if
+    /// it is still due). What an unlock does; used by tests and maintenance tools.
+    pub async fn reopen_grant_keys(&self, account: &str) {
+        let id = sesa_core::ids::AccountId::new(account.to_owned());
+        self.inner.grant_keys_drop(&id);
+        self.inner.grant_keys_open(&id).await;
+    }
+
     /// Runs one maintenance pass now (normally every 30 s).
     pub async fn sweep_now(&self) {
         self.inner.sweep().await;
-    }
-
-    /// Waits until all queued mirror jobs were processed.
-    pub async fn flush_mirror(&self) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.inner.mirror(MirrorJob::Flush(tx));
-        let _ = rx.await;
-    }
-
-    /// Runs the reverse mirror check (vault -> grants) for all accounts now.
-    pub async fn mirror_check_now(&self) {
-        self.inner.check_all().await;
     }
 
     /// Locks all accounts, stops serving and removes the socket.

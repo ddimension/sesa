@@ -835,6 +835,7 @@ impl Inner {
                     s.attempts = 0;
                 }
                 drop(d);
+                self.grant_keys_open(&account).await;
                 let mut ev = self.ev(AuditKind::Unlocked);
                 ev.detail = Some(format!(
                     "account={account} method=quick-{}",

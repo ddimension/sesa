@@ -13,10 +13,9 @@
   let {
     api,
     row,
-    mirrorOn,
     onclose,
     onsaved,
-  }: { api: Api; row: GrantRow; mirrorOn: boolean | null; onclose: () => void; onsaved: (g: Grant) => void } = $props();
+  }: { api: Api; row: GrantRow; onclose: () => void; onsaved: (g: Grant) => void } = $props();
 
   const g = untrack(() => row.grant);
   const canEdit = editable(g);
@@ -115,7 +114,6 @@
       <dt>Uses</dt><dd>{g.uses}, last access {g.last_access_at ? ts(g.last_access_at) : 'never'}</dd>
       <dt>Lease expires</dt><dd>{row.leaseExpires ? ts(row.leaseExpires) : '-'}</dd>
       {#if !row.exec}
-        <dt>Mirror</dt><dd>{mirrorOn === null ? '-' : mirrorOn ? 'on' : 'off'} <span class="muted">(global setting)</span></dd>
       {/if}
     </dl>
 

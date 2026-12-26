@@ -1,11 +1,9 @@
 mod common;
 
 use common::*;
-use sesa_backend::VaultBackend;
 use sesa_backend::mock::Call;
 use sesa_core::config::Config;
 use sesa_core::duration::GrantDuration;
-use sesa_core::grant_field::{GrantFieldDoc, GrantFieldValue};
 use sesa_core::ids::AccountId;
 use sesa_core::model::{AuditKind, GrantStatus};
 use sesa_ipc::proto::*;
@@ -573,150 +571,6 @@ async fn t07_locked_and_login_flow() {
     ));
 }
 
-fn field_text(h: &H, item: uuid::Uuid) -> Option<(String, GrantFieldValue)> {
-    let b = h.factory.backend(&alice()).unwrap();
-    let f = futures_lite(b.agent_fields(item)).unwrap();
-    f.into_iter()
-        .next()
-        .map(|(n, v)| (n, GrantFieldValue::parse(&v).unwrap()))
-}
-
-fn futures_lite<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t08_revoke_and_mirror_status_mode() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let Response::AccessGranted { grant_id, .. } = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await
-    else {
-        panic!()
-    };
-    h.daemon.flush_mirror().await;
-    let (name, v) = field_text(&h, MockFactory::LOGIN_ID).unwrap();
-    assert!(name.starts_with("agent_claude-code_"), "{name}");
-    assert_eq!(v.get("status"), Some("active"));
-    assert_eq!(v.get("grant"), Some(grant_id.to_string().as_str()));
-    assert_eq!(h.daemon.mirror_state(grant_id).as_deref(), Some("mirrored"));
-    // throttled: further accesses within the interval do not write again
-    let b = h.factory.backend(&alice()).unwrap();
-    b.clear_calls();
-    agent.access(LOGIN, MAP, false).await;
-    h.daemon.flush_mirror().await;
-    assert!(!b.calls().iter().any(|c| matches!(c, Call::Upsert(..))));
-    // revoke
-    assert_eq!(ap.call(Request::Revoke { grant_id }).await, Response::Ok);
-    h.daemon.flush_mirror().await;
-    assert_eq!(
-        field_text(&h, MockFactory::LOGIN_ID)
-            .unwrap()
-            .1
-            .get("status"),
-        Some("revoked")
-    );
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessPending { .. }
-    ));
-    assert!(audit_kinds(&h).contains(&AuditKind::GrantRevoked));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t08b_revoke_remove_mode() {
-    let cfg = format!("{BASE_CONFIG}\n[mirror]\non_revoke = \"remove\"\n");
-    let h = H::start(&cfg, MockFactory::new().unlocked()).await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessGranted { grant_id, .. } = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await
-    else {
-        panic!()
-    };
-    h.daemon.flush_mirror().await;
-    assert!(field_text(&h, MockFactory::LOGIN_ID).is_some());
-    ap.call(Request::Revoke { grant_id }).await;
-    h.daemon.flush_mirror().await;
-    assert!(field_text(&h, MockFactory::LOGIN_ID).is_none());
-    assert!(
-        h.factory
-            .backend(&alice())
-            .unwrap()
-            .calls()
-            .iter()
-            .any(|c| matches!(c, Call::Remove(..)))
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t09_reverse_revocation() {
-    for delete in [false, true] {
-        let h = H::unlocked().await;
-        let mut ap = h.approver().await;
-        let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-        let Response::AccessGranted { grant_id, .. } = agent
-            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-            .await
-        else {
-            panic!()
-        };
-        h.daemon.flush_mirror().await;
-        let (name, mut v) = field_text(&h, MockFactory::LOGIN_ID).unwrap();
-        let b = h.factory.backend(&alice()).unwrap();
-        if delete {
-            b.external_set_field(MockFactory::LOGIN_ID, &name, None);
-        } else {
-            v.set("status", "revoked");
-            b.external_set_field(MockFactory::LOGIN_ID, &name, Some(&v.to_string()));
-        }
-        eventually(|| {
-            h.daemon.store().grant(grant_id).unwrap().unwrap().status == GrantStatus::Revoked
-        })
-        .await;
-        let ev = h.daemon.audit_tail(100);
-        assert!(
-            ev.iter().any(|e| e.kind == AuditKind::GrantRevoked
-                && e.detail.as_deref() == Some("source=vault"))
-        );
-        assert!(matches!(
-            agent.access(LOGIN, MAP, false).await,
-            Response::AccessPending { .. }
-        ));
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t10_read_only_item_not_mirrored() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessGranted { grant_id, .. } = agent
-        .access_approved(
-            &mut ap,
-            "readonly-item",
-            "P=password",
-            GrantDuration::For(3600),
-        )
-        .await
-    else {
-        panic!()
-    };
-    h.daemon.flush_mirror().await;
-    assert_eq!(
-        h.daemon.mirror_state(grant_id).as_deref(),
-        Some("not_mirrored")
-    );
-    assert!(audit_kinds(&h).contains(&AuditKind::MirrorFailed));
-    assert_eq!(
-        values(&agent.access("readonly-item", "P=password", false).await),
-        vec![("P".into(), secrets::RO_PASSWORD.into())]
-    );
-}
-
 #[tokio::test]
 async fn t11_approval_timeout() {
     let cfg = BASE_CONFIG.replace("approval_timeout_secs = 120", "approval_timeout_secs = 1");
@@ -826,7 +680,6 @@ async fn t13_audit_has_no_secret_values() {
             GrantDuration::Once,
         )
         .await;
-    h.daemon.flush_mirror().await;
     let log = std::fs::read_to_string(h.daemon.state_dir().join("audit.jsonl")).unwrap();
     assert!(log.lines().count() > 5);
     for s in secrets::ALL.iter().copied().chain(["424242"]) {
@@ -930,12 +783,18 @@ async fn t14_config_reload() {
     let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
         panic!()
     };
-    assert_eq!(grants.len(), 1);
+    // grants of an account that is not configured (no signing key) are not listed
+    assert_eq!(grants.len(), 0);
 
-    // account returns: grants work again
+    // account returns: the mock factory builds a fresh vault, i.e. a NEW signing key item; the
+    // old grants were signed with the lost key and are not served (ADR 0039)
     std::fs::write(&h.config_path, BASE_CONFIG).unwrap();
     h.daemon.reload_config().await.unwrap();
-    assert_eq!(values(&agent.access(LOGIN, MAP, false).await).len(), 2);
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
+    assert!(matches!(
+        agent.access(LOGIN, MAP, false).await,
+        Response::AccessPending { .. }
+    ));
 
     // changed instance URL = remove + add (new backend)
     let n = h.factory.created_count();
@@ -1110,11 +969,6 @@ async fn t16_command_binding_and_output_mode() {
     assert_eq!(grants[0].command_pattern.as_deref(), Some("psql *"));
     assert_eq!(grants[0].output_mode, OutputMode::ExitCodeOnly);
     assert!(grants[0].mapping.contains("DB_PASS"));
-    // The mirror field carries both lines.
-    h.daemon.flush_mirror().await;
-    let (_, v) = field_text(&h, MockFactory::LOGIN_ID).expect("mirror field");
-    assert_eq!(v.get("output"), Some("exit-code-only"));
-    assert_eq!(v.get("command"), Some("psql *"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1151,19 +1005,13 @@ async fn trailing_whitespace_of_the_command_is_ignored() {
     }
 }
 
-async fn grant_with(
-    h: &H,
-    ap: &mut Client,
-    agent: &mut Client,
-    map: &str,
-) -> sesa_core::ids::GrantId {
+async fn grant_with(ap: &mut Client, agent: &mut Client, map: &str) -> sesa_core::ids::GrantId {
     let Response::AccessGranted { grant_id, .. } = agent
         .access_approved(ap, LOGIN, map, GrantDuration::For(3600))
         .await
     else {
         panic!()
     };
-    h.daemon.flush_mirror().await;
     grant_id
 }
 
@@ -1180,7 +1028,7 @@ async fn t20_update_grant_attributes_and_mirror() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let id = grant_with(&h, &mut ap, &mut agent, MAP).await;
+    let id = grant_with(&mut ap, &mut agent, MAP).await;
     let mut events = h.approver().await;
     events.call(Request::Subscribe).await;
     let r = update(
@@ -1220,17 +1068,6 @@ async fn t20_update_grant_attributes_and_mirror() {
     events
         .event_where(|e| matches!(e, Event::GrantChanged { grant_id, .. } if *grant_id == id))
         .await;
-    // mirror
-    h.daemon.flush_mirror().await;
-    let (_, v) = field_text(&h, MockFactory::LOGIN_ID).unwrap();
-    assert_eq!(v.get("fields"), Some("DB_PASS=password"));
-    assert_eq!(v.get("expires"), Some("unlimited"));
-    assert_eq!(v.get("output"), Some("exit-code-only"));
-    assert_eq!(v.get("command"), Some("psql *"));
-    assert!(
-        v.get("updated")
-            .is_some_and(|u| u.ends_with(" by approver"))
-    );
     // audit lists attributes, never values
     let ev = h.daemon.audit_tail(100);
     let e = ev
@@ -1265,7 +1102,7 @@ async fn t21_update_grant_rejections() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let id = grant_with(&h, &mut ap, &mut agent, MAP).await;
+    let id = grant_with(&mut ap, &mut agent, MAP).await;
     // agents cannot edit
     let r = update(
         &mut agent,
@@ -1357,7 +1194,7 @@ async fn t22_narrowed_mapping_needs_approval() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let id = grant_with(&h, &mut ap, &mut agent, MAP).await;
+    let id = grant_with(&mut ap, &mut agent, MAP).await;
     assert!(matches!(
         agent.access(LOGIN, "DB_PASS=password", false).await,
         Response::AccessGranted { .. }
@@ -1384,27 +1221,6 @@ async fn t22_narrowed_mapping_needs_approval() {
 use sesa_core::ids::GrantId;
 use sesa_core::model::OutputMode;
 use sesa_core::policy::{ApprovalReason, GrantRejection};
-
-fn doc_of(h: &H, item: uuid::Uuid) -> (String, GrantFieldDoc) {
-    let b = h.factory.backend(&alice()).unwrap();
-    let f = futures_lite(b.agent_fields(item)).unwrap();
-    let (n, v) = f.into_iter().next().expect("mirror field");
-    (n, GrantFieldDoc::parse(&v).unwrap())
-}
-
-/// All `agent_*` fields of an item as `(name, text)`.
-fn agent_fields_of(h: &H, item: uuid::Uuid) -> Vec<(String, String)> {
-    let b = h.factory.backend(&alice()).unwrap();
-    futures_lite(b.agent_fields(item)).unwrap()
-}
-
-/// The mirror field of one grant (name ends with the grant id).
-fn field_of(h: &H, item: uuid::Uuid, g: GrantId) -> Option<(String, GrantFieldValue)> {
-    agent_fields_of(h, item)
-        .into_iter()
-        .find(|(n, _)| n.ends_with(&format!("_{g}")))
-        .map(|(n, v)| (n, GrantFieldValue::parse(&v).unwrap()))
-}
 
 fn granted_id(r: &Response) -> GrantId {
     match r {
@@ -1513,7 +1329,7 @@ async fn t31_extend_grant_replaces_and_merges() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let first = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
+    let first = grant_with(&mut ap, &mut agent, "DB_USER=username").await;
     let Response::AccessPending { request_id } =
         agent.access(LOGIN, "DB_PASS=password", false).await
     else {
@@ -1557,105 +1373,6 @@ async fn t31_extend_grant_replaces_and_merges() {
     };
     assert_eq!(grants.len(), 1, "extended in place");
     assert_eq!(grants[0].targets, vec!["DB_USER", "DB_PASS"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t32_one_mirror_field_per_grant_and_per_field_revocation() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let a = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "psql x",
-        OutputMode::Masked,
-        Some("psql *"),
-    )
-    .await;
-    let b = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "npm x",
-        OutputMode::None,
-        Some("npm *"),
-    )
-    .await;
-    let c = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    h.daemon.flush_mirror().await;
-    // one field per grant: `agent_<name>_<grant id>`, first line `format: sesa/1`
-    let bk = h.factory.backend(&alice()).unwrap();
-    let all = agent_fields_of(&h, MockFactory::LOGIN_ID);
-    assert_eq!(all.len(), 3);
-    for id in [a, b, c] {
-        let (name, v) = field_of(&h, MockFactory::LOGIN_ID, id).unwrap();
-        assert_eq!(name, format!("agent_claude-code_{id}"));
-        let text = all.iter().find(|(n, _)| *n == name).unwrap().1.clone();
-        assert!(text.starts_with("format: sesa/1\ngrant: "), "{text}");
-        assert_eq!(v.get("status"), Some("active"), "{id}");
-        assert!(v.get("agent").is_some());
-    }
-    let fa = field_of(&h, MockFactory::LOGIN_ID, a).unwrap().1;
-    let fb = field_of(&h, MockFactory::LOGIN_ID, b).unwrap().1;
-    assert_eq!(fa.get("command"), Some("psql *"));
-    assert_eq!(fb.get("output"), Some("none"));
-    // `status: revoked` in one field revokes only that grant
-    let (nb, mut vb) = field_of(&h, MockFactory::LOGIN_ID, b).unwrap();
-    vb.set("status", "revoked");
-    bk.external_set_field(MockFactory::LOGIN_ID, &nb, Some(&vb.to_string()));
-    eventually(|| h.daemon.store().grant(b).unwrap().unwrap().status == GrantStatus::Revoked).await;
-    for id in [a, c] {
-        assert_eq!(
-            h.daemon.store().grant(id).unwrap().unwrap().status,
-            GrantStatus::Active
-        );
-    }
-    // deleting the field of one grant revokes exactly that grant
-    let (na, _) = field_of(&h, MockFactory::LOGIN_ID, a).unwrap();
-    bk.external_set_field(MockFactory::LOGIN_ID, &na, None);
-    eventually(|| h.daemon.store().grant(a).unwrap().unwrap().status == GrantStatus::Revoked).await;
-    assert_eq!(
-        h.daemon.store().grant(c).unwrap().unwrap().status,
-        GrantStatus::Active
-    );
-    let (nc, _) = field_of(&h, MockFactory::LOGIN_ID, c).unwrap();
-    bk.external_set_field(MockFactory::LOGIN_ID, &nc, None);
-    eventually(|| h.daemon.store().grant(c).unwrap().unwrap().status == GrantStatus::Revoked).await;
-    let ev = h.daemon.audit_tail(200);
-    assert_eq!(
-        ev.iter()
-            .filter(|e| e.kind == AuditKind::GrantRevoked
-                && e.detail.as_deref() == Some("source=vault"))
-            .count(),
-        3
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t33_remove_mode_drops_only_the_revoked_field() {
-    let cfg = format!("{BASE_CONFIG}\n[mirror]\non_revoke = \"remove\"\n");
-    let h = H::start(&cfg, MockFactory::new().unlocked()).await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    let b = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "psql x",
-        OutputMode::Masked,
-        Some("psql *"),
-    )
-    .await;
-    h.daemon.flush_mirror().await;
-    ap.call(Request::Revoke { grant_id: a }).await;
-    h.daemon.flush_mirror().await;
-    assert!(field_of(&h, MockFactory::LOGIN_ID, a).is_none());
-    assert!(field_of(&h, MockFactory::LOGIN_ID, b).is_some());
-    ap.call(Request::Revoke { grant_id: b }).await;
-    h.daemon.flush_mirror().await;
-    assert!(agent_fields_of(&h, MockFactory::LOGIN_ID).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2095,10 +1812,6 @@ async fn t39_create_grant_and_validation() {
     // the agent can use it right away
     let got = agent.access_cmd(LOGIN, MAP, "psql -c x").await;
     assert_eq!(granted_id(&got), grant.id);
-    // it is mirrored like any grant
-    h.daemon.flush_mirror().await;
-    let (_, doc) = doc_of(&h, MockFactory::LOGIN_ID);
-    assert!(doc.block(grant.id).is_some());
     // unknown agent
     let r = ap
         .call(Request::CreateGrant {
@@ -2552,259 +2265,6 @@ async fn t66_single_part_renders_reach_the_approver() {
         panic!()
     };
     assert_eq!(renders, &["a.conf".to_owned(), "b.conf".to_owned()]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t67_missing_block_needs_a_fresh_read_before_it_revokes() {
-    use sesa_backend::mock::Call;
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    let b = grant_with(&h, &mut ap, &mut agent, "DB_PASS=password").await;
-    h.daemon.flush_mirror().await;
-    let bk = h.factory.backend(&alice()).unwrap();
-    // a stale cache without the field of `a`, the server still has it
-    let stale: Vec<(String, String)> = agent_fields_of(&h, MockFactory::LOGIN_ID)
-        .into_iter()
-        .filter(|(n, _)| !n.ends_with(&format!("_{a}")))
-        .collect();
-    assert_eq!(stale.len(), 1);
-    bk.set_stale_agent_fields(MockFactory::LOGIN_ID, stale);
-    bk.clear_calls();
-    bk.emit(sesa_backend::BackendEvent::ItemChanged(
-        MockFactory::LOGIN_ID,
-    ));
-    tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
-    assert!(
-        bk.calls()
-            .contains(&Call::RefreshItem(MockFactory::LOGIN_ID)),
-        "a fresh read was forced"
-    );
-    for id in [a, b] {
-        assert_eq!(
-            h.daemon.store().grant(id).unwrap().unwrap().status,
-            GrantStatus::Active,
-            "stale read without the block must not revoke"
-        );
-    }
-    // an explicit `status: revoked` revokes immediately (no confirmation delay)
-    let (nb, mut vb) = field_of(&h, MockFactory::LOGIN_ID, b).unwrap();
-    vb.set("status", "revoked");
-    bk.external_set_field(MockFactory::LOGIN_ID, &nb, Some(&vb.to_string()));
-    eventually(|| h.daemon.store().grant(b).unwrap().unwrap().status == GrantStatus::Revoked).await;
-    assert_eq!(
-        h.daemon.store().grant(a).unwrap().unwrap().status,
-        GrantStatus::Active
-    );
-}
-
-fn legacy_text(fields: &[(String, String)], ids: &[GrantId]) -> String {
-    // What an older version wrote: one field per agent, one block per grant, no format line.
-    let mut doc = GrantFieldDoc::default();
-    for id in ids {
-        let (_, text) = fields
-            .iter()
-            .find(|(n, _)| n.ends_with(&format!("_{id}")))
-            .unwrap();
-        let mut v = GrantFieldValue::parse(text).unwrap();
-        for k in ["format", "agent", "agent_name"] {
-            v.remove(k);
-        }
-        v.set("note", "added by a human");
-        *doc.block_mut(*id) = v;
-    }
-    doc.to_string()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t68_legacy_multi_block_field_is_read_and_migrated_on_next_write() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    let b = grant_with(&h, &mut ap, &mut agent, "DB_PASS=password").await;
-    h.daemon.flush_mirror().await;
-    let bk = h.factory.backend(&alice()).unwrap();
-    let agent_id = h.daemon.store().grant(a).unwrap().unwrap().agent_id;
-    // replace the per-grant fields by one legacy field (agent id suffix, two blocks)
-    let fields = agent_fields_of(&h, MockFactory::LOGIN_ID);
-    let legacy = legacy_text(&fields, &[a, b]);
-    for (n, _) in &fields {
-        bk.external_set_field(MockFactory::LOGIN_ID, n, None);
-    }
-    bk.external_set_field(
-        MockFactory::LOGIN_ID,
-        &format!("agent_claude-code_{agent_id}"),
-        Some(&legacy),
-    );
-    // both grants are still intact (read as legacy, no revocation)
-    tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
-    for id in [a, b] {
-        assert_eq!(
-            h.daemon.store().grant(id).unwrap().unwrap().status,
-            GrantStatus::Active
-        );
-    }
-    // the next write (a new grant) migrates: one field per grant, the legacy field is gone
-    let c = grant_with(
-        &h,
-        &mut ap,
-        &mut agent,
-        "DB_USER=username, DB_PASS=password",
-    )
-    .await;
-    h.daemon.flush_mirror().await;
-    // a write for `a` migrates the whole legacy field
-    ap.call(Request::UpdateGrant {
-        grant_id: a,
-        changes: GrantChanges {
-            reason: Some("migrated".into()),
-            ..Default::default()
-        },
-    })
-    .await;
-    h.daemon.flush_mirror().await;
-    let now = agent_fields_of(&h, MockFactory::LOGIN_ID);
-    assert!(
-        !now.iter()
-            .any(|(n, _)| n.ends_with(&format!("_{agent_id}"))),
-        "legacy field removed: {now:?}"
-    );
-    for id in [a, b, c] {
-        let (name, v) = field_of(&h, MockFactory::LOGIN_ID, id).expect("per-grant field");
-        assert_eq!(name, format!("agent_claude-code_{id}"));
-        assert_eq!(v.get("format"), Some("sesa/1"));
-    }
-    // unknown key of the legacy block survived (b untouched, a rewritten)
-    for id in [a, b] {
-        assert_eq!(
-            field_of(&h, MockFactory::LOGIN_ID, id)
-                .unwrap()
-                .1
-                .get("note"),
-            Some("added by a human")
-        );
-    }
-    assert_eq!(
-        field_of(&h, MockFactory::LOGIN_ID, a)
-            .unwrap()
-            .1
-            .get("reason"),
-        Some("migrated")
-    );
-    // deleting a per-grant field now revokes exactly that grant
-    let (nb, _) = field_of(&h, MockFactory::LOGIN_ID, b).unwrap();
-    bk.external_set_field(MockFactory::LOGIN_ID, &nb, None);
-    eventually(|| h.daemon.store().grant(b).unwrap().unwrap().status == GrantStatus::Revoked).await;
-    assert_eq!(
-        h.daemon.store().grant(a).unwrap().unwrap().status,
-        GrantStatus::Active
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t69_deleting_a_legacy_field_revokes_all_its_grants() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    let b = grant_with(&h, &mut ap, &mut agent, "DB_PASS=password").await;
-    h.daemon.flush_mirror().await;
-    let bk = h.factory.backend(&alice()).unwrap();
-    let agent_id = h.daemon.store().grant(a).unwrap().unwrap().agent_id;
-    let fields = agent_fields_of(&h, MockFactory::LOGIN_ID);
-    let legacy = legacy_text(&fields, &[a, b]);
-    for (n, _) in &fields {
-        bk.external_set_field(MockFactory::LOGIN_ID, n, None);
-    }
-    let lname = format!("agent_claude-code_{agent_id}");
-    bk.external_set_field(MockFactory::LOGIN_ID, &lname, Some(&legacy));
-    tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
-    bk.external_set_field(MockFactory::LOGIN_ID, &lname, None);
-    for id in [a, b] {
-        eventually(|| h.daemon.store().grant(id).unwrap().unwrap().status == GrantStatus::Revoked)
-            .await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t70_unknown_keys_are_preserved_and_unknown_format_is_not_a_revocation() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    h.daemon.flush_mirror().await;
-    let bk = h.factory.backend(&alice()).unwrap();
-    let (name, mut v) = field_of(&h, MockFactory::LOGIN_ID, a).unwrap();
-    v.set("note", "keep me");
-    bk.external_set_field(MockFactory::LOGIN_ID, &name, Some(&v.to_string()));
-    ap.call(Request::UpdateGrant {
-        grant_id: a,
-        changes: GrantChanges {
-            reason: Some("again".into()),
-            ..Default::default()
-        },
-    })
-    .await;
-    h.daemon.flush_mirror().await;
-    let (_, v) = field_of(&h, MockFactory::LOGIN_ID, a).unwrap();
-    assert_eq!(v.get("note"), Some("keep me"));
-    assert_eq!(v.get("reason"), Some("again"));
-    assert_eq!(v.lines().last().unwrap().0, "note");
-    // an unknown major version is unreadable: neither a revocation nor overwritten
-    let newer = v.to_string().replace("sesa/1", "sesa/2");
-    bk.external_set_field(MockFactory::LOGIN_ID, &name, Some(&newer));
-    tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
-    assert_eq!(
-        h.daemon.store().grant(a).unwrap().unwrap().status,
-        GrantStatus::Active
-    );
-    ap.call(Request::UpdateGrant {
-        grant_id: a,
-        changes: GrantChanges {
-            reason: Some("third".into()),
-            ..Default::default()
-        },
-    })
-    .await;
-    h.daemon.flush_mirror().await;
-    assert!(
-        agent_fields_of(&h, MockFactory::LOGIN_ID)
-            .iter()
-            .any(|(n, t)| *n == name && *t == newer),
-        "the field of an unknown format version is left untouched"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn t71_long_reason_is_truncated_in_the_mirror_only() {
-    let h = H::unlocked().await;
-    let mut ap = h.approver().await;
-    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
-    let a = grant_with(&h, &mut ap, &mut agent, "DB_USER=username").await;
-    let long = "r".repeat(9000);
-    let r = update(
-        &mut ap,
-        a,
-        GrantChanges {
-            reason: Some(long),
-            ..Default::default()
-        },
-    )
-    .await;
-    assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
-    h.daemon.flush_mirror().await;
-    let g = h.daemon.store().grant(a).unwrap().unwrap();
-    assert_eq!(g.reason.len(), 9000, "the database keeps the full reason");
-    let all = agent_fields_of(&h, MockFactory::LOGIN_ID);
-    assert_eq!(all.len(), 1);
-    assert!(
-        all[0].1.chars().count() < 4500,
-        "{}",
-        all[0].1.chars().count()
-    );
-    assert!(GrantFieldValue::parse(&all[0].1).unwrap().view().is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

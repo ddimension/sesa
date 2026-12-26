@@ -150,11 +150,6 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "When all accounts lock automatically.",
     },
     SectionInfo {
-        id: "mirror",
-        title: "Grant mirror",
-        help: "Write grants into the vault items as custom fields.",
-    },
-    SectionInfo {
         id: "review",
         title: "Request review",
         help: "Advisory findings on approval requests (never a decision).",
@@ -428,14 +423,6 @@ fn k_auto_deny() -> SettingKind {
                 "high",
                 "deny the request automatically when any finding has severity high",
             ),
-        ]),
-    }
-}
-fn k_on_revoke() -> SettingKind {
-    SettingKind::Enum {
-        options: opts(&[
-            ("status", "keep the field and set its status to revoked"),
-            ("remove", "remove the field"),
         ]),
     }
 }
@@ -739,23 +726,6 @@ const DEFS: &[Def] = &[
         k_secs_off,
         "Lock after this long without any access; 0 disables the idle lock.",
     ),
-    // mirror
-    def(
-        "mirror.enabled",
-        k_bool,
-        "Write grants into the vault items.",
-    ),
-    def(
-        "mirror.on_revoke",
-        k_on_revoke,
-        "What happens to the mirrored field when a grant is revoked.",
-    ),
-    def(
-        "mirror.throttle_secs",
-        k_secs,
-        "Minimum time between last_access / last_renew writes.",
-    )
-    .null("agent renew interval"),
     // review
     def(
         "review.rules",
@@ -1720,7 +1690,6 @@ mod tests {
         );
         assert!(!get("autostart_daemon").guarded);
         assert!(!get("gui.autostart_on_approval").guarded);
-        assert!(!get("mirror.on_revoke").guarded);
         assert!(setting_for_guard_key("policy.allow_reveal").is_some());
     }
 

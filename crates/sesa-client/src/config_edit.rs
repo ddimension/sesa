@@ -1065,7 +1065,7 @@ mod tests {
         let (_d, mut c) = file(WITH_ACCOUNT);
         c.apply_settings(&[
             set("lock.idle_lock_secs", json!(900)),
-            set("mirror.on_revoke", json!("remove")),
+            set("gui.autostart_on_approval", json!(false)),
         ])
         .unwrap();
         let snap = c.get_settings();
@@ -1073,16 +1073,13 @@ mod tests {
         assert_eq!(snap.values["lock.idle_lock_secs"], json!(900));
         c.apply_settings(&[
             unset("lock.idle_lock_secs"),
-            unset("mirror.on_revoke"),
+            unset("gui.autostart_on_approval"),
             unset("policy.max_renew_secs"),
         ])
         .unwrap();
         let out = std::fs::read_to_string(&c.path).unwrap();
         // emptied sections disappear, sections with content and comments stay
-        assert!(
-            !out.contains("[lock]") && !out.contains("[mirror]"),
-            "{out}"
-        );
+        assert!(!out.contains("[lock]") && !out.contains("[gui]"), "{out}");
         assert!(out.contains("[policy]") && out.contains("# be strict"));
         assert!(!out.contains("max_renew_secs"));
         let snap = ConfigFile::load(&c.path).unwrap().get_settings();

@@ -34,7 +34,6 @@ use uuid::Uuid;
 
 use crate::Inner;
 use crate::broker::{AccessCtx, Outcome};
-use crate::mirror::MirrorJob;
 
 use keys::PubInfo;
 pub use login::LoginKind;
@@ -787,9 +786,6 @@ impl Inner {
                 grant_id: grant.id,
                 status: grant.status,
             });
-            self.mirror(MirrorJob::grant(grant.id, crate::mirror::Cause::Changed));
-        } else {
-            self.mirror(MirrorJob::access(grant.id, req.caller.summary()));
         }
         Ok(signature)
     }

@@ -4,6 +4,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- Signed local grant store ([ADR 0039](docs/adr/0039-signed-local-grant-store.md), G1): every grant row in `sesa.db` carries an HMAC-SHA256 over its canonical record, account, id, agent, item and status. The key is created by sesa per Vaultwarden account in the personal vault (secure note `sesa grant signing key`, folder `sesa`, reserved: hidden from agents) and lives in daemon memory only while the account is unlocked. A row that does not verify (edited file, unknown key, moved to another account) is never served, audited once (`grant_signature_invalid`) and shown in `sesa status`, `sesa doctor` and the GUI status page. This stops an agent or another local process from adding or widening a grant by editing the database file.
+
+### Changed
+- Grants are no longer mirrored into Vaultwarden items. The first unlock after the upgrade (once per account and machine, never repeated, never on a fresh install) signs the existing grants, applies a revocation made in Vaultwarden, writes `grants-backup-<date>.json` (0600) to the state directory and removes only this machine's `agent_*` mirror fields from the vault. Grants of a locked account are not listed until it is unlocked.
+- `[mirror]` in `config.toml` is deprecated: still accepted, ignored, a warning is logged; the settings editor and the guarded settings no longer list it.
+
+### Added
+- `sesa grants rekey [--account A] [--drop-previous]`, the request `grants_rekey` and a button on the GUI status page rotate the signing key (crash-safe: new key in the vault, all grants signed again in one transaction, key item promoted; an interrupted rotation is finished at the next unlock).
+- Status: `AccountReport.grant_store`, `SelfCheckInfo.grant_problems`; audit kinds `grant_signature_invalid`, `grant_store_migrated`, `grant_key_rotated`, `grant_key_unavailable`.
+- RPM packages for AlmaLinux 10 / EL10 (x86_64) as release assets: `sesa-X.Y.Z-1.el10.x86_64.rpm` (`scripts/build-rpm.sh`, same content as the Debian package, built with rpmbuild in an `almalinux:10` container from the static musl binaries) and `sesa-gui-X.Y.Z-1.el10.x86_64.rpm` (Tauri rpm bundler; needs EPEL). The release workflow installs both in an AlmaLinux 10 container (`scripts/smoke-rpm.sh`) before publishing; the CI `deb` job checks the `sesa` RPM too. No dnf repository; see the README and `docs/release.md`.
+
+### Removed
+- The grant mirror (forward writes of `agent_<name>_<grant id>` fields) and the reverse revocation channel: revoke in the GUI or with `sesa revoke`; deleting an item in the vault still revokes its grants. The Mirror column of the Grants page and the per-grant mirror state are gone.
+
 ## [0.2.18] - 2026-12-26
 
 ### Security

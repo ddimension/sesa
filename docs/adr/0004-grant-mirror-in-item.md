@@ -1,6 +1,6 @@
 # ADR 0004: Grant mirror in the Vaultwarden item
 
-Status: accepted
+Status: superseded by [ADR 0039](0039-signed-local-grant-store.md) (the mirror was removed; grants are stored locally and signed)
 
 ## Context
 

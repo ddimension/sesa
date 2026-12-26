@@ -50,6 +50,14 @@ sudo apt update && sudo apt install sesa sesa-gui
 
 **Debian / Ubuntu (amd64), single files:** the release page and `scripts/build-deb.sh` provide `sesa_X.Y.Z_amd64.deb` with the static `sesa` and `sesad` in `/usr/bin`, the credential helper links, the polkit policy for quick unlock, a systemd user unit (`sesad.service`, not enabled: `systemctl --user enable --now sesad`) and the static binaries for `sesa remote add`. Install it together with `sesa-gui_X.Y.Z_amd64.deb` (`sudo apt install ./sesa_X.Y.Z_amd64.deb ./sesa-gui_X.Y.Z_amd64.deb`): the daemon trusts the GUI because `sesa-gui` lies next to `sesad` in `/usr/bin` ([ADR 0035](docs/adr/0035-debian-package.md)).
 
+**AlmaLinux 10 / EL10 (x86_64), RPM from the release page:** `sesa-X.Y.Z-1.el10.x86_64.rpm` has the same content as the Debian package (static `sesa` and `sesad`, credential helper links, polkit policy, `sesad.service` user unit, remote bundle); `sesa-gui-X.Y.Z-1.el10.x86_64.rpm` is the desktop front end (needs EPEL for the tray library). There is no dnf repository; update by installing the newer files.
+
+```sh
+sudo dnf install epel-release            # only needed for sesa-gui
+sudo dnf install ./sesa-X.Y.Z-1.el10.x86_64.rpm ./sesa-gui-X.Y.Z-1.el10.x86_64.rpm
+systemctl --user enable --now sesad
+```
+
 For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`, enables sccache/mold if installed). `scripts/tools.sh` installs these optional build tools into the cache folder, `scripts/test.sh` runs the tests (nextest if available). There is no `target/` in the project folder.
 
 ## CLI quick start
@@ -103,7 +111,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 
 ## Releases and CI
 
-GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb` and `.AppImage`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Current version: 0.2.0, downloads on the [releases page](https://github.com/ddimension/sesa/releases).
+GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Current version: 0.2.0, downloads on the [releases page](https://github.com/ddimension/sesa/releases).
 
 ## Documentation
 

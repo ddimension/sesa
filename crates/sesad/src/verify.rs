@@ -27,7 +27,6 @@ use zeroize::Zeroizing;
 
 use crate::access::{AccessArgs, backend_err, deny_text, secret_id_of};
 use crate::broker::AccessCtx;
-use crate::mirror::MirrorJob;
 use crate::{Inner, bad, err, internal};
 
 /// Longest accepted text candidate (bytes). Attachments may be as large as the attachment limit.
@@ -445,13 +444,6 @@ impl Inner {
             ),
             Some(grant.id),
         );
-        if grant.kind.is_secret() {
-            if grant.status == sesa_core::model::GrantStatus::Consumed {
-                self.mirror(MirrorJob::grant(grant.id, crate::mirror::Cause::Changed));
-            } else {
-                self.mirror(MirrorJob::access(grant.id, caller.summary()));
-            }
-        }
         if grant.status == sesa_core::model::GrantStatus::Consumed {
             let _ = self.events.send(sesa_ipc::proto::Event::GrantChanged {
                 grant_id: grant.id,

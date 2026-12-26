@@ -123,6 +123,8 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           # Debian package with the same static binaries (installs next to the GUI's /usr/bin/sesa-gui)
           scripts/build-deb.sh --source "$DEST" --out dist --ci
+          # RPM for AlmaLinux 10 / EL10 with the same static binaries (rpmbuild in an almalinux:10 container)
+          scripts/build-rpm.sh --source "$DEST" --out dist --ci
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
@@ -130,10 +132,11 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.deb
+            dist/*.rpm
           if-no-files-found: error
 
   build-gui:
-    name: sesa-gui (.deb, .AppImage)
+    name: sesa-gui (.deb, .AppImage, .rpm)
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -180,7 +183,7 @@ jobs:
           NO_STRIP: "true"
         run: |
           SESA_BUILD_ID="$(git rev-parse --short HEAD)" \
-            tauri build --ci --config tauri.release.conf.json --bundles deb,appimage -- --locked
+            tauri build --ci --config tauri.release.conf.json --bundles deb,appimage,rpm -- --locked
       - name: Collect the packages
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -188,19 +191,42 @@ jobs:
           mkdir -p dist
           shopt -s nullglob
           # The cached target dir may hold bundles of older versions: take only this version's files.
-          for f in "$CARGO_TARGET_DIR"/release/bundle/deb/*_"${VERSION}"_*.deb "$CARGO_TARGET_DIR"/release/bundle/appimage/*_"${VERSION}"_*.AppImage; do
+          for f in "$CARGO_TARGET_DIR"/release/bundle/deb/*_"${VERSION}"_*.deb "$CARGO_TARGET_DIR"/release/bundle/appimage/*_"${VERSION}"_*.AppImage \
+            "$CARGO_TARGET_DIR"/release/bundle/rpm/sesa-gui-"${VERSION}"-*.rpm; do
             cp "$f" dist/
           done
           ls -l dist
           [ "$(ls dist/*.deb | wc -l)" -eq 1 ] || { echo "expected exactly one .deb" >&2; exit 1; }
           [ "$(ls dist/*.AppImage | wc -l)" -eq 1 ] || { echo "expected exactly one .AppImage" >&2; exit 1; }
+          [ "$(ls dist/*.rpm | wc -l)" -eq 1 ] || { echo "expected exactly one .rpm" >&2; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: asset-gui
           path: |
             dist/*.deb
             dist/*.AppImage
+            dist/*.rpm
           if-no-files-found: error
+
+  # Installs both RPMs in an AlmaLinux 10 container (EPEL for the GUI dependencies); a broken package blocks the release.
+  smoke-rpm:
+    name: RPM install check (AlmaLinux 10)
+    needs: [build-musl, build-gui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          path: artifacts
+      - name: Install both RPMs in almalinux:10
+        run: |
+          sesa_rpm="$(find artifacts/asset-musl -name 'sesa-[0-9]*.rpm')"
+          gui_rpm="$(find artifacts/asset-gui -name 'sesa-gui-*.rpm')"
+          scripts/smoke-rpm.sh "$sesa_rpm" "$gui_rpm"
 
   sbom:
     name: SBOM (CycloneDX)
@@ -243,7 +269,7 @@ jobs:
 
   release:
     name: publish GitHub prerelease
-    needs: [verify, build-gnu, build-musl, build-gui, sbom]
+    needs: [verify, build-gnu, build-musl, build-gui, smoke-rpm, sbom]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

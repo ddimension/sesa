@@ -1441,6 +1441,25 @@ impl Client {
         }
     }
 
+    /// Rotates the grant signing key of `account` (all accounts if `None`) or, with
+    /// `drop_previous`, removes the previous key from the key item (ADR 0039).
+    pub async fn grants_rekey(
+        &self,
+        account: Option<sesa_core::ids::AccountId>,
+        drop_previous: bool,
+    ) -> Result<sesa_ipc::proto::GrantsRekeyed> {
+        match self
+            .call(Request::GrantsRekey {
+                account,
+                drop_previous,
+            })
+            .await?
+        {
+            Response::GrantsRekeyed { result } => Ok(result),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
     /// Hub mode: restarts the ssh tunnel of a gateway (ADR 0027).
     /// Attached hubs of this desktop and the public key to enroll (ADR 0028).
     pub async fn hub_targets(

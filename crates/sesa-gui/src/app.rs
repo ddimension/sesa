@@ -354,6 +354,7 @@ pub fn run(background: bool) {
             commands::status_report,
             commands::config_pending,
             commands::config_decide,
+            commands::grants_rekey,
             commands::remotes_list,
             commands::remote_add_plan,
             commands::remote_add,

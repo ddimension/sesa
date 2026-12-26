@@ -60,7 +60,6 @@ pub const GUARDED_KEYS: &[&str] = &[
     "lock.on_screen_lock",
     "lock.on_sleep",
     "lock.idle_lock",
-    "mirror.enabled",
     "send.allowed",
     "send.max_expiry",
     "send.max_access_count",
@@ -174,7 +173,6 @@ pub struct GuardedSettings {
     pub mcp: McpConfig,
     pub quick_unlock: QuickUnlockConfig,
     pub lock: LockConfig,
-    pub mirror_enabled: bool,
     /// `[review] rules` (ADR 0037).
     pub review_rules: bool,
     /// `[review.llm]` (ADR 0037, R2).
@@ -220,7 +218,6 @@ impl GuardedSettings {
             mcp: c.mcp.clone(),
             quick_unlock: c.quick_unlock.clone(),
             lock: c.lock.clone(),
-            mirror_enabled: c.mirror.enabled,
             review_rules: c.review.rules,
             review_llm: c.review.llm.clone(),
             send: c.send.clone(),
@@ -795,16 +792,6 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &mut l.idle_lock_secs,
         cmp_idle_longer,
         show_idle,
-    );
-
-    // mirror
-    hold(
-        out,
-        "mirror.enabled",
-        &a.mirror_enabled,
-        &mut c.mirror.enabled,
-        cmp_protective_off,
-        show_bool,
     );
 
     // advisory request review (ADR 0037): turning the rules off hides findings
@@ -1570,8 +1557,6 @@ mod tests {
             guard_key_of("quick_unlock.lifetime_secs"),
             Some("quick_unlock.lifetime")
         );
-        assert_eq!(guard_key_of("mirror.throttle_secs"), None);
-        assert_eq!(guard_key_of("mirror.on_revoke"), None);
         assert_eq!(guard_key_of("autostart_daemon"), None);
     }
 
@@ -1833,25 +1818,18 @@ mod tests {
     }
 
     #[test]
-    fn lock_and_mirror() {
+    fn lock_settings() {
         let a = acc("[lock]\nidle_lock_secs = 600\n");
         let (e, w) = guard(
             &a,
-            &cfg(
-                "[lock]\non_screen_lock = false\non_sleep = false\nidle_lock_secs = 0\n[mirror]\nenabled = false\n",
-            ),
+            &cfg("[lock]\non_screen_lock = false\non_sleep = false\nidle_lock_secs = 0\n"),
         );
         assert_eq!(
             keys(&w),
-            [
-                "lock.on_screen_lock",
-                "lock.on_sleep",
-                "lock.idle_lock",
-                "mirror.enabled"
-            ]
+            ["lock.on_screen_lock", "lock.on_sleep", "lock.idle_lock"]
         );
         assert_eq!(w[2].requested, "disabled");
-        assert!(e.lock.on_screen_lock && e.mirror.enabled && e.lock.idle_lock_secs == 600);
+        assert!(e.lock.on_screen_lock && e.lock.idle_lock_secs == 600);
         let (_, w) = guard(&a, &cfg("[lock]\nidle_lock_secs = 300\n"));
         assert!(w.is_empty());
     }

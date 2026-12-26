@@ -1004,6 +1004,19 @@ pub enum GrantsCmd {
     Add(GrantAddArgs),
     /// Create a copy of a grant, optionally with changes
     Duplicate(GrantDuplicateArgs),
+    /// Rotate the key that signs the stored grants (new key, all grants signed again)
+    Rekey(GrantsRekeyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GrantsRekeyArgs {
+    /// Account whose key is rotated (default: all unlocked accounts)
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Remove the previous key from the key item instead of rotating (after your other
+    /// machines have followed the last rotation)
+    #[arg(long)]
+    pub drop_previous: bool,
 }
 
 #[derive(Args, Debug)]

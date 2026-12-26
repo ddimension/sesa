@@ -270,6 +270,8 @@ struct State {
     items: Vec<(MockItem, chrono::DateTime<Utc>)>,
     calls: Vec<Call>,
     fail_next: Option<BackendError>,
+    /// `create_item` / `create_folder` answer `Forbidden` (an account that cannot create items).
+    deny_create: bool,
     stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
     folders: Vec<FolderInfo>,
     orgs: Vec<OrgInfo>,
@@ -397,6 +399,7 @@ impl MockBackend {
                 items: Vec::new(),
                 calls: Vec::new(),
                 fail_next: None,
+                deny_create: false,
                 stale_agent_fields: Vec::new(),
                 folders: Vec::new(),
                 orgs: Vec::new(),
@@ -454,6 +457,10 @@ impl MockBackend {
     /// The next fallible backend call fails with `e`.
     pub fn fail_next(&self, e: BackendError) {
         self.st().fail_next = Some(e);
+    }
+    /// Makes `create_item` and `create_folder` fail with `Forbidden` (or allows them again).
+    pub fn set_deny_create(&self, deny: bool) {
+        self.st().deny_create = deny;
     }
     pub fn calls(&self) -> Vec<Call> {
         self.st().calls.clone()
@@ -1083,6 +1090,9 @@ impl VaultBackend for MockBackend {
 
     async fn create_folder(&self, name: &str) -> Result<FolderInfo> {
         let mut s = self.begin(Call::CreateFolder(name.to_owned()))?;
+        if s.deny_create {
+            return Err(BackendError::Forbidden);
+        }
         let f = FolderInfo {
             id: Uuid::new_v4(),
             name: name.to_owned(),
@@ -1134,6 +1144,9 @@ impl VaultBackend for MockBackend {
         let id = Uuid::new_v4();
         {
             let mut s = self.begin(Call::CreateItem(item.name.clone()))?;
+            if s.deny_create {
+                return Err(BackendError::Forbidden);
+            }
             let mut m = MockItem::login(&item.name, "", "");
             m.id = id;
             m.values.clear();

@@ -35,13 +35,16 @@ impl Inner {
                 None if e.instance.sso => "sso",
                 None => "password",
             };
+            let status = e.backend.status().await;
             accounts.push(AccountReport {
+                grant_store: self
+                    .grant_store_report(&account, status == sesa_backend::BackendStatus::Unlocked),
                 quick_unlock: self.quick_info(&account).await,
                 account,
                 instance: e.instance.id.clone(),
                 instance_url: e.instance.url.clone(),
                 auth: auth.to_owned(),
-                status: e.backend.status().await,
+                status,
                 last_sync: info.last_sync,
                 notifications: info.notifications,
                 last_error: info.last_error,

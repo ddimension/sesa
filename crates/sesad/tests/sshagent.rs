@@ -830,42 +830,6 @@ async fn registered_agent_is_attributed_by_project() {
     assert!(agents.iter().all(|a| a.display_name != "ssh client"));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ssh_grants_are_mirrored_with_field_and_host_pattern() {
-    let k = TestKey::new(Algorithm::Ed25519);
-    let h = start(CFG_LIST, &[("deploy key", &k)]).await;
-    let mut ap = h.approver().await;
-    let (sig, _) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        b"x",
-        0,
-        true,
-        GrantDuration::For(3600),
-        Some("ssh-sign * *"),
-    )
-    .await;
-    assert!(sig.is_some());
-    h.daemon.flush_mirror().await;
-    let Response::SshAgentInfo { identities, .. } = ap.call(Request::SshAgentInfo).await else {
-        panic!("info");
-    };
-    let id = identities[0].item_id;
-    let b = h.factory.backend(&AccountId::new("alice")).unwrap();
-    let fields = sesa_backend::VaultBackend::agent_fields(&*b, id)
-        .await
-        .unwrap();
-    assert_eq!(fields.len(), 1);
-    assert!(
-        fields[0].1.contains("fields: SSH_SIGN=ssh.sign"),
-        "{}",
-        fields[0].1
-    );
-    assert!(fields[0].1.contains("ssh-sign * *"), "{}", fields[0].1);
-    assert!(!fields[0].1.contains("OPENSSH"));
-}
-
 /// "Always confirm" (I1): a remembered grant covers the signature, but the item policy or the
 /// grant flag asks for a fresh confirmation of every signature; denying refuses this one only.
 #[tokio::test]

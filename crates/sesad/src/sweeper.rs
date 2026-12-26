@@ -1,5 +1,5 @@
-//! Periodic maintenance: expire grants, report lapsed leases once, prune old records,
-//! retry outstanding mirror writes.
+//! Periodic maintenance: signing keys of unlocked accounts, expire grants, report lapsed leases
+//! once, prune old records.
 
 use std::sync::Arc;
 
@@ -8,7 +8,6 @@ use sesa_core::model::{AuditKind, GrantStatus};
 use sesa_ipc::proto::Event;
 
 use crate::Inner;
-use crate::mirror::{Cause, MirrorJob};
 
 /// Consumed grants are deleted this long after their last use.
 const PRUNE_CONSUMED_AFTER: Duration = Duration::hours(1);
@@ -18,6 +17,7 @@ const KEEP_RESOLVED: Duration = Duration::minutes(10);
 impl Inner {
     pub async fn sweep(self: &Arc<Self>) {
         self.sweep_sessions();
+        self.grant_keys_sync().await;
         let _op = self.op_lock.lock().await;
         let now = self.clock.now();
         let mut grants = self.store.active_grants().unwrap_or_default();
@@ -38,7 +38,6 @@ impl Inner {
                 grant_id: id,
                 status: GrantStatus::Expired,
             });
-            self.mirror(MirrorJob::grant(id, Cause::Changed));
         }
         let agents = self.store.agents().unwrap_or_default();
         {
@@ -63,9 +62,6 @@ impl Inner {
             if done {
                 let _ = self.store.delete_grant(g.id);
             }
-        }
-        for id in self.store.pending_mirror_grants().unwrap_or_default() {
-            self.mirror(MirrorJob::grant(id, Cause::Changed));
         }
         self.broker.prune(now, KEEP_RESOLVED);
         self.vault.prune(now);

@@ -82,8 +82,33 @@ impl Inner {
                 held_keys: guard.pending_keys,
                 hub_targets,
                 hub_versions,
+                grant_problems: self.grant_problems().await,
             }),
         }
+    }
+}
+
+impl Inner {
+    /// Problems of the signed grant store, one line each (ADR 0039).
+    pub(crate) async fn grant_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, e) in self.accounts.all() {
+            let unlocked = e.backend.status().await == sesa_backend::BackendStatus::Unlocked;
+            let r = self.grant_store_report(&id, unlocked);
+            if r.state == "unavailable" {
+                out.push(format!(
+                    "account {id}: grants cannot be signed and are not served: {}",
+                    r.detail.unwrap_or_default()
+                ));
+            }
+            if r.invalid > 0 {
+                out.push(format!(
+                    "account {id}: {} grant(s) with an invalid signature are not served",
+                    r.invalid
+                ));
+            }
+        }
+        out
     }
 }
 

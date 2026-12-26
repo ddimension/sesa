@@ -520,6 +520,13 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 },
             }
         }
+        Request::GrantsRekey {
+            account,
+            drop_previous,
+        } => match inner.grants_rekey(account, drop_previous).await {
+            Ok(result) => Response::GrantsRekeyed { result },
+            Err(m) => err(ErrorCode::Conflict, m),
+        },
         Request::ConfigDecide { hash, accept } => {
             let actor = match conn.approver.map(|a| a.class) {
                 Some(crate::presence::Class::Gui { .. }) => crate::config_guard::Actor::Gui,
@@ -761,7 +768,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         },
         Request::Revoke { grant_id } => {
             let _op = inner.op_lock.lock().await;
-            if inner.revoke_grant(grant_id, "approver", true) {
+            if inner.revoke_grant(grant_id, "approver") {
                 Response::Ok
             } else {
                 err(ErrorCode::NotFound, "no active grant with this id")
@@ -977,13 +984,7 @@ async fn remove_agent(inner: &Arc<Inner>, agent_id: sesa_core::ids::AgentId) -> 
         Err(e) => return internal(&e),
     };
     for g in grants {
-        // Write the revoked state into the vault before the agent record (needed for the
-        // field name) disappears.
-        if inner.revoke_grant(g.id, "agent_removed", false) {
-            inner
-                .mirror_one(g.id, crate::mirror::Cause::Changed, None, 0)
-                .await;
-        }
+        inner.revoke_grant(g.id, "agent_removed");
     }
     match inner.store.delete_agent(agent_id) {
         Ok(true) => {

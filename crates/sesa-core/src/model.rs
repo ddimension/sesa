@@ -844,7 +844,20 @@ pub enum AuditKind {
     AgentRemoved,
     Unlocked,
     Locked,
+    /// Legacy: a grant mirror write failed (the mirror was removed by ADR 0039; old audit
+    /// logs still contain it).
     MirrorFailed,
+    /// A stored grant does not verify against the signing key of its account and is not served
+    /// (detail: account, reason; never values, ADR 0039).
+    GrantSignatureInvalid,
+    /// The grant store of an account was migrated to signed records and the old vault mirror
+    /// fields were removed (detail: counts).
+    GrantStoreMigrated,
+    /// The grant signing key of an account was rotated (detail: account, counts).
+    GrantKeyRotated,
+    /// The grant signing key of an account cannot be read or created (detail: account, why);
+    /// its grants are not served.
+    GrantKeyUnavailable,
     /// An agent created a secret with a generated value (detail: names only).
     SecretCreated,
     /// A command's output was stored as a secret (capture).

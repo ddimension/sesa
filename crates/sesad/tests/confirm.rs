@@ -275,9 +275,8 @@ async fn once_grant_is_consumed_only_when_confirmed() {
 }
 
 #[tokio::test]
-async fn grant_flag_edit_dry_run_and_mirror_line() {
+async fn grant_flag_edit_and_dry_run() {
     let h = H::unlocked().await;
-    let b = h.factory.backend(&alice()).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     // approving with the checkbox creates a grant with the flag
@@ -312,15 +311,6 @@ async fn grant_flag_edit_dry_run_and_mirror_line() {
     );
     let g = grants(&mut ap).await.remove(0);
     assert!(g.confirm_each_use);
-    h.daemon.flush_mirror().await;
-    let item = b.resolve(&LOGIN.parse().unwrap()).await.unwrap().id;
-    let fields = b.agent_fields(item).await.unwrap();
-    assert!(
-        fields
-            .iter()
-            .any(|(_, v)| v.contains("\nconfirm: each_use\n")),
-        "{fields:?}"
-    );
 
     // dry run is not a use: no confirmation
     let r = agent.access_dry(LOGIN, MAP, false).await;
@@ -328,7 +318,7 @@ async fn grant_flag_edit_dry_run_and_mirror_line() {
     // a covered use asks
     expect_pending(agent.access(LOGIN, MAP, false).await).await;
 
-    // an approver edit removes the flag (and the mirror line)
+    // an approver edit removes the flag
     let r = ap
         .call(Request::UpdateGrant {
             grant_id: g.id,
@@ -339,12 +329,6 @@ async fn grant_flag_edit_dry_run_and_mirror_line() {
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
-    h.daemon.flush_mirror().await;
-    let fields = b.agent_fields(item).await.unwrap();
-    assert!(
-        fields.iter().all(|(_, v)| !v.contains("confirm: each_use")),
-        "{fields:?}"
-    );
     assert_eq!(values(&agent.access(LOGIN, MAP, false).await).len(), 2);
 }
 

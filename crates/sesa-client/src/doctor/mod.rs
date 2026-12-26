@@ -340,6 +340,13 @@ fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
             Some(local::split_deleted(&link.to_string_lossy()))
         });
     v.push(exe_check(exe));
+    if let Some(i) = d.info.as_ref().filter(|i| !i.grant_problems.is_empty()) {
+        v.push(
+            Check::warn("daemon.grants", "signed grant store has problems")
+                .detail(i.grant_problems.join("\n"))
+                .fix("see docs/howto.md \"Grant signature invalid\"; approve the access again, or `sesa grants rekey` after fixing the key item"),
+        );
+    }
     match (&d.info, &d.info_error) {
         (Some(i), _) => v.push(proc_check(i)),
         (None, e) => v.push(

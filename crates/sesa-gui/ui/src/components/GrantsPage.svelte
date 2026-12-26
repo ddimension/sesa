@@ -13,7 +13,7 @@
   import { onDaemonEvents } from '../lib/live';
   import { findItemByRef, nextPolicy, policyButtonLabel } from '../lib/itemPolicy';
   import { clean, ts } from '../lib/format';
-  import type { AgentInfo, Grant, ListedItem, SettingsView } from '../lib/types';
+  import type { AgentInfo, Grant, ListedItem } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import GrantCreateDialog from './GrantCreateDialog.svelte';
   import GrantEditDialog from './GrantEditDialog.svelte';
@@ -22,7 +22,6 @@
   let { api, store, initialQuery = '' }: { api: Api; store: Store; initialQuery?: string } = $props();
 
   let rows = $state<ReturnType<typeof grantRows>>([]);
-  let mirrorOn = $state<boolean | null>(null);
   // svelte-ignore state_referenced_locally
   let query = $state(initialQuery);
   let onlyActive = $state(true);
@@ -78,7 +77,6 @@
   }
   void load();
   onMount(() => {
-    api.settingsInfo().then((s: SettingsView) => (mirrorOn = s.mirror.enabled)).catch(() => {});
     let off: (() => void) | undefined;
     void onDaemonEvents(api, ['grant_changed', 'approval_resolved', 'hub_state'], load).then((u) => (off = u));
     return () => off?.();
@@ -142,7 +140,7 @@
       <tr>
         {#if showSource}<th>Source</th>{/if}
         <th>Agent</th><th>Item</th><th>Account</th><th>Targets</th><th>Expires</th><th>Lease expires</th>
-        <th>Output</th><th>Command / host</th><th>Uses</th><th>Mirror</th><th>Status</th><th class="act"></th>
+        <th>Output</th><th>Command / host</th><th>Uses</th><th>Status</th><th class="act"></th>
       </tr>
     </thead>
     <tbody>
@@ -181,9 +179,6 @@
             <td>{#if !r.exec}<span class="pill out" title={r.grant.output_mode.replace(/_/g, ' ')}>{outputLabel(r.grant.output_mode)}</span>{/if}</td>
             <td class="mono cut" title={r.grant.command_pattern ?? 'any'}>{r.grant.command_pattern ?? 'any'}</td>
             <td>{r.grant.uses}</td>
-            <td title="Per-grant mirror state is not exposed by the daemon yet; this is the global setting.">
-              {mirrorOn === null ? '' : mirrorOn ? 'on' : 'off'}
-            </td>
             <td><span class="pill {statusClass(r.grant.status)}">{r.grant.status}</span></td>
             <td class="act">
               <button class="small" onclick={(e) => { e.stopPropagation(); editing = r.grant.id; }}>{r.grant.status === 'active' || r.grant.status === 'expired' ? 'Edit' : 'View'}</button>
@@ -201,7 +196,7 @@
 {/if}
 <SendsSection {api} />
 {#if editRow}
-  <GrantEditDialog api={apiFor(editRow.source)} row={editRow} mirrorOn={editRow.source === LOCAL ? mirrorOn : null} onclose={() => (editing = null)} onsaved={saved} />
+  <GrantEditDialog api={apiFor(editRow.source)} row={editRow} onclose={() => (editing = null)} onsaved={saved} />
 {/if}
 {#if creating && agents.length > 0}
   <GrantCreateDialog api={apiFor(createSource)} {agents} onclose={() => (creating = false)} oncreated={created} />

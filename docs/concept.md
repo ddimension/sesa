@@ -142,7 +142,7 @@ The login method is configurable per account (`auth=sso|password|api_key`); the 
 - Process identity alone is not a security boundary (see [threat model](security/threat-model.md)).
 - No server-side service that could read secrets.
 
-Decided: project name `sesa`; revocation is configurable (`[mirror] on_revoke`), default `status: revoked`.
+Decided: project name `sesa`; revocation happens in the GUI or CLI (the `[mirror]` revocation channel of the first versions was removed by [ADR 0039](adr/0039-signed-local-grant-store.md)).
 
 ## Quick unlock and login with device (P2.9, ADR 0010)
 

@@ -347,6 +347,21 @@ pub async fn status_report(
         .map_err(err)
 }
 
+/// Rotates the grant signing key of an account (ADR 0039).
+#[tauri::command]
+pub async fn grants_rekey(
+    core: Ctx<'_>,
+    account: Option<String>,
+    drop_previous: bool,
+    source: Option<String>,
+) -> Res<sesa_client::proto::GrantsRekeyed> {
+    core.client_for(source.as_deref())
+        .await?
+        .grants_rekey(account.as_deref().map(Into::into), drop_previous)
+        .await
+        .map_err(err)
+}
+
 /// The configuration change the daemon holds for a confirmation, if any (ADR 0024).
 #[tauri::command]
 pub async fn config_pending(

@@ -413,6 +413,8 @@ pub struct AccountConfig {
     pub quick_unlock: Option<bool>,
 }
 
+/// Deprecated with the grant mirror (ADR 0039): still accepted so that old configuration files
+/// load, but ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RevokeMode {
@@ -423,6 +425,9 @@ pub enum RevokeMode {
     Remove,
 }
 
+/// `[mirror]` (deprecated and ignored since ADR 0039: grants are stored locally and signed; the
+/// vault is no longer written). Kept so that existing configuration files still load; the
+/// daemon logs a warning when the section is present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MirrorConfig {
@@ -439,12 +444,6 @@ impl Default for MirrorConfig {
             on_revoke: RevokeMode::Status,
             throttle_secs: None,
         }
-    }
-}
-
-impl MirrorConfig {
-    pub fn effective_throttle(&self, agent_renew_secs: u64) -> u64 {
-        self.throttle_secs.unwrap_or(agent_renew_secs)
     }
 }
 
@@ -1648,7 +1647,9 @@ pub struct Config {
     #[serde(rename = "account")]
     pub accounts: Vec<AccountConfig>,
     pub policy: Policy,
-    pub mirror: MirrorConfig,
+    /// Deprecated and ignored (ADR 0039); `Some` only when the file has a `[mirror]` section.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<MirrorConfig>,
     /// Advisory review of approval requests (ADR 0037).
     pub review: ReviewConfig,
     pub lock: LockConfig,
@@ -1693,7 +1694,7 @@ impl Default for Config {
             instances: Vec::new(),
             accounts: Vec::new(),
             policy: Policy::default(),
-            mirror: MirrorConfig::default(),
+            mirror: None,
             review: ReviewConfig::default(),
             lock: LockConfig::default(),
             inbox: InboxConfig::default(),
@@ -1716,6 +1717,20 @@ impl Default for Config {
             device_login_timeout_secs: 300,
             paths: Paths::default(),
         }
+    }
+}
+
+impl Config {
+    /// Messages about settings that are still accepted but have no effect any more.
+    pub fn deprecation_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.mirror.is_some() {
+            out.push(
+                "[mirror] is deprecated and ignored: grants are stored locally and signed, the vault is no longer written (ADR 0039); remove the section"
+                    .to_owned(),
+            );
+        }
+        out
     }
 }
 
@@ -2402,16 +2417,33 @@ url = "http://b.example"
         assert!(c.instances.iter().any(|i| i.sso) && c.instances.iter().any(|i| !i.sso));
         assert!(c.accounts.len() >= 2);
         assert!(c.default_account().is_some());
-        assert!(c.mirror.enabled);
     }
 
     #[test]
     fn defaults() {
         let c = Config::from_toml_str("").unwrap();
         assert_eq!(c.policy, Policy::default());
-        assert!(c.mirror.enabled);
-        assert_eq!(c.mirror.on_revoke, RevokeMode::Status);
-        assert_eq!(c.mirror.effective_throttle(900), 900);
+        assert!(c.mirror.is_none());
+        assert!(c.deprecation_warnings().is_empty());
+    }
+
+    #[test]
+    fn deprecated_mirror_section_loads_with_a_warning() {
+        let c = Config::from_toml_str(
+            "[mirror]\nenabled = false\non_revoke = \"remove\"\nthrottle_secs = 60\n",
+        )
+        .unwrap();
+        assert!(c.mirror.is_some());
+        let w = c.deprecation_warnings();
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("[mirror]") && w[0].contains("ignored"));
+        // an empty section counts as present, too
+        assert!(
+            Config::from_toml_str("[mirror]\n")
+                .unwrap()
+                .mirror
+                .is_some()
+        );
     }
 
     #[test]

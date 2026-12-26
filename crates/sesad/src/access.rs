@@ -18,7 +18,6 @@ use sesa_core::uri_match::{UriQuery, parse_uri_ref};
 use sesa_ipc::proto::{ErrorCode, Event, GrantChanges, Response, SecretValue};
 
 use crate::broker::{AccessCtx, MAX_COMMAND_PATTERN, PickCtx, REPROMPT_NOTE};
-use crate::mirror::{Cause, MirrorJob};
 use crate::{Inner, bad, err, internal};
 
 #[derive(Clone)]
@@ -1434,7 +1433,6 @@ impl Inner {
             grant_id: grant.id,
             status: grant.status,
         });
-        self.mirror(MirrorJob::grant(grant.id, Cause::Created));
         Response::GrantCreated {
             grant: Box::new(grant),
         }
@@ -1705,9 +1703,6 @@ impl Inner {
                 grant_id: grant.id,
                 status: grant.status,
             });
-            self.mirror(MirrorJob::grant(grant.id, Cause::Changed));
-        } else {
-            self.mirror(MirrorJob::access(grant.id, caller.summary()));
         }
         Response::AccessGranted {
             grant_id: grant.id,
@@ -1745,7 +1740,7 @@ impl Inner {
     }
 
     /// Revokes a grant. `source` is `approver`, `vault`, `agent_removed`, ...
-    pub fn revoke_grant(&self, id: GrantId, source: &str, mirror: bool) -> bool {
+    pub fn revoke_grant(&self, id: GrantId, source: &str) -> bool {
         let Ok(Some(mut g)) = self.store.grant(id) else {
             return false;
         };
@@ -1766,9 +1761,6 @@ impl Inner {
             grant_id: id,
             status: GrantStatus::Revoked,
         });
-        if mirror {
-            self.mirror(MirrorJob::grant(id, Cause::Changed));
-        }
         true
     }
 
@@ -1971,12 +1963,6 @@ impl Inner {
         let _ = self.events.send(Event::GrantChanged {
             grant_id: g.id,
             status: g.status,
-        });
-        self.mirror(MirrorJob::Grant {
-            id: g.id,
-            cause: Cause::Updated,
-            ctx: Some("approver".to_owned()),
-            attempt: 0,
         });
         Response::GrantUpdated { grant: Box::new(g) }
     }

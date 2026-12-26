@@ -1599,6 +1599,7 @@ fn remote_approver_wire_forms() {
     roundtrip(&Request::SelfCheck);
     roundtrip(&Response::SelfCheck {
         info: Box::new(SelfCheckInfo {
+            grant_problems: Vec::new(),
             version: "0.2.8".into(),
             pid: 4,
             peer_pid: 5,

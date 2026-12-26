@@ -18,6 +18,7 @@ import type {
   ProfileView,
   ServersView,
   SettingsView,
+  GrantsRekeyed,
   SettingsSchema,
   SettingsSnapshot,
   SettingChange,
@@ -149,6 +150,8 @@ export interface Api {
   mappingSuggest(prefix: string, selectors: string[]): Promise<MapEntry[]>;
   listGrants(): Promise<Grant[]>;
   revoke(grantId: string): Promise<void>;
+  /** Rotates the grant signing key of an account (all if null), or drops the previous key (ADR 0039). */
+  grantsRekey(account: string | null, dropPrevious: boolean): Promise<GrantsRekeyed>;
   /** Edits an active grant (P2.5b); resolves with the updated grant. */
   updateGrant(grantId: string, changes: GrantChanges): Promise<Grant>;
   /** Creates a grant for an agent without a request (P2.6b); resolves with the new grant. */

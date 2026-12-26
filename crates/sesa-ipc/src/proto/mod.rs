@@ -549,9 +549,51 @@ pub struct DaemonReport {
     pub hostname: Option<String>,
 }
 
+/// State of the signed grant store of one account (ADR 0039). No key material, only the public
+/// key id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantStoreReport {
+    /// `ready` (signing key loaded), `unavailable` (key item cannot be read or created: the
+    /// account's grants are not served; see `detail`) or `locked` (nothing to verify with).
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Grants whose signature does not verify (not served).
+    #[serde(default)]
+    pub invalid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Outcome of a grant key rotation for one account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RekeyedAccount {
+    pub account: AccountId,
+    /// Id of the key now in use (public).
+    pub key_id: String,
+    pub resigned: u64,
+    /// Grants that did not verify and were left alone.
+    pub skipped: u64,
+    /// The request dropped the previous key instead of rotating.
+    #[serde(default)]
+    pub previous_dropped: bool,
+}
+
+/// Answer of [`Request::GrantsRekey`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantsRekeyed {
+    pub accounts: Vec<RekeyedAccount>,
+    /// Accounts that failed (text, no secrets).
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
 /// One account in the status report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountReport {
+    /// Signed grant store of this account (ADR 0039).
+    #[serde(default)]
+    pub grant_store: GrantStoreReport,
     pub account: AccountId,
     pub instance: InstanceId,
     pub instance_url: String,
@@ -670,6 +712,7 @@ pub struct ProblemCounts {
     /// Failures: verify, ssh signing or credential helper errors.
     pub errors: u64,
     pub relay_bypass_rejected: u64,
+    /// Legacy (grant mirror, removed by ADR 0039): only events of older versions are counted.
     pub mirror_failed: u64,
     /// Verifies that exceeded the compare rate limit and needed a confirmation.
     pub rate_limited: u64,
@@ -872,6 +915,10 @@ pub struct SelfCheckInfo {
     /// absent for hubs that are not connected or too old to report one.
     #[serde(default)]
     pub hub_versions: Vec<(String, String)>,
+    /// Problems of the signed grant store (ADR 0039): an account whose signing key is not
+    /// available, grants whose signature does not verify. No values, no key material.
+    #[serde(default)]
+    pub grant_problems: Vec<String>,
 }
 
 /// Answer of [`Request::StatusReport`] (approver only). Field names are stable: monitoring
@@ -2599,6 +2646,16 @@ pub enum Request {
         hash: String,
         accept: bool,
     },
+    /// Rotates the grant signing key of `account` (all accounts if `None`): new key, all grants
+    /// signed again, key item in the vault updated (ADR 0039). With `drop_previous` the
+    /// previous key is removed from the key item instead (after the other machines of the user
+    /// have followed). Approver only. Answered with [`Response::GrantsRekeyed`].
+    GrantsRekey {
+        #[serde(default)]
+        account: Option<AccountId>,
+        #[serde(default)]
+        drop_previous: bool,
+    },
     /// Hub mode: ends the ssh process of the gateway's tunnel so that it reconnects at once
     /// (ADR 0027). Answered with [`Response::Ok`].
     HubTunnelRestart {
@@ -2715,6 +2772,7 @@ impl Request {
             Self::ConfigPending => "config_pending",
             Self::SettingsGet => "settings_get",
             Self::ConfigDecide { .. } => "config_decide",
+            Self::GrantsRekey { .. } => "grants_rekey",
             Self::HubTunnelRestart { .. } => "hub_tunnel_restart",
             Self::Hub { .. } => "hub",
             Self::HubTargets => "hub_targets",
@@ -3051,6 +3109,10 @@ pub enum Response {
     ConfigPending {
         pending: Option<PendingConfigInfo>,
     },
+    /// Answer of [`Request::GrantsRekey`].
+    GrantsRekeyed {
+        result: GrantsRekeyed,
+    },
     /// Answer of [`Request::HubTargets`] (ADR 0028).
     HubTargets {
         /// Public half of this desktop's approver key (`ssh-ed25519 ...`), `None` before the
@@ -3258,6 +3320,7 @@ impl Response {
             Self::OidcTested { .. } => "oidc_tested",
             Self::ConfigPending { .. } => "config_pending",
             Self::Settings { .. } => "settings",
+            Self::GrantsRekeyed { .. } => "grants_rekeyed",
             Self::HubTargets { .. } => "hub_targets",
             Self::SelfCheck { .. } => "self_check",
             Self::HubAttached { .. } => "hub_attached",

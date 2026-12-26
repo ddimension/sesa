@@ -271,6 +271,7 @@ fn daemon_version_and_exe() {
 #[test]
 fn proc_inspection() {
     let mut i = SelfCheckInfo {
+        grant_problems: Vec::new(),
         proc_inspect_ok: true,
         ..Default::default()
     };
@@ -442,6 +443,7 @@ fn hub_side_cases() {
     let c = hub_side_checks(&none, true, true);
     assert_eq!(c[0].status, Status::Warn);
     let mut hub = SelfCheckInfo {
+        grant_problems: Vec::new(),
         hub: true,
         hub_desktop: true,
         ..Default::default()

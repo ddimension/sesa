@@ -1558,3 +1558,28 @@ pub async fn item_policy(ctx: &Ctx, a: crate::cli::ItemPolicyArgs) -> Res<u8> {
     }
     Ok(EXIT_OK)
 }
+
+/// `sesa grants rekey [--account X] [--drop-previous]` (ADR 0039).
+pub async fn grants_rekey(ctx: &Ctx, a: crate::cli::GrantsRekeyArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let r = c
+        .grants_rekey(a.account.as_deref().map(Into::into), a.drop_previous)
+        .await?;
+    if ctx.json {
+        return print_json(&r);
+    }
+    for x in &r.accounts {
+        if x.previous_dropped {
+            println!("{}: previous signing key removed", x.account);
+        } else {
+            println!(
+                "{}: new signing key {} ({} grants signed again, {} skipped because their signature was invalid)",
+                x.account, x.key_id, x.resigned, x.skipped
+            );
+        }
+    }
+    for e in &r.errors {
+        eprintln!("failed: {e}");
+    }
+    Ok(if r.errors.is_empty() { EXIT_OK } else { 1 })
+}

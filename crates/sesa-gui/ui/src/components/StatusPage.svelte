@@ -11,6 +11,7 @@
   import RemotesSection from './RemotesSection.svelte';
   import SetupCheck from './SetupCheck.svelte';
   import LoginDialog from './LoginDialog.svelte';
+  import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, recoveredNote, sum, syncCounters, syncModeNote, trustLabel,
   } from '../lib/status';
@@ -19,6 +20,20 @@
 
   // Log in / unlock directly from the status page (same dialog as Servers & Accounts).
   let loginFor = $state<string | null>(null);
+  // Rotation of the grant signing key (ADR 0039).
+  let rekeyFor = $state<string | null>(null);
+  let rekeyNote = $state<string | null>(null);
+  async function rekey(account: string) {
+    rekeyFor = null;
+    try {
+      const r = await api.grantsRekey(account, false);
+      rekeyNote = r.errors.length > 0 ? r.errors.join('; ') : `New signing key for ${account}: ${r.accounts.map((x) => `${x.resigned} grants signed again`).join(', ')}.`;
+    } catch (e) {
+      rekeyNote = `Rotation failed: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      void load();
+    }
+  }
 
   const q = new URLSearchParams(location.search);
   const startWindow = q.has('mock') && WINDOWS.includes(q.get('window') as StatusWindow) ? (q.get('window') as StatusWindow) : '24h';
@@ -166,6 +181,19 @@
                   {#if syncCounters(a)} Since unlock: {syncCounters(a)}.{/if}
                 </td></tr>
               {/if}
+              {#if a.grant_store && (a.grant_store.state === 'unavailable' || a.grant_store.invalid > 0)}
+                <tr><td colspan="7" class="err">
+                  Grant store ({clean(a.account)}):
+                  {#if a.grant_store.state === 'unavailable'}signing key unavailable, grants are not served. {clean(a.grant_store.detail ?? '')}{/if}
+                  {#if a.grant_store.invalid > 0} {a.grant_store.invalid} grant(s) with an invalid signature are not served; approve them again.{/if}
+                </td></tr>
+              {/if}
+              {#if a.grant_store?.state === 'ready'}
+                <tr><td colspan="7" class="muted sync-note">
+                  Grants are signed with key <span class="mono">{clean(a.grant_store.key_id ?? '')}</span>.
+                  <button class="small" onclick={() => (rekeyFor = a.account)}>Rotate signing key…</button>
+                </td></tr>
+              {/if}
               {#if a.last_error}
                 <tr><td colspan="7" class="err">Last sync error ({clean(a.account)}): {clean(a.last_error)}</td></tr>
               {:else if recoveredNote(a, now)}
@@ -177,6 +205,7 @@
       {/if}
     </section>
 
+    {#if rekeyNote}<p class="muted" role="status">{clean(rekeyNote)}</p>{/if}
     <RemotesSection {api} {now} onloaded={(ids) => (recorded = ids)} />
 
     <section class="card">
@@ -306,6 +335,17 @@
   <HubStatusSection {api} {store} hub={h} />
 {/each}
 </div>
+
+{#if rekeyFor}
+  <ConfirmDialog
+    title="Rotate the grant signing key?"
+    message="A new key is created in your vault and every stored grant of this account is signed again with it. Grants stay valid. Other computers that use this account follow at their next unlock. Grants with an invalid signature are not signed again."
+    confirmLabel="Rotate key"
+    danger={false}
+    onconfirm={() => rekey(rekeyFor ?? '')}
+    oncancel={() => (rekeyFor = null)}
+  />
+{/if}
 
 {#if loginFor}
   <LoginDialog {api} account={loginFor} onclose={() => { loginFor = null; void load(); }} />

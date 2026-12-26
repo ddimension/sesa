@@ -8,7 +8,7 @@ Binding contracts that the daemon, CLI, MCP server, GUI and backends build on. S
 sesa-core      pure logic: ids, ItemRef, selectors, mapping, model, policy, token, grant field, config
 sesa-backend   trait VaultBackend + LoginInteractor + mock (feature `mock`); depends on sesa-core
 sesa-ipc       wire protocol (proto), framing, peer identification; depends on sesa-core, sesa-backend
-sesad          daemon: AccountManager, approval broker, stores, GrantMirror (uses all of the above)
+sesad          daemon: AccountManager, approval broker, stores, signed grant store (uses all of the above)
 sesa-cli / sesa-mcp / GUI / web   clients of sesa-ipc only
 ```
 
@@ -27,7 +27,7 @@ One instance per account; the daemon holds `Box<dyn VaultBackend>` (object safe 
 | `list_items()` | `ItemSummary` without values; `agent_*` fields never listed |
 | `resolve(&ItemRef)` | by id or name; `NotFound` or `Ambiguous(candidates)` |
 | `read_fields(id, selectors)` | values as `SecretString`; `All` expands to all non-`agent_*` fields; `agent_*` selector gives `Forbidden` |
-| `agent_fields(id)` | `(name, value)` of `agent_*` custom fields (for the mirror reverse direction) |
+| `agent_fields(id)` | `(name, value)` of `agent_*` custom fields (read once by the ADR 0039 migration of the old mirror) |
 | `upsert_text_field`, `remove_field` | only names starting with `agent_` (else `Forbidden`); read-only items give `Forbidden` |
 | `subscribe()` | `broadcast::Receiver<BackendEvent>`: `ItemChanged`, `ItemDeleted`, `FullSyncRequired`, `LoggedOut`, `Locked` |
 
@@ -160,8 +160,8 @@ See `docs/examples/config.toml`. Unknown keys are rejected.
 | `[[instance]]` | `id`, `url` (http/https), `sso` (default false) |
 | `[[account]]` | `id` (alias `alias`), `instance`, `email`, `auth` = `sso`\|`password`\|`api_key` (default from instance), `default` |
 | `[policy]` | `max_grant_secs`, `allow_unlimited`, `require_reason`, `default_renew_secs`, `max_renew_secs`, `approval_timeout_secs`, `allow_reveal` |
-| `[mirror]` | `enabled` (true), `on_revoke` = `status`\|`remove`, `throttle_secs` (default: agent renew interval) |
-| Guarded settings (S1b, ADR 0024) | the weakening direction of the keys of `[policy]`, `[approver]`, `[quick_unlock]`, `[lock]`, `[mirror] enabled`, `[send]`, `[ssh_agent]`, `[credential_helpers]`, `[limits]`, `[relay]`, `[ssh_forward]`, instance URLs/SSO and account data, `[paths]` need an approver confirmation (see the ADR); SIGHUP alone does not apply them |
+| `[mirror]` | deprecated and ignored since ADR 0039 (accepted so that old files load; a warning is logged) |
+| Guarded settings (S1b, ADR 0024) | the weakening direction of the keys of `[policy]`, `[approver]`, `[quick_unlock]`, `[lock]`, `[send]`, `[ssh_agent]`, `[credential_helpers]`, `[limits]`, `[relay]`, `[ssh_forward]`, instance URLs/SSO and account data, `[paths]` need an approver confirmation (see the ADR); SIGHUP alone does not apply them |
 | `[approver]` (S1a, ADR 0023) | `cli` (default true; false = only the GUI approves), `cli_presence` = `required` (default) \| `off` (test mode, reported everywhere), `cli_session` (default `10m`, 1m..8h), `cli_session_idle` (default `5m`, 30s..8h), `methods` (default `["pin", "password", "polkit", "fprint"]`), `gui_path` (default `sesa-gui` next to `sesad`), `gui_allow_ld_env` (default false) |
 | `[inbox]` (P2.7a) | `account` (default: default account; must be a configured account; its PERSONAL vault holds the folder `sesa inbox`), `max_open_per_agent` (default 20), `auto_grant` (I2, [ADR 0032](../adr/0032-adjustable-inbox-auto-grant.md): `unlimited` default, `until_placed`, `off`; guarded), `existing_item_grant_expiry` (default `1d`, `1m`..`30d`; guarded) |
 | `[ssh_agent]` (P2.10) | `enabled` (false), `socket` (default `ssh-agent.sock` in the directory of the daemon socket), `expose` = `granted` (default)\|`all_in_scope`\|`list`, `keys` (item references, for `list`), `known_hosts` (files; default `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`) |
@@ -185,7 +185,7 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 - `decide` for a pairing request: `renew_secs` is the agent's renew interval, `bindings` the agent's bindings; the token is delivered to `pair_wait` once. For an access request `duration` is ignored when the prompt only renews the lease (`why = lease_expired`).
 - Approvals for `reprompt` items require `note = "reprompt-confirmed"`.
 - Item references: with a partial `vw://` / bare name the default account is used (marked `default`, else the only account, else an error asking for a full reference); without a scope the personal vault is searched first, then all scopes.
-- `remove_agent` revokes (and mirrors) its grants, then deletes agent and grants.
+- `remove_agent` revokes its grants, then deletes agent and grants.
 - Client crate: `sesa-client` (see [cli.md](../cli.md)).
 - Audit `detail` strings: `source=vault|approver|agent_removed` on `grant_revoked`; `grant expired` / `agent lease expired` on `lease_expired` (no dedicated grant-expired kind exists).
 
@@ -419,3 +419,5 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 - **Vault API.** `POST /v1/auth/jwt/login|oidc/login|<issuer>/login`, see [integration/vault-api.md](../integration/vault-api.md).
 
 - **Hello features and unknown events (R2, additive, ADR 0037).** `ClientHello.features: [string]` (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`) lists optional protocol features the client understands; `sesa-client` and the hub link send `["approval_updated"]`. `Event::ApprovalUpdated` (also inside `Event::Hub`) goes only to subscribers whose connection announced it (local and remote approver sockets); 0.2.4 clients never receive it. `Event` has `#[serde(other)] Unknown`; clients ignore it.
+
+- **Signed grant store (G1, additive, [ADR 0039](../adr/0039-signed-local-grant-store.md)).** Request `grants_rekey { account?, drop_previous }` (approver only, remote approvers allowed) answered with `grants_rekeyed { result { accounts[{account, key_id, resigned, skipped, previous_dropped}], errors[] } }`. `AccountReport.grant_store { state: ready|unavailable|locked, key_id?, invalid, detail? }` in the status report; `SelfCheckInfo.grant_problems[]` for `sesa doctor`. Audit kinds `grant_signature_invalid`, `grant_store_migrated`, `grant_key_rotated`, `grant_key_unavailable`. Store migration 3 adds `grants.mac` and `grants.key_id`.

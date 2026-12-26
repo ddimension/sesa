@@ -27,7 +27,6 @@ use sesa_ipc::proto::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::mirror::{Cause, MirrorJob};
 use crate::{Inner, bad, err};
 
 /// Note an approver must attach when approving a grant for a `reprompt` item (the master
@@ -2006,7 +2005,7 @@ impl Inner {
                 None => None,
             };
             let (once, expires_at) = crate::access::duration_parts(duration, now);
-            let (grant, cause) = match existing {
+            let (grant, extended) = match existing {
                 Some(mut g) => {
                     g.mapping = merge_mappings(&g.mapping, &new_mapping);
                     g.reason = ctx.req.reason.clone();
@@ -2036,7 +2035,7 @@ impl Inner {
                     // An extension never clears the flag; it can only be set here.
                     g.confirm_each_use = g.confirm_each_use || opts.confirm_each_use;
                     g.status = GrantStatus::Active;
-                    (g, Cause::Changed)
+                    (g, true)
                 }
                 None => (
                     Grant {
@@ -2085,7 +2084,7 @@ impl Inner {
                         },
                         confirm_each_use: opts.confirm_each_use,
                     },
-                    Cause::Created,
+                    false,
                 ),
             };
             self.store
@@ -2098,11 +2097,7 @@ impl Inner {
             ev.detail = Some(format!(
                 "fields={}{}{}{}",
                 grant.mapping,
-                if cause == Cause::Changed {
-                    " (extended)"
-                } else {
-                    ""
-                },
+                if extended { " (extended)" } else { "" },
                 if verify { " (compare only)" } else { "" },
                 if ctx.outside_scope {
                     " (outside the agent's search scope, approved anyway)"
@@ -2115,9 +2110,6 @@ impl Inner {
                 grant_id: grant.id,
                 status: grant.status,
             });
-            if !verify {
-                self.mirror(MirrorJob::grant(grant.id, cause));
-            }
             grant_id = Some(grant.id);
         } else {
             let mut ev = self.ev(AuditKind::ApprovalGranted);

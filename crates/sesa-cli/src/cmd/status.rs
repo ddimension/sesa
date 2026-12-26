@@ -196,6 +196,25 @@ pub fn render(r: &StatusReport) -> String {
         );
     }
     for a in &r.accounts {
+        let g = &a.grant_store;
+        if g.state == "unavailable" {
+            let _ = writeln!(
+                o,
+                "  grant store ({}): signing key unavailable, grants are not served: {}",
+                clean(&a.account.to_string()),
+                clean(g.detail.as_deref().unwrap_or(""))
+            );
+        }
+        if g.invalid > 0 {
+            let _ = writeln!(
+                o,
+                "  grant store ({}): {} grant(s) with an invalid signature are not served",
+                clean(&a.account.to_string()),
+                g.invalid
+            );
+        }
+    }
+    for a in &r.accounts {
         if let Some(line) = recovered_line(a, now) {
             let _ = writeln!(o, "  {line}");
         }
@@ -487,6 +506,7 @@ mod tests {
                 hostname: None,
             },
             accounts: vec![AccountReport {
+                grant_store: Default::default(),
                 account: "alice".into(),
                 instance: "home".into(),
                 instance_url: "https://vault.example.invalid".into(),

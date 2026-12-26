@@ -26,11 +26,6 @@
       "help": "When all accounts lock automatically."
     },
     {
-      "id": "mirror",
-      "title": "Grant mirror",
-      "help": "Write grants into the vault items as custom fields."
-    },
-    {
       "id": "review",
       "title": "Request review",
       "help": "Advisory findings on approval requests (never a decision)."
@@ -588,69 +583,6 @@
       "help": "Lock after this long without any access; 0 disables the idle lock.",
       "guarded": true,
       "guard_key": "lock.idle_lock",
-      "restart": false,
-      "relay_only": false,
-      "host_specific": false
-    },
-    {
-      "key": "mirror.enabled",
-      "section": "mirror",
-      "kind": {
-        "type": "bool"
-      },
-      "default": true,
-      "nullable": false,
-      "null_label": null,
-      "unit": null,
-      "help": "Write grants into the vault items.",
-      "guarded": true,
-      "guard_key": "mirror.enabled",
-      "restart": false,
-      "relay_only": false,
-      "host_specific": false
-    },
-    {
-      "key": "mirror.on_revoke",
-      "section": "mirror",
-      "kind": {
-        "type": "enum",
-        "options": [
-          {
-            "value": "status",
-            "help": "keep the field and set its status to revoked"
-          },
-          {
-            "value": "remove",
-            "help": "remove the field"
-          }
-        ]
-      },
-      "default": "status",
-      "nullable": false,
-      "null_label": null,
-      "unit": null,
-      "help": "What happens to the mirrored field when a grant is revoked.",
-      "guarded": false,
-      "guard_key": null,
-      "restart": false,
-      "relay_only": false,
-      "host_specific": false
-    },
-    {
-      "key": "mirror.throttle_secs",
-      "section": "mirror",
-      "kind": {
-        "type": "secs",
-        "min": 1,
-        "max": 315360000
-      },
-      "default": null,
-      "nullable": true,
-      "null_label": "agent renew interval",
-      "unit": null,
-      "help": "Minimum time between last_access / last_renew writes.",
-      "guarded": false,
-      "guard_key": null,
       "restart": false,
       "relay_only": false,
       "host_specific": false

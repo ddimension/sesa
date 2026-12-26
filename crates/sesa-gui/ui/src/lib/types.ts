@@ -555,6 +555,10 @@ export type AuditKind =
   | 'unlocked'
   | 'locked'
   | 'mirror_failed'
+  | 'grant_signature_invalid'
+  | 'grant_store_migrated'
+  | 'grant_key_rotated'
+  | 'grant_key_unavailable'
   | 'send_created'
   | 'send_revoked'
   | 'relay_bypass_rejected'
@@ -937,7 +941,6 @@ export interface SettingsView {
     approval_timeout_secs: number;
     allow_reveal: boolean;
   };
-  mirror: { enabled: boolean; on_revoke: 'status' | 'remove'; throttle_secs: number | null };
   lock: { on_screen_lock: boolean; on_sleep: boolean; idle_lock_secs: number };
   quick_unlock: { enabled: boolean; method: QuickMethod; lifetime_secs: number; max_pin_attempts: number };
   ssh_agent: { enabled: boolean; socket: string; expose: string };
@@ -1203,6 +1206,24 @@ export interface StatusAccount {
   /** An error that has been resolved since (history, not a problem); absent on older daemons. */
   recovered_error?: string | null;
   recovered_at?: string | null;
+  /** Signed grant store of the account (ADR 0039); absent on older daemons. */
+  grant_store?: GrantStoreReport;
+}
+
+/** Mirrors `sesa_ipc::proto::GrantStoreReport`. */
+export interface GrantStoreReport {
+  /** `ready`, `unavailable` (key item cannot be read or created) or `locked`. */
+  state: string;
+  key_id?: string | null;
+  /** Grants whose signature does not verify (not served). */
+  invalid: number;
+  detail?: string | null;
+}
+
+/** Mirrors `sesa_ipc::proto::GrantsRekeyed`. */
+export interface GrantsRekeyed {
+  accounts: { account: string; key_id: string; resigned: number; skipped: number; previous_dropped: boolean }[];
+  errors: string[];
 }
 
 export interface StatusRelay {

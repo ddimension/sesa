@@ -1,5 +1,5 @@
-//! The hub approver key item (ADR 0028) is reserved for the daemon: no agent path can see or
-//! deliver it.
+//! The hub approver key item (ADR 0028) and the grant signing key item (ADR 0039) are reserved
+//! for the daemon: no agent path can see or deliver them.
 //!
 //! The key of a desktop's hub approver identity lives in the user's vault as an SSH key item
 //! named `sesa hub approver (<desktop id>)`. [`Guarded`] wraps the backend of every account and
@@ -28,7 +28,9 @@ pub const APPROVER_ITEM_PREFIX: &str = "sesa hub approver (";
 
 /// True for an item the daemon reserves for its own key.
 pub fn is_reserved(name: &str, kind: ItemKind) -> bool {
-    kind == ItemKind::SshKey && name.starts_with(APPROVER_ITEM_PREFIX)
+    (kind == ItemKind::SshKey && name.starts_with(APPROVER_ITEM_PREFIX))
+        // The grant signing key of the account (ADR 0039).
+        || (kind == ItemKind::SecureNote && name == crate::grantkeys::KEY_ITEM_NAME)
 }
 
 /// Ids of reserved items seen so far plus the registered one; shared by the wrapper and the key

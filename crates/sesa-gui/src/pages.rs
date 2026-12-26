@@ -21,8 +21,8 @@ use sesa_client::proto::{
 };
 use sesa_client::{LoginStream, Resolved, sso_relay};
 use sesa_core::config::{
-    AccountConfig, AuthMethod, InstanceConfig, LockConfig, MirrorConfig, QuickMethod,
-    QuickUnlockConfig, UnlockMethod,
+    AccountConfig, AuthMethod, InstanceConfig, LockConfig, QuickMethod, QuickUnlockConfig,
+    UnlockMethod,
 };
 use sesa_core::duration::check_renew;
 use sesa_core::ids::{AccountId, AgentId};
@@ -1036,7 +1036,6 @@ pub struct SettingsView {
     pub config_file: String,
     pub config_error: Option<String>,
     pub policy: Policy,
-    pub mirror: MirrorConfig,
     pub lock: LockConfig,
     pub quick_unlock: QuickUnlockConfig,
     pub ssh_agent: SshAgentView,
@@ -1076,7 +1075,6 @@ pub fn settings_info(core: Ctx) -> SettingsView {
         config_file: core.paths.config_file.display().to_string(),
         config_error,
         policy: config.policy,
-        mirror: config.mirror,
         lock: config.lock,
         quick_unlock: config.quick_unlock,
         ssh_agent,

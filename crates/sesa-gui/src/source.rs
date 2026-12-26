@@ -71,6 +71,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("decide_send", Targetable),
     ("config_pending", Targetable),
     ("config_decide", Targetable),
+    ("grants_rekey", Targetable),
     // --- grants, agents, activity, items, inbox
     ("list_grants", Targetable),
     ("revoke", Targetable),
