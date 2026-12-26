@@ -146,6 +146,17 @@ pub(crate) fn is_workload(agent: &sesa_core::model::Agent) -> bool {
     matches!(agent.auth, sesa_core::model::AgentAuthKind::Oidc { .. })
 }
 
+/// True if the validity `new` (expiry, once) is shorter than `old`: a `once` grant where there
+/// was none, an earlier expiry, or an expiry where there was none.
+pub(crate) fn expiry_narrowed(
+    old: (Option<chrono::DateTime<chrono::Utc>>, bool),
+    new: (Option<chrono::DateTime<chrono::Utc>>, bool),
+) -> bool {
+    (new.1 && !old.1)
+        || matches!((new.0, old.0), (Some(n), Some(o)) if n < o)
+        || (new.0.is_some() && old.0.is_none())
+}
+
 /// `(once, expires_at)` of a grant duration counted from `now`.
 pub(crate) fn duration_parts(
     d: GrantDuration,
@@ -1419,6 +1430,7 @@ impl Inner {
             secret_id: None,
             kind: sesa_core::model::GrantKind::Secret,
             confirm_each_use: n.confirm_each_use,
+            rev: 0,
         };
         if let Err(e) = self.store.put_grant(&grant) {
             return internal(&e);
@@ -1747,10 +1759,15 @@ impl Inner {
         if g.status != GrantStatus::Active {
             return false;
         }
+        // Rows of an earlier generation must not come back across a restart (ADR 0039): the
+        // new generation is the minimum on the revocation list in the vault.
+        let widest = g.expires_at;
+        g.rev += 1;
         g.status = GrantStatus::Revoked;
         if self.store.put_grant(&g).is_err() {
             return false;
         }
+        self.queue_revocation(&g, widest);
         let mut ev = self.ev(AuditKind::GrantRevoked);
         ev.agent_id = Some(g.agent_id);
         ev.grant_id = Some(g.id);
@@ -1762,6 +1779,43 @@ impl Inner {
             status: GrantStatus::Revoked,
         });
         true
+    }
+
+    /// `sesa revoke` for a grant that is not an active verified one: an unverifiable row (never
+    /// served) is deleted and its id remembered; a row of a locked account says so.
+    pub fn revoke_unverifiable(&self, id: GrantId) -> Response {
+        use crate::store::RowState;
+        match self.store.row_state(id) {
+            Ok(RowState::Locked) => err(
+                ErrorCode::Locked,
+                "the account of this grant is locked: unlock it to revoke the grant",
+            ),
+            Ok(RowState::Invalid(_)) => match self.store.delete_if_invalid(id) {
+                Ok(Some(g)) => {
+                    // The tombstone is in memory only: an explicit revoke also goes on the
+                    // revocation list so the row stays rejected after a restart.
+                    self.queue_revocation_entry(&g.account, &g.id, u64::MAX, None);
+                    let mut ev = self.ev(AuditKind::GrantRevoked);
+                    ev.grant_id = Some(id);
+                    ev.detail = Some(format!(
+                        "source=approver account={} unverifiable row deleted: {}",
+                        g.account,
+                        g.reason.text()
+                    ));
+                    self.audit.record(ev);
+                    Response::GrantsPurged {
+                        purged: vec![sesa_ipc::proto::PurgedGrant {
+                            id: g.id,
+                            account: g.account,
+                            reason: g.reason.text().to_owned(),
+                        }],
+                    }
+                }
+                Ok(None) => err(ErrorCode::NotFound, "no active grant with this id"),
+                Err(e) => internal(&e),
+            },
+            _ => err(ErrorCode::NotFound, "no active grant with this id"),
+        }
     }
 
     /// Approver edit of a grant (`UpdateGrant`). Active grants and grants whose time limit has
@@ -1779,6 +1833,7 @@ impl Inner {
             Ok(None) => return err(ErrorCode::NotFound, "no such grant"),
             Err(e) => return internal(&e),
         };
+        let wider_expiry = (g.expires_at, g.once);
         match g.status {
             GrantStatus::Active | GrantStatus::Expired => {}
             s => {
@@ -1951,8 +2006,32 @@ impl Inner {
         if changed.is_empty() {
             return Response::GrantUpdated { grant: Box::new(g) };
         }
+        // Every approver change starts a new generation (ADR 0039); uses do not.
+        g.rev += 1;
         if let Err(e) = self.store.put_grant(&g) {
             return internal(&e);
+        }
+        // A narrowing (shorter validity, tighter binding, fewer fields) must survive a replay
+        // of the old row across a restart: the new generation becomes the minimum on the
+        // revocation list. A widening needs no entry (its generation is higher than the old
+        // row's, which stays valid history only until the list says otherwise).
+        let shorter =
+            changed.contains(&"expires") && expiry_narrowed(wider_expiry, (g.expires_at, g.once));
+        let tighter = changed.iter().any(|c| {
+            matches!(
+                *c,
+                "mapping"
+                    | "output_mode"
+                    | "command_pattern"
+                    | "claims"
+                    | "confirm_each_use"
+                    | "cwd_prefix"
+                    | "container"
+                    | "host"
+            )
+        });
+        if shorter || tighter {
+            self.queue_revocation(&g, wider_expiry.0);
         }
         let mut ev = self.ev(AuditKind::GrantUpdated);
         ev.agent_id = Some(g.agent_id);

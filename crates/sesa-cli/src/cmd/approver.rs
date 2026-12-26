@@ -1253,11 +1253,19 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
 pub async fn revoke(ctx: &Ctx, grant_id: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     let id: GrantId = grant_id.parse()?;
-    c.revoke(id).await?;
+    let removed = c.revoke_checked(id).await?;
     if ctx.json {
-        return print_json(&serde_json::json!({"revoked": id}));
+        return print_json(
+            &serde_json::json!({"revoked": id, "unverifiable_row_deleted": removed}),
+        );
     }
-    println!("revoked {id}");
+    match removed {
+        Some(g) => println!(
+            "{id}: the stored row did not verify ({}); it was never served and has been deleted",
+            g.reason
+        ),
+        None => println!("revoked {id}"),
+    }
     Ok(EXIT_OK)
 }
 
@@ -1555,6 +1563,139 @@ pub async fn item_policy(ctx: &Ctx, a: crate::cli::ItemPolicyArgs) -> Res<u8> {
         sesa_core::item_policy::ConfirmMode::Off => {
             println!("\"{}\" ({account}): item policy removed", clean(&name));
         }
+    }
+    Ok(EXIT_OK)
+}
+
+/// `sesa grants adopt [--account X]` (ADR 0039): lists the unsigned rows, signs them after the
+/// approver confirmed. Needed once on a machine that upgraded after another one created the
+/// signing key.
+pub async fn grants_adopt(ctx: &Ctx, a: crate::cli::GrantsAdoptArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let account: Option<sesa_core::ids::AccountId> = a.account.as_deref().map(Into::into);
+    let list = c.grants_adopt(account.clone(), None).await?;
+    if list.rows.is_empty() {
+        if ctx.json {
+            return print_json(&list);
+        }
+        println!("no unsigned grants");
+        return Ok(EXIT_OK);
+    }
+    if !ctx.json {
+        println!("Unsigned grants of this machine (not served until adopted):");
+        for r in &list.rows {
+            println!("  {}  account {}", r.id, r.account);
+            println!(
+                "    agent    {} ({})",
+                clean(&r.agent),
+                clean(&r.agent_auth)
+            );
+            println!(
+                "    agent id {}  project {}  created {}  (the name above is not signed; id, project and date identify the record)",
+                clean(&r.agent_id),
+                clean(r.agent_project.as_deref().unwrap_or("-")),
+                r.agent_created
+                    .map_or_else(|| "-".to_owned(), |d| d.format("%Y-%m-%d").to_string())
+            );
+            println!("    item     {}  (name from the vault)", clean(&r.item));
+            println!(
+                "    kind     {}  output {}{}",
+                clean(&r.kind),
+                clean(&r.output_mode),
+                if r.confirm_each_use {
+                    "  confirm each use"
+                } else {
+                    ""
+                }
+            );
+            println!(
+                "    fields   {}",
+                if r.fields.is_empty() {
+                    "-".to_owned()
+                } else {
+                    r.fields.join(",")
+                }
+            );
+            println!(
+                "    command  {}",
+                r.command_pattern.as_deref().map_or("any".to_owned(), clean)
+            );
+            println!(
+                "    bindings {}",
+                if r.bindings.is_empty() {
+                    "none".to_owned()
+                } else {
+                    clean(&r.bindings)
+                }
+            );
+            println!(
+                "    until    {}{}",
+                r.expires_at
+                    .map_or("unlimited".to_owned(), |t| t.to_rfc3339()),
+                if r.once { "  (once)" } else { "" },
+            );
+            println!("    digest   {}", r.digest);
+        }
+    }
+    if !a.yes {
+        if ctx.json || !std::io::stdin().is_terminal() {
+            return Err(CliError::err(
+                "adopting needs your confirmation: run `sesa grants adopt` on a terminal or pass --yes after reviewing the list",
+            ));
+        }
+        let ok = dialoguer::Confirm::new()
+            .with_prompt(
+                "Sign these grants so that they are served again? Only do this if they are yours",
+            )
+            .default(false)
+            .interact()?;
+        if !ok {
+            println!("nothing adopted");
+            return Ok(EXIT_OK);
+        }
+    }
+    // The digests come from the listing above (also with `--yes`): the daemon signs a row only
+    // if it still has exactly the content that was shown.
+    let rows: Vec<sesa_client::proto::AdoptSelection> = list
+        .rows
+        .iter()
+        .map(|r| sesa_client::proto::AdoptSelection {
+            id: r.id,
+            digest: r.digest.clone(),
+        })
+        .collect();
+    let done = c.grants_adopt(account, Some(rows)).await?;
+    if ctx.json {
+        return print_json(&done);
+    }
+    println!("{} grant(s) adopted", done.adopted);
+    for id in &done.changed {
+        eprintln!("refused: grant {id} changed after it was listed; run the command again");
+    }
+    for e in &done.errors {
+        eprintln!("failed: {e}");
+    }
+    Ok(if done.errors.is_empty() && done.changed.is_empty() {
+        EXIT_OK
+    } else {
+        1
+    })
+}
+
+/// `sesa grants purge-invalid [--account X]` (ADR 0039).
+pub async fn grants_purge_invalid(ctx: &Ctx, a: crate::cli::GrantsPurgeArgs) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let gone = c
+        .grants_purge_invalid(a.account.as_deref().map(Into::into))
+        .await?;
+    if ctx.json {
+        return print_json(&gone);
+    }
+    if gone.is_empty() {
+        println!("no invalid grant rows");
+    }
+    for g in &gone {
+        println!("deleted {} ({}): {}", g.id, g.account, g.reason);
     }
     Ok(EXIT_OK)
 }

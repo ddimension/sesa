@@ -230,6 +230,10 @@ pub struct ItemMeta {
     /// them to an agent. Matching on them happens in the daemon (ADR 0013).
     pub uris: Vec<UriSpec>,
     pub attachments: Vec<AttachmentMeta>,
+    /// Creation date of the item when the backend knows it (the grant signing key item picks
+    /// the oldest candidate, ADR 0039).
+    #[serde(default)]
+    pub created: Option<DateTime<Utc>>,
 }
 
 /// State of the live notifications connection (Vaultwarden websocket hub) of an account.
@@ -494,6 +498,13 @@ pub struct SendStatus {
 /// Write operations are restricted to the grant mirror: `upsert_text_field` and
 /// `remove_field` accept only names starting with `agent_` (else `Forbidden`), and
 /// `read_fields` refuses `agent_*` fields (`Forbidden`). Use `agent_fields` for those.
+/// Merge function of `VaultBackend::merge_secret_fields`.
+pub type SecretMerge = Box<
+    dyn Fn(&std::collections::HashMap<String, String>) -> Vec<(String, Option<SecretString>)>
+        + Send
+        + Sync,
+>;
+
 #[async_trait]
 pub trait VaultBackend: Send + Sync {
     fn account(&self) -> &AccountId;
@@ -603,6 +614,53 @@ pub trait VaultBackend: Send + Sync {
         _value: SecretString,
     ) -> Result<()> {
         Err(BackendError::Unsupported)
+    }
+    /// Sets (`Some`) or removes (`None`) several hidden custom fields (by name) in **one** item
+    /// update (one cipher write). The default writes them one by one (a removal writes an empty
+    /// value); backends override it.
+    async fn write_secret_fields(
+        &self,
+        id: Uuid,
+        fields: Vec<(String, Option<SecretString>)>,
+    ) -> Result<()> {
+        for (n, v) in fields {
+            self.write_secret_field(
+                id,
+                &FieldSelector::Custom(n),
+                v.unwrap_or_else(|| SecretString::from(String::new())),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    /// Read-modify-write of hidden custom fields in **one** item update. `merge` gets the
+    /// current values of the named fields (a missing field is absent from the map) from the
+    /// freshest copy of the item the backend has when it writes, and returns the changes in the
+    /// form of `write_secret_fields`. The backend may call it again on a retry. The default reads
+    /// the fields and then writes (not atomic); backends override it.
+    async fn merge_secret_fields(
+        &self,
+        id: Uuid,
+        names: Vec<String>,
+        merge: SecretMerge,
+    ) -> Result<()> {
+        let mut cur = std::collections::HashMap::new();
+        for n in names {
+            match self
+                .read_fields(id, &[FieldSelector::Custom(n.clone())])
+                .await
+            {
+                Ok(v) => {
+                    if let Some((_, s)) = v.into_iter().next() {
+                        cur.insert(n, secrecy::ExposeSecret::expose_secret(&s).to_owned());
+                    }
+                }
+                Err(BackendError::FieldUnavailable { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let changes = merge(&cur);
+        self.write_secret_fields(id, changes).await
     }
     /// Sets (`Some`) or removes (`None`) the text custom field `sesa_secret_id`, `sesa_inbox` or
     /// `sesa_policy`.

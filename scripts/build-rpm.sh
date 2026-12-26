@@ -123,6 +123,8 @@ mkdir -p %{buildroot}
 cp -a /stage/root/. %{buildroot}/
 
 %files
+%dir /usr/share/licenses/sesa
+%dir /usr/share/doc/sesa
 %license /usr/share/licenses/sesa/LICENSE
 %doc /usr/share/doc/sesa/README.md
 /usr/bin/sesa

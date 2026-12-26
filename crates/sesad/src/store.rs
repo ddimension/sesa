@@ -4,6 +4,7 @@
 //! `.await`. Agents and grants keep indexed scalar columns plus the full record as JSON
 //! (`data`), so the schema stays stable while the model evolves.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -57,6 +58,10 @@ const MIGRATIONS: &[&str] = &[
     // columns of version 1 stay (unused) so that an older daemon can still open the file.
     "ALTER TABLE grants ADD COLUMN mac TEXT;
      ALTER TABLE grants ADD COLUMN key_id TEXT;",
+    // 4: MAC format version: `mac_ver` (2 = current; anything else is invalid) and the account
+    // whose key signed the row (`sig_account`, covered by the MAC).
+    "ALTER TABLE grants ADD COLUMN mac_ver INTEGER;
+     ALTER TABLE grants ADD COLUMN sig_account TEXT;",
 ];
 
 pub struct Store {
@@ -65,15 +70,32 @@ pub struct Store {
     /// neither served nor written.
     keys: RwLock<KeyRing>,
     /// Invalid grants already reported (audit once per grant).
-    reported: Mutex<std::collections::HashSet<String>>,
+    reported: Mutex<HashSet<String>>,
     /// Account whose key signs the item-less (`exec`) grants: the first configured account.
     exec_account: Mutex<String>,
+    /// Configured accounts (empty = not known yet): a row signed by another account reports
+    /// "signer account removed".
+    known_accounts: Mutex<HashSet<String>>,
+    /// Replay protection while the daemon runs: grant id -> MAC of the last verified or written
+    /// state. A different MAC for a known id is a replay of an older row.
+    seen: Mutex<HashMap<String, String>>,
+    /// Ids of deleted grants: a row that reappears under such an id is a replay.
+    tombstones: Mutex<HashSet<String>>,
+    /// Minimum generation (`rev`) per grant id and signing account, from the revocation list in
+    /// the vault and the entries not written there yet: a row below it is a replay.
+    revoked_min: Mutex<HashMap<String, HashMap<String, u64>>>,
 }
 
 /// Account column of item-less grants (`Grant::exec_placeholder`).
 const EXEC_ACCOUNT: &str = "exec";
-/// Rows signed by the key of account `?1` (`?2` = the account that signs `exec` grants).
-const OWN_ROWS: &str = "(account = ?1 OR (account = 'exec' AND ?1 = ?2))";
+/// Rows signed by the key of account `?1` (`?2` = the account that signs `exec` grants). Rows
+/// without `sig_account` (never signed, or written by a development build) belong to the
+/// account of their column.
+const OWN_ROWS: &str = "(sig_account = ?1 OR (sig_account IS NULL AND (account = ?1 OR (account = 'exec' AND ?1 = ?2))))";
+/// Rows that are not valid in the current format: no MAC or another format version.
+const UNSIGNED_ROWS: &str = "(mac IS NULL OR mac_ver IS NOT 2)";
+/// Upper bound of the in-memory tombstone set.
+const MAX_TOMBSTONES: usize = 10_000;
 
 /// A grant row that does not verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +113,56 @@ pub struct Resigned {
     pub skipped: usize,
 }
 
-const ROW_COLS: &str = "id, account, agent_id, item_id, status, data, mac, key_id";
+/// What `sesa revoke` finds for a grant id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowState {
+    Missing,
+    Verified,
+    /// The account's key is not loaded (locked): cannot tell.
+    Locked,
+    Invalid(Invalid),
+}
+
+/// An unsigned grant row as shown to the approver for adoption.
+#[derive(Debug, Clone)]
+pub struct UnsignedRow {
+    pub account: String,
+    pub grant: Grant,
+    /// Digest of exactly this content (grant record and agent record); see [`adopt_digest`].
+    pub digest: String,
+}
+
+/// Outcome of signing unsigned rows.
+#[derive(Debug, Default)]
+pub struct Signed {
+    /// The grants that were signed.
+    pub signed: Vec<Grant>,
+    /// Selected rows that were refused: they changed since they were listed (digest mismatch)
+    /// or are no longer unsigned.
+    pub changed: Vec<String>,
+}
+
+/// Digest of what the approver reviews when adopting a row: the canonical grant record and the
+/// digest of the agent record. A row that changes in between has another digest.
+pub fn adopt_digest(data_json: &str, agent_digest: &str) -> String {
+    use sha2::Digest;
+    let canon = serde_json::from_str::<serde_json::Value>(data_json)
+        .map(|v| grantsig::canonical_json(&v))
+        .unwrap_or_default();
+    let mut h = sha2::Sha256::new();
+    for part in ["sesa-adopt-v1", canon.as_str(), agent_digest] {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part.as_bytes());
+    }
+    h.finalize().iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+const ROW_COLS: &str =
+    "id, account, agent_id, item_id, status, data, mac, key_id, mac_ver, sig_account";
 
 struct RawRow {
     id: String,
@@ -102,6 +173,8 @@ struct RawRow {
     data: String,
     mac: Option<String>,
     key_id: Option<String>,
+    mac_ver: Option<i64>,
+    sig_account: Option<String>,
 }
 
 impl RawRow {
@@ -115,18 +188,49 @@ impl RawRow {
             data: r.get(5)?,
             mac: r.get(6)?,
             key_id: r.get(7)?,
+            mac_ver: r.get(8)?,
+            sig_account: r.get(9)?,
         })
     }
+}
 
-    fn fields(&self) -> RowFields<'_> {
-        RowFields {
-            id: &self.id,
-            account: &self.account,
-            agent_id: &self.agent_id,
-            item_id: &self.item_id,
-            status: &self.status,
-        }
+/// Outcome of verifying a row: `Err(None)` = the signer's keys are not loaded (locked).
+type Verdict = std::result::Result<(), Option<Invalid>>;
+
+/// Digest of the authorization material of every agent (`agent id -> digest`).
+type Digests = HashMap<String, String>;
+
+fn read_digests(conn: &Connection) -> Result<Digests> {
+    let mut st = conn.prepare("SELECT id, token_hash, data FROM agents")?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = HashMap::new();
+    for r in rows {
+        let (id, th, data) = r?;
+        out.insert(id, grantsig::agent_digest(&th, Some(&data)));
     }
+    Ok(out)
+}
+
+fn digest_of<'a>(d: &'a Digests, agent_id: &str) -> &'a str {
+    d.get(agent_id).map_or("no-agent", String::as_str)
+}
+
+fn raw_rows_on(
+    conn: &Connection,
+    clause: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<RawRow>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {ROW_COLS} FROM grants {clause} ORDER BY rowid"
+    ))?;
+    let rows = st.query_map(args, RawRow::read)?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
 fn item_column(g: &Grant) -> String {
@@ -175,6 +279,10 @@ impl Store {
             keys: RwLock::new(KeyRing::default()),
             reported: Mutex::new(Default::default()),
             exec_account: Mutex::new(String::new()),
+            known_accounts: Mutex::new(Default::default()),
+            seen: Mutex::new(Default::default()),
+            tombstones: Mutex::new(Default::default()),
+            revoked_min: Mutex::new(Default::default()),
         };
         // A database created by this start never held grants of an older version: nothing to
         // migrate, ever (ADR 0039).
@@ -187,6 +295,20 @@ impl Store {
     /// Sets the account whose signing key covers the item-less grants (called on config load).
     pub fn set_exec_account(&self, account: &str) {
         *self.exec_account.lock().unwrap_or_else(|e| e.into_inner()) = account.to_owned();
+    }
+
+    /// Sets the configured accounts (called on config load): rows signed by another account
+    /// are reported as "signer account removed".
+    pub fn set_known_accounts<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) {
+        *self
+            .known_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = accounts.into_iter().map(str::to_owned).collect();
+    }
+
+    /// The account whose key signs rows of `account` (public form of `key_account`).
+    pub fn signer_account(&self, account: &str) -> String {
+        self.key_account(account)
     }
 
     fn exec_acct(&self) -> String {
@@ -233,16 +355,46 @@ impl Store {
 
     // --- agents ---
 
+    /// Inserts or replaces an agent. If its authorization material (token hash, bindings,
+    /// project, remote trust) changes, the grants of the agent that verify under the old state
+    /// are signed again under the new one in the same transaction; grants that do not verify
+    /// (tampered, or the account is locked) are left alone and stay invalid.
     pub fn put_agent(&self, a: &Agent) -> Result<()> {
-        self.c().execute(
+        let id = a.id.to_string();
+        let th = a.token_hash.as_ref().map_or("", |h| h.as_hex()).to_owned();
+        let data = serde_json::to_string(a)?;
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let old = read_digests(&tx)?;
+        let good: Vec<RawRow> = raw_rows_on(&tx, "WHERE agent_id = ?1", &[&id])?
+            .into_iter()
+            .filter(|r| self.verify_row(r, &old).is_ok())
+            .collect();
+        tx.execute(
             "INSERT INTO agents (id, token_hash, data) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET token_hash = ?2, data = ?3",
-            params![
-                a.id.to_string(),
-                a.token_hash.as_ref().map_or("", |h| h.as_hex()),
-                serde_json::to_string(a)?
-            ],
+            params![id, th, data],
         )?;
+        let new = grantsig::agent_digest(&th, Some(&data));
+        let mut macs = Vec::new();
+        if digest_of(&old, &id) != new {
+            for r in &good {
+                let sig = self.row_signer(r);
+                let Some(key) = self.current_key_of(&sig) else {
+                    continue;
+                };
+                let mac = Self::sign_row(&key, r, &sig, &new)?;
+                tx.execute(
+                    "UPDATE grants SET mac = ?2, key_id = ?3, mac_ver = 2, sig_account = ?4 WHERE id = ?1",
+                    params![r.id, mac, key.id, sig],
+                )?;
+                macs.push((r.id.clone(), mac));
+            }
+        }
+        tx.commit()?;
+        for (id, mac) in macs {
+            self.note_mac(&id, &mac);
+        }
         Ok(())
     }
 
@@ -329,27 +481,113 @@ impl Store {
     }
 
     fn current_key(&self, account: &str) -> Result<SigningKey> {
-        self.keys
-            .read()
+        self.current_key_of(account).ok_or_else(|| {
+            Error::Other(format!(
+                "the grant signing key of account `{account}` is not available (locked)"
+            ))
+        })
+    }
+
+    // --- replay protection ---
+
+    fn note_mac(&self, id: &str, mac: &str) {
+        self.seen
+            .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(account)
-            .and_then(|k| k.current.clone())
-            .ok_or_else(|| {
-                Error::Other(format!(
-                    "the grant signing key of account `{account}` is not available (locked)"
-                ))
-            })
+            .insert(id.to_owned(), mac.to_owned());
+        self.tombstones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
+    fn tombstone(&self, id: &str) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        let mut t = self.tombstones.lock().unwrap_or_else(|e| e.into_inner());
+        if t.len() >= MAX_TOMBSTONES {
+            t.clear();
+        }
+        t.insert(id.to_owned());
+    }
+
+    /// Replaces the minimum generations of grants that must not come back for a signing
+    /// account (the revocation list read from the vault, plus the entries not written there
+    /// yet): grant id -> minimum `rev`.
+    pub fn set_revoked_min(&self, account: &str, min: HashMap<String, u64>) {
+        self.revoked_min
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(account.to_owned(), min);
+    }
+
+    /// Raises the minimum generation of one grant in the in-memory revocation set.
+    pub fn raise_revoked_min(&self, account: &str, grant_id: &str, min_rev: u64) {
+        let mut m = self.revoked_min.lock().unwrap_or_else(|e| e.into_inner());
+        let e = m
+            .entry(account.to_owned())
+            .or_default()
+            .entry(grant_id.to_owned())
+            .or_default();
+        *e = (*e).max(min_rev);
+    }
+
+    /// Forgets the in-memory replay state (what a restart does). Tests only.
+    pub fn forget_replay_state(&self) {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.tombstones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.revoked_min
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     // --- grants ---
 
+    fn sign_row(
+        key: &SigningKey,
+        r: &RawRow,
+        sig_account: &str,
+        agent_digest: &str,
+    ) -> Result<String> {
+        grantsig::sign(
+            key,
+            &RowFields {
+                id: &r.id,
+                account: &r.account,
+                agent_id: &r.agent_id,
+                item_id: &r.item_id,
+                status: &r.status,
+                sig_account,
+                agent_digest,
+            },
+            &r.data,
+        )
+        .ok_or_else(|| Error::Other("a stored grant is unreadable".into()))
+    }
+
+    /// The account whose key signed (or signs) a row.
+    fn row_signer(&self, r: &RawRow) -> String {
+        r.sig_account
+            .clone()
+            .unwrap_or_else(|| self.key_account(&r.account))
+    }
+
     /// Inserts or replaces a grant and signs it with the current key of its account.
     pub fn put_grant(&self, g: &Grant) -> Result<()> {
         let account = g.item.item_ref.account.as_str();
-        let key = self.current_key(&self.key_account(account))?;
+        let sig = self.key_account(account);
+        let key = self.current_key(&sig)?;
         let (id, agent) = (g.id.to_string(), g.agent_id.to_string());
         let (item_id, status) = (item_column(g), g.status.to_string());
         let data = serde_json::to_string(g)?;
+        let c = self.c();
+        let digests = read_digests(&c)?;
         let mac = grantsig::sign(
             &key,
             &RowFields {
@@ -358,48 +596,119 @@ impl Store {
                 agent_id: &agent,
                 item_id: &item_id,
                 status: &status,
+                sig_account: &sig,
+                agent_digest: digest_of(&digests, &agent),
             },
             &data,
         )
         .ok_or_else(|| Error::Other("cannot sign the grant".into()))?;
-        self.c().execute(
-            "INSERT INTO grants (id, agent_id, account, item_id, status, data, mac, key_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        c.execute(
+            "INSERT INTO grants (id, agent_id, account, item_id, status, data, mac, key_id, mac_ver, sig_account)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 2, ?9)
              ON CONFLICT(id) DO UPDATE SET agent_id = ?2, account = ?3, item_id = ?4, status = ?5,
-                 data = ?6, mac = ?7, key_id = ?8",
-            params![id, agent, account, item_id, status, data, mac, key.id],
+                 data = ?6, mac = ?7, key_id = ?8, mac_ver = 2, sig_account = ?9",
+            params![id, agent, account, item_id, status, data, mac, key.id, sig],
         )?;
+        self.note_mac(&id, &mac);
         Ok(())
     }
 
-    fn verify_row(&self, row: &RawRow) -> std::result::Result<(), Option<Invalid>> {
-        let ring = self.keys.read().unwrap_or_else(|e| e.into_inner());
-        // `None`: the account has no keys (locked): cannot be verified, not an attack.
-        let keys = ring.get(&self.key_account(&row.account)).ok_or(None)?;
-        grantsig::verify(
-            keys,
-            &row.fields(),
-            &row.data,
-            row.mac.as_deref(),
-            row.key_id.as_deref(),
-        )
-        .map_err(Some)
+    /// Verifies one row: format version, signature, signer account, replay checks.
+    /// `Err(None)`: the signer's keys are not loaded (locked), not an attack.
+    fn verify_row(
+        &self,
+        row: &RawRow,
+        digests: &Digests,
+    ) -> std::result::Result<(), Option<Invalid>> {
+        let sig = self.row_signer(row);
+        {
+            let known = self
+                .known_accounts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !known.is_empty() && !known.contains(&sig) {
+                return Err(Some(Invalid::SignerRemoved));
+            }
+        }
+        {
+            let ring = self.keys.read().unwrap_or_else(|e| e.into_inner());
+            let keys = ring.get(&sig).ok_or(None)?;
+            if row.mac_ver != Some(grantsig::MAC_VERSION) {
+                return Err(Some(Invalid::Unsigned));
+            }
+            grantsig::verify(
+                keys,
+                &RowFields {
+                    id: &row.id,
+                    account: &row.account,
+                    agent_id: &row.agent_id,
+                    item_id: &row.item_id,
+                    status: &row.status,
+                    sig_account: &sig,
+                    agent_digest: digest_of(digests, &row.agent_id),
+                },
+                &row.data,
+                row.mac.as_deref(),
+                row.key_id.as_deref(),
+            )
+            .map_err(Some)?;
+        }
+        let mac = row.mac.as_deref().unwrap_or_default();
+        if self
+            .tombstones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&row.id)
+        {
+            return Err(Some(Invalid::Replayed));
+        }
+        {
+            let min = self.revoked_min.lock().unwrap_or_else(|e| e.into_inner());
+            // `queue_revocation` writes under the current signer, the row may carry an older
+            // one: the strictest minimum of any signer list counts.
+            let strictest = min.values().filter_map(|m| m.get(&row.id)).max();
+            if let Some(m) = strictest
+                && grantsig::rev_of(&row.data) < *m
+            {
+                return Err(Some(Invalid::Replayed));
+            }
+        }
+        {
+            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            match seen.get(&row.id) {
+                Some(m) if m != mac => return Err(Some(Invalid::Replayed)),
+                Some(_) => {}
+                None => {
+                    seen.insert(row.id.clone(), mac.to_owned());
+                }
+            }
+        }
+        Ok(())
     }
 
-    fn raw_rows(&self, clause: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<RawRow>> {
+    /// Reads rows and verifies them under one hold of the connection (a concurrent re-signing
+    /// cannot make a row look replayed).
+    fn read_verified(
+        &self,
+        clause: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<(RawRow, Verdict)>> {
         let c = self.c();
-        let mut st = c.prepare(&format!(
-            "SELECT {ROW_COLS} FROM grants {clause} ORDER BY rowid"
-        ))?;
-        let rows = st.query_map(args, RawRow::read)?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        let digests = read_digests(&c)?;
+        Ok(raw_rows_on(&c, clause, args)?
+            .into_iter()
+            .map(|r| {
+                let v = self.verify_row(&r, &digests);
+                (r, v)
+            })
+            .collect())
     }
 
     /// Verified grants only: rows of a locked account and rows that do not verify are left out.
     fn grants_where(&self, clause: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Grant>> {
         let mut out = Vec::new();
-        for row in self.raw_rows(clause, args)? {
-            if self.verify_row(&row).is_ok() {
+        for (row, v) in self.read_verified(clause, args)? {
+            if v.is_ok() {
                 out.push(serde_json::from_str(&row.data)?);
             }
         }
@@ -434,17 +743,18 @@ impl Store {
 
     /// Rows of accounts with loaded keys that do not verify (ADR 0039).
     pub fn invalid_grants(&self) -> Result<Vec<InvalidGrant>> {
-        let mut out = Vec::new();
-        for row in self.raw_rows("", &[])? {
-            if let Err(Some(reason)) = self.verify_row(&row) {
-                out.push(InvalidGrant {
+        Ok(self
+            .read_verified("", &[])?
+            .into_iter()
+            .filter_map(|(row, v)| match v {
+                Err(Some(reason)) => Some(InvalidGrant {
                     id: row.id,
                     account: row.account,
                     reason,
-                });
-            }
-        }
-        Ok(out)
+                }),
+                _ => None,
+            })
+            .collect())
     }
 
     /// Invalid grants not reported yet (each is returned once).
@@ -457,7 +767,80 @@ impl Store {
             .collect())
     }
 
+    /// What verification says about one grant id.
+    pub fn row_state(&self, id: GrantId) -> Result<RowState> {
+        Ok(
+            match self
+                .read_verified("WHERE id = ?1", &[&id.to_string()])?
+                .into_iter()
+                .next()
+            {
+                None => RowState::Missing,
+                Some((_, Ok(()))) => RowState::Verified,
+                Some((_, Err(None))) => RowState::Locked,
+                Some((_, Err(Some(r)))) => RowState::Invalid(r),
+            },
+        )
+    }
+
+    /// Deletes a row that does not verify (needs no signature) and remembers its id. Returns
+    /// the row's account and reason, or `None` if the row is missing or verifies.
+    pub fn delete_if_invalid(&self, id: GrantId) -> Result<Option<InvalidGrant>> {
+        let sid = id.to_string();
+        let c = self.c();
+        let digests = read_digests(&c)?;
+        let rows = raw_rows_on(&c, "WHERE id = ?1", &[&sid])?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        let Err(Some(reason)) = self.verify_row(&row, &digests) else {
+            return Ok(None);
+        };
+        c.execute("DELETE FROM grants WHERE id = ?1", [&sid])?;
+        self.tombstone(&sid);
+        Ok(Some(InvalidGrant {
+            id: sid,
+            account: row.account,
+            reason,
+        }))
+    }
+
+    /// Deletes all rows that do not verify (`account`: only the rows of that account). Rows of
+    /// accounts whose keys are not loaded are left alone (cannot tell).
+    pub fn purge_invalid(&self, account: Option<&str>) -> Result<Vec<InvalidGrant>> {
+        let c = self.c();
+        let digests = read_digests(&c)?;
+        let mut out = Vec::new();
+        for row in raw_rows_on(&c, "", &[])? {
+            if account.is_some_and(|a| row.account != a && self.row_signer(&row) != a) {
+                continue;
+            }
+            if let Err(Some(reason)) = self.verify_row(&row, &digests) {
+                c.execute("DELETE FROM grants WHERE id = ?1", [&row.id])?;
+                self.tombstone(&row.id);
+                out.push(InvalidGrant {
+                    id: row.id,
+                    account: row.account,
+                    reason,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// Number of grant rows of an account (verified or not).
+    /// True if any row of `account` carries a signing key id (it was signed once: the account
+    /// had a key item before).
+    pub fn has_signed_rows(&self, account: &str) -> Result<bool> {
+        let ex = self.exec_acct();
+        let n: i64 = self.c().query_row(
+            &format!("SELECT COUNT(*) FROM grants WHERE key_id IS NOT NULL AND {OWN_ROWS}"),
+            params![account, ex],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn grant_count(&self, account: &str) -> Result<usize> {
         let ex = self.exec_acct();
         let n: i64 = self.c().query_row(
@@ -468,91 +851,187 @@ impl Store {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
-    /// Trust-on-upgrade (ADR 0039): signs the rows of `account` that have no MAC yet with the
-    /// current key. Only the migration calls this.
-    pub fn sign_unsigned(&self, account: &str) -> Result<usize> {
+    /// Signs the unsigned rows of `account` with its current key. `only`: just those ids, each
+    /// with the digest the approver reviewed; a row whose digest differs inside the signing
+    /// transaction is refused (`Signed::changed`). `None` signs every unsigned row (only the
+    /// run that created the key item does this, ADR 0039). Used by that run and by the
+    /// approver's adoption only.
+    pub fn sign_unsigned(
+        &self,
+        account: &str,
+        only: Option<&[(String, String)]>,
+    ) -> Result<Signed> {
         let key = self.current_key(account)?;
         let ex = self.exec_acct();
         let mut c = self.c();
         let tx = c.transaction()?;
+        let digests = read_digests(&tx)?;
         let rows: Vec<RawRow> = {
             let mut st = tx.prepare(&format!(
-                "SELECT {ROW_COLS} FROM grants WHERE {OWN_ROWS} AND mac IS NULL"
+                "SELECT {ROW_COLS} FROM grants WHERE {OWN_ROWS} AND {UNSIGNED_ROWS}"
             ))?;
             st.query_map(params![account, ex], RawRow::read)?
                 .collect::<std::result::Result<_, _>>()?
         };
-        for r in &rows {
-            let mac = grantsig::sign(&key, &r.fields(), &r.data)
-                .ok_or_else(|| Error::Other("a stored grant is unreadable".into()))?;
+        let mut out = Signed::default();
+        let mut macs = Vec::new();
+        let mut seen_ids = HashSet::new();
+        for r in rows {
+            let agent_digest = digest_of(&digests, &r.agent_id);
+            if let Some(sel) = only {
+                let Some((_, want)) = sel.iter().find(|(id, _)| *id == r.id) else {
+                    continue;
+                };
+                seen_ids.insert(r.id.clone());
+                if adopt_digest(&r.data, agent_digest) != *want {
+                    out.changed.push(r.id);
+                    continue;
+                }
+            }
+            let mac = Self::sign_row(&key, &r, account, agent_digest)?;
             tx.execute(
-                "UPDATE grants SET mac = ?2, key_id = ?3 WHERE id = ?1",
-                params![r.id, mac, key.id],
+                "UPDATE grants SET mac = ?2, key_id = ?3, mac_ver = 2, sig_account = ?4 WHERE id = ?1",
+                params![r.id, mac, key.id, account],
             )?;
+            if let Ok(g) = serde_json::from_str::<Grant>(&r.data) {
+                out.signed.push(g);
+            }
+            macs.push((r.id, mac));
+        }
+        if let Some(sel) = only {
+            // Selected rows that are not unsigned any more (or vanished) are reported as changed.
+            for (id, _) in sel {
+                if !seen_ids.contains(id) {
+                    out.changed.push(id.clone());
+                }
+            }
         }
         tx.commit()?;
-        Ok(rows.len())
+        for (id, mac) in macs {
+            self.note_mac(&id, &mac);
+        }
+        Ok(out)
+    }
+
+    /// The unsigned rows of `account` (for the approver's adoption), each with its digest.
+    pub fn unsigned_rows(&self, account: &str) -> Result<Vec<UnsignedRow>> {
+        let ex = self.exec_acct();
+        let c = self.c();
+        let digests = read_digests(&c)?;
+        let mut st = c.prepare(&format!(
+            "SELECT {ROW_COLS} FROM grants WHERE {OWN_ROWS} AND {UNSIGNED_ROWS} ORDER BY rowid"
+        ))?;
+        let rows = st
+            .query_map(params![account, ex], RawRow::read)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(UnsignedRow {
+                    account: r.account.clone(),
+                    digest: adopt_digest(&r.data, digest_of(&digests, &r.agent_id)),
+                    grant: serde_json::from_str(&r.data).ok()?,
+                })
+            })
+            .collect())
     }
 
     /// Re-signs all rows of `account` that verify under the loaded keys with `new`, in one
-    /// transaction (rotation). Rows that do not verify stay as they are: a rotation does not
-    /// launder a tampered row.
+    /// transaction (rotation, key follow). Rows that do not verify stay as they are: a rotation
+    /// does not launder a tampered row.
     pub fn resign_account(&self, account: &str, new: &SigningKey) -> Result<Resigned> {
         let ex = self.exec_acct();
         let mut c = self.c();
         let tx = c.transaction()?;
+        let digests = read_digests(&tx)?;
         let rows: Vec<RawRow> = {
             let mut st = tx.prepare(&format!("SELECT {ROW_COLS} FROM grants WHERE {OWN_ROWS}"))?;
             st.query_map(params![account, ex], RawRow::read)?
                 .collect::<std::result::Result<_, _>>()?
         };
         let mut out = Resigned::default();
+        let mut macs = Vec::new();
         for r in &rows {
-            if self.verify_row(r).is_err() {
+            if self.verify_row(r, &digests).is_err() {
                 out.skipped += 1;
                 continue;
             }
-            let mac = grantsig::sign(new, &r.fields(), &r.data)
-                .ok_or_else(|| Error::Other("a stored grant is unreadable".into()))?;
+            let mac = Self::sign_row(new, r, account, digest_of(&digests, &r.agent_id))?;
             tx.execute(
-                "UPDATE grants SET mac = ?2, key_id = ?3 WHERE id = ?1",
-                params![r.id, mac, new.id],
+                "UPDATE grants SET mac = ?2, key_id = ?3, mac_ver = 2, sig_account = ?4 WHERE id = ?1",
+                params![r.id, mac, new.id, account],
             )?;
+            macs.push((r.id.clone(), mac));
             out.signed += 1;
         }
         tx.commit()?;
+        for (id, mac) in macs {
+            self.note_mac(&id, &mac);
+        }
         Ok(out)
     }
 
-    /// Key ids used by the rows of `account` (rotation recovery).
+    /// Key ids used by the rows of `account` that verify (rotation recovery, key follow):
+    /// rows that do not verify are ignored.
     pub fn key_ids_in_use(&self, account: &str) -> Result<Vec<String>> {
         let ex = self.exec_acct();
         let c = self.c();
-        let mut st = c.prepare(&format!(
-            "SELECT DISTINCT key_id FROM grants WHERE {OWN_ROWS} AND key_id IS NOT NULL"
-        ))?;
-        let rows = st.query_map(params![account, ex], |r| r.get::<_, String>(0))?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let digests = read_digests(&c)?;
+        let mut ids: Vec<String> = Vec::new();
+        for r in raw_rows_on(&c, &format!("WHERE {OWN_ROWS}"), &[&account, &ex])? {
+            if self.verify_row(&r, &digests).is_ok()
+                && let Some(k) = r.key_id
+                && !ids.contains(&k)
+            {
+                ids.push(k);
+            }
+        }
+        Ok(ids)
     }
 
     /// The raw JSON records of an account's grants (migration backup; grants hold no values).
     pub fn grant_records(&self, account: &str) -> Result<Vec<serde_json::Value>> {
         let ex = self.exec_acct();
-        self.raw_rows(&format!("WHERE {OWN_ROWS}"), &[&account, &ex])?
+        let c = self.c();
+        raw_rows_on(&c, &format!("WHERE {OWN_ROWS}"), &[&account, &ex])?
             .into_iter()
             .map(|r| Ok(serde_json::from_str(&r.data)?))
             .collect()
     }
 
+    /// Every row of an account as a record, signed or not (migration cleanup: ids of the
+    /// grants this machine's mirror fields belong to).
+    pub fn grants_of_account_unchecked(&self, account: &str) -> Result<Vec<Grant>> {
+        let ex = self.exec_acct();
+        let c = self.c();
+        Ok(
+            raw_rows_on(&c, &format!("WHERE {OWN_ROWS}"), &[&account, &ex])?
+                .into_iter()
+                .filter_map(|r| serde_json::from_str(&r.data).ok())
+                .collect(),
+        )
+    }
+
     pub fn delete_grant(&self, id: GrantId) -> Result<()> {
+        let sid = id.to_string();
         self.c()
-            .execute("DELETE FROM grants WHERE id = ?1", [id.to_string()])?;
+            .execute("DELETE FROM grants WHERE id = ?1", [&sid])?;
+        self.tombstone(&sid);
         Ok(())
     }
 
     pub fn delete_grants_of_agent(&self, id: AgentId) -> Result<()> {
-        self.c()
-            .execute("DELETE FROM grants WHERE agent_id = ?1", [id.to_string()])?;
+        let sid = id.to_string();
+        let c = self.c();
+        let ids: Vec<String> = {
+            let mut st = c.prepare("SELECT id FROM grants WHERE agent_id = ?1")?;
+            st.query_map([&sid], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        c.execute("DELETE FROM grants WHERE agent_id = ?1", [&sid])?;
+        for i in ids {
+            self.tombstone(&i);
+        }
         Ok(())
     }
 }

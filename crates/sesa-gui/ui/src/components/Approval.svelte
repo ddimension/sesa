@@ -20,7 +20,7 @@
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
-  import { type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern } from '../lib/pattern';
+  import { type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshSuInfo } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
@@ -269,6 +269,8 @@
   const cmdText = $derived((capture?.command ?? req?.command ?? '').trim());
   // ssh / scp strings are never served by an unbound grant: "any command" is not offered
   const sshString = $derived(isSshCommandString(cmdText));
+  // `ssh-su` strings (ADR 0038, S1): the command runs as another user through su
+  const suInfo = $derived(sshSuInfo(cmdText));
   const keepPattern = $derived(extendGrant?.command_pattern ?? null);
   const keepAvailable = $derived(extending && extendGrant !== undefined && cmdText !== '' && (keepPattern === null ? !sshString : commandPatternMatch(keepPattern, cmdText)));
   const sentPattern = $derived(
@@ -901,6 +903,10 @@
             {/if}
             <dt>Command</dt>
             <dd class="mono box">{access.command ? clean(access.command) : '(not given)'}</dd>
+            {#if suInfo}
+              <dt>Runs as</dt>
+              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+            {/if}
             {#if access.context}
               <dt>Key</dt>
               <dd class="box">{clean(access.context)}</dd>
@@ -916,6 +922,10 @@
             <dd><ClampText text={clean((pick ?? multi)?.reason)} /></dd>
             <dt>Command</dt>
             <dd class="mono box">{req?.command ? clean(req.command) : '(not given)'}</dd>
+            {#if suInfo}
+              <dt>Runs as</dt>
+              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+            {/if}
             {#if multi?.context}
               <dt>Key</dt>
               <dd class="box">{clean(multi.context)}</dd>
@@ -937,6 +947,10 @@
             <dd class="mono box">{clean(capture.cwd ?? current.caller.cwd ?? 'unknown')}</dd>
             <dt>Command</dt>
             <dd class="mono box">{clean(capture.command)}</dd>
+            {#if suInfo}
+              <dt>Runs as</dt>
+              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+            {/if}
             {#if capture.context}
               <dt>Key</dt>
               <dd class="box">{clean(capture.context)}</dd>

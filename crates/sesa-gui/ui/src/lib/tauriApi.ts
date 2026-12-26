@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LOCAL, type AccountInput, type ApprovalFocus, type Api, type Unsubscribe } from './api';
-import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed } from './types';
+import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -63,6 +63,8 @@ export class TauriApi implements Api {
   listGrants = () => this.t<Awaited<ReturnType<Api['listGrants']>>>('list_grants');
   revoke = (grantId: string) => this.t<void>('revoke', { grantId });
   grantsRekey = (account: string | null, dropPrevious: boolean) => this.t<GrantsRekeyed>('grants_rekey', { account, dropPrevious });
+  grantsAdopt = (account: string | null, rows: AdoptSelection[] | null) => this.t<GrantsAdoptReport>('grants_adopt', { account, rows });
+  grantsPurgeInvalid = (account: string | null) => this.t<PurgedGrant[]>('grants_purge_invalid', { account });
   updateGrant = (grantId: string, changes: GrantChanges) => this.t<Grant>('update_grant', { grantId, changes });
   createGrant = (input: CreateGrantInput) => this.t<Grant>('create_grant', { input });
   listAgents = () => this.t<Awaited<ReturnType<Api['listAgents']>>>('list_agents');

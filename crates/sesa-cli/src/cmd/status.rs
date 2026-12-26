@@ -213,6 +213,38 @@ pub fn render(r: &StatusReport) -> String {
                 g.invalid
             );
         }
+        if g.unsigned > 0 {
+            let _ = writeln!(
+                o,
+                "  grant store ({}): {} unsigned grant(s): review and adopt them with `sesa grants adopt`",
+                clean(&a.account.to_string()),
+                g.unsigned
+            );
+        }
+        if g.pending_revocations > 0 {
+            let _ = writeln!(
+                o,
+                "  grant store ({}): {} revocation(s) not yet written to the vault (kept locally only until then)",
+                clean(&a.account.to_string()),
+                g.pending_revocations
+            );
+        }
+        if g.signer_removed > 0 {
+            let _ = writeln!(
+                o,
+                "  grant store ({}): {} grant(s) of a removed signer account (`sesa grants purge-invalid`)",
+                clean(&a.account.to_string()),
+                g.signer_removed
+            );
+        }
+        if g.unexpected_key_items > 0 {
+            let _ = writeln!(
+                o,
+                "  grant store ({}): {} unexpected signing key item(s) in the vault are ignored; check who created them",
+                clean(&a.account.to_string()),
+                g.unexpected_key_items
+            );
+        }
     }
     for a in &r.accounts {
         if let Some(line) = recovered_line(a, now) {

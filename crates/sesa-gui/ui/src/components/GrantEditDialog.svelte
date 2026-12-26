@@ -113,8 +113,6 @@
       <dt>Expires</dt><dd>{expiryText(g)}</dd>
       <dt>Uses</dt><dd>{g.uses}, last access {g.last_access_at ? ts(g.last_access_at) : 'never'}</dd>
       <dt>Lease expires</dt><dd>{row.leaseExpires ? ts(row.leaseExpires) : '-'}</dd>
-      {#if !row.exec}
-      {/if}
     </dl>
 
     <fieldset disabled={!canEdit || busy}>

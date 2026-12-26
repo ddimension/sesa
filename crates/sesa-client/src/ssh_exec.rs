@@ -116,6 +116,89 @@ pub struct SshPlan {
     pub sshpass: Option<Pw>,
     /// `ssh_copy`: the two scp path arguments (after `--`); `prefix` is then an scp argv.
     pub copy: Option<Vec<String>>,
+    /// `ssh_su_exec` (S1): the command runs through `su - USER -c ...` on a remote pseudo
+    /// terminal; `prefix` then carries `-tt`.
+    pub su: Option<SuPlan>,
+}
+
+/// The su part of an `ssh_su_exec` run (ADR 0038, S1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuPlan {
+    pub user: String,
+    /// Line the command prints first (`crate::su::MARKER_PREFIX` + nonce): ends the password
+    /// phase.
+    pub marker: String,
+    /// The announced execution whose su password is fetched after the approval
+    /// (`ssh_exec_su_password`); `None`: no su password item.
+    pub password_id: Option<String>,
+    pub password: Option<Pw>,
+    /// Absolute path of `ssh` for this run (see [`trusted_program`]): the su password is only
+    /// ever typed into a process the client started from a root-owned directory, never into a
+    /// `PATH` lookup an agent could redirect.
+    pub ssh_program: String,
+    /// Same for `sshpass` when the login password goes through it.
+    pub sshpass_program: Option<String>,
+}
+
+/// Directories the su run takes `ssh` and `sshpass` from, in this order.
+pub const TRUSTED_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
+
+/// Resolves `name` for an `ssh_su_exec` run from [`TRUSTED_DIRS`] only: the file and its
+/// directory must be owned by root and not writable by group or others, the file must be
+/// executable. Debug builds (never release builds) honour `SESA_TEST_TRUSTED_DIRS`
+/// (colon separated, ownership not checked) for the stub programs of the tests.
+pub fn trusted_program(name: &str) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    if let Some(dirs) = std::env::var_os("SESA_TEST_TRUSTED_DIRS") {
+        for d in std::env::split_paths(&dirs) {
+            let f = d.join(name);
+            if f.is_file() {
+                return Ok(f.display().to_string());
+            }
+        }
+        return Err(format!("`{name}` not found in SESA_TEST_TRUSTED_DIRS"));
+    }
+    trusted_program_in(name, TRUSTED_DIRS)
+}
+
+fn trusted_program_in(name: &str, dirs: &[&str]) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    let safe = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
+    let mut refused = None;
+    for d in dirs {
+        let f = std::path::Path::new(d).join(name);
+        let Ok(fm) = std::fs::metadata(&f) else {
+            continue;
+        };
+        if !fm.is_file() || fm.mode() & 0o111 == 0 {
+            continue;
+        }
+        let dir_ok = std::fs::metadata(d).is_ok_and(|m| safe(&m));
+        if safe(&fm) && dir_ok {
+            return Ok(f.display().to_string());
+        }
+        refused.get_or_insert_with(|| f.display().to_string());
+    }
+    Err(match refused {
+        Some(p) => format!(
+            "`{p}` (or its directory) is not owned by root or is writable by others: ssh_su_exec refuses to type the su password into it"
+        ),
+        None => format!(
+            "`{name}` was not found in {}: ssh_su_exec runs it only from these root-owned directories (install OpenSSH{})",
+            dirs.join(", "),
+            if name == "sshpass" {
+                " and sshpass"
+            } else {
+                ""
+            }
+        ),
+    })
+}
+
+/// A PTY run (`-t`/`-tt`) disables the ssh escape character: a password or output starting
+/// with `~.` must neither disconnect nor be mangled.
+pub fn disable_escape_char(prefix: &mut Vec<String>) {
+    prefix.splice(2..2, ["-o".to_owned(), "EscapeChar=none".to_owned()]);
 }
 
 fn bad_word(s: &str) -> bool {
@@ -171,6 +254,25 @@ pub fn approved_command(t: &SshTarget, command: &str) -> String {
         s.push('@');
     }
     s.push_str(&t.host);
+    s.push(' ');
+    s.push_str(command);
+    s
+}
+
+/// The command string of an `ssh_su_exec` run:
+/// `ssh-su [-p PORT] [user@]host --su SU_USER command`.
+pub fn approved_su_command(t: &SshTarget, su_user: &str, command: &str) -> String {
+    let mut s = String::from("ssh-su ");
+    if let Some(p) = t.port {
+        s.push_str(&format!("-p {p} "));
+    }
+    if let Some(u) = &t.user {
+        s.push_str(u);
+        s.push('@');
+    }
+    s.push_str(&t.host);
+    s.push_str(" --su ");
+    s.push_str(su_user);
     s.push(' ');
     s.push_str(command);
     s
@@ -544,6 +646,32 @@ pub fn remote_command_with_files(
 }
 
 impl SshPlan {
+    /// The remote command line of an `ssh_su_exec` run for `command` (which may carry the
+    /// sourcing of the staged env file, see [`crate::su_secrets`]).
+    pub fn su_remote_command(&self, command: &str) -> String {
+        let su = self.su.as_ref().expect("su plan");
+        crate::su::remote_command(&su.user, command, &su.marker)
+    }
+
+    /// The local argv of an `ssh_su_exec` run (login prefix, remote command).
+    pub fn su_argv(&self, command: &str) -> Vec<String> {
+        let mut argv = Vec::new();
+        if self.sshpass_id.is_some() {
+            argv.extend([self.sshpass_name(), "-e".to_owned()]);
+        }
+        argv.extend(self.prefix.iter().cloned());
+        argv.push(self.su_remote_command(command));
+        argv
+    }
+
+    /// `sshpass` as resolved for an su run, otherwise the plain name.
+    pub fn sshpass_name(&self) -> String {
+        self.su
+            .as_ref()
+            .and_then(|s| s.sshpass_program.clone())
+            .unwrap_or_else(|| "sshpass".to_owned())
+    }
+
     /// Full argv and stdin payload for the granted values.
     pub fn build(
         &self,
@@ -561,9 +689,19 @@ impl SshPlan {
     ) -> Result<(Vec<String>, Option<Payload>), String> {
         let mut argv = Vec::new();
         if self.sshpass_id.is_some() {
-            argv.extend(["sshpass".to_owned(), "-e".to_owned()]);
+            argv.extend([self.sshpass_name(), "-e".to_owned()]);
         }
         argv.extend(self.prefix.iter().cloned());
+        if self.su.is_some() {
+            if !env.is_empty() || !files.is_empty() {
+                return Err(
+                    "internal: secrets of ssh_su_exec are staged in a remote directory first"
+                        .into(),
+                );
+            }
+            argv.push(self.su_remote_command(&self.command));
+            return Ok((argv, None));
+        }
         if let Some(copy) = &self.copy {
             if !env.is_empty() || !files.is_empty() {
                 return Err("ssh_copy takes no secret values or files".into());
@@ -743,7 +881,7 @@ fn wrapper_option_takes_arg(wrapper: &str, option: &str) -> bool {
         ),
         "env" => matches!(option, "-u" | "-C" | "-S"),
         "nice" | "watch" => option == "-n",
-        "ionice" => matches!(option, "-c" | "-n" | "-p" | "-t"),
+        "ionice" => matches!(option, "-c" | "-n" | "-p"),
         "stdbuf" => matches!(option, "-i" | "-o" | "-e"),
         "time" => matches!(option, "-f" | "-o"),
         "exec" => option == "-a",
@@ -904,13 +1042,228 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
         if base == "rsync" && rsync_over_ssh(&words[i..]) {
             return Some("rsync");
         }
-        return REFUSED.iter().copied().find(|p| *p == base);
+        let hit = REFUSED.iter().copied().find(|p| *p == base);
+        // `ssh host su ...` / `ssh host sudo ...`: a hand-built privilege switch over ssh
+        if hit == Some("ssh") && ssh_remote_switches_user(&words[i + 1..]) {
+            return Some("ssh-su");
+        }
+        return hit;
     }
     None
 }
 
+/// Short options of `ssh` that take the next word as their argument.
+const SSH_OPTIONS_WITH_ARG: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+/// True when the words after `ssh` are `[options] destination su|sudo|doas ...`: the remote
+/// command starts with a privilege switch. Only the first remote command word counts (after
+/// environment assignments), so `ssh web1 'grep su /etc/passwd'` is just an ssh call.
+fn ssh_remote_switches_user(args: &[String]) -> bool {
+    let mut i = 0;
+    while let Some(w) = args.get(i) {
+        if w == "--" {
+            i += 1;
+            break;
+        }
+        if !w.starts_with('-') || w.len() < 2 {
+            break;
+        }
+        // `-p 22` takes the next word; `-p22` and `-tt` do not
+        let takes = w.len() == 2 && SSH_OPTIONS_WITH_ARG.contains(&w[1..]);
+        i += if takes { 2 } else { 1 };
+    }
+    // the destination
+    i += 1;
+    privilege_word(&args[i.min(args.len())..])
+}
+
+/// True when the first command word of `words` (after assignments) is su, sudo or doas.
+fn privilege_word(words: &[String]) -> bool {
+    words
+        .iter()
+        .find(|w| {
+            !w.split_once('=').is_some_and(|(n, _)| {
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        })
+        .is_some_and(|w| matches!(w.rsplit('/').next().unwrap_or(w), "su" | "sudo" | "doas"))
+}
+
+/// The privilege switch (`su`, `sudo`, `doas`) a remote command starts with: the first word of
+/// any command segment (after the wrappers `env`, `timeout`, `nice`, `nohup`, `command`,
+/// `exec`, `xargs`, ...), also inside `sh -c '...'` strings. `ssh_exec` refuses those commands
+/// and points at `ssh_su_exec`. This is a usability rail, not a security boundary: `$S x`,
+/// `| sh`, here-document bodies (their words are scanned like commands, so a here-document
+/// that merely mentions `sudo` at the start of a line is refused too) and the like are out
+/// of scope.
+pub fn remote_privilege_switch(command: &str) -> Option<&'static str> {
+    fn scan(s: &str, depth: u8) -> Option<&'static str> {
+        if depth > 3 {
+            return None;
+        }
+        for words in shell_segments(s) {
+            let mut i = 0;
+            while let Some(w) = words.get(i) {
+                let base = w.rsplit('/').next().unwrap_or(w);
+                let assign = w.split_once('=').is_some_and(|(n, _)| {
+                    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+                match base {
+                    _ if assign => i += 1,
+                    "then" | "do" | "else" | "elif" | "while" | "until" | "if" | "!"
+                    | "builtin" => {
+                        i += 1;
+                    }
+                    // wrappers: their options (and a timeout's duration) are skipped
+                    "exec" | "command" | "nohup" | "setsid" | "time" | "env" | "nice"
+                    | "ionice" | "stdbuf" | "xargs" => {
+                        i += 1;
+                        while let Some(o) =
+                            words.get(i).filter(|x| x.starts_with('-') && x.len() > 1)
+                        {
+                            i += if wrapper_option_takes_arg(base, o) {
+                                2
+                            } else {
+                                1
+                            };
+                        }
+                    }
+                    "timeout" => {
+                        i += 1;
+                        while let Some(o) = words.get(i).filter(|x| x.starts_with('-')) {
+                            i += if matches!(o.as_str(), "-s" | "-k" | "--signal" | "--kill-after")
+                            {
+                                2
+                            } else {
+                                1
+                            };
+                        }
+                        i += 1;
+                    }
+                    "su" => return Some("su"),
+                    "sudo" => return Some("sudo"),
+                    "doas" => return Some("doas"),
+                    "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" => {
+                        // the script is the word after the option cluster that contains `c`
+                        // (`-c`, `-lc`, `-ec`)
+                        if let Some(c) = words.iter().skip(i + 1).position(|x| {
+                            x.starts_with('-')
+                                && !x.starts_with("--")
+                                && x.len() > 1
+                                && x.contains('c')
+                        }) && let Some(script) = words.get(i + 1 + c + 1)
+                            && let Some(p) = scan(script, depth + 1)
+                        {
+                            return Some(p);
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        None
+    }
+    scan(command, 0)
+}
+
+/// Splits a shell command line into command segments of unquoted words. Separators
+/// (`; | & ( ) newline` and backticks) split only outside quotes; quotes and backslashes are
+/// removed from the words (`s"u"do` is `sudo`); `>&` / `<&` are not separators. A command
+/// substitution (`$(...)`, backticks) inside double quotes is scanned as a segment of its own.
+fn shell_segments(s: &str) -> Vec<Vec<String>> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut segs: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut i = 0;
+    let push_word = |words: &mut Vec<String>, cur: &mut String, in_word: &mut bool| {
+        if *in_word {
+            words.push(std::mem::take(cur));
+            *in_word = false;
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\'' => {
+                in_word = true;
+                i += 1;
+                while i < chars.len() && chars[i] != '\'' {
+                    cur.push(chars[i]);
+                    i += 1;
+                }
+            }
+            '"' => {
+                in_word = true;
+                i += 1;
+                let start = i;
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                    }
+                    cur.push(chars[i]);
+                    i += 1;
+                }
+                // `$(...)` and backticks are live inside double quotes
+                let body: String = chars[start..i.min(chars.len())].iter().collect();
+                let mut rest = body.as_str();
+                while let Some(p) = rest
+                    .find("$(")
+                    .map(|p| (p, 2))
+                    .or_else(|| rest.find('`').map(|p| (p, 1)))
+                {
+                    let after = &rest[p.0 + p.1..];
+                    let end = after.find([')', '`']).unwrap_or(after.len());
+                    segs.extend(shell_segments(&after[..end]));
+                    rest = &after[end.min(after.len())..];
+                }
+            }
+            '\\' => {
+                in_word = true;
+                i += 1;
+                if i < chars.len() {
+                    cur.push(chars[i]);
+                }
+            }
+            c if c.is_whitespace() && c != '\n' => push_word(&mut words, &mut cur, &mut in_word),
+            '&' if i > 0 && matches!(chars[i - 1], '>' | '<') => {}
+            ';' | '|' | '&' | '(' | ')' | '\n' | '`' => {
+                push_word(&mut words, &mut cur, &mut in_word);
+                if !words.is_empty() {
+                    segs.push(std::mem::take(&mut words));
+                }
+            }
+            _ => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+        i += 1;
+    }
+    push_word(&mut words, &mut cur, &mut in_word);
+    if !words.is_empty() {
+        segs.push(words);
+    }
+    segs
+}
+
+/// Why `ssh_exec` does not run `su`/`sudo` commands.
+pub fn privilege_message(word: &str) -> String {
+    format!(
+        "do not build `{word}` yourself: a command that must run as another user goes through the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`), which asks the user for the su user, logs in with the right password from the vault and never exposes a password to you. sudo is not supported; use ssh_su_exec with `su_user` (for example root) and the plain command without `su`/`sudo`."
+    )
+}
+
 /// Message of the refusal in `run_with_secrets` / `sesa run`.
 pub fn refusal_message(program: &str) -> String {
+    if program == "ssh-su" {
+        return "an `ssh` command that starts `su`/`sudo` on the remote host must not be built by hand: use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`); \
+the user approves the su user and the command as `ssh-su <host> --su <user> <command>`, the su password comes from the vault and never reaches you. sudo is not supported. \
+(The user can allow it again with [ssh_exec] refuse_in_run = false.)"
+            .to_owned();
+    }
     if program == "sshpass" {
         return "`sshpass` is not run through run_with_secrets: ssh_exec (CLI: `sesa ssh [options] <host> -- <command>`) logs in with a password from the vault itself \
 (a login item with an `ssh://host` URI; the password never reaches you) and approves the remote command as `ssh <host> <command>`. \
@@ -1060,6 +1413,9 @@ pub async fn ssh_exec_with(
     let usage = |m: String| ExecError::Usage(m);
     let target = normalize_target(&target).map_err(usage)?;
     validate_command(&command).map_err(usage)?;
+    if let Some(w) = remote_privilege_switch(&command) {
+        return Err(usage(privilege_message(w)));
+    }
     if !spec.file_targets.is_empty() {
         return Err(usage(
             "ssh_exec does not support file_mapping; use `files` (templates) for config files"
@@ -1081,11 +1437,81 @@ pub async fn ssh_exec_with(
         .map(|(r, _)| r)
 }
 
+/// Runs `command` as `su_user` on `target`: ssh login (key, password or local agent as for
+/// [`ssh_exec`]), then `su - <su_user> -c ...` on a remote pseudo terminal with the su user's
+/// password from the vault typed into su's prompt (ADR 0038, S1). The command is approved as
+/// `ssh-su [-p PORT] [user@]host --su <su_user> <command>`. `spec` carries reason, timeout and
+/// output handling and the secret inputs (S1b: `secrets`/`files` reach the command through a
+/// private remote directory, never through the su pty, see [`crate::su_secrets`]).
+pub async fn ssh_su_exec(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    su_user: String,
+    command: String,
+) -> Result<ExecResult, ExecError> {
+    ssh_su_exec_with(
+        client,
+        spec,
+        target,
+        su_user,
+        command,
+        SshOptions::default(),
+    )
+    .await
+}
+
+/// [`ssh_su_exec`] with overrides.
+pub async fn ssh_su_exec_with(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    su_user: String,
+    command: String,
+    opts: SshOptions,
+) -> Result<ExecResult, ExecError> {
+    let usage = |m: String| ExecError::Usage(m);
+    let target = normalize_target(&target).map_err(usage)?;
+    let su_user = su_user.trim().to_owned();
+    crate::su::validate_su_user(&su_user).map_err(usage)?;
+    validate_command(&command).map_err(usage)?;
+    if !spec.file_targets.is_empty() {
+        return Err(usage(
+            "ssh_su_exec does not support file_mapping; use `files` (templates) for config files"
+                .into(),
+        ));
+    }
+    if spec.render.iter().any(|r| r.target.is_some()) {
+        return Err(usage(
+            "ssh_su_exec does not support `target` of a file: the file lives in a private remote directory"
+                .into(),
+        ));
+    }
+    if !spec.capture_secrets.is_empty() || spec.pty {
+        return Err(usage(
+            "ssh_su_exec does not support capture or --pty: the pseudo terminal that su needs is also the only input channel of the command".into(),
+        ));
+    }
+    let approved = approved_su_command(&target, &su_user, &command);
+    run_remote(
+        client,
+        spec,
+        target,
+        approved,
+        Job::SuExec { command, su_user },
+        opts,
+    )
+    .await
+    .map(|(r, _)| r)
+}
+
 /// What runs on the remote host.
 #[derive(Debug, Clone)]
 pub(crate) enum Job {
     /// `ssh <host> <command>`.
     Exec { command: String },
+    /// `ssh-su <host> --su <user> <command>`: the command through `su` on a remote pty.
+    SuExec { command: String, su_user: String },
     /// `scp -s` of one remote path to or from one local path (absolute, already confined).
     Copy {
         upload: bool,
@@ -1115,6 +1541,14 @@ pub(crate) async fn run_remote(
         Some(d) => d,
         None => password_delivery().await,
     };
+    if matches!(job, Job::SuExec { .. }) {
+        // fail before the user is asked: the su run takes its programs from root-owned
+        // directories only
+        trusted_program("ssh").map_err(usage)?;
+        if delivery == Some(sesa_ipc::proto::PasswordDelivery::Sshpass) {
+            trusted_program("sshpass").map_err(usage)?;
+        }
+    }
     // Announce the login BEFORE the approval so that the approver sees it; the daemon chooses
     // key and password and returns the command string to approve.
     let opened = client
@@ -1164,6 +1598,16 @@ pub(crate) async fn run_remote(
     };
     let mut bytes = None;
     if let Ok(ExecResult::Ran(o)) = &result {
+        let note = o.su_staged.then(|| {
+            let failed = o
+                .warnings
+                .iter()
+                .any(|w| w.starts_with(crate::su_secrets::CLEANUP_FAILED));
+            format!(
+                "su_secrets=staged cleanup={}",
+                if failed { "failed" } else { "ok" }
+            )
+        });
         if let Job::Copy { measure, .. } = &job
             && o.exit_code == 0
         {
@@ -1180,6 +1624,7 @@ pub(crate) async fn run_remote(
                 o.exit_code,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 bytes,
+                note,
             )
             .await;
     }
@@ -1261,7 +1706,7 @@ async fn run_announced(
         .and(dest.hostname.as_deref())
         .map(|h| host_key_alias(h, dest.port.unwrap_or(22)));
     let (prefix, command, copy) = match job {
-        Job::Exec { command } => (
+        Job::Exec { command } | Job::SuExec { command, .. } => (
             {
                 let mut p = build_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
                     .map_err(ExecError::Usage)?;
@@ -1308,13 +1753,44 @@ async fn run_announced(
         }
     };
     spec.command = ExecCommand::Shell(approved.to_owned());
+    // su reads its password from a terminal: ssh gets a remote pty (`-tt`, also with a pipe as
+    // its own stdin); the facts probe below keeps the plain `-T` prefix
+    let mut run_prefix = prefix.clone();
+    let su = match job {
+        Job::SuExec { su_user, .. } => {
+            match run_prefix.get_mut(1).filter(|w| w.as_str() == "-T") {
+                Some(w) => "-tt".clone_into(w),
+                None => return Err(ExecError::Usage("internal: unexpected ssh prefix".into())),
+            }
+            disable_escape_char(&mut run_prefix);
+            // ssh and sshpass only from root-owned directories: the su password is typed
+            // into this process (an agent controls PATH)
+            let ssh_program = trusted_program("ssh").map_err(ExecError::Usage)?;
+            let sshpass_program = if sshpass_id.is_some() {
+                Some(trusted_program("sshpass").map_err(ExecError::Usage)?)
+            } else {
+                None
+            };
+            run_prefix[0].clone_from(&ssh_program);
+            Some(SuPlan {
+                ssh_program,
+                sshpass_program,
+                user: su_user.clone(),
+                marker: crate::su::new_marker(),
+                password_id: agent.su_password_item.as_ref().map(|_| agent.id.clone()),
+                password: None,
+            })
+        }
+        _ => None,
+    };
     spec.ssh = Some(SshPlan {
-        prefix: prefix.clone(),
+        prefix: run_prefix,
         command,
         env: env.clone(),
         sshpass_id: sshpass_id.clone(),
         sshpass: None,
         copy: copy.clone(),
+        su,
     });
     let result = run_approved_ssh(client, spec, approved).await;
     // System facts (X2): collected by sesa itself after the first successful connection, with
@@ -1371,6 +1847,22 @@ fn identity_for(dir: &PrivDir, agent: &crate::SshExecAgent) -> std::io::Result<I
         _ if agent.local_agent => Identity::LocalAgent,
         _ => Identity::NoKey,
     })
+}
+
+/// Fetches the su user's password after the approval (the daemon releases it once, to the
+/// announcing client only).
+pub(crate) async fn fetch_su_password(
+    client: &Client,
+    plan: &mut SshPlan,
+) -> Result<(), ExecError> {
+    if let Some(su) = plan.su.as_mut()
+        && su.password.is_none()
+        && let Some(id) = su.password_id.clone()
+    {
+        let pw = client.ssh_exec_su_password(id).await?;
+        su.password = Some(Pw::new(pw.expose().to_owned()));
+    }
+    Ok(())
 }
 
 /// Fetches the password for `sshpass -e` after the approval (the daemon releases it once, to
@@ -1970,6 +2462,127 @@ mod tests {
 
     fn refused(s: &str) -> Option<&'static str> {
         refused_program(&ExecCommand::Shell(s.to_owned()))
+    }
+
+    #[test]
+    fn hand_built_su_over_ssh_points_at_ssh_su_exec() {
+        for c in [
+            "ssh web1 'sudo systemctl restart x'",
+            "ssh web1 sudo systemctl restart x",
+            "ssh -p 2222 root@web1 su - postgres",
+            "ssh -t -l deploy web1 sudo -i",
+            "ssh -o StrictHostKeyChecking=no web1 doas ls",
+            "ssh web1 FOO=1 sudo ls",
+            "cd /tmp && ssh web1 /usr/bin/sudo ls",
+            "sh -c \"ssh web1 su -c id\"",
+        ] {
+            assert_eq!(refused(c), Some("ssh-su"), "{c}");
+        }
+        // other ssh calls (also ones that merely mention su) keep the plain ssh refusal
+        for c in [
+            "ssh web1 'grep su /etc/passwd'",
+            "ssh -B eth0 web1 systemctl status sudo",
+            "ssh web1 systemctl status sudo",
+            "ssh web1 echo pseudo",
+            "ssh web1 uptime",
+            "ssh -p 22 web1",
+            "ssh web1 cat /etc/sudoers",
+        ] {
+            assert_eq!(refused(c), Some("ssh"), "{c}");
+        }
+        // options that take an argument (`-B`, `-P`) do not hide the remote command
+        assert_eq!(refused("ssh -B eth0 web1 su -c id"), Some("ssh-su"));
+        assert_eq!(refused("ssh -P tag web1 sudo id"), Some("ssh-su"));
+        // sudo/su themselves are not refused, only ssh is
+        assert_eq!(refused("sudo systemctl restart ssh"), None);
+        let m = refusal_message("ssh-su");
+        assert!(m.contains("ssh_su_exec") && m.contains("sudo is not supported"));
+        assert!(refusal_message("ssh").contains("ssh_exec"));
+        assert!(privilege_message("sudo").contains("ssh_su_exec"));
+    }
+
+    #[test]
+    fn a_pty_run_disables_the_ssh_escape_character() {
+        let mut p: Vec<String> = ["ssh", "-tt", "-o", "BatchMode=no", "host"]
+            .map(String::from)
+            .to_vec();
+        disable_escape_char(&mut p);
+        assert_eq!(
+            p[..4],
+            ["ssh", "-tt", "-o", "EscapeChar=none"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn trusted_programs_need_root_owned_unwritable_locations() {
+        use std::os::unix::fs::PermissionsExt;
+        // /usr/bin is root-owned: the resolution finds a program there
+        assert!(trusted_program_in("sh", &["/nonexistent", "/usr/bin", "/bin"]).is_ok());
+        // a directory of the current user is refused (unless we are root: then skip)
+        if unsafe { libc::geteuid() } != 0 {
+            let d = tempfile::tempdir().unwrap();
+            let f = d.path().join("ssh");
+            std::fs::write(&f, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let dir = d.path().display().to_string();
+            let e = trusted_program_in("ssh", &[dir.as_str()]).unwrap_err();
+            assert!(e.contains("not owned by root"), "{e}");
+        }
+        let e = trusted_program_in("nonexistent-prog", &["/usr/bin"]).unwrap_err();
+        assert!(e.contains("/usr/bin"), "{e}");
+    }
+
+    #[test]
+    fn remote_commands_that_start_with_a_privilege_switch_are_found() {
+        for (c, w) in [
+            ("sudo systemctl restart x", "sudo"),
+            ("su - root", "su"),
+            ("FOO=1 sudo ls", "sudo"),
+            ("cd /x && sudo ls", "sudo"),
+            ("ls | sudo tee /x", "sudo"),
+            ("/usr/bin/doas id", "doas"),
+            ("exec sudo -n ls", "sudo"),
+            ("sh -c 'sudo id'", "sudo"),
+            ("bash -c \"cd /x; su -c id\"", "su"),
+            ("s\"u\"do ls", "sudo"),
+            ("sudo id", "sudo"),
+            ("x; sudo id", "sudo"),
+            ("bash -lc \"su - root\"", "su"),
+            ("echo ok && sh -c 'echo; sudo id'", "sudo"),
+            ("echo \"$(sudo id)\"", "sudo"),
+            ("ls 2>&1 | sudo tee /x", "sudo"),
+            ("env sudo id", "sudo"),
+            ("env -i A=1 sudo id", "sudo"),
+            ("env -u HOME A=b sudo id", "sudo"),
+            ("timeout 5 sudo id", "sudo"),
+            ("timeout -s KILL 5 su - x", "su"),
+            ("nice sudo id", "sudo"),
+            ("nice -n 5 doas id", "doas"),
+            ("ionice -c3 -t sudo id", "sudo"),
+            ("nohup sudo id", "sudo"),
+            ("command sudo id", "sudo"),
+            ("exec sudo id", "sudo"),
+            ("ls | xargs sudo rm", "sudo"),
+            ("ls | xargs -n1 -I{} sudo rm {}", "sudo"),
+        ] {
+            assert_eq!(remote_privilege_switch(c), Some(w), "{c}");
+        }
+        for c in [
+            "grep su /etc/passwd",
+            "systemctl status sudo",
+            "echo pseudo; echo sudo",
+            "cat /etc/sudoers",
+            "ls -la",
+            "echo 'run sudo later'",
+            "grep -E 'sshd|su' /var/log/auth.log",
+            "grep -E 'sshd|sudo' f",
+            "echo \"a; sudo b\"",
+            "git commit -m 'x; su y'",
+            "echo \"$(date) sudo\"",
+            "ls 2>&1 | wc -l",
+        ] {
+            assert_eq!(remote_privilege_switch(c), None, "{c}");
+        }
     }
 
     #[test]

@@ -94,7 +94,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `crates/sesad` | Daemon (binary `sesad`) |
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
-| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, list_items, request_access, run_with_secrets, ssh_exec, ssh_copy, list_hosts |
+| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, list_items, request_access, run_with_secrets, ssh_exec, ssh_su_exec, ssh_copy, list_hosts |
 | `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |

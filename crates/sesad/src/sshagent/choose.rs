@@ -296,20 +296,73 @@ impl Inner {
         })
     }
 
+    /// The login item of the su user of an `ssh-su` execution: a login with an `ssh://host`
+    /// URI for the resolved destination whose user name is the su user. No match: `None` (su
+    /// then works only without a password); several: an error (nothing to pick from yet).
+    pub(super) async fn su_login(
+        &self,
+        ann: &Announced,
+        hostname: Option<&str>,
+        port: u16,
+    ) -> Result<Option<Arc<PwLogin>>, Response> {
+        let Some(su) = ann.su_user.as_deref() else {
+            return Ok(None);
+        };
+        let Some(h) = hostname else {
+            return Err(crate::bad("the resolved host name is missing"));
+        };
+        let hits = self
+            .login_candidates_for(&login::dest_names(h, port), port, Some(su), None)
+            .await;
+        match hits.len() {
+            0 => Ok(None),
+            1 => Ok(self.pw_login(&hits[0].0, hits[0].1).await),
+            n => Err(err(
+                ErrorCode::Conflict,
+                format!(
+                    "{n} login items with an ssh:// URI for this host have the user name `{su}`; keep one so that sesa knows which password su needs"
+                ),
+            )),
+        }
+    }
+
     /// Login items with an `ssh://host[:port]` URI for the destination whose user name fits.
     async fn login_candidates(&self, d: &Dest<'_>) -> Vec<(AccountId, Uuid)> {
+        // For `ssh-su` the su user's own login is not an ssh login (unless the agent named that
+        // user as the ssh user): it must never turn the ssh login into that user.
+        self.login_candidates_for(
+            &d.names,
+            d.port,
+            d.announced.user.as_deref(),
+            d.announced
+                .su_user
+                .as_deref()
+                .filter(|_| d.announced.user.is_none()),
+        )
+        .await
+    }
+
+    /// Login items with an `ssh://` URI for `names`/`port`; `want` (when given) must be the
+    /// login's user name, `not` (when given) must not be.
+    async fn login_candidates_for(
+        &self,
+        names: &[String],
+        port: u16,
+        want: Option<&str>,
+        not: Option<&str>,
+    ) -> Vec<(AccountId, Uuid)> {
         let mut hits: Vec<(AccountId, Uuid)> = Vec::new();
         for s in self.snapshots(None).await {
             for m in s.items.iter().filter(|m| m.kind == ItemKind::Login) {
                 if !m
                     .uris
                     .iter()
-                    .any(|u| login::login_uri_matches(&u.uri, &d.names, d.port))
+                    .any(|u| login::login_uri_matches(&u.uri, names, port))
                 {
                     continue;
                 }
                 // The user the agent named must be the login's user.
-                if let Some(want) = d.announced.user.as_deref() {
+                if want.is_some() || not.is_some() {
                     let Some(entry) = self.accounts.get(&s.account) else {
                         continue;
                     };
@@ -319,8 +372,15 @@ impl Inner {
                         .await
                         .ok()
                         .and_then(|v| v.into_iter().next())
-                        .map(|(_, v)| secrecy::ExposeSecret::expose_secret(&v).to_owned());
-                    if name.as_deref() != Some(want) {
+                        .map(|(_, v)| secrecy::ExposeSecret::expose_secret(&v).trim().to_owned());
+                    if let Some(want) = want
+                        && name.as_deref() != Some(want)
+                    {
+                        continue;
+                    }
+                    if let Some(not) = not
+                        && name.as_deref() == Some(not)
+                    {
                         continue;
                     }
                 }

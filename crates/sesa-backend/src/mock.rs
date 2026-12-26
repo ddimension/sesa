@@ -70,6 +70,8 @@ pub struct MockItem {
     pub uri_match: Vec<(usize, sesa_core::secret::UriMatch)>,
     /// Linked custom fields: `(field name, property it points to)`.
     pub linked: Vec<(String, FieldSelector)>,
+    /// Creation date reported in the item metadata (tests of "oldest item wins").
+    pub created: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl MockItem {
@@ -93,6 +95,7 @@ impl MockItem {
             attachments: Vec::new(),
             uri_match: Vec::new(),
             linked: Vec::new(),
+            created: None,
         }
     }
     /// A card item (cipher type 3).
@@ -223,6 +226,8 @@ pub enum Call {
     CreateItem(String),
     UpdateItem(Uuid),
     WriteSecret(Uuid, String),
+    /// `write_secret_fields`: one update for all named hidden fields.
+    WriteSecrets(Uuid, Vec<String>),
     SetMeta(Uuid, String),
     Move(Uuid),
     DeletePermanent(Uuid),
@@ -272,16 +277,23 @@ struct State {
     fail_next: Option<BackendError>,
     /// `create_item` / `create_folder` answer `Forbidden` (an account that cannot create items).
     deny_create: bool,
+    /// Every call this predicate accepts fails with an internal error (until cleared).
+    fail_while: Option<fn(&Call) -> bool>,
     stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
     folders: Vec<FolderInfo>,
     orgs: Vec<OrgInfo>,
     collections: Vec<CollectionInfo>,
 }
 
+/// One-shot closure run at the start of `merge_secret_fields` (tests: another client writes
+/// between the caller's last read and the write).
+type RaceHook = Box<dyn FnOnce(&MockBackend) + Send>;
+
 pub struct MockBackend {
     account: AccountId,
     state: Mutex<State>,
     tx: broadcast::Sender<BackendEvent>,
+    race_hook: Mutex<Option<RaceHook>>,
 }
 
 fn secret_selector(s: &FieldSelector) -> bool {
@@ -400,13 +412,23 @@ impl MockBackend {
                 calls: Vec::new(),
                 fail_next: None,
                 deny_create: false,
+                fail_while: None,
                 stale_agent_fields: Vec::new(),
                 folders: Vec::new(),
                 orgs: Vec::new(),
                 collections: Vec::new(),
             }),
             tx,
+            race_hook: Mutex::new(None),
         }
+    }
+
+    /// Runs `f` once at the start of the next `merge_secret_fields`. Tests only.
+    pub fn before_next_merge(&self, f: impl FnOnce(&MockBackend) + Send + 'static) {
+        *self
+            .race_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
     }
 
     fn st(&self) -> MutexGuard<'_, State> {
@@ -459,6 +481,10 @@ impl MockBackend {
         self.st().fail_next = Some(e);
     }
     /// Makes `create_item` and `create_folder` fail with `Forbidden` (or allows them again).
+    /// Every following call that `pred` accepts fails (`None` clears it).
+    pub fn fail_while(&self, pred: Option<fn(&Call) -> bool>) {
+        self.st().fail_while = pred;
+    }
     pub fn set_deny_create(&self, deny: bool) {
         self.st().deny_create = deny;
     }
@@ -655,7 +681,11 @@ impl MockBackend {
     /// Records the call, applies `fail_next` and checks the unlocked state.
     fn begin(&self, call: Call) -> Result<MutexGuard<'_, State>> {
         let mut s = self.st();
+        let injected = s.fail_while.is_some_and(|p| p(&call));
         s.calls.push(call);
+        if injected {
+            return Err(BackendError::Internal("injected failure".into()));
+        }
         if let Some(e) = s.fail_next.take() {
             return Err(e);
         }
@@ -1079,6 +1109,7 @@ impl VaultBackend for MockBackend {
                             id: Some(a.id.clone()),
                         })
                         .collect(),
+                    created: i.created,
                 }
             })
             .collect())
@@ -1149,6 +1180,7 @@ impl VaultBackend for MockBackend {
             }
             let mut m = MockItem::login(&item.name, "", "");
             m.id = id;
+            m.created = Some(Utc::now());
             m.values.clear();
             m.kind = match item.kind {
                 NewItemKind::Login => ItemKind::Login,
@@ -1244,6 +1276,94 @@ impl VaultBackend for MockBackend {
                     value: f.value,
                     hidden: false,
                 });
+            }
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn merge_secret_fields(
+        &self,
+        id: Uuid,
+        names: Vec<String>,
+        merge: crate::SecretMerge,
+    ) -> Result<()> {
+        let hook = self
+            .race_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(h) = hook {
+            h(self);
+        }
+        {
+            let mut s = self.begin(Call::WriteSecrets(id, names.clone()))?;
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == id)
+                .ok_or(BackendError::NotFound)?;
+            if !m.writable {
+                return Err(BackendError::Forbidden);
+            }
+            let cur: std::collections::HashMap<String, String> = m
+                .custom
+                .iter()
+                .filter(|c| names.contains(&c.name))
+                .map(|c| (c.name.clone(), c.value.clone()))
+                .collect();
+            for (n, v) in merge(&cur) {
+                m.custom.retain(|c| c.name != n);
+                if let Some(v) = v {
+                    m.custom.push(MockCustomField {
+                        name: n,
+                        value: v.expose_secret().to_owned(),
+                        hidden: true,
+                        boolean: false,
+                    });
+                }
+            }
+            *rev = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(id));
+        Ok(())
+    }
+
+    async fn write_secret_fields(
+        &self,
+        id: Uuid,
+        fields: Vec<(String, Option<SecretString>)>,
+    ) -> Result<()> {
+        {
+            let mut s = self.begin(Call::WriteSecrets(
+                id,
+                fields.iter().map(|(n, _)| n.clone()).collect(),
+            ))?;
+            if fields
+                .iter()
+                .any(|(n, _)| FieldSelector::Custom(n.clone()).touches_agent_field())
+            {
+                return Err(BackendError::Forbidden);
+            }
+            let (m, rev) = s
+                .items
+                .iter_mut()
+                .find(|(i, _)| i.id == id)
+                .ok_or(BackendError::NotFound)?;
+            if !m.writable {
+                return Err(BackendError::Forbidden);
+            }
+            for (n, v) in fields {
+                m.custom.retain(|c| c.name != n);
+                if let Some(v) = v {
+                    m.custom.push(MockCustomField {
+                        name: n,
+                        value: v.expose_secret().to_owned(),
+                        hidden: true,
+                        boolean: false,
+                    });
+                }
             }
             *rev = Utc::now();
         }

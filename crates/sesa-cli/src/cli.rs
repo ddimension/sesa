@@ -1006,6 +1006,29 @@ pub enum GrantsCmd {
     Duplicate(GrantDuplicateArgs),
     /// Rotate the key that signs the stored grants (new key, all grants signed again)
     Rekey(GrantsRekeyArgs),
+    /// Review and adopt unsigned grants (second machine after an upgrade): lists agent, item,
+    /// fields, command pattern and expiry and signs them after you confirm
+    Adopt(GrantsAdoptArgs),
+    /// Delete the stored grants whose signature does not verify (tampered, unsigned, replayed,
+    /// signer account removed); they are never served anyway
+    PurgeInvalid(GrantsPurgeArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GrantsAdoptArgs {
+    /// Account to look at (default: all unlocked accounts)
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Do not ask for confirmation (required without a terminal; the rows are still printed)
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct GrantsPurgeArgs {
+    /// Account to clean (default: all unlocked accounts)
+    #[arg(long)]
+    pub account: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1930,6 +1953,14 @@ pub struct SshArgs {
     /// else your own ssh-agent (`[ssh_exec] local_agent`)
     #[arg(long, value_name = "ITEM")]
     pub key: Option<String>,
+    /// Run the command as this user on the remote host through `su - USER -c ...` (ADR 0038,
+    /// S1): the approval names the su user, its password comes from a vault login item for the
+    /// host (URI `ssh://host`, user name USER) and is typed into su's prompt; no sudo. Secrets
+    /// (--item/--map/--grant/...) and --render work as without --su: sesa writes them into a
+    /// private remote directory readable only by the ssh user and USER (POSIX ACL, needs
+    /// `setfacl` on the host unless USER is root) and removes it afterwards
+    #[arg(long, value_name = "USER")]
+    pub su: Option<String>,
     /// Render a config file from a template (`{{ NAME }}`, filters `| json|yaml|shell|url`) and
     /// upload it to a private remote directory over the same connection (no second approval);
     /// `{{file:NAME}}` in the command becomes its remote path. Repeatable; needs secrets
@@ -2104,8 +2135,16 @@ mod tests {
         assert_eq!(r.key.as_deref(), Some("deploy key"));
         assert_eq!(r.access.item, ["db"]);
         assert_eq!(r.command, ["systemctl", "status", "nginx"]);
+        assert_eq!(r.su, None);
         // the command is required
         assert!(Cli::try_parse_from(["sesa", "ssh", "web1"]).is_err());
+        let c = Cli::try_parse_from([
+            "sesa", "ssh", "--su", "root", "-l", "deploy", "web1", "--", "id",
+        ])
+        .unwrap();
+        let Command::Ssh(r) = c.command else { panic!() };
+        assert_eq!(r.su.as_deref(), Some("root"));
+        assert_eq!(r.user.as_deref(), Some("deploy"));
     }
 
     #[test]

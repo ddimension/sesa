@@ -621,6 +621,27 @@ impl Inner {
         });
     }
 
+    /// Command patterns of the live `ssh` / `ssh-su` grants of `agent`, for the request
+    /// review of an `ssh-su` string (empty for every other command).
+    fn agent_ssh_patterns(&self, agent: AgentId, command: Option<&str>) -> Vec<String> {
+        if !command.is_some_and(|c| c.starts_with("ssh-su ")) {
+            return Vec::new();
+        }
+        let now = self.clock.now();
+        self.store
+            .grants_for_agent(agent)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|g| {
+                g.status == sesa_core::model::GrantStatus::Active
+                    && !g.once
+                    && g.expires_at.is_none_or(|e| e > now)
+            })
+            .filter_map(|g| g.command_pattern)
+            .filter(|p| p.starts_with("ssh ") || p.starts_with("ssh-su "))
+            .collect()
+    }
+
     /// Registers an access approval request and notifies approvers.
     pub fn submit_access(
         self: &Arc<Self>,
@@ -641,12 +662,15 @@ impl Inner {
                 .iter()
                 .map(|e| e.target.as_str().to_owned())
                 .collect();
+            let ssh_patterns =
+                self.agent_ssh_patterns(ctx.req.agent_id, ctx.req.command.as_deref());
             self.review(&crate::review::ReviewInput {
                 reason: &ctx.req.reason,
                 command: ctx.req.command.as_deref(),
                 item_hosts: &ctx.item_hosts,
                 env_names: &env,
                 mode: Some(ctx.req.mode),
+                agent_ssh_patterns: &ssh_patterns,
             })
         };
         let llm_state = if ctx.ssh.is_some() || ctx.helper.is_some() {
@@ -678,6 +702,7 @@ impl Inner {
                         item_hosts: &ctx.item_hosts,
                         env_names: &env,
                         mode: Some(ctx.req.mode),
+                        ..Default::default()
                     },
                     vec![ctx.display.clone()],
                     fields,
@@ -714,7 +739,7 @@ impl Inner {
                 confirm_use: ctx.confirm.clone(),
                 context: self
                     .ssh
-                    .exec_context(ctx.req.agent_id, ctx.req.command.as_deref()),
+                    .exec_context(ctx.req.agent_id, ctx.req.command.as_deref(), true),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -774,6 +799,7 @@ impl Inner {
             item_hosts: &[],
             env_names: &[],
             mode: None,
+            ..Default::default()
         });
         let llm_state = self.llm_state_for(&findings);
         let llm_req = self.cfg().review.llm.enabled.then(|| {
@@ -785,6 +811,7 @@ impl Inner {
                     item_hosts: &[],
                     env_names: &[],
                     mode: None,
+                    ..Default::default()
                 },
                 Vec::new(),
                 Vec::new(),
@@ -807,7 +834,7 @@ impl Inner {
                 cwd: a.cwd.clone(),
                 captures: a.captures.clone(),
                 reason: a.reason.clone(),
-                context: self.ssh.exec_context(agent_id, Some(&a.command)),
+                context: self.ssh.exec_context(agent_id, Some(&a.command), false),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -875,6 +902,7 @@ impl Inner {
             item_hosts: &hosts,
             env_names: &env,
             mode: Some(ctx.mode),
+            ..Default::default()
         });
         let llm_state = self.llm_state_for(&findings);
         let llm_req = self.cfg().review.llm.enabled.then(|| {
@@ -886,6 +914,7 @@ impl Inner {
                     item_hosts: &hosts,
                     env_names: &env,
                     mode: Some(ctx.mode),
+                    ..Default::default()
                 },
                 ctx.hint.iter().map(|h| format!("(hint) {h}")).collect(),
                 ctx.targets
@@ -1028,6 +1057,7 @@ impl Inner {
             item_hosts: &hosts,
             env_names: &env,
             mode: Some(ctx.mode),
+            ..Default::default()
         });
         let llm_state = self.llm_state_for(&findings);
         let llm_req = self.cfg().review.llm.enabled.then(|| {
@@ -1046,6 +1076,7 @@ impl Inner {
                     item_hosts: &hosts,
                     env_names: &env,
                     mode: Some(ctx.mode),
+                    ..Default::default()
                 },
                 items,
                 fields,
@@ -1073,7 +1104,9 @@ impl Inner {
                 mode: ctx.mode,
                 command: ctx.command.clone(),
                 renders: ctx.renders.clone(),
-                context: self.ssh.exec_context(ctx.agent_id, ctx.command.as_deref()),
+                context: self
+                    .ssh
+                    .exec_context(ctx.agent_id, ctx.command.as_deref(), true),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -1793,6 +1826,7 @@ impl Inner {
                 secret_id: None,
                 kind: sesa_core::model::GrantKind::Exec,
                 confirm_each_use: false,
+                rev: 0,
             };
             self.store
                 .put_grant(&grant)
@@ -2005,8 +2039,11 @@ impl Inner {
                 None => None,
             };
             let (once, expires_at) = crate::access::duration_parts(duration, now);
+            let extend_before = existing.as_ref().map(|g| (g.expires_at, g.once));
             let (grant, extended) = match existing {
                 Some(mut g) => {
+                    // The approver changes the grant: a new generation (ADR 0039).
+                    g.rev += 1;
                     g.mapping = merge_mappings(&g.mapping, &new_mapping);
                     g.reason = ctx.req.reason.clone();
                     g.once = once;
@@ -2083,6 +2120,7 @@ impl Inner {
                             sesa_core::model::GrantKind::Secret
                         },
                         confirm_each_use: opts.confirm_each_use,
+                        rev: 0,
                     },
                     false,
                 ),
@@ -2090,6 +2128,12 @@ impl Inner {
             self.store
                 .put_grant(&grant)
                 .map_err(|e| crate::internal(&e))?;
+            if extended && let Some(w) = extend_before {
+                // An extension bumped the generation and may have changed anything (expiry,
+                // output mode, pattern, bindings, confirm flag): an older row with the looser
+                // settings must not come back after a restart (ADR 0039).
+                self.queue_revocation(&grant, w.0);
+            }
             let mut ev = self.ev(AuditKind::ApprovalGranted);
             ev.agent_id = Some(agent.id);
             ev.grant_id = Some(grant.id);

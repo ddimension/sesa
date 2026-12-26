@@ -206,6 +206,7 @@ fn grant() -> Grant {
         secret_id: None,
         kind: sesa_core::model::GrantKind::Secret,
         confirm_each_use: false,
+        rev: 0,
     }
 }
 
@@ -509,7 +510,10 @@ fn requests() -> Vec<Request> {
             local_agent: false,
             delivery: Some(PasswordDelivery::Askpass),
         },
-        Request::SshExecPassword { id: "x".into() },
+        Request::SshExecPassword {
+            id: "x".into(),
+            su: false,
+        },
         Request::SshExecAgentClose { id: "x".into() },
         Request::HostFacts {
             id: "x".into(),
@@ -546,6 +550,7 @@ fn requests() -> Vec<Request> {
             exit_code: 0,
             duration_ms: 12,
             bytes: Some(10),
+            note: Some("su_secrets=staged cleanup=ok".into()),
         },
         Request::ShareViaSend {
             item: "vw://home/alice/db".into(),
@@ -1714,6 +1719,27 @@ fn remote_approver_allow_list() {
         .needs_unlock_right()
     );
     assert!(!Request::ListPending.needs_unlock_right());
+}
+
+#[test]
+fn grant_store_requests_are_approver_only_and_need_the_unlock_right() {
+    for r in [
+        Request::GrantsRekey {
+            account: None,
+            drop_previous: false,
+        },
+        Request::GrantsAdopt {
+            account: None,
+            rows: None,
+        },
+        Request::GrantsPurgeInvalid { account: None },
+    ] {
+        assert!(r.is_approver_only(), "{r:?}");
+        assert!(r.remote_approver_allowed(), "{r:?}");
+        assert!(r.needs_unlock_right(), "{r:?}");
+        let j = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&j).unwrap(), r);
+    }
 }
 
 #[test]

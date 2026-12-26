@@ -19,6 +19,9 @@ import type {
   ServersView,
   SettingsView,
   GrantsRekeyed,
+  GrantsAdoptReport,
+  AdoptSelection,
+  PurgedGrant,
   SettingsSchema,
   SettingsSnapshot,
   SettingChange,
@@ -152,6 +155,10 @@ export interface Api {
   revoke(grantId: string): Promise<void>;
   /** Rotates the grant signing key of an account (all if null), or drops the previous key (ADR 0039). */
   grantsRekey(account: string | null, dropPrevious: boolean): Promise<GrantsRekeyed>;
+  /** Lists (`ids` null) or adopts (signs) the unsigned grant rows of an account (ADR 0039). */
+  grantsAdopt(account: string | null, rows: AdoptSelection[] | null): Promise<GrantsAdoptReport>;
+  /** Deletes the grant rows that do not verify (ADR 0039). */
+  grantsPurgeInvalid(account: string | null): Promise<PurgedGrant[]>;
   /** Edits an active grant (P2.5b); resolves with the updated grant. */
   updateGrant(grantId: string, changes: GrantChanges): Promise<Grant>;
   /** Creates a grant for an agent without a request (P2.6b); resolves with the new grant. */

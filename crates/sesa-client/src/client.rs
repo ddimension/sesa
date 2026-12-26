@@ -106,6 +106,10 @@ pub struct SshExecAgent {
     pub password_item: Option<String>,
     /// One-shot socket of the askpass helper.
     pub askpass_socket: Option<std::path::PathBuf>,
+    /// `ssh-su`: the user the command runs as.
+    pub su_user: Option<String>,
+    /// `ssh-su`: name of the vault login whose password goes into su's prompt.
+    pub su_password_item: Option<String>,
 }
 
 /// Answer of [`Client::ssh_exec_open`].
@@ -999,7 +1003,19 @@ impl Client {
 
     /// The vault password of an approved `ssh_exec` execution, once (for `sshpass -e`).
     pub async fn ssh_exec_password(&self, id: String) -> Result<SecretValue> {
-        match check(self.call(Request::SshExecPassword { id }).await?)? {
+        match check(
+            self.call(Request::SshExecPassword { id, su: false })
+                .await?,
+        )? {
+            Response::SshExecPassword { password } => Ok(password),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// The password of the su user of an approved `ssh-su` execution, once (the client types it
+    /// into su's prompt).
+    pub async fn ssh_exec_su_password(&self, id: String) -> Result<SecretValue> {
+        match check(self.call(Request::SshExecPassword { id, su: true }).await?)? {
             Response::SshExecPassword { password } => Ok(password),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1022,6 +1038,8 @@ impl Client {
                 user,
                 password_item,
                 askpass_socket,
+                su_user,
+                su_password_item,
             } => Ok(SshExecAgent {
                 id,
                 socket,
@@ -1037,6 +1055,8 @@ impl Client {
                 user,
                 password_item,
                 askpass_socket,
+                su_user,
+                su_password_item,
             }),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1143,6 +1163,7 @@ impl Client {
         exit_code: i32,
         duration_ms: u64,
         bytes: Option<u64>,
+        note: Option<String>,
     ) -> Result<()> {
         match check(
             self.call(Request::SshExecDone {
@@ -1155,6 +1176,7 @@ impl Client {
                 exit_code,
                 duration_ms,
                 bytes,
+                note,
             })
             .await?,
         )? {
@@ -1693,7 +1715,44 @@ impl Client {
     }
 
     pub async fn revoke(&self, grant_id: GrantId) -> Result<()> {
-        self.call_ok(Request::Revoke { grant_id }).await
+        self.revoke_checked(grant_id).await.map(|_| ())
+    }
+
+    /// Revokes a grant. If the row did not verify (never served), the daemon deletes it and
+    /// the answer says what it was (ADR 0039).
+    pub async fn revoke_checked(
+        &self,
+        grant_id: GrantId,
+    ) -> Result<Option<sesa_ipc::proto::PurgedGrant>> {
+        match self.call(Request::Revoke { grant_id }).await? {
+            Response::Ok => Ok(None),
+            Response::GrantsPurged { purged } => Ok(purged.into_iter().next()),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Lists (`rows = None`) or adopts unsigned grant rows (ADR 0039): the rows to adopt carry
+    /// the digests of the listing.
+    pub async fn grants_adopt(
+        &self,
+        account: Option<sesa_core::ids::AccountId>,
+        rows: Option<Vec<sesa_ipc::proto::AdoptSelection>>,
+    ) -> Result<sesa_ipc::proto::GrantsAdoptReport> {
+        match self.call(Request::GrantsAdopt { account, rows }).await? {
+            Response::GrantsAdopted { report } => Ok(report),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Deletes the grant rows that do not verify (ADR 0039).
+    pub async fn grants_purge_invalid(
+        &self,
+        account: Option<sesa_core::ids::AccountId>,
+    ) -> Result<Vec<sesa_ipc::proto::PurgedGrant>> {
+        match self.call(Request::GrantsPurgeInvalid { account }).await? {
+            Response::GrantsPurged { purged } => Ok(purged),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
     }
 
     /// Edits an active grant; returns the updated grant.

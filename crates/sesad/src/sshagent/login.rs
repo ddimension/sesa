@@ -114,12 +114,14 @@ pub enum Verb {
     ScpUp,
     /// `scp-down [-p PORT] [user@]host:remote local`
     ScpDown,
+    /// `ssh-su [-p PORT] [user@]host --su SU_USER command` (S1: ssh + `su`).
+    SshSu,
 }
 
 impl Verb {
     /// The verb a command string starts with.
     pub fn of(command: &str) -> Option<Self> {
-        [Self::Ssh, Self::ScpUp, Self::ScpDown]
+        [Self::Ssh, Self::SshSu, Self::ScpUp, Self::ScpDown]
             .into_iter()
             .find(|v| {
                 command
@@ -131,6 +133,7 @@ impl Verb {
     pub fn word(self) -> &'static str {
         match self {
             Self::Ssh => "ssh",
+            Self::SshSu => "ssh-su",
             Self::ScpUp => "scp-up",
             Self::ScpDown => "scp-down",
         }
@@ -138,7 +141,11 @@ impl Verb {
 
     /// Between host and the rest: a space for `ssh`, a colon for transfers.
     fn sep(self) -> char {
-        if self == Self::Ssh { ' ' } else { ':' }
+        if matches!(self, Self::Ssh | Self::SshSu) {
+            ' '
+        } else {
+            ':'
+        }
     }
 }
 
@@ -151,6 +158,8 @@ pub struct Announced {
     pub user: Option<String>,
     pub host: String,
     pub rest: String,
+    /// `ssh-su`: the user the command runs as (`--su USER`).
+    pub su_user: Option<String>,
 }
 
 /// Parses an announced string for the host `name`; `None` when it has another shape (an option
@@ -179,12 +188,24 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
     if host != name || user.as_deref().is_some_and(str::is_empty) || rest.is_empty() {
         return None;
     }
+    let (su_user, rest) = if verb == Verb::SshSu {
+        // `--su USER <command>`; the su password marker is the daemon's alone
+        let r = rest.strip_prefix("--su ")?;
+        let (u, cmd) = r.split_once(' ')?;
+        if !valid_user(u) || cmd.trim().is_empty() || cmd.starts_with("--su-password ") {
+            return None;
+        }
+        (Some(u.to_owned()), cmd)
+    } else {
+        (None, rest)
+    };
     Some(Announced {
         verb,
         port,
         user,
         host: host.to_owned(),
         rest: rest.to_owned(),
+        su_user,
     })
 }
 
@@ -197,6 +218,18 @@ pub fn build_command(
     key_fingerprint: Option<&str>,
     password_item: Option<Uuid>,
     user: Option<&str>,
+) -> String {
+    build_command_su(a, key_fingerprint, password_item, user, None)
+}
+
+/// [`build_command`] with the su password marker of `ssh-su` strings:
+/// `ssh-su [-i FP] [--password ID] [-p PORT] [user@]host --su SU_USER [--su-password ID] command`.
+pub fn build_command_su(
+    a: &Announced,
+    key_fingerprint: Option<&str>,
+    password_item: Option<Uuid>,
+    user: Option<&str>,
+    su_password_item: Option<Uuid>,
 ) -> String {
     let mut s = String::from(a.verb.word());
     s.push(' ');
@@ -221,6 +254,16 @@ pub fn build_command(
     }
     s.push_str(&a.host);
     s.push(a.verb.sep());
+    if let Some(su) = &a.su_user {
+        s.push_str("--su ");
+        s.push_str(su);
+        s.push(' ');
+        if let Some(id) = su_password_item {
+            s.push_str("--su-password ");
+            s.push_str(&id.to_string());
+            s.push(' ');
+        }
+    }
     s.push_str(&a.rest);
     s
 }
@@ -453,6 +496,49 @@ mod tests {
         ] {
             assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn ssh_su_strings_carry_the_su_user_and_the_daemons_marker() {
+        let a = parse_announced(
+            "ssh-su -p 2222 deploy@web1 --su root systemctl restart x",
+            "web1",
+        )
+        .unwrap();
+        assert_eq!(a.verb, Verb::SshSu);
+        assert_eq!(a.su_user.as_deref(), Some("root"));
+        assert_eq!(a.user.as_deref(), Some("deploy"));
+        assert_eq!(a.rest, "systemctl restart x");
+        let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
+        assert_eq!(
+            build_command_su(&a, Some("SHA256:abc"), None, None, Some(id)),
+            format!(
+                "ssh-su -i SHA256:abc -p 2222 deploy@web1 --su root --su-password {id} systemctl restart x"
+            )
+        );
+        assert_eq!(
+            build_command_su(&a, None, None, None, None),
+            "ssh-su -p 2222 deploy@web1 --su root systemctl restart x"
+        );
+        // an agent can claim neither markers nor the su password
+        for bad in [
+            "ssh-su web1 id",
+            "ssh-su web1 --su root",
+            "ssh-su web1 --su  id",
+            "ssh-su web1 --su -oFoo id",
+            "ssh-su web1 --su a@b id",
+            "ssh-su web1 --su root --su-password 6f2b0d9c-0000-4000-8000-000000000000 id",
+            "ssh-su -i SHA256:abc web1 --su root id",
+            "ssh-su web2 --su root id",
+        ] {
+            assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
+        }
+        // `ssh` strings carry no su user; the ssh verb never takes `--su`
+        let p = parse_announced("ssh web1 --su root id", "web1").unwrap();
+        assert_eq!(p.su_user, None);
+        assert_eq!(p.rest, "--su root id");
+        assert_eq!(Verb::of("ssh-su web1 --su root id"), Some(Verb::SshSu));
+        assert_eq!(Verb::of("ssh web1 id"), Some(Verb::Ssh));
     }
 
     #[test]

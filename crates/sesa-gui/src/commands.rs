@@ -362,6 +362,36 @@ pub async fn grants_rekey(
         .map_err(err)
 }
 
+/// Lists (`rows` = null) or adopts unsigned grant rows (ADR 0039); `rows` carry the digests
+/// of the listing.
+#[tauri::command]
+pub async fn grants_adopt(
+    core: Ctx<'_>,
+    account: Option<String>,
+    rows: Option<Vec<sesa_client::proto::AdoptSelection>>,
+    source: Option<String>,
+) -> Res<sesa_client::proto::GrantsAdoptReport> {
+    core.client_for(source.as_deref())
+        .await?
+        .grants_adopt(account.as_deref().map(Into::into), rows)
+        .await
+        .map_err(err)
+}
+
+/// Deletes the grant rows that do not verify (ADR 0039).
+#[tauri::command]
+pub async fn grants_purge_invalid(
+    core: Ctx<'_>,
+    account: Option<String>,
+    source: Option<String>,
+) -> Res<Vec<sesa_client::proto::PurgedGrant>> {
+    core.client_for(source.as_deref())
+        .await?
+        .grants_purge_invalid(account.as_deref().map(Into::into))
+        .await
+        .map_err(err)
+}
+
 /// The configuration change the daemon holds for a confirmation, if any (ADR 0024).
 #[tauri::command]
 pub async fn config_pending(

@@ -285,7 +285,7 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
         {
             "name": "ssh_exec",
             "title": "Run a command on a remote host over ssh",
-            "description": "Run ONE command on a remote host through the system `ssh` and return the exit code and the masked output (each stream is cut at 32 KiB). Use this for EVERY remote command instead of `ssh`, `scp`, `sftp` or `sshpass` in your own shell or in run_with_secrets (refused there). It also handles hosts that need a PASSWORD: sesa takes the password from a vault login item for the host (URI `ssh://host`) and hands it to ssh itself; you never pass, see or type it and never use sshpass. The host is an ssh destination as `ssh` resolves it (a name or alias of the user's ssh config); you cannot pass ssh options (no -o, -L, -R, -D, -A, -J, -i, no ProxyCommand): sesa builds the ssh command line itself (no agent or port forwarding, no multiplexing, host key checking on, no password prompt). The USER approves the command as the string `ssh <host> <command>` (with `-p PORT` / `user@` in front of the host only if you gave them, and `-i <key fingerprint>` after `ssh` when you use `key`), or a grant with a matching command pattern covers it; the reason is shown. `key` (optional) names an SSH-key item of the vault: sesa then offers only that key to the server through a one-shot agent that the approval covers (the private key never leaves sesa). Without `key` sesa chooses the login: the key remembered for the host, an SSH-key item whose `ssh_hosts` field matches the host, a password login from a vault login item with an `ssh://host` URI (a key is tried before the password; one-time codes are answered from the item's TOTP), and if neither exists the user's own ssh-agent (if the user allows it, [ssh_exec] local_agent); if several items fit, the user picks one (the call then returns pending: repeat it after the pick). The approval names the key or password login and `-i <key fingerprint>` / `--password <item id>` appear in the approved string after `ssh`; you cannot claim them yourself. If no login is found the call fails: tell the user to add an SSH-key item with the custom field `ssh_hosts` or a login item with the URI `ssh://host`. Secrets for the REMOTE command are passed with the usual `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments: the values reach the remote command as environment variables over ssh's stdin (never in a command line or in the local environment; the remote needs a POSIX sh and `base64 -d`). `files` (templates rendered locally, uploaded to a private remote directory over the same connection and removed afterwards; `{{file:NAME}}` in the command becomes its remote path; the remote also needs `mktemp -d`) are covered by the same approval, no second prompt; `capture` is not supported. For plain file transfers use ssh_copy. Standard input is not available to the command (it gets /dev/null); there is no terminal (no interactive sessions, no `ssh -t`). The output is masked like run_with_secrets and may be restricted by the approval (masked, exit code only, success/failure only). If access is pending or denied, tell the user and wait; do not try other ways to reach the host. Host keys: sesa keeps its own known hosts (a vault inventory, see list_hosts), not the user's known_hosts. The FIRST ssh_exec to a host also asks the user to approve its host key (a remembered grant never skips that); a CHANGED host key makes the call fail without running anything: tell the user and wait for them to run `sesa hosts rekey`, never work around it.",
+            "description": "Run ONE command on a remote host through the system `ssh` and return the exit code and the masked output (each stream is cut at 32 KiB). Use this for EVERY remote command instead of `ssh`, `scp`, `sftp` or `sshpass` in your own shell or in run_with_secrets (refused there). It also handles hosts that need a PASSWORD: sesa takes the password from a vault login item for the host (URI `ssh://host`) and hands it to ssh itself; you never pass, see or type it and never use sshpass. The host is an ssh destination as `ssh` resolves it (a name or alias of the user's ssh config); you cannot pass ssh options (no -o, -L, -R, -D, -A, -J, -i, no ProxyCommand): sesa builds the ssh command line itself (no agent or port forwarding, no multiplexing, host key checking on, no password prompt). The USER approves the command as the string `ssh <host> <command>` (with `-p PORT` / `user@` in front of the host only if you gave them, and `-i <key fingerprint>` after `ssh` when you use `key`), or a grant with a matching command pattern covers it; the reason is shown. `key` (optional) names an SSH-key item of the vault: sesa then offers only that key to the server through a one-shot agent that the approval covers (the private key never leaves sesa). Without `key` sesa chooses the login: the key remembered for the host, an SSH-key item whose `ssh_hosts` field matches the host, a password login from a vault login item with an `ssh://host` URI (a key is tried before the password; one-time codes are answered from the item's TOTP), and if neither exists the user's own ssh-agent (if the user allows it, [ssh_exec] local_agent); if several items fit, the user picks one (the call then returns pending: repeat it after the pick). The approval names the key or password login and `-i <key fingerprint>` / `--password <item id>` appear in the approved string after `ssh`; you cannot claim them yourself. If no login is found the call fails: tell the user to add an SSH-key item with the custom field `ssh_hosts` or a login item with the URI `ssh://host`. Secrets for the REMOTE command are passed with the usual `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments: the values reach the remote command as environment variables over ssh's stdin (never in a command line or in the local environment; the remote needs a POSIX sh and `base64 -d`). `files` (templates rendered locally, uploaded to a private remote directory over the same connection and removed afterwards; `{{file:NAME}}` in the command becomes its remote path; the remote also needs `mktemp -d`) are covered by the same approval, no second prompt; `capture` is not supported. A command that must run as another user goes through ssh_su_exec: ssh_exec refuses commands that start with `su`, `sudo` or `doas`. For plain file transfers use ssh_copy. Standard input is not available to the command (it gets /dev/null); there is no terminal (no interactive sessions, no `ssh -t`). The output is masked like run_with_secrets and may be restricted by the approval (masked, exit code only, success/failure only). If access is pending or denied, tell the user and wait; do not try other ways to reach the host. Host keys: sesa keeps its own known hosts (a vault inventory, see list_hosts), not the user's known_hosts. The FIRST ssh_exec to a host also asks the user to approve its host key (a remembered grant never skips that); a CHANGED host key makes the call fail without running anything: tell the user and wait for them to run `sesa hosts rekey`, never work around it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -308,6 +308,37 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
                 },
                 "required": ["host", "command", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "ssh_su_exec",
+            "title": "Run a command as another user on a remote host (ssh + su)",
+            "description": "Run ONE command on a remote host AS ANOTHER USER (`su_user`, for example root) through the system `ssh` and `su`, and return the exit code and the masked output (stdout and stderr arrive merged, cut at 32 KiB). Use this whenever a remote command needs another user's rights; NEVER build `su` or `sudo` yourself (not in ssh_exec, not in your own shell: ssh_exec refuses commands that start with su/sudo/doas and points here; sudo is not supported). Everything else works as for ssh_exec (see there): the host, the ssh login (key, password, local ssh-agent), the host key handling, no ssh options. sesa logs in as `user` (default: from the ssh config), runs `su - <su_user> -c <command>` on a remote terminal and types the su user's password into su's prompt itself: it comes from a vault LOGIN ITEM for the host (URI `ssh://host`, user name = `su_user`; the ssh login password item is a different item), exactly once, never through a command line, environment, file or log; you never pass, see or type it and never pipe a password into su. Without such an item su is tried without a password (works when `user` is root or su trusts the group); if su asks for a password anyway the call fails with a clear message: tell the user to add the login item. The USER approves the string `ssh-su <host> --su <su_user> <command>` (with `-p PORT` / `user@` / `-i <key fingerprint>` / `--password <item id>` / `--su-password <item id>` as markers the daemon inserts; you cannot claim them), or a grant with a matching command pattern covers it; the approval shows the ssh user, the su user and the command. Pass the PLAIN command, without `su`, `sudo` or a password; it runs through `sh -c` in the su user's login environment (`su -`, home directory, no exported variables of yours). Secrets for the command are passed with the same `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments as for ssh_exec (the approval shows the mapping): sesa never puts them through the su terminal. It writes them (and the rendered `files`: templates, `{{file:NAME}}` in the command becomes a private remote path) into a private directory on the remote host that only the ssh user and `su_user` can read (POSIX ACL via `setfacl`, so the remote needs the `acl` package unless `su_user` is root; without it the call is refused and nothing is delivered), runs the command with the values as environment variables and removes the directory afterwards in every case (also when sesa is killed: the connection that created it ends and the remote removes it). The su password is typed into a terminal of the ssh account, so whoever controls that account (also you, through a planted `su` function or wrapper) could learn it: never do that; the user sees this in the approval. Not supported: `capture`, standard input (the command gets no input: reading stdin ends at once) and interactive sessions; for file transfers use ssh_copy. The remote needs `su` (util-linux, shadow or busybox) and a POSIX `sh`; the su user's shell must be able to run `sh -c`. The first ssh_su_exec to a host asks the user to approve its host key (like ssh_exec). If access is pending or denied, tell the user and wait; do not try other ways to get root.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "Destination: host name or alias as in the user's ssh config (optionally user@host). Must not start with `-`."},
+                    "su_user": {"type": "string", "description": "The user the command runs as (required; letters, digits, `.`, `_`, `-`, `+`), for example `root`. Ask the user if you do not know which user is meant; sesa suggests no default."},
+                    "command": {"type": "string", "description": "The command to run as su_user (a plain command line for `sh -c`, WITHOUT `su` or `sudo`). Pass the exact command; the approval may be bound to it."},
+                    "user": {"type": "string", "description": "Remote ssh login user (default: from the ssh config)."},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
+                    "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
+                    "grant": {"type": "string", "description": "grant_id of an earlier result: its secrets are passed to the remote command; for a command grant (pattern like `ssh web1 systemctl status *`) it approves this command."},
+                    "grants": {"type": "array", "items": {"type": "string"}, "description": "Several grant_ids for ONE command."},
+                    "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "string"}, "secret": {"type": "string"}, "mapping": {"type": "string"}}, "required": ["mapping"], "additionalProperties": false}, "description": "Items whose fields the remote command gets as environment variables: [{item, mapping}]."},
+                    "profile": {"type": "string", "description": "Name of a saved profile (item + mapping)."},
+                    "item": {"type": "string", "description": "Item name, UUID, vw:// reference or secret:<secret_id> whose fields the remote command needs."},
+                    "secret": {"type": "string", "description": "A secret_id from create_secret/capture; `mapping` then names the environment variable (default SECRET)."},
+                    "mapping": {"type": "string", "description": "Environment mapping for the remote command, e.g. DB_PASS=password."},
+                    "targets": {"type": "array", "items": {"type": "string"}, "description": "Item-less request: environment variable names the remote command needs; the user picks the item."},
+                    "hint": {"type": "string", "description": "Item-less request: what the item is about."},
+                    "files": {"type": "array", "items": {"type": "object", "properties": {"template": {"type": "string", "description": "Path of a template file (relative to your working directory); `{{ NAME }}` (NAME = a mapped variable) is replaced by the value, optional filter `{{ NAME | json }}` (json, yaml, shell, url)."}}, "required": ["template"], "additionalProperties": false}, "description": "Config files with secret values for the REMOTE command: rendered locally, uploaded to a private remote directory (0700, files 0600, removed afterwards, also on error); `{{file:NAME}}` (NAME = the template's file name; letters, digits, `.`, `_`, `-`) in `command` is replaced by the remote path. Needs secrets (grant/items/item + mapping) for the template values."},
+                    "reason": {"type": "string", "description": "Why the command must run as that user on that host; shown to the approver."},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
+                },
+                "required": ["host", "su_user", "command", "reason"],
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
@@ -464,6 +495,33 @@ struct RunArgs {
 #[serde(deny_unknown_fields)]
 struct SshArgs {
     host: String,
+    command: String,
+    user: Option<String>,
+    port: Option<u16>,
+    key: Option<String>,
+    #[serde(alias = "grant_id")]
+    grant: Option<String>,
+    #[serde(default)]
+    grants: Vec<String>,
+    #[serde(default)]
+    items: Vec<ItemArg>,
+    profile: Option<String>,
+    item: Option<String>,
+    secret: Option<String>,
+    mapping: Option<String>,
+    targets: Option<Vec<String>>,
+    hint: Option<String>,
+    #[serde(default)]
+    files: Vec<FileArg>,
+    reason: String,
+    timeout_secs: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuArgs {
+    host: String,
+    su_user: String,
     command: String,
     user: Option<String>,
     port: Option<u16>,
@@ -1128,6 +1186,7 @@ impl State {
                     | "request_access"
                     | "run_with_secrets"
                     | "ssh_exec"
+                    | "ssh_su_exec"
                     | "ssh_copy"
                     | "list_hosts"
                     | "create_secret"
@@ -1172,6 +1231,10 @@ impl State {
             },
             "ssh_exec" => match serde_json::from_value::<SshArgs>(args) {
                 Ok(a) => self.ssh_exec(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "ssh_su_exec" => match serde_json::from_value::<SuArgs>(args) {
+                Ok(a) => self.ssh_su_exec(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "ssh_copy" => match serde_json::from_value::<CopyArgs>(args) {
@@ -1924,7 +1987,46 @@ impl State {
             file_mapping: None,
             file_mode: None,
         };
-        self.run_inner(run, Some(target)).await
+        self.run_inner(run, Some((target, None))).await
+    }
+
+    /// `ssh_su_exec` (ADR 0038, S1/S1b): a command as another user through ssh + `su`; the
+    /// secret arguments are the same as for `ssh_exec`.
+    async fn ssh_su_exec(&self, a: SuArgs) -> ToolOut {
+        let su_user = a.su_user.trim().to_owned();
+        let target = sesa_client::ssh_exec::SshTarget {
+            host: a.host.clone(),
+            user: a.user,
+            port: a.port,
+            key: a.key,
+        };
+        let run = RunArgs {
+            grant: a.grant,
+            grants: a.grants,
+            items: a.items,
+            files: a.files,
+            capture: Vec::new(),
+            profile: a.profile,
+            item: a.item,
+            secret: a.secret,
+            mapping: a.mapping,
+            targets: a.targets,
+            hint: a.hint,
+            command: a.command,
+            cwd: None,
+            reason: a.reason,
+            timeout_secs: a.timeout_secs,
+            file_mapping: None,
+            file_mode: None,
+        };
+        let mut out = self
+            .run_inner(run, Some((target, Some(su_user.clone()))))
+            .await;
+        if !out.is_error && out.data.is_object() {
+            out.data["host"] = json!(a.host);
+            out.data["su_user"] = json!(su_user);
+        }
+        out
     }
 
     /// `ssh_copy` (ADR 0038, X4): one file or directory through `scp -s`; the local side stays
@@ -2012,7 +2114,7 @@ impl State {
     async fn run_inner(
         &self,
         a: RunArgs,
-        ssh: Option<sesa_client::ssh_exec::SshTarget>,
+        ssh: Option<(sesa_client::ssh_exec::SshTarget, Option<String>)>,
     ) -> ToolOut {
         if a.command.trim().is_empty() {
             return ToolOut::err("`command` must not be empty");
@@ -2191,7 +2293,10 @@ impl State {
         spec.timeout = Some(Duration::from_secs(timeout_secs));
         spec.max_output = DEFAULT_MAX_OUTPUT;
         let res = match ssh {
-            Some(t) => sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command).await,
+            Some((t, None)) => sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command).await,
+            Some((t, Some(su_user))) => {
+                sesa_client::ssh_exec::ssh_su_exec(&c, spec, t, su_user, remote_command).await
+            }
             None => run_with_secrets(&c, spec).await,
         };
         match res {

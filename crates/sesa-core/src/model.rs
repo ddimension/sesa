@@ -463,6 +463,16 @@ pub struct Grant {
     /// ADR 0020). Mirrored as `confirm: each_use`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_each_use: bool,
+    /// Generation counter (ADR 0039): incremented on every change by the approver (edit,
+    /// narrowing, widening, extension, revoke), never on use. The signed record carries it;
+    /// the revocation list in the vault stores the minimum generation per grant id, so an
+    /// older signed copy of the row cannot come back.
+    #[serde(default, skip_serializing_if = "is_zero_rev")]
+    pub rev: u64,
+}
+
+fn is_zero_rev(r: &u64) -> bool {
+    *r == 0
 }
 
 impl Grant {
@@ -620,9 +630,10 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|c| *c == '*')
 }
 
-/// True when `command` is an ssh/scp approval string (`ssh `, `scp-up `, `scp-down `).
+/// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `scp-up `,
+/// `scp-down `).
 pub fn is_ssh_command_string(command: &str) -> bool {
-    ["ssh ", "scp-up ", "scp-down "]
+    ["ssh ", "ssh-su ", "scp-up ", "scp-down "]
         .iter()
         .any(|v| command.starts_with(v))
 }
@@ -638,12 +649,15 @@ struct SshParts<'a> {
     rest: &'a str,
     /// A transfer string (`scp-up` / `scp-down`).
     scp: bool,
+    /// `ssh-su` strings: the markers after the destination (`--su USER`, then optionally
+    /// `--su-password ID`); empty for the other verbs.
+    su: Vec<(&'a str, &'a str)>,
 }
 
 fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
     let (verb, mut rest) = s.split_once(' ')?;
     let scp = match verb {
-        "ssh" => false,
+        "ssh" | "ssh-su" => false,
         "scp-up" | "scp-down" => true,
         _ => return None,
     };
@@ -667,20 +681,49 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
                 dest,
                 rest: full_rest,
                 scp,
+                su: Vec::new(),
             });
+        }
+        let mut su = Vec::new();
+        let mut rest = after;
+        if verb == "ssh-su" {
+            // `--su USER [--su-password ID] <command>`: the su user is part of the string.
+            let (m, v, r) = take_marker(rest)?;
+            if m != "--su" {
+                return None;
+            }
+            su.push((m, v));
+            rest = r;
+            if let Some((m, v, r)) = take_marker(rest)
+                && m == "--su-password"
+            {
+                su.push((m, v));
+                rest = r;
+            }
         }
         return Some(SshParts {
             verb,
             markers,
             dest: tok,
-            rest: after,
+            rest,
             scp,
+            su,
         });
     }
 }
 
+/// Splits `--flag value rest` into its parts (`None` when it has another shape).
+fn take_marker(s: &str) -> Option<(&str, &str, &str)> {
+    let (m, after) = s.split_once(' ')?;
+    if !m.starts_with("--") {
+        return None;
+    }
+    let (v, rest) = after.split_once(' ')?;
+    (!v.is_empty()).then_some((m, v, rest))
+}
+
 /// Matches a command pattern against a command. Commands that are ssh/scp approval strings
-/// (`ssh ...`, `scp-up ...`, `scp-down ...`) are matched token-aware (ADR 0038): the verb, the
+/// (`ssh ...`, `ssh-su ...`, `scp-up ...`, `scp-down ...`) are matched token-aware (ADR 0038): the verb, the
 /// login markers (`-i`, `--password`, `-p`) and the destination are matched token by token
 /// (`*` never crosses a space, markers must match exactly, a pattern without markers does not
 /// cover a command with markers; the lone `ssh *`, `scp-up *`, `scp-down *` match everything); only the remote
@@ -691,6 +734,9 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
     }
     // `ssh *`: any ssh command, explicitly.
     if pattern == "ssh *" && command.starts_with("ssh ") {
+        return true;
+    }
+    if pattern == "ssh-su *" && command.starts_with("ssh-su ") {
         return true;
     }
     if pattern == "scp-up *" && command.starts_with("scp-up ") {
@@ -713,10 +759,52 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
     if cp.dest.is_empty() || !destination_match(pp.dest, cp.dest) {
         return false;
     }
+    // ssh-su: the su user (and its password marker) must match token by token
+    if pp.su.len() != cp.su.len() {
+        return false;
+    }
+    for ((pm, pv), (cm, cv)) in pp.su.iter().zip(&cp.su) {
+        if pm != cm || !glob_match(pv, cv) {
+            return false;
+        }
+    }
     if pp.rest.is_empty() {
         return cp.rest.is_empty();
     }
     glob_match(pp.rest, cp.rest)
+}
+
+/// What an `ssh-su` approval string asks for (for approval displays).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshSuInfo {
+    /// The ssh login user when the string names one.
+    pub ssh_user: Option<String>,
+    pub host: String,
+    pub su_user: String,
+    /// The string names a vault login for the su password (`--su-password`).
+    pub su_password: bool,
+    pub command: String,
+}
+
+/// Takes an `ssh-su` approval string apart; `None` for every other string.
+pub fn ssh_su_info(command: &str) -> Option<SshSuInfo> {
+    let command = command.trim();
+    if !command.starts_with("ssh-su ") {
+        return None;
+    }
+    let p = parse_ssh_parts(command)?;
+    let su = p.su.first()?;
+    let (ssh_user, host) = match p.dest.rsplit_once('@') {
+        Some((u, h)) => (Some(u.to_owned()), h),
+        None => (None, p.dest),
+    };
+    Some(SshSuInfo {
+        ssh_user,
+        host: host.to_owned(),
+        su_user: su.1.to_owned(),
+        su_password: p.su.len() > 1,
+        command: p.rest.to_owned(),
+    })
 }
 
 /// Matches a `[user@]host` destination token: split at the last `@`, the host part is a glob,
@@ -738,21 +826,52 @@ fn destination_match(pattern: &str, dest: &str) -> bool {
     user_ok && !ch.is_empty() && glob_match(&ph, &ch)
 }
 
+/// True when a grant pattern for `ssh` / `ssh-su` strings lets its holder log in to the account
+/// of the `ssh-su` string `command` (`[user@]host --su ...`): the destination matches (a
+/// missing user on either side is treated as a possible match, so the finding errs on the
+/// warning side). `ssh *` / `ssh-su *` cover every account. Used by the request review (S1b):
+/// an agent that controls the ssh account can capture the su password typed there.
+pub fn ssh_pattern_reaches_account(pattern: &str, command: &str) -> bool {
+    let Some(cp) = parse_ssh_parts(command) else {
+        return false;
+    };
+    if cp.scp {
+        return false;
+    }
+    if pattern == "ssh *" || pattern == "ssh-su *" {
+        return true;
+    }
+    let Some(pp) = parse_ssh_parts(pattern) else {
+        return false;
+    };
+    if pp.scp || cp.dest.is_empty() {
+        return false;
+    }
+    if destination_match(pp.dest, cp.dest) {
+        return true;
+    }
+    let host = |d: &str| d.rsplit('@').next().unwrap_or(d).to_owned();
+    let has_user = |d: &str| d.contains('@');
+    (!has_user(pp.dest) || !has_user(cp.dest)) && glob_match(&host(pp.dest), &host(cp.dest))
+}
+
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
-/// and including the host token (login markers `-i`, `--password`, `-p`, `user@` kept), then
-/// ` *` for `ssh` or `*` after `host:` for `scp-up` / `scp-down`.
+/// and including the host token (login markers `-i`, `--password`, `-p`, `user@` kept; for
+/// `ssh-su` also `--su USER [--su-password ID]`), then ` *` for `ssh` / `ssh-su` or `*` after
+/// `host:` for `scp-up` / `scp-down`.
 /// `None` for other commands, malformed strings, or when a glob character (`*`, `?`) is in the
 /// kept part (the pattern could never be narrower than the approved host).
 pub fn ssh_host_pattern(command: &str) -> Option<String> {
     let command = command.trim();
     let (verb, rest) = command.split_once(' ')?;
     let scp = match verb {
-        "ssh" => false,
+        "ssh" | "ssh-su" => false,
         "scp-up" | "scp-down" => true,
         _ => return None,
     };
     let mut toks = rest.split(' ');
     let mut kept = vec![verb.to_owned()];
+    let mut su_tail: Vec<String> = Vec::new();
     loop {
         let t = toks.next()?;
         match t {
@@ -768,6 +887,19 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
                     }
                     h
                 } else {
+                    if verb == "ssh-su" {
+                        // the su user binds too: `--su USER [--su-password ID]`
+                        if toks.next()? != "--su" {
+                            return None;
+                        }
+                        su_tail.push("--su".to_owned());
+                        su_tail.push(toks.next()?.to_owned());
+                        if toks.clone().next() == Some("--su-password") {
+                            toks.next();
+                            su_tail.push("--su-password".to_owned());
+                            su_tail.push(toks.next()?.to_owned());
+                        }
+                    }
                     // a command must follow the host
                     toks.next()?;
                     t
@@ -781,6 +913,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
                 } else {
                     target.to_owned()
                 });
+                kept.append(&mut su_tail);
                 break;
             }
         }
@@ -858,6 +991,12 @@ pub enum AuditKind {
     /// The grant signing key of an account cannot be read or created (detail: account, why);
     /// its grants are not served.
     GrantKeyUnavailable,
+    /// The revocation list of an account exceeded its capacity and the entries closest to
+    /// their end were dropped (detail: account, count).
+    GrantRevokedOverflow,
+    /// Revocation entries could not be written to the vault (detail: account, count, attempt);
+    /// until they are, they are held only in the unauthenticated local store.
+    GrantRevokedFlushFailed,
     /// An agent created a secret with a generated value (detail: names only).
     SecretCreated,
     /// A command's output was stored as a secret (capture).
@@ -969,6 +1108,9 @@ pub enum AuditKind {
     /// resolved hostname/port/user, key fingerprint or `local-agent`, command, exit code,
     /// duration; never output or values).
     SshExec,
+    /// An `ssh_su_exec` / `sesa ssh --su` run ended (ADR 0038, S1; detail like `ssh_exec` plus
+    /// `su_user=<name>` and `su_password=served|none`; never output or values).
+    SshSuExec,
     /// An `ssh_copy` / `sesa scp` transfer ended (ADR 0038, X4; detail: command string with
     /// direction, host, remote and local path, resolved hostname/port/user, key fingerprint or
     /// `local-agent`/`password`, bytes, exit code, duration; never file contents).
@@ -985,6 +1127,10 @@ pub enum AuditKind {
     SshHostForgotten,
     /// System facts of a host were collected or failed (detail: host, fields or the error).
     SshFactsCollected,
+    /// An event kind this version does not know (a newer daemon wrote it): older clients show
+    /// the entry instead of failing to read the whole log. Never written by this version.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Audit log entry. Never contains secret values.
@@ -1097,6 +1243,7 @@ pub(crate) mod testutil {
             secret_id: None,
             kind: GrantKind::Secret,
             confirm_each_use: false,
+            rev: 0,
         }
     }
 
@@ -1284,6 +1431,80 @@ mod tests {
         assert!(m(&up, "ssh root@web1 df"));
         // other commands keep plain glob semantics
         assert!(m("psql *", "psql -c x"));
+    }
+
+    #[test]
+    fn ssh_su_strings_are_token_aware_and_separate_from_ssh() {
+        let m = command_pattern_match;
+        assert!(is_ssh_command_string("ssh-su web1 --su root id"));
+        let c = "ssh-su -i SHA256:A -p 2222 deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 systemctl restart nginx";
+        // "this host" binds host, ssh user, su user and markers
+        let pat = ssh_host_pattern(c).unwrap();
+        assert_eq!(
+            pat,
+            "ssh-su -i SHA256:A -p 2222 deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 *"
+        );
+        assert!(m(&pat, c));
+        assert!(m(
+            &pat,
+            "ssh-su -i SHA256:A -p 2222 deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 df -h"
+        ));
+        assert!(!m(
+            &pat,
+            "ssh-su -i SHA256:A -p 2222 deploy@web1 --su postgres --su-password 0b0e7c64-0000-4000-8000-000000000001 df"
+        ));
+        assert!(!m(
+            &pat,
+            "ssh-su -i SHA256:A -p 2222 other@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 df"
+        ));
+        assert!(!m(
+            &pat,
+            "ssh-su -i SHA256:A -p 2222 deploy@web1 --su root df"
+        ));
+        assert!(!m(
+            &pat,
+            "ssh-su -i SHA256:A -p 2222 deploy@web10 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 df"
+        ));
+        // the su user cannot be smuggled into the command part of a pattern
+        assert!(!m("ssh-su web1 --su root *", "ssh-su web1 --su rootx id"));
+        assert!(m("ssh-su web1 --su root *", "ssh-su web1 --su root id"));
+        assert!(m("ssh-su web1 --su * id", "ssh-su web1 --su root id"));
+        assert!(!m(
+            "ssh-su web1 --su * id",
+            "ssh-su web1 --su root id; reboot"
+        ));
+        assert!(!m("ssh-su web1 *", "ssh-su web1 --su root id"));
+        assert!(!m("ssh-su web1 --su root *", "ssh-su web1 id"));
+        assert!(!m("ssh-su web1 --su root *", "ssh-su web2 --su root id"));
+        // ssh and ssh-su never cover each other
+        assert!(!m("ssh *", "ssh-su web1 --su root id"));
+        assert!(!m("ssh web1 *", "ssh-su web1 --su root id"));
+        assert!(!m("ssh-su *", "ssh web1 id"));
+        assert!(!m("ssh-su web1 --su root *", "ssh web1 --su root id"));
+        assert_eq!(
+            ssh_su_info("ssh-su -p 22 deploy@web1 --su root --su-password x ls -l"),
+            Some(SshSuInfo {
+                ssh_user: Some("deploy".into()),
+                host: "web1".into(),
+                su_user: "root".into(),
+                su_password: true,
+                command: "ls -l".into()
+            })
+        );
+        assert_eq!(ssh_su_info("ssh web1 --su root id"), None);
+        assert_eq!(ssh_su_info("ssh-su web1 id"), None);
+        assert!(!m("ssh web1 --su root *", "ssh-su web1 --su root id"));
+        // `ssh-su *` covers all ssh-su strings
+        assert!(m("ssh-su *", c));
+        assert!(m("ssh-su *", "ssh-su web1 --su root id"));
+        // malformed
+        assert!(ssh_host_pattern("ssh-su web1 id").is_none());
+        assert!(ssh_host_pattern("ssh-su web1 --su root").is_none());
+        assert!(ssh_host_pattern("ssh-su web1 --su ro*t id").is_none());
+        assert_eq!(
+            ssh_host_pattern("ssh-su web1 --su root id").as_deref(),
+            Some("ssh-su web1 --su root *")
+        );
     }
 
     #[test]

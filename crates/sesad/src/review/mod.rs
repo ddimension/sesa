@@ -36,6 +36,9 @@ pub struct ReviewInput<'a> {
     /// Names of the environment variables of the mapping (or the item-less targets).
     pub env_names: &'a [String],
     pub mode: Option<AccessMode>,
+    /// Command patterns of the live `ssh` / `ssh-su` grants of the requesting agent (S1b): an
+    /// `ssh-su` request from an agent that can log in to the same account itself is a finding.
+    pub agent_ssh_patterns: &'a [String],
 }
 
 /// Runs the rules; the result is ordered by severity (high first) and has at most one finding

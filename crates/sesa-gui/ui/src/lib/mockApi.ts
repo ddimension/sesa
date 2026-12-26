@@ -70,6 +70,9 @@ import type {
   SendResult,
   SettingsView,
   GrantsRekeyed,
+  GrantsAdoptReport,
+  AdoptSelection,
+  PurgedGrant,
   SshAgentStatus,
   StatusReport,
   StatusWindow,
@@ -1090,7 +1093,7 @@ function statusReport(win: StatusWindow, empty: boolean, held = false): StatusRe
     generated_at: new Date(now).toISOString(),
     daemon: { version: '0.0.0-mock', protocol_version: 2, pid: 4242, started_at: ago(3 * 3600 + 540), uptime_secs: 3 * 3600 + 540, socket: `${LONG_PATH}/run/sesa/sesad.sock`, config_path: `${LONG_PATH}/.config/sesa/config.toml`, desktop_id: 'desktop-8f3a1c2e-with-a-long-identifier', hostname: 'laptop' },
     accounts: [
-      { account: 'personal-account-with-long-id', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'unlocked', quick_unlock: null, last_sync: ago(95), notifications: 'connected', last_error: null, last_revision_check: ago(20), sync_mode: 'live', full_syncs: 1, item_refreshes: 4, server_errors: 0, hub_failures: 0, hub_error: null, poll_interval_secs: null, grant_store: { state: 'ready', key_id: '0123456789abcdef', invalid: 0 } },
+      { account: 'personal-account-with-long-id', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'unlocked', quick_unlock: null, last_sync: ago(95), notifications: 'connected', last_error: null, last_revision_check: ago(20), sync_mode: 'live', full_syncs: 1, item_refreshes: 4, server_errors: 0, hub_failures: 0, hub_error: null, poll_interval_secs: null, grant_store: { state: 'ready', key_id: '0123456789abcdef', invalid: 1, unsigned: 1 } },
       { account: 'work', instance: 'work-instance-with-a-rather-long-name', instance_url: 'https://passwords.very-long-company-name-for-layout-tests.example.invalid:8443', auth: 'sso', status: 'unlocked', quick_unlock: null, last_sync: ago(7200), notifications: 'reconnecting', last_error: 'websocket: connection refused (os error 111) while talking to the notification hub of the server, retrying with backoff', last_revision_check: ago(140), sync_mode: 'polling', full_syncs: 3, item_refreshes: 17, server_errors: 5, hub_failures: 6, hub_error: 'websocket: HTTP error: 502 Bad Gateway', poll_interval_secs: 300, grant_store: { state: 'unavailable', invalid: 2, detail: 'this account cannot create the grant signing key item: its grants cannot be signed and are not served' } },
       { account: 'shared', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'locked', quick_unlock: { method: 'pin', available: true, needs_pin: false, expires_at: null }, last_sync: null, notifications: 'off', last_error: null },
       { account: 'old', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'sso', status: 'logged_out', quick_unlock: null, last_sync: null, notifications: 'off', last_error: null },
@@ -1334,6 +1337,16 @@ export class MockApi implements Api {
     accounts: [{ account: account ?? 'personal-account-with-long-id', key_id: '0123456789abcdef', resigned: 3, skipped: 0, previous_dropped: dropPrevious }],
     errors: [],
   });
+
+  grantsAdopt = async (_account: string | null, sel: AdoptSelection[] | null): Promise<GrantsAdoptReport> => {
+    const rows = [
+      { id: '3d0a6f0e-0000-4000-8000-000000000001', account: 'personal-account-with-long-id', agent: 'Claude', agent_auth: 'bearer', agent_id: '3d0a6f0e-0000-4000-8000-0000000000aa', agent_project: '/work/demo', agent_created: '2026-12-01T09:00:00Z', item: 'demo-login', fields: ['password', 'username'], command_pattern: 'make deploy *', expires_at: null, once: false, kind: 'secret', output_mode: 'masked', bindings: 'cwd=/work/demo', confirm_each_use: false, digest: '00'.repeat(32) },
+    ];
+    return sel === null ? { rows, adopted: 0, changed: [], errors: [] } : { rows, adopted: sel.length, changed: [], errors: [] };
+  };
+  grantsPurgeInvalid = async (_account: string | null): Promise<PurgedGrant[]> => [
+    { id: '3d0a6f0e-0000-4000-8000-000000000002', account: 'work', reason: 'signature does not match' },
+  ];
 
   statusReport = async (window: StatusWindow = '24h'): Promise<StatusReport> => statusReport(window, this.q.has('emptystatus'), this.heldConfig !== null);
   auditTail = async (_n: number): Promise<AuditEvent[]> => (this.q.has('remotelist') ? AUDIT.filter((_, i) => i < 12) : AUDIT.slice().reverse());

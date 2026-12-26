@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
+import { choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshHostPattern, sshSuInfo } from './pattern';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -146,5 +146,64 @@ describe('patternBlocked', () => {
     expect(patternBlocked(true, false, 'custom', 'ls /var/log/*.gz')).toBe(false);
     expect(patternBlocked(true, true, 'exact', '')).toBe(false);
     expect(patternBlocked(true, false, 'exact', '')).toBe(true);
+  });
+
+  it('handles ssh-su strings like the Rust matcher (mirrored vectors of sesa-core)', () => {
+    const m = commandPatternMatch;
+    const c =
+      'ssh-su -i SHA256:A -p 2222 deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 systemctl restart nginx';
+    expect(isSshCommandString('ssh-su web1 --su root id')).toBe(true);
+    const pat = sshHostPattern(c)!;
+    expect(pat).toBe(
+      'ssh-su -i SHA256:A -p 2222 deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 *',
+    );
+    expect(m(pat, c)).toBe(true);
+    const id = '0b0e7c64-0000-4000-8000-000000000001';
+    expect(m(pat, `ssh-su -i SHA256:A -p 2222 deploy@web1 --su root --su-password ${id} df -h`)).toBe(true);
+    expect(m(pat, `ssh-su -i SHA256:A -p 2222 deploy@web1 --su postgres --su-password ${id} df`)).toBe(false);
+    expect(m(pat, `ssh-su -i SHA256:A -p 2222 other@web1 --su root --su-password ${id} df`)).toBe(false);
+    expect(m(pat, 'ssh-su -i SHA256:A -p 2222 deploy@web1 --su root df')).toBe(false);
+    expect(m(pat, `ssh-su -i SHA256:A -p 2222 deploy@web10 --su root --su-password ${id} df`)).toBe(false);
+    expect(m('ssh-su web1 --su root *', 'ssh-su web1 --su rootx id')).toBe(false);
+    expect(m('ssh-su web1 --su root *', 'ssh-su web1 --su root id')).toBe(true);
+    expect(m('ssh-su web1 --su * id', 'ssh-su web1 --su root id')).toBe(true);
+    expect(m('ssh-su web1 --su * id', 'ssh-su web1 --su root id; reboot')).toBe(false);
+    expect(m('ssh-su web1 *', 'ssh-su web1 --su root id')).toBe(false);
+    expect(m('ssh-su web1 --su root *', 'ssh-su web1 id')).toBe(false);
+    expect(m('ssh-su web1 --su root *', 'ssh-su web2 --su root id')).toBe(false);
+    // ssh and ssh-su never cover each other
+    expect(m('ssh *', 'ssh-su web1 --su root id')).toBe(false);
+    expect(m('ssh web1 *', 'ssh-su web1 --su root id')).toBe(false);
+    expect(m('ssh-su *', 'ssh web1 id')).toBe(false);
+    expect(m('ssh-su web1 --su root *', 'ssh web1 --su root id')).toBe(false);
+    expect(m('ssh web1 --su root *', 'ssh-su web1 --su root id')).toBe(false);
+    expect(m('ssh-su *', c)).toBe(true);
+    expect(m('ssh-su *', 'ssh-su web1 --su root id')).toBe(true);
+    // malformed / glob in the kept part
+    expect(sshHostPattern('ssh-su web1 id')).toBeUndefined();
+    expect(sshHostPattern('ssh-su web1 --su root')).toBeUndefined();
+    expect(sshHostPattern('ssh-su web1 --su ro*t id')).toBeUndefined();
+    expect(sshHostPattern('ssh-su web1 --su root id')).toBe('ssh-su web1 --su root *');
+    // no first-word suggestion (it would cover every host and su user)
+    expect(patternSuggestions('ssh-su web1 --su root id').first).toBeUndefined();
+  });
+
+  it('shows ssh user, su user and command of an ssh-su string', () => {
+    expect(sshSuInfo('ssh-su -p 2222 deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 systemctl restart x')).toEqual({
+      sshUser: 'deploy',
+      host: 'web1',
+      suUser: 'root',
+      suPassword: true,
+      command: 'systemctl restart x',
+    });
+    expect(sshSuInfo('ssh-su web1 --su postgres psql -c x')).toEqual({
+      sshUser: null,
+      host: 'web1',
+      suUser: 'postgres',
+      suPassword: false,
+      command: 'psql -c x',
+    });
+    expect(sshSuInfo('ssh web1 --su root id')).toBeUndefined();
+    expect(sshSuInfo('ssh-su web1 id')).toBeUndefined();
   });
 });

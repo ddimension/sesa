@@ -563,6 +563,101 @@ pub struct GrantStoreReport {
     pub invalid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Grant rows without a signature (an upgrade on a second machine): not served until the
+    /// approver adopts them (`sesa grants adopt`).
+    #[serde(default)]
+    pub unsigned: u32,
+    /// Other items that carry the reserved key item name (planted or duplicated): ignored.
+    #[serde(default)]
+    pub unexpected_key_items: u32,
+    /// Grant rows whose signer account is no longer configured (purgeable, not tampering).
+    #[serde(default)]
+    pub signer_removed: u32,
+    /// Revocation entries not yet written to the vault: until they are, they are held only in
+    /// the unauthenticated local store (a restored old row could pass after tampering).
+    #[serde(default)]
+    pub pending_revocations: u32,
+}
+
+/// One grant row without a signature, listed for the approver to adopt (ADR 0039). Everything
+/// shown comes from the daemon's own data, resolved at listing time: the item name is read
+/// from the vault through the row's item reference (not taken from the row), the agent from
+/// the agents table. `digest` identifies exactly this content: the sign request must send it
+/// back and the daemon refuses a row that changed in between.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsignedGrant {
+    pub id: GrantId,
+    pub account: AccountId,
+    /// Agent display name from the agents table (or the id if the agent is unknown).
+    pub agent: String,
+    /// How the agent authenticates: `bearer`, `ed25519`, `oidc` or `unknown agent`.
+    #[serde(default)]
+    pub agent_auth: String,
+    /// Agent id, project and creation date from the agents table. The display name above is
+    /// not covered by any digest (it can be edited by anyone with write access to the
+    /// database), these identify the agent record that is.
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub agent_project: Option<String>,
+    #[serde(default)]
+    pub agent_created: Option<DateTime<Utc>>,
+    /// Item name as the vault reports it for the row's item reference; `(not resolvable)` if
+    /// the vault does not know the item (or is not reachable).
+    pub item: String,
+    /// Field names the grant maps (no values).
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub command_pattern: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub once: bool,
+    /// `secret`, `exec` or `verify`.
+    #[serde(default)]
+    pub kind: String,
+    /// `masked`, `exit_code_only`, ...
+    #[serde(default)]
+    pub output_mode: String,
+    /// Single-line summary of the bindings (`cwd=... host=...`); empty = none.
+    #[serde(default)]
+    pub bindings: String,
+    #[serde(default)]
+    pub confirm_each_use: bool,
+    /// Digest of the grant record and of the agent record (hex). Send it back to adopt.
+    #[serde(default)]
+    pub digest: String,
+}
+
+/// A row chosen for adoption: its id and the digest shown in the listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptSelection {
+    pub id: GrantId,
+    pub digest: String,
+}
+
+/// Answer of [`Request::GrantsAdopt`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantsAdoptReport {
+    /// The unsigned rows found (a listing request) or the rows that were adopted.
+    pub rows: Vec<UnsignedGrant>,
+    /// Rows signed by this request (0 for a listing).
+    #[serde(default)]
+    pub adopted: u64,
+    /// Rows that were not signed because they changed after the listing (digest mismatch) or
+    /// are no longer unsigned.
+    #[serde(default)]
+    pub changed: Vec<GrantId>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// One row removed by [`Request::GrantsPurgeInvalid`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgedGrant {
+    pub id: String,
+    pub account: String,
+    pub reason: String,
 }
 
 /// Outcome of a grant key rotation for one account.
@@ -2243,6 +2338,11 @@ pub enum Request {
     /// only to the announcing client. Answered with `ssh_exec_password`.
     SshExecPassword {
         id: String,
+        /// `ssh-su` (S1): the password of the SU user (the login item named by the string's
+        /// `--su-password` marker), once, for the client to type into su's prompt. Absent: the
+        /// ssh login password (`sshpass -e`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        su: bool,
     },
     /// Closes a one-shot agent early (it also ends with the connection and after its lifetime).
     SshExecAgentClose {
@@ -2269,6 +2369,10 @@ pub enum Request {
         /// `ssh_copy` (X4): bytes transferred, measured on the local side.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bytes: Option<u64>,
+        /// `ssh_su_exec` with secrets (S1b): what the client reports about the private remote
+        /// directory (`su_secrets=staged cleanup=ok|failed`); audited as reported text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// Facts of an announced execution's host, collected by sesa itself after the first
     /// successful connection (ADR 0038, X2): the raw output of the fixed read-only probe, or
@@ -2656,6 +2760,28 @@ pub enum Request {
         #[serde(default)]
         drop_previous: bool,
     },
+    /// Adopts unsigned grant rows (ADR 0039): rows of an upgraded store on a machine that did
+    /// not create the signing key. `rows = None` only lists the rows (agent and how it
+    /// authenticates, item name from the vault, fields, command pattern, output mode,
+    /// bindings, kind, expiry, each with a digest) for the approver to confirm; `rows =
+    /// Some(..)` signs exactly those rows if they are still unsigned **and** their digest
+    /// still equals the one listed (compared inside the signing transaction; a changed row is
+    /// refused and reported in `changed`). Approver only, needs the unlock right. Answered
+    /// with [`Response::GrantsAdopted`].
+    GrantsAdopt {
+        #[serde(default)]
+        account: Option<AccountId>,
+        #[serde(default)]
+        rows: Option<Vec<AdoptSelection>>,
+    },
+    /// Deletes grant rows that do not verify (tampered, unsigned, signed with an unknown key,
+    /// replayed, signer account removed) of `account` (all unlocked accounts if `None`).
+    /// Deleting needs no signature. Approver only, needs the unlock right. Answered with
+    /// [`Response::GrantsPurged`].
+    GrantsPurgeInvalid {
+        #[serde(default)]
+        account: Option<AccountId>,
+    },
     /// Hub mode: ends the ssh process of the gateway's tunnel so that it reconnects at once
     /// (ADR 0027). Answered with [`Response::Ok`].
     HubTunnelRestart {
@@ -2773,6 +2899,8 @@ impl Request {
             Self::SettingsGet => "settings_get",
             Self::ConfigDecide { .. } => "config_decide",
             Self::GrantsRekey { .. } => "grants_rekey",
+            Self::GrantsAdopt { .. } => "grants_adopt",
+            Self::GrantsPurgeInvalid { .. } => "grants_purge_invalid",
             Self::HubTunnelRestart { .. } => "hub_tunnel_restart",
             Self::Hub { .. } => "hub",
             Self::HubTargets => "hub_targets",
@@ -2856,6 +2984,9 @@ impl Request {
                 | Self::PlacementOptions { .. }
                 | Self::HostForget { .. }
                 | Self::HostRekey { .. }
+                | Self::GrantsRekey { .. }
+                | Self::GrantsAdopt { .. }
+                | Self::GrantsPurgeInvalid { .. }
         )
     }
 }
@@ -3109,6 +3240,14 @@ pub enum Response {
     ConfigPending {
         pending: Option<PendingConfigInfo>,
     },
+    /// Answer of [`Request::GrantsAdopt`].
+    GrantsAdopted {
+        report: GrantsAdoptReport,
+    },
+    /// Answer of [`Request::GrantsPurgeInvalid`].
+    GrantsPurged {
+        purged: Vec<PurgedGrant>,
+    },
     /// Answer of [`Request::GrantsRekey`].
     GrantsRekeyed {
         result: GrantsRekeyed,
@@ -3234,6 +3373,13 @@ pub enum Response {
         /// One-shot socket of sesa's askpass helper (`SSH_ASKPASS`, `PasswordDelivery::Askpass`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         askpass_socket: Option<PathBuf>,
+        /// `ssh-su`: the user the command runs as (S1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        su_user: Option<String>,
+        /// `ssh-su`: name of the vault login whose password goes into su's prompt; the approval
+        /// names it. `None`: su must not ask for a password.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        su_password_item: Option<String>,
     },
     /// Answer of `ssh_exec_password`.
     SshExecPassword {
@@ -3321,6 +3467,8 @@ impl Response {
             Self::ConfigPending { .. } => "config_pending",
             Self::Settings { .. } => "settings",
             Self::GrantsRekeyed { .. } => "grants_rekeyed",
+            Self::GrantsAdopted { .. } => "grants_adopted",
+            Self::GrantsPurged { .. } => "grants_purged",
             Self::HubTargets { .. } => "hub_targets",
             Self::SelfCheck { .. } => "self_check",
             Self::HubAttached { .. } => "hub_attached",

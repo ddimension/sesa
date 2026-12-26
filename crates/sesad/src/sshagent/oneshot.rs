@@ -86,7 +86,17 @@ type Decided = (
     bool,
     String,
     Option<String>,
+    // `ssh-su`: the login item of the su user (its password goes into su's prompt)
+    Option<Arc<PwLogin>>,
 );
+
+/// The `su` part of an `ssh-su` execution (ADR 0038, S1).
+struct SuInfo {
+    user: String,
+    password: Option<Arc<PwLogin>>,
+    /// The su password was handed to the client (once).
+    served: bool,
+}
 
 /// Arguments of `SshExecAgentOpen`.
 pub(crate) struct OpenArgs {
@@ -145,6 +155,8 @@ struct Entry {
     /// Passwords and codes handed out so far.
     pw_served: u32,
     otp_served: u32,
+    /// `ssh-su`: the user the command runs as and the login item of its password.
+    su: Option<SuInfo>,
 }
 
 /// An approved first contact whose inventory entry still has to be written.
@@ -254,7 +266,12 @@ impl SshState {
     }
 
     /// The line shown to the approver for an announced `ssh_exec` command.
-    pub(crate) fn exec_context(&self, agent: AgentId, command: Option<&str>) -> Option<String> {
+    pub(crate) fn exec_context(
+        &self,
+        agent: AgentId,
+        command: Option<&str>,
+        with_secrets: bool,
+    ) -> Option<String> {
         let command = command?;
         if !is_ssh_exec_command(command) {
             return None;
@@ -288,6 +305,32 @@ impl SshState {
                 "password: {} from the vault; {how}, only for this command",
                 clean(&p.name)
             ));
+        }
+        if let Some(su) = &e.su {
+            lines.push(format!("runs as {} via su (not sudo)", clean(&su.user)));
+            match &su.password {
+                Some(p) => lines.push(format!(
+                    "su password: {} from the vault; handed to the client, which types it into su's prompt once. Whoever controls the ssh account {}@{} (or the agent process) can learn this su password",
+                    clean(&p.name),
+                    clean(e.user.as_deref().unwrap_or("?")),
+                    clean(e.hostname.as_deref().unwrap_or("?"))
+                )),
+                None => lines.push(
+                    "su password: none in the vault; the command only works if su asks for none"
+                        .to_owned(),
+                ),
+            }
+            if with_secrets {
+                lines.push(if su.user == "root" {
+                    "secrets and files are delivered through a private remote directory of the ssh user (root reads it anyway); never through the su terminal".to_owned()
+                } else {
+                    format!(
+                        "secrets delivered to {} through a private remote directory (ACL, readable by the ssh user and {} only); never through the su terminal",
+                        clean(&su.user),
+                        clean(&su.user)
+                    )
+                });
+            }
         }
         // First contact: the daemon's own host line (scanned keys, user's known_hosts).
         if let Some(line) = e.host.as_ref().and_then(|h| h.line.as_deref()) {
@@ -586,7 +629,10 @@ impl Inner {
 
         // ---- the login: explicit key, or the daemon's choice (names the host: X3 clients)
         let mut login_hint: Option<String> = None;
-        let (vault, password, local_agent, command, final_user): Decided = match (name, explicit) {
+        let su_user: Option<String>;
+        let (vault, password, local_agent, command, final_user, su_pw): Decided = match (
+            name, explicit,
+        ) {
             (None, _) => {
                 // X1/X2 clients named neither host nor destination: no inventory, no first
                 // contact, no destination binding. Refused (S8); mixed-version setups must
@@ -598,16 +644,30 @@ impl Inner {
             (Some(n), k) => {
                 let Some(ann) = login::parse_announced(&command, n) else {
                     return bad(
-                        "the command must be `ssh [-p PORT] [user@]<host> <command>` or `scp-up|scp-down [-p PORT] [user@]<host>:<remote> <local>` (no options, no login markers)",
+                        "the command must be `ssh [-p PORT] [user@]<host> <command>`, `ssh-su [-p PORT] [user@]<host> --su <user> <command>` or `scp-up|scp-down [-p PORT] [user@]<host>:<remote> <local>` (no options, no login markers)",
                     );
                 };
+                su_user = ann.su_user.clone();
                 if let Some(k) = k {
                     let v = match self.ssh_exec_find_key(k).await {
                         Ok(v) => Arc::new(v),
                         Err(r) => return r,
                     };
-                    let c = login::build_command(&ann, Some(&v.fingerprint), None, None);
-                    (Some(v), None, false, c, ann.user.clone())
+                    let su_pw = match self
+                        .su_login(&ann, hostname.as_deref(), port.unwrap_or(22))
+                        .await
+                    {
+                        Ok(p) => p,
+                        Err(r) => return r,
+                    };
+                    let c = login::build_command_su(
+                        &ann,
+                        Some(&v.fingerprint),
+                        None,
+                        None,
+                        su_pw.as_ref().map(|p| p.item_id),
+                    );
+                    (Some(v), None, false, c, ann.user.clone(), su_pw)
                 } else {
                     let Some(h) = hostname.as_deref() else {
                         return bad("the resolved host name is missing");
@@ -693,11 +753,16 @@ impl Inner {
                         );
                     }
                     login_hint = choice.hint.clone();
-                    let c = login::build_command(
+                    let su_pw = match self.su_login(&ann, Some(h), p).await {
+                        Ok(p) => p,
+                        Err(r) => return r,
+                    };
+                    let c = login::build_command_su(
                         &ann,
                         choice.key.as_ref().map(|k| k.fingerprint.as_str()),
                         choice.password.as_ref().map(|p| p.item_id),
                         final_user.as_deref(),
+                        su_pw.as_ref().map(|p| p.item_id),
                     );
                     (
                         choice.key,
@@ -705,10 +770,24 @@ impl Inner {
                         choice.local_agent,
                         c,
                         final_user,
+                        su_pw,
                     )
                 }
             }
         };
+        // refuse before the user is asked: a su run whose password this client could not take
+        // cannot work (S1b review)
+        if su_user.is_some()
+            && su_pw.is_some()
+            && let Err(w) = self.su_client_gate(&conn.caller, conn.caller.pid)
+        {
+            return err(
+                ErrorCode::Forbidden,
+                format!(
+                    "sesa refuses ssh_su_exec: {w}. The sesa of the agent is not the installed one next to sesad (or the process is not the client of this call): restart the agent session after an upgrade, and use the `sesa` binary that is installed with sesad"
+                ),
+            );
+        }
         let user = final_user.or(user);
         let id = Uuid::new_v4();
         let dir = self
@@ -805,6 +884,11 @@ impl Inner {
             askpass_task: None,
             pw_served: 0,
             otp_served: 0,
+            su: su_user.clone().map(|user| SuInfo {
+                user,
+                password: su_pw.clone(),
+                served: false,
+            }),
         };
         if let Err(r) = self.exec_install(conn, id, entry, listener, askpass_listener) {
             cleanup(&files, &host);
@@ -825,6 +909,8 @@ impl Inner {
             user,
             password_item: password.as_ref().map(|p| p.name.clone()),
             askpass_socket,
+            su_user,
+            su_password_item: su_pw.as_ref().map(|p| p.name.clone()),
         }
     }
 
@@ -1011,6 +1097,7 @@ impl Inner {
             askpass_task: None,
             pw_served: 0,
             otp_served: 0,
+            su: None,
         };
         if let Err(r) = self.exec_install(conn, id, entry, listener, None) {
             if let Some(s) = &socket {
@@ -1039,6 +1126,8 @@ impl Inner {
             user: None,
             password_item: None,
             askpass_socket: None,
+            su_user: None,
+            su_password_item: None,
         }
     }
 
@@ -1172,6 +1261,7 @@ impl Inner {
         exit_code: i32,
         duration_ms: u64,
         bytes: Option<u64>,
+        note: Option<&str>,
     ) -> Response {
         let one_line = |s: &str| -> String {
             s.chars()
@@ -1202,25 +1292,44 @@ impl Inner {
                         e.user.clone(),
                         key,
                         e.host.clone().map(|h| (h, e.login_update())),
+                        e.su.as_ref().map(|s| (s.user.clone(), s.served)),
                     )
                 })
         });
         let (v_command, v_host, v_port, v_user, v_key) = match &verified {
-            Some((c, h, p, u, k, _)) => (c.as_str(), h.as_deref(), *p, u.as_deref(), k.as_str()),
+            Some((c, h, p, u, k, ..)) => (c.as_str(), h.as_deref(), *p, u.as_deref(), k.as_str()),
             None => (command, hostname, port, user, key),
         };
         let copy = matches!(
             login::Verb::of(v_command),
             Some(login::Verb::ScpUp | login::Verb::ScpDown)
         );
+        let su_run = matches!(login::Verb::of(v_command), Some(login::Verb::SshSu));
         let mut ev = self.ev(if copy {
             AuditKind::SshCopy
+        } else if su_run {
+            AuditKind::SshSuExec
         } else {
             AuditKind::SshExec
         });
         ev.agent_id = Some(agent_id);
         ev.caller = Some(caller.summary());
         let bytes = bytes.map_or(String::new(), |b| format!(" bytes={b}"));
+        let su_detail = match verified.as_ref().and_then(|v| v.6.as_ref()) {
+            Some((u, served)) => format!(
+                " su_user={} su_password={}",
+                one_line(u),
+                if *served { "served" } else { "none" }
+            ),
+            None => String::new(),
+        };
+        // what the client says about the su secrets directory (S1b): reported, bounded text
+        let note = note.map_or(String::new(), |n| {
+            format!(
+                " note={}",
+                one_line(&n.chars().take(200).collect::<String>())
+            )
+        });
         let reported = if verified.is_some()
             && (command != v_command || hostname != v_host || port != v_port || key != v_key)
         {
@@ -1234,7 +1343,7 @@ impl Inner {
             String::new()
         };
         ev.detail = Some(format!(
-            "event=done verified={} command={} hostname={} port={} user={} key={} exit={exit_code}{bytes} duration_ms={duration_ms}{reported}",
+            "event=done verified={} command={} hostname={} port={} user={} key={} exit={exit_code}{bytes}{su_detail}{note} duration_ms={duration_ms}{reported}",
             verified.is_some(),
             one_line(v_command),
             v_host.map_or("-".to_owned(), one_line),
@@ -1246,7 +1355,7 @@ impl Inner {
         // A verified run that reached the host (ssh itself reports failures with 255)
         // refreshes the inventory entry: last seen and the key that worked.
         if exit_code != 255
-            && let Some((.., Some((h, upd)))) = verified
+            && let Some((_, _, _, _, _, Some((h, upd)), _)) = verified
         {
             self.hosts_touch(&h, agent_id, upd).await;
         }
@@ -1571,6 +1680,173 @@ impl Inner {
                 } else {
                     "the login item has no password".to_owned()
                 })
+            }
+        }
+    }
+
+    /// Who may take the su password: the announcing client process itself (same pid as the
+    /// announcement, local, same user) while it runs the installed `sesa` binary (not writable
+    /// by others, no `LD_*` in its environment: the same checks as for the approver GUI). A
+    /// process that only holds an agent token (a script of the agent) fails these.
+    fn su_client_gate(
+        &self,
+        caller: &sesa_core::model::CallerContext,
+        client_pid: u32,
+    ) -> Result<(), &'static str> {
+        if caller.remote || caller.relay.is_some() {
+            return Err("not available through a relay");
+        }
+        if caller.pid != client_pid {
+            return Err("not the client process of the execution");
+        }
+        if let Some(p) = self.ssh.su_client.get() {
+            // an explicit client path is a test setup (`DaemonOptions::su_client_exe`): same
+            // executable file only (cargo sets `LD_LIBRARY_PATH` for its test processes and a
+            // test binary may live in a directory of another user)
+            use std::os::unix::fs::MetadataExt;
+            let same = std::fs::metadata(format!("/proc/{}/exe", caller.pid))
+                .ok()
+                .zip(std::fs::metadata(p).ok())
+                .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino());
+            return if same {
+                Ok(())
+            } else {
+                Err("the caller is not the installed sesa client")
+            };
+        }
+        let candidates: Vec<PathBuf> = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("sesa")))
+            .into_iter()
+            .collect();
+        crate::presence::classify_gui(caller.pid, self.own_uid, &candidates, false)
+            .map(|_| ())
+            .map_err(|_| "the caller is not the installed sesa client")
+    }
+
+    /// `SshExecPassword { su: true }`: the password of the su user of an approved `ssh-su`
+    /// execution, once, to the announcing client (it types it into su's prompt). Never logged;
+    /// the audit names the item id only.
+    ///
+    /// Only the announcing client PROCESS gets it, and only when that process runs the installed
+    /// `sesa` binary (`su_client_gate`): an agent that holds a token and talks to the daemon
+    /// itself is refused (ADR 0038, S1b review).
+    pub(crate) async fn ssh_exec_su_password(
+        &self,
+        agent_id: AgentId,
+        caller: &sesa_core::model::CallerContext,
+        id: &str,
+    ) -> Response {
+        let Ok(id) = id.parse::<Uuid>() else {
+            return bad("invalid id");
+        };
+        let audit = |outcome: &str, item: Option<Uuid>| {
+            let st = self.ssh.exec();
+            let Some(e) = st.entries.get(&id) else {
+                return;
+            };
+            let mut ev = self.ev(AuditKind::SshSuExec);
+            ev.agent_id = Some(e.agent_id);
+            ev.item =
+                e.su.as_ref()
+                    .and_then(|s| s.password.as_ref())
+                    .map(|p| p.name.clone());
+            ev.detail = Some(format!(
+                "event=su_password outcome={outcome} item={} hostname={} port={} user={} su_user={} command={}",
+                item.map_or("-".to_owned(), |i| i.to_string()),
+                e.hostname.as_deref().unwrap_or("-"),
+                e.port.map_or("-".to_owned(), |p| p.to_string()),
+                e.user.as_deref().unwrap_or("-"),
+                e.su.as_ref().map_or("-", |s| s.user.as_str()),
+                e.command
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect::<String>(),
+            ));
+            drop(st);
+            self.audit.record(ev);
+        };
+        let login = {
+            let mut st = self.ssh.exec();
+            let Some(e) = st.entries.get_mut(&id) else {
+                return err(ErrorCode::Forbidden, "sesa refuses: closed");
+            };
+            let why = if e.agent_id != agent_id || e.probe {
+                Some("not available")
+            } else if let Err(w) = self.su_client_gate(caller, e.client_pid) {
+                Some(w)
+            } else if !e
+                .approved_at
+                .is_some_and(|t| Instant::now().saturating_duration_since(t) < SIGN_WINDOW)
+            {
+                Some("the command is not approved")
+            } else {
+                match e.su.as_mut() {
+                    None => Some("not an ssh-su execution"),
+                    Some(su) if su.password.is_none() => Some("no su password login"),
+                    Some(su) if su.served => Some("the su password was handed out already"),
+                    Some(su) => {
+                        su.served = true;
+                        None
+                    }
+                }
+            };
+            if let Some(w) = why {
+                drop(st);
+                audit(&w.replace(' ', "_"), None);
+                return err(ErrorCode::Forbidden, format!("sesa refuses: {w}"));
+            }
+            e.su.as_ref().and_then(|s| s.password.clone())
+        };
+        let Some(login) = login else {
+            return err(ErrorCode::Forbidden, "sesa refuses: no su password login");
+        };
+        // the one-time release is spent only by a successful read: a locked account or a
+        // backend error leaves it for the retry
+        let unserve = || {
+            if let Some(su) = self
+                .ssh
+                .exec()
+                .entries
+                .get_mut(&id)
+                .and_then(|e| e.su.as_mut())
+            {
+                su.served = false;
+            }
+        };
+        if login.backend.status().await != BackendStatus::Unlocked {
+            unserve();
+            self.ssh_unlock_notice(&login.account, "ssh_su_exec needs the su password");
+            audit("locked", Some(login.item_id));
+            return err(
+                ErrorCode::Forbidden,
+                "the account is locked: unlock it in sesa and retry",
+            );
+        }
+        match login
+            .backend
+            .read_fields(login.item_id, &[FieldSelector::Password])
+            .await
+        {
+            Ok(v) => match v.into_iter().next() {
+                Some((_, s)) => {
+                    audit("served", Some(login.item_id));
+                    Response::SshExecPassword {
+                        password: sesa_ipc::proto::SecretValue::new(
+                            secrecy::ExposeSecret::expose_secret(&s),
+                        ),
+                    }
+                }
+                None => {
+                    unserve();
+                    audit("empty", Some(login.item_id));
+                    err(ErrorCode::Forbidden, "the su login item has no password")
+                }
+            },
+            Err(_) => {
+                unserve();
+                audit("unavailable", Some(login.item_id));
+                err(ErrorCode::Forbidden, "the su login item has no password")
             }
         }
     }

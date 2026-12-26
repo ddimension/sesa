@@ -122,6 +122,19 @@ if [ "$(basename "$0")" = scp ]; then
   exec cp -r "$(rem "$src")" "$to"
 fi
 for last; do :; done
+# `ssh_su_exec` runs `su` by absolute path: point the stub at its own su
+case "$last" in
+  *"/bin/su /usr/bin/su"*) last=$(printf '%s' "$last" | sed "s#/bin/su /usr/bin/su#$dir/su#");;
+esac
+# the stage script removes its directory when it ends; a failing removal is simulated with a
+# failing rm and a failing exit
+case "$last" in
+  *sesa-stage*)
+    if [ -e "$dir/clean-fail" ]; then
+      mkdir -p "$dir/failrm"; printf '#!/bin/sh\nexit 1\n' > "$dir/failrm/rm"; chmod +x "$dir/failrm/rm"
+      PATH="$dir/failrm:$PATH" sh -c "$last"; echo "clean: stub failure" >&2; exit 1
+    fi;;
+esac
 exec sh -c "$last"
 "##;
         let path = dir.join("ssh");
@@ -151,12 +164,51 @@ if d.startswith(b"OK\n"):
 sys.stderr.write(d[4:].decode())
 sys.exit(1)
 "#;
+        // a stand-in for `su` (S1): prompts `Password:` on stdout (the real one uses the tty),
+        // reads one line, compares it with $dir/su-pw (no file: no prompt, like su from root)
+        let su = r##"#!/bin/sh
+dir="$(dirname "$0")"
+printf '%s
+' "$@" > "$dir/su-argv"
+[ "$1" = - ] && shift
+shift
+if [ -f "$dir/su-pw" ]; then
+  printf 'Password: '
+  IFS= read -r pw
+  printf '%s' "$pw" > "$dir/su-received"
+  if [ -f "$dir/su-retry" ]; then
+    printf '
+Password: '
+    IFS= read -r pw2
+    exit 1
+  fi
+  [ "$pw" = "$(cat "$dir/su-pw")" ] || { printf '
+'; echo "su: Authentication failure" >&2; exit 1; }
+fi
+[ "$1" = -c ] && shift
+exec sh -c "$1"
+"##;
+        // a stand-in for `setfacl` (S1b): records its arguments, fails when asked to
+        let acl = r##"#!/bin/sh
+dir="$(dirname "$0")"
+printf '%s\n' "$*" >> "$dir/setfacl-log"
+[ -e "$dir/setfacl-fail" ] && { echo "setfacl: Operation not supported" >&2; exit 1; }
+exit 0
+"##;
+        let ap = dir.join("setfacl");
+        std::fs::write(&ap, acl).unwrap();
+        std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sp = dir.join("su");
+        std::fs::write(&sp, su).unwrap();
+        std::fs::set_permissions(&sp, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hp = dir.join("askpass-helper");
         std::fs::write(&hp, helper).unwrap();
         std::fs::set_permissions(&hp, std::fs::Permissions::from_mode(0o755)).unwrap();
         let old = std::env::var("PATH").unwrap_or_default();
         // SAFETY: set once, before any test spawns a child; tests of this file share it.
         unsafe { std::env::set_var("PATH", format!("{}:{old}", dir.display())) };
+        // su runs take ssh/sshpass from root-owned directories only (debug builds: this dir)
+        unsafe { std::env::set_var("SESA_TEST_TRUSTED_DIRS", dir.display().to_string()) };
         dir
     })
 }
@@ -178,6 +230,10 @@ async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
         "ask-passphrase",
         "sshpass-argv",
         "scp-fail",
+        "su-pw",
+        "su-retry",
+        "su-received",
+        "su-argv",
     ] {
         let _ = std::fs::remove_file(stub().join(f));
     }
@@ -227,6 +283,14 @@ struct H {
 
 impl H {
     async fn start(factory: Arc<MockFactory>) -> Self {
+        Self::start_with_su_client(factory, std::env::current_exe().ok()).await
+    }
+
+    /// `su_client`: the executable that may take the su password (the test binary by default).
+    async fn start_with_su_client(
+        factory: Arc<MockFactory>,
+        su_client: Option<std::path::PathBuf>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.toml");
         std::fs::write(&cfg_path, CONFIG).unwrap();
@@ -241,6 +305,7 @@ impl H {
         opts.pairing_min_interval = Duration::ZERO;
         opts.login_timeout = Duration::from_secs(5);
         opts.session_source = None;
+        opts.su_client_exe = su_client;
         Self {
             daemon: Daemon::start(opts).await.unwrap(),
             _dir: dir,
@@ -2246,4 +2311,774 @@ async fn files_of_ssh_exec_travel_in_the_same_connection_and_are_removed() {
     assert!(matches!(r, Err(sesa_client::exec::ExecError::Usage(m)) if m.contains("target")));
     let _ = std::fs::remove_file(&rec);
     let _ = std::fs::remove_file(format!("{}.copy", rec.display()));
+}
+
+// ---------------------------------------------------------------- ssh + su (S1)
+
+const SU_PW: &str = "dummy-su-pw-one";
+
+fn su_spec() -> ExecSpec {
+    spec_plain()
+}
+
+async fn spawn_su(
+    agent: &Client,
+    spec: ExecSpec,
+    su_user: &str,
+    cmd: &str,
+) -> tokio::task::JoinHandle<Result<ExecResult, sesa_client::exec::ExecError>> {
+    let a = agent.clone();
+    let (u, c) = (su_user.to_owned(), cmd.to_owned());
+    tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(&a, spec, target("web1", None), u, c).await
+    })
+}
+
+#[tokio::test]
+async fn ssh_su_types_the_su_password_once_and_the_approval_names_the_su_user() {
+    stub();
+    let _serial = serial().await;
+    std::fs::write(stub().join("su-pw"), SU_PW).unwrap();
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(
+        &f,
+        "web1 postgres",
+        "postgres",
+        SU_PW,
+        "ssh://web1.example.org",
+    );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-1").await;
+    let t = spawn_su(
+        &agent,
+        su_spec(),
+        "postgres",
+        "echo hello; id -un >/dev/null",
+    )
+    .await;
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::CaptureCommand {
+        command, context, ..
+    } = &p.kind
+    else {
+        panic!("{:?}", p.kind)
+    };
+    // the daemon puts the su password login into the string; the su user's login is NOT taken
+    // for the ssh login (the ssh login stays the local agent)
+    assert!(
+        command.starts_with("ssh-su web1 --su postgres --su-password ")
+            && command.ends_with(" echo hello; id -un >/dev/null"),
+        "{command}"
+    );
+    let c = context.as_deref().unwrap();
+    assert!(c.contains("runs as postgres via su"), "{c}");
+    assert!(
+        c.contains("su password: web1 postgres from the vault"),
+        "{c}"
+    );
+    assert!(c.contains("local ssh-agent"), "{c}");
+    assert!(
+        !c.contains("password: web1 postgres from the vault; handed to ssh"),
+        "{c}"
+    );
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 0);
+    // prompt and marker are gone, only the command's output is left
+    assert_eq!(o.stdout, "hello\n");
+    assert!(!o.stdout.contains("Password") && !o.stdout.contains("SESA-SU"));
+    // su got the password exactly once on its input
+    assert_eq!(
+        std::fs::read_to_string(stub().join("su-received")).unwrap(),
+        SU_PW
+    );
+    // ssh ran with a remote terminal; the password is nowhere in argv, environment or output
+    let r = &runs()[0];
+    assert_eq!(r[0], "-tt");
+    assert!(!r.join("\n").contains(SU_PW));
+    let argv = std::fs::read_to_string(stub().join("su-argv")).unwrap();
+    assert!(!argv.contains(SU_PW));
+    assert!(!run_file(".envnames").unwrap().contains("SU_PW"));
+    assert!(!format!("{o:?}").contains(SU_PW));
+    let last = r
+        .iter()
+        .find(|w| w.starts_with("/bin/sh -c "))
+        .expect("su command");
+    // su is run by absolute path (never a PATH lookup of the ssh account), as the target user
+    assert!(
+        last.contains("/bin/su /usr/bin/su") || last.contains("stub"),
+        "{last}"
+    );
+    assert!(last.contains(" sesa-su postgres "), "{last}");
+    // audit: kind ssh_su_exec with both users and the item, never the value
+    let ev = h.daemon.audit_tail(1000);
+    let all = serde_json::to_string(&ev).unwrap();
+    assert!(!all.contains(SU_PW));
+    let d = ev
+        .iter()
+        .find(|e| {
+            e.kind == sesa_core::model::AuditKind::SshSuExec
+                && e.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("event=done"))
+        })
+        .and_then(|e| e.detail.clone())
+        .expect("ssh_su_exec audit");
+    assert!(
+        d.contains("su_user=postgres") && d.contains("su_password=served") && d.contains("exit=0"),
+        "{d}"
+    );
+    assert!(ev.iter().any(|e| e.detail.as_deref().is_some_and(|d| {
+        d.contains("event=su_password outcome=served") && d.contains("su_user=postgres")
+    })));
+    // the su password is not a plain ssh_exec event
+    assert!(!ev.iter().any(|e| {
+        e.kind == sesa_core::model::AuditKind::SshExec
+            && e.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("event=done"))
+    }));
+}
+
+#[tokio::test]
+async fn ssh_su_without_a_password_item_runs_when_su_asks_for_none_and_fails_clearly_otherwise() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-2").await;
+    // su asks for nothing (su from root, pam_wheel trust): works without an item
+    let t = spawn_su(&agent, su_spec(), "root", "echo as-root").await;
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::CaptureCommand {
+        command, context, ..
+    } = &p.kind
+    else {
+        panic!()
+    };
+    assert_eq!(command, "ssh-su web1 --su root echo as-root");
+    assert!(
+        context
+            .as_deref()
+            .unwrap()
+            .contains("su password: none in the vault")
+    );
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!((o.exit_code, o.stdout.as_str()), (0, "as-root\n"));
+    // su asks for a password but there is no item: a clear error, nothing typed
+    std::fs::write(stub().join("su-pw"), SU_PW).unwrap();
+    let t = spawn_su(&agent, su_spec(), "root", "echo as-root").await;
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let e = t.await.unwrap().unwrap_err().to_string();
+    assert!(
+        e.contains("su asked for a password") && e.contains("`root`"),
+        "{e}"
+    );
+    assert!(
+        std::fs::read_to_string(stub().join("su-received")).map_or(true, |s| s.is_empty()),
+        "nothing was typed"
+    );
+}
+
+#[tokio::test]
+async fn ssh_su_with_a_wrong_password_reports_su_failure_and_never_retries() {
+    stub();
+    let _serial = serial().await;
+    std::fs::write(stub().join("su-pw"), "something-else").unwrap();
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "web1 root su", "root", SU_PW, "ssh://web1.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-3").await;
+    // su fails on its own: exit code and its message come back, the output stays clean
+    let t = spawn_su(&agent, su_spec(), "root", "echo never").await;
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 1);
+    assert!(o.stderr.contains("Authentication failure"), "{o:?}");
+    assert!(!o.stdout.contains("never") && !format!("{o:?}").contains(SU_PW));
+    // su asks again: the run is stopped, the password is typed once only
+    std::fs::write(stub().join("su-retry"), "").unwrap();
+    let t = spawn_su(&agent, su_spec(), "root", "echo never").await;
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let e = t.await.unwrap().unwrap_err().to_string();
+    assert!(
+        e.contains("did not accept the password") && !e.contains(SU_PW),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn the_su_password_is_released_once_to_the_owner_after_the_approval_only() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "web1 root su", "root", SU_PW, "ssh://web1.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-4").await;
+    let other = h.agent(&approver, "su-5").await;
+    let open = |c: &Client| {
+        let c = c.clone();
+        async move {
+            c.ssh_exec_open(sesa_client::SshExecOpenParams {
+                key: None,
+                command: "ssh-su web1 --su root id".into(),
+                hostname: Some("web1.example.org".into()),
+                port: Some(22),
+                user: Some("root".into()),
+                name: Some("web1".into()),
+                wait: true,
+                local_agent: true,
+                delivery: None,
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let sesa_client::SshExecOpen::Open(a) = open(&agent).await else {
+        panic!()
+    };
+    assert_eq!(a.su_user.as_deref(), Some("root"));
+    assert_eq!(a.su_password_item.as_deref(), Some("web1 root su"));
+    // not approved yet
+    assert!(agent.ssh_exec_su_password(a.id.clone()).await.is_err());
+    let approved = a.command.clone().unwrap();
+    let a2 = agent.clone();
+    let c2 = approved.clone();
+    let t = tokio::spawn(async move {
+        a2.capture_command_blocking(c2, None, Vec::new(), "r".into())
+            .await
+    });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    t.await.unwrap().unwrap();
+    // another agent never gets it
+    assert!(other.ssh_exec_su_password(a.id.clone()).await.is_err());
+    // the owner gets it once
+    let pw = agent.ssh_exec_su_password(a.id.clone()).await.unwrap();
+    assert_eq!(pw.expose(), SU_PW);
+    assert!(agent.ssh_exec_su_password(a.id.clone()).await.is_err());
+    // the ssh password path is separate and has no su password for it
+    assert!(agent.ssh_exec_password(a.id.clone()).await.is_err());
+}
+
+/// Route a of the S1 review: an agent process that holds a token and talks to the daemon itself
+/// (it is not the installed `sesa` client) never gets the su password, also not after the
+/// approval and not as the announcing agent.
+#[tokio::test]
+async fn the_su_password_is_only_released_to_the_installed_sesa_client() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    // the daemon trusts another executable than this (the agent's) process
+    let h = H::start_with_su_client(f.clone(), Some("/bin/sh".into())).await;
+    add_login(&f, "web1 root su", "root", SU_PW, "ssh://web1.example.org");
+    let approver = h.approver().await;
+    let agent = h.agent(&approver, "su-gate").await;
+    // S1b review: refused at the announcement, before the user is asked, naming the remedy
+    let e = agent
+        .ssh_exec_open(sesa_client::SshExecOpenParams {
+            key: None,
+            command: "ssh-su web1 --su root id".into(),
+            hostname: Some("web1.example.org".into()),
+            port: Some(22),
+            user: Some("root".into()),
+            name: Some("web1".into()),
+            wait: true,
+            local_agent: true,
+            delivery: None,
+        })
+        .await
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("not the installed sesa client") && e.contains("restart the agent session"),
+        "{e}"
+    );
+    let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
+    assert!(!audit.contains(SU_PW));
+}
+
+/// S1b review: a locked account or a backend error does not burn the one-time release.
+#[tokio::test]
+async fn a_failed_su_password_read_does_not_spend_the_one_time_release() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "web1 root su", "root", SU_PW, "ssh://web1.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-retry").await;
+    let sesa_client::SshExecOpen::Open(a) = agent
+        .ssh_exec_open(sesa_client::SshExecOpenParams {
+            key: None,
+            command: "ssh-su web1 --su root id".into(),
+            hostname: Some("web1.example.org".into()),
+            port: Some(22),
+            user: Some("root".into()),
+            name: Some("web1".into()),
+            wait: true,
+            local_agent: true,
+            delivery: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let approved = a.command.clone().unwrap();
+    let a2 = agent.clone();
+    let t = tokio::spawn(async move {
+        a2.capture_command_blocking(approved, None, Vec::new(), "r".into())
+            .await
+    });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    t.await.unwrap().unwrap();
+    f.backend(&AccountId::new("alice"))
+        .expect("backend")
+        .fail_next(sesa_backend::BackendError::NotFound);
+    assert!(agent.ssh_exec_su_password(a.id.clone()).await.is_err());
+    let pw = agent.ssh_exec_su_password(a.id.clone()).await.unwrap();
+    assert_eq!(pw.expose(), SU_PW);
+    assert!(agent.ssh_exec_su_password(a.id.clone()).await.is_err());
+}
+
+#[tokio::test]
+async fn ssh_su_grants_cover_one_host_and_su_user_and_never_cross_ssh() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-6").await;
+    let t = spawn_su(&agent, su_spec(), "root", "echo one").await;
+    // "this host": ssh-su web1 --su root *
+    let p = approve_next(
+        &approver,
+        &mut events,
+        GrantDuration::For(3600),
+        Some("ssh-su web1 --su root *"),
+    )
+    .await;
+    let PendingKind::CaptureCommand { command, .. } = &p.kind else {
+        panic!()
+    };
+    assert_eq!(command, "ssh-su web1 --su root echo one");
+    assert!(matches!(t.await.unwrap().unwrap(), ExecResult::Ran(_)));
+    // covered: another command, same host and su user
+    let ExecResult::Ran(o) = sesa_client::ssh_exec::ssh_su_exec(
+        &agent,
+        su_spec(),
+        target("web1", None),
+        "root".into(),
+        "echo two".into(),
+    )
+    .await
+    .unwrap() else {
+        panic!("not covered")
+    };
+    assert_eq!(o.stdout, "two\n");
+    // not covered: another su user, another host, and plain ssh_exec of the same text
+    for (host, su, cmd) in [
+        ("web1", "postgres", "echo two"),
+        ("web2", "root", "echo two"),
+    ] {
+        let mut s = su_spec();
+        s.wait = false;
+        let r = sesa_client::ssh_exec::ssh_su_exec(
+            &agent,
+            s,
+            target(host, None),
+            su.into(),
+            cmd.into(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(r, ExecResult::Pending { .. }),
+            "{host} {su}: {r:?}"
+        );
+    }
+    let mut s = spec_plain();
+    s.wait = false;
+    let r = ssh_exec(&agent, s, target("web1", None), "echo two".into())
+        .await
+        .unwrap();
+    assert!(matches!(r, ExecResult::Pending { .. }), "{r:?}");
+}
+
+#[tokio::test]
+async fn ssh_exec_refuses_su_and_sudo_and_ssh_su_takes_no_pty() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let agent = h.agent(&approver, "su-7").await;
+    for cmd in [
+        "sudo systemctl restart x",
+        "su - root -c id",
+        "cd /x && sudo ls",
+        "sh -c 'sudo id'",
+    ] {
+        let e = ssh_exec(&agent, spec_plain(), target("web1", None), cmd.into())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ssh_su_exec"), "{cmd}: {e}");
+    }
+    assert!(runs().is_empty(), "ssh was not run");
+    // names that merely contain su are fine
+    for ok in [
+        "grep su /etc/passwd",
+        "systemctl status sudo",
+        "echo pseudo",
+    ] {
+        assert!(
+            sesa_client::ssh_exec::remote_privilege_switch(ok).is_none(),
+            "{ok}"
+        );
+    }
+    // ssh_su_exec: no pty, no capture, bad user names
+    let mut pty = spec_plain();
+    pty.pty = true;
+    let e = sesa_client::ssh_exec::ssh_su_exec(
+        &agent,
+        pty,
+        target("web1", None),
+        "root".into(),
+        "id".into(),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("capture or --pty"), "{e}");
+    for bad in ["", "-x", "a b", "a;b"] {
+        let e = sesa_client::ssh_exec::ssh_su_exec(
+            &agent,
+            spec_plain(),
+            target("web1", None),
+            bad.into(),
+            "id".into(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("invalid su_user"), "{bad:?}: {e}");
+    }
+    assert!(runs().is_empty());
+}
+
+// ---------------------------------------------------------------- ssh + su with secrets (S1b)
+
+fn su_secret_spec_with_file(tpl: &std::path::Path) -> ExecSpec {
+    let mut spec = spec_secret();
+    spec.render = vec![sesa_render::RenderSpec {
+        template: tpl.to_path_buf(),
+        target: None,
+    }];
+    spec
+}
+
+fn su_reset() {
+    clear_runs();
+    for f in [
+        "setfacl-log",
+        "setfacl-fail",
+        "clean-fail",
+        "su-pw",
+        "su-received",
+    ] {
+        let _ = std::fs::remove_file(stub().join(f));
+    }
+}
+
+#[tokio::test]
+async fn ssh_su_secrets_and_files_travel_in_a_private_directory_and_never_through_the_pty() {
+    stub();
+    let _serial = serial().await;
+    su_reset();
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-s1").await;
+    let tmp = tempfile::tempdir().unwrap();
+    let tpl = tmp.path().join("app.conf");
+    std::fs::write(&tpl, "db_password={{ DB_PASS }}\nmode=prod\n").unwrap();
+    let rec = stub().join("su-recorded");
+    let cmd = format!(
+        "echo \"$SESA_FILES\" > {rec}; cp {{{{file:app.conf}}}} {rec}.copy; stat -c %a {{{{file:app.conf}}}}; echo \"pw=$DB_PASS\"; env | grep -c '^DB_PASS='",
+        rec = rec.display()
+    );
+    let a = agent.clone();
+    let (spec, c2) = (su_secret_spec_with_file(&tpl), cmd.clone());
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(&a, spec, target("web1", None), "postgres".into(), c2)
+            .await
+    });
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::Access {
+        command, context, ..
+    } = &p.kind
+    else {
+        panic!("{:?}", p.kind)
+    };
+    assert_eq!(
+        command.as_deref(),
+        Some(format!("ssh-su web1 --su postgres {cmd}").as_str())
+    );
+    let c = context.as_deref().unwrap();
+    assert!(
+        c.contains("secrets delivered to postgres through a private remote directory (ACL"),
+        "{c}"
+    );
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 0, "{}{}", o.stdout, o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines[0], "600", "{}", o.stdout);
+    // the value reached the command (env var) but is masked in the output
+    assert!(
+        lines[1].starts_with("pw=") && lines[1].contains("<concealed by sesa>"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[2], "1");
+    assert!(!o.stdout.contains(secrets::PASSWORD) && !o.stderr.contains(secrets::PASSWORD));
+    assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    // the rendered file arrived with the real value
+    let copy = std::fs::read_to_string(format!("{}.copy", rec.display())).unwrap();
+    assert_eq!(
+        copy,
+        format!("db_password={}\nmode=prod\n", secrets::PASSWORD)
+    );
+    // the private remote directory is gone
+    let dir = std::fs::read_to_string(&rec).unwrap();
+    assert!(!std::path::Path::new(dir.trim()).exists(), "{dir}");
+    // two ssh calls: the stage without a pty, the su run with one; no value in any
+    // argv, none in a local environment, none on the su terminal
+    let rs = runs();
+    let stage = rs
+        .iter()
+        .find(|r| r.iter().any(|w| w.contains("sesa-stage")))
+        .expect("stage run");
+    let su = rs
+        .iter()
+        .find(|r| r.iter().any(|w| w.contains(" sesa-su postgres ")))
+        .expect("su run");
+    // two logins: the stage connection stays open for the run and removes the directory
+    // itself, there is no third call
+    let probes = rs
+        .iter()
+        .filter(|r| r.iter().any(|w| w.starts_with("uname -srm")))
+        .count();
+    assert_eq!(rs.len() - probes, 2, "{rs:?}");
+    assert_eq!(stage[0], "-T");
+    assert!(stage.iter().any(|w| w == "ServerAliveInterval=30"));
+    assert_eq!(su[0], "-tt");
+    for r in &rs {
+        assert!(
+            !r.join("\n").contains(secrets::PASSWORD),
+            "value leaked into argv"
+        );
+        assert!(r.iter().any(|l| l == "ENV_HAS_DB_PASS=0"));
+    }
+    assert!(
+        su.iter().any(|w| w.contains(".sesa-env")),
+        "env file is sourced inside su"
+    );
+    assert!(!su.join("\n").contains("db_password"));
+    let argv = std::fs::read_to_string(stub().join("su-argv")).unwrap();
+    assert!(!argv.contains(secrets::PASSWORD));
+    assert!(
+        !stub().join("su-received").exists(),
+        "nothing was typed into su"
+    );
+    // the ACL names the su user for the directory and each file, nobody else
+    let acl = std::fs::read_to_string(stub().join("setfacl-log")).unwrap();
+    let l: Vec<&str> = acl.lines().collect();
+    assert_eq!(l.len(), 4, "{acl}");
+    assert!(l[0].starts_with("-b /"), "{acl}");
+    assert!(l[1].starts_with("-m u:postgres:rx /"), "{acl}");
+    assert!(
+        l[2..].iter().all(|x| x.starts_with("-m u:postgres:r /")),
+        "{acl}"
+    );
+    // audit: reported note, never the value
+    let ev = h.daemon.audit_tail(1000);
+    let all = serde_json::to_string(&ev).unwrap();
+    assert!(!all.contains(secrets::PASSWORD));
+    assert!(ev.iter().any(|e| {
+        e.kind == sesa_core::model::AuditKind::SshSuExec
+            && e.detail.as_deref().is_some_and(|d| {
+                d.contains("event=done") && d.contains("note=su_secrets=staged cleanup=ok")
+            })
+    }));
+    for f in ["", ".copy"] {
+        let _ = std::fs::remove_file(format!("{}{f}", rec.display()));
+    }
+}
+
+#[tokio::test]
+async fn ssh_su_secrets_for_a_non_root_user_are_refused_when_the_acl_cannot_be_set() {
+    stub();
+    let _serial = serial().await;
+    su_reset();
+    std::fs::write(stub().join("setfacl-fail"), "").unwrap();
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-s2").await;
+    let a = agent.clone();
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(
+            &a,
+            spec_secret(),
+            target("web1", None),
+            "postgres".into(),
+            "echo ran > /tmp/sesa-never-ran-su-s2".into(),
+        )
+        .await
+    });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let e = t.await.unwrap().unwrap_err().to_string();
+    assert!(
+        e.contains("cannot deliver the secrets") && e.contains("setfacl failed"),
+        "{e}"
+    );
+    // no su run happened; chmod o+r style fallbacks do not exist
+    assert!(runs().iter().all(|r| r[0] != "-tt"), "{:?}", runs());
+    assert!(!std::path::Path::new("/tmp/sesa-never-ran-su-s2").exists());
+    // root needs no ACL at all: the same failing setfacl does not matter
+    let a = agent.clone();
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(
+            &a,
+            spec_secret(),
+            target("web1", None),
+            "root".into(),
+            "echo \"v=$DB_PASS\"".into(),
+        )
+        .await
+    });
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::Access { context, .. } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
+    assert!(
+        context
+            .as_deref()
+            .unwrap()
+            .contains("private remote directory of the ssh user (root reads it anyway)"),
+        "{context:?}"
+    );
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 0, "{}", o.stderr);
+    assert!(o.stdout.contains("v=<concealed by sesa>"), "{}", o.stdout);
+    assert!(
+        !stub().join("setfacl-log").exists()
+            || std::fs::read_to_string(stub().join("setfacl-log"))
+                .unwrap()
+                .lines()
+                .count()
+                == 1
+    );
+    su_reset();
+}
+
+#[tokio::test]
+async fn ssh_su_secret_directory_is_removed_after_failure_and_timeout_and_a_failed_cleanup_is_reported()
+ {
+    stub();
+    let _serial = serial().await;
+    su_reset();
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-s3").await;
+    let rec = stub().join("su-dir-rec");
+    // 1. the command fails: exit code passes through, the directory is removed
+    let a = agent.clone();
+    let c = format!("echo \"$SESA_FILES\" > {}; exit 3", rec.display());
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(
+            &a,
+            spec_secret(),
+            target("web1", None),
+            "root".into(),
+            c,
+        )
+        .await
+    });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 3);
+    let dir = std::fs::read_to_string(&rec).unwrap();
+    assert!(!std::path::Path::new(dir.trim()).exists(), "{dir}");
+    // 2. timeout: the run is killed, the directory still removed
+    let a = agent.clone();
+    let c = format!("echo \"$SESA_FILES\" > {}; sleep 30", rec.display());
+    let mut spec = spec_secret();
+    spec.timeout = Some(Duration::from_secs(1));
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(&a, spec, target("web1", None), "root".into(), c).await
+    });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert!(o.timed_out);
+    let dir = std::fs::read_to_string(&rec).unwrap();
+    assert!(!std::path::Path::new(dir.trim()).exists(), "{dir}");
+    // 3. the cleanup call fails: warning in the result, reported in the audit; the stub left
+    // the directory (removed here)
+    std::fs::write(stub().join("clean-fail"), "").unwrap();
+    let a = agent.clone();
+    let c = format!("echo \"$SESA_FILES\" > {}", rec.display());
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(
+            &a,
+            spec_secret(),
+            target("web1", None),
+            "root".into(),
+            c,
+        )
+        .await
+    });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 0);
+    assert!(
+        o.warnings
+            .iter()
+            .any(|w| w.contains("could not be removed") && w.contains("stub failure")),
+        "{:?}",
+        o.warnings
+    );
+    let dir = std::fs::read_to_string(&rec).unwrap();
+    assert!(std::path::Path::new(dir.trim()).exists());
+    let _ = std::fs::remove_dir_all(dir.trim());
+    let ev = h.daemon.audit_tail(1000);
+    assert!(ev.iter().any(|e| e.detail.as_deref().is_some_and(|d| {
+        d.contains("event=done") && d.contains("note=su_secrets=staged cleanup=failed")
+    })));
+    let _ = std::fs::remove_file(&rec);
+    su_reset();
 }

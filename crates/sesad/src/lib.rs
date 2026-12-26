@@ -129,6 +129,9 @@ pub struct DaemonOptions {
     /// Where the daemon reads `<pid>/cgroup` to find the container of a caller (default
     /// `/proc`; tests point it at a directory with fake entries).
     pub container_proc_root: PathBuf,
+    /// The executable that may take the su password of an `ssh-su` execution (ADR 0038, S1b).
+    /// `None`: the `sesa` binary next to the running daemon. Tests point it at the test binary.
+    pub su_client_exe: Option<PathBuf>,
 }
 
 impl DaemonOptions {
@@ -157,6 +160,7 @@ impl DaemonOptions {
             hub_mode: false,
             hub: hub::HubTunables::default(),
             container_proc_root: PathBuf::from("/proc"),
+            su_client_exe: None,
         }
     }
 }
@@ -275,6 +279,9 @@ impl Inner {
                 "[review.llm] endpoint is plain http to a host that is not loopback: request metadata (reason, command, item names) crosses the network unencrypted; use https or a local endpoint"
             );
         }
+        inner
+            .store
+            .set_known_accounts(cfg.accounts.iter().map(|a| a.id.as_str()));
         inner.store.set_exec_account(
             cfg.accounts
                 .iter()
@@ -338,7 +345,7 @@ pub struct Daemon {
 
 impl Daemon {
     /// Prepares the state directory, opens stores, builds the accounts and starts serving.
-    pub async fn start(opts: DaemonOptions) -> Result<Self> {
+    pub async fn start(mut opts: DaemonOptions) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(&opts.state_dir)?;
         std::fs::set_permissions(&opts.state_dir, std::fs::Permissions::from_mode(0o700))?;
@@ -407,6 +414,9 @@ impl Daemon {
             containers: container::Containers::new(opts.container_proc_root),
             llm: review::llm::LlmState::default(),
         });
+        if let Some(p) = opts.su_client_exe.take() {
+            let _ = inner.ssh.su_client.set(p);
+        }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks = vec![tokio::spawn(transport::serve(
             inner.clone(),
@@ -418,6 +428,15 @@ impl Daemon {
             opts.session_source,
         )));
         tasks.push(tokio::spawn(gui_launch::run(inner.clone())));
+        // Writes the revocation list to the vault right after a revoke or narrowing (the
+        // sweeper is the fallback, with backoff).
+        let me = inner.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                me.grantkeys.flush_wake.notified().await;
+                me.flush_all_revocations().await;
+            }
+        }));
         let me = inner.clone();
         tasks.push(tokio::spawn(async move {
             let mut sweep = tokio::time::interval(Duration::from_secs(30));
@@ -506,6 +525,24 @@ impl Daemon {
         let id = sesa_core::ids::AccountId::new(account.to_owned());
         self.inner.grant_keys_drop(&id);
         self.inner.grant_keys_open(&id).await;
+    }
+
+    /// Forgets the loaded grant keys of an account as a lock does (tests).
+    pub fn drop_grant_keys(&self, account: &str) {
+        let id = sesa_core::ids::AccountId::new(account.to_owned());
+        self.inner.grant_keys_drop(&id);
+    }
+
+    /// Runs the unlock hook of the grant keys without dropping loaded keys first (tests: the
+    /// sweeper may have loaded them before the hook ran).
+    pub async fn open_grant_keys(&self, account: &str) {
+        let id = sesa_core::ids::AccountId::new(account.to_owned());
+        self.inner.grant_keys_open(&id).await;
+    }
+
+    /// Waits until the background cleanup of the old grant mirror (ADR 0039) is finished.
+    pub async fn wait_for_grant_cleanup(&self) {
+        self.inner.wait_for_cleanup().await;
     }
 
     /// Runs one maintenance pass now (normally every 30 s).

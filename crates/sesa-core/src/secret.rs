@@ -27,6 +27,21 @@ pub const STAGED_FIELD: &str = "value";
 pub const MAX_SECRET_VALUE_BYTES: usize = 16 * 1024;
 /// Maximum length of an item name, a custom field name, a username, a URI (bytes).
 pub const MAX_NAME_BYTES: usize = 256;
+/// Name of the grant signing key item (ADR 0039); reserved for the daemon.
+pub const GRANT_KEY_ITEM_NAME: &str = "sesa grant signing key";
+/// Name prefix of the hub approver key item (ADR 0028); reserved for the daemon.
+pub const APPROVER_ITEM_PREFIX: &str = "sesa hub approver (";
+
+/// True if `name` is reserved for the daemon's own key items (trimmed, case-insensitive,
+/// whitespace runs collapsed). No agent or inbox path may create or rename an item to it.
+pub fn is_reserved_item_name(name: &str) -> bool {
+    let norm = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    norm == GRANT_KEY_ITEM_NAME || norm.starts_with(APPROVER_ITEM_PREFIX)
+}
 /// Maximum length of a custom field value or purpose (bytes).
 pub const MAX_FIELD_VALUE_BYTES: usize = 4 * 1024;
 /// Maximum length of notes (bytes).
@@ -796,6 +811,9 @@ impl NewItemSpec {
         {
             return bad("item name must be 1 to 256 characters without control characters");
         }
+        if is_reserved_item_name(&self.name) {
+            return bad("this item name is reserved for sesa's own keys");
+        }
         if self.uris.len() > MAX_URIS {
             return bad(format!("at most {MAX_URIS} URIs"));
         }
@@ -1242,6 +1260,25 @@ impl InboxMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_item_names_are_recognised() {
+        for n in [
+            "sesa grant signing key",
+            "  Sesa Grant  SIGNING key ",
+            "sesa hub approver (desk-1)",
+            "SESA HUB APPROVER (x)",
+        ] {
+            assert!(is_reserved_item_name(n), "{n}");
+        }
+        for n in [
+            "sesa grant signing keys",
+            "my sesa grant signing key",
+            "demo",
+        ] {
+            assert!(!is_reserved_item_name(n), "{n}");
+        }
+    }
 
     #[test]
     fn reserved_names() {

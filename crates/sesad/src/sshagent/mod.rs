@@ -88,6 +88,9 @@ pub struct SshState {
     pub(crate) pseudo: tokio::sync::Mutex<()>,
     /// Announced `ssh_exec` executions and their one-shot sockets (ADR 0038).
     exec: Mutex<oneshot::ExecState>,
+    /// The executable that may take the su password of an `ssh-su` execution (default: `sesa`
+    /// next to the running daemon; set by [`crate::DaemonOptions::su_client_exe`]).
+    pub(crate) su_client: std::sync::OnceLock<PathBuf>,
 }
 
 impl SshState {

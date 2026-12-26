@@ -624,7 +624,8 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
     let command = ExecCommand::Shell(remote.clone());
     let c = ctx.agent(&a.access.token).await?;
     eprintln!(
-        "sesa: requesting approval of `ssh {} ...` (waiting for approval if needed)",
+        "sesa: requesting approval of `{} {} ...` (waiting for approval if needed)",
+        if a.su.is_some() { "ssh --su" } else { "ssh" },
         a.host
     );
     let mut es = if s.parts.is_empty() {
@@ -664,16 +665,16 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         port: a.port,
         key: a.key.clone(),
     };
-    let res = sesa_client::ssh_exec::ssh_exec(&c, es, target, remote)
-        .await
-        .map_err(|e| match e {
-            ExecError::Spawn { .. } => {
-                CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string())
-            }
-            ExecError::Client(e) => e.into(),
-            ExecError::Io(e) => e.into(),
-            ExecError::Usage(m) => CliError::new(2, m),
-        })?;
+    let res = match &a.su {
+        Some(su) => sesa_client::ssh_exec::ssh_su_exec(&c, es, target, su.clone(), remote).await,
+        None => sesa_client::ssh_exec::ssh_exec(&c, es, target, remote).await,
+    }
+    .map_err(|e| match e {
+        ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
+        ExecError::Client(e) => e.into(),
+        ExecError::Io(e) => e.into(),
+        ExecError::Usage(m) => CliError::new(2, m),
+    })?;
     match res {
         ExecResult::Ran(o) => {
             for w in &o.warnings {

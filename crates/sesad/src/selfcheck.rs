@@ -107,6 +107,24 @@ impl Inner {
                     r.invalid
                 ));
             }
+            if r.unsigned > 0 {
+                out.push(format!(
+                    "account {id}: {} unsigned grant(s); review them and run `sesa grants adopt`",
+                    r.unsigned
+                ));
+            }
+            if r.signer_removed > 0 {
+                out.push(format!(
+                    "account {id}: {} grant(s) of a removed signer account; `sesa grants purge-invalid` deletes them",
+                    r.signer_removed
+                ));
+            }
+            if r.unexpected_key_items > 0 {
+                out.push(format!(
+                    "account {id}: {} unexpected signing key item(s) in the vault are ignored",
+                    r.unexpected_key_items
+                ));
+            }
         }
         out
     }

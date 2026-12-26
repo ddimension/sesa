@@ -278,6 +278,8 @@ pub struct ExecOutcome {
     pub captured: Vec<CapturedSecret>,
     /// Why nothing was captured (no values), if a capture was requested and failed.
     pub capture_error: Option<String>,
+    /// `ssh_su_exec`: secrets or files were staged in a private remote directory (S1b).
+    pub su_staged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +508,7 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             if let Some(plan) = spec.ssh.as_mut() {
                 // `sshpass -e` (older OpenSSH): the password is released after the approval.
                 crate::ssh_exec::fetch_password(client, plan).await?;
+                crate::ssh_exec::fetch_su_password(client, plan).await?;
             }
             let mut inj = Injection::prepare(&spec, values, &binary)?;
             warnings.extend(inj.files.warnings().iter().cloned());
@@ -541,6 +544,9 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                 warnings.extend(r.warnings().iter().cloned());
                 rendered = Some(r);
             }
+            // `ssh_su_exec` (S1b): values and files are staged in a private remote directory
+            // right before the su run (never through the su pty)
+            let mut su_job: Option<SuStaging> = None;
             if let Some(plan) = &spec.ssh {
                 // `ssh_exec` `files`: the rendered files travel on the ssh channel's stdin to a
                 // private remote directory (same connection, same approval); the local copies
@@ -565,11 +571,16 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                     .iter()
                     .map(|(k, v)| (k.clone(), v.expose().to_owned()))
                     .collect();
-                let (argv, payload) = plan
-                    .build_with_files(&pairs, &remote_files)
-                    .map_err(ExecError::Usage)?;
-                spec.command = ExecCommand::Argv(argv);
-                inj.stdin = payload;
+                if plan.su.is_some() {
+                    // staged only when there is something to stage (see execute_su_staged)
+                    su_job = Some((pairs, remote_files));
+                } else {
+                    let (argv, payload) = plan
+                        .build_with_files(&pairs, &remote_files)
+                        .map_err(ExecError::Usage)?;
+                    spec.command = ExecCommand::Argv(argv);
+                    inj.stdin = payload;
+                }
             }
             let mut placeholders = inj.files.placeholders();
             if let Some(r) = &rendered {
@@ -585,7 +596,21 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             if spec.ssh.is_none() {
                 spec.command = substitute_command(&spec.command, &placeholders);
             }
-            let res = if spec.capture_secrets.is_empty() {
+            let mut su_cleanup_failed = None;
+            let res = if let Some((env, files)) = su_job {
+                let (r, failed) = execute_su_staged(
+                    &mut spec,
+                    env,
+                    files,
+                    grant_id,
+                    &inj,
+                    output_mode,
+                    &mut sigs,
+                )
+                .await;
+                su_cleanup_failed = failed;
+                r
+            } else if spec.capture_secrets.is_empty() {
                 execute(&spec, grant_id, &inj, output_mode, &mut sigs).await
             } else {
                 execute_capturing(client, &spec, grant_id, &inj, output_mode, &mut sigs).await
@@ -595,13 +620,78 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             inj.files.cleanup();
             // an interrupted capture run ends the process now that everything is removed
             sigs.finish();
-            let mut o = res?;
+            if let Some(why) = &su_cleanup_failed {
+                warnings.push(format!("{}: {why}", crate::su_secrets::CLEANUP_FAILED));
+            }
+            let mut o = match res {
+                Ok(o) => o,
+                Err(ExecError::Usage(m)) if su_cleanup_failed.is_some() => {
+                    return Err(ExecError::Usage(format!(
+                        "{m} (additionally {}: {})",
+                        crate::su_secrets::CLEANUP_FAILED,
+                        su_cleanup_failed.unwrap_or_default()
+                    )));
+                }
+                Err(e) => return Err(e),
+            };
             o.item_name = item_name;
             o.grants = grants;
             o.warnings = warnings;
             Ok(ExecResult::Ran(Box::new(o)))
         }
     }
+}
+
+/// Values and files of an `ssh_su_exec` run, staged before the su run.
+type SuStaging = (Vec<(String, String)>, Vec<crate::ssh_exec::RemoteFile>);
+
+/// `ssh_su_exec` with secrets or files (ADR 0038, S1b): stages them in a private remote
+/// directory, runs the su command with the env file sourced and ALWAYS removes the directory
+/// again (also after an error, a timeout or a signal). The stage connection stays open for the
+/// whole run: the remote script removes the directory when the client says `done` or the
+/// connection ends (a crashed client, a lost network), so the removal needs no new login.
+/// Returns the outcome and, when the removal failed or was not confirmed, why. A grant
+/// without values and files stages nothing (plain su run).
+async fn execute_su_staged(
+    spec: &mut ExecSpec,
+    env: Vec<(String, String)>,
+    files: Vec<crate::ssh_exec::RemoteFile>,
+    grant_id: GrantId,
+    inj: &Injection,
+    mode: OutputMode,
+    sigs: &mut Signals,
+) -> (Result<ExecOutcome, ExecError>, Option<String>) {
+    let Some(plan) = spec.ssh.clone() else {
+        return (Err(ExecError::Usage("internal: no ssh plan".into())), None);
+    };
+    let Some(su_user) = plan.su.as_ref().map(|s| s.user.clone()) else {
+        return (Err(ExecError::Usage("internal: no su plan".into())), None);
+    };
+    if let Some(n) = sigs.pending() {
+        return (Ok(interrupted_outcome(grant_id, mode, n)), None);
+    }
+    if env.is_empty() && files.is_empty() {
+        spec.command = ExecCommand::Argv(plan.su_argv(&plan.command));
+        return (execute_su(spec, grant_id, inj, mode, sigs).await, None);
+    }
+    let session = match crate::su_secrets::stage(spec, &plan, &su_user, &env, &files, sigs).await {
+        Ok(crate::su_secrets::Staged::Ready(s)) => s,
+        Ok(crate::su_secrets::Staged::Interrupted(n)) => {
+            return (Ok(interrupted_outcome(grant_id, mode, n)), None);
+        }
+        Err(e) => return (Err(e), None),
+    };
+    let inner = crate::su_secrets::inner_command(session.dir(), &plan.command, &files);
+    spec.command = ExecCommand::Argv(plan.su_argv(&inner));
+    let res = execute_su(spec, grant_id, inj, mode, sigs).await;
+    let failed = session.finish(sigs).await.err();
+    (
+        res.map(|mut o| {
+            o.su_staged = true;
+            o
+        }),
+        failed,
+    )
 }
 
 /// Everything that goes into the child besides the command line: plain environment values,
@@ -648,6 +738,14 @@ impl Injection {
         let mut contents: Vec<(String, LockedBytes)> = Vec::new();
         let mut extra_mask = Vec::new();
         if let Some(pw) = spec.ssh.as_ref().and_then(|p| p.sshpass.as_ref()) {
+            extra_mask.push(pw.expose().to_owned());
+        }
+        if let Some(pw) = spec
+            .ssh
+            .as_ref()
+            .and_then(|p| p.su.as_ref())
+            .and_then(|s| s.password.as_ref())
+        {
             extra_mask.push(pw.expose().to_owned());
         }
         for (t, v) in values {
@@ -786,6 +884,7 @@ pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<Exec
     let mut spec = spec;
     if let Some(plan) = spec.ssh.as_mut() {
         crate::ssh_exec::fetch_password(client, plan).await?;
+        crate::ssh_exec::fetch_su_password(client, plan).await?;
     }
     if let Some(plan) = &spec.ssh {
         let (argv, _) = plan.build(&[]).map_err(ExecError::Usage)?;
@@ -794,7 +893,11 @@ pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<Exec
     let nil = GrantId::from_uuid(uuid::Uuid::nil());
     let inj = Injection::prepare(&spec, Vec::new(), &[])?;
     let mut sigs = Signals::install(spec.capture)?;
-    let res = execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await;
+    let res = if spec.ssh.as_ref().is_some_and(|p| p.su.is_some()) {
+        execute_su(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await
+    } else {
+        execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await
+    };
     sigs.finish();
     let mut o = res?;
     o.item_name = None;
@@ -846,9 +949,16 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
     if let Some(d) = &spec.cwd {
         cmd.current_dir(d);
     }
+    apply_spawn_env(&mut cmd, spec);
+    (cmd, name)
+}
+
+/// The environment every child of a run gets: the nesting guard, the askpass variables and the
+/// sshpass password of an ssh plan (only for the child, never argv or files), and without the
+/// agent token variables. Also used for the extra ssh calls of `ssh_su_exec`.
+pub(crate) fn apply_spawn_env(cmd: &mut tokio::process::Command, spec: &ExecSpec) {
     cmd.env(ENV_RUN_DEPTH, "1");
     if let Some(plan) = &spec.ssh {
-        // askpass variables; the sshpass password only for the child (never argv or files)
         for (k, v) in &plan.env {
             cmd.env(k, v);
         }
@@ -864,7 +974,6 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
             cmd.env_remove(v);
         }
     }
-    (cmd, name)
 }
 
 async fn execute(
@@ -990,6 +1099,129 @@ async fn execute(
         unmasked_short,
         captured: Vec::new(),
         capture_error: None,
+        su_staged: false,
+    })
+}
+
+/// `ssh_su_exec` (ADR 0038, S1): ssh with a remote pty; the su password prompt is answered from
+/// the vault once ([`crate::su`]), everything else is output like in [`execute`] (stdout and
+/// stderr of the remote command arrive merged on stdout; ssh's own messages on stderr).
+async fn execute_su(
+    spec: &ExecSpec,
+    grant_id: GrantId,
+    inj: &Injection,
+    mode: OutputMode,
+    sigs: &mut Signals,
+) -> Result<ExecOutcome, ExecError> {
+    let Some(su) = spec.ssh.as_ref().and_then(|p| p.su.as_ref()) else {
+        return Err(ExecError::Usage("internal: no su plan".into()));
+    };
+    let make_masker = || {
+        if spec.mask {
+            Masker::new(inj.mask_values())
+        } else {
+            Masker::new(std::iter::empty())
+        }
+    };
+    let unmasked_short = if spec.mask {
+        make_masker().skipped_short()
+    } else {
+        0
+    };
+    if let Some(n) = sigs.pending() {
+        return Ok(interrupted_outcome(grant_id, mode, n));
+    }
+    let (mut cmd, name) = make_command(spec);
+    cmd.kill_on_drop(true).process_group(0);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|source| ExecError::Spawn {
+        program: name,
+        source,
+    })?;
+    let pid = child.id();
+    let show = mode == OutputMode::Masked;
+    let cap = if spec.capture && show {
+        spec.max_output
+    } else {
+        0
+    };
+    let (Some(stdin), Some(out), Some(err)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(ExecError::Usage("internal: ssh pipes missing".into()));
+    };
+    let (filtered_w, filtered_r) = tokio::io::duplex(PUMP_BUF);
+    let marker = su.marker.clone();
+    let password = su.password.clone();
+    let driver = tokio::spawn(async move {
+        crate::su::drive(
+            out,
+            stdin,
+            filtered_w,
+            &marker,
+            password.as_ref().map(crate::ssh_exec::Pw::expose),
+            || {
+                if let Some(p) = pid {
+                    let _ = crate::sys::signal_group(p, 9);
+                }
+            },
+        )
+        .await
+    });
+    let pumps = [
+        tokio::spawn(pump(
+            filtered_r,
+            sink(spec, show, false),
+            make_masker(),
+            cap,
+        )),
+        tokio::spawn(pump(err, sink(spec, show, true), make_masker(), cap)),
+    ];
+    let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;
+    let driven = match tokio::time::timeout(Duration::from_secs(2), driver).await {
+        Ok(Ok(Ok(d))) => d,
+        _ => crate::su::Driven::default(),
+    };
+    let mut bufs = Vec::new();
+    let mut truncated = false;
+    for p in pumps {
+        if let Ok(Ok(Ok((b, t)))) = tokio::time::timeout(Duration::from_secs(2), p).await {
+            truncated |= t;
+            bufs.push(b);
+        } else {
+            bufs.push(Vec::new());
+        }
+    }
+    if let Some(f) = driven.failure {
+        return Err(ExecError::Usage(f.message(&su.user)));
+    }
+    let text = |i: usize| {
+        bufs.get(i)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    };
+    let raw = exit_code(status);
+    Ok(ExecOutcome {
+        grant_id,
+        grants: Vec::new(),
+        item_name: None,
+        warnings: Vec::new(),
+        exit_code: if mode == OutputMode::None {
+            i32::from(raw != 0)
+        } else {
+            raw
+        },
+        stdout: text(0),
+        stderr: text(1),
+        truncated,
+        timed_out,
+        output_mode: mode,
+        unmasked_short,
+        captured: Vec::new(),
+        capture_error: None,
+        su_staged: false,
     })
 }
 
@@ -1164,6 +1396,7 @@ async fn execute_capturing(
         unmasked_short: 0,
         captured,
         capture_error,
+        su_staged: false,
     })
 }
 
@@ -1250,6 +1483,7 @@ async fn execute_pty(
         unmasked_short,
         captured: Vec::new(),
         capture_error: None,
+        su_staged: false,
     })
 }
 
@@ -1286,7 +1520,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// `group` runs (output captured, command in its own process group, e.g. every MCP run): a
 /// signal stops the command's whole process group, sesa removes its files and then ends itself
 /// with the signal ([`Signals::finish`]) instead of dying in the middle of the run.
-struct Signals {
+pub(crate) struct Signals {
     s: sesa_pty::PtySignals,
     group: bool,
     /// First signal that was handled for this run.
@@ -1316,7 +1550,7 @@ pub fn raise_pending_signal() {
 }
 
 impl Signals {
-    fn install(group: bool) -> std::io::Result<Self> {
+    pub(crate) fn install(group: bool) -> std::io::Result<Self> {
         let s = sesa_pty::PtySignals::install()?;
         ACTIVE_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if group {
@@ -1330,7 +1564,7 @@ impl Signals {
     }
 
     /// A signal that arrived since [`Signals::install`] and was not handled yet (consumed).
-    fn pending(&mut self) -> Option<i32> {
+    pub(crate) fn pending(&mut self) -> Option<i32> {
         use std::task::{Context, Poll, Waker};
         let mut cx = Context::from_waker(Waker::noop());
         let sig = if matches!(self.s.int.poll_recv(&mut cx), Poll::Ready(Some(()))) {
@@ -1429,6 +1663,7 @@ fn interrupted_outcome(grant_id: GrantId, mode: OutputMode, sig: i32) -> ExecOut
         unmasked_short: 0,
         captured: Vec::new(),
         capture_error: None,
+        su_staged: false,
     }
 }
 
@@ -1452,6 +1687,9 @@ async fn wait_child(
     };
     tokio::pin!(timeout);
     let tty_stdin = std::io::stdin().is_terminal();
+    // `ssh_su_exec` runs ssh in its own process group: a terminal's Ctrl-C never reaches it,
+    // so INT/TERM/HUP are always forwarded to that group (the cleanup still runs afterwards).
+    let own_group = spec.ssh.as_ref().is_some_and(|p| p.su.is_some());
     let mut grace: Option<tokio::time::Instant> = None;
     loop {
         let kill_due = async {
@@ -1478,6 +1716,8 @@ async fn wait_child(
             _ = sigs.s.int.recv() => {
                 if sigs.group {
                     stop_group(sigs, pid, INT, &mut grace);
+                } else if own_group && let Some(p) = pid {
+                    let _ = crate::sys::signal_group(p, INT);
                 } else if !tty_stdin && let Some(p) = pid {
                     // A terminal delivers Ctrl-C to the whole foreground group itself.
                     let _ = crate::sys::signal_process(p, INT);
@@ -1486,11 +1726,15 @@ async fn wait_child(
             _ = sigs.s.term.recv() => {
                 if sigs.group {
                     stop_group(sigs, pid, TERM, &mut grace);
+                } else if own_group && let Some(p) = pid {
+                    let _ = crate::sys::signal_group(p, TERM);
                 } else if let Some(p) = pid { let _ = crate::sys::signal_process(p, TERM); }
             }
             _ = sigs.s.hup.recv() => {
                 if sigs.group {
                     stop_group(sigs, pid, HUP, &mut grace);
+                } else if own_group && let Some(p) = pid {
+                    let _ = crate::sys::signal_group(p, HUP);
                 } else if let Some(p) = pid { let _ = crate::sys::signal_process(p, HUP); }
             }
         }
@@ -1869,6 +2113,85 @@ mod signal_tests {
         let (code, fired) = task.await.unwrap();
         assert_eq!(fired, Some(1));
         assert_eq!(code.unwrap(), 128 + 15, "stopped with SIGTERM");
+    }
+
+    fn su_spec(prefix: &[&str]) -> ExecSpec {
+        let mut spec = ExecSpec::capture_only("t".into(), ExecCommand::Shell("true".into()));
+        spec.capture = true;
+        spec.ssh = Some(crate::ssh_exec::SshPlan {
+            prefix: prefix.iter().map(|s| (*s).to_owned()).collect(),
+            command: "id".into(),
+            env: Vec::new(),
+            sshpass_id: None,
+            sshpass: None,
+            copy: None,
+            su: Some(crate::ssh_exec::SuPlan {
+                user: "root".into(),
+                marker: "SESA-SU-READY-t".into(),
+                password_id: None,
+                password: None,
+                ssh_program: prefix[0].to_owned(),
+                sshpass_program: None,
+            }),
+        });
+        spec
+    }
+
+    /// `ssh_su_exec` runs ssh in its own process group, which a terminal's Ctrl-C does not
+    /// reach: the signals are forwarded to that group (also without `group`/capture mode).
+    #[tokio::test]
+    async fn su_runs_forward_sigint_to_their_process_group() {
+        let _g = SIGNAL_TESTS.lock().await;
+        // `sh -c 'sleep 30' x <remote command>`: stands in for ssh
+        let mut spec = su_spec(&["sh", "-c", "sleep 30", "sesa-test"]);
+        let argv = spec.ssh.as_ref().unwrap().su_argv("id");
+        spec.command = ExecCommand::Argv(argv);
+        let inj = Injection::prepare(&spec, Vec::new(), &[]).unwrap();
+        let mut sigs = Signals::install(false).unwrap();
+        let task = tokio::spawn(async move {
+            let nil = GrantId::from_uuid(uuid::Uuid::nil());
+            let r = execute_su(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await;
+            sigs.finish();
+            r
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // SAFETY: SIGINT has a handler (ours) while the run exists.
+        unsafe { libc::raise(libc::SIGINT) };
+        let o = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the run ends after SIGINT")
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.exit_code, 128 + 2, "{o:?}");
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A grant without values and files stages nothing: no stage connection, the plain su
+    /// command runs once.
+    #[tokio::test]
+    async fn su_without_values_or_files_is_not_staged() {
+        let _g = SIGNAL_TESTS.lock().await;
+        // `printf '%s\n' <remote command>` stands in for ssh and prints what it was asked
+        let mut spec = su_spec(&["printf", "%s\n"]);
+        let inj = Injection::prepare(&spec, Vec::new(), &[]).unwrap();
+        let mut sigs = Signals::install(false).unwrap();
+        let nil = GrantId::from_uuid(uuid::Uuid::nil());
+        let (r, failed) = execute_su_staged(
+            &mut spec,
+            Vec::new(),
+            Vec::new(),
+            nil,
+            &inj,
+            OutputMode::Masked,
+            &mut sigs,
+        )
+        .await;
+        sigs.finish();
+        let o = r.unwrap();
+        assert!(failed.is_none());
+        assert!(!o.su_staged);
+        assert!(o.stdout.contains(" sesa-su root "), "{}", o.stdout);
+        assert!(!o.stdout.contains("sesa-stage"), "{}", o.stdout);
     }
 
     /// A signal between the exit of the command and the end of the run is not swallowed:

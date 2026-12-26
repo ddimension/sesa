@@ -161,6 +161,8 @@ pub struct ItemData {
     pub reprompt: bool,
     pub writable: bool,
     pub revision: DateTime<Utc>,
+    /// Creation date of the cipher, if the server sent one.
+    pub created: Option<DateTime<Utc>>,
     pub username: Option<SecretString>,
     pub password: Option<SecretString>,
     pub totp: Option<SecretString>,
@@ -354,6 +356,7 @@ impl ItemData {
             reprompt: !matches!(v.reprompt, bitwarden_vault::CipherRepromptType::None),
             writable,
             revision: v.revision_date,
+            created: Some(v.creation_date),
             username: login.and_then(|l| secret(&l.username)),
             password: login.and_then(|l| secret(&l.password)),
             totp: login.and_then(|l| secret(&l.totp)),
@@ -638,6 +641,7 @@ impl ItemData {
                     id: Some(a.id.clone()),
                 })
                 .collect(),
+            created: self.created,
         }
     }
 
@@ -1119,6 +1123,7 @@ pub(crate) fn test_item(name: &str) -> ItemData {
         reprompt: false,
         writable: true,
         revision: Utc::now(),
+        created: None,
         username: Some("alice".to_owned().into()),
         password: Some("hunter2".to_owned().into()),
         totp: Some("JBSWY3DPEHPK3PXP".to_owned().into()),

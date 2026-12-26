@@ -182,6 +182,9 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: |
+          # The cached target dir may hold bundles of older versions: start from empty bundle directories so
+          # that the collect step cannot pick a stale file (whatever Tauri makes of a pre-release version).
+          rm -rf "$CARGO_TARGET_DIR"/release/bundle/deb "$CARGO_TARGET_DIR"/release/bundle/appimage "$CARGO_TARGET_DIR"/release/bundle/rpm
           SESA_BUILD_ID="$(git rev-parse --short HEAD)" \
             tauri build --ci --config tauri.release.conf.json --bundles deb,appimage,rpm -- --locked
       - name: Collect the packages
@@ -190,15 +193,20 @@ jobs:
         run: |
           mkdir -p dist
           shopt -s nullglob
-          # The cached target dir may hold bundles of older versions: take only this version's files.
-          for f in "$CARGO_TARGET_DIR"/release/bundle/deb/*_"${VERSION}"_*.deb "$CARGO_TARGET_DIR"/release/bundle/appimage/*_"${VERSION}"_*.AppImage \
-            "$CARGO_TARGET_DIR"/release/bundle/rpm/sesa-gui-"${VERSION}"-*.rpm; do
-            cp "$f" dist/
+          # Only this build's bundles exist (the directories were emptied before `tauri build`). Tauri names the
+          # RPM of a pre-release version its own way (`-` and `~` both occur), so the file name is matched by
+          # `sesa-gui-*.rpm` and checked against the numeric part of the version instead.
+          for f in "$CARGO_TARGET_DIR"/release/bundle/deb/*.deb "$CARGO_TARGET_DIR"/release/bundle/appimage/*.AppImage \
+            "$CARGO_TARGET_DIR"/release/bundle/rpm/sesa-gui-*.rpm; do
+            case "$(basename "$f")" in
+              *"${VERSION%%-*}"*) cp "$f" dist/ ;;
+              *) echo "unexpected bundle for another version: $f" >&2; exit 1 ;;
+            esac
           done
           ls -l dist
-          [ "$(ls dist/*.deb | wc -l)" -eq 1 ] || { echo "expected exactly one .deb" >&2; exit 1; }
-          [ "$(ls dist/*.AppImage | wc -l)" -eq 1 ] || { echo "expected exactly one .AppImage" >&2; exit 1; }
-          [ "$(ls dist/*.rpm | wc -l)" -eq 1 ] || { echo "expected exactly one .rpm" >&2; exit 1; }
+          [ "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 1 ] || { echo "expected exactly one .deb" >&2; exit 1; }
+          [ "$(find dist -maxdepth 1 -name '*.AppImage' | wc -l)" -eq 1 ] || { echo "expected exactly one .AppImage" >&2; exit 1; }
+          [ "$(find dist -maxdepth 1 -name '*.rpm' | wc -l)" -eq 1 ] || { echo "expected exactly one .rpm" >&2; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: asset-gui

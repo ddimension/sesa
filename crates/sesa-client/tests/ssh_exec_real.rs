@@ -73,6 +73,7 @@ impl H {
         opts.pairing_min_interval = Duration::ZERO;
         opts.login_timeout = Duration::from_secs(5);
         opts.session_source = None;
+        opts.su_client_exe = std::env::current_exe().ok();
         Self {
             daemon: Daemon::start(opts).await.unwrap(),
             _dir: dir,
@@ -653,4 +654,378 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
         Some("pw host login"),
         "{hosts:?}"
     );
+}
+
+/// ssh + su against the real sshd (ADR 0038, S1): the ssh login is a password login of one
+/// user (askpass helper), the command runs as ANOTHER user through the real `su` on a remote
+/// pseudo terminal (`ssh -tt`); the su password comes from a second login item and is typed into
+/// su's prompt once. Neither password appears in the output or the audit; a wrong su password
+/// is reported by su itself, and a missing item fails with the clear message.
+#[tokio::test]
+#[ignore = "needs a real sshd with two users (SESA_REAL_PW_USER, SESA_REAL_SU_USER) and the sesa binary"]
+async fn real_openssh_su_as_another_user_with_the_password_from_the_vault() {
+    let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
+    let user = std::env::var("SESA_REAL_PW_USER").expect("SESA_REAL_PW_USER");
+    let password = std::env::var("SESA_REAL_PW").expect("SESA_REAL_PW");
+    let su_user = std::env::var("SESA_REAL_SU_USER").expect("SESA_REAL_SU_USER");
+    let su_pw = std::env::var("SESA_REAL_SU_PW").expect("SESA_REAL_SU_PW");
+    let helper = std::env::var("SESA_REAL_ASKPASS").expect("SESA_REAL_ASKPASS");
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(factory.clone()).await;
+    let backend = factory.backend(&AccountId::new("alice")).expect("backend");
+    backend.add_item(
+        MockItem::login("ssh login", &user, &password).with_uri("ssh://127.0.0.1:2222", None),
+    );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "real-ssh-su").await;
+    let opts = || SshOptions {
+        askpass_program: Some(helper.clone().into()),
+        delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
+    };
+    let run = |cmd: &'static str, su: String| {
+        let (a, hst, o) = (agent.clone(), host.clone(), opts());
+        tokio::spawn(async move {
+            sesa_client::ssh_exec::ssh_su_exec_with(
+                &a,
+                plain(),
+                target(&hst, None),
+                su,
+                cmd.into(),
+                o,
+            )
+            .await
+        })
+    };
+    // 1. no su item: su asks for a password, sesa has none: a clear error, the host is unharmed
+    let t = run("id -un", su_user.clone());
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let e = tokio::time::timeout(Duration::from_secs(60), t)
+        .await
+        .expect("finished")
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("su asked for a password"), "{e}");
+    // 2. with the su login item: the command runs as the su user
+    backend.add_item(
+        MockItem::login("su login", &su_user, &su_pw).with_uri("ssh://127.0.0.1:2222", None),
+    );
+    let t = run(
+        "echo \"remote=$(id -un) home=$HOME\"; echo to-stderr >&2",
+        su_user.clone(),
+    );
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::CaptureCommand {
+        command, context, ..
+    } = &p.kind
+    else {
+        panic!("{:?}", p.kind)
+    };
+    assert!(command.starts_with("ssh-su --password "), "{command}");
+    assert!(
+        command.contains(&format!(" --su {su_user} --su-password ")),
+        "{command}"
+    );
+    let c = context.as_deref().unwrap_or_default();
+    assert!(c.contains(&format!("runs as {su_user} via su")), "{c}");
+    assert!(c.contains("su password: su login from the vault"), "{c}");
+    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
+        .await
+        .expect("finished")
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        o.exit_code, 0,
+        "stdout {:?} stderr {:?}",
+        o.stdout, o.stderr
+    );
+    assert!(
+        o.stdout
+            .contains(&format!("remote={su_user} home=/home/{su_user}")),
+        "{:?}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains("to-stderr"),
+        "merged stderr: {:?}",
+        o.stdout
+    );
+    for text in [&o.stdout, &o.stderr] {
+        assert!(
+            !text.contains(&su_pw) && !text.contains(&password) && !text.contains("SESA-SU"),
+            "{text:?}"
+        );
+        assert!(!text.to_lowercase().contains("password"), "{text:?}");
+    }
+    // 3. the exit code of the command comes back
+    let t = run("exit 7", su_user.clone());
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
+        .await
+        .expect("finished")
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(o.exit_code, 7, "{:?}", o.stdout);
+    let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
+    assert!(audit.contains("ssh_su_exec") && audit.contains(&format!("su_user={su_user}")));
+    assert!(audit.contains("su_password=served"));
+    assert!(!audit.contains(&su_pw) && !audit.contains(&password));
+}
+
+/// ssh + su with secrets and a rendered file against the real sshd (ADR 0038, S1b): the values
+/// reach the su user's command through a private remote directory made readable for that user
+/// only (real `setfacl`), a third user cannot read it, the su terminal never carries a value
+/// and the directory is gone afterwards.
+#[tokio::test]
+#[ignore = "needs a real sshd with the users SESA_REAL_PW_USER, SESA_REAL_SU_USER, `sesaother` and the acl package; runs as root"]
+async fn real_openssh_su_with_secrets_and_files_uses_an_acl_directory() {
+    let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
+    let user = std::env::var("SESA_REAL_PW_USER").expect("SESA_REAL_PW_USER");
+    let password = std::env::var("SESA_REAL_PW").expect("SESA_REAL_PW");
+    let su_user = std::env::var("SESA_REAL_SU_USER").expect("SESA_REAL_SU_USER");
+    let su_pw = std::env::var("SESA_REAL_SU_PW").expect("SESA_REAL_SU_PW");
+    let helper = std::env::var("SESA_REAL_ASKPASS").expect("SESA_REAL_ASKPASS");
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(factory.clone()).await;
+    let backend = factory.backend(&AccountId::new("alice")).expect("backend");
+    backend.add_item(
+        MockItem::login("ssh login", &user, &password).with_uri("ssh://127.0.0.1:2222", None),
+    );
+    backend.add_item(
+        MockItem::login("su login", &su_user, &su_pw).with_uri("ssh://127.0.0.1:2222", None),
+    );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "real-ssh-su-secrets").await;
+    let tmp = tempfile::tempdir().unwrap();
+    let tpl = tmp.path().join("app.conf");
+    std::fs::write(&tpl, "db_password={{ DB_PASS }}\nmode=prod\n").unwrap();
+    let mut spec = spec_secret();
+    spec.render = vec![sesa_render::RenderSpec {
+        template: tpl,
+        target: None,
+    }];
+    let _ = std::fs::remove_file("/tmp/su-real-dir");
+    let _ = std::fs::remove_file("/tmp/su-real-ready");
+    let cmd = "echo \"me=$(id -un)\"; echo \"$SESA_FILES\" > /tmp/su-real-dir; \
+               echo \"conf-bytes=$(wc -c < {{file:app.conf}})\"; \
+               echo \"pw=$DB_PASS\"; \
+               ls -ld \"$SESA_FILES\" \"$SESA_FILES\"/app.conf \"$SESA_FILES\"/.sesa-env; \
+               touch /tmp/su-real-ready; sleep 5; echo done";
+    let (a, hst, c) = (agent.clone(), host.clone(), cmd.to_owned());
+    let su = su_user.clone();
+    let t = tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec_with(
+            &a,
+            spec,
+            target(&hst, None),
+            su,
+            c,
+            SshOptions {
+                askpass_program: Some(helper.into()),
+                delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
+            },
+        )
+        .await
+    });
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::Access {
+        command, context, ..
+    } = &p.kind
+    else {
+        panic!("{:?}", p.kind)
+    };
+    assert!(
+        command
+            .as_deref()
+            .unwrap()
+            .contains(&format!(" --su {su_user} "))
+    );
+    let c = context.as_deref().unwrap_or_default();
+    assert!(
+        c.contains(&format!(
+            "secrets delivered to {su_user} through a private remote directory (ACL"
+        )),
+        "{c}"
+    );
+    // while the command sleeps: a third user cannot read the directory, the su user can
+    for _ in 0..200 {
+        if std::path::Path::new("/tmp/su-real-ready").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let dir = std::fs::read_to_string("/tmp/su-real-dir").expect("the command ran");
+    let dir = dir.trim().to_owned();
+    assert!(dir.starts_with('/'), "{dir}");
+    let as_user = |u: &str, script: &str| {
+        std::process::Command::new("su")
+            .args(["-s", "/bin/sh", u, "-c", script])
+            .output()
+            .unwrap()
+    };
+    let other = as_user("sesaother", &format!("cat '{dir}/app.conf'"));
+    assert!(!other.status.success(), "a third user read the file");
+    let other = as_user("sesaother", &format!("ls '{dir}'"));
+    assert!(!other.status.success(), "a third user listed the directory");
+    let owner = as_user(&su_user, &format!("cat '{dir}/app.conf' '{dir}/.sesa-env'"));
+    assert!(
+        owner.status.success(),
+        "{}",
+        String::from_utf8_lossy(&owner.stderr)
+    );
+    let text = String::from_utf8_lossy(&owner.stdout);
+    assert!(
+        text.contains(secrets::PASSWORD),
+        "the su user sees the value"
+    );
+    // the su user cannot change or remove anything in the directory
+    let rm = as_user(
+        &su_user,
+        &format!("rm -f '{dir}/app.conf'; test -e '{dir}/app.conf'"),
+    );
+    assert!(rm.status.success(), "the su user removed a file");
+    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(90), t)
+        .await
+        .expect("finished")
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        o.exit_code, 0,
+        "stdout {:?} stderr {:?}",
+        o.stdout, o.stderr
+    );
+    assert!(
+        o.stdout.contains(&format!("me={su_user}")),
+        "{:?}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("conf-bytes="), "{:?}", o.stdout);
+    assert!(
+        o.stdout.contains("pw=<concealed by sesa>"),
+        "{:?}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("done"));
+    // owner is the ssh user, nothing readable for others
+    for l in o
+        .stdout
+        .lines()
+        .filter(|l| l.starts_with(['d', '-']) && l.contains('/'))
+    {
+        assert!(l.contains(&user), "{l}");
+        assert_eq!(&l[7..10], "---", "{l}");
+    }
+    for text in [&o.stdout, &o.stderr] {
+        assert!(
+            !text.contains(secrets::PASSWORD)
+                && !text.contains(&su_pw)
+                && !text.contains(&password),
+            "{text:?}"
+        );
+    }
+    assert!(
+        o.warnings
+            .iter()
+            .all(|w| !w.contains("could not be removed")),
+        "{:?}",
+        o.warnings
+    );
+    // the directory is gone
+    assert!(!std::path::Path::new(&dir).exists(), "{dir} is still there");
+    let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
+    assert!(
+        audit.contains("note=su_secrets=staged cleanup=ok"),
+        "{audit}"
+    );
+    assert!(!audit.contains(secrets::PASSWORD) && !audit.contains(&su_pw));
+}
+
+/// The stage connection of ssh + su with secrets (ADR 0038, S1b) against the real sshd: the
+/// remote directory exists while the connection is open and is removed by the remote script
+/// when the client says `done` AND when the client dies between stage and run (ssh killed
+/// without any further login).
+#[tokio::test]
+#[ignore = "needs a real sshd: SESA_REAL_SSH_HOST and SESA_REAL_SSH_AUTH"]
+async fn real_openssh_stage_connection_removes_the_directory_when_the_client_dies() {
+    use std::io::{BufRead, Write};
+    let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
+    let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
+    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let key_path = tmp.path().join("id");
+    std::fs::write(
+        &key_path,
+        key.to_openssh(LineEnding::LF).unwrap().as_bytes(),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let payload =
+        sesa_client::su_secrets::stage_payload(&[("K".into(), "dummy".into())], &[]).unwrap();
+    for how in ["done", "kill"] {
+        let mut child = std::process::Command::new("ssh")
+            .args(["-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])
+            .args([
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+            ])
+            .arg("-i")
+            .arg(&key_path)
+            .arg(&host)
+            .arg(sesa_client::su_secrets::stage_command("root"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(&payload).unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let dir = sesa_client::su_secrets::parse_stage_output(&line).expect("a directory");
+        assert!(
+            std::path::Path::new(&dir).join(".sesa-env").exists(),
+            "{how}"
+        );
+        // the connection is idle but open: the directory stays
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            std::path::Path::new(&dir).exists(),
+            "{how}: removed too early"
+        );
+        if how == "done" {
+            child.stdin.as_mut().unwrap().write_all(b"done\n").unwrap();
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+        } else {
+            // the client dies: no `done`, no second login
+            child.kill().unwrap();
+            let _ = child.wait();
+        }
+        let mut gone = false;
+        for _ in 0..100 {
+            if !std::path::Path::new(&dir).exists() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(gone, "{how}: {dir} is still there");
+    }
 }

@@ -769,6 +769,7 @@ impl Inner {
                 secret_id: Some(id),
                 kind: sesa_core::model::GrantKind::Secret,
                 confirm_each_use: false,
+                rev: 0,
             };
             if let Err(e) = self.store.put_grant(&g) {
                 return internal(&e);
@@ -1265,6 +1266,7 @@ impl Inner {
                     confirm_each_use,
                 } => {
                     let mut changed = Vec::new();
+                    let before = (g.expires_at, g.once);
                     match expires_in {
                         Some(GrantDuration::For(secs)) => {
                             g.expires_at = Some(
@@ -1286,9 +1288,14 @@ impl Inner {
                         g.confirm_each_use = confirm_each_use;
                         changed.push("confirm_each_use");
                     }
+                    // An approver-level change: a new generation (ADR 0039).
+                    g.rev += 1;
                     if self.store.put_grant(&g).is_err() {
                         continue;
                     }
+                    // Queued on every generation bump here (simpler than comparing the fields;
+                    // `update_grant` queues only narrowing changes, an extra entry is harmless).
+                    self.queue_revocation(&g, before.0);
                     let mut ev = self.ev(AuditKind::GrantUpdated);
                     ev.agent_id = Some(g.agent_id);
                     ev.grant_id = Some(g.id);

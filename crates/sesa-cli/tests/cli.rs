@@ -824,6 +824,7 @@ async fn mcp_server_never_leaks_values() {
             "share_via_send",
             "run_with_secrets",
             "ssh_exec",
+            "ssh_su_exec",
             "ssh_copy",
             "list_hosts"
         ]

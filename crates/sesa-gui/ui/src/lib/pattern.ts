@@ -5,18 +5,20 @@ export type PatternChoice = 'any' | 'exact' | 'host' | 'first' | 'custom' | 'kee
 /**
  * "This host" pattern of an ssh/scp approval command (mirror of `ssh_host_pattern` in
  * sesa-core): everything up to and including the host token (markers `-i`, `--password`, `-p`
- * and `user@` kept), then ` *` (ssh) or `*` after `host:` (scp-up / scp-down). `undefined` for
- * other commands, malformed strings or glob characters in the kept part.
+ * and `user@` kept; for `ssh-su` also `--su USER [--su-password ID]`), then ` *` (ssh, ssh-su) or
+ * `*` after `host:` (scp-up / scp-down). `undefined` for other commands, malformed strings or
+ * glob characters in the kept part.
  */
 export function sshHostPattern(command: string | null | undefined): string | undefined {
   const c = (command ?? '').trim();
   const sp = c.indexOf(' ');
   if (sp < 0) return undefined;
   const verb = c.slice(0, sp);
-  if (verb !== 'ssh' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
-  const scp = verb !== 'ssh';
+  if (verb !== 'ssh' && verb !== 'ssh-su' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
+  const scp = verb === 'scp-up' || verb === 'scp-down';
   const toks = c.slice(sp + 1).split(' ');
   const kept = [verb];
+  const suTail: string[] = [];
   let i = 0;
   for (;;) {
     const t = toks[i++];
@@ -35,12 +37,26 @@ export function sshHostPattern(command: string | null | undefined): string | und
       target = t.slice(0, colon);
       kept.push(`${target}:`);
     } else {
+      if (verb === 'ssh-su') {
+        // the su user binds too: `--su USER [--su-password ID]`
+        if (toks[i++] !== '--su') return undefined;
+        const u = toks[i++];
+        if (u === undefined) return undefined;
+        suTail.push('--su', u);
+        if (toks[i] === '--su-password') {
+          i++;
+          const id = toks[i++];
+          if (id === undefined) return undefined;
+          suTail.push('--su-password', id);
+        }
+      }
       if (i >= toks.length) return undefined; // a command must follow the host
       target = t;
       kept.push(t);
     }
     const host = target.slice(target.lastIndexOf('@') + 1);
     if (target === '' || host === '' || target.startsWith('-')) return undefined;
+    kept.push(...suTail);
     break;
   }
   const head = kept.join(' ');
@@ -82,7 +98,7 @@ export function patternSuggestions(
   if (host) out.host = host;
   const i = c.indexOf(' ');
   // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command
-  if (i > 0 && !/^(ssh|scp-up|scp-down) /.test(c)) out.first = `${c.slice(0, i)} *`;
+  if (i > 0 && !/^(ssh|ssh-su|scp-up|scp-down) /.test(c)) out.first = `${c.slice(0, i)} *`;
   return out;
 }
 
@@ -151,10 +167,10 @@ export function globMatch(pattern: string, text: string): boolean {
   return re.test(text);
 }
 
-/** True for ssh/scp approval strings (`ssh `, `scp-up `, `scp-down `); mirror of `is_ssh_command_string`. */
+/** True for ssh/scp approval strings (`ssh `, `ssh-su `, `scp-up `, `scp-down `); mirror of `is_ssh_command_string`. */
 export function isSshCommandString(command: string | null | undefined): boolean {
   const c = command ?? '';
-  return c.startsWith('ssh ') || c.startsWith('scp-up ') || c.startsWith('scp-down ');
+  return c.startsWith('ssh ') || c.startsWith('ssh-su ') || c.startsWith('scp-up ') || c.startsWith('scp-down ');
 }
 
 interface SshParts {
@@ -163,6 +179,17 @@ interface SshParts {
   dest: string;
   rest: string;
   scp: boolean;
+  /** `ssh-su`: `--su USER` and optionally `--su-password ID`. */
+  su: [string, string][];
+}
+
+/** Mirror of `take_marker` in sesa-core: `--flag value rest`. */
+function takeMarker(s: string): [string, string, string] | undefined {
+  const mr = splitOnce(s, ' ');
+  if (!mr || !mr[0].startsWith('--')) return undefined;
+  const vr = splitOnce(mr[1], ' ');
+  if (!vr || vr[0] === '') return undefined;
+  return [mr[0], vr[0], vr[1]];
 }
 
 function splitOnce(s: string, sep: string): [string, string] | undefined {
@@ -176,8 +203,8 @@ function parseSshParts(s: string): SshParts | undefined {
   if (!vr) return undefined;
   const verb = vr[0];
   let rest = vr[1];
-  if (verb !== 'ssh' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
-  const scp = verb !== 'ssh';
+  if (verb !== 'ssh' && verb !== 'ssh-su' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
+  const scp = verb === 'scp-up' || verb === 'scp-down';
   const markers: [string, string][] = [];
   for (;;) {
     const tr = splitOnce(rest, ' ');
@@ -194,10 +221,41 @@ function parseSshParts(s: string): SshParts | undefined {
       const dc = splitOnce(tok, ':');
       if (!dc) return undefined;
       const dest = dc[0];
-      return { verb, markers, dest, rest: rest.slice(dest.length + 1), scp };
+      return { verb, markers, dest, rest: rest.slice(dest.length + 1), scp, su: [] };
     }
-    return { verb, markers, dest: tok, rest: after, scp };
+    const su: [string, string][] = [];
+    let tail = after;
+    if (verb === 'ssh-su') {
+      const m = takeMarker(tail);
+      if (!m || m[0] !== '--su') return undefined;
+      su.push([m[0], m[1]]);
+      tail = m[2];
+      const m2 = takeMarker(tail);
+      if (m2 && m2[0] === '--su-password') {
+        su.push([m2[0], m2[1]]);
+        tail = m2[2];
+      }
+    }
+    return { verb, markers, dest: tok, rest: tail, scp, su };
   }
+}
+
+/** What an `ssh-su` approval string asks for (display only); `undefined` for other strings. */
+export function sshSuInfo(
+  command: string | null | undefined,
+): { sshUser: string | null; host: string; suUser: string; suPassword: boolean; command: string } | undefined {
+  const c = (command ?? '').trim();
+  if (!c.startsWith('ssh-su ')) return undefined;
+  const p = parseSshParts(c);
+  if (!p || p.su.length === 0) return undefined;
+  const at = p.dest.lastIndexOf('@');
+  return {
+    sshUser: at < 0 ? null : p.dest.slice(0, at),
+    host: p.dest.slice(at + 1),
+    suUser: p.su[0][1],
+    suPassword: p.su.length > 1,
+    command: p.rest,
+  };
 }
 
 function destinationMatch(pattern: string, dest: string): boolean {
@@ -221,6 +279,7 @@ function destinationMatch(pattern: string, dest: string): boolean {
 export function commandPatternMatch(pattern: string, command: string): boolean {
   if (!isSshCommandString(command)) return globMatch(pattern, command);
   if (pattern === 'ssh *' && command.startsWith('ssh ')) return true;
+  if (pattern === 'ssh-su *' && command.startsWith('ssh-su ')) return true;
   if (pattern === 'scp-up *' && command.startsWith('scp-up ')) return true;
   if (pattern === 'scp-down *' && command.startsWith('scp-down ')) return true;
   const pp = parseSshParts(pattern);
@@ -231,6 +290,10 @@ export function commandPatternMatch(pattern: string, command: string): boolean {
     if (pp.markers[i][0] !== cp.markers[i][0] || !globMatch(pp.markers[i][1], cp.markers[i][1])) return false;
   }
   if (cp.dest === '' || !destinationMatch(pp.dest, cp.dest)) return false;
+  if (pp.su.length !== cp.su.length) return false;
+  for (let i = 0; i < pp.su.length; i++) {
+    if (pp.su[i][0] !== cp.su[i][0] || !globMatch(pp.su[i][1], cp.su[i][1])) return false;
+  }
   if (pp.rest === '') return cp.rest === '';
   return globMatch(pp.rest, cp.rest);
 }

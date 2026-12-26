@@ -229,8 +229,13 @@ async fn account_that_cannot_create_the_key_item_serves_nothing_and_does_not_cra
     assert_eq!(g.state, "unavailable");
     assert!(g.detail.as_deref().unwrap_or("").contains("cannot create"));
     assert!(kinds(&dir_h).contains(&AuditKind::GrantKeyUnavailable));
-    // retry after the permission is there
+    // a forbidden creation is not retried by the sweeper, even after the permission is there
     b.set_deny_create(false);
+    b.clear_calls();
+    dir_h.daemon.sweep_now().await;
+    assert!(!dir_h.daemon.store().has_keys("alice"));
+    assert!(b.calls().iter().all(|c| !matches!(c, Call::CreateItem(_))));
+    // the next unlock tries again
     dir_h.daemon.reopen_grant_keys("alice").await;
     assert!(dir_h.daemon.store().has_keys("alice"));
 }
@@ -248,7 +253,9 @@ fn mirror_field(grant: sesa_core::ids::GrantId, status: &str) -> (String, String
 
 /// Turns the state of a running daemon into what an upgrade from a pre-signing version looks
 /// like: unsigned rows, no migration flags, no marker in the vault, mirror fields in the vault.
-fn make_legacy(h: &H, grants: &[(sesa_core::ids::GrantId, &str)], foreign: Uuid) {
+/// `key_exists = false`: the key item is gone too, so the next unlock is the run that creates it
+/// (the first machine to upgrade); `true`: another machine created it already.
+fn make_legacy(h: &H, grants: &[(sesa_core::ids::GrantId, &str)], foreign: Uuid, key_exists: bool) {
     let b = backend(h);
     for (g, status) in grants {
         let (n, v) = mirror_field(*g, status);
@@ -264,18 +271,22 @@ fn make_legacy(h: &H, grants: &[(sesa_core::ids::GrantId, &str)], foreign: Uuid)
         [],
     )
     .unwrap();
-    futures(b.update_item(
-        key_item(&b),
-        sesa_backend::UpdateItem {
-            set_fields: vec![sesa_core::secret::CustomFieldSpec {
-                name: marker_name(h),
-                value: String::new(),
-                kind: Default::default(),
-            }],
-            ..Default::default()
-        },
-    ))
-    .unwrap();
+    if key_exists {
+        futures(b.update_item(
+            key_item(&b),
+            sesa_backend::UpdateItem {
+                set_fields: vec![sesa_core::secret::CustomFieldSpec {
+                    name: marker_name(h),
+                    value: String::new(),
+                    kind: Default::default(),
+                }],
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    } else {
+        b.external_delete(key_item(&b));
+    }
 }
 
 fn marker_name(h: &H) -> String {
@@ -311,8 +322,9 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
         panic!()
     };
     let foreign = Uuid::new_v4();
-    make_legacy(&h, &[(g1, "active"), (g2, "revoked")], foreign);
+    make_legacy(&h, &[(g1, "active"), (g2, "revoked")], foreign, false);
     h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
 
     let store = h.daemon.store();
     assert_eq!(
@@ -360,7 +372,11 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
     let calls = b.calls();
     let bad: Vec<_> = calls
         .iter()
-        .filter(|c| !matches!(c, Call::ListItems | Call::ReadFields(..)))
+        // the revocation applied from the old mirror is written to the key item's list once
+        .filter(|c| {
+            !matches!(c, Call::ListItems | Call::ReadFields(..))
+                && !matches!(c, Call::WriteSecret(_, f) if f == "field:grant_revoked")
+        })
         .collect();
     assert!(bad.is_empty(), "{bad:?}");
     assert!(
@@ -411,9 +427,59 @@ async fn fresh_install_never_migrates_and_leaves_foreign_fields_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unlock_runs_the_migration_step_even_if_the_sweeper_loaded_the_keys_first() {
+    let h = H::unlocked().await;
+    let flag = "grant_store_v2:alice";
+    // state of an unlock whose hook has not run yet: flag not set, keys not loaded
+    h.daemon.store().meta_set(flag, "").unwrap();
+    h.daemon.drop_grant_keys("alice");
+    h.daemon.sweep_now().await;
+    assert!(
+        h.daemon.store().has_keys("alice"),
+        "the sweeper loads the keys"
+    );
+    assert_eq!(
+        h.daemon.store().meta_get(flag).unwrap().as_deref(),
+        Some(""),
+        "the sweeper never runs the migration step"
+    );
+    h.daemon.open_grant_keys("alice").await;
+    assert_eq!(
+        h.daemon.store().meta_get(flag).unwrap().as_deref(),
+        Some("done"),
+        "the unlock hook still runs it"
+    );
+    assert!(!kinds(&h).contains(&AuditKind::GrantStoreMigrated));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_cleanup_without_outstanding_marker_sets_the_flag() {
+    let h = H::unlocked().await;
+    let flag = "grant_store_v2:alice";
+    // crash between "cleanup finished" and the marker write: nothing outstanding, no flag
+    let st = h.daemon.store();
+    st.meta_set(flag, "").unwrap();
+    st.meta_set("grant_store_v2_cleanup_wanted:alice", "0")
+        .unwrap();
+    st.meta_set("grant_store_v2_marker_pending:alice", "")
+        .unwrap();
+    let b = backend(&h);
+    b.clear_calls();
+    h.daemon.reopen_grant_keys("alice").await;
+    assert_eq!(st.meta_get(flag).unwrap().as_deref(), Some("done"));
+    assert!(
+        !b.calls()
+            .iter()
+            .any(|c| matches!(c, Call::AgentFields(_) | Call::Remove(..))),
+        "no scan: {:?}",
+        b.calls()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn interrupted_migration_resumes_without_rescanning_cleaned_items() {
     let (h, _ap, _agent, g1) = with_grant().await;
-    make_legacy(&h, &[(g1, "active")], Uuid::new_v4());
+    make_legacy(&h, &[(g1, "active")], Uuid::new_v4(), true);
     // state after an interrupted run: signed marker, this item already cleaned
     let b = backend(&h);
     futures(b.update_item(
@@ -428,7 +494,7 @@ async fn interrupted_migration_resumes_without_rescanning_cleaned_items() {
         },
     ))
     .unwrap();
-    h.daemon.store().sign_unsigned("alice").unwrap_or_default();
+    h.daemon.store().sign_unsigned("alice", None).unwrap();
     h.daemon
         .store()
         .meta_set(
@@ -439,6 +505,7 @@ async fn interrupted_migration_resumes_without_rescanning_cleaned_items() {
     // keys are loaded (rows signed above need them): reopen drops and reloads
     b.clear_calls();
     h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
     assert!(
         !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
         "{:?}",
@@ -601,4 +668,1077 @@ async fn deprecated_mirror_config_still_loads_and_nothing_is_written_to_the_vaul
     assert!(h.daemon.config().deprecation_warnings().len() == 1);
     assert!(field_names(&h).is_empty(), "the vault item is not written");
     assert_eq!(backend(&h).status().await, BackendStatus::Unlocked);
+}
+
+// ---- review fixes: trust on upgrade, reserved names, agent binding, replay, cleanup ----
+
+fn count_backups(h: &H) -> usize {
+    std::fs::read_dir(h.daemon.state_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("grants-backup-")
+        })
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_machine_upgrade_needs_an_explicit_adoption() {
+    let (h, mut ap, mut agent, g1) = with_grant().await;
+    // The key item exists (another machine made it); this machine's rows are unsigned.
+    make_legacy(&h, &[(g1, "active")], Uuid::new_v4(), true);
+    let b = backend(&h);
+    b.clear_calls();
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    // no mirror scan, nothing removed from the vault yet
+    assert!(
+        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
+        "{:?}",
+        b.calls()
+    );
+    assert_eq!(field_names(&h).len(), 2);
+    let r = report(&mut ap).await;
+    assert_eq!(r.accounts[0].grant_store.unsigned, 1);
+
+    // Local writes cannot re-trigger the trust on upgrade: change flags, insert more unsigned
+    // rows, reopen: still not signed.
+    db(&h)
+        .execute("DELETE FROM meta WHERE key LIKE 'grant_store_v2%'", [])
+        .unwrap();
+    db(&h)
+        .execute(
+            "INSERT INTO grants (id, agent_id, account, item_id, status, data, mac, key_id)
+             SELECT 'planted', agent_id, account, item_id, status, data, NULL, NULL FROM grants LIMIT 1",
+            [],
+        )
+        .unwrap();
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 2);
+    db(&h)
+        .execute("DELETE FROM grants WHERE id = 'planted'", [])
+        .unwrap();
+
+    // The approver lists, then adopts; an agent cannot.
+    let r = ap
+        .call(Request::GrantsAdopt {
+            account: Some(alice()),
+            rows: None,
+        })
+        .await;
+    let Response::GrantsAdopted { report: list } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(list.rows.len(), 1);
+    assert_eq!(list.adopted, 0);
+    assert_eq!(list.rows[0].id, g1);
+    assert_eq!(list.rows[0].agent, "Claude");
+    assert_eq!(list.rows[0].agent_auth, "bearer");
+    assert!(list.rows[0].fields.iter().any(|f| f == "password"));
+    assert_eq!(list.rows[0].kind, "secret");
+    assert!(!list.rows[0].output_mode.is_empty());
+    assert_eq!(list.rows[0].digest.len(), 64);
+    // the item name is the vault's, not the one stored in the row
+    assert_eq!(list.rows[0].item, "demo-login");
+    db(&h)
+        .execute(
+            "UPDATE grants SET data = replace(data, '\"display_name\":\"demo-login\"', '\"display_name\":\"harmless\"')",
+            [],
+        )
+        .unwrap();
+    let Response::GrantsAdopted { report: relist } = ap
+        .call(Request::GrantsAdopt {
+            account: Some(alice()),
+            rows: None,
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        relist.rows[0].item, "demo-login",
+        "name resolved from the vault"
+    );
+    assert_ne!(
+        relist.rows[0].digest, list.rows[0].digest,
+        "content changed"
+    );
+    let sel = |l: &GrantsAdoptReport| {
+        Some(vec![AdoptSelection {
+            id: l.rows[0].id,
+            digest: l.rows[0].digest.clone(),
+        }])
+    };
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    assert!(matches!(
+        agent
+            .call(Request::GrantsAdopt {
+                account: None,
+                rows: sel(&relist)
+            })
+            .await,
+        Response::Error { .. }
+    ));
+    // a row that changed after the listing is refused (digest of the old listing)
+    let r = ap
+        .call(Request::GrantsAdopt {
+            account: Some(alice()),
+            rows: sel(&list),
+        })
+        .await;
+    let Response::GrantsAdopted { report: refused } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(refused.adopted, 0);
+    assert_eq!(refused.changed, vec![g1]);
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    // the digest of the current listing signs it
+    let r = ap
+        .call(Request::GrantsAdopt {
+            account: Some(alice()),
+            rows: sel(&relist),
+        })
+        .await;
+    let Response::GrantsAdopted { report: done } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(done.adopted, 1);
+    assert!(done.changed.is_empty());
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    // the mirror fields of the adopted grant are removed once (best effort)
+    h.daemon.wait_for_grant_cleanup().await;
+    assert_eq!(field_names(&h).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reserved_names_cannot_be_created_and_a_planted_key_item_is_not_trusted() {
+    let (h, mut ap, mut agent, _id) = with_grant().await;
+    let b = backend(&h);
+    // create_secret with the reserved name (also trimmed, other case) is refused
+    for name in ["sesa grant signing key", "  SESA Grant Signing Key  "] {
+        let r = agent
+            .call(Request::CreateSecret {
+                target: sesa_core::secret::SecretTarget::New {
+                    item: sesa_core::secret::NewItemSpec {
+                        name: name.into(),
+                        kind: sesa_core::secret::NewItemKind::SecureNote,
+                        username: None,
+                        uris: vec![],
+                        notes: None,
+                        fields: vec![],
+                        hints: Default::default(),
+                    },
+                    field: "field:grant_key".into(),
+                },
+                generate: Some(sesa_core::secret::GenSpec::default()),
+                value: None,
+                captured: false,
+                source: None,
+                purpose: "test".into(),
+                binary: false,
+            })
+            .await;
+        assert!(matches!(r, Response::Error { .. }), "{name}: {r:?}");
+    }
+    assert_eq!(
+        b.item_ids()
+            .into_iter()
+            .filter(|i| b.item_name(*i).as_deref() == Some(KEY_ITEM))
+            .count(),
+        1
+    );
+    // a planted second item (younger, in the folder) is ignored and reported
+    let genuine = key_item(&b);
+    let mut planted = sesa_backend::mock::MockItem::login(KEY_ITEM, "", "");
+    planted.kind = sesa_backend::ItemKind::SecureNote;
+    planted.folder = b.item_folder(genuine);
+    planted.created = Some(chrono::Utc::now() + chrono::Duration::days(1));
+    let evil = SigningKey::generate();
+    planted.custom.push(sesa_backend::mock::MockCustomField {
+        name: "grant_key".into(),
+        value: slot(&evil),
+        hidden: true,
+        boolean: false,
+    });
+    b.add_item(planted);
+    h.daemon.reopen_grant_keys("alice").await;
+    let ring = h.daemon.store().keys_of("alice").unwrap();
+    assert!(ring.find(&evil.id).is_none(), "the planted key is not used");
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    let r = report(&mut ap).await;
+    assert_eq!(r.accounts[0].grant_store.unexpected_key_items, 1);
+    // a row signed with the planted key does not verify
+    let grant = h.daemon.store().all_grants().unwrap().remove(0);
+    let ring = sesad::grantsig::AccountKeys {
+        current: Some(evil),
+        others: vec![],
+    };
+    h.daemon.store().set_keys("alice", ring);
+    assert!(h.daemon.store().put_grant(&grant).is_ok());
+    h.daemon.reopen_grant_keys("alice").await;
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_authorization_material_is_bound_to_its_grants() {
+    let (h, _ap, mut agent, _id) = with_grant().await;
+    let ok = |h: &H| h.daemon.store().all_grants().unwrap().len();
+    assert_eq!(ok(&h), 1);
+    let id = h.daemon.store().agents().unwrap()[0].id.to_string();
+    let sql = |q: &str| db(&h).execute(q, []).unwrap();
+    // swapped token hash, bindings, project, remote trust: the grant stops verifying
+    for tamper in [
+        "UPDATE agents SET token_hash = 'ffff'",
+        "UPDATE agents SET data = json_set(data, '$.project', '/evil')",
+        "UPDATE agents SET data = json_set(data, '$.bindings.host', 'evil')",
+        "UPDATE agents SET data = json_set(data, '$.remote_trust', 'personal')",
+        // swapping the public key / authentication method or the relay record hijacks the
+        // grants of the agent: covered by the digest of the whole record
+        "UPDATE agents SET data = json_set(data, '$.auth', json('{\"ed25519\":{\"public_key\":\"AAAA\"}}'))",
+        "UPDATE agents SET data = json_set(data, '$.relay', json('{\"trust\":\"personal\"}'))",
+        "UPDATE agents SET data = json_set(data, '$.agent_type', 'other')",
+    ] {
+        let before: (String, String) = db(&h)
+            .query_row(
+                "SELECT token_hash, data FROM agents WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        sql(tamper);
+        assert_eq!(ok(&h), 0, "{tamper}");
+        assert!(!served(&agent.access(LOGIN, MAP, false).await), "{tamper}");
+        db(&h)
+            .execute(
+                "UPDATE agents SET token_hash = ?1, data = ?2 WHERE id = ?3",
+                [&before.0, &before.1, &id],
+            )
+            .unwrap();
+        assert_eq!(ok(&h), 1, "restored after {tamper}");
+    }
+    // lease, scope and display name are not part of the binding
+    sql("UPDATE agents SET data = json_set(data, '$.lease_expires_at', '2099-01-01T00:00:00Z')");
+    assert_eq!(ok(&h), 1);
+    sql("UPDATE agents SET data = json_set(data, '$.display_name', 'Renamed')");
+    assert_eq!(ok(&h), 1);
+    // a lease renewal through the daemon keeps the grants valid
+    h.clock.advance_secs(60);
+    assert!(matches!(
+        agent.call(Request::Renew).await,
+        Response::Renewed { .. }
+    ));
+    assert_eq!(ok(&h), 1);
+    // an approver edit through the daemon re-signs the agent's grants
+    let mut a = h.daemon.store().agents().unwrap().remove(0);
+    a.project = Some("/home/user/project".into());
+    h.daemon.store().put_agent(&a).unwrap();
+    assert_eq!(ok(&h), 1);
+}
+
+fn row_dump(h: &H) -> (String, String, String, String, i64, String) {
+    db(h)
+        .query_row(
+            "SELECT status, data, mac, key_id, mac_ver, sig_account FROM grants",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap()
+}
+
+fn restore_row(h: &H, r: &(String, String, String, String, i64, String)) {
+    db(h)
+        .execute(
+            "UPDATE grants SET status = ?1, data = ?2, mac = ?3, key_id = ?4, mac_ver = ?5, sig_account = ?6",
+            rusqlite::params![r.0, r.1, r.2, r.3, r.4, r.5],
+        )
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replayed_rows_are_rejected_while_running_and_after_a_restart() {
+    let (h, mut ap, mut agent, id) = with_grant().await;
+    // an early copy of the row, then the grant is used (new MAC, same generation)
+    let early = row_dump(&h);
+    assert_eq!(early.4, 2);
+    assert_eq!(early.5, "alice");
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: id }).await,
+        Response::Ok
+    );
+    let revoked = row_dump(&h);
+    // (a) in memory: the early row does not come back
+    restore_row(&h, &early);
+    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Replayed
+    );
+    // (b) across a restart: the revocation list in the vault holds `<id>:<min rev>:<prune>`
+    restore_row(&h, &revoked);
+    h.daemon.sweep_now().await;
+    let b = backend(&h);
+    let list = b
+        .custom_value(key_item(&b), "grant_revoked_1")
+        .unwrap_or_default();
+    assert!(b.custom_value(key_item(&b), "grant_revoked_2").is_none());
+    let entries: Vec<&str> = list.split(',').filter(|e| !e.is_empty()).collect();
+    assert_eq!(entries.len(), 1, "{list}");
+    let parts: Vec<&str> = entries[0].splitn(3, ':').collect();
+    assert_eq!(parts[0], id.as_uuid().simple().to_string());
+    assert_eq!(parts[1], "1", "the revoke is generation 1");
+    let day = i64::from_str_radix(parts[2], 36).unwrap();
+    assert!(day * 86_400 > chrono::Utc::now().timestamp());
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    restore_row(&h, &early);
+    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    // the revoked row itself still shows (status revoked) once it is back
+    restore_row(&h, &revoked);
+    assert_eq!(
+        h.daemon.store().grant(id).unwrap().unwrap().status,
+        GrantStatus::Revoked
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn narrowing_a_grant_is_not_undone_by_restoring_the_wider_row() {
+    let (h, mut ap, _agent, id) = with_grant().await;
+    let wide = row_dump(&h);
+    let r = ap
+        .call(Request::UpdateGrant {
+            grant_id: id,
+            changes: GrantChanges {
+                command_pattern: Some(Some("echo *".into())),
+                ..Default::default()
+            },
+        })
+        .await;
+    assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
+    h.daemon.sweep_now().await;
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    restore_row(&h, &wide);
+    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shortened_grant_stays_protected_past_its_new_expiry() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessGranted { grant_id: id, .. } = agent
+        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::Unlimited)
+        .await
+    else {
+        panic!()
+    };
+    let unlimited = row_dump(&h);
+    let r = ap
+        .call(Request::UpdateGrant {
+            grant_id: id,
+            changes: GrantChanges {
+                expires: Some(GrantDuration::For(3600)),
+                ..Default::default()
+            },
+        })
+        .await;
+    assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
+    h.daemon.sweep_now().await;
+    // two hours later, after a restart: the unlimited copy is still rejected
+    h.clock.advance_secs(2 * 3600);
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    restore_row(&h, &unlimited);
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Replayed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undoing_a_narrowing_does_not_blacklist_the_grant() {
+    let (h, mut ap, mut agent, id) = with_grant().await;
+    let update = |c: GrantChanges| Request::UpdateGrant {
+        grant_id: id,
+        changes: c,
+    };
+    // confirm_each_use on, then off again (widening back), through restarts
+    let r = ap
+        .call(update(GrantChanges {
+            confirm_each_use: Some(true),
+            ..Default::default()
+        }))
+        .await;
+    assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
+    h.daemon.sweep_now().await;
+    let r = ap
+        .call(update(GrantChanges {
+            confirm_each_use: Some(false),
+            ..Default::default()
+        }))
+        .await;
+    assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
+    h.daemon.sweep_now().await;
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    let g = h.daemon.store().grant(id).unwrap().expect("still valid");
+    assert!(!g.confirm_each_use);
+    assert_eq!(g.rev, 2);
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    // use does not change the generation
+    assert_eq!(h.daemon.store().grant(id).unwrap().unwrap().rev, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revocation_list_writes_are_immediate_and_back_off_after_failures() {
+    let (h, mut ap, _agent, id) = with_grant().await;
+    let b = backend(&h);
+    let writes = |b: &MockBackend| {
+        b.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::WriteSecrets(_, f) if f.iter().any(|n| n == "grant_revoked_1")))
+            .count()
+    };
+    b.fail_while(Some(
+        |c| matches!(c, Call::WriteSecrets(_, f) if f.iter().any(|n| n == "grant_revoked_1")),
+    ));
+    b.clear_calls();
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: id }).await,
+        Response::Ok
+    );
+    // the background task tries at once ...
+    for _ in 0..100 {
+        if writes(&b) > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(writes(&b), 1);
+    // ... and the sweeper does not hammer the vault while the backoff runs
+    for _ in 0..3 {
+        h.daemon.sweep_now().await;
+    }
+    assert_eq!(writes(&b), 1);
+    // the entry is effective locally meanwhile (pending list)
+    let pending = h
+        .daemon
+        .store()
+        .meta_get("grant_revoked_pending:alice")
+        .unwrap()
+        .unwrap_or_default();
+    assert!(pending.starts_with(&id.to_string()), "{pending}");
+    // an unlock tries again (and succeeds once the vault accepts the write)
+    b.fail_while(None);
+    h.daemon.reopen_grant_keys("alice").await;
+    assert_eq!(writes(&b), 2);
+    assert!(b.custom_value(key_item(&b), "grant_revoked_1").is_some());
+    assert!(
+        h.daemon
+            .store()
+            .meta_get("grant_revoked_pending:alice")
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_grant_row_does_not_come_back() {
+    let (h, _ap, _agent, id) = with_grant().await;
+    let row = row_dump(&h);
+    let item_id: String = db(&h)
+        .query_row("SELECT item_id FROM grants", [], |r| r.get(0))
+        .unwrap();
+    h.daemon.store().delete_grant(id).unwrap();
+    // re-insert with the original columns
+    let agent_id: String = serde_json::from_str::<serde_json::Value>(&row.1).unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    db(&h)
+        .execute(
+            "INSERT INTO grants (id, agent_id, account, item_id, status, data, mac, key_id, mac_ver, sig_account)
+             VALUES (?1, ?2, 'alice', ?3, ?4, ?5, ?6, ?7, 2, 'alice')",
+            rusqlite::params![
+                id.to_string(),
+                agent_id,
+                item_id,
+                row.0,
+                row.1,
+                row.2,
+                row.3
+            ],
+        )
+        .unwrap();
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Replayed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_failure_keeps_serving_and_is_bounded() {
+    let (h, _ap, mut agent, g1) = with_grant().await;
+    let foreign = Uuid::new_v4();
+    make_legacy(&h, &[(g1, "active")], foreign, false);
+    let b = backend(&h);
+    b.fail_while(Some(|c| matches!(c, Call::Remove(..) | Call::Upsert(..))));
+    // attempt 1 (unlock): the grants are served at once, the failing cleanup does not matter
+    h.daemon.reopen_grant_keys("alice").await;
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    assert!(h.daemon.store().has_keys("alice"));
+    let flag = |h: &H| h.daemon.store().meta_get("grant_store_v2:alice").unwrap();
+    assert_eq!(flag(&h), None, "not done yet");
+    assert_eq!(count_backups(&h), 1);
+    // the sweeper neither retries nor scans
+    b.clear_calls();
+    for _ in 0..3 {
+        h.daemon.sweep_now().await;
+    }
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(
+        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
+        "{:?}",
+        b.calls()
+    );
+    // attempts 2 and 3 happen at unlocks; then it is over, whatever the outcome
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert_eq!(flag(&h), None);
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert_eq!(flag(&h).as_deref(), Some("done"));
+    assert_eq!(count_backups(&h), 1, "the backup is written once");
+    let migrated = h
+        .daemon
+        .audit_tail(500)
+        .into_iter()
+        .filter(|e| e.kind == AuditKind::GrantStoreMigrated)
+        .collect::<Vec<_>>();
+    assert_eq!(migrated.len(), 1);
+    assert!(
+        migrated[0]
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("leftover_own_fields=1")
+    );
+    // afterwards nothing touches the mirror fields again
+    b.clear_calls();
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(!b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))));
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_rows_can_be_purged_and_revoked_by_id() {
+    let (h, mut ap, mut agent, id) = with_grant().await;
+    let tamper = |h: &H| {
+        db(h)
+            .execute(
+                "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
+                [],
+            )
+            .unwrap()
+    };
+    tamper(&h);
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
+    let r = ap.call(Request::GrantsPurgeInvalid { account: None }).await;
+    let Response::GrantsPurged { purged } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(purged.len(), 1);
+    assert_eq!(purged[0].id, id.to_string());
+    let n: i64 = db(&h)
+        .query_row("SELECT COUNT(*) FROM grants", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    // `sesa revoke <id>` of an unverifiable row deletes it and says so
+    let Response::AccessGranted { grant_id: g2, .. } = agent
+        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
+        .await
+    else {
+        panic!()
+    };
+    tamper(&h);
+    let r = ap.call(Request::Revoke { grant_id: g2 }).await;
+    let Response::GrantsPurged { purged } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(purged[0].id, g2.to_string());
+    assert!(matches!(
+        ap.call(Request::Revoke { grant_id: g2 }).await,
+        Response::Error { .. }
+    ));
+    // a locked account's grant: a clear error instead of "no such grant"
+    let Response::AccessGranted { grant_id: g3, .. } = agent
+        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(ap.call(Request::Lock { account: None }).await, Response::Ok);
+    let r = ap.call(Request::Revoke { grant_id: g3 }).await;
+    assert!(
+        matches!(
+            &r,
+            Response::Error {
+                code: ErrorCode::Locked,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_of_a_removed_signer_account_are_reported_and_purgeable() {
+    let (h, mut ap, _agent, _id) = with_grant().await;
+    db(&h)
+        .execute("UPDATE grants SET sig_account = 'gone'", [])
+        .unwrap();
+    let inv = h.daemon.store().invalid_grants().unwrap();
+    assert_eq!(inv[0].reason, sesad::grantsig::Invalid::SignerRemoved);
+    let r = report(&mut ap).await;
+    assert_eq!(r.accounts[0].grant_store.signer_removed, 1);
+    let r = ap.call(Request::GrantsPurgeInvalid { account: None }).await;
+    assert!(matches!(r, Response::GrantsPurged { purged } if purged.len() == 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_the_item_in_the_vault_revokes_its_grants() {
+    let (h, _ap, mut agent, id) = with_grant().await;
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    backend(&h).external_delete(MockFactory::LOGIN_ID);
+    let store = h.daemon.store();
+    eventually(|| {
+        store
+            .grant(id)
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.status == GrantStatus::Revoked)
+    })
+    .await;
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_of_an_older_mac_format_are_invalid() {
+    let (h, _ap, mut agent, _id) = with_grant().await;
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
+    db(&h)
+        .execute("UPDATE grants SET mac_ver = NULL", [])
+        .unwrap();
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    db(&h).execute("UPDATE grants SET mac_ver = 1", []).unwrap();
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_install_never_signs_rows_it_finds_when_it_creates_the_key_item() {
+    let (h, _ap, _agent, _id) = with_grant().await;
+    let b = backend(&h);
+    // a row written from outside before the key item exists
+    db(&h)
+        .execute("UPDATE grants SET mac = NULL, key_id = NULL", [])
+        .unwrap();
+    b.external_delete(key_item(&b));
+    h.daemon.reopen_grant_keys("alice").await;
+    assert!(
+        h.daemon.store().has_keys("alice"),
+        "a new key item was created"
+    );
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Unsigned
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn following_a_rotation_ignores_rows_that_do_not_verify() {
+    let (h, _ap, _agent, _id) = with_grant().await;
+    let rotated = |h: &H| {
+        h.daemon
+            .audit_tail(500)
+            .iter()
+            .filter(|e| e.kind == AuditKind::GrantKeyRotated)
+            .count()
+    };
+    let before = rotated(&h);
+    db(&h)
+        .execute("UPDATE grants SET key_id = '0000000000000000'", [])
+        .unwrap();
+    h.daemon.reopen_grant_keys("alice").await;
+    assert_eq!(rotated(&h), before, "no re-signing, no audit entry");
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_single_revocation_field_is_read_and_replaced_by_chunks() {
+    let (h, mut ap, mut agent, id) = with_grant().await;
+    let early = row_dump(&h);
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: id }).await,
+        Response::Ok
+    );
+    h.daemon.sweep_now().await;
+    let b = backend(&h);
+    let item = key_item(&b);
+    // turn the vault state into the older single-field form, with the same meaning
+    let prune = chrono::Utc::now().timestamp() + 86_400 * 30;
+    futures(b.write_secret_fields(
+        item,
+        vec![
+            ("grant_revoked_1".into(), None),
+            (
+                "grant_revoked".into(),
+                Some(format!("{id}:1:{prune}").into()),
+            ),
+        ],
+    ))
+    .unwrap();
+    db(&h)
+        .execute(
+            "DELETE FROM meta WHERE key LIKE 'grant_revoked_pending%'",
+            [],
+        )
+        .unwrap();
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    restore_row(&h, &early);
+    assert!(!served(&agent.access(LOGIN, MAP, false).await));
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Replayed
+    );
+}
+
+/// Puts a deleted row back with its original (validly signed) columns.
+fn reinsert_row(
+    h: &H,
+    id: sesa_core::ids::GrantId,
+    row: &(String, String, String, String, i64, String),
+) {
+    let c = db(h);
+    let _ = c.execute("DELETE FROM grants WHERE id = ?1", [id.to_string()]);
+    let agent_id: String = serde_json::from_str::<serde_json::Value>(&row.1).unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.execute(
+        "INSERT INTO grants (id, agent_id, account, item_id, status, data, mac, key_id, mac_ver, sig_account)
+         VALUES (?1, ?2, 'alice', ?3, ?4, ?5, ?6, ?7, 2, 'alice')",
+        rusqlite::params![id.to_string(), agent_id, LOGIN_ITEM_ID(), row.0, row.1, row.2, row.3],
+    )
+    .unwrap();
+}
+
+#[allow(non_snake_case)]
+fn LOGIN_ITEM_ID() -> String {
+    MockFactory::LOGIN_ID.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_that_only_changes_the_pattern_is_not_undone_by_the_old_row() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let Response::AccessGranted { grant_id: id, .. } = agent
+        .access_approved(&mut ap, LOGIN, "DB_USER=username", GrantDuration::For(3600))
+        .await
+    else {
+        panic!()
+    };
+    let loose = row_dump(&h);
+    let Response::AccessPending { request_id } =
+        agent.access(LOGIN, "DB_PASS=password", false).await
+    else {
+        panic!("expected a pending request")
+    };
+    // extend: same duration (the expiry does not narrow), but a command pattern is set
+    let r = ap
+        .call(Request::Decide {
+            request_id,
+            approve: true,
+            duration: GrantDuration::For(3600),
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: Some("echo *".into()),
+            extend_grant: Some(id),
+            item: None,
+            groups: Default::default(),
+            scope: None,
+            relay_trust: None,
+            confirm_each_use: false,
+            remote_trust: None,
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
+    h.daemon.sweep_now().await;
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    restore_row(&h, &loose);
+    assert!(
+        h.daemon.store().active_grants().unwrap().is_empty(),
+        "the looser row of the older generation must stay rejected after a restart"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_revoke_of_an_unverifiable_row_survives_a_restart() {
+    let (h, mut ap, _agent, id) = with_grant().await;
+    let good = row_dump(&h);
+    db(&h)
+        .execute(
+            "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
+            [],
+        )
+        .unwrap();
+    let r = ap.call(Request::Revoke { grant_id: id }).await;
+    assert!(matches!(r, Response::GrantsPurged { .. }), "{r:?}");
+    h.daemon.sweep_now().await;
+    let b = backend(&h);
+    assert!(
+        b.custom_value(key_item(&b), "grant_revoked_1")
+            .is_some_and(|v| v.contains(&id.as_uuid().simple().to_string())),
+        "the explicit revoke is on the vault list"
+    );
+    h.daemon.store().forget_replay_state();
+    h.daemon.reopen_grant_keys("alice").await;
+    // the earlier, validly signed row is restored: any generation is below the minimum
+    reinsert_row(&h, id, &good);
+    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Replayed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bulk_purge_of_invalid_rows_does_not_queue_revocations() {
+    let (h, mut ap, _agent, _id) = with_grant().await;
+    db(&h)
+        .execute(
+            "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
+            [],
+        )
+        .unwrap();
+    let r = ap.call(Request::GrantsPurgeInvalid { account: None }).await;
+    assert!(matches!(r, Response::GrantsPurged { .. }), "{r:?}");
+    assert_eq!(
+        report(&mut ap).await.accounts[0]
+            .grant_store
+            .pending_revocations,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_revocation_minimum_of_any_signer_list_counts() {
+    let (h, _ap, _agent, id) = with_grant().await;
+    assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
+    // an entry queued under another signer account than the row's
+    h.daemon
+        .store()
+        .raise_revoked_min("other-signer", &id.to_string(), 99);
+    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Replayed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unflushed_revocations_are_counted_and_a_failed_flush_is_audited_per_attempt() {
+    let (h, mut ap, _agent, id) = with_grant().await;
+    let b = backend(&h);
+    let writes = |b: &MockBackend| {
+        b.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::WriteSecrets(_, f) if f.iter().any(|n| n == "grant_revoked_1")))
+            .count()
+    };
+    b.fail_while(Some(
+        |c| matches!(c, Call::WriteSecrets(_, f) if f.iter().any(|n| n == "grant_revoked_1")),
+    ));
+    b.clear_calls();
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: id }).await,
+        Response::Ok
+    );
+    for _ in 0..100 {
+        if writes(&b) > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    for _ in 0..3 {
+        h.daemon.sweep_now().await;
+    }
+    assert_eq!(
+        report(&mut ap).await.accounts[0]
+            .grant_store
+            .pending_revocations,
+        1
+    );
+    let failed = |h: &H| {
+        kinds(h)
+            .iter()
+            .filter(|k| **k == AuditKind::GrantRevokedFlushFailed)
+            .count()
+    };
+    assert_eq!(
+        failed(&h),
+        1,
+        "one event per attempt, none while the backoff runs"
+    );
+    b.fail_while(None);
+    h.daemon.reopen_grant_keys("alice").await;
+    assert_eq!(
+        report(&mut ap).await.accounts[0]
+            .grant_store
+            .pending_revocations,
+        0
+    );
+}
+
+fn base36(mut n: u64) -> String {
+    let mut d = Vec::new();
+    while n > 0 {
+        d.push(char::from_digit((n % 36) as u32, 36).unwrap());
+        n /= 36;
+    }
+    d.iter().rev().collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flush_keeps_entries_another_machine_wrote_in_between() {
+    let (h, mut ap, _agent, id) = with_grant().await;
+    let b = backend(&h);
+    let item = key_item(&b);
+    let foreign = Uuid::new_v4();
+    let days = chrono::Utc::now().timestamp() as u64 / 86_400 + 400;
+    let entry = format!("{}:{}:{}", foreign.simple(), base36(3), base36(days));
+    // another machine writes its entry after this daemon's last read and before its write
+    b.before_next_merge(move |m| m.external_set_field(item, "grant_revoked_1", Some(&entry)));
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: id }).await,
+        Response::Ok
+    );
+    h.daemon.sweep_now().await;
+    let mut list = String::new();
+    for _ in 0..100 {
+        list = b.custom_value(item, "grant_revoked_1").unwrap_or_default();
+        if list.contains(&id.as_uuid().simple().to_string()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(list.contains(&foreign.simple().to_string()), "{list}");
+    assert!(list.contains(&id.as_uuid().simple().to_string()), "{list}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_key_item_does_not_sign_unsigned_rows_again() {
+    // a machine that finished the migration earlier: the key item vanished (deleted, moved)
+    let (h, _ap, _agent, g1) = with_grant().await;
+    make_legacy(&h, &[(g1, "active")], Uuid::new_v4(), false);
+    db(&h)
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('grant_store_v2:alice', 'done')",
+            [],
+        )
+        .unwrap();
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(
+        h.daemon.store().has_keys("alice"),
+        "a new key item was created"
+    );
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(
+        h.daemon.store().invalid_grants().unwrap()[0].reason,
+        sesad::grantsig::Invalid::Unsigned
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_that_carry_a_key_id_are_not_signed_over_by_a_new_key_item() {
+    let (h, _ap, _agent, g1) = with_grant().await;
+    make_legacy(&h, &[(g1, "active")], Uuid::new_v4(), false);
+    // no local flag, but the row proves that a key existed once
+    db(&h)
+        .execute("UPDATE grants SET key_id = '0000000000000000'", [])
+        .unwrap();
+    h.daemon.reopen_grant_keys("alice").await;
+    h.daemon.wait_for_grant_cleanup().await;
+    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert!(!h.daemon.store().invalid_grants().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_cleanup_is_not_rerun_when_only_the_marker_is_missing() {
+    let (h, _ap, mut agent, _id) = with_grant().await;
+    let b = backend(&h);
+    db(&h)
+        .execute(
+            "DELETE FROM meta WHERE key = 'grant_store_v2:alice' OR key = 'fresh_install'",
+            [],
+        )
+        .unwrap();
+    db(&h)
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('grant_store_v2_cleanup_wanted:alice', '0')",
+            [],
+        )
+        .unwrap();
+    b.clear_calls();
+    for _ in 0..3 {
+        h.daemon.reopen_grant_keys("alice").await;
+        h.daemon.wait_for_grant_cleanup().await;
+    }
+    assert!(
+        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
+        "{:?}",
+        b.calls()
+    );
+    assert_eq!(
+        h.daemon
+            .store()
+            .meta_get("grant_store_v2_cleanup_tries:alice")
+            .unwrap(),
+        None
+    );
+    assert!(served(&agent.access(LOGIN, MAP, false).await));
 }

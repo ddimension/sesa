@@ -203,11 +203,17 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
-        Request::SshExecPassword { id } => {
+        Request::SshExecPassword { id, su } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
-            inner.ssh_exec_password(agent_id, &id).await
+            if su {
+                inner
+                    .ssh_exec_su_password(agent_id, &conn.caller, &id)
+                    .await
+            } else {
+                inner.ssh_exec_password(agent_id, &id).await
+            }
         }
         Request::HostFacts { id, output, error } => {
             let Role::Agent { agent_id } = conn.role else {
@@ -239,6 +245,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             exit_code,
             duration_ms,
             bytes,
+            note,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -257,6 +264,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     exit_code,
                     duration_ms,
                     bytes,
+                    note.as_deref(),
                 )
                 .await
         }
@@ -527,6 +535,14 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             Ok(result) => Response::GrantsRekeyed { result },
             Err(m) => err(ErrorCode::Conflict, m),
         },
+        Request::GrantsAdopt { account, rows } => match inner.grants_adopt(account, rows).await {
+            Ok(report) => Response::GrantsAdopted { report },
+            Err(m) => err(ErrorCode::Conflict, m),
+        },
+        Request::GrantsPurgeInvalid { account } => match inner.grants_purge_invalid(account) {
+            Ok(purged) => Response::GrantsPurged { purged },
+            Err(m) => err(ErrorCode::Internal, m),
+        },
         Request::ConfigDecide { hash, accept } => {
             let actor = match conn.approver.map(|a| a.class) {
                 Some(crate::presence::Class::Gui { .. }) => crate::config_guard::Actor::Gui,
@@ -771,7 +787,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             if inner.revoke_grant(grant_id, "approver") {
                 Response::Ok
             } else {
-                err(ErrorCode::NotFound, "no active grant with this id")
+                inner.revoke_unverifiable(grant_id)
             }
         }
         Request::UpdateGrant { grant_id, changes } => inner.update_grant(grant_id, changes).await,

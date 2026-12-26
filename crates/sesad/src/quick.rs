@@ -710,7 +710,7 @@ impl Inner {
 
     /// `QuickUnlock`.
     pub(crate) async fn quick_unlock(
-        &self,
+        self: &Arc<Self>,
         account: AccountId,
         pin: Option<SecretString>,
         peer: Option<PeerRef>,

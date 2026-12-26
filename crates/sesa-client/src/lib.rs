@@ -25,6 +25,8 @@ pub mod ssh_copy;
 pub mod ssh_exec;
 pub mod sshconf;
 pub mod sso_relay;
+pub mod su;
+pub mod su_secrets;
 pub mod sys;
 pub mod token;
 pub mod valuefile;

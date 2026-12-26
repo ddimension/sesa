@@ -23,14 +23,13 @@ use sesa_core::item_ref::ItemRef;
 use sesa_core::selector::FieldSelector;
 use uuid::Uuid;
 
-/// Name prefix of the reserved item (`sesa hub approver (<desktop id>)`).
-pub const APPROVER_ITEM_PREFIX: &str = "sesa hub approver (";
+pub use sesa_core::secret::{APPROVER_ITEM_PREFIX, is_reserved_item_name};
 
-/// True for an item the daemon reserves for its own key.
-pub fn is_reserved(name: &str, kind: ItemKind) -> bool {
-    (kind == ItemKind::SshKey && name.starts_with(APPROVER_ITEM_PREFIX))
-        // The grant signing key of the account (ADR 0039).
-        || (kind == ItemKind::SecureNote && name == crate::grantkeys::KEY_ITEM_NAME)
+/// True for an item the daemon reserves for its own key: the hub approver key (ADR 0028) and the
+/// grant signing key (ADR 0039). By name only (trimmed, case-insensitive), whatever the kind: an
+/// item an agent planted under such a name is hidden too.
+pub fn is_reserved(name: &str, _kind: ItemKind) -> bool {
+    is_reserved_item_name(name)
 }
 
 /// Ids of reserved items seen so far plus the registered one; shared by the wrapper and the key
@@ -151,7 +150,7 @@ impl VaultBackend for Guarded {
     }
     async fn meta_items(&self) -> Result<Vec<MetaItem>> {
         let mut v = self.inner.meta_items().await?;
-        v.retain(|i| !self.ids.contains(&i.id) && !i.name.starts_with(APPROVER_ITEM_PREFIX));
+        v.retain(|i| !self.ids.contains(&i.id) && !is_reserved_item_name(&i.name));
         Ok(v)
     }
     async fn list_item_meta(&self) -> Result<Vec<ItemMeta>> {
@@ -185,18 +184,14 @@ impl VaultBackend for Guarded {
         self.inner.list_collections().await
     }
     async fn create_item(&self, item: CreateItem) -> Result<Uuid> {
-        if item.name.starts_with(APPROVER_ITEM_PREFIX) {
+        if is_reserved_item_name(&item.name) {
             return Err(BackendError::Forbidden);
         }
         self.inner.create_item(item).await
     }
     async fn update_item(&self, id: Uuid, edit: UpdateItem) -> Result<()> {
         self.check(id)?;
-        if edit
-            .name
-            .as_deref()
-            .is_some_and(|n| n.starts_with(APPROVER_ITEM_PREFIX))
-        {
+        if edit.name.as_deref().is_some_and(is_reserved_item_name) {
             return Err(BackendError::Forbidden);
         }
         self.inner.update_item(id, edit).await
@@ -348,5 +343,37 @@ mod tests {
             g.create_item(c).await,
             Err(BackendError::Forbidden)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_grant_key_name_cannot_be_created_or_renamed_to() {
+        let (b, g, _sid, oid) = setup();
+        for name in ["sesa grant signing key", "  SESA Grant Signing Key "] {
+            let c = sesa_backend::CreateItem {
+                name: name.to_owned(),
+                kind: sesa_core::secret::NewItemKind::SecureNote,
+                username: None,
+                uris: Vec::new(),
+                notes: None,
+                fields: Vec::new(),
+                secret_selector: FieldSelector::Custom("grant_key".into()),
+                secret_value: SecretString::from("x".to_owned()),
+                meta: Vec::new(),
+                folder: None,
+            };
+            assert!(matches!(
+                g.create_item(c).await,
+                Err(BackendError::Forbidden)
+            ));
+            let edit = UpdateItem {
+                name: Some(name.to_owned()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                g.update_item(oid, edit).await,
+                Err(BackendError::Forbidden)
+            ));
+        }
+        assert_eq!(b.item_name(oid).as_deref(), Some("my deploy key"));
     }
 }

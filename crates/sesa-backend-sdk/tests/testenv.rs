@@ -519,7 +519,17 @@ async fn alice_password_read_write_watch() {
         a.remove_field(db.id, &f1).await,
         Err(BackendError::NotFound)
     ));
-    assert!(a.agent_fields(db.id).await.unwrap().is_empty());
+    let left: Vec<String> = a
+        .agent_fields(db.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|x| x.0)
+        .collect();
+    assert!(
+        left.iter().all(|n| !n.starts_with("agent_it_")),
+        "test fields left behind: {left:?}"
+    );
     b.lock().await.unwrap();
 
     // lock clears everything; wrong master password after lock (refresh token path) -> Auth
@@ -1191,7 +1201,7 @@ async fn alice_agent_secrets_create_place_delete() {
     // generate + create a NEW login in the inbox folder
     let pw = sesa_backend_sdk::generate(&GenSpec::default()).unwrap();
     let pw_s = pw.expose_secret().to_owned();
-    assert_eq!(pw_s.len(), 24);
+    assert_eq!(pw_s.len(), 32, "default preset length");
     let name = format!("sesa-it-{suffix}");
     let sid = "0198aaaa-0000-7000-8000-000000000001";
     let id = a
@@ -1349,6 +1359,83 @@ async fn alice_agent_secrets_create_place_delete() {
         .unwrap();
     assert_eq!(read(&a, id, tok.clone()).await, "tok-2");
     assert_eq!(a.__password_history_len(id).await.unwrap(), h0 + 2);
+    // G1: several hidden fields in one update (revocation list chunks of 2500 characters),
+    // then a rewrite that keeps one chunk and removes the others.
+    let chunk = |c: char| -> String { std::iter::repeat_n(c, 2500).collect() };
+    let names = ["sesa_it_chunk_1", "sesa_it_chunk_2", "sesa_it_chunk_3"];
+    a.write_secret_fields(
+        id,
+        names
+            .iter()
+            .zip(['a', 'b', 'c'])
+            .map(|(n, c)| (n.to_string(), Some(chunk(c).into())))
+            .collect(),
+    )
+    .await
+    .unwrap();
+    a.sync().await.unwrap();
+    for (n, c) in names.iter().zip(['a', 'b', 'c']) {
+        assert_eq!(
+            read(&a, id, FieldSelector::Custom((*n).into())).await,
+            chunk(c),
+            "chunk {n} round-trips through the server"
+        );
+    }
+    a.write_secret_fields(
+        id,
+        vec![
+            (names[0].to_string(), Some(chunk('d').into())),
+            (names[1].to_string(), None),
+            (names[2].to_string(), None),
+        ],
+    )
+    .await
+    .unwrap();
+    a.sync().await.unwrap();
+    assert_eq!(
+        read(&a, id, FieldSelector::Custom(names[0].into())).await,
+        chunk('d')
+    );
+    for n in &names[1..] {
+        assert!(
+            a.read_fields(id, &[FieldSelector::Custom((*n).into())])
+                .await
+                .is_err(),
+            "removed chunk {n} is gone"
+        );
+    }
+    assert_eq!(
+        read(&a, id, tok.clone()).await,
+        "tok-2",
+        "other fields kept"
+    );
+    // merge on the server's current copy: sees chunk 1, appends to it, adds chunk 2
+    a.merge_secret_fields(
+        id,
+        names.iter().map(|n| n.to_string()).collect(),
+        Box::new(|cur: &std::collections::HashMap<String, String>| {
+            let one = cur.get("sesa_it_chunk_1").cloned().unwrap_or_default();
+            vec![
+                (
+                    "sesa_it_chunk_1".to_string(),
+                    Some(format!("{one}e").into()),
+                ),
+                ("sesa_it_chunk_2".to_string(), Some("f".to_string().into())),
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    a.sync().await.unwrap();
+    assert_eq!(
+        read(&a, id, FieldSelector::Custom(names[0].into())).await,
+        format!("{}e", chunk('d'))
+    );
+    assert_eq!(
+        read(&a, id, FieldSelector::Custom(names[1].into())).await,
+        "f"
+    );
+    assert_eq!(read(&a, id, tok.clone()).await, "tok-2");
     for bad in ["agent_x", "sesa_secret_id"] {
         assert!(matches!(
             a.write_secret_field(

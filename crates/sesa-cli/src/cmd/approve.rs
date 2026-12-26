@@ -710,6 +710,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 o.push_str("Request:  run a command OUTSIDE the agent's sandbox and store its output as new secrets (no secret is injected)\n");
             }
             o.push_str(&format!("Command:  {}\n", clean(command)));
+            o.push_str(&su_line(command));
             if let Some(c) = context {
                 o.push_str(&format!("Context:  {}\n", clean(c)));
             }
@@ -817,7 +818,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             o.push_str(&format!("Reason:   {}\n", clean(reason)));
             match command {
-                Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
+                Some(c) => {
+                    o.push_str(&format!("Command:  {}\n", clean(c)));
+                    o.push_str(&su_line(c));
+                }
                 None => o.push_str("Command:  (not given)\n"),
             }
             if let Some(c) = context {
@@ -991,7 +995,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             o.push_str(&format!("Reason:   {}\n", clean(reason)));
             match command {
-                Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
+                Some(c) => {
+                    o.push_str(&format!("Command:  {}\n", clean(c)));
+                    o.push_str(&su_line(c));
+                }
                 None => o.push_str("Command:  (not given)\n"),
             }
             o.push_str(&picked_lines(st, targets));
@@ -1060,7 +1067,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             o.push_str(&format!("Reason:   {}\n", clean(reason)));
             match command {
-                Some(c) => o.push_str(&format!("Command:  {}\n", clean(c))),
+                Some(c) => {
+                    o.push_str(&format!("Command:  {}\n", clean(c)));
+                    o.push_str(&su_line(c));
+                }
                 None => o.push_str("Command:  (not given)\n"),
             }
             if let Some(c) = context {
@@ -1541,6 +1551,26 @@ fn pick_output() -> Res<OutputMode> {
     Ok(MODES[i].1)
 }
 
+/// The "Runs as" line of an `ssh-su` approval string (ADR 0038, S1): empty for other strings.
+fn su_line(command: &str) -> String {
+    match sesa_core::model::ssh_su_info(command) {
+        Some(i) => format!(
+            "Runs as:  {} via su on {}{}; {}\n",
+            clean(&i.su_user),
+            clean(&i.host),
+            i.ssh_user
+                .as_deref()
+                .map_or_else(String::new, |u| format!(" (ssh login as {})", clean(u))),
+            if i.su_password {
+                "su password from the vault"
+            } else {
+                "no su password in the vault"
+            }
+        ),
+        None => String::new(),
+    }
+}
+
 /// Suggested patterns for a command line: exact, "this host" (ssh/scp only), or its first word
 /// followed by ` *`.
 pub fn pattern_suggestions(command: &str) -> Vec<String> {
@@ -1553,7 +1583,7 @@ pub fn pattern_suggestions(command: &str) -> Vec<String> {
     // ssh / scp approvals: everything on this host (ADR 0038)
     v.extend(sesa_core::model::ssh_host_pattern(c));
     // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command.
-    let ssh_like = ["ssh ", "scp-up ", "scp-down "]
+    let ssh_like = ["ssh ", "ssh-su ", "scp-up ", "scp-down "]
         .iter()
         .any(|v| c.starts_with(v));
     if let Some((first, _)) = c.split_once(' ')
@@ -3241,6 +3271,29 @@ mod tests {
             pattern_suggestions("scp-down db1:/a /b"),
             ["scp-down db1:/a /b", "scp-down db1:*"]
         );
+        // ssh-su: exact and "this host" (host, ssh user and su user), never a first-word `ssh-su *`
+        assert_eq!(
+            pattern_suggestions("ssh-su deploy@web1 --su root systemctl restart x"),
+            [
+                "ssh-su deploy@web1 --su root systemctl restart x",
+                "ssh-su deploy@web1 --su root *"
+            ]
+        );
+    }
+
+    #[test]
+    fn su_line_names_the_su_user_the_ssh_user_and_the_password_source() {
+        assert_eq!(
+            su_line(
+                "ssh-su deploy@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 id"
+            ),
+            "Runs as:  root via su on web1 (ssh login as deploy); su password from the vault\n"
+        );
+        assert_eq!(
+            su_line("ssh-su web1 --su postgres id"),
+            "Runs as:  postgres via su on web1; no su password in the vault\n"
+        );
+        assert_eq!(su_line("ssh web1 id"), "");
     }
 
     #[test]

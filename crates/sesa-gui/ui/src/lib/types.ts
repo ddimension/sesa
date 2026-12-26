@@ -559,6 +559,8 @@ export type AuditKind =
   | 'grant_store_migrated'
   | 'grant_key_rotated'
   | 'grant_key_unavailable'
+  | 'grant_revoked_overflow'
+  | 'grant_revoked_flush_failed'
   | 'send_created'
   | 'send_revoked'
   | 'relay_bypass_rejected'
@@ -585,12 +587,14 @@ export type AuditKind =
   | 'review_llm'
   | 'review_llm_deep'
   | 'ssh_exec'
+  | 'ssh_su_exec'
   | 'ssh_copy'
   | 'ssh_host_added'
   | 'ssh_hostkey_changed'
   | 'ssh_host_rekeyed'
   | 'ssh_host_forgotten'
-  | 'ssh_facts_collected';
+  | 'ssh_facts_collected'
+  | 'unknown';
 
 export interface AuditEvent {
   timestamp: string;
@@ -1218,6 +1222,63 @@ export interface GrantStoreReport {
   /** Grants whose signature does not verify (not served). */
   invalid: number;
   detail?: string | null;
+  /** Rows without a signature: shown for adoption on the status page. */
+  unsigned?: number;
+  /** Other items with the reserved key item name (ignored). */
+  unexpected_key_items?: number;
+  /** Rows whose signer account is no longer configured (purgeable). */
+  signer_removed?: number;
+  /** Revocation entries not yet written to the vault (local only until then). */
+  pending_revocations?: number;
+}
+
+/** Mirrors `sesa_ipc::proto::UnsignedGrant`. */
+export interface UnsignedGrant {
+  id: string;
+  account: string;
+  /** Agent display name from the agents table. */
+  agent: string;
+  /** `bearer`, `ed25519`, `oidc` or `unknown agent`. */
+  agent_auth?: string;
+  /** Agent id, project and creation date (the display name is not signed). */
+  agent_id?: string;
+  agent_project?: string | null;
+  agent_created?: string | null;
+  /** Item name as the vault reports it (not the name stored in the row). */
+  item: string;
+  fields: string[];
+  command_pattern?: string | null;
+  expires_at?: string | null;
+  once?: boolean;
+  kind?: string;
+  output_mode?: string;
+  /** Single-line bindings summary; empty = none. */
+  bindings?: string;
+  confirm_each_use?: boolean;
+  /** Content digest; sent back with the adopt request. */
+  digest: string;
+}
+
+/** Mirrors `sesa_ipc::proto::AdoptSelection`. */
+export interface AdoptSelection {
+  id: string;
+  digest: string;
+}
+
+/** Mirrors `sesa_ipc::proto::GrantsAdoptReport`. */
+export interface GrantsAdoptReport {
+  rows: UnsignedGrant[];
+  adopted: number;
+  /** Rows refused because they changed after the listing. */
+  changed?: string[];
+  errors: string[];
+}
+
+/** Mirrors `sesa_ipc::proto::PurgedGrant`. */
+export interface PurgedGrant {
+  id: string;
+  account: string;
+  reason: string;
 }
 
 /** Mirrors `sesa_ipc::proto::GrantsRekeyed`. */

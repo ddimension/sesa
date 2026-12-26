@@ -5,7 +5,7 @@
   import type { Store } from '../lib/store.svelte';
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
-  import type { StatusReport, StatusWindow } from '../lib/types';
+  import type { StatusReport, StatusWindow, UnsignedGrant } from '../lib/types';
   import HeldConfig from './HeldConfig.svelte';
   import HubStatusSection from './HubStatusSection.svelte';
   import RemotesSection from './RemotesSection.svelte';
@@ -34,6 +34,51 @@
       void load();
     }
   }
+
+  // Unsigned grants of an upgraded machine: listed, then adopted after the approver confirmed.
+  let adoptFor = $state<string | null>(null);
+  let adoptRows = $state<UnsignedGrant[]>([]);
+  let grantNote = $state<string | null>(null);
+  async function reviewAdopt(account: string) {
+    try {
+      const r = await api.grantsAdopt(account, null);
+      adoptRows = r.rows;
+      adoptFor = r.rows.length > 0 ? account : null;
+      if (r.rows.length === 0) grantNote = `No unsigned grants for ${account}.`;
+    } catch (e) {
+      grantNote = `Listing failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+  async function adopt(account: string) {
+    // The digests of the listing go back: the daemon refuses a row that changed since.
+    const rows = adoptRows.map((r) => ({ id: r.id, digest: r.digest }));
+    adoptFor = null;
+    try {
+      const r = await api.grantsAdopt(account, rows);
+      const changed = (r.changed ?? []).length;
+      grantNote = r.errors.length > 0 ? r.errors.join('; ') : `${r.adopted} grant(s) of ${account} adopted.${changed > 0 ? ` ${changed} row(s) changed after the listing and were not adopted: review again.` : ''}`;
+    } catch (e) {
+      grantNote = `Adopting failed: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      void load();
+    }
+  }
+  async function purge(account: string) {
+    try {
+      const r = await api.grantsPurgeInvalid(account);
+      grantNote = `${r.length} invalid grant row(s) of ${account} deleted.`;
+    } catch (e) {
+      grantNote = `Purge failed: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      void load();
+    }
+  }
+  const adoptItems = $derived(
+    adoptRows.map(
+      (r) =>
+        `${r.agent} (${r.agent_auth ?? 'unknown'}, agent id ${r.agent_id ?? '?'}, project ${r.agent_project ?? '-'}, created ${r.agent_created ? r.agent_created.slice(0, 10) : '-'}): item "${r.item}" (name from the vault) [${r.fields.join(', ') || 'no fields'}], kind ${r.kind ?? 'secret'}, output ${r.output_mode ?? '-'}, command ${r.command_pattern ?? 'any'}, bindings ${r.bindings ? r.bindings : 'none'}, ${r.expires_at ? 'until ' + r.expires_at : 'unlimited'}${r.once ? ', once' : ''}${r.confirm_each_use ? ', confirm each use' : ''}`,
+    ),
+  );
 
   const q = new URLSearchParams(location.search);
   const startWindow = q.has('mock') && WINDOWS.includes(q.get('window') as StatusWindow) ? (q.get('window') as StatusWindow) : '24h';
@@ -181,11 +226,15 @@
                   {#if syncCounters(a)} Since unlock: {syncCounters(a)}.{/if}
                 </td></tr>
               {/if}
-              {#if a.grant_store && (a.grant_store.state === 'unavailable' || a.grant_store.invalid > 0)}
+              {#if a.grant_store && (a.grant_store.state === 'unavailable' || a.grant_store.invalid > 0 || (a.grant_store.unexpected_key_items ?? 0) > 0 || (a.grant_store.pending_revocations ?? 0) > 0)}
                 <tr><td colspan="7" class="err">
                   Grant store ({clean(a.account)}):
                   {#if a.grant_store.state === 'unavailable'}signing key unavailable, grants are not served. {clean(a.grant_store.detail ?? '')}{/if}
                   {#if a.grant_store.invalid > 0} {a.grant_store.invalid} grant(s) with an invalid signature are not served; approve them again.{/if}
+                  {#if (a.grant_store.unexpected_key_items ?? 0) > 0} {a.grant_store.unexpected_key_items} unexpected signing key item(s) in the vault are ignored.{/if}
+                  {#if (a.grant_store.pending_revocations ?? 0) > 0} {a.grant_store.pending_revocations} revocation(s) not yet written to the vault (kept locally only until then).{/if}
+                  {#if (a.grant_store.unsigned ?? 0) > 0}<button class="small" onclick={() => reviewAdopt(a.account)}>Review {a.grant_store.unsigned} unsigned grant(s)…</button>{/if}
+                  {#if a.grant_store.invalid > 0}<button class="small" onclick={() => purge(a.account)}>Delete invalid rows</button>{/if}
                 </td></tr>
               {/if}
               {#if a.grant_store?.state === 'ready'}
@@ -206,6 +255,7 @@
     </section>
 
     {#if rekeyNote}<p class="muted" role="status">{clean(rekeyNote)}</p>{/if}
+    {#if grantNote}<p class="muted" role="status">{clean(grantNote)}</p>{/if}
     <RemotesSection {api} {now} onloaded={(ids) => (recorded = ids)} />
 
     <section class="card">
@@ -344,6 +394,18 @@
     danger={false}
     onconfirm={() => rekey(rekeyFor ?? '')}
     oncancel={() => (rekeyFor = null)}
+  />
+{/if}
+
+{#if adoptFor}
+  <ConfirmDialog
+    title="Adopt these unsigned grants?"
+    message="These grants were stored by an older version on this computer and carry no signature, so they are not served. Adopting signs them. Only do this if you recognize every row: anyone who could write the local database could have added them."
+    confirmLabel="Adopt"
+    danger={false}
+    items={adoptItems}
+    onconfirm={() => adopt(adoptFor ?? '')}
+    oncancel={() => (adoptFor = null)}
   />
 {/if}
 

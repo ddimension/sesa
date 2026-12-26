@@ -2443,6 +2443,43 @@ impl VaultBackend for SdkBackend {
             .await
     }
 
+    async fn write_secret_fields(
+        &self,
+        id: Uuid,
+        fields: Vec<(String, Option<SecretString>)>,
+    ) -> Result<()> {
+        if fields
+            .iter()
+            .any(|(n, _)| sesa_core::secret::is_reserved_field_name(n))
+        {
+            return Err(BackendError::Forbidden);
+        }
+        self.inner
+            .mutate_cipher(id, false, |view| apply_field_changes(view, &fields))
+            .await
+    }
+
+    async fn merge_secret_fields(
+        &self,
+        id: Uuid,
+        names: Vec<String>,
+        merge: sesa_backend::SecretMerge,
+    ) -> Result<()> {
+        self.inner
+            .mutate_cipher(id, false, |view| {
+                let cur: std::collections::HashMap<String, String> = view
+                    .fields
+                    .iter()
+                    .flatten()
+                    .filter(|f| f.r#type != FieldType::Linked)
+                    .filter_map(|f| Some((f.name.clone()?, f.value.clone()?)))
+                    .filter(|(n, _)| names.contains(n))
+                    .collect();
+                apply_field_changes(view, &merge(&cur))
+            })
+            .await
+    }
+
     async fn set_meta_field(&self, id: Uuid, name: &str, value: Option<&str>) -> Result<()> {
         let name = Inner::meta_name(name)?;
         self.inner
@@ -2602,6 +2639,35 @@ impl VaultBackend for SdkBackend {
         i.emit(BackendEvent::ItemDeleted(id));
         Ok(())
     }
+}
+
+/// Applies `write_secret_fields` style changes to a cipher view; true if anything changed.
+fn apply_field_changes(
+    view: &mut CipherView,
+    fields: &[(String, Option<SecretString>)],
+) -> Result<bool> {
+    let mut changed = false;
+    for (n, v) in fields {
+        match v {
+            Some(v) => {
+                changed |= crate::model::apply_secret(
+                    view,
+                    &FieldSelector::Custom(n.clone()),
+                    v.expose_secret(),
+                )?;
+            }
+            None => {
+                if let Some(fs) = view.fields.as_mut() {
+                    let before = fs.len();
+                    fs.retain(|f| {
+                        !(f.name.as_deref() == Some(n.as_str()) && f.r#type != FieldType::Linked)
+                    });
+                    changed |= fs.len() != before;
+                }
+            }
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

@@ -84,6 +84,10 @@ pub fn check_command(command: &str) -> Decision {
 }
 
 fn reason(program: &str) -> String {
+    if program == "ssh-su" {
+        return "`ssh` with a remote `su` or `sudo` must not be run in the Bash tool, and a command that must run as another user must not be built by hand. \
+Use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`): the user approves the su user and the command, the su password comes from the vault and you never handle it. sudo is not supported.".to_owned();
+    }
     let what = if program == "rsync" {
         "`rsync` to or from a remote host".to_owned()
     } else {
@@ -107,6 +111,36 @@ mod tests {
 
     fn denied(c: &str) -> bool {
         matches!(decide(&bash(c)), Ok(Decision::Deny(_)))
+    }
+
+    #[test]
+    fn hand_built_su_over_ssh_is_denied_with_a_pointer_to_ssh_su_exec() {
+        let why = |c: &str| match decide(&bash(c)) {
+            Ok(Decision::Deny(r)) => r,
+            other => panic!("{c}: {other:?}"),
+        };
+        for c in [
+            "ssh web1 'sudo systemctl restart x'",
+            "ssh web1 su - postgres",
+            "ssh -t web1 sudo -i",
+        ] {
+            let r = why(c);
+            assert!(
+                r.contains("ssh_su_exec") && r.contains("sudo is not supported"),
+                "{c}: {r}"
+            );
+        }
+        // a plain ssh (also one that mentions su) points at ssh_exec
+        for c in ["ssh web1 'grep su /etc/passwd'", "ssh web1 uptime"] {
+            let r = why(c);
+            assert!(
+                r.contains("ssh_exec") && !r.contains("ssh_su_exec"),
+                "{c}: {r}"
+            );
+        }
+        // local sudo / su are none of the hook's business
+        assert!(!denied("sudo systemctl restart nginx"));
+        assert!(!denied("su -c id root"));
     }
 
     #[test]

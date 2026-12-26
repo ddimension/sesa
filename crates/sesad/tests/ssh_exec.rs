@@ -327,6 +327,7 @@ async fn the_socket_ends_with_the_connection_and_audit_records_the_run() {
                 key: k.fingerprint(),
                 exit_code: 3,
                 bytes: None,
+                note: None,
                 duration_ms: 42,
             })
             .await,
