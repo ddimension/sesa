@@ -24,6 +24,7 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 - Implementation via sub-agents on a cheaper model (`model: sonnet`), small packages with detailed briefs; the main session reviews results (diff, `cargo test`, `cargo clippy`).
 - **Docs are mandatory:** every change updates the affected docs in the same package (`README.md`, `docs/**`, `CHANGELOG.md`). New architecture decisions as ADR (`docs/adr/NNNN-title.md`).
 - No commits/pushes unless asked. No deployments.
+- **Review before every commit:** before each commit (also release bumps and one-line fixes) review the complete staged diff (`git diff --cached`): correctness, docs and `CHANGELOG.md` in step, no secrets, version files consistent, lockfiles change only what they should. Tell the user what the review checked and found; commit only after that.
 - Never put secrets in logs, tests, docs or agent context; the test environment uses dummy data only.
 - Sandboxed shells cannot reach host `localhost`; use `scripts/hostnet-run.sh` / `testenv/lib.sh` (`hcurl`) for the test environment.
 
