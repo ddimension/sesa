@@ -183,6 +183,10 @@ pub async fn decide(
     let pending = core.pending_in(source.as_deref(), input.request_id);
     let approve = input.approve;
     let mut params = input.clone().into_params()?;
+    // Without the request in the cache the checks below cannot run: never approve blind.
+    if approve && pending.is_none() {
+        return Err("request is no longer pending".into());
+    }
     if approve && let Some(p) = &pending {
         if is_renewal(p) {
             // Renewal only: no grant parameters apply.
@@ -267,7 +271,10 @@ pub async fn decide_send(
     // Keep the approval window open: it shows the URL and password once.
     let client = core.client_for(source.as_deref()).await?;
     windows::hold_approval(true);
-    let r = match client.decide_send(request_id, decision).await {
+    windows::send_in_flight(true);
+    let r = client.decide_send(request_id, decision).await;
+    windows::send_in_flight(false);
+    let r = match r {
         Ok(r) => r,
         Err(e) => {
             windows::hold_approval(false);

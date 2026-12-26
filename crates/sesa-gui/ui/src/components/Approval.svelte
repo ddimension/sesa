@@ -20,10 +20,10 @@
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
-  import { type PatternChoice, defaultChoice, patternSuggestions, resolvePattern } from '../lib/pattern';
+  import { type PatternChoice, choiceAvailable, defaultChoice, exactIssue, exactNote, globMatch, patternSuggestions, resolvePattern } from '../lib/pattern';
   import { approveLabel, scopeLabel } from '../lib/approveLabel';
-  import { freshKeys, resolveShown } from '../lib/pin';
-  import { fitLabel, reviewHeader, severityLabel } from '../lib/review';
+  import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
+  import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
   import ClampText from './ClampText.svelte';
   import { OUTPUT_MODES, anchorLabel, clean, ts, whyText } from '../lib/format';
   import type { OutputMode } from '../lib/types';
@@ -52,8 +52,17 @@
   $effect(() => {
     if (index >= 0) lastIndex = index;
   });
+  // A focus request for a request that is not queued yet (see `holdWanted`).
+  let wanted: string | null = null;
+  let wantedAt = 0;
   $effect(() => {
-    if (untrack(() => selected) !== shownKey) selected = shownKey;
+    const keys = queue.map(keyOf);
+    void now; // re-evaluated while a wanted request is awaited, so the timeout can fire
+    untrack(() => {
+      const w = holdWanted(keys, wanted, wantedAt, Date.now());
+      wanted = w.wanted;
+      if (!w.hold && selected !== shownKey) selected = shownKey;
+    });
   });
   // Requests that arrived after the window opened and were not shown yet ("N new").
   let known = $state<string[]>([]);
@@ -101,7 +110,11 @@
     let offShown: (() => void) | undefined;
     void api.onApprovalShown(() => arm()).then((u) => (offShown = u)).catch(() => {});
     const apply = (f: { source: string; request_id: string } | null) => {
-      if (f) selected = `${f.source}/${f.request_id}`;
+      if (!f) return;
+      // the request may not be in the queue yet: it stays wanted until it shows up (or times out)
+      wanted = `${f.source}/${f.request_id}`;
+      wantedAt = Date.now();
+      selected = wanted;
     };
     void api.approvalFocus().then(apply).catch(() => {});
     void api.onApprovalFocus((f) => {
@@ -123,6 +136,10 @@
   let duration = $state(DEFAULT_DURATION);
   let confirmUnlimited = $state(false);
   let renewText = $state('1h');
+  // the user edited the renew interval (only then, or with a loaded context, it is sent)
+  let renewTouched = false;
+  // a decision failed because the item needs a re-prompt although its context is unknown
+  let repromptNeeded = $state(false);
   let outputMode = $state<OutputMode>('masked');
   let patternChoice = $state<PatternChoice>('any');
   let customPattern = $state('');
@@ -239,10 +256,26 @@
   const ctOffer = $derived(ctOpts.length > 0 && ((grantish && !extending) || (pairing !== null && !relayPairing)));
   const ctBinding = $derived(ctOffer ? combineBindings(ctOpts, new Set(Object.keys(ctChecked).filter((k) => ctChecked[k]))) : undefined);
   const extendGrant = $derived(existing.find((g) => g.grant_id === extendId));
+  // An extension replaces the grant's pattern (a grant has one pattern). "Keep" is only possible
+  // when the current pattern already covers the command.
+  const cmdText = $derived((capture?.command ?? req?.command ?? '').trim());
+  const keepPattern = $derived(extendGrant?.command_pattern ?? null);
+  const keepAvailable = $derived(extending && extendGrant !== undefined && cmdText !== '' && (keepPattern === null || globMatch(keepPattern, cmdText)));
+  const sentPattern = $derived(
+    ssh ? (rememberingSsh ? sshPattern(sshLimit, ssh) : undefined) : resolvePattern(patternChoice, req?.command, customPattern, keepPattern),
+  );
+  const replacesPattern = $derived(extending && extendGrant !== undefined && (sentPattern ?? null) !== keepPattern);
+  // "Exactly" is not offered for a command with wildcards / several lines / over 512 bytes
+  const patNote = $derived(grantish && !ssh ? exactNote(req?.command) : capture && remembering ? exactNote(capture.command) : null);
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
   const errs = $derived(problems(rows));
   const renewSecs = $derived(parseRenew(renewText));
+  // Name to type for a re-prompt item: from the loaded item, or (after a failed load that the
+  // daemon answered with a re-prompt error) from the request.
+  const repromptTarget = $derived(
+    ctx?.reprompt ? (ctx.item?.item.name ?? null) : access && repromptNeeded ? (access.item_display ?? access.item) : null,
+  );
   const edited = $derived(ctx ? isEdited(rows, ctx.requested) : false);
 
   // (Re)initialise the form whenever the displayed request changes.
@@ -253,6 +286,17 @@
     loadedId = id;
     if (id) arm();
     untrack(() => reset(current));
+  });
+
+  // extending a grant: keep its pattern when it covers the command, else the default (replaces it)
+  $effect(() => {
+    const ext = extending;
+    const keep = keepAvailable;
+    untrack(() => {
+      if (patternTouched) return;
+      if (ext && keep) patternChoice = 'keep';
+      else if (patternChoice === 'keep') patternChoice = defaultChoice(req?.command);
+    });
   });
 
   // ssh / scp commands: "this host" is preselected as soon as the approval is remembered
@@ -267,17 +311,27 @@
     });
   });
 
-  async function reset(p: PendingApproval | undefined) {
+  // The request is still the shown one (source and id, not the id alone).
+  const stillCurrent = (key: string) => (current ? keyOf(current) : null) === key;
+
+  async function reset(p: Tagged<PendingApproval> | undefined) {
+    const key = p ? keyOf(p) : '';
+    const sa = api.forSource(p?.source ?? LOCAL);
     ctx = null;
+    renewText = '1h';
+    renewTouched = false;
+    repromptNeeded = false;
     ctxFailed = false;
     error = null;
     const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
     relayTrust = 'shared';
     trustRemote = false;
-    duration = p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared' && !p.caller.oidc) ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
+    const cmd = p?.kind.type === 'access' || p?.kind.type === 'pick_item' || p?.kind.type === 'multi' ? p.kind.command : null;
+    const unsafeExact = !!p && p.kind.type !== 'capture_command' && !(p.kind.type === 'access' && p.kind.ssh) && exactIssue(cmd) !== null;
+    duration = unsafeExact || p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared' && !p.caller.oidc) ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
     confirmUnlimited = false;
     outputMode = 'masked';
-    patternChoice = defaultChoice(p?.kind.type === 'capture_command' || p?.kind.type === 'access' || p?.kind.type === 'pick_item' || p?.kind.type === 'multi' ? p.kind.command : null);
+    patternChoice = p?.kind.type === 'capture_command' ? 'exact' : defaultChoice(cmd);
     agentInfo = null;
     if (p?.kind.type === 'send') sendEdit = initSendEdit(p.kind);
     customPattern = '';
@@ -306,7 +360,7 @@
     if (!p) return;
     // Screenshot harness (mock only): `&sendresult` shows the result dialog of a send directly.
     if (p.kind.type === 'send' && new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('sendresult')) {
-      void sapi.decideSend(p.id, toDecision(sendEdit)).then((r) => (sendResult = r));
+      void sa.decideSend(p.id, toDecision(sendEdit)).then((r) => (sendResult = r));
     }
     if (p.kind.type === 'access' && (p.kind.existing_grants?.length ?? 0) > 0 && p.kind.why !== 'lease_expired') {
       // A handle whose command is not covered: extending that grant is preselected.
@@ -317,40 +371,57 @@
     }
     if (p.kind.type === 'capture_command') {
       const aid = p.kind.agent_id;
-      void api
+      void sa
         .listAgents()
         .then((a) => {
-          if (current?.id === p.id) agentInfo = a.find((x) => x.id === aid) ?? null;
+          if (stillCurrent(key)) agentInfo = a.find((x) => x.id === aid) ?? null;
         })
         .catch(() => {});
     }
     if (p.kind.type === 'pick_item' || p.kind.type === 'multi') {
       // An agent that warns about requests outside its scope gets the in-scope items first.
       const aid = p.kind.agent_id;
-      void Promise.all([sapi.listAgents(), sapi.status()])
+      const pk = p.kind;
+      void Promise.all([sa.listAgents(), sa.status()])
         .then(async ([ag, a]) => {
           const restricted = ag.find((x) => x.id === aid)?.restrict_requests === true;
-          const i = await sapi.listItems(undefined, restricted ? aid : undefined);
-          if (current?.id !== p.id) return;
-          items = filterCandidates(i, p.kind.type === 'pick_item' ? p.kind.candidates : undefined);
+          const i = await sa.listItems(undefined, restricted ? aid : undefined);
+          if (!stillCurrent(key)) return;
+          items = filterCandidates(i, pk.type === 'pick_item' ? pk.candidates : undefined);
           accounts = a;
           restrictedPick = restricted;
         })
-        .catch((e) => (error = String(e)));
+        .catch((e) => {
+          if (stillCurrent(key)) error = String(e);
+        });
     }
+    await loadContext(p, key, sa);
+  }
+
+  // The item (for the field editor and re-prompt items); a failure can be retried.
+  async function loadContext(p: Tagged<PendingApproval>, key: string, sa: Api) {
+    ctxFailed = false;
     try {
-      const c = await sapi.approvalContext(p.id);
-      if (current?.id !== p.id) return;
+      const c = await sa.approvalContext(p.id);
+      if (!stillCurrent(key)) return;
       ctx = c;
-      renewText = formatSecs(c.renew_secs);
+      // a late context never overwrites what the user typed
+      if (!renewTouched) renewText = formatSecs(c.renew_secs);
       rows = initRows(c.selectors, c.requested, c.suggested);
+      error = null;
       // Screenshot harness (mock only): `&editor` opens the field editor.
       if (new URLSearchParams(location.search).has('mock') && new URLSearchParams(location.search).has('editor')) showEditor = true;
     } catch (e) {
-      if (current?.id !== p.id) return;
+      if (!stillCurrent(key)) return;
       ctxFailed = true;
       error = String(e);
     }
+  }
+
+  function retryContext() {
+    if (!current) return;
+    error = null;
+    void loadContext(current, keyOf(current), sapi);
   }
 
   // Fit the window height to the content (header + content + footer); debounced.
@@ -382,7 +453,7 @@
     if (renewing) return 'Approve (renew lease)';
     if (useConf) return 'Allow once';
     if (grantish) {
-      if (extending) return 'Approve (extend grant)';
+      if (extending) return replacesPattern ? 'Approve (extend grant \u00b7 replaces pattern)' : 'Approve (extend grant)';
       return approveLabel(duration, ssh ? null : scopeLabel(patternChoice, !!req?.command?.trim()));
     }
     if (capture) return approveLabel(duration, remembering ? scopeLabel(patternChoice, true) : null);
@@ -398,15 +469,17 @@
     if (grantish) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (!ssh && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+      if (!ssh && (!choiceAvailable(patternChoice, req?.command) || (patternChoice === 'keep' && !keepAvailable))) out.push('pattern');
     }
     if (capture) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (remembering && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+      if (remembering && !choiceAvailable(patternChoice, capture?.command)) out.push('pattern');
     }
     if (access && !renewing && !ssh && !useConf) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
-      if (ctx?.reprompt && repromptName !== ctx.item?.item.name) out.push('reprompt');
+      if (repromptTarget !== null && repromptName !== repromptTarget) out.push('reprompt');
     }
     if (oidc && grantish && !extending && claimProblems(claimRows).length > 0) out.push('claims');
     if (reveal && !confirmReveal) out.push('reveal');
@@ -433,12 +506,15 @@
 
   async function approveSend() {
     if (!current || !sendReq || !canApprove) return;
+    const key = keyOf(current);
+    const sa = sapi;
+    const id = current.id;
     busy = true;
     error = null;
     try {
-      sendResult = await sapi.decideSend(current.id, toDecision(sendEdit));
+      sendResult = await sa.decideSend(id, toDecision(sendEdit));
     } catch (e) {
-      error = String(e);
+      if (stillCurrent(key)) error = String(e);
     } finally {
       busy = false;
     }
@@ -456,10 +532,14 @@
   async function approve() {
     if (sendReq) return approveSend();
     if (!current || !canApprove) return;
+    // request and source are fixed before any await: a switch while sending must not redirect it
+    const key = keyOf(current);
+    const sa = sapi;
     const input = {
       request_id: current.id,
       approve: true,
-      renew_secs: renewSecs ?? undefined,
+      // the agent keeps its interval unless the context (its current value) loaded or the user edited the field
+      renew_secs: ctx !== null || renewTouched ? (renewSecs ?? undefined) : undefined,
       host: widenable && !shared && hostChoice === 'any' ? '*' : undefined,
       relay_trust: relayPairing ? relayTrust : undefined,
       remote_trust: relayShared && !relayPairing && trustRemote ? ('personal' as const) : undefined,
@@ -468,11 +548,12 @@
             duration,
             confirm_unlimited: confirmUnlimited,
             output_mode: ssh ? undefined : outputMode,
-            command_pattern: ssh ? (rememberingSsh ? sshPattern(sshLimit, ssh) : undefined) : resolvePattern(patternChoice, req?.command, customPattern),
-            reprompt_name: access && ctx?.reprompt ? repromptName : undefined,
+            command_pattern: sentPattern,
+            reprompt_name: access && (ctx?.reprompt || repromptNeeded) ? repromptName : undefined,
             reprompt_names: rpNames.length > 0 ? rpNames : undefined,
             extend_grant: extending ? extendId : undefined,
-            confirm_each_use: confirmEachUse && !extending ? true : undefined,
+            // an extension keeps the flag of the grant; it can only be switched on here
+            confirm_each_use: confirmEachUse ? true : undefined,
             claims: oidc && !extending ? claimStrings(claimRows) : undefined,
             container: ctBinding,
           }
@@ -493,32 +574,47 @@
       let mapping: string | undefined;
       if (access && !renewing && !ssh && !useConf && edited) mapping = await api.mappingBuild(toEntries(rows));
       const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
-      await sapi.decide({ ...input, mapping, ...choice }, confirmReveal);
+      await sa.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
-      error = String(e);
+      if (stillCurrent(key)) {
+        error = String(e);
+        // the item could not be read, so the re-prompt was unknown: ask for the name now
+        if (access && !ctx && /re-?prompt/i.test(error)) repromptNeeded = true;
+      }
     } finally {
       busy = false;
     }
   }
 
   async function send(input: Parameters<Api['decide']>[0]) {
+    const key = current ? keyOf(current) : '';
+    const sa = sapi;
     busy = true;
     error = null;
     try {
-      await sapi.decide(input);
+      await sa.decide(input);
     } catch (e) {
-      error = String(e);
+      if (stillCurrent(key)) error = String(e);
     } finally {
       busy = false;
     }
+  }
+
+  function isTextField(t: EventTarget | null): boolean {
+    if (!(t instanceof HTMLElement)) return false;
+    if (t instanceof HTMLTextAreaElement) return true;
+    return t instanceof HTMLInputElement && ['text', 'search', 'url', 'email', 'password', 'number', ''].includes(t.type);
   }
 
   // Only Escape denies (never Enter). Enter on a focused button or inside a text field keeps its
   // normal meaning. All keys are ignored for a moment after the window appears or gains focus.
   function onKey(e: KeyboardEvent) {
     if (guard.keysBlocked()) {
+      const decides = e.key === 'Escape' || e.key === 'Enter';
+      // A text field cannot decide: typing into it is never swallowed (Escape / Enter still are).
+      if (!decides && isTextField(e.target)) return;
       e.preventDefault();
-      if (e.key === 'Escape' || e.key === 'Enter') flashHint();
+      flashHint();
       return;
     }
     // the result dialog is open: nothing is denied, and it is only closed with its button
@@ -535,10 +631,13 @@
     if (!current || deepBusy) return;
     deepBusy = true;
     error = null;
+    const key = keyOf(current);
+    const sa = sapi;
+    const id = current.id;
     try {
-      await sapi.reviewDeep(current.id);
+      await sa.reviewDeep(id);
     } catch (e) {
-      error = String(e);
+      if (stillCurrent(key)) error = String(e);
     } finally {
       deepBusy = false;
     }
@@ -596,7 +695,7 @@
           </div>
           {#if stickyCommand}<div class="mono cmd" title={stickyCommand}>{stickyCommand}</div>{/if}
           <div class="badges">
-            {#if reviewHdr.fit}<span class="fitb {reviewHdr.fit}">{fitLabel(reviewHdr.fit)}</span>{/if}
+            {#if reviewHdr.fit}<span class="fitb {reviewHdr.fit}" title="Model opinion, not a check">{fitLabel(reviewHdr.fit)} <span class="muted">({MODEL_TEXT})</span></span>{/if}
             {#if reviewHdr.worst}<span class="sevb {reviewHdr.worst}">{severityLabel(reviewHdr.worst)}</span>{/if}
           </div>
         </div>
@@ -1042,6 +1141,7 @@
             <label for="pat">Allowed commands</label>
             <select id="pat" bind:value={patternChoice} onchange={() => (patternTouched = true)}>
               <option value="any">Any command</option>
+              {#if keepAvailable}<option value="keep" title={keepPattern ?? 'any command'}>Keep current: {keepPattern ?? 'any command'}</option>{/if}
               {#if suggestions.exact}<option value="exact" title={suggestions.exact}>Exactly: {suggestions.exact}</option>{/if}
               {#if suggestions.host}<option value="host" title={suggestions.host}>This host ({suggestions.host})</option>{/if}
               {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
@@ -1060,7 +1160,7 @@
           <div class="opt">
             <label for="cpat">Command pattern</label>
             <select id="cpat" bind:value={patternChoice} disabled={!remembering} onchange={() => (patternTouched = true)}>
-              <option value="exact" title={suggestions.exact}>Exactly this command</option>
+              <option value="exact" title={suggestions.exact ?? ''} disabled={!suggestions.exact}>Exactly this command</option>
               {#if suggestions.host}<option value="host" title={suggestions.host}>This host ({suggestions.host})</option>{/if}
               {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
               <option value="custom">Custom pattern...</option>
@@ -1078,12 +1178,16 @@
         {/if}
         <div class="opt">
           <label for="renew">Renew interval <span class="muted">(1m to 30d)</span></label>
-          <input id="renew" type="text" bind:value={renewText} aria-invalid={renewSecs === null} size="8" />
+          <input id="renew" type="text" bind:value={renewText} oninput={() => (renewTouched = true)} aria-invalid={renewSecs === null} size="8" />
         </div>
       </div>
       {/if}
-      {#if grantish && !extending}
-        <label class="check"><input type="checkbox" bind:checked={confirmEachUse} /> Confirm every use of this grant <span class="muted">(each use asks again)</span></label>
+      {#if grantish}
+        <label class="check"><input type="checkbox" bind:checked={confirmEachUse} /> Confirm every use of this grant <span class="muted">({extending ? 'switches it on; a grant that already asks keeps asking' : 'each use asks again'})</span></label>
+      {/if}
+      {#if patNote}<p class="notice" role="note">{patNote}{duration === 'once' ? '' : ' It will not be limited to this command.'}</p>{/if}
+      {#if replacesPattern && extendGrant}
+        <p class="notice forwarded" role="alert"><strong>Replaces the grant's pattern:</strong> <span class="mono">{extendGrant.command_pattern ?? 'any command'}</span> &rarr; <span class="mono">{sentPattern ?? 'any command'}</span></p>
       {/if}
       {#if ctOffer}
         <fieldset class="ctbind">
@@ -1106,9 +1210,9 @@
           I confirm: unlimited access until revoked
         </label>
       {/if}
-      {#if access && !renewing && ctx?.reprompt}
+      {#if access && !renewing && repromptTarget !== null}
         <div class="opt">
-          <label for="rp">Type the item name "{ctx.item?.item.name}" to approve</label>
+          <label for="rp">Type the item name "{repromptTarget}" to approve</label>
           <input id="rp" type="text" bind:value={repromptName} autocomplete="off" />
         </div>
       {/if}
@@ -1127,7 +1231,12 @@
       {#if widenable && hostChoice === 'any'}
         <p class="notice forwarded" role="alert"><strong>Any host:</strong> callers on every host, local and remote, will match this approval.</p>
       {/if}
-      {#if error}<p class="banner error" role="alert">{error}</p>{/if}
+      {#if error}
+        <p class="banner error" role="alert">
+          {error}
+          {#if ctxFailed}<button type="button" class="retry" onclick={retryContext}>Retry</button>{/if}
+        </p>
+      {/if}
       {#if hint}<p class="hint" role="status">{hint}</p>{/if}
       <div class="btns">
         <button type="button" class="danger" class:arming={denyWait > 0} onclick={(e) => guarded(e, deny, 'deny')} disabled={busy} title={denyWait > 0 ? 'Ready in a moment' : undefined}>
@@ -1206,7 +1315,6 @@
   .sticky .cmd { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: .85rem; }
   .sticky .badges { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; align-items: flex-end; gap: .15rem; }
   .fitb, .sevb { font-size: .75rem; font-weight: 600; padding: 0 .4rem; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-  .fitb.match { color: var(--ok, #1a7f37); }
   .fitb.partial, .sevb.warn { color: var(--warn); }
   .fitb.mismatch, .sevb.high { color: var(--danger); }
   .sevb.info { color: var(--muted); }
@@ -1226,6 +1334,7 @@
   .crow.add { grid-template-columns: 1.4rem minmax(0, 9rem) minmax(0, 1fr) auto; }
   .crow input[type='text'] { width: 100%; min-width: 0; padding: .2rem .4rem; }
   .cname { overflow-wrap: anywhere; }
+  .retry { margin-left: .5rem; }
   .extend { display: grid; gap: .3rem; min-width: 0; }
   .extend legend { padding: 0 .3rem; color: var(--muted); }
   .extend select { width: 100%; min-width: 0; padding: .25rem .4rem; }

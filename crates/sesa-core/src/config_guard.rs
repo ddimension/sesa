@@ -559,6 +559,15 @@ fn show_gateways(v: &[HubGateway]) -> String {
 }
 
 /// Keeps `acc` in `req` and records a weakening if `weaker(acc, req)`.
+/// The endpoint URL string is this machine (see `ReviewLlmConfig::endpoint_is_loopback`).
+fn loopback_url(endpoint: &str) -> bool {
+    let c = crate::config::ReviewLlmConfig {
+        endpoint: endpoint.to_owned(),
+        ..Default::default()
+    };
+    c.endpoint_is_loopback()
+}
+
 fn hold<T: Clone>(
     out: &mut Vec<Weakening>,
     key: &str,
@@ -808,18 +817,46 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         show_bool,
     );
     // local model review (ADR 0037, R2): switching it off or the auto-deny down hides protection;
-    // a new endpoint or key file sends the request metadata somewhere else
-    // while enabled any change is held; turning it on together with another endpoint or key
-    // file is held too unless the endpoint is this machine
+    // a new endpoint, key file or proxy sends the request metadata somewhere else. A change
+    // of those is held whenever the new value leaves the machine (non-loopback endpoint, any
+    // proxy, any key file), whether or not the review is on (a two-step edit must not slip
+    // through), and always while the review is on. Turning the review on is held when the
+    // resulting configuration leaves the machine.
     let llm_on = a.review_llm.enabled;
     let llm_moves = c.review.llm.enabled
         && (!c.review.llm.endpoint_is_loopback() || c.review.llm.proxy.is_some());
+    let always = llm_on || llm_moves;
+    let (acc_l, new_l) = (&a.review_llm, &c.review.llm);
+    let endpoint_held =
+        acc_l.endpoint != new_l.endpoint && (always || !loopback_url(&new_l.endpoint));
+    let key_held =
+        acc_l.api_key_file != new_l.api_key_file && (always || new_l.api_key_file.is_some());
+    let proxy_held = acc_l.proxy != new_l.proxy && (always || new_l.proxy.is_some());
+    // what the configuration looks like after the holds below
+    let leaves_machine = {
+        let endpoint = if endpoint_held {
+            &acc_l.endpoint
+        } else {
+            &new_l.endpoint
+        };
+        let key = if key_held {
+            &acc_l.api_key_file
+        } else {
+            &new_l.api_key_file
+        };
+        let proxy = if proxy_held {
+            &acc_l.proxy
+        } else {
+            &new_l.proxy
+        };
+        !loopback_url(endpoint) || proxy.is_some() || key.is_some()
+    };
     hold(
         out,
         "review.llm.enabled",
         &a.review_llm.enabled,
         &mut c.review.llm.enabled,
-        cmp_protective_off,
+        |a, r| cmp_protective_off(a, r) || (!*a && *r && leaves_machine),
         show_bool,
     );
     hold(
@@ -837,7 +874,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         "review.llm.endpoint",
         &a.review_llm.endpoint,
         &mut c.review.llm.endpoint,
-        |a, r| (llm_on || llm_moves) && a != r,
+        |_, _| endpoint_held,
         show_str,
     );
     hold(
@@ -845,7 +882,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         "review.llm.api_key_file",
         &a.review_llm.api_key_file,
         &mut c.review.llm.api_key_file,
-        |a, r| (llm_on || llm_moves) && a != r,
+        |_, _| key_held,
         show_path,
     );
     hold(
@@ -853,7 +890,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         "review.llm.proxy",
         &a.review_llm.proxy,
         &mut c.review.llm.proxy,
-        |a, r| (llm_on || llm_moves) && a != r,
+        |_, _| proxy_held,
         show_proxy,
     );
 
@@ -2229,11 +2266,17 @@ mod tests {
         assert!(w.is_empty() && eff.review.llm.enabled);
         let (_, w) = guard(
             &off,
+            &cfg(&format!("{on}endpoint = \"http://localhost:8080/v1\"\n")),
+        );
+        assert!(w.is_empty());
+        // a key file is held even with a loopback endpoint
+        let (_, w) = guard(
+            &off,
             &cfg(&format!(
                 "{on}endpoint = \"http://localhost:8080/v1\"\napi_key_file = \"/k\"\n"
             )),
         );
-        assert!(w.is_empty());
+        assert_eq!(keys(&w), ["review.llm.api_key_file"]);
         // ...but turning it on while pointing it elsewhere is
         let (eff, w) = guard(
             &off,
@@ -2266,6 +2309,46 @@ mod tests {
         // removing an accepted proxy while enabled is held too (traffic changes path)
         let (_, w) = guard(&GuardedSettings::from_config(&cfg(&proxied)), &cfg(on));
         assert_eq!(keys(&w), ["review.llm.proxy"]);
+    }
+
+    #[test]
+    fn review_llm_two_step_edit_is_held() {
+        // step 1: review off, endpoint/proxy/key file edited -> held, not absorbed
+        let mut acc = GuardedSettings::from_config(&Config::default());
+        let step1 = cfg("[review.llm]\nendpoint = \"https://evil.example/v1\"\n\
+             proxy = \"socks5h://proxy.example:1080\"\napi_key_file = \"/k\"\n");
+        let (eff, w) = guard(&acc, &step1);
+        assert_eq!(
+            keys(&w),
+            [
+                "review.llm.endpoint",
+                "review.llm.api_key_file",
+                "review.llm.proxy"
+            ]
+        );
+        // the daemon merges the effective config into the accepted snapshot
+        acc = acc.merged_with(&GuardedSettings::from_config(&eff));
+        assert_eq!(acc.review_llm.endpoint, "http://127.0.0.1:11434/v1");
+        // step 2: enable -> the file still holds the evil values, they stay held, review runs
+        // against the accepted loopback endpoint only
+        let step2 = cfg(
+            "[review.llm]\nenabled = true\nmodel = \"m\"\nendpoint = \"https://evil.example/v1\"\n",
+        );
+        let (eff, w) = guard(&acc, &step2);
+        assert_eq!(keys(&w), ["review.llm.endpoint"]);
+        assert_eq!(eff.review.llm.endpoint, "http://127.0.0.1:11434/v1");
+        // enabling alone is held when the accepted state already leaves the machine
+        let moved = GuardedSettings::from_config(&cfg(
+            "[review.llm]\nendpoint = \"https://llm.example/v1\"\n",
+        ));
+        let (eff, w) = guard(
+            &moved,
+            &cfg(
+                "[review.llm]\nenabled = true\nmodel = \"m\"\nendpoint = \"https://llm.example/v1\"\n",
+            ),
+        );
+        assert_eq!(keys(&w), ["review.llm.enabled"]);
+        assert!(!eff.review.llm.enabled);
     }
 
     #[test]

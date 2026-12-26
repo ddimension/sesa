@@ -710,6 +710,38 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
     }
 }
 
+/// Project root for the local side of `sesa scp`. The root is the project of the working
+/// directory; `SESA_PROJECT` (settable by the agent's own shell) may only name that same
+/// project, never widen the confinement to another directory such as `~/.config`.
+fn scp_project_root(
+    explicit: Option<std::path::PathBuf>,
+    cwd: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Result<sesa_client::project::Detected, String> {
+    use sesa_client::project::{RootInputs, detect_root};
+    let by_cwd = detect_root(&RootInputs {
+        own_cwd: cwd,
+        home: home.clone(),
+        ..Default::default()
+    });
+    let Some(explicit) = explicit else {
+        return by_cwd.map_err(|e| format!("local paths need a project directory: {e}"));
+    };
+    let by_env = detect_root(&RootInputs {
+        explicit: Some(explicit.clone()),
+        home,
+        ..Default::default()
+    })
+    .map_err(|e| format!("local paths need a project directory: {e}"))?;
+    match by_cwd {
+        Ok(c) if c.root == by_env.root => Ok(by_env),
+        _ => Err(format!(
+            "SESA_PROJECT ({}) is not the project of the current directory; run `sesa scp` from inside that project (local paths are confined to the project of the working directory)",
+            explicit.display()
+        )),
+    }
+}
+
 /// `sesa scp` (ADR 0038, X4).
 pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     use sesa_client::ssh_copy::{self, CopyRequest, LocalScope};
@@ -722,13 +754,12 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     target.port = a.port;
     target.key.clone_from(&a.key);
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let det = sesa_client::project::detect_root(&sesa_client::project::RootInputs {
-        explicit: env(sesa_client::project::ENV_PROJECT).map(std::path::PathBuf::from),
-        own_cwd: std::env::current_dir().ok(),
-        home: env("HOME").map(std::path::PathBuf::from),
-        ..Default::default()
-    })
-    .map_err(|e| CliError::new(2, format!("local paths need a project directory: {e}")))?;
+    let det = scp_project_root(
+        env(sesa_client::project::ENV_PROJECT).map(std::path::PathBuf::from),
+        std::env::current_dir().ok(),
+        env("HOME").map(std::path::PathBuf::from),
+    )
+    .map_err(|m| CliError::new(2, m))?;
     let scope = LocalScope {
         root: det.root,
         workdir: std::env::current_dir().unwrap_or(det.workdir),
@@ -867,4 +898,30 @@ pub async fn my_grants(ctx: &Ctx, t: TokenArg) -> Res<u8> {
     }
     print!("{}", table(&rows));
     Ok(EXIT_OK)
+}
+
+#[cfg(test)]
+mod scp_root_tests {
+    use super::scp_project_root;
+
+    #[test]
+    fn explicit_project_must_match_the_working_directory_project() {
+        let t = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(t.path()).unwrap();
+        let (p, other) = (base.join("proj"), base.join("other"));
+        for d in [&p, &other] {
+            std::fs::create_dir_all(d.join(".git")).unwrap();
+        }
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        // no SESA_PROJECT: the working directory decides
+        let d = scp_project_root(None, Some(p.join("src")), None).unwrap();
+        assert_eq!(d.root, p);
+        // SESA_PROJECT naming the same project is fine
+        assert!(scp_project_root(Some(p.clone()), Some(p.join("src")), None).is_ok());
+        // SESA_PROJECT naming another directory is refused
+        let e = scp_project_root(Some(other.clone()), Some(p.join("src")), None).unwrap_err();
+        assert!(e.contains("SESA_PROJECT"), "{e}");
+        // so is a working directory outside any project (home)
+        assert!(scp_project_root(Some(p.clone()), Some(base.clone()), Some(base.clone())).is_err());
+    }
 }

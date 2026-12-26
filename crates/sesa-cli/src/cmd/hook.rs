@@ -71,10 +71,12 @@ pub fn decide(input: &str) -> Result<Decision, String> {
 }
 
 /// The decision for one Bash command line.
+///
+/// Everything is looked at, also commands that start with sesa's own tools: shell comments,
+/// `$'...'` strings and quoted separators can hide a second command from a simple parser, so
+/// there is no allow shortcut (`sesa ssh web1 -- uptime` has no refused program in any command
+/// position and passes anyway).
 pub fn check_command(command: &str) -> Decision {
-    if is_sesa_ssh(command) {
-        return Decision::Allow;
-    }
     match refused_program(&ExecCommand::Shell(command.to_owned())) {
         Some(p) => Decision::Deny(reason(p)),
         None => Decision::Allow,
@@ -92,51 +94,6 @@ fn reason(program: &str) -> String {
 the ssh_copy tool for file transfers and list_hosts to see the known hosts (CLI equivalents: `sesa ssh [options] <host> -- <command>`, \
 `sesa scp SRC DST`, `sesa hosts`). sesa picks the login from the vault, the user approves the command and you never handle keys or passwords."
     )
-}
-
-/// True for a command that runs sesa's own ssh tools (`sesa ssh|scp|hosts ...`, optionally
-/// after environment assignments) and has nothing else in it: no unquoted `;`, `&`, `|`,
-/// newline, backtick or `$(`. Those commands are the sanctioned path and may mention `ssh` in
-/// quoted arguments.
-fn is_sesa_ssh(command: &str) -> bool {
-    let mut words = command.split_whitespace().skip_while(|w| {
-        w.split_once('=').is_some_and(|(n, _)| {
-            !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
-    });
-    let (Some(bin), Some(sub)) = (words.next(), words.next()) else {
-        return false;
-    };
-    let bin = bin.rsplit('/').next().unwrap_or(bin);
-    bin == "sesa" && matches!(sub, "ssh" | "scp" | "hosts") && !has_unquoted_control(command)
-}
-
-fn has_unquoted_control(s: &str) -> bool {
-    let mut quote: Option<char> = None;
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                } else if q == '"' && c == '\\' {
-                    chars.next();
-                } else if q == '"' && (c == '`' || (c == '$' && chars.peek() == Some(&'('))) {
-                    return true;
-                }
-            }
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                '\\' => {
-                    chars.next();
-                }
-                ';' | '&' | '|' | '\n' | '`' | '<' | '>' => return true,
-                '$' if chars.peek() == Some(&'(') => return true,
-                _ => {}
-            },
-        }
-    }
-    quote.is_some()
 }
 
 #[cfg(test)]
@@ -167,6 +124,16 @@ mod tests {
             "sh -c 'ssh web1 id'",
             "sudo ssh web1",
             "timeout 5 ssh web1 id",
+            "for h in a b; do ssh $h id; done",
+            "if true; then ssh web1 id; fi",
+            "sudo -u root ssh web1",
+            "env -u X ssh web1",
+            "nice -n 5 ssh web1",
+            "echo web1 | xargs ssh",
+            "xargs -n 1 ssh",
+            "eval ssh web1 id",
+            "watch ssh web1 id",
+            "while true; do scp a web1:/; done",
         ] {
             assert!(denied(c), "{c}");
         }
@@ -198,6 +165,10 @@ mod tests {
         ] {
             assert!(!denied(c), "{c}");
         }
+        // comments and dollar-quote strings must not hide a second command (H1)
+        assert!(denied("sesa hosts # '\nssh web2 id #'"));
+        assert!(denied("sesa ssh web1 -- $'\\''; ssh web2 id #'"));
+        assert!(denied("sesa hosts # \"\nscp a web2:/ #\""));
         // anything chained after a sesa call is still looked at
         assert!(denied("sesa ssh web1 -- id; ssh web2 id"));
         assert!(denied("sesa hosts && scp a web1:/"));

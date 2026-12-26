@@ -818,19 +818,16 @@ fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
 
 /// The first sesad version that knows `req` (the proxy does not send it to an older hub).
 fn request_min_version(req: &Request) -> Option<(&'static str, (u32, u32, u32))> {
+    // Only approver requests get here (`hub_proxy` rejects agent requests such as ssh_exec
+    // before this check), so those are the only ones listed.
     match req {
-        Request::SshExecAgentOpen { .. }
-        | Request::SshExecAgentClose { .. }
-        | Request::SshExecDone { .. } => Some(("0.2.13", (0, 2, 13))),
-        Request::SshExecPassword { .. }
-        | Request::HostFacts { .. }
-        | Request::ListHosts { .. }
-        | Request::HostsList { .. }
+        Request::HostsList { .. }
         | Request::HostForget { .. }
         | Request::HostRekey { .. }
         | Request::HostProbeOpen { .. }
         | Request::HostProbeFacts { .. }
         | Request::HostProbeClose { .. } => Some(("0.2.14", (0, 2, 14))),
+        Request::ReviewDeep { .. } => Some(("0.2.15", (0, 2, 15))),
         _ => None,
     }
 }
@@ -1374,6 +1371,12 @@ mod link_tests {
         assert!(version_triple("0.2.14").unwrap() >= min);
         assert!(version_triple("0.10.0").unwrap() >= min);
         assert!(request_min_version(&Request::Status).is_none());
+        let (name, min) = request_min_version(&Request::ReviewDeep {
+            request_id: Default::default(),
+        })
+        .unwrap();
+        assert_eq!(name, "0.2.15");
+        assert!(version_triple("0.2.14").unwrap() < min);
     }
 
     #[test]

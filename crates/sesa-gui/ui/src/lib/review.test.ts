@@ -136,6 +136,9 @@ describe('compact review', () => {
     expect(reviewHeader({ findings: list, review: { fit: 'partial' } as never, deep: undefined })).toEqual({ fit: 'partial', worst: 'high', count: 4 });
     expect(reviewHeader({ findings: [], review: { fit: 'partial' } as never, deep: { fit: 'mismatch' } as never })?.fit).toBe('mismatch');
     expect(reviewHeader({ findings: [], review: undefined, deep: undefined })).toBeNull();
+    // the deep review's findings count for the severity too
+    const hi = [{ severity: 'high', code: 'x', message: 'm', source: 'llm' }] as never;
+    expect(reviewHeader({ findings: [], review: undefined, deep: { findings: hi } as never })).toEqual({ fit: null, worst: 'high', count: 1 });
     expect(reviewHeader(undefined)).toBeNull();
   });
 });

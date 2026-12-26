@@ -2710,3 +2710,48 @@ async fn t71_long_reason_is_truncated_in_the_mirror_only() {
     );
     assert!(GrantFieldValue::parse(&all[0].1).unwrap().view().is_ok());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exact_command_pattern_with_wildcards_is_refused() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let cmd = "psql -c 'select * from users'";
+    let Response::AccessPending { request_id } = agent.access_cmd(LOGIN, MAP, cmd).await else {
+        panic!()
+    };
+    // the raw command as pattern would also cover other commands (`*` is a wildcard)
+    let r = ap
+        .call(Request::Decide {
+            request_id,
+            approve: true,
+            duration: GrantDuration::For(3600),
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: Some(OutputMode::Masked),
+            command_pattern: Some(cmd.into()),
+            extend_grant: None,
+            item: None,
+            groups: Default::default(),
+            scope: None,
+            relay_trust: None,
+            confirm_each_use: false,
+            remote_trust: None,
+        })
+        .await;
+    assert!(
+        matches!(
+            r,
+            Response::Error {
+                code: ErrorCode::BadRequest,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+    // an explicit wildcard pattern is still accepted
+    ap.decide_restricted(request_id, OutputMode::Masked, Some("psql *"))
+        .await;
+}

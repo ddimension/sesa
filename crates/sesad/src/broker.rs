@@ -1752,7 +1752,7 @@ impl Inner {
                 None => command.to_owned(),
             });
             if let Some(p) = &pattern
-                && !sesa_core::model::glob_match(p, command)
+                && !sesa_core::model::command_pattern_match(p, command)
             {
                 return Err(bad(
                     "the command pattern does not match the requested command",
@@ -1843,7 +1843,7 @@ impl Inner {
                 ));
             }
             if let Some(p) = &command_pattern
-                && !sesa_core::model::glob_match(p, &info.command)
+                && !sesa_core::model::command_pattern_match(p, &info.command)
             {
                 return Err(bad("the host pattern does not match this request"));
             }
@@ -1856,6 +1856,18 @@ impl Inner {
             {
                 command_pattern = Some(format!("ssh-sign * {k}"));
             }
+        }
+        // The glob has no escaping: a pattern that is the raw command line of a command with
+        // `*` / `?` would also cover other commands (defence in depth against frontends that
+        // offer "exactly this command").
+        if ctx.ssh.is_none()
+            && let (Some(p), Some(cmd)) = (&command_pattern, ctx.req.command.as_deref())
+            && p == cmd.trim()
+            && p.contains(['*', '?'])
+        {
+            return Err(bad(
+                "the command contains wildcard characters; give an explicit command pattern",
+            ));
         }
         if why == ApprovalReason::ConfirmUse {
             // A light confirmation of one use (I1): no grant is created or changed, no lease
@@ -1996,7 +2008,8 @@ impl Inner {
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
                     g.command_pattern = command_pattern.clone();
-                    g.confirm_each_use = opts.confirm_each_use;
+                    // An extension never clears the flag; it can only be set here.
+                    g.confirm_each_use = g.confirm_each_use || opts.confirm_each_use;
                     g.status = GrantStatus::Active;
                     (g, Cause::Changed)
                 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultChoice, globMatch, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
+import { choiceAvailable, defaultChoice, exactIssue, exactNote, globMatch, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -39,7 +39,7 @@ describe('command patterns', () => {
   });
   it('offers and resolves the host choice, falling back to exact', () => {
     const c = 'ssh -i SHA256:A web1 uptime';
-    expect(patternSuggestions(c)).toEqual({ exact: c, host: 'ssh -i SHA256:A web1 *', first: 'ssh *' });
+    expect(patternSuggestions(c)).toEqual({ exact: c, host: 'ssh -i SHA256:A web1 *' });
     expect(resolvePattern('host', c, '')).toBe('ssh -i SHA256:A web1 *');
     expect(resolvePattern('host', 'ls -l', '')).toBe('ls -l');
   });
@@ -63,5 +63,40 @@ describe('default choice', () => {
     expect(defaultChoice('  ')).toBe('any');
     expect(defaultChoice(null)).toBe('any');
     expect(defaultChoice(undefined)).toBe('any');
+  });
+});
+
+describe('exact pattern safety (the glob has no escaping)', () => {
+  const wild = "psql -c 'select * from users'";
+  it('offers and preselects "exactly" only for a plain single-line command up to 512 bytes', () => {
+    expect(exactIssue("psql -c 'select 1'")).toBeNull();
+    expect(exactIssue(wild)).toMatch(/wildcard/);
+    expect(exactIssue('ls ?')).toMatch(/wildcard/);
+    expect(exactIssue('echo a\necho b')).toMatch(/several lines/);
+    expect(exactIssue('a\rb')).toMatch(/several lines/);
+    expect(exactIssue('x'.repeat(512))).toBeNull();
+    expect(exactIssue('x'.repeat(513))).toMatch(/512/);
+    expect(exactIssue('\u00e4'.repeat(257))).toMatch(/512/);
+    expect(defaultChoice(wild)).toBe('any');
+    expect(defaultChoice('a\nb')).toBe('any');
+    expect(patternSuggestions(wild).exact).toBeUndefined();
+    expect(patternSuggestions(wild).first).toBe('psql *');
+    expect(exactNote(wild)).toMatch(/approve once or give a pattern/);
+    expect(exactNote('ls')).toBeNull();
+  });
+  it('an unavailable "exactly" is blocked and never resolves to a wider pattern', () => {
+    expect(choiceAvailable('exact', wild)).toBe(false);
+    expect(choiceAvailable('exact', 'ls')).toBe(true);
+    expect(choiceAvailable('any', wild)).toBe(true);
+    expect(resolvePattern('exact', wild, '')).toBeUndefined();
+  });
+  it('keep sends the current pattern of the grant', () => {
+    expect(resolvePattern('keep', 'psql x', '', 'psql *')).toBe('psql *');
+    expect(resolvePattern('keep', 'psql x', '', null)).toBeUndefined();
+  });
+  it('offers no first-word pattern for ssh / scp commands', () => {
+    for (const c of ['ssh web1 uptime', 'scp-up u@h:/a /b', 'scp-down h:/a /b'])
+      expect(patternSuggestions(c).first, c).toBeUndefined();
+    expect(patternSuggestions('sshfs a b').first).toBe('sshfs *');
   });
 });

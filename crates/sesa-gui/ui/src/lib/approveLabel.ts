@@ -25,6 +25,8 @@ export function scopeLabel(choice: PatternChoice, hasCommand: boolean): string |
       return 'this command';
     case 'host':
       return 'this host';
+    case 'keep':
+      return 'current pattern';
     case 'first':
     case 'custom':
       return 'matching commands';

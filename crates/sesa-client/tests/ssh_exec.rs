@@ -96,7 +96,8 @@ printf '%s\n' "$SSH_ASKPASS_REQUIRE" > "$run.askpass-require"
 case " $* " in
   *PreferredAuthentications=*)
     if [ -n "${SSH_ASKPASS:-}" ]; then
-      pw="$("$SSH_ASKPASS" "root@web1's password: " 2>"$run.askpass-err")" || { cat "$run.askpass-err" >&2; exit 255; }
+      u=root; prev=; for a in "$@"; do [ "$prev" = -l ] && u=$a; prev=$a; done
+      pw="$("$SSH_ASKPASS" "$u@web1.example.org's password: " 2>"$run.askpass-err")" || { cat "$run.askpass-err" >&2; exit 255; }
       printf '%s' "$pw" > "$run.askpass"
       if [ -f "$dir/ask-otp" ]; then
         otp="$("$SSH_ASKPASS" "Verification code: " 2>"$run.otp-err")" || { cat "$run.otp-err" >&2; exit 255; }
@@ -609,7 +610,7 @@ async fn first_contact_is_approved_then_recorded_with_facts_and_a_managed_known_
     // the approver line comes from the daemon: destination, scanned key, the user's known_hosts
     let c = context_of(&p);
     assert!(
-        c.contains("new host web1 (web1.example.org:22), host key ssh-ed25519 SHA256:")
+        c.contains("new host web1 (web1.example.org:22), host keys ssh-ed25519 SHA256:")
             && c.contains("known_hosts of the user says:"),
         "{c}"
     );
@@ -1059,7 +1060,7 @@ async fn a_vault_key_is_tried_before_the_password_and_both_are_named() {
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let fp = add_key(&f, "web key", Some("web*, db1"));
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
@@ -1154,7 +1155,7 @@ async fn several_matching_keys_become_a_pick_and_the_choice_is_remembered() {
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
     let fp1 = add_key(&f, "key one", Some("web*"));
-    let _fp2 = add_key(&f, "key two", Some("web1"));
+    let _fp2 = add_key(&f, "key two", Some("web1*"));
     let _fp3 = add_key(&f, "other key", Some("db*"));
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
@@ -1239,7 +1240,7 @@ async fn several_matching_logins_become_a_pick_and_the_picked_password_is_used()
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
     add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
-    add_login(&f, "web1 admin", "admin", PW2, "ssh://web1");
+    add_login(&f, "web1 admin", "admin", PW2, "ssh://web1.example.org");
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-pw-3").await;
@@ -1337,7 +1338,7 @@ async fn one_time_codes_come_from_the_totp_and_other_prompts_are_refused() {
     let h = H::start(f.clone()).await;
     f.backend(&AccountId::new("alice")).unwrap().add_item(
         MockItem::login("web1 root", "root", PW1)
-            .with_uri("ssh://web1", None)
+            .with_uri("ssh://web1.example.org", None)
             .with_value(sesa_core::selector::FieldSelector::Totp, "654321"),
     );
     let approver = h.approver().await;
@@ -1368,7 +1369,7 @@ async fn a_code_prompt_without_totp_fails_with_a_clear_message() {
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-pw-5").await;
@@ -1388,7 +1389,7 @@ async fn sshpass_is_the_fallback_for_old_openssh_and_the_password_is_masked() {
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-pw-6").await;
@@ -1422,7 +1423,7 @@ async fn a_client_that_cannot_hand_over_passwords_says_so() {
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let agent = h.agent(&approver, "ssh-pw-7").await;
     let opts = SshOptions {
@@ -1507,7 +1508,7 @@ async fn the_askpass_socket_answers_only_after_the_approval_a_few_times_and_only
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-pw-8").await;
@@ -1521,7 +1522,7 @@ async fn the_askpass_socket_answers_only_after_the_approval_a_few_times_and_only
         );
     }
     // not approved yet
-    let r = askpass_ask(&sock, "root@web1's password: ").await;
+    let r = askpass_ask(&sock, "root@web1.example.org's password: ").await;
     assert!(r.starts_with("ERR\n") && !r.contains(PW1), "{r}");
     // an approval of another command does not arm it
     approve_command(&agent, &approver, &mut events, "ssh web1 reboot").await;
@@ -1535,9 +1536,17 @@ async fn the_askpass_socket_answers_only_after_the_approval_a_few_times_and_only
     )
     .await;
     assert_eq!(
-        askpass_ask(&sock, "root@web1's password: ").await,
+        askpass_ask(&sock, "root@web1.example.org's password: ").await,
         format!("OK\n{PW1}")
     );
+    // the password prompt of a jump host, or of another user, is never answered (S6)
+    for p in [
+        "root@jump.example.org's password: ",
+        "bob@web1.example.org's password: ",
+    ] {
+        let r = askpass_ask(&sock, p).await;
+        assert!(r.starts_with("ERR\n") && !r.contains(PW1), "{p:?}: {r}");
+    }
     // prompts that are neither a password nor a code are never answered
     for p in [
         "Enter passphrase for key '/x': ",
@@ -1581,7 +1590,7 @@ async fn a_process_outside_the_client_gets_no_password() {
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-pw-9").await;
@@ -1630,7 +1639,7 @@ async fn the_sshpass_password_is_released_once_after_the_approval_to_the_owner_o
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-pw-10").await;
@@ -1685,7 +1694,7 @@ async fn markers_cannot_be_claimed_and_grants_do_not_cross_logins() {
     let _serial = serial().await;
     let f = Arc::new(MockFactory::new().unlocked());
     let h = H::start(f.clone()).await;
-    add_login(&f, "web1 root", "root", PW1, "ssh://web1");
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let _fp = add_key(&f, "other key", Some("nothing-matches"));
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();

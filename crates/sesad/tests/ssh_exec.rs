@@ -40,7 +40,31 @@ impl TestKey {
     }
 }
 
+/// A stub `ssh-keyscan` first on PATH: the daemon scans the announced destination (X2).
+fn keyscan_stub() {
+    use std::os::unix::fs::PermissionsExt;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("sesa-keyscan-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ssh-keyscan");
+        std::fs::write(
+            &f,
+            "#!/bin/sh\nfor last; do :; done\necho \"$last ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut p = std::ffi::OsString::from(&dir);
+        p.push(":");
+        p.push(path);
+        // SAFETY: set once, before the test starts other threads that read PATH.
+        unsafe { std::env::set_var("PATH", p) };
+    });
+}
+
 async fn start(key: &TestKey) -> H {
+    keyscan_stub();
     let h = H::start(BASE_CONFIG, MockFactory::new().unlocked()).await;
     let b = h.factory.backend(&AccountId::new("alice")).unwrap();
     b.add_item(MockItem::ssh_key(
@@ -95,7 +119,7 @@ async fn open(agent: &mut Client, key: Option<&str>, command: &str) -> Response 
             hostname: Some("web1.example.org".into()),
             port: Some(22),
             user: Some("root".into()),
-            name: None,
+            name: command.split(' ').nth(1).map(str::to_owned),
             wait: false,
             local_agent: true,
             delivery: None,

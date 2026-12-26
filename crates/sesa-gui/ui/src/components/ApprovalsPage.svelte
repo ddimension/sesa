@@ -67,9 +67,11 @@
     selected = new Set(bad.map((o) => o.id));
     notice = bulkSummary(out, 'denied') + (bad.length ? ` (${[...new Set(bad.map((o) => o.error))].join('; ')})` : '');
   }
-  const agentCount = (r: { source: string; agent_name: string }) => fromAgent(rows, r.source, r.agent_name).length;
-  function denyAgent(r: { source: string; agent_name: string }) {
-    toDeny = { keys: fromAgent(rows, r.source, r.agent_name).map(pendingKey), agent: r.agent_name };
+  // the live rows behind the confirmation (decided requests drop out, the count follows)
+  const denyRows = $derived(toDeny ? rows.filter((r) => toDeny?.keys.includes(pendingKey(r))) : []);
+  const agentCount = (r: (typeof rows)[number]) => fromAgent(rows, r).length;
+  function denyAgent(r: (typeof rows)[number]) {
+    toDeny = { keys: fromAgent(rows, r).map(pendingKey), agent: r.agent_name };
   }
 </script>
 
@@ -139,10 +141,10 @@
 </div>
 {#if toDeny}
   <ConfirmDialog
-    title="Deny {toDeny.keys.length} request{toDeny.keys.length === 1 ? '' : 's'}"
-    message={denyMessage(toDeny.keys.length, toDeny.agent)}
-    items={rows.filter((r) => toDeny?.keys.includes(pendingKey(r))).map((r) => `${clean(r.agent_name)}: ${clean(pendingCommand(r) ?? pendingReason(r) ?? r.kind.type)}`)}
-    confirmLabel="Deny {toDeny.keys.length}"
+    title="Deny {denyRows.length} request{denyRows.length === 1 ? '' : 's'}"
+    message={denyMessage(denyRows.length, toDeny.agent)}
+    items={denyRows.map((r) => `${clean(r.agent_name)}: ${clean(pendingCommand(r) ?? pendingReason(r) ?? r.kind.type)}`)}
+    confirmLabel="Deny {denyRows.length}"
     onconfirm={deny}
     oncancel={() => (toDeny = null)}
   />

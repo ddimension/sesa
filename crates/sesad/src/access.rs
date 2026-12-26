@@ -804,7 +804,7 @@ impl Inner {
                     && g.usable_by(caller)
                     && g.command_pattern
                         .as_deref()
-                        .is_some_and(|p| sesa_core::model::glob_match(p, &a.command))
+                        .is_some_and(|p| sesa_core::model::command_pattern_match(p, &a.command))
             });
             if let Some(mut g) = covering {
                 g.uses += 1;

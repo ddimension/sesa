@@ -204,7 +204,7 @@ async fn real_openssh_with_a_vault_key_and_a_secret() {
     // first contact: the daemon names the destination and the scanned host key
     let line = context.as_deref().unwrap_or_default();
     assert!(
-        line.contains(&format!("new host {host} (")) && line.contains("host key ssh-"),
+        line.contains(&format!("new host {host} (")) && line.contains("host keys "),
         "{line}"
     );
     let r = tokio::time::timeout(Duration::from_secs(60), t)
@@ -547,7 +547,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
         .expect("backend")
         .add_item(
             MockItem::login("pw host login", &user, &password)
-                .with_uri(&format!("ssh://{host}"), None),
+                .with_uri("ssh://127.0.0.1:2222", None),
         );
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();

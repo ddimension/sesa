@@ -39,6 +39,16 @@ pub fn signal_group(pgid: u32, sig: i32) -> std::io::Result<()> {
     }
 }
 
+/// Restores the default action of `sig` and delivers it to this process (it normally ends the
+/// process the way the signal would have without our handler). Returns if the signal is ignored.
+pub fn raise_default(sig: i32) {
+    // SAFETY: plain syscalls; SIG_DFL is a valid disposition.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
 /// Asks the daemon with the given pid to reload its configuration (`SIGHUP`).
 pub fn reload_daemon(pid: u32) -> std::io::Result<()> {
     signal_process(pid, libc::SIGHUP)

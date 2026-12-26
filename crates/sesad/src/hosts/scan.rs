@@ -145,6 +145,37 @@ pub fn user_known_hosts(
     }
 }
 
+/// The keys a first contact stores: all scanned keys when the user's known_hosts has no entry
+/// for the destination (the approval shows all of them); otherwise only the scanned keys the
+/// user's known_hosts already lists with the same blob, so a type the user never verified is
+/// not added. When none matches (the approval shows "DIFFERENT") the shown set is kept.
+pub fn keys_to_store(
+    files: &[PathBuf],
+    hostname: &str,
+    port: u16,
+    scanned: &[HostKey],
+) -> Vec<HostKey> {
+    let entries = known_hosts::entries_for(files, hostname, port);
+    if entries.is_empty() {
+        return scanned.to_vec();
+    }
+    let matching: Vec<HostKey> = scanned
+        .iter()
+        .filter(|s| {
+            let blob = s.blob();
+            entries
+                .iter()
+                .any(|(ty, b)| *ty == s.key_type && *b == blob)
+        })
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        scanned.to_vec()
+    } else {
+        matching
+    }
+}
+
 /// known_hosts text for ssh: every key of every inventory entry plus the scanned keys of a
 /// destination that is about to be added (first contact). Names are the plain `host` /
 /// `[host]:port` forms ssh looks up.
@@ -205,6 +236,32 @@ mod tests {
         // the second ed25519 line is ignored (first wins); garbage is skipped
         assert_eq!(keys, [k1, rsa]);
         assert!(parse_keyscan("# only comments\n").is_empty());
+    }
+
+    #[test]
+    fn first_contact_stores_what_the_user_trusts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = key(1);
+        let rsa = HostKey {
+            key_type: "ssh-rsa".into(),
+            b64: base64::engine::general_purpose::STANDARD.encode([9u8; 40]),
+        };
+        let scanned = vec![ed.clone(), rsa.clone()];
+        let kh = dir.path().join("kh");
+        // no entry: all scanned (and shown) keys
+        assert_eq!(
+            keys_to_store(std::slice::from_ref(&kh), "web1", 22, &scanned),
+            scanned
+        );
+        // the user knows only the rsa key: only that one is stored
+        std::fs::write(&kh, format!("web1 ssh-rsa {}\n", rsa.b64)).unwrap();
+        assert_eq!(
+            keys_to_store(std::slice::from_ref(&kh), "web1", 22, &scanned),
+            vec![rsa.clone()]
+        );
+        // nothing matches (DIFFERENT): the shown set stays
+        std::fs::write(&kh, format!("web1 ssh-ed25519 {}\n", key(7).b64)).unwrap();
+        assert_eq!(keys_to_store(&[kh], "web1", 22, &scanned), scanned);
     }
 
     #[test]

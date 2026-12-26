@@ -88,6 +88,14 @@ pub fn secs_label(secs: u64) -> String {
     }
 }
 
+/// Replaces control characters (terminal escape injection through daemon- or agent-supplied
+/// strings). Same behavior as the helpers in `approve.rs` and `hosts.rs`.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

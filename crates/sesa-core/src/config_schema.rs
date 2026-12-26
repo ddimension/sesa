@@ -797,7 +797,7 @@ const DEFS: &[Def] = &[
     def(
         "review.llm.language",
         k_text,
-        "Language of the review text (letters, spaces, hyphens), e.g. English or Deutsch.",
+        "Language of the review text (one or two ASCII words, at most 20 characters), e.g. English or Deutsch.",
     ),
     def(
         "review.llm.api_key_file",
@@ -1179,11 +1179,41 @@ fn secret_like(key: &str, value: &Value) -> bool {
             .is_some_and(|s| s.contains("-----BEGIN") && s.contains("PRIVATE KEY"))
 }
 
-/// [`effective_values`] without anything secret-like: what a remote approver may read.
+/// Settings whose value is a URL that may carry credentials (`user:password@host`).
+const URL_KEYS: &[&str] = &["review.llm.proxy", "review.llm.endpoint"];
+
+/// `url` with user name and password replaced by `***`; a value that does not parse but
+/// contains `@` is hidden completely. Anything without credentials is returned unchanged.
+pub fn mask_url_userinfo(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(mut u) => {
+            if u.password().is_some() || !u.username().is_empty() {
+                let _ = u.set_username("***");
+                let _ = u.set_password(Some("***"));
+                u.to_string()
+            } else {
+                url.to_owned()
+            }
+        }
+        Err(_) if url.contains('@') => "(hidden)".to_owned(),
+        Err(_) => url.to_owned(),
+    }
+}
+
+/// [`effective_values`] without anything secret-like and with the credentials of proxy and
+/// endpoint URLs masked: what the GUI and a remote approver may read. Read-only; the editor
+/// works on the file and never writes these values back.
 pub fn public_values(cfg: &Config) -> Map<String, Value> {
     effective_values(cfg)
         .into_iter()
         .filter(|(k, v)| !secret_like(k, v))
+        .map(|(k, v)| {
+            let v = match (&v, URL_KEYS.contains(&k.as_str())) {
+                (Value::String(s), true) => Value::String(mask_url_userinfo(s)),
+                _ => v,
+            };
+            (k, v)
+        })
         .collect()
 }
 
@@ -1553,6 +1583,35 @@ pub fn example_value(s: &SettingSchema) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_values_mask_url_credentials() {
+        let cfg = Config::from_toml_str(
+            "[review.llm]\nproxy = \"socks5h://bob:hunter2@proxy.example:1080\"\n\
+             endpoint = \"https://tok:pw@llm.example/v1\"\n",
+        )
+        .unwrap();
+        let p = public_values(&cfg);
+        let proxy = p["review.llm.proxy"].as_str().unwrap();
+        let ep = p["review.llm.endpoint"].as_str().unwrap();
+        for v in [proxy, ep] {
+            assert!(!v.contains("hunter2") && !v.contains("bob") && !v.contains("tok:"));
+            assert!(!v.contains(":pw@"), "{v}");
+            assert!(v.contains("***"));
+        }
+        assert!(proxy.contains("proxy.example:1080"));
+        // the stored config and the local editor values keep the real value
+        assert!(
+            effective_values(&cfg)["review.llm.proxy"]
+                .as_str()
+                .unwrap()
+                .contains("hunter2")
+        );
+        assert_eq!(
+            mask_url_userinfo("http://127.0.0.1:11434/v1"),
+            "http://127.0.0.1:11434/v1"
+        );
+    }
 
     #[test]
     fn public_values_hide_secret_like_settings() {

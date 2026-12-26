@@ -441,3 +441,62 @@ async fn verify_honours_the_policy() {
     ));
     let _: Option<GrantId> = None;
 }
+
+#[tokio::test]
+async fn extending_a_grant_keeps_its_confirm_each_use_flag() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let aid = agent_id(&mut ap).await;
+    let Response::GrantCreated { grant } = ap
+        .call(Request::CreateGrant {
+            agent_id: aid,
+            item: LOGIN.into(),
+            mapping: MAP.into(),
+            reason: Some("t".into()),
+            duration: GrantDuration::For(3600),
+            output_mode: None,
+            command_pattern: Some("psql *".into()),
+            cwd_prefix: None,
+            container: None,
+            host: None,
+            note: None,
+            confirm_each_use: true,
+            claims: Vec::new(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    let gid = grant.id;
+    let Response::AccessPending { request_id } = agent.access_cmd(LOGIN, MAP, "curl x").await
+    else {
+        panic!("expected an approval for the uncovered command")
+    };
+    // the frontends send no flag when extending; the grant must keep asking
+    let r = ap
+        .call(Request::Decide {
+            request_id,
+            approve: true,
+            duration: GrantDuration::For(3600),
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: Some("curl *".into()),
+            extend_grant: Some(gid),
+            item: None,
+            groups: Default::default(),
+            scope: None,
+            relay_trust: None,
+            confirm_each_use: false,
+            remote_trust: None,
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
+    let g = grants(&mut ap).await.remove(0);
+    assert_eq!(g.id, gid);
+    assert_eq!(g.command_pattern.as_deref(), Some("curl *"));
+    assert!(g.confirm_each_use, "an extension must not clear the flag");
+}

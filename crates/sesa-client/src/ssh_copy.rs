@@ -91,6 +91,15 @@ pub fn validate_remote_path(p: &str) -> Result<(), String> {
     if p.starts_with('-') {
         return Err("the remote path must not start with `-`".into());
     }
+    if p.starts_with('~') {
+        return Err("the remote path must not start with `~` (use an absolute path, or a path relative to the login directory)".into());
+    }
+    if p.contains('\\') {
+        return Err("the remote path must not contain a backslash".into());
+    }
+    if p.split('/').any(|c| c == "..") {
+        return Err("the remote path must not contain `..` components".into());
+    }
     if let Some(c) = p.chars().find(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!(
             "the remote path must not contain whitespace or control characters (found {:?})",
@@ -514,11 +523,19 @@ mod tests {
 
     #[test]
     fn remote_paths_are_literal() {
-        for ok in ["/var/backups/a.tar", "rel/file", "~/x", "/tmp/a$b", "/a'b"] {
+        for ok in [
+            "/var/backups/a.tar",
+            "rel/file",
+            "/tmp/a$b",
+            "/a'b",
+            "/a..b/c",
+            "/a/..b",
+        ] {
             validate_remote_path(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
         for bad in [
-            "", "-rf", "/a/*", "/a/b?", "/a/[x]", "/a/{x,y}", "/a b", "/a\nb", "/a\0b", "/a\tb",
+            "", "-rf", "~/x", "~root/x", "~", "/a/../b", "..", "../x", "/a/..", "/a\\b", "/a/*",
+            "/a/b?", "/a/[x]", "/a/{x,y}", "/a b", "/a\nb", "/a\0b", "/a\tb",
         ] {
             assert!(validate_remote_path(bad).is_err(), "{bad:?}");
         }

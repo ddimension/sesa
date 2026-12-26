@@ -10,7 +10,7 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 - Exceptions:
   - Builds, build cache and release artifacts: `/vol/release/sesa` (`cache/target`, `cache/sccache`, `cache/pnpm-store`, `<version>/<platform>/`, symlink `latest`).
   - Installed binaries: `~/bin` (only via `scripts/install.sh`).
-- No `target/` inside the project folder. Run `scripts/clean.sh` after every build: it bounds `cache/target` (30 GB) and `cache/target-gui` (15 GB) by age and size, keeps `incremental/` for cache hits (only entries older than 7 days are removed) and keeps the last 5 versions.
+- No `target/` inside the project folder. Run `scripts/clean.sh` after every build: it bounds `cache/target` (30 GB) and `cache/target-gui` (15 GB) by age and size, keeps `incremental/` for cache hits (entries older than 7 days are removed, and each `incremental/` directory is bounded to 10 GB, oldest session dirs first, never entries younger than 60 minutes) and keeps the last 5 versions.
 - Build tools (sccache, mold, cargo-sweep, cargo-nextest) live in `/vol/release/sesa/cache/tools` (`scripts/tools.sh`); `scripts/env.sh` enables them when present. Tests: `scripts/test.sh` (nextest + doctests, falls back to `cargo test`).
 
 ## Language

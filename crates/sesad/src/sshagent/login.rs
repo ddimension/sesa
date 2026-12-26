@@ -275,6 +275,40 @@ pub fn classify_prompt(prompt: &str) -> PromptKind {
     PromptKind::Other
 }
 
+/// For a `user@host's password:` prompt (ssh's own password prompt): whether it names the
+/// destination (`hostname`, and `user` when known). The prompt of a jump host names another
+/// host and must not get the destination's password. Prompts of other shapes (keyboard-
+/// interactive texts of the server) carry no machine-readable target and are not judged here.
+pub fn prompt_names_destination(
+    prompt: &str,
+    hostname: Option<&str>,
+    port: Option<u16>,
+    user: Option<&str>,
+) -> bool {
+    let Some(idx) = prompt.find("'s password") else {
+        return true;
+    };
+    let before = &prompt[..idx];
+    let target = before.rsplit(char::is_whitespace).next().unwrap_or(before);
+    let Some((u, h)) = target.rsplit_once('@') else {
+        // no `user@host` form: nothing to compare
+        return true;
+    };
+    let Some(hostname) = hostname else {
+        return false;
+    };
+    // ssh names the destination by its `HostKeyAlias` (`[host]:port`) when one is set
+    let bare = |x: &str| {
+        x.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    };
+    let want = bare(hostname);
+    let host_ok = bare(h) == want
+        || port.is_some_and(|p| h.eq_ignore_ascii_case(&format!("[{hostname}]:{p}")));
+    host_ok && user.is_none_or(|want| u == want)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +497,59 @@ mod tests {
         ] {
             assert_eq!(classify_prompt(p), k, "{p:?}");
         }
+    }
+
+    #[test]
+    fn password_prompts_must_name_the_destination() {
+        let ok =
+            |p: &str, h: &str, u: Option<&str>| prompt_names_destination(p, Some(h), Some(22), u);
+        assert!(ok(
+            "root@web1.example.org's password: ",
+            "web1.example.org",
+            Some("root")
+        ));
+        assert!(ok(
+            "root@WEB1.example.org's password: ",
+            "web1.example.org",
+            None
+        ));
+        assert!(!ok(
+            "root@jump.example.org's password: ",
+            "web1.example.org",
+            Some("root")
+        ));
+        assert!(!ok(
+            "bob@web1.example.org's password: ",
+            "web1.example.org",
+            Some("root")
+        ));
+        assert!(ok(
+            "bob@web1.example.org's password: ",
+            "web1.example.org",
+            None
+        ));
+        assert!(!prompt_names_destination(
+            "root@web1's password: ",
+            None,
+            None,
+            None
+        ));
+        // other shapes are not judged
+        assert!(ok("Password: ", "web1", Some("root")));
+        assert!(ok("Verification code: ", "web1", Some("root")));
+        assert!(ok("root@[::1]'s password: ", "::1", Some("root")));
+        // the HostKeyAlias form of a non-default port
+        assert!(prompt_names_destination(
+            "root@[web1]:2222's password: ",
+            Some("web1"),
+            Some(2222),
+            Some("root")
+        ));
+        assert!(!prompt_names_destination(
+            "root@[web1]:2222's password: ",
+            Some("web1"),
+            Some(22),
+            Some("root")
+        ));
     }
 }

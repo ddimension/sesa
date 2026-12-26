@@ -328,15 +328,15 @@ impl Inner {
                 let state = scan::user_known_hosts(&files, hostname, port, &new);
                 let shown = new
                     .iter()
-                    .find(|k| k.key_type == "ssh-ed25519")
-                    .or_else(|| new.first())
                     .map(|k| format!("{} {}", k.key_type, k.fingerprint()))
-                    .unwrap_or_default();
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 let line = format!(
-                    "new host {} ({hostname}:{port}), host key {shown}; known_hosts of the user says: {}",
+                    "new host {} ({hostname}:{port}), host keys {shown}; known_hosts of the user says: {}",
                     one_line(name),
                     state.text()
                 );
+                let new = scan::keys_to_store(&files, hostname, port, &new);
                 (new, true, Some(line), true)
             }
             (None, Err(why)) => {
@@ -348,7 +348,36 @@ impl Inner {
                 ));
             }
         };
-        let extra = first_contact.then_some((hostname, port, keys.as_slice()));
+        // A known label that now resolves to another destination than its inventory record
+        // needs a fresh approval, like a first contact (S3).
+        let conflict = all.iter().find(|r| {
+            r.name.eq_ignore_ascii_case(name)
+                && !(r.port == port && r.hostname.eq_ignore_ascii_case(hostname))
+        });
+        let mut first_contact = first_contact;
+        let mut line = line;
+        if let Some(r) = conflict {
+            first_contact = true;
+            let w = format!(
+                "WARNING: `{}` is the inventory host {}:{} but now resolves to {hostname}:{port}",
+                one_line(name),
+                r.hostname,
+                r.port
+            );
+            line = Some(line.map_or(w.clone(), |l| format!("{w}; {l}")));
+        } else if line.is_none()
+            && !name.eq_ignore_ascii_case(hostname)
+            && existing
+                .as_ref()
+                .is_some_and(|r| !r.name.eq_ignore_ascii_case(name))
+        {
+            line = Some(format!(
+                "host `{}` resolves to {hostname}:{port}",
+                one_line(name)
+            ));
+        }
+        let extra =
+            (first_contact && existing.is_none()).then_some((hostname, port, keys.as_slice()));
         let text = scan::known_hosts_text(&all, extra);
         scan::write_private(&known_hosts_path, &text).map_err(|e| crate::internal(&e))?;
         Ok(HostCtx {

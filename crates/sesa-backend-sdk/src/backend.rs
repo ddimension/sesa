@@ -27,7 +27,8 @@ use serde_json::Value;
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
     CreatedSend, FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, NewSend,
-    NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, SyncMode, UpdateItem, VaultBackend,
+    NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, SyncMode, SyncOrigin, UpdateItem,
+    VaultBackend,
 };
 use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
@@ -312,9 +313,12 @@ impl Inner {
         Duration::from_secs(self.poll_secs.load(Ordering::Relaxed))
     }
 
-    fn note_error(&self, e: &BackendError) {
+    fn note_error(&self, e: &BackendError, origin: SyncOrigin) {
         let msg = sanitize_error(&e.to_string());
-        self.set_sync_state(|s| s.last_error = Some(msg));
+        self.set_sync_state(|s| {
+            s.last_error = Some(msg);
+            s.last_error_origin = Some(origin);
+        });
     }
 
     fn sdk(&self) -> Result<Client> {
@@ -605,7 +609,7 @@ impl Inner {
             .ok_or_else(|| internal("revision date: not a number"))?;
         self.set_sync_state(|s| {
             s.last_revision_check = Some(chrono::Utc::now());
-            s.resolve_sync_error();
+            s.resolve_sync_error_of(SyncOrigin::RevisionCheck);
         });
         Ok(rev)
     }
@@ -951,7 +955,7 @@ impl Inner {
         }
         .await;
         if let Err(e) = &r {
-            self.note_error(e);
+            self.note_error(e, SyncOrigin::FullSync);
         }
         r
     }
@@ -989,7 +993,7 @@ impl Inner {
                     .insert(id, item);
                 self.set_sync_state(|s| {
                     s.item_refreshes += 1;
-                    s.resolve_sync_error();
+                    s.resolve_sync_error_of(SyncOrigin::Item(id));
                 });
                 Ok(BackendEvent::ItemChanged(id))
             }
@@ -1616,7 +1620,7 @@ impl Inner {
                 Ok(())
             }
             Err(e) => {
-                self.note_error(&e);
+                self.note_error(&e, SyncOrigin::Item(id));
                 Err(e)
             }
         }
@@ -1699,7 +1703,7 @@ impl SyncOps for Inner {
     async fn revision(&self) -> Result<i64> {
         self.revision_date()
             .await
-            .inspect_err(|e| self.note_error(e))
+            .inspect_err(|e| self.note_error(e, SyncOrigin::RevisionCheck))
     }
     async fn full_sync(&self) -> Result<()> {
         self.resync().await

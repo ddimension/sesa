@@ -48,6 +48,14 @@
   }
   // Search text the Grants page opens with (set by "Grants" of a host on the Hosts page).
   let grantsQuery = $state('');
+  // The query was consumed by the Grants page: leaving it clears the preset, so a later visit
+  // through the menu does not start filtered.
+  let wasOnGrants = false;
+  $effect(() => {
+    const on = page === 'grants';
+    if (wasOnGrants && !on) grantsQuery = '';
+    wasOnGrants = on;
+  });
   function openGrants(query: string) {
     grantsQuery = query;
     go('grants');

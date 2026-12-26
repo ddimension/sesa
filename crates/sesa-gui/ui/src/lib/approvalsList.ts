@@ -1,7 +1,7 @@
 // Presentation and selection logic of the Approvals list: command, review badges, bulk deny.
 // Bulk actions only ever deny; approving stays a per-request decision in the approval window.
 import { clean } from './format';
-import { worstSeverity } from './review';
+import { allFindings, worstSeverity } from './review';
 import type { PendingApproval, ReviewFit, ReviewSeverity } from './types';
 
 /** A pending request tagged with the source (this computer or a hub) that holds it. */
@@ -37,8 +37,8 @@ export interface RiskBadge {
 }
 
 /** `High risk` / `Warning` from the most severe finding; notes alone show no badge. */
-export function riskBadge(p: Pick<PendingApproval, 'findings'>): RiskBadge | null {
-  const s = worstSeverity(p.findings);
+export function riskBadge(p: Pick<PendingApproval, 'findings' | 'deep'>): RiskBadge | null {
+  const s = worstSeverity(allFindings(p));
   if (s === 'high') return { severity: 'high', label: 'High risk' };
   if (s === 'warn') return { severity: 'warn', label: 'Warning' };
   return null;
@@ -57,9 +57,23 @@ export function fitBadge(p: Pick<PendingApproval, 'review' | 'deep'>): FitBadge 
   return null;
 }
 
-/** Requests of one agent on one source (the "Deny all from this agent" target). */
-export function fromAgent<T extends { source: string; agent_name: string }>(rows: T[], source: string, agent: string): T[] {
-  return rows.filter((r) => r.source === source && r.agent_name === agent);
+type AgentRow = { source: string; id?: string; agent_name: string; kind?: { type: string; agent_id?: string } };
+
+/**
+ * Identity of the agent behind a row: the agent id (a display name is chosen by the agent and
+ * can be claimed by anyone, a pairing even has no agent yet, so it only matches itself).
+ */
+export function agentKey(r: AgentRow): string {
+  const k = r.kind;
+  if (k && k.type !== 'pairing' && k.agent_id) return `${r.source}/agent/${k.agent_id}`;
+  if (k?.type === 'pairing') return `${r.source}/pairing/${r.id ?? r.agent_name}`;
+  return `${r.source}/name/${r.agent_name}`; // rows without kind (tests)
+}
+
+/** Requests of the same agent on the same source (the "Deny all from this agent" target). */
+export function fromAgent<T extends AgentRow>(rows: T[], like: AgentRow): T[] {
+  const key = agentKey(like);
+  return rows.filter((r) => agentKey(r) === key);
 }
 
 /** Drops keys of requests that are no longer pending (decided elsewhere). */

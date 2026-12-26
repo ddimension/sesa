@@ -280,20 +280,45 @@ fn plan_snippet(path: PathBuf, remove: bool) -> Res<Plan> {
     Ok(Plan { path, old, new })
 }
 
-fn apply(plan: &Plan, backup: bool) -> Res<()> {
-    if let Some(dir) = plan.path.parent().filter(|d| !d.exists()) {
-        std::fs::create_dir_all(dir)?;
+/// Writes the previous content next to `path` as `<name>.bak`, never overwriting anything:
+/// if that name is taken (also by a symlink: `create_new` does not follow it) `<name>.bak.1`,
+/// `.2`, ... is used. Returns the backup path.
+fn write_backup(path: &Path, old: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    for n in 0..1000 {
+        let suffix = if n == 0 {
+            "bak".to_owned()
+        } else {
+            format!("bak.{n}")
+        };
+        let bak = path.with_file_name(format!("{name}.{suffix}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&bak)
+        {
+            Ok(mut f) => {
+                f.write_all(old.as_bytes())?;
+                return Ok(bak);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
     }
-    if backup && plan.old.is_some() {
-        let name = plan
-            .path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let bak = plan.path.with_file_name(format!("{name}.bak"));
-        std::fs::copy(&plan.path, &bak)?;
+    Err(std::io::Error::other("too many backup files"))
+}
+
+fn apply(plan: &Plan, backup: bool) -> Res<Option<PathBuf>> {
+    let mut bak = None;
+    if backup && let Some(old) = &plan.old {
+        bak = Some(write_backup(&plan.path, old)?);
     }
-    sesa_client::fsutil::write_keep_mode(&plan.path, plan.new.as_bytes())?;
-    Ok(())
+    // non-secret files: 0644 (umask) when new; a symlink (CLAUDE.md -> AGENTS.md) is kept
+    sesa_client::fsutil::write_shared(&plan.path, plan.new.as_bytes())?;
+    Ok(bak)
 }
 
 fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u8> {
@@ -313,11 +338,8 @@ fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u
             "{}",
             super::integrate::diff(p.old.as_deref().unwrap_or(""), &p.new)
         );
-        if !dry_run {
-            apply(p, *bak)?;
-            if *bak && p.old.is_some() {
-                println!("  backup: {}.bak", p.path.display());
-            }
+        if !dry_run && let Some(b) = apply(p, *bak)? {
+            println!("  backup: {}", b.display());
         }
     }
     if any && !dry_run {
@@ -340,6 +362,47 @@ fn home() -> Res<PathBuf> {
         .ok_or_else(|| CliError::err("HOME is not set"))
 }
 
+/// True when an executable `sesa` is found in `PATH`.
+fn sesa_on_path() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p).any(|d| {
+            std::fs::metadata(d.join("sesa"))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
+/// The binary named in the hook. A project-level `.claude/settings.json` is usually committed,
+/// so it must not carry this user's absolute path: use plain `sesa` when it is on `PATH`
+/// (otherwise keep the absolute path and warn). The user-level file always gets the absolute path.
+fn hook_binary(user_level: bool, remove: bool) -> Res<PathBuf> {
+    pick_hook_binary(user_level, remove, sesa_on_path(), || {
+        std::env::current_exe()
+            .map_err(|e| CliError::err(format!("cannot find the sesa binary: {e}")))
+    })
+}
+
+fn pick_hook_binary(
+    user_level: bool,
+    remove: bool,
+    on_path: bool,
+    exe: impl FnOnce() -> Res<PathBuf>,
+) -> Res<PathBuf> {
+    if !user_level && on_path {
+        return Ok(PathBuf::from("sesa"));
+    }
+    let bin = exe()?;
+    if !user_level && !remove {
+        eprintln!(
+            "warning: `sesa` is not on PATH, so the project-level hook contains the absolute path {}; \
+             this file is usually committed and the path is specific to your machine",
+            bin.display()
+        );
+    }
+    Ok(bin)
+}
+
 pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
     // without --hook and --instructions both are meant
     let (hook, instr) = if a.hook || a.instructions {
@@ -360,8 +423,7 @@ pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
     let mut plans = Vec::new();
     let mut backup = Vec::new();
     if hook {
-        let bin = std::env::current_exe()
-            .map_err(|e| CliError::err(format!("cannot find the sesa binary: {e}")))?;
+        let bin = hook_binary(a.user, a.remove)?;
         plans.push(plan_hook(base.join("settings.json"), &bin, a.remove)?);
         backup.push(true);
     }
@@ -386,6 +448,65 @@ mod tests {
     use super::*;
 
     const CMD: &str = "/usr/bin/sesa hook claude-code-pretooluse";
+
+    #[test]
+    fn project_hook_prefers_path_relative_command() {
+        let exe = || Ok(PathBuf::from("/home/u/bin/sesa"));
+        assert_eq!(
+            pick_hook_binary(false, false, true, exe).unwrap(),
+            PathBuf::from("sesa")
+        );
+        assert_eq!(
+            pick_hook_binary(false, false, false, exe).unwrap(),
+            PathBuf::from("/home/u/bin/sesa")
+        );
+        assert_eq!(
+            pick_hook_binary(true, false, true, exe).unwrap(),
+            PathBuf::from("/home/u/bin/sesa")
+        );
+        assert_eq!(
+            hook_command(Path::new("sesa")),
+            "sesa hook claude-code-pretooluse"
+        );
+        assert!(is_ours("sesa hook claude-code-pretooluse"));
+    }
+
+    #[test]
+    fn backups_never_overwrite_or_follow_links() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("settings.json");
+        std::fs::write(&f, "v1").unwrap();
+        let b1 = write_backup(&f, "v1").unwrap();
+        assert_eq!(b1, t.path().join("settings.json.bak"));
+        let b2 = write_backup(&f, "v2").unwrap();
+        assert_eq!(b2, t.path().join("settings.json.bak.1"));
+        assert_eq!(std::fs::read_to_string(&b1).unwrap(), "v1");
+        // a symlink at the .bak path is not followed
+        let victim = t.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let g = t.path().join("other.json");
+        std::os::unix::fs::symlink(&victim, t.path().join("other.json.bak")).unwrap();
+        let b = write_backup(&g, "x").unwrap();
+        assert_eq!(b, t.path().join("other.json.bak.1"));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    #[test]
+    fn apply_keeps_a_symlinked_instruction_file() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("AGENTS.md");
+        let link = t.path().join("CLAUDE.md");
+        std::fs::write(&real, "# notes\n").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let plan = plan_snippet(link.clone(), false).unwrap();
+        apply(&plan, false).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(
+            std::fs::read_to_string(&real)
+                .unwrap()
+                .contains(SNIPPET_BEGIN)
+        );
+    }
 
     fn doc(s: &str) -> Value {
         parse_settings(s).unwrap()

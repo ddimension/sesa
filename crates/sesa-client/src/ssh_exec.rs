@@ -48,6 +48,9 @@ pub struct Destination {
     pub hostname: Option<String>,
     pub port: Option<u16>,
     pub user: Option<String>,
+    /// `ssh -G` reports a `ProxyCommand` or `ProxyJump`: the password prompts of the jump host
+    /// cannot be told apart from the destination's.
+    pub proxy: bool,
 }
 
 /// How `ssh` authenticates.
@@ -206,6 +209,45 @@ pub fn build_scp_prefix(
     auth: &PasswordAuth,
 ) -> Result<Vec<String>, String> {
     build_args(t, identity, known_hosts, auth, true)
+}
+
+/// The known_hosts name of a destination: `host`, or `[host]:port` for another port than 22.
+pub fn host_key_alias(hostname: &str, port: u16) -> String {
+    if port == 22 {
+        hostname.to_owned()
+    } else {
+        format!("[{hostname}]:{port}")
+    }
+}
+
+/// Options that keep the user's ssh configuration from redirecting or weakening the host key
+/// check against the managed known_hosts file (inserted right after the program words):
+/// `HostKeyAlias` (the resolved destination the inventory stores the keys under; a user's own
+/// alias would look up other entries) and, since OpenSSH 8.5, `KnownHostsCommand=none` (a
+/// configured command could vouch for a key of its own).
+pub fn harden_prefix(prefix: &mut Vec<String>, alias: Option<&str>, version: Option<(u32, u32)>) {
+    let mut opts: Vec<String> = Vec::new();
+    if let Some(a) = alias
+        && !a.is_empty()
+        && !a.starts_with('-')
+        && !a.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',')
+    {
+        opts.push(format!("HostKeyAlias={a}"));
+    }
+    if version.is_some_and(|v| v >= (8, 5)) {
+        opts.push("KnownHostsCommand=none".to_owned());
+    }
+    // after `ssh -T` / `scp -s -q`: before the first `-o`
+    let at = prefix
+        .iter()
+        .position(|w| w == "-o")
+        .unwrap_or(prefix.len());
+    let mut ins = Vec::new();
+    for o in opts {
+        ins.push("-o".to_owned());
+        ins.push(o);
+    }
+    prefix.splice(at..at, ins);
 }
 
 fn build_args(
@@ -534,6 +576,7 @@ pub fn parse_ssh_g(out: &str) -> Destination {
         match k {
             "hostname" if d.hostname.is_none() => d.hostname = Some(v.to_owned()),
             "port" if d.port.is_none() => d.port = v.parse().ok(),
+            "proxycommand" | "proxyjump" if !v.eq_ignore_ascii_case("none") => d.proxy = true,
             "user" if d.user.is_none() => d.user = Some(v.to_owned()),
             _ => {}
         }
@@ -650,11 +693,39 @@ fn scan_words(words: &[String], _depth: u8) -> Option<&'static str> {
             continue;
         }
         match base {
-            "exec" | "command" | "nohup" | "env" | "sudo" | "nice" | "time" | "stdbuf" => {
+            // shell keywords that are followed by a command
+            "then" | "do" | "else" | "elif" | "while" | "until" | "if" | "!" => {
                 i += 1;
-                // options of the wrapper
-                while words.get(i).is_some_and(|x| x.starts_with('-')) {
-                    i += 1;
+                continue;
+            }
+            "exec" | "command" | "builtin" | "nohup" | "env" | "sudo" | "doas" | "nice"
+            | "time" | "stdbuf" | "eval" | "xargs" | "watch" | "setsid" | "ionice" => {
+                // A wrapper runs the program of one of its later words: look at all of them,
+                // whatever options with arguments come first (`sudo -u root ssh`, `xargs -n 1
+                // ssh`).
+                if let Some(p) = words[i + 1..].iter().find_map(|x| {
+                    let b = x.rsplit('/').next().unwrap_or(x);
+                    REFUSED.iter().copied().find(|p| *p == b)
+                }) {
+                    return Some(p);
+                }
+                i += 1;
+                // options of the wrapper (with their arguments)
+                while let Some(o) = words.get(i).filter(|x| x.starts_with('-')) {
+                    let takes_arg = match base {
+                        "sudo" | "doas" => matches!(
+                            o.as_str(),
+                            "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-D" | "-U"
+                        ),
+                        "env" => matches!(o.as_str(), "-u" | "-C" | "-S"),
+                        "nice" | "watch" => o == "-n",
+                        "xargs" => matches!(
+                            o.as_str(),
+                            "-n" | "-I" | "-L" | "-P" | "-s" | "-d" | "-E" | "-a"
+                        ),
+                        _ => false,
+                    };
+                    i += if takes_arg { 2 } else { 1 };
                 }
                 continue;
             }
@@ -925,7 +996,7 @@ pub(crate) async fn run_remote(
     // the daemon binds key and password login into the approved string
     let approved = agent.command.clone().unwrap_or(approved);
     let result = run_announced(
-        client, &mut spec, &target, &job, &approved, &agent, delivery, &opts,
+        client, &mut spec, &target, &job, &approved, &agent, delivery, &opts, &dest,
     )
     .await;
     let key_label = match (&agent.fingerprint, agent.local_agent, &agent.password_item) {
@@ -991,6 +1062,7 @@ async fn run_announced(
     agent: &crate::SshExecAgent,
     delivery: Option<sesa_ipc::proto::PasswordDelivery>,
     opts: &SshOptions,
+    dest: &Destination,
 ) -> Result<ExecResult, ExecError> {
     use sesa_ipc::proto::PasswordDelivery as D;
     let dir = PrivDir::create()?;
@@ -1018,10 +1090,27 @@ async fn run_announced(
         }
         (None, _) => (PasswordAuth::None, Vec::new(), None),
     };
+    if auth != PasswordAuth::None && dest.proxy {
+        return Err(ExecError::Usage(
+            "this destination goes through a ProxyCommand or ProxyJump (see `ssh -G`): sesa does not hand a vault password to ssh then, because a password prompt of the jump host could not be told apart from the destination's. Use a key login for this host.".into(),
+        ));
+    }
+    let ssh_version = local_ssh_version().await;
+    // the name the managed known_hosts stores the keys under (`host`, or `[host]:port`):
+    // with `HostKeyAlias` ssh looks the alias up as it is, without adding the port
+    let alias = agent
+        .known_hosts
+        .as_ref()
+        .and(dest.hostname.as_deref())
+        .map(|h| host_key_alias(h, dest.port.unwrap_or(22)));
     let (prefix, command, copy) = match job {
         Job::Exec { command } => (
-            build_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
-                .map_err(ExecError::Usage)?,
+            {
+                let mut p = build_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
+                    .map_err(ExecError::Usage)?;
+                harden_prefix(&mut p, alias.as_deref(), ssh_version);
+                p
+            },
             command.clone(),
             None,
         ),
@@ -1035,6 +1124,7 @@ async fn run_announced(
             let mut prefix =
                 build_scp_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
                     .map_err(ExecError::Usage)?;
+            harden_prefix(&mut prefix, alias.as_deref(), ssh_version);
             if *recursive {
                 prefix.push("-r".into());
             }
@@ -1211,13 +1301,22 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         port: Some(t.port),
         key: None,
     };
-    let prefix = build_prefix(
+    let mut prefix = build_prefix(
         &target,
         &identity,
         agent.known_hosts.as_deref(),
         &PasswordAuth::None,
     )
     .map_err(ExecError::Usage)?;
+    harden_prefix(
+        &mut prefix,
+        agent
+            .known_hosts
+            .as_ref()
+            .map(|_| host_key_alias(&t.hostname, t.port))
+            .as_deref(),
+        local_ssh_version().await,
+    );
     let (output, error) = probe_output(&prefix, &[]).await;
     client
         .host_probe_facts(agent.id.clone(), output, error)
@@ -1757,6 +1856,84 @@ mod tests {
         assert!(refusal_message("ssh").contains("ssh_exec"));
         let m = refusal_message("sshpass");
         assert!(m.contains("ssh_exec") && m.contains("password") && m.contains("refuse_in_run"));
+    }
+
+    #[test]
+    fn hardening_pins_the_host_key_alias_and_disables_known_hosts_command() {
+        let t = SshTarget {
+            host: "web1".into(),
+            ..Default::default()
+        };
+        let kh = PathBuf::from("/run/kh-1");
+        let mut a =
+            build_prefix(&t, &Identity::LocalAgent, Some(&kh), &PasswordAuth::None).unwrap();
+        harden_prefix(&mut a, Some("web1.example.org"), Some((9, 6)));
+        let joined = a.join(" ");
+        assert!(joined.contains("-o HostKeyAlias=web1.example.org"));
+        assert!(joined.contains("-o KnownHostsCommand=none"));
+        assert_eq!(a.last().map(String::as_str), Some("web1"));
+        // before the `--` that ends the options
+        assert!(
+            a.iter().position(|w| w == "HostKeyAlias=web1.example.org")
+                < a.iter().position(|w| w == "--")
+        );
+        // old OpenSSH has no KnownHostsCommand; no alias without the managed file
+        let mut b = vec![
+            "ssh".to_owned(),
+            "-T".to_owned(),
+            "--".to_owned(),
+            "h".to_owned(),
+        ];
+        harden_prefix(&mut b, None, Some((8, 4)));
+        assert_eq!(b, ["ssh", "-T", "--", "h"]);
+        // an alias that could be an option or a list is never passed
+        for bad in ["-oProxyCommand=x", "a b", "a,b", ""] {
+            let mut c = vec!["ssh".to_owned(), "--".to_owned()];
+            harden_prefix(&mut c, Some(bad), None);
+            assert_eq!(c, ["ssh", "--"], "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_alias_is_the_known_hosts_name() {
+        assert_eq!(host_key_alias("web1.example.org", 22), "web1.example.org");
+        assert_eq!(host_key_alias("127.0.0.1", 2222), "[127.0.0.1]:2222");
+    }
+
+    #[test]
+    fn ssh_g_reports_proxies() {
+        assert!(parse_ssh_g("hostname h\nproxyjump jump\n").proxy);
+        assert!(parse_ssh_g("hostname h\nproxycommand nc %h %p\n").proxy);
+        assert!(!parse_ssh_g("hostname h\nport 22\n").proxy);
+    }
+
+    #[test]
+    fn nested_commands_are_found_behind_keywords_and_wrappers() {
+        let sh = |c: &str| refused_program(&ExecCommand::Shell(c.into()));
+        for (c, p) in [
+            ("for h in a b; do ssh $h id; done", "ssh"),
+            ("if true; then ssh web1 id; fi", "ssh"),
+            ("sudo -u root ssh web1", "ssh"),
+            ("env -u X ssh web1", "ssh"),
+            ("nice -n 5 ssh web1", "ssh"),
+            ("echo a | xargs ssh", "ssh"),
+            ("xargs -n 1 scp a", "scp"),
+            ("eval ssh web1 id", "ssh"),
+            ("watch ssh web1 id", "ssh"),
+            ("while true; do sftp web1; done", "sftp"),
+            ("sudo -u root rsync -a x h:/y", "rsync"),
+        ] {
+            assert_eq!(sh(c), Some(p), "{c}");
+        }
+        for c in [
+            "echo ssh",
+            "grep ssh README.md",
+            "for f in a b; do ls $f; done",
+            "ssh-keygen -l",
+            "sudo ls",
+        ] {
+            assert_eq!(sh(c), None, "{c}");
+        }
     }
 
     #[test]

@@ -672,6 +672,11 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             if let Some(c) = context {
                 o.push_str(&format!("Context:  {}\n", clean(c)));
             }
+            if let Some(why_not) = exact_problem(p) {
+                o.push_str(&format!(
+                    "Note:     this command {why_not}: it is approved once by default; give a pattern with [c] to remember it\n"
+                ));
+            }
             o.push_str(&renders_line(renders));
             o.push_str(&format!("Why:      {}\n", why_text(*why)));
             if let Some(g) = grant {
@@ -698,7 +703,21 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     o.push_str(&format!("  - {}\n", describe_grant(g)));
                 }
                 match st.extend {
-                    Some(id) => o.push_str(&format!("Will:      EXTEND grant {id}\n")),
+                    Some(id) => {
+                        o.push_str(&format!("Will:      EXTEND grant {id}\n"));
+                        if let Some(old) = existing_grants.iter().find(|g| g.grant_id == id)
+                            && old.command_pattern != st.command_pattern
+                        {
+                            let show = |x: &Option<String>| {
+                                x.as_deref().map_or_else(|| "any command".to_owned(), clean)
+                            };
+                            o.push_str(&format!(
+                                "Pattern:   REPLACES the grant's pattern: {} -> {}\n",
+                                show(&old.command_pattern),
+                                show(&st.command_pattern)
+                            ));
+                        }
+                    }
                     None => o.push_str("Will:      create a NEW grant\n"),
                 }
             }
@@ -734,7 +753,17 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 } else {
                     "   [x] extend a grant"
                 };
-                o.push_str(&format!("\n[a] approve   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern{extend_key}   [r] renew interval   [q] quit\n"));
+                let approve_label = match st
+                    .extend
+                    .and_then(|id| existing_grants.iter().find(|g| g.grant_id == id))
+                {
+                    Some(old) if old.command_pattern != st.command_pattern => {
+                        "approve (extend grant, replaces pattern)"
+                    }
+                    Some(_) => "approve (extend grant)",
+                    None => "approve",
+                };
+                o.push_str(&format!("\n[a] {approve_label}   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern{extend_key}   [r] renew interval   [q] quit\n"));
             }
         }
         PendingKind::PickItem {
@@ -1353,17 +1382,70 @@ fn pick_output() -> Res<OutputMode> {
 /// followed by ` *`.
 pub fn pattern_suggestions(command: &str) -> Vec<String> {
     let c = command.trim();
-    let mut v = vec![c.to_owned()];
+    let mut v = Vec::new();
+    // "Exactly" only when the command is safe as its own pattern (the glob has no escaping).
+    if exact_issue(c).is_none() {
+        v.push(c.to_owned());
+    }
     // ssh / scp approvals: everything on this host (ADR 0038)
     v.extend(sesa_core::model::ssh_host_pattern(c));
-    if let Some((first, _)) = c.split_once(' ') {
+    // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command.
+    let ssh_like = ["ssh ", "scp-up ", "scp-down "]
+        .iter()
+        .any(|v| c.starts_with(v));
+    if let Some((first, _)) = c.split_once(' ')
+        && !ssh_like
+    {
         v.push(format!("{first} *"));
     }
     v
 }
 
+/// Why `command` cannot be used as its own ("exactly") pattern: the glob has no escaping, so
+/// `*` / `?` would be wildcards; the daemon accepts single-line patterns up to 512 bytes.
+pub fn exact_issue(command: &str) -> Option<&'static str> {
+    let c = command.trim();
+    if c.is_empty() {
+        None
+    } else if c.contains(['*', '?']) {
+        Some("contains wildcard characters (* or ?)")
+    } else if c.contains(['\n', '\r']) {
+        Some("has several lines")
+    } else if c.len() > 512 {
+        Some("is longer than 512 bytes")
+    } else {
+        None
+    }
+}
+
+/// The command of a grant-making request that cannot be remembered "exactly" (and why).
+fn exact_problem(p: &PendingApproval) -> Option<&'static str> {
+    match &p.kind {
+        PendingKind::Access {
+            command: Some(c),
+            ssh: None,
+            why,
+            ..
+        } if !matches!(
+            why,
+            ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse
+        ) =>
+        {
+            exact_issue(c)
+        }
+        PendingKind::PickItem {
+            command: Some(c), ..
+        }
+        | PendingKind::Multi {
+            command: Some(c), ..
+        } => exact_issue(c),
+        _ => None,
+    }
+}
+
 /// Preselected command pattern: a request that carries a command is limited to exactly that
-/// command (the GUI does the same); without a command, or for ssh signatures, any command.
+/// command (the GUI does the same) when that is safe (`exact_issue`); without a command, for ssh
+/// signatures or for an unsafe command, any command (the caller then defaults to `once`).
 fn default_command_pattern(p: &PendingApproval) -> Option<String> {
     match &p.kind {
         PendingKind::Access {
@@ -1373,7 +1455,7 @@ fn default_command_pattern(p: &PendingApproval) -> Option<String> {
         | PendingKind::Multi { command, .. } => command
             .as_deref()
             .map(str::trim)
-            .filter(|c| !c.is_empty())
+            .filter(|c| !c.is_empty() && exact_issue(c).is_none())
             .map(str::to_owned),
         _ => None,
     }
@@ -1451,7 +1533,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     let is_capture = matches!(&p.kind, PendingKind::CaptureCommand { .. });
     let mut st = State {
         // A capture-only command is approved for this run only unless the approver chooses more.
-        duration: if is_capture || shared_limit(&p.caller).is_some() {
+        duration: if is_capture || shared_limit(&p.caller).is_some() || exact_problem(&p).is_some()
+        {
             GrantDuration::Once
         } else {
             GrantDuration::For(3600)
@@ -1666,7 +1749,25 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     && !existing_grants.is_empty()
                 {
                     match pick_extend(existing_grants, st.extend) {
-                        Ok(v) => st.extend = v,
+                        Ok(v) => {
+                            st.extend = v;
+                            // Keep the grant's pattern when it already covers the command
+                            // (an extension replaces the pattern with the one chosen here).
+                            let cmd = match &p.kind {
+                                PendingKind::Access { command, .. } => command.as_deref(),
+                                _ => None,
+                            };
+                            if let (Some(old), Some(cmd)) = (
+                                v.and_then(|id| existing_grants.iter().find(|g| g.grant_id == id)),
+                                cmd,
+                            ) && old
+                                .command_pattern
+                                .as_deref()
+                                .is_none_or(|pat| sesa_core::model::glob_match(pat, cmd.trim()))
+                            {
+                                st.command_pattern.clone_from(&old.command_pattern);
+                            }
+                        }
                         Err(e) => eprintln!("{}", e.msg),
                     }
                 }
@@ -2698,18 +2799,32 @@ mod tests {
     }
 
     #[test]
+    fn exact_is_not_offered_for_wildcards_multiline_or_long_commands() {
+        let wild = "psql -c 'select * from users'";
+        assert_eq!(pattern_suggestions(wild), ["psql *"]);
+        assert!(exact_issue(wild).is_some());
+        assert!(exact_issue("ls ?").is_some());
+        assert!(exact_issue("a\nb").is_some());
+        assert!(exact_issue(&"x".repeat(513)).is_some());
+        assert!(exact_issue(&"x".repeat(512)).is_none());
+        assert!(exact_issue("psql -c 'select 1'").is_none());
+        let mut p = pending("x");
+        if let PendingKind::Access { command, .. } = &mut p.kind {
+            *command = Some(wild.into());
+        }
+        assert_eq!(default_command_pattern(&p), None);
+        assert!(exact_problem(&p).is_some());
+    }
+
+    #[test]
     fn pattern_suggestions_offer_this_host_for_ssh() {
         assert_eq!(
             pattern_suggestions("ssh -i SHA256:abc web1 uptime"),
-            [
-                "ssh -i SHA256:abc web1 uptime",
-                "ssh -i SHA256:abc web1 *",
-                "ssh *"
-            ]
+            ["ssh -i SHA256:abc web1 uptime", "ssh -i SHA256:abc web1 *"]
         );
         assert_eq!(
             pattern_suggestions("scp-down db1:/a /b"),
-            ["scp-down db1:/a /b", "scp-down db1:*", "scp-down *"]
+            ["scp-down db1:/a /b", "scp-down db1:*"]
         );
     }
 

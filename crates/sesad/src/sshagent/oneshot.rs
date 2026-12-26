@@ -197,6 +197,18 @@ impl Entry {
     }
 }
 
+/// What the daemon knows about an announced `ssh_exec` execution (see
+/// [`SshState::announced_exec`]).
+pub(crate) struct AnnouncedExec {
+    pub verb: &'static str,
+    pub host: String,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    /// `vault_key`, `vault_password`, `local_agent` or `none`.
+    pub login: &'static str,
+    pub first_contact: bool,
+}
+
 /// A choice of the approver, remembered until the agent repeats its call.
 struct Pick {
     account: AccountId,
@@ -266,8 +278,14 @@ impl SshState {
             (None, false) => {}
         }
         if let Some(p) = &e.password {
+            let how = match e.delivery {
+                Some(PasswordDelivery::Sshpass) => {
+                    "handed to the client (sshpass), which passes it to ssh"
+                }
+                _ => "handed to ssh only (askpass)",
+            };
             lines.push(format!(
-                "password: {} from the vault; handed to ssh only for this command",
+                "password: {} from the vault; {how}, only for this command",
                 clean(&p.name)
             ));
         }
@@ -276,6 +294,37 @@ impl SshState {
             lines.push(line.chars().filter(|c| !c.is_control()).collect::<String>());
         }
         (!lines.is_empty()).then(|| lines.join(" | "))
+    }
+
+    /// The daemon's own record of the announced, not yet approved execution of `agent` for
+    /// `command` (target as the client announced it, login as the daemon decided it); `None`
+    /// when nothing was announced (then nothing about the target is verified).
+    pub(crate) fn announced_exec(&self, agent: AgentId, command: &str) -> Option<AnnouncedExec> {
+        if !is_ssh_exec_command(command) {
+            return None;
+        }
+        let st = self.exec();
+        let e = st
+            .entries
+            .values()
+            .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())?;
+        let login = if e.key.is_some() {
+            "vault_key"
+        } else if e.password.is_some() {
+            "vault_password"
+        } else if e.local_agent {
+            "local_agent"
+        } else {
+            "none"
+        };
+        Some(AnnouncedExec {
+            verb: login::Verb::of(command)?.word(),
+            host: e.hostname.clone()?,
+            user: e.user.clone(),
+            port: e.port,
+            login,
+            first_contact: e.host.as_ref().is_some_and(|h| h.first_contact),
+        })
     }
 
     /// True while an announced first contact of `agent` for `command` is not approved yet: no
@@ -294,22 +343,29 @@ impl SshState {
 
     fn mark_approved(&self, agent: AgentId, command: &str) -> Option<Creation> {
         let mut st = self.exec();
-        let e = st
+        // Two executions of one agent may share a string: all of them are armed (S10).
+        let mut creation = None;
+        for e in st
             .entries
             .values_mut()
-            .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())?;
-        e.approved_at = Some(Instant::now());
-        let link = e.key_link();
-        let h = e.host.as_mut()?;
-        if h.first_contact && !h.created {
-            h.created = true;
-            return Some(Creation {
-                ctx: h.clone(),
-                agent,
-                key: link,
-            });
+            .filter(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())
+        {
+            e.approved_at = Some(Instant::now());
+            let link = e.key_link();
+            if let Some(h) = e.host.as_mut()
+                && h.first_contact
+                && !h.created
+                && creation.is_none()
+            {
+                h.created = true;
+                creation = Some(Creation {
+                    ctx: h.clone(),
+                    agent,
+                    key: link,
+                });
+            }
         }
-        None
+        creation
     }
 
     /// Called with the answer to an `access` / `capture_command` of `agent`: a grant or an
@@ -413,6 +469,7 @@ impl SshState {
         id: &Uuid,
         who: Who<'_>,
         kind: PromptKind,
+        prompt: Option<&str>,
     ) -> Result<Arc<PwLogin>, &'static str> {
         let mut st = self.exec();
         let Some(e) = st.entries.get_mut(id) else {
@@ -442,6 +499,17 @@ impl SshState {
         let Some(p) = e.password.clone() else {
             return Err("no password login");
         };
+        // A password prompt that names another host (a jump host) does not get this password.
+        if let Some(pr) = prompt
+            && !login::prompt_names_destination(
+                pr,
+                e.hostname.as_deref(),
+                e.port.or(Some(22)),
+                e.user.as_deref(),
+            )
+        {
+            return Err("the prompt is for another host");
+        }
         match kind {
             PromptKind::Password => {
                 if e.pw_served >= MAX_PASSWORD_PROMPTS
@@ -511,24 +579,13 @@ impl Inner {
 
         // ---- the login: explicit key, or the daemon's choice (names the host: X3 clients)
         let (vault, password, local_agent, command, final_user): Decided = match (name, explicit) {
-            (None, k) => {
-                // X1/X2 clients: the key is explicit or the local agent; no markers claimed.
-                if !command.starts_with("ssh ") || command.starts_with("ssh -") {
-                    return bad("the command must be `ssh <host> <command>` without options");
-                }
-                let vault = match k {
-                    None => None,
-                    Some(k) => match self.ssh_exec_find_key(k).await {
-                        Ok(v) => Some(Arc::new(v)),
-                        Err(r) => return r,
-                    },
-                };
-                let command = match &vault {
-                    Some(k) => format!("ssh -i {} {}", k.fingerprint, &command["ssh ".len()..]),
-                    None => command,
-                };
-                let local = vault.is_none();
-                (vault, None, local, command, None)
+            (None, _) => {
+                // X1/X2 clients named neither host nor destination: no inventory, no first
+                // contact, no destination binding. Refused (S8); mixed-version setups must
+                // update the client.
+                return bad(
+                    "this sesa client is too old for this daemon (it does not name the host and its resolved destination): update sesa on the client side",
+                );
             }
             (Some(n), k) => {
                 let Some(ann) = login::parse_announced(&command, n) else {
@@ -554,8 +611,10 @@ impl Inner {
                         .ok()
                         .and_then(|all| Inner::find_dest(&all, h, p).cloned());
                     let dest = super::choose::Dest {
+                        // Only the resolved destination and its inventory name count; the
+                        // label the agent typed never selects a key or password (S3).
                         names: login::dest_names(
-                            Some(n),
+                            None,
                             Some(h),
                             record.as_ref().map(|r| r.name.as_str()),
                         ),
@@ -649,7 +708,9 @@ impl Inner {
             None => None,
             Some(n) => {
                 let Some(h) = hostname.as_deref() else {
-                    return bad("the resolved host name is missing");
+                    return bad(
+                        "the resolved host name is missing: update sesa on the client side",
+                    );
                 };
                 let kh = dir.join(format!("kh-{}", &id.simple().to_string()[..12]));
                 match self
@@ -863,6 +924,12 @@ impl Inner {
         conn: &Arc<crate::transport::Conn>,
         host: &str,
     ) -> Response {
+        if conn.caller.remote || conn.caller.relay.is_some() {
+            return err(
+                ErrorCode::Unsupported,
+                "ssh_exec through a relay is not supported yet",
+            );
+        }
         let rec = match self.hosts_resolve(host).await {
             Ok(r) => r,
             Err(r) => return r,
@@ -1095,8 +1162,39 @@ impl Inner {
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect()
         };
+        // The daemon's own record of the approved execution is the truth; what the client
+        // reports is audited as "reported" (S11).
+        let verified = id.and_then(|i| i.parse::<Uuid>().ok()).and_then(|id| {
+            let st = self.ssh.exec();
+            st.entries
+                .get(&id)
+                .filter(|e| e.agent_id == agent_id && !e.probe && e.approved_at.is_some())
+                .map(|e| {
+                    let key = if let Some(k) = &e.key {
+                        k.fingerprint.clone()
+                    } else if e.local_agent {
+                        "local-agent".to_owned()
+                    } else if e.password.is_some() {
+                        "password".to_owned()
+                    } else {
+                        "-".to_owned()
+                    };
+                    (
+                        e.command.clone(),
+                        e.hostname.clone(),
+                        e.port,
+                        e.user.clone(),
+                        key,
+                        e.host.clone().map(|h| (h, e.login_update())),
+                    )
+                })
+        });
+        let (v_command, v_host, v_port, v_user, v_key) = match &verified {
+            Some((c, h, p, u, k, _)) => (c.as_str(), h.as_deref(), *p, u.as_deref(), k.as_str()),
+            None => (command, hostname, port, user, key),
+        };
         let copy = matches!(
-            login::Verb::of(command),
+            login::Verb::of(v_command),
             Some(login::Verb::ScpUp | login::Verb::ScpDown)
         );
         let mut ev = self.ev(if copy {
@@ -1107,30 +1205,34 @@ impl Inner {
         ev.agent_id = Some(agent_id);
         ev.caller = Some(caller.summary());
         let bytes = bytes.map_or(String::new(), |b| format!(" bytes={b}"));
+        let reported = if verified.is_some()
+            && (command != v_command || hostname != v_host || port != v_port || key != v_key)
+        {
+            format!(
+                " reported_command={} reported_hostname={} reported_key={}",
+                one_line(command),
+                hostname.map_or("-".to_owned(), one_line),
+                one_line(key)
+            )
+        } else {
+            String::new()
+        };
         ev.detail = Some(format!(
-            "event=done command={} hostname={} port={} user={} key={} exit={exit_code}{bytes} duration_ms={duration_ms}",
-            one_line(command),
-            hostname.map_or("-".to_owned(), one_line),
-            port.map_or("-".to_owned(), |p| p.to_string()),
-            user.map_or("-".to_owned(), one_line),
-            one_line(key),
+            "event=done verified={} command={} hostname={} port={} user={} key={} exit={exit_code}{bytes} duration_ms={duration_ms}{reported}",
+            verified.is_some(),
+            one_line(v_command),
+            v_host.map_or("-".to_owned(), one_line),
+            v_port.map_or("-".to_owned(), |p| p.to_string()),
+            v_user.map_or("-".to_owned(), one_line),
+            one_line(v_key),
         ));
         self.audit.record(ev);
-        // A run that reached the host (ssh itself reports failures with 255) refreshes the
-        // inventory entry: last seen and the key that worked.
+        // A verified run that reached the host (ssh itself reports failures with 255)
+        // refreshes the inventory entry: last seen and the key that worked.
         if exit_code != 255
-            && let Some(id) = id.and_then(|i| i.parse::<Uuid>().ok())
+            && let Some((.., Some((h, upd)))) = verified
         {
-            let found = {
-                let st = self.ssh.exec();
-                st.entries
-                    .get(&id)
-                    .filter(|e| e.agent_id == agent_id && !e.probe && e.approved_at.is_some())
-                    .and_then(|e| e.host.clone().map(|h| (h, e.login_update())))
-            };
-            if let Some((h, upd)) = found {
-                self.hosts_touch(&h, agent_id, upd).await;
-            }
+            self.hosts_touch(&h, agent_id, upd).await;
         }
         Response::Ok
     }
@@ -1409,13 +1511,14 @@ impl Inner {
         id: &Uuid,
         who: Who<'_>,
         kind: PromptKind,
+        prompt: Option<&str>,
     ) -> Result<Zeroizing<String>, String> {
         let label = if kind == PromptKind::Otp {
             "otp"
         } else {
             "password"
         };
-        let login = match self.ssh.password_gate(id, who, kind) {
+        let login = match self.ssh.password_gate(id, who, kind, prompt) {
             Ok(l) => l,
             Err(why) => {
                 self.password_audit(id, why.replace(' ', "_").as_str(), label);
@@ -1462,7 +1565,7 @@ impl Inner {
             return bad("invalid id");
         };
         match self
-            .password_value(&id, Who::Agent(agent_id), PromptKind::Password)
+            .password_value(&id, Who::Agent(agent_id), PromptKind::Password, None)
             .await
         {
             Ok(v) => Response::SshExecPassword {
@@ -1512,7 +1615,10 @@ async fn askpass_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: Pee
     } else {
         let prompt = String::from_utf8_lossy(&buf).into_owned();
         let kind = login::classify_prompt(&prompt);
-        match inner.password_value(&id, Who::Chain(&chain), kind).await {
+        match inner
+            .password_value(&id, Who::Chain(&chain), kind, Some(&prompt))
+            .await
+        {
             Ok(v) => {
                 let mut out = Zeroizing::new(Vec::with_capacity(v.len() + 4));
                 out.extend_from_slice(b"OK\n");

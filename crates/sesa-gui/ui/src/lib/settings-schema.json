@@ -790,7 +790,7 @@
       "nullable": false,
       "null_label": null,
       "unit": null,
-      "help": "Language of the review text (letters, spaces, hyphens), e.g. English or Deutsch.",
+      "help": "Language of the review text (one or two ASCII words, at most 20 characters), e.g. English or Deutsch.",
       "guarded": false,
       "guard_key": null,
       "restart": false,

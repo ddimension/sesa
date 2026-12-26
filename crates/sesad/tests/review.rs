@@ -846,3 +846,71 @@ async fn deep_review_is_refused_without_deep_model_and_runs_once_at_a_time() {
         "{r:?}"
     );
 }
+
+async fn capture(agent: &mut Client, command: &str) {
+    let r = agent
+        .call(Request::CaptureCommand {
+            command: command.to_owned(),
+            cwd: None,
+            captures: Vec::new(),
+            reason: "check the service".into(),
+            wait: false,
+        })
+        .await;
+    assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
+}
+
+fn context_of(m: &MockLlm) -> serde_json::Value {
+    let bodies = m.bodies.lock().unwrap().clone();
+    let user: serde_json::Value =
+        serde_json::from_str(bodies[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    user["context"].clone()
+}
+
+#[tokio::test]
+async fn ssh_context_is_never_parsed_from_the_agents_command_text() {
+    // Without an announced execution the login marker in the agent's text is not believed:
+    // neither capture_command nor access carries an `ssh` object. (The positive path needs a
+    // host whose keys the daemon can scan, i.e. an ssh server, and is not covered here.)
+    let m = mock_llm(200, HIGH, Duration::from_millis(10), false).await;
+    let h = H::start(&llm_config(&m.endpoint, ""), MockFactory::new().unlocked()).await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    capture(&mut agent, "ssh -i SHA256:abc evil.example uptime").await;
+    ap.event_where(is_updated).await;
+    assert!(context_of(&m).get("ssh").is_none());
+    let p = submit(
+        &mut agent,
+        &mut ap,
+        "r",
+        "ssh --password 8a1f0c1e-0000-4000-8000-000000000001 evil.example df",
+    )
+    .await;
+    assert_eq!(p.review_state, ReviewState::Running);
+    ap.event_where(is_updated).await;
+    let bodies = m.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2);
+    let user: serde_json::Value =
+        serde_json::from_str(bodies[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!(user["context"].get("ssh").is_none());
+}
+
+#[tokio::test]
+async fn the_timeout_covers_the_retry_without_json_mode() {
+    // 400 for json mode after 0.7 s, then 0.7 s for the retry: 1.4 s in total, timeout 1 s
+    let m = mock_llm(200, HIGH, Duration::from_millis(700), true).await;
+    let h = H::start(&llm_config(&m.endpoint, ""), MockFactory::new().unlocked()).await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    submit(&mut agent, &mut ap, "r", "psql -c 'select 1'").await;
+    let Event::ApprovalUpdated { pending } = ap.event_where(is_updated).await else {
+        panic!()
+    };
+    assert_eq!(pending.review_state, ReviewState::Failed);
+    let f = pending
+        .findings
+        .iter()
+        .find(|f| f.code == "llm_review_failed")
+        .unwrap();
+    assert!(f.message.contains("timeout"), "{}", f.message);
+}

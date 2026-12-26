@@ -260,6 +260,16 @@ pub enum SyncMode {
 
 /// Synchronisation state of an account for the status page. Never contains secrets.
 ///
+/// Which kind of operation produced (or succeeded at) a sync error; an error is resolved only by
+/// a success of the same kind, a successful full sync resolves every one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncOrigin {
+    FullSync,
+    RevisionCheck,
+    /// Refresh of a single item.
+    Item(uuid::Uuid),
+}
+
 /// The fields after `last_error` are additive (`serde(default)`); the counters count since the
 /// account was unlocked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +279,9 @@ pub struct SyncInfo {
     pub notifications: NotificationsState,
     /// Last sync / notification error (short, sanitized); cleared by the next success.
     pub last_error: Option<String>,
+    /// Where `last_error` came from; local only (not sent over IPC).
+    #[serde(skip)]
+    pub last_error_origin: Option<SyncOrigin>,
     /// Last successful check of the server revision date (cheap change check).
     #[serde(default)]
     pub last_revision_check: Option<DateTime<Utc>>,
@@ -304,7 +317,18 @@ pub struct SyncInfo {
 impl SyncInfo {
     /// A sync / revision request succeeded: the sync error is history now.
     pub fn resolve_sync_error(&mut self) {
-        if let Some(e) = self.last_error.take() {
+        self.resolve_sync_error_of(SyncOrigin::FullSync);
+    }
+
+    /// An operation of kind `ok` succeeded: the sync error is history only if it came from the
+    /// same kind of operation (an item refresh resolves just an error of that item, a revision
+    /// check just a revision-check error); a successful full sync resolves everything.
+    pub fn resolve_sync_error_of(&mut self, ok: SyncOrigin) {
+        let matches = ok == SyncOrigin::FullSync
+            || self.last_error_origin.is_none()
+            || self.last_error_origin == Some(ok);
+        if matches && let Some(e) = self.last_error.take() {
+            self.last_error_origin = None;
             self.recovered_error = Some(e);
             self.recovered_at = Some(Utc::now());
         }
@@ -677,6 +701,40 @@ mod sync_info_tests {
         let at = s.recovered_at;
         s.resolve_sync_error();
         assert_eq!(s.recovered_at, at);
+    }
+
+    #[test]
+    fn only_a_success_of_the_same_kind_resolves_the_error() {
+        use super::SyncOrigin::*;
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let failed = |o| SyncInfo {
+            last_error: Some("boom".into()),
+            last_error_origin: Some(o),
+            ..Default::default()
+        };
+        // a revision check does not resolve a full sync error; neither does an item refresh
+        let mut s = failed(FullSync);
+        s.resolve_sync_error_of(RevisionCheck);
+        s.resolve_sync_error_of(Item(a));
+        assert_eq!(s.last_error.as_deref(), Some("boom"));
+        s.resolve_sync_error_of(FullSync);
+        assert_eq!(s.last_error, None);
+        // an item refresh resolves only an error of the same item
+        let mut s = failed(Item(a));
+        s.resolve_sync_error_of(Item(b));
+        s.resolve_sync_error_of(RevisionCheck);
+        assert!(s.last_error.is_some());
+        s.resolve_sync_error_of(Item(a));
+        assert!(s.last_error.is_none() && s.recovered_error.as_deref() == Some("boom"));
+        // a revision check resolves a revision-check error, a full sync everything
+        let mut s = failed(RevisionCheck);
+        s.resolve_sync_error_of(Item(a));
+        assert!(s.last_error.is_some());
+        s.resolve_sync_error_of(RevisionCheck);
+        assert!(s.last_error.is_none());
+        let mut s = failed(Item(a));
+        s.resolve_sync_error_of(FullSync);
+        assert!(s.last_error.is_none());
     }
 
     #[test]

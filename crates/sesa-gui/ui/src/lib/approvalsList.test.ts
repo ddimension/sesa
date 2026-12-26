@@ -21,6 +21,8 @@ describe('approvals list', () => {
     expect(riskBadge({ findings: [f('warn')] })?.label).toBe('Warning');
     expect(riskBadge({ findings: [f('info')] })).toBeNull();
     expect(riskBadge({})).toBeNull();
+    // findings of the deep review count as well
+    expect(riskBadge({ findings: [], deep: { findings: [f('high')] } as never })?.label).toBe('High risk');
   });
 
   it('shows a fit badge only for partial and mismatch, deep review wins', () => {
@@ -36,7 +38,7 @@ describe('approvals list', () => {
       { source: 'local', id: '2', agent_name: 'b' },
       { source: 'hub', id: '1', agent_name: 'a' },
     ];
-    expect(fromAgent(rows, 'local', 'a').map(pendingKey)).toEqual(['local/1']);
+    expect(fromAgent(rows, rows[0]).map(pendingKey)).toEqual(['local/1']);
     const sel = new Set(['local/1', 'hub/9']);
     expect([...pruneKeys(sel, rows)]).toEqual(['local/1']);
     const same = new Set(['local/2']);
@@ -58,5 +60,17 @@ describe('relativeTime', () => {
     expect(relativeTime('2026-12-21T12:00:00Z', now)).toBe('3 d ago');
     expect(relativeTime('nonsense', now)).toBe('nonsense');
     expect(relativeTime('2026-10-01T12:00:00Z', now)).not.toContain('ago');
+  });
+
+  it('groups "deny all" by agent id, not by display name', () => {
+    const k = (id: string) => ({ type: 'access', agent_id: id });
+    const rows = [
+      { source: 'local', id: '1', agent_name: 'Claude', kind: k('A') },
+      { source: 'local', id: '2', agent_name: 'Claude', kind: k('B') },
+      { source: 'local', id: '3', agent_name: 'Claude', kind: { type: 'pairing' } },
+      { source: 'local', id: '4', agent_name: 'Claude', kind: k('A') },
+    ];
+    expect(fromAgent(rows, rows[0]).map(pendingKey)).toEqual(['local/1', 'local/4']);
+    expect(fromAgent(rows, rows[2]).map(pendingKey)).toEqual(['local/3']);
   });
 });

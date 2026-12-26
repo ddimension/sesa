@@ -270,12 +270,43 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
         .unwrap_or(1)
 }
 
+/// Listeners for the signals that are forwarded to the command. A caller that created them
+/// before the command was spawned hands them to [`run_pty_with`], so a signal that arrived in
+/// between is queued and forwarded instead of being lost.
+pub struct PtySignals {
+    pub int: tokio::signal::unix::Signal,
+    pub term: tokio::signal::unix::Signal,
+    pub hup: tokio::signal::unix::Signal,
+}
+
+impl PtySignals {
+    /// Registers the handlers (must run inside a tokio runtime).
+    pub fn install() -> io::Result<Self> {
+        Ok(Self {
+            int: signal(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+            hup: signal(SignalKind::hangup())?,
+        })
+    }
+}
+
 /// Runs `cmd` on a PTY. Requires stdin and stdout to be terminals ([`PtyError::NotATty`]).
 ///
 /// `filter` receives each chunk read from the master and appends what may be shown to the
 /// output buffer; `finish` appends the filter's remaining tail at the end.
 pub async fn run_pty(
     cmd: PtyCommand,
+    filter: impl FnMut(&[u8], &mut Vec<u8>) + Send + 'static,
+    finish: impl FnOnce(&mut Vec<u8>) + Send + 'static,
+) -> Result<PtyOutcome, PtyError> {
+    let mut sigs = PtySignals::install()?;
+    run_pty_with(cmd, &mut sigs, filter, finish).await
+}
+
+/// [`run_pty`] with signal listeners created by the caller (before the command exists).
+pub async fn run_pty_with(
+    cmd: PtyCommand,
+    sigs: &mut PtySignals,
     mut filter: impl FnMut(&[u8], &mut Vec<u8>) + Send + 'static,
     finish: impl FnOnce(&mut Vec<u8>) + Send + 'static,
 ) -> Result<PtyOutcome, PtyError> {
@@ -372,9 +403,6 @@ pub async fn run_pty(
     let stdin_fd = register(guard.dup.try_clone()?)?;
     let master_fd = register(master)?;
     let mut winch = signal(SignalKind::window_change())?;
-    let mut sigint = signal(SignalKind::interrupt())?;
-    let mut sigterm = signal(SignalKind::terminate())?;
-    let mut sighup = signal(SignalKind::hangup())?;
 
     let deadline = cmd.timeout.map(|t| tokio::time::Instant::now() + t);
     let timeout = async {
@@ -424,9 +452,9 @@ pub async fn run_pty(
                     set_winsize(master_fd.as_raw_fd(), &ws);
                 }
             }
-            _ = sigint.recv() => kg.signal(libc::SIGINT),
-            _ = sigterm.recv() => kg.signal(libc::SIGTERM),
-            _ = sighup.recv() => kg.signal(libc::SIGHUP),
+            _ = sigs.int.recv() => kg.signal(libc::SIGINT),
+            _ = sigs.term.recv() => kg.signal(libc::SIGTERM),
+            _ = sigs.hup.recv() => kg.signal(libc::SIGHUP),
             () = &mut timeout => {
                 timed_out = true;
                 kg.signal(libc::SIGKILL);

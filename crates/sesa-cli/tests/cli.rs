@@ -2346,6 +2346,66 @@ async fn render_target_symlink_and_signal_cleanup() {
     assert!(render_dirs(&env).is_empty(), "render dir removed");
 }
 
+/// M1: a run with captured output (as every MCP run) stops its command's process group on
+/// SIGTERM, removes the rendered files and links, and ends with the signal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_run_signal_stops_group_and_cleans_up() {
+    use std::os::unix::process::ExitStatusExt;
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    let tpl = env.dir.path().join("tpl.conf");
+    std::fs::write(&tpl, "pw={{ DB_PASS }}\n").unwrap();
+    let spec = format!("{}:out.conf", tpl.display());
+    let target = env.dir.path().join("out.conf");
+    // the first run creates the grant
+    let c = render_cmd(&env, &t, &["--render", &spec, "--", "true"]);
+    let o = run_approved(&env, c, &["--duration", "1h"]).await;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let mut c = render_cmd(
+        &env,
+        &t,
+        &[
+            "--render",
+            &spec,
+            "--capture",
+            "unused-capture",
+            "--",
+            "sh",
+            "-c",
+            "echo $$ > started; sleep 30 & wait",
+        ],
+    );
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = c.spawn().unwrap();
+    for _ in 0..200 {
+        if env.dir.path().join("started").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid: i32 = std::fs::read_to_string(env.dir.path().join("started"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(target.symlink_metadata().is_ok());
+    assert_eq!(render_dirs(&env).len(), 1);
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let st = tokio::task::spawn_blocking(move || child.wait().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(st.signal(), Some(libc::SIGTERM), "{st:?}");
+    assert!(target.symlink_metadata().is_err(), "symlink removed");
+    assert!(render_dirs(&env).is_empty(), "render dir removed");
+    for _ in 0..100 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the command (pid {pid}) is still running");
+}
+
 fn open_pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
     use std::os::fd::FromRawFd;
     let ws = libc::winsize {

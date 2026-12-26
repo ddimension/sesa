@@ -18,6 +18,7 @@
     hasDetail,
     isReviewing,
     isUnverified,
+    MODEL_TEXT,
     narrowerText,
     proseText,
     severityLabel,
@@ -59,9 +60,9 @@
 </script>
 
 {#snippet prose(d: ReviewDetail)}
-  {#if d.summary}<p class="summary">{proseText(d.summary)}</p>{/if}
+  {#if d.summary}<p class="summary">{proseText(d.summary)} <span class="muted modeltag">({MODEL_TEXT})</span></p>{/if}
   {#if d.fit}
-    <p class="fit {d.fit}"><span class="badge">{fitLabel(d.fit)}</span>{#if d.fit_reason} <span class="reason">{proseText(d.fit_reason, 600)}</span>{/if}</p>
+    <p class="fit {d.fit}"><span class="badge" title="The model's opinion, not a check: text of the request can steer it">{fitLabel(d.fit)}</span> <span class="muted modeltag">({MODEL_TEXT})</span>{#if d.fit_reason} <span class="reason">{proseText(d.fit_reason, 600)}</span>{/if}</p>
   {/if}
 {/snippet}
 
@@ -135,7 +136,7 @@
   .summary { margin: 0 0 .25rem; font-size: .88rem; overflow-wrap: anywhere; }
   .fit { margin: 0 0 .3rem; font-size: .85rem; }
   .fit .badge { font-weight: 600; padding: 0 .4rem; border-radius: 999px; border: 1px solid currentColor; font-size: .78rem; }
-  .fit.match .badge { color: var(--ok, #1a7f37); }
+  .modeltag { font-size: .72rem; }
   .fit.partial .badge { color: var(--warn); }
   .fit.mismatch .badge { color: var(--danger); }
   .fit .reason { overflow-wrap: anywhere; }

@@ -502,7 +502,7 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             // Installed before any file or link exists, so a signal in any later phase (setup,
             // spawn, run) is handled and the cleanup below always runs; with the default action
             // sesa would die and leave the files and links behind.
-            let mut sigs = Signals::install(spec.capture)?;
+            let mut sigs = Signals::install(spec.capture || !spec.capture_secrets.is_empty())?;
             if let Some(plan) = spec.ssh.as_mut() {
                 // `sshpass -e` (older OpenSSH): the password is released after the approval.
                 crate::ssh_exec::fetch_password(client, plan).await?;
@@ -588,11 +588,13 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             let res = if spec.capture_secrets.is_empty() {
                 execute(&spec, grant_id, &inj, output_mode, &mut sigs).await
             } else {
-                execute_capturing(client, &spec, grant_id, &inj, output_mode).await
+                execute_capturing(client, &spec, grant_id, &inj, output_mode, &mut sigs).await
             };
             // Remove files and links on every path (the guards also cover panics).
             drop(rendered);
             inj.files.cleanup();
+            // an interrupted capture run ends the process now that everything is removed
+            sigs.finish();
             let mut o = res?;
             o.item_name = item_name;
             o.grants = grants;
@@ -766,7 +768,11 @@ async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult,
         crate::CaptureApproval::Approved => {
             let nil = GrantId::from_uuid(uuid::Uuid::nil());
             let inj = Injection::prepare(&spec, Vec::new(), &[])?;
-            let mut o = execute_capturing(client, &spec, nil, &inj, OutputMode::Masked).await?;
+            let mut sigs = Signals::install(true)?;
+            let res =
+                execute_capturing(client, &spec, nil, &inj, OutputMode::Masked, &mut sigs).await;
+            sigs.finish();
+            let mut o = res?;
             o.item_name = None;
             o.grants = Vec::new();
             Ok(ExecResult::Ran(Box::new(o)))
@@ -788,7 +794,9 @@ pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<Exec
     let nil = GrantId::from_uuid(uuid::Uuid::nil());
     let inj = Injection::prepare(&spec, Vec::new(), &[])?;
     let mut sigs = Signals::install(spec.capture)?;
-    let mut o = execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await?;
+    let res = execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await;
+    sigs.finish();
+    let mut o = res?;
     o.item_name = None;
     o.grants = Vec::new();
     Ok(ExecResult::Ran(Box::new(o)))
@@ -878,8 +886,13 @@ async fn execute(
     } else {
         0
     };
+    // A signal during the approval, fetch_password or rendering is queued: stop before the
+    // command exists (the caller removes files and links, the exit code is 128 + n).
+    if let Some(n) = sigs.pending() {
+        return Ok(interrupted_outcome(grant_id, mode, n));
+    }
     if spec.pty {
-        return execute_pty(spec, grant_id, inj, mode, unmasked_short).await;
+        return execute_pty(spec, grant_id, inj, mode, unmasked_short, sigs).await;
     }
     let (mut cmd, name) = make_command(spec);
     inj.apply(&mut cmd);
@@ -989,8 +1002,12 @@ async fn execute_capturing(
     grant_id: GrantId,
     inj: &Injection,
     mode: OutputMode,
+    sigs: &mut Signals,
 ) -> Result<ExecOutcome, ExecError> {
     use zeroize::Zeroize;
+    if let Some(n) = sigs.pending() {
+        return Ok(interrupted_outcome(grant_id, mode, n));
+    }
     let (mut cmd, name) = make_command(spec);
     inj.apply(&mut cmd);
     cmd.kill_on_drop(true).process_group(0).stdin(Stdio::null());
@@ -1034,7 +1051,7 @@ async fn execute_capturing(
         read_all(se, MAX_CAPTURE_STDOUT),
     );
     let pid = child.id();
-    let (status, timed_out) = wait_child(&mut child, pid, spec, &mut Signals::none()).await?;
+    let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;
     let join = |h: tokio::task::JoinHandle<(Vec<u8>, bool)>| async move {
         tokio::time::timeout(Duration::from_secs(2), h)
             .await
@@ -1158,6 +1175,7 @@ async fn execute_pty(
     inj: &Injection,
     mode: OutputMode,
     unmasked_short: usize,
+    sigs: &mut Signals,
 ) -> Result<ExecOutcome, ExecError> {
     use std::sync::{Arc, Mutex};
     let argv = match &spec.command {
@@ -1189,7 +1207,7 @@ async fn execute_pty(
     };
     let masker = Arc::new(Mutex::new(Masker::new(inj.mask_values())));
     let (m1, m2) = (masker.clone(), masker);
-    let out = sesa_pty::run_pty(
+    let out = sesa_pty::run_pty_with(
         sesa_pty::PtyCommand {
             argv,
             env,
@@ -1198,6 +1216,7 @@ async fn execute_pty(
             timeout: spec.timeout,
             inherit_fds: inj.files.inherit_fds(),
         },
+        &mut sigs.s,
         move |chunk, out| {
             m1.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1261,33 +1280,122 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 
 /// Handlers for SIGINT, SIGTERM and SIGHUP while a command runs: they are forwarded to the
 /// command, so sesa survives to remove its files and links. Must exist before the first file
-/// is created; a signal that arrives earlier is queued until [`wait_child`] runs.
+/// is created; a signal that arrives earlier stays queued ([`Signals::pending`] reports it
+/// before the command is spawned, [`wait_child`] / the pty loop handle later ones).
+///
+/// `group` runs (output captured, command in its own process group, e.g. every MCP run): a
+/// signal stops the command's whole process group, sesa removes its files and then ends itself
+/// with the signal ([`Signals::finish`]) instead of dying in the middle of the run.
 struct Signals {
-    int: Option<tokio::signal::unix::Signal>,
-    term: Option<tokio::signal::unix::Signal>,
-    hup: Option<tokio::signal::unix::Signal>,
+    s: sesa_pty::PtySignals,
+    group: bool,
+    /// First signal that was handled for this run.
+    fired: Option<i32>,
 }
 
-impl Signals {
-    fn none() -> Self {
-        Self {
-            int: None,
-            term: None,
-            hup: None,
-        }
-    }
+/// Runs that currently own signal handlers (see [`watch_after_run`]).
+static ACTIVE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    /// `capture` runs (output is collected) keep the default behavior.
-    fn install(capture: bool) -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        if capture {
-            return Ok(Self::none());
+impl Signals {
+    fn install(group: bool) -> std::io::Result<Self> {
+        let s = sesa_pty::PtySignals::install()?;
+        ACTIVE_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if group {
+            watch_after_run();
         }
         Ok(Self {
-            int: Some(signal(SignalKind::interrupt())?),
-            term: Some(signal(SignalKind::terminate())?),
-            hup: Some(signal(SignalKind::hangup())?),
+            s,
+            group,
+            fired: None,
         })
+    }
+
+    /// A signal that arrived since [`Signals::install`] and was not handled yet (consumed).
+    fn pending(&mut self) -> Option<i32> {
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        let sig = if matches!(self.s.int.poll_recv(&mut cx), Poll::Ready(Some(()))) {
+            2
+        } else if matches!(self.s.term.poll_recv(&mut cx), Poll::Ready(Some(()))) {
+            15
+        } else if matches!(self.s.hup.poll_recv(&mut cx), Poll::Ready(Some(()))) {
+            1
+        } else {
+            return None;
+        };
+        self.fired.get_or_insert(sig);
+        Some(sig)
+    }
+
+    /// Call after all files and links are removed. A `group` run that was interrupted ends
+    /// the process with the signal now (the handler had swallowed it).
+    fn finish(&self) {
+        if self.group
+            && let Some(n) = self.fired
+        {
+            crate::sys::raise_default(n);
+        }
+    }
+}
+
+impl Drop for Signals {
+    fn drop(&mut self) {
+        ACTIVE_RUNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// tokio keeps a signal handler installed after its last listener is gone, which would make a
+/// long-lived process (`sesa mcp`) ignore SIGINT/SIGTERM once a run has happened. One watcher
+/// per signal stays and gives the signal its default action again whenever no run is active.
+fn watch_after_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::signal::unix::{SignalKind, signal};
+    static SPAWNED: [AtomicBool; 3] = [
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    ];
+    for (i, (kind, n)) in [
+        (SignalKind::interrupt(), 2),
+        (SignalKind::terminate(), 15),
+        (SignalKind::hangup(), 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if SPAWNED[i].swap(true, Ordering::SeqCst) {
+            continue;
+        }
+        let Ok(mut sig) = signal(kind) else {
+            SPAWNED[i].store(false, Ordering::SeqCst);
+            continue;
+        };
+        tokio::spawn(async move {
+            while sig.recv().await.is_some() {
+                if ACTIVE_RUNS.load(Ordering::SeqCst) == 0 {
+                    crate::sys::raise_default(n);
+                }
+            }
+        });
+    }
+}
+
+/// Outcome of a run that was interrupted by a signal before the command was spawned.
+fn interrupted_outcome(grant_id: GrantId, mode: OutputMode, sig: i32) -> ExecOutcome {
+    ExecOutcome {
+        grant_id,
+        grants: Vec::new(),
+        item_name: None,
+        warnings: Vec::new(),
+        exit_code: 128 + sig,
+        stdout: String::new(),
+        stderr: String::new(),
+        truncated: false,
+        timed_out: false,
+        output_mode: mode,
+        unmasked_short: 0,
+        captured: Vec::new(),
+        capture_error: None,
     }
 }
 
@@ -1311,17 +1419,22 @@ async fn wait_child(
     };
     tokio::pin!(timeout);
     let tty_stdin = std::io::stdin().is_terminal();
-    async fn recv(s: &mut Option<tokio::signal::unix::Signal>) {
-        match s {
-            Some(s) => {
-                s.recv().await;
-            }
-            None => std::future::pending().await,
-        }
-    }
+    let mut grace: Option<tokio::time::Instant> = None;
     loop {
+        let kill_due = async {
+            match grace {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             st = child.wait() => return Ok((st?, false)),
+            () = kill_due => {
+                if let Some(p) = pid {
+                    let _ = crate::sys::signal_group(p, KILL);
+                }
+                grace = None;
+            }
             () = &mut timeout => {
                 if let Some(p) = pid {
                     let _ = crate::sys::signal_group(p, KILL);
@@ -1329,17 +1442,42 @@ async fn wait_child(
                 let _ = child.start_kill();
                 return Ok((child.wait().await?, true));
             }
-            () = recv(&mut sigs.int) => {
-                // A terminal delivers Ctrl-C to the whole foreground group itself.
-                if !tty_stdin && let Some(p) = pid { let _ = crate::sys::signal_process(p, INT); }
+            _ = sigs.s.int.recv() => {
+                if sigs.group {
+                    stop_group(sigs, pid, INT, &mut grace);
+                } else if !tty_stdin && let Some(p) = pid {
+                    // A terminal delivers Ctrl-C to the whole foreground group itself.
+                    let _ = crate::sys::signal_process(p, INT);
+                }
             }
-            () = recv(&mut sigs.term) => {
-                if let Some(p) = pid { let _ = crate::sys::signal_process(p, TERM); }
+            _ = sigs.s.term.recv() => {
+                if sigs.group {
+                    stop_group(sigs, pid, TERM, &mut grace);
+                } else if let Some(p) = pid { let _ = crate::sys::signal_process(p, TERM); }
             }
-            () = recv(&mut sigs.hup) => {
-                if let Some(p) = pid { let _ = crate::sys::signal_process(p, HUP); }
+            _ = sigs.s.hup.recv() => {
+                if sigs.group {
+                    stop_group(sigs, pid, HUP, &mut grace);
+                } else if let Some(p) = pid { let _ = crate::sys::signal_process(p, HUP); }
             }
         }
+    }
+}
+
+/// `group` runs: asks the command's process group to stop with TERM and kills it after a
+/// short grace period; remembers the signal for [`Signals::finish`].
+fn stop_group(
+    sigs: &mut Signals,
+    pid: Option<u32>,
+    sig: i32,
+    grace: &mut Option<tokio::time::Instant>,
+) {
+    sigs.fired.get_or_insert(sig);
+    if grace.is_none() {
+        if let Some(p) = pid {
+            let _ = crate::sys::signal_group(p, 15);
+        }
+        *grace = Some(tokio::time::Instant::now() + Duration::from_secs(2));
     }
 }
 
@@ -1642,5 +1780,56 @@ mod capture_tests {
         assert!(extract_value(&Extract::Stdout, &[0xff, 0xfe, 0x41, 0x42, 0x43]).is_none());
         // too short to be masked reliably
         assert!(extract_value(&Extract::Stdout, b"abc\n").is_none());
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    /// A signal that arrives after the handlers exist but before the command is spawned is
+    /// reported by `pending` (and consumed), so the run can stop instead of spawning.
+    #[tokio::test]
+    async fn signal_before_spawn_is_pending() {
+        let mut sigs = Signals::install(false).unwrap();
+        assert_eq!(sigs.pending(), None);
+        // SAFETY: SIGHUP has a handler (ours) for the duration of this test.
+        unsafe { libc::raise(libc::SIGHUP) };
+        let mut got = None;
+        for _ in 0..200 {
+            got = sigs.pending();
+            if got.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(got, Some(1));
+        assert_eq!(sigs.fired, Some(1));
+        assert_eq!(sigs.pending(), None, "consumed");
+        let o = interrupted_outcome(GrantId::from_uuid(uuid::Uuid::nil()), OutputMode::Masked, 1);
+        assert_eq!(o.exit_code, 129);
+    }
+
+    /// `group` runs stop the whole process group of the command on a signal.
+    #[tokio::test]
+    async fn group_run_kills_the_process_group() {
+        let mut spec =
+            ExecSpec::capture_only("t".into(), ExecCommand::Shell("sleep 30 & wait".into()));
+        spec.capture = true;
+        let (mut cmd, _) = make_command(&spec);
+        cmd.process_group(0).kill_on_drop(true);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let mut sigs = Signals::install(true).unwrap();
+        let task = tokio::spawn(async move {
+            let r = wait_child(&mut child, pid, &spec, &mut sigs).await;
+            (r.map(|(s, _)| exit_code(s)), sigs.fired)
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // SAFETY: SIGHUP has a handler (ours).
+        unsafe { libc::raise(libc::SIGHUP) };
+        let (code, fired) = task.await.unwrap();
+        assert_eq!(fired, Some(1));
+        assert_eq!(code.unwrap(), 128 + 15, "stopped with SIGTERM");
     }
 }

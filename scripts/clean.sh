@@ -3,7 +3,10 @@
 # Usage: scripts/clean.sh [--all [--yes]]
 #   --all  additionally deletes the entire cache (with prompt, unless --yes)
 # Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_MUSL_TARGET_MAX_SIZE=10G, SESA_SWEEP_DAYS=14,
-#   SESA_INCREMENTAL_DAYS=7, SESA_KEEP_VERSIONS=5. incremental/ is kept (cache hits), only old entries go.
+#   SESA_INCREMENTAL_DAYS=7, SESA_INCREMENTAL_MAX_SIZE=10G, SESA_INCREMENTAL_MIN_AGE_MIN=60, SESA_KEEP_VERSIONS=5.
+#   incremental/ is kept (cache hits): entries older than SESA_INCREMENTAL_DAYS go, then the oldest session dirs go until
+#   each incremental/ directory is under SESA_INCREMENTAL_MAX_SIZE (never entries modified in the last
+#   SESA_INCREMENTAL_MIN_AGE_MIN minutes: a running build may use them).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +34,39 @@ echo "==> Removing incremental entries older than $INC_DAYS days" >&2
 for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET"; do
   [ -d "$t" ] || continue
   find "$t" -mindepth 3 -maxdepth 4 -type d -path '*/incremental/*' -prune -mtime "+$INC_DAYS" -exec rm -rf {} + 2>/dev/null || true
+done
+
+INC_MAX="${SESA_INCREMENTAL_MAX_SIZE:-10G}"
+INC_MIN_AGE="${SESA_INCREMENTAL_MIN_AGE_MIN:-60}"
+INC_MAX_BYTES="$(numfmt --from=iec "${INC_MAX%B}")"
+
+# bound_incremental DIR: delete the oldest top-level session dirs of one incremental/ directory until it is under the bound.
+bound_incremental() {
+  local inc="$1" total removed=0 freed=0 mt path sz now cutoff
+  total="$(du -sb "$inc" 2>/dev/null | cut -f1)"
+  total="${total:-0}"
+  [ "$total" -gt "$INC_MAX_BYTES" ] || return 0
+  now="$(date +%s)"
+  cutoff=$((now - INC_MIN_AGE * 60))
+  while IFS=$'\t' read -r -d '' mt path; do
+    [ "$total" -gt "$INC_MAX_BYTES" ] || break
+    [ "${mt%.*}" -lt "$cutoff" ] || break # sorted oldest first: everything after is too recent
+    sz="$(du -sb "$path" 2>/dev/null | cut -f1)"
+    sz="${sz:-0}"
+    rm -rf -- "$path"
+    total=$((total - sz))
+    freed=$((freed + sz))
+    removed=$((removed + 1))
+  done < <(find "$inc" -mindepth 1 -maxdepth 1 -type d -printf '%T@\t%p\0' | sort -z -n)
+  echo "    $inc: removed $removed entries ($((freed / 1048576)) MiB), now $((total / 1048576)) MiB (max $INC_MAX)" >&2
+}
+
+echo "==> Bounding incremental directories to $INC_MAX (not touching entries newer than $INC_MIN_AGE min)" >&2
+for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET"; do
+  [ -d "$t" ] || continue
+  while IFS= read -r -d '' inc; do
+    bound_incremental "$inc"
+  done < <(find "$t" -mindepth 2 -maxdepth 3 -type d -name incremental -print0 2>/dev/null)
 done
 
 if command -v cargo-sweep >/dev/null 2>&1; then

@@ -19,6 +19,11 @@ export function sourceLabel(s: ReviewSource): string {
   return s === 'llm' ? 'local model' : 'rules';
 }
 
+/** Findings of the rules / first model and of the deep review together. */
+export function allFindings(p: Pick<PendingApproval, 'findings' | 'deep'> | undefined | null): ReviewFinding[] {
+  return [...(p?.findings ?? []), ...(p?.deep?.findings ?? [])];
+}
+
 /** The most severe severity, or null without findings. */
 export function worstSeverity(f: ReviewFinding[] | undefined | null): ReviewSeverity | null {
   const s = sortedFindings(f);
@@ -86,6 +91,9 @@ export function canDeepReview(p: Pick<PendingApproval, 'deep_available' | 'deep_
   return !!p?.deep_available && p.deep_state !== 'running';
 }
 
+/** Marker for text that the model wrote: an attacker can steer it, so it is never a verdict. */
+export const MODEL_TEXT = 'model, unverified';
+
 /** Label of the deep result box: `Deep review (model)`. */
 export function deepTitle(d: ReviewDetail | undefined | null): string {
   const m = proseText(d?.model, 80);
@@ -140,7 +148,8 @@ export interface ReviewHeader {
 export function reviewHeader(p: Pick<PendingApproval, 'findings' | 'review' | 'deep'> | undefined | null): ReviewHeader | null {
   if (!p) return null;
   const fit = p.deep?.fit ?? p.review?.fit ?? null;
-  const count = p.findings?.length ?? 0;
+  const all = allFindings(p);
+  const count = all.length;
   if (!fit && count === 0) return null;
-  return { fit, worst: worstSeverity(p.findings), count };
+  return { fit, worst: worstSeverity(all), count };
 }

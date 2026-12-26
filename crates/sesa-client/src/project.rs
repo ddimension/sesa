@@ -120,7 +120,10 @@ fn normalize_root_and_workdir(
     let workdir = git_root(&canon).unwrap_or(canon);
     // a linked worktree inside the repository (Claude Code `.claude/worktrees/<name>`) is the
     // same project as its main working tree: same pairing, name, grants and `.sesa/`
-    let root = main_worktree(&workdir).unwrap_or_else(|| workdir.clone());
+    // a lifted main tree that is refused ($HOME, `/`) falls back to the worktree itself
+    let root = main_worktree(&workdir)
+        .filter(|m| refuse(m).is_none())
+        .unwrap_or_else(|| workdir.clone());
     if let Some(why) = refuse(&root) {
         return Err(RootError::Refused(root, why));
     }
@@ -147,10 +150,21 @@ pub fn main_worktree(root: &Path) -> Option<PathBuf> {
     }
     let text = std::fs::read_to_string(&dot_git).ok()?;
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let gitdir = root.join(gitdir);
+    let gitdir = std::fs::canonicalize(root.join(gitdir)).ok()?;
     let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
     let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
     if common.file_name()? != ".git" || !common.is_dir() {
+        return None;
+    }
+    // hardening against a spoofed `.git` file: the git dir must be `<common>/worktrees/<name>`
+    // and its `gitdir` file must point back at `<root>/.git`
+    let wt_parent = gitdir.parent()?;
+    if wt_parent.file_name()? != "worktrees" || wt_parent.parent()? != common {
+        return None;
+    }
+    let back = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
+    let back = std::fs::canonicalize(back.trim()).ok()?;
+    if back != std::fs::canonicalize(&dot_git).ok()? {
         return None;
     }
     let main = common.parent()?.to_path_buf();
@@ -576,6 +590,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(main.join(".git/worktrees/bold-oak/commondir"), "../..\n").unwrap();
+        std::fs::write(
+            main.join(".git/worktrees/bold-oak/gitdir"),
+            format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
         assert_eq!(normalize_root(&wt.join("src"), None).unwrap(), main);
         assert_eq!(normalize_root(&wt, None).unwrap(), main);
         let d = detect_root(&RootInputs {
@@ -589,6 +608,11 @@ mod tests {
         std::fs::create_dir_all(main.join(".git/worktrees/w2")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(main.join(".git/worktrees/w2/commondir"), "../..").unwrap();
+        std::fs::write(
+            main.join(".git/worktrees/w2/gitdir"),
+            format!("{}\n", other.join(".git").display()),
+        )
+        .unwrap();
         std::fs::write(other.join(".git"), "gitdir: ../repo/.git/worktrees/w2\n").unwrap();
         assert_eq!(main_worktree(&other), None);
         assert_eq!(normalize_root(&other, None).unwrap(), other);
@@ -612,6 +636,62 @@ mod tests {
         // a broken pointer: unchanged
         std::fs::write(bw.join(".git"), "gitdir: /nonexistent/x").unwrap();
         assert_eq!(normalize_root(&bw, None).unwrap(), bw);
+    }
+
+    #[test]
+    fn spoofed_gitdir_is_not_a_linked_worktree() {
+        let t = dirs();
+        let base = std::fs::canonicalize(t.path()).unwrap();
+        let main = base.join("repo");
+        std::fs::create_dir_all(main.join(".git/worktrees/real")).unwrap();
+        let wt = main.join("wt");
+        std::fs::create_dir_all(wt.join("fake")).unwrap();
+        // `.git` points at a directory inside the worktree whose commondir names the ancestor's .git
+        std::fs::write(wt.join(".git"), "gitdir: ./fake\n").unwrap();
+        std::fs::write(wt.join("fake/commondir"), "../../.git").unwrap();
+        assert_eq!(main_worktree(&wt), None);
+        // a real-looking `<common>/worktrees/<name>` that does not point back at this root
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/real").display()),
+        )
+        .unwrap();
+        std::fs::write(main.join(".git/worktrees/real/commondir"), "../..").unwrap();
+        std::fs::write(
+            main.join(".git/worktrees/real/gitdir"),
+            format!("{}\n", base.join("other/.git").display()),
+        )
+        .unwrap();
+        assert_eq!(main_worktree(&wt), None);
+        // pointing back correctly makes it valid
+        std::fs::write(
+            main.join(".git/worktrees/real/gitdir"),
+            format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
+        assert_eq!(main_worktree(&wt), Some(main));
+    }
+
+    #[test]
+    fn refused_main_tree_falls_back_to_the_worktree() {
+        let t = dirs();
+        let home = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(home.join(".git/worktrees/w")).unwrap();
+        let wt = home.join("proj");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", home.join(".git/worktrees/w").display()),
+        )
+        .unwrap();
+        std::fs::write(home.join(".git/worktrees/w/commondir"), "../..").unwrap();
+        std::fs::write(
+            home.join(".git/worktrees/w/gitdir"),
+            format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
+        // the main tree is $HOME: refused, so the worktree is the project
+        assert_eq!(normalize_root(&wt, Some(&home)).unwrap(), wt);
     }
 
     #[test]

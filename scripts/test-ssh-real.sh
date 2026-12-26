@@ -75,7 +75,8 @@ chmod 755 "$inner"
 
 # the test binary lives under the build cache; mount that tree read-only at /t
 rel="${bin#"$CARGO_TARGET_DIR"/}"
-exec docker run --rm \
+# no exec: the EXIT trap must run to remove the temp script
+docker run --rm \
   -v "$CARGO_TARGET_DIR:/t:ro" \
   -v "$inner:/run.sh:ro" \
   debian:trixie-slim /run.sh "/t/$rel" "/t/${sesa_bin#"$CARGO_TARGET_DIR"/}"

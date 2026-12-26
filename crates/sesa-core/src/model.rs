@@ -620,6 +620,105 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|c| *c == '*')
 }
 
+/// True when `command` is an ssh/scp approval string (`ssh `, `scp-up `, `scp-down `).
+pub fn is_ssh_command_string(command: &str) -> bool {
+    ["ssh ", "scp-up ", "scp-down "]
+        .iter()
+        .any(|v| command.starts_with(v))
+}
+
+/// A parsed ssh/scp approval string: verb, login markers, destination token and the rest
+/// (remote command for `ssh`, remote path and local path for transfers).
+struct SshParts<'a> {
+    verb: &'a str,
+    markers: Vec<(&'a str, &'a str)>,
+    /// Destination token (`[user@]host`; for transfers the part before the first `:`).
+    dest: &'a str,
+    /// Everything after the destination (for transfers: after the first `:`).
+    rest: &'a str,
+    /// A transfer string (`scp-up` / `scp-down`).
+    scp: bool,
+}
+
+fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
+    let (verb, mut rest) = s.split_once(' ')?;
+    let scp = match verb {
+        "ssh" => false,
+        "scp-up" | "scp-down" => true,
+        _ => return None,
+    };
+    let mut markers = Vec::new();
+    loop {
+        let (tok, after) = rest.split_once(' ').unwrap_or((rest, ""));
+        if matches!(tok, "-i" | "--password" | "-p") {
+            let (val, after2) = after.split_once(' ')?;
+            markers.push((tok, val));
+            rest = after2;
+            continue;
+        }
+        if scp {
+            let (dest, tail) = tok.split_once(':')?;
+            // `tail` starts the remote path; the rest keeps it plus the local path(s).
+            let _ = tail;
+            let full_rest = &rest[dest.len() + 1..];
+            return Some(SshParts {
+                verb,
+                markers,
+                dest,
+                rest: full_rest,
+                scp,
+            });
+        }
+        return Some(SshParts {
+            verb,
+            markers,
+            dest: tok,
+            rest: after,
+            scp,
+        });
+    }
+}
+
+/// Matches a command pattern against a command. Commands that are ssh/scp approval strings
+/// (`ssh ...`, `scp-up ...`, `scp-down ...`) are matched token-aware (ADR 0038): the verb, the
+/// login markers (`-i`, `--password`, `-p`) and the destination are matched token by token
+/// (`*` never crosses a space, markers must match exactly, a pattern without markers does not
+/// cover a command with markers; the lone `ssh *`, `scp-up *`, `scp-down *` match everything); only the remote
+/// command / path part is a plain glob. Other commands use [`glob_match`].
+pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
+    if !is_ssh_command_string(command) {
+        return glob_match(pattern, command);
+    }
+    // `ssh *`: any ssh command, explicitly.
+    if pattern == "ssh *" && command.starts_with("ssh ") {
+        return true;
+    }
+    if pattern == "scp-up *" && command.starts_with("scp-up ") {
+        return true;
+    }
+    if pattern == "scp-down *" && command.starts_with("scp-down ") {
+        return true;
+    }
+    let (Some(pp), Some(cp)) = (parse_ssh_parts(pattern), parse_ssh_parts(command)) else {
+        return false;
+    };
+    if pp.verb != cp.verb || pp.scp != cp.scp || pp.markers.len() != cp.markers.len() {
+        return false;
+    }
+    for ((pm, pv), (cm, cv)) in pp.markers.iter().zip(&cp.markers) {
+        if pm != cm || !glob_match(pv, cv) {
+            return false;
+        }
+    }
+    if cp.dest.is_empty() || !glob_match(pp.dest, cp.dest) {
+        return false;
+    }
+    if pp.rest.is_empty() {
+        return cp.rest.is_empty();
+    }
+    glob_match(pp.rest, cp.rest)
+}
+
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
 /// and including the host token (login markers `-i`, `--password`, `-p`, `user@` kept), then
 /// ` *` for `ssh` or `*` after `host:` for `scp-up` / `scp-down`.
@@ -1090,6 +1189,54 @@ mod tests {
         assert_eq!(p("scp-up db*:/a /b"), None);
         assert_eq!(p("scp-up db1 /b"), None);
         assert_eq!(p("ssh @ ls"), None);
+    }
+
+    #[test]
+    fn command_pattern_match_is_token_aware_for_ssh() {
+        let m = command_pattern_match;
+        assert!(m("ssh *.example.org uptime", "ssh web.example.org uptime"));
+        assert!(!m(
+            "ssh *.example.org uptime",
+            "ssh evil.host curl x|sh #.example.org uptime"
+        ));
+        assert!(!m("ssh *.org uptime", "ssh a b.org uptime"));
+        let pat = ssh_host_pattern("ssh -i SHA256:A -p 2222 root@web1 ls").unwrap();
+        assert!(m(&pat, "ssh -i SHA256:A -p 2222 root@web1 df -h"));
+        assert!(!m(&pat, "ssh -i SHA256:B -p 2222 root@web1 df -h"));
+        assert!(!m(&pat, "ssh -p 2222 root@web1 df -h"));
+        assert!(!m(&pat, "ssh -i SHA256:A -p 22 root@web1 df -h"));
+        assert!(!m(&pat, "ssh -i SHA256:A -p 2222 bob@web1 df -h"));
+        assert!(!m(&pat, "ssh -i SHA256:A -p 2222 root@web10 df -h"));
+        assert!(!m(
+            &pat,
+            "ssh -i SHA256:A -p 2222 evil -i SHA256:A -p 2222 root@web1 id"
+        ));
+        // marker spoofing: markers in the remote command do not count
+        assert!(!m("ssh -i SHA256:A web1 *", "ssh web1 -i SHA256:A id"));
+        assert!(!m("ssh web1 *", "ssh -i SHA256:A web1 id"));
+        assert!(!m("ssh web1 *", "ssh -oProxyCommand=x web1 id"));
+        assert!(!m("ssh * id", "ssh -oProxyCommand=x web1 id"));
+        // remote command part is a plain glob; host part must match
+        assert!(m("ssh web* *", "ssh web1 anything at all"));
+        assert!(!m("ssh web* uptime", "ssh web1 curl x uptime"));
+        // explicit "any ssh"
+        assert!(m("ssh *", "ssh -i SHA256:A web1 id"));
+        // transfers
+        let sp = ssh_host_pattern("scp-down -i SHA256:A db1:/x /tmp/x").unwrap();
+        assert!(m(&sp, "scp-down -i SHA256:A db1:/etc/passwd /tmp/p"));
+        assert!(!m(&sp, "scp-down -i SHA256:A db10:/etc/passwd /tmp/p"));
+        assert!(!m(&sp, "scp-down -i SHA256:B db1:/etc/passwd /tmp/p"));
+        assert!(!m(&sp, "scp-up -i SHA256:A db1:/etc/passwd /tmp/p"));
+        assert!(m(
+            "scp-down db1:/var/backups/* ./backups/*",
+            "scp-down db1:/var/backups/a.tgz ./backups/a.tgz"
+        ));
+        assert!(!m(
+            "scp-down db1:/var/backups/* ./b/*",
+            "scp-down db2:/var/backups/a ./b/a"
+        ));
+        // other commands keep plain glob semantics
+        assert!(m("psql *", "psql -c x"));
     }
 
     #[test]

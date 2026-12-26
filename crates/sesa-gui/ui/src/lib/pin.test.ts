@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { freshKeys, resolveShown } from './pin';
+import { freshKeys, holdWanted, resolveShown } from './pin';
 
 describe('resolveShown', () => {
   it('shows the first request when nothing is selected', () => {
@@ -23,5 +23,14 @@ describe('freshKeys', () => {
   it('lists the requests that arrived after the window opened', () => {
     expect(freshKeys(['a', 'b', 'c'], new Set(['a', 'b']))).toEqual(['c']);
     expect(freshKeys(['a'], new Set(['a']))).toEqual([]);
+  });
+});
+
+describe('holdWanted', () => {
+  it('holds a request that is not queued yet, until it shows up or times out', () => {
+    expect(holdWanted(['a/1'], 'b/2', 1000, 1100)).toEqual({ wanted: 'b/2', hold: true });
+    expect(holdWanted(['a/1', 'b/2'], 'b/2', 1000, 1100)).toEqual({ wanted: null, hold: false });
+    expect(holdWanted(['a/1'], 'b/2', 1000, 6001)).toEqual({ wanted: null, hold: false });
+    expect(holdWanted(['a/1'], null, 0, 10)).toEqual({ wanted: null, hold: false });
   });
 });

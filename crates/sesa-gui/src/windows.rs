@@ -18,6 +18,19 @@ pub fn hold_approval(hold: bool) {
     HOLD_APPROVAL.store(hold, Ordering::SeqCst);
 }
 
+/// True while a Send decision is on its way to the daemon: closing the window then would lose
+/// the URL and password, so the close button is ignored for that moment.
+static SEND_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn send_in_flight(flying: bool) {
+    SEND_IN_FLIGHT.store(flying, Ordering::SeqCst);
+}
+
+/// Whether a close request of the approval window must be ignored now.
+fn close_ignored() -> bool {
+    SEND_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
 /// The request the approval window should show first (clicked on the Approvals page).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FocusRequest {
@@ -66,15 +79,20 @@ pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
 /// user (tray menu, Approvals page). The page ignores keys for a moment after it gains focus.
 pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(APPROVAL) {
-        if !w.is_visible().unwrap_or(true) {
+        let was_hidden = !w.is_visible().unwrap_or(true);
+        if was_hidden {
             // Reused window: its page was already reset when it was hidden (`hide_approval`).
             hold_approval(false);
         }
         let _ = w.unminimize();
         let _ = w.show();
         // The page arms its input guard (keys and clicks ignored for a moment) on this event:
-        // the page was loaded while hidden, so its own start-up guard is long over.
-        let _ = app.emit_to(APPROVAL, "sesa://approval_shown", ());
+        // the page was loaded while hidden, so its own start-up guard is long over. A window
+        // that is already visible is not re-armed: a new request must not swallow the keys of
+        // a user who is typing (a real request switch arms by itself).
+        if was_hidden {
+            let _ = app.emit_to(APPROVAL, "sesa://approval_shown", ());
+        }
         if take_focus {
             let _ = w.set_focus();
         } else {
@@ -97,6 +115,11 @@ pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     w.on_window_event(move |e| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
+            if close_ignored() {
+                return;
+            }
+            // Closing by hand also ends a held result dialog (the next open starts clean).
+            hold_approval(false);
             hide_approval(&hidden);
         }
     });
@@ -124,6 +147,16 @@ fn hide_approval(w: &tauri::WebviewWindow) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn close_is_ignored_only_while_a_send_is_in_flight() {
+        super::send_in_flight(false);
+        assert!(!super::close_ignored());
+        super::send_in_flight(true);
+        assert!(super::close_ignored());
+        super::send_in_flight(false);
+        assert!(!super::close_ignored());
+    }
+
     #[test]
     fn view_script_sets_view() {
         assert_eq!(

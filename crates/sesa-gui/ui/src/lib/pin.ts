@@ -17,3 +17,21 @@ export function resolveShown(keys: string[], selected: string | null, lastIndex:
 export function freshKeys(keys: string[], known: ReadonlySet<string>): string[] {
   return keys.filter((k) => !known.has(k));
 }
+
+export const WANTED_TIMEOUT_MS = 5000;
+
+/**
+ * A request the window was asked to show (clicked on the Approvals page) may not be in the queue
+ * yet. It stays "wanted" until it appears or the timeout passes; meanwhile the fallback that is
+ * shown must not be written back into the selection (it would forget the wish).
+ */
+export function holdWanted(
+  keys: string[],
+  wanted: string | null,
+  wantedAt: number,
+  now: number,
+  timeoutMs: number = WANTED_TIMEOUT_MS,
+): { wanted: string | null; hold: boolean } {
+  if (wanted === null || keys.includes(wanted) || now - wantedAt >= timeoutMs) return { wanted: null, hold: false };
+  return { wanted, hold: true };
+}

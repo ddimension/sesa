@@ -13,7 +13,7 @@ use sesa_client::{BackendStatus, NotificationsState};
 
 use super::print_json;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
-use crate::fmt::{table, ts};
+use crate::fmt::{clean, table, ts};
 
 pub async fn run(ctx: &Ctx, verbose: bool, window: Option<String>) -> Res<u8> {
     if !verbose && !ctx.json {
@@ -59,10 +59,11 @@ fn recovered_line(a: &sesa_client::proto::AccountReport, now: DateTime<Utc>) -> 
         return None;
     }
     Some(format!(
-        "recovered {} ({}) after ({}): {err}",
+        "recovered {} ({}) after ({}): {}",
         at.with_timezone(&chrono::Local).format("%H:%M"),
         ago(Some(at), now),
-        a.account
+        clean(&a.account.to_string()),
+        clean(err)
     ))
 }
 
@@ -177,9 +178,9 @@ pub fn render(r: &StatusReport) -> String {
             _ => format!("{:?}", a.status).to_lowercase(),
         };
         rows.push(vec![
-            a.account.to_string(),
-            a.instance_url.clone(),
-            a.auth.clone(),
+            clean(&a.account.to_string()),
+            clean(&a.instance_url),
+            clean(&a.auth),
             state,
             ago(a.last_sync, now),
             notifications_label(a.notifications).to_owned(),
@@ -190,8 +191,8 @@ pub fn render(r: &StatusReport) -> String {
         let _ = writeln!(
             o,
             "  last error ({}): {}",
-            a.account,
-            a.last_error.as_deref().unwrap_or("")
+            clean(&a.account.to_string()),
+            clean(a.last_error.as_deref().unwrap_or(""))
         );
     }
     for a in &r.accounts {
@@ -211,7 +212,7 @@ pub fn render(r: &StatusReport) -> String {
                 "live updates unavailable{}, polling every {}",
                 a.hub_error
                     .as_deref()
-                    .map(|e| format!(" ({e})"))
+                    .map(|e| format!(" ({})", clean(e)))
                     .unwrap_or_default(),
                 sesa_core::duration::format_secs(a.poll_interval_secs.unwrap_or(0))
             ),
@@ -220,7 +221,7 @@ pub fn render(r: &StatusReport) -> String {
         let _ = writeln!(
             o,
             "  sync ({}): {mode}; revision checked {}; {} full syncs, {} item refreshes, {} server errors, {} hub failures",
-            a.account,
+            clean(&a.account.to_string()),
             ago(a.last_revision_check, now),
             a.full_syncs,
             a.item_refreshes,
@@ -278,7 +279,7 @@ pub fn render(r: &StatusReport) -> String {
         let mut rows = vec![head];
         for a in &r.agents {
             let mut row = vec![
-                a.name.clone(),
+                clean(&a.name),
                 a.open_connections.to_string(),
                 ago(a.last_access, now),
                 if a.lease_active {
@@ -381,8 +382,8 @@ pub fn render_hub(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> Stri
         let _ = writeln!(
             o,
             "  approver {} ({}{}): {} connection(s), last seen {}",
-            a.name,
-            a.fingerprint,
+            clean(&a.name),
+            clean(&a.fingerprint),
             if a.can_unlock { ", may unlock" } else { "" },
             a.connections,
             ago(a.last_seen, now)
@@ -441,8 +442,8 @@ fn render_hub_gateways(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) ->
         let _ = writeln!(
             o,
             "  last error ({}): {}",
-            g.name,
-            g.last_error.as_deref().unwrap_or("")
+            clean(&g.name),
+            clean(g.last_error.as_deref().unwrap_or(""))
         );
     }
     o
@@ -561,6 +562,21 @@ mod tests {
                 inbox: 4,
             },
         }
+    }
+
+    #[test]
+    fn control_characters_in_errors_and_names_are_filtered() {
+        let mut r = fixture();
+        r.accounts[0].last_error = Some("boom\x1b]0;pwn\x07\nnext".into());
+        r.accounts[0].recovered_error = Some("old\x1b[2J".into());
+        let out = render(&r);
+        assert!(!out.contains('\x1b') && !out.contains('\x07'), "{out:?}");
+        assert!(out.contains("boom?]0;pwn??next"));
+        let a = &mut r.accounts[0];
+        a.last_error = None;
+        a.recovered_at = Some(t(7000));
+        let line = recovered_line(a, t(7300)).unwrap();
+        assert!(line.contains("old?[2J") && !line.contains('\x1b'));
     }
 
     #[test]

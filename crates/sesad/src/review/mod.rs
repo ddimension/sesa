@@ -62,6 +62,13 @@ pub fn audit_note(findings: &[ReviewFinding]) -> String {
     }
 }
 
+/// Invisible Unicode format characters that can hide or reorder text: zero-width and
+/// direction marks (U+200B-200F), bidi embeddings and overrides (U+202A-202E), word joiner,
+/// invisible operators and bidi isolates (U+2060-2069) and the byte order mark (U+FEFF).
+pub(crate) fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
 /// Makes agent-controlled text safe to quote: control characters and double quotes are
 /// removed, whitespace runs collapse, and the result is cut at `max` characters.
 pub fn excerpt(s: &str, max: usize) -> String {
@@ -70,7 +77,7 @@ pub fn excerpt(s: &str, max: usize) -> String {
     let mut space = false;
     for c in s.chars() {
         let c = if c.is_whitespace() { ' ' } else { c };
-        if c.is_control() || c == '"' || c == '\u{1}' {
+        if c.is_control() || is_invisible_format(c) || c == '"' || c == '\u{1}' {
             continue;
         }
         if c == ' ' {
@@ -209,6 +216,11 @@ mod tests {
         assert_eq!(e.chars().count(), MAX_EXCERPT + 1);
         assert!(e.ends_with('…'));
         assert_eq!(excerpt("   ", 10), "");
+        // invisible format characters (zero width, bidi overrides, BOM) are dropped
+        assert_eq!(
+            excerpt("a\u{200B}b\u{202E}c\u{2066}d\u{FEFF}e\u{2060}f\u{200F}", 80),
+            "abcdef"
+        );
     }
 
     #[test]
