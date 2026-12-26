@@ -1008,6 +1008,8 @@ impl Inner {
         if let Ok(mut c) = self.cache.write() {
             c.items.remove(&id);
         }
+        // An earlier failed refresh of this item is moot once the item is gone.
+        self.set_sync_state(|s| s.resolve_sync_error_of(SyncOrigin::Item(id)));
     }
 
     /// Drops keys, caches and (for logout) tokens; stops the watcher.
@@ -2737,6 +2739,26 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), BackendEvent::ItemDeleted(id));
         assert_eq!(count(&seen, "/api/sync"), 0);
         assert_eq!(count(&seen, "/api/ciphers/"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_error_of_a_deleted_item_is_resolved() {
+        let (url, _seen) = serve(|_| (404, "")).await;
+        let b = backend(&url).await;
+        let id = Uuid::parse_str(ID).unwrap();
+        let err = BackendError::Network("boom".into());
+        b.inner.note_error(&err, SyncOrigin::Item(id));
+        assert!(b.sync_info().await.last_error.is_some());
+        // the item is gone on the server (404)
+        b.refresh_item(id).await.unwrap();
+        assert!(b.sync_info().await.last_error.is_none());
+        // an error of another item stays; the deletion event of this one does not touch it
+        let other = Uuid::new_v4();
+        b.inner.note_error(&err, SyncOrigin::Item(other));
+        b.inner.remove_item(id);
+        assert!(b.sync_info().await.last_error.is_some());
+        b.inner.handle_action(Action::Deleted(other)).await;
+        assert!(b.sync_info().await.last_error.is_none());
     }
 
     #[tokio::test]

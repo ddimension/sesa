@@ -577,16 +577,16 @@ const NOTE = mkItem('note-1', 'Recovery codes', 'secure_note', [fld('notes', 'no
 function context(kind: MockKind): ApprovalContext {
   if (kind === 'ssh' || kind === 'sshsig' || kind === 'sshfwd' || kind === 'sshremote') {
     const item: ListedItem = { account: 'personal-account-with-long-id', item: { id: SSH_ITEM_ID, name: 'Deploy key for the production database cluster', scope: 'personal', kind: 'ssh_key', reprompt: false, writable: true, revision: '1', fields: [] } };
-    return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, reprompt: false };
+    return { item, selectors: [], requested: [{ target: 'SSH_SIGN', selector: 'ssh.sign' }], suggested: [], renew_secs: 3600, renew_known: true, reprompt: false };
   }
-  if (kind === 'pick' || kind === 'multi' || kind === 'pickuri' || kind === 'notfound' || kind === 'stale') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, reprompt: false };
+  if (kind === 'pick' || kind === 'multi' || kind === 'pickuri' || kind === 'notfound' || kind === 'stale') return { item: null, selectors: [], requested: [], suggested: [], renew_secs: 3600, renew_known: true, reprompt: false };
   if (kind === 'attach') {
     const requested = [
       { target: 'PGSSLCERT', selector: 'attachment:client.pem' },
       { target: 'PGSSLROOTCERT', selector: 'attachment:ca-bundle.pem' },
       { target: 'PGUSER', selector: 'username' },
     ];
-    return { item: ATT_ITEM, selectors: ATT_ITEM.item.fields.map((f) => f.selector), requested, suggested: ATT_ITEM.item.fields.map((f) => ({ target: autoTarget('TLS client material (mutual TLS)', f.selector), selector: f.selector })), renew_secs: 3600, reprompt: false };
+    return { item: ATT_ITEM, selectors: ATT_ITEM.item.fields.map((f) => f.selector), requested, suggested: ATT_ITEM.item.fields.map((f) => ({ target: autoTarget('TLS client material (mutual TLS)', f.selector), selector: f.selector })), renew_secs: 3600, renew_known: true, reprompt: false };
   }
   const requested = [
     { target: 'PGUSER', selector: 'username' },
@@ -601,6 +601,7 @@ function context(kind: MockKind): ApprovalContext {
     requested,
     suggested: requested,
     renew_secs: 3600,
+    renew_known: true,
     reprompt: kind === 'reprompt',
   };
 }

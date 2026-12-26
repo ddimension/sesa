@@ -1296,6 +1296,25 @@ struct Signals {
 /// Runs that currently own signal handlers (see [`watch_after_run`]).
 static ACTIVE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// First signal that interrupted a `group` run (0 = none), still to be delivered to this process.
+static PENDING_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Ends the process with the signal that interrupted a captured / MCP run, once no run is active
+/// any more. Call it at the top level (CLI `main`, the task of an MCP request) after all guards
+/// of the run are dropped; with several concurrent runs only the last one to finish raises, so
+/// the first interrupted run cannot kill the process before the others cleaned up. Does nothing
+/// when no run was interrupted or the signal is ignored.
+pub fn raise_pending_signal() {
+    use std::sync::atomic::Ordering;
+    if ACTIVE_RUNS.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let n = PENDING_SIGNAL.swap(0, Ordering::SeqCst);
+    if n != 0 {
+        crate::sys::raise_default(n);
+    }
+}
+
 impl Signals {
     fn install(group: bool) -> std::io::Result<Self> {
         let s = sesa_pty::PtySignals::install()?;
@@ -1327,13 +1346,18 @@ impl Signals {
         Some(sig)
     }
 
-    /// Call after all files and links are removed. A `group` run that was interrupted ends
-    /// the process with the signal now (the handler had swallowed it).
-    fn finish(&self) {
+    /// Call after all files and links are removed. Polls for a signal that arrived since the
+    /// last look (between the exit of the command and now), and records the signal of an
+    /// interrupted `group` run globally. The process does not end here: outer guards (private
+    /// directories of `ssh_exec`, ...) may still be alive, and other runs may still be active.
+    /// The top level calls [`raise_pending_signal`] after everything is dropped.
+    fn finish(&mut self) {
+        self.pending();
         if self.group
             && let Some(n) = self.fired
         {
-            crate::sys::raise_default(n);
+            use std::sync::atomic::Ordering;
+            let _ = PENDING_SIGNAL.compare_exchange(0, n, Ordering::SeqCst, Ordering::SeqCst);
         }
     }
 }
@@ -1366,10 +1390,16 @@ fn watch_after_run() {
         if SPAWNED[i].swap(true, Ordering::SeqCst) {
             continue;
         }
+        // An inherited SIG_IGN stays: no watcher, and the registration must not override it.
+        let ignored = sesa_pty::signal_ignored(n);
         let Ok(mut sig) = signal(kind) else {
             SPAWNED[i].store(false, Ordering::SeqCst);
             continue;
         };
+        if ignored {
+            sesa_pty::keep_ignored(n);
+            continue;
+        }
         tokio::spawn(async move {
             while sig.recv().await.is_some() {
                 if ACTIVE_RUNS.load(Ordering::SeqCst) == 0 {
@@ -1787,10 +1817,14 @@ mod capture_tests {
 mod signal_tests {
     use super::*;
 
+    /// The tests share the process-wide handlers of SIGHUP.
+    static SIGNAL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// A signal that arrives after the handlers exist but before the command is spawned is
     /// reported by `pending` (and consumed), so the run can stop instead of spawning.
     #[tokio::test]
     async fn signal_before_spawn_is_pending() {
+        let _g = SIGNAL_TESTS.lock().await;
         let mut sigs = Signals::install(false).unwrap();
         assert_eq!(sigs.pending(), None);
         // SAFETY: SIGHUP has a handler (ours) for the duration of this test.
@@ -1813,6 +1847,7 @@ mod signal_tests {
     /// `group` runs stop the whole process group of the command on a signal.
     #[tokio::test]
     async fn group_run_kills_the_process_group() {
+        let _g = SIGNAL_TESTS.lock().await;
         let mut spec =
             ExecSpec::capture_only("t".into(), ExecCommand::Shell("sleep 30 & wait".into()));
         spec.capture = true;
@@ -1831,5 +1866,77 @@ mod signal_tests {
         let (code, fired) = task.await.unwrap();
         assert_eq!(fired, Some(1));
         assert_eq!(code.unwrap(), 128 + 15, "stopped with SIGTERM");
+    }
+
+    /// A signal between the exit of the command and the end of the run is not swallowed:
+    /// `finish` polls first and records it for the top level.
+    #[tokio::test]
+    async fn finish_polls_and_records_the_signal() {
+        let _g = SIGNAL_TESTS.lock().await;
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut sigs = Signals::install(true).unwrap();
+        // SAFETY: SIGHUP has a handler (ours).
+        unsafe { libc::raise(libc::SIGHUP) };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sigs.finish();
+        assert_eq!(PENDING_SIGNAL.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // while the run is still registered, the top level does not raise (another run may be active)
+        raise_pending_signal();
+        assert_eq!(PENDING_SIGNAL.load(std::sync::atomic::Ordering::SeqCst), 1);
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// With two concurrent runs the first one to finish does not end the process.
+    #[tokio::test]
+    async fn only_the_last_run_raises() {
+        let _g = SIGNAL_TESTS.lock().await;
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut a = Signals::install(true).unwrap();
+        let b = Signals::install(true).unwrap();
+        // SAFETY: SIGHUP has a handler (ours).
+        unsafe { libc::raise(libc::SIGHUP) };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        a.finish();
+        drop(a);
+        // `b` is still active: nothing is raised and the signal stays recorded
+        raise_pending_signal();
+        assert_eq!(PENDING_SIGNAL.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop(b);
+        PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// An inherited SIG_IGN is neither overridden by the handlers nor turned into a kill. Runs in
+    /// a child process (the disposition is process-wide and tokio installs its handler once).
+    #[test]
+    fn ignored_signals_stay_ignored() {
+        let exe = std::env::current_exe().unwrap();
+        let st = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "exec::signal_tests::ignored_child",
+                "--nocapture",
+            ])
+            .env("SESA_TEST_SIGHUP_IGNORED", "1")
+            .status()
+            .unwrap();
+        assert!(st.success(), "child: {st}");
+    }
+
+    #[tokio::test]
+    async fn ignored_child() {
+        if std::env::var_os("SESA_TEST_SIGHUP_IGNORED").is_none() {
+            return;
+        }
+        sesa_pty::keep_ignored(libc::SIGHUP);
+        let sigs = Signals::install(true).unwrap();
+        assert!(
+            sesa_pty::signal_ignored(libc::SIGHUP),
+            "handler overrode SIG_IGN"
+        );
+        // would kill this process if the ignored signal were raised with the default action
+        crate::sys::raise_default(libc::SIGHUP);
+        // SAFETY: SIGHUP is ignored.
+        unsafe { libc::raise(libc::SIGHUP) };
+        drop(sigs);
     }
 }

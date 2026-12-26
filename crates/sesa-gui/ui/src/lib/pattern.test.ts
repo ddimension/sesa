@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceAvailable, defaultChoice, exactIssue, exactNote, globMatch, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
+import { choiceAvailable, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshHostPattern } from './pattern';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -98,5 +98,42 @@ describe('exact pattern safety (the glob has no escaping)', () => {
     for (const c of ['ssh web1 uptime', 'scp-up u@h:/a /b', 'scp-down h:/a /b'])
       expect(patternSuggestions(c).first, c).toBeUndefined();
     expect(patternSuggestions('sshfs a b').first).toBe('sshfs *');
+  });
+});
+
+describe('commandPatternMatch (mirror of command_pattern_match in sesa-core)', () => {
+  const m = commandPatternMatch;
+  it('detects ssh/scp strings', () => {
+    expect(isSshCommandString('ssh web1 ls')).toBe(true);
+    expect(isSshCommandString('scp-up a:/x /y')).toBe(true);
+    expect(isSshCommandString('sshfs a b')).toBe(false);
+    expect(isSshCommandString(null)).toBe(false);
+  });
+  it('matches ssh/scp token-aware', () => {
+    expect(m('ssh *', 'ssh root@web1 -x')).toBe(true);
+    expect(m('scp-up *', 'scp-up h:/a /b')).toBe(true);
+    expect(m('scp-up *', 'scp-down h:/a /b')).toBe(false);
+    expect(m('ssh web1 *', 'ssh web1 uptime')).toBe(true);
+    expect(m('ssh web1 *', 'ssh web2 uptime')).toBe(false);
+    expect(m('ssh web* *', 'ssh web2 uptime')).toBe(true);
+    expect(m('ssh web1 *', 'ssh -i k web1 uptime')).toBe(false);
+    expect(m('ssh -i k web1 *', 'ssh -i k web1 uptime')).toBe(true);
+    expect(m('ssh -i k web1 *', 'ssh -i j web1 uptime')).toBe(false);
+    expect(m('ssh --password p web1 *', 'ssh -i p web1 uptime')).toBe(false);
+    expect(m('scp-down db1:/var/backups/* ./b/*', 'scp-down db1:/var/backups/a ./b/a')).toBe(true);
+    expect(m('scp-down db1:/var/backups/* ./b/*', 'scp-down db2:/var/backups/a ./b/a')).toBe(false);
+  });
+  it('destination glob covers only the host part', () => {
+    expect(m('ssh web* *', 'ssh webroot@evil.host x')).toBe(false);
+    expect(m('ssh *.example.org uptime', 'ssh root@a.example.org uptime')).toBe(false);
+    expect(m('ssh root@*.example.org uptime', 'ssh root@a.example.org uptime')).toBe(true);
+    expect(m('ssh root@web1 *', 'ssh web1 x')).toBe(false);
+    expect(m('ssh web1 *', 'ssh root@web1 x')).toBe(false);
+    expect(m('ssh *@web1 *', 'ssh a@b@web1 x')).toBe(false);
+    expect(m(sshHostPattern('ssh root@web1 ls')!, 'ssh root@web1 df')).toBe(true);
+  });
+  it('other commands use plain glob', () => {
+    expect(m('psql *', 'psql -c x')).toBe(true);
+    expect(m('psql *', 'mysql -c x')).toBe(false);
   });
 });

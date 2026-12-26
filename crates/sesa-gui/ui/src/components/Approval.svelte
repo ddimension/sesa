@@ -17,11 +17,11 @@
   import PickPanel from './PickPanel.svelte';
   import { filterCandidates } from '../lib/itemKind';
   import { useConfirmQuestion, useConfirmReason, useConfirmation } from '../lib/itemPolicy';
-  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
+  import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
-  import { type PatternChoice, choiceAvailable, defaultChoice, exactIssue, exactNote, globMatch, patternSuggestions, resolvePattern } from '../lib/pattern';
-  import { approveLabel, scopeLabel } from '../lib/approveLabel';
+  import { type PatternChoice, choiceAvailable, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern } from '../lib/pattern';
+  import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
   import ClampText from './ClampText.svelte';
@@ -143,7 +143,12 @@
   let outputMode = $state<OutputMode>('masked');
   let patternChoice = $state<PatternChoice>('any');
   let customPattern = $state('');
-  let patternTouched = false;
+  let patternTouched = $state(false);
+  // the user picked the duration (an extension then no longer preselects the grant's own)
+  let durationTouched = false;
+  // the duration reset() chose for a new grant
+  let baseDuration = DEFAULT_DURATION;
+  let wasExtending = false;
   let repromptName = $state('');
   let confirmReveal = $state(false);
   // new grants made by this approval ask for a confirmation of every use
@@ -259,8 +264,10 @@
   // An extension replaces the grant's pattern (a grant has one pattern). "Keep" is only possible
   // when the current pattern already covers the command.
   const cmdText = $derived((capture?.command ?? req?.command ?? '').trim());
+  // ssh / scp strings are never served by an unbound grant: "any command" is not offered
+  const sshString = $derived(isSshCommandString(cmdText));
   const keepPattern = $derived(extendGrant?.command_pattern ?? null);
-  const keepAvailable = $derived(extending && extendGrant !== undefined && cmdText !== '' && (keepPattern === null || globMatch(keepPattern, cmdText)));
+  const keepAvailable = $derived(extending && extendGrant !== undefined && cmdText !== '' && (keepPattern === null ? !sshString : commandPatternMatch(keepPattern, cmdText)));
   const sentPattern = $derived(
     ssh ? (rememberingSsh ? sshPattern(sshLimit, ssh) : undefined) : resolvePattern(patternChoice, req?.command, customPattern, keepPattern),
   );
@@ -288,14 +295,38 @@
     untrack(() => reset(current));
   });
 
-  // extending a grant: keep its pattern when it covers the command, else the default (replaces it)
+  // A pattern must be chosen deliberately when "exactly" is unsafe and the approval is remembered
+  // (or replaces a grant's pattern, or ssh/scp where "any command" does not exist).
+  const needsPattern = $derived(
+    grantish && !ssh && cmdText !== '' && exactIssue(cmdText) !== null && !keepAvailable && (duration !== 'once' || extending || sshString),
+  );
+  // extending a grant: keep its pattern when it covers the command, else the default (replaces it);
+  // an unsafe "exactly" leaves the choice empty (custom, blocked) instead of silently widening to "any"
   $effect(() => {
     const ext = extending;
     const keep = keepAvailable;
+    const need = needsPattern;
     untrack(() => {
       if (patternTouched) return;
       if (ext && keep) patternChoice = 'keep';
-      else if (patternChoice === 'keep') patternChoice = defaultChoice(req?.command);
+      else if (need) patternChoice = 'custom';
+      else if (patternChoice === 'keep' || patternChoice === 'custom') patternChoice = defaultChoice(req?.command);
+    });
+  });
+
+  // extending a grant: its remaining lifetime class is preselected (the daemon replaces the expiry)
+  $effect(() => {
+    const g = extending ? extendGrant : undefined;
+    const offered = durationOptions.map((d) => d.value);
+    untrack(() => {
+      if (durationTouched) return;
+      if (g) {
+        wasExtending = true;
+        duration = extensionDuration(g, offered, Date.now());
+      } else if (wasExtending) {
+        wasExtending = false;
+        duration = baseDuration;
+      }
     });
   });
 
@@ -328,7 +359,10 @@
     trustRemote = false;
     const cmd = p?.kind.type === 'access' || p?.kind.type === 'pick_item' || p?.kind.type === 'multi' ? p.kind.command : null;
     const unsafeExact = !!p && p.kind.type !== 'capture_command' && !(p.kind.type === 'access' && p.kind.ssh) && exactIssue(cmd) !== null;
+    durationTouched = false;
+    wasExtending = false;
     duration = unsafeExact || p?.kind.type === 'capture_command' || (p?.caller.remote && p.caller.relay?.trust === 'shared' && !p.caller.oidc) ? 'once' : isHelper ? HELPER_DURATION : DEFAULT_DURATION;
+    baseDuration = duration;
     confirmUnlimited = false;
     outputMode = 'masked';
     patternChoice = p?.kind.type === 'capture_command' ? 'exact' : defaultChoice(cmd);
@@ -453,7 +487,7 @@
     if (renewing) return 'Approve (renew lease)';
     if (useConf) return 'Allow once';
     if (grantish) {
-      if (extending) return replacesPattern ? 'Approve (extend grant \u00b7 replaces pattern)' : 'Approve (extend grant)';
+      if (extending) return `Approve (extend grant \u00b7 ${duration === 'once' ? 'once' : `for ${durationPhrase(duration)}`}${replacesPattern ? ' \u00b7 replaces pattern' : ''})`;
       return approveLabel(duration, ssh ? null : scopeLabel(patternChoice, !!req?.command?.trim()));
     }
     if (capture) return approveLabel(duration, remembering ? scopeLabel(patternChoice, true) : null);
@@ -469,6 +503,7 @@
     if (grantish) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
       if (!ssh && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+      if (needsPattern && !patternTouched) out.push('pattern');
       if (!ssh && (!choiceAvailable(patternChoice, req?.command) || (patternChoice === 'keep' && !keepAvailable))) out.push('pattern');
     }
     if (capture) {
@@ -538,8 +573,8 @@
     const input = {
       request_id: current.id,
       approve: true,
-      // the agent keeps its interval unless the context (its current value) loaded or the user edited the field
-      renew_secs: ctx !== null || renewTouched ? (renewSecs ?? undefined) : undefined,
+      // the agent keeps its interval unless the user changed it (a value that is only the policy default is never sent)
+      renew_secs: renewTouched && renewSecs !== null && !(ctx?.renew_known && ctx.renew_secs === renewSecs) ? renewSecs : undefined,
       host: widenable && !shared && hostChoice === 'any' ? '*' : undefined,
       relay_trust: relayPairing ? relayTrust : undefined,
       remote_trust: relayShared && !relayPairing && trustRemote ? ('personal' as const) : undefined,
@@ -1119,7 +1154,7 @@
         {#if grantish}
           <div class="opt">
             <label for="dur">Duration</label>
-            <select id="dur" bind:value={duration}>
+            <select id="dur" bind:value={duration} onchange={() => (durationTouched = true)}>
               {#each durationOptions as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
             </select>
           </div>
@@ -1140,7 +1175,7 @@
           <div class="opt">
             <label for="pat">Allowed commands</label>
             <select id="pat" bind:value={patternChoice} onchange={() => (patternTouched = true)}>
-              <option value="any">Any command</option>
+              {#if !sshString}<option value="any">Any command</option>{/if}
               {#if keepAvailable}<option value="keep" title={keepPattern ?? 'any command'}>Keep current: {keepPattern ?? 'any command'}</option>{/if}
               {#if suggestions.exact}<option value="exact" title={suggestions.exact}>Exactly: {suggestions.exact}</option>{/if}
               {#if suggestions.host}<option value="host" title={suggestions.host}>This host ({suggestions.host})</option>{/if}
@@ -1153,7 +1188,7 @@
         {#if capture}
           <div class="opt">
             <label for="cdur">Approve</label>
-            <select id="cdur" bind:value={duration}>
+            <select id="cdur" bind:value={duration} onchange={() => (durationTouched = true)}>
               {#each durationOptions as d (d.value)}<option value={d.value}>{d.value === 'once' ? 'Once (this run only)' : `Remember for ${d.label.toLowerCase()}`}</option>{/each}
             </select>
           </div>
@@ -1185,7 +1220,10 @@
       {#if grantish}
         <label class="check"><input type="checkbox" bind:checked={confirmEachUse} /> Confirm every use of this grant <span class="muted">({extending ? 'switches it on; a grant that already asks keeps asking' : 'each use asks again'})</span></label>
       {/if}
-      {#if patNote}<p class="notice" role="note">{patNote}{duration === 'once' ? '' : ' It will not be limited to this command.'}</p>{/if}
+      {#if patNote}<p class="notice" role="note">{patNote}{needsPattern && !patternTouched ? ' Choose the allowed commands to continue.' : capture && remembering ? ' Choose a command pattern to remember it.' : ''}</p>{/if}
+      {#if extending && extendGrant}
+        <p class="notice forwarded" role="alert"><strong>Extending replaces the grant's duration{replacesPattern ? ' and pattern' : ''}:</strong> {extendGrant.once ? 'once' : extendGrant.expires_at ? `until ${ts(extendGrant.expires_at)}` : 'unlimited'} &rarr; {duration === 'once' ? 'once' : duration === 'unlimited' ? 'unlimited' : `${durationPhrase(duration)} from now`}</p>
+      {/if}
       {#if replacesPattern && extendGrant}
         <p class="notice forwarded" role="alert"><strong>Replaces the grant's pattern:</strong> <span class="mono">{extendGrant.command_pattern ?? 'any command'}</span> &rarr; <span class="mono">{sentPattern ?? 'any command'}</span></p>
       {/if}

@@ -61,6 +61,69 @@ pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<(
     Ok(())
 }
 
+/// Lexically normalises `p` (removes `.` and resolves `..`), without touching the file system.
+fn lexical(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Where a write to `path` goes when a symlink at `path` may only be followed to a target inside
+/// one of `roots` (compared after resolving the roots; a dangling target is normalised
+/// lexically). A plain file or a missing path is its own target. A link that leaves the roots is
+/// refused with the resolved path in the message.
+pub fn resolve_link_within(
+    path: &std::path::Path,
+    roots: &[&std::path::Path],
+) -> std::io::Result<std::path::PathBuf> {
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link {
+        return Ok(path.to_path_buf());
+    }
+    let target = lexical(&resolve_link(path));
+    let inside = roots.iter().any(|r| {
+        let r = std::fs::canonicalize(r).unwrap_or_else(|_| lexical(r));
+        target.starts_with(&r)
+    });
+    if inside {
+        Ok(target)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is a symlink to {}, which is outside {}; not writing through it",
+                path.display(),
+                target.display(),
+                roots
+                    .iter()
+                    .map(|r| r.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ),
+        ))
+    }
+}
+
+/// [`write_shared`] that follows a symlink at `path` only when its target stays inside `roots`
+/// (see [`resolve_link_within`]).
+pub fn write_shared_within(
+    path: &std::path::Path,
+    data: &[u8],
+    roots: &[&std::path::Path],
+) -> std::io::Result<()> {
+    let target = resolve_link_within(path, roots)?;
+    write_shared(&target, data)
+}
+
 /// Like [`write_keep_mode`] for non-secret files (`CLAUDE.md`, `settings.json`): a new file
 /// gets 0666 minus the umask (usually 0644) instead of 0600. A symlink at `path` is written
 /// through.
@@ -125,6 +188,37 @@ mod tests {
             std::fs::read_to_string(t.path().join("created")).unwrap(),
             "x"
         );
+    }
+
+    #[test]
+    fn links_leaving_the_roots_are_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("proj");
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // inside: followed
+        std::fs::write(root.join("AGENTS.md"), "old").unwrap();
+        std::os::unix::fs::symlink(root.join("AGENTS.md"), root.join("CLAUDE.md")).unwrap();
+        write_shared_within(&root.join("CLAUDE.md"), b"in", &[&root]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "in"
+        );
+        // outside (existing and dangling, also through `..`): refused, nothing created
+        std::fs::write(outside.join("victim"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.join("victim"), root.join("a.md")).unwrap();
+        std::os::unix::fs::symlink(outside.join("new/created"), root.join("b.md")).unwrap();
+        std::os::unix::fs::symlink("sub/../../outside/c", root.join("c.md")).unwrap();
+        for n in ["a.md", "b.md", "c.md"] {
+            let e = write_shared_within(&root.join(n), b"x", &[&root]).unwrap_err();
+            assert!(e.to_string().contains("outside"), "{e}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(outside.join("victim")).unwrap(),
+            "keep"
+        );
+        assert!(!outside.join("new").exists() && !outside.join("c").exists());
     }
 
     #[test]

@@ -146,6 +146,91 @@ export function globMatch(pattern: string, text: string): boolean {
         .map((ch) => (ch === '*' ? '[\\s\\S]*' : ch === '?' ? '[\\s\\S]' : ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')))
         .join('') +
       '$',
+    'u',
   );
   return re.test(text);
+}
+
+/** True for ssh/scp approval strings (`ssh `, `scp-up `, `scp-down `); mirror of `is_ssh_command_string`. */
+export function isSshCommandString(command: string | null | undefined): boolean {
+  const c = command ?? '';
+  return c.startsWith('ssh ') || c.startsWith('scp-up ') || c.startsWith('scp-down ');
+}
+
+interface SshParts {
+  verb: string;
+  markers: [string, string][];
+  dest: string;
+  rest: string;
+  scp: boolean;
+}
+
+function splitOnce(s: string, sep: string): [string, string] | undefined {
+  const i = s.indexOf(sep);
+  return i < 0 ? undefined : [s.slice(0, i), s.slice(i + sep.length)];
+}
+
+/** Mirror of `parse_ssh_parts` in sesa-core. */
+function parseSshParts(s: string): SshParts | undefined {
+  const vr = splitOnce(s, ' ');
+  if (!vr) return undefined;
+  const verb = vr[0];
+  let rest = vr[1];
+  if (verb !== 'ssh' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
+  const scp = verb !== 'ssh';
+  const markers: [string, string][] = [];
+  for (;;) {
+    const tr = splitOnce(rest, ' ');
+    const tok = tr ? tr[0] : rest;
+    const after = tr ? tr[1] : '';
+    if (tok === '-i' || tok === '--password' || tok === '-p') {
+      const vv = splitOnce(after, ' ');
+      if (!vv) return undefined;
+      markers.push([tok, vv[0]]);
+      rest = vv[1];
+      continue;
+    }
+    if (scp) {
+      const dc = splitOnce(tok, ':');
+      if (!dc) return undefined;
+      const dest = dc[0];
+      return { verb, markers, dest, rest: rest.slice(dest.length + 1), scp };
+    }
+    return { verb, markers, dest: tok, rest: after, scp };
+  }
+}
+
+function destinationMatch(pattern: string, dest: string): boolean {
+  const split = (s: string): [string | null, string] => {
+    const i = s.lastIndexOf('@');
+    return i < 0 ? [null, s] : [s.slice(0, i), s.slice(i + 1)];
+  };
+  const [pu, ph] = split(pattern);
+  const [cu, ch] = split(dest);
+  let userOk: boolean;
+  if (pu === null && cu === null) userOk = true;
+  else if (pu !== null && cu !== null) userOk = !cu.includes('@') && globMatch(pu, cu);
+  else userOk = false;
+  return userOk && ch !== '' && globMatch(ph, ch);
+}
+
+/**
+ * Command pattern match as the daemon does it (mirror of `command_pattern_match` in sesa-core):
+ * ssh/scp approval strings are matched token-aware, everything else is a plain glob.
+ */
+export function commandPatternMatch(pattern: string, command: string): boolean {
+  if (!isSshCommandString(command)) return globMatch(pattern, command);
+  if (pattern === 'ssh *' && command.startsWith('ssh ')) return true;
+  if (pattern === 'scp-up *' && command.startsWith('scp-up ')) return true;
+  if (pattern === 'scp-down *' && command.startsWith('scp-down ')) return true;
+  const pp = parseSshParts(pattern);
+  const cp = parseSshParts(command);
+  if (!pp || !cp) return false;
+  if (pp.verb !== cp.verb || pp.scp !== cp.scp || pp.markers.length !== cp.markers.length) return false;
+  for (let i = 0; i < pp.markers.length; i++) {
+    if (pp.markers[i][0] !== cp.markers[i][0] || !globMatch(pp.markers[i][1], cp.markers[i][1])) return false;
+  }
+  if (cp.dest === '' || !destinationMatch(pp.dest, cp.dest)) return false;
+  if (pp.rest === '') return cp.rest === '';
+  return globMatch(pp.rest, cp.rest);
 }

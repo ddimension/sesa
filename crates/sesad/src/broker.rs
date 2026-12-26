@@ -1869,6 +1869,30 @@ impl Inner {
                 "the command contains wildcard characters; give an explicit command pattern",
             ));
         }
+        // A grant-making approval of a command: the pattern must cover the command itself (else the
+        // approved request would not be served), and an ssh/scp string needs a host or command
+        // pattern, because an unbound grant never serves such a string (ADR 0038), not even once.
+        if ctx.ssh.is_none()
+            && ctx.verify.is_none()
+            && !matches!(
+                why,
+                ApprovalReason::ConfirmUse | ApprovalReason::LeaseExpired
+            )
+            && let Some(cmd) = ctx.req.command.as_deref().map(str::trim)
+            && !cmd.is_empty()
+        {
+            match &command_pattern {
+                Some(p) if !sesa_core::model::command_pattern_match(p, cmd) => {
+                    return Err(bad(
+                        "the command pattern does not cover the requested command",
+                    ));
+                }
+                None if sesa_core::model::is_ssh_command_string(cmd) => {
+                    return Err(bad("an ssh approval needs a host or command pattern"));
+                }
+                _ => {}
+            }
+        }
         if why == ApprovalReason::ConfirmUse {
             // A light confirmation of one use (I1): no grant is created or changed, no lease
             // is renewed, no duration applies. The request is re-evaluated when it is served.

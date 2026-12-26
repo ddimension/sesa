@@ -280,13 +280,45 @@ pub struct PtySignals {
 }
 
 impl PtySignals {
-    /// Registers the handlers (must run inside a tokio runtime).
+    /// Registers the handlers (must run inside a tokio runtime). A signal that was ignored
+    /// (`SIG_IGN`, e.g. `nohup`) when we started stays ignored: tokio's handler would override
+    /// that, so the disposition is restored right after the registration and the listener of
+    /// that signal never fires.
     pub fn install() -> io::Result<Self> {
-        Ok(Self {
+        let ignored = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(signal_ignored);
+        let s = Self {
             int: signal(SignalKind::interrupt())?,
             term: signal(SignalKind::terminate())?,
             hup: signal(SignalKind::hangup())?,
-        })
+        };
+        for (sig, ign) in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
+            .into_iter()
+            .zip(ignored)
+        {
+            if ign {
+                keep_ignored(sig);
+            }
+        }
+        Ok(s)
+    }
+}
+
+/// True if the current disposition of `sig` is `SIG_IGN`.
+pub fn signal_ignored(sig: i32) -> bool {
+    // SAFETY: sigaction with a null new action only reads the current disposition into a
+    // zero-initialised struct.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &raw mut old) == 0
+            && old.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+/// Sets the disposition of `sig` back to `SIG_IGN`.
+pub fn keep_ignored(sig: i32) {
+    // SAFETY: SIG_IGN is a valid disposition for these signals.
+    unsafe {
+        libc::signal(sig, libc::SIG_IGN);
     }
 }
 

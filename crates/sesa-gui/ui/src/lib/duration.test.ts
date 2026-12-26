@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DURATIONS, HELPER_DURATION, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from './duration';
+import { DURATIONS, extensionDuration, HELPER_DURATION, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from './duration';
 
 describe('durations', () => {
   it('offers the documented choices, unlimited last', () => {
@@ -25,5 +25,22 @@ describe('durations', () => {
     expect(formatSecs(5400)).toBe('90m');
     expect(formatSecs(90)).toBe('90s');
     expect(formatSecs(86400)).toBe('1d');
+  });
+});
+
+describe('extensionDuration (extending a grant keeps its lifetime class)', () => {
+  const all = DURATIONS.map((d) => d.value);
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  const at = (s: number) => new Date(now + s * 1000).toISOString();
+  it('keeps once and unlimited', () => {
+    expect(extensionDuration({ once: true, expires_at: null }, all, now)).toBe('once');
+    expect(extensionDuration({ once: false, expires_at: null }, all, now)).toBe('unlimited');
+    expect(extensionDuration({ once: false, expires_at: null }, all.filter((v) => v !== 'unlimited'), now)).toBe('30d');
+  });
+  it('picks the smallest offered duration covering the remaining time', () => {
+    expect(extensionDuration({ once: false, expires_at: at(600) }, all, now)).toBe('15m');
+    expect(extensionDuration({ once: false, expires_at: at(3 * 86400) }, all, now)).toBe('7d');
+    expect(extensionDuration({ once: false, expires_at: at(3 * 86400) }, ['once', '1h', '1d'], now)).toBe('1d');
+    expect(extensionDuration({ once: false, expires_at: at(-5) }, all, now)).toBe('15m');
   });
 });

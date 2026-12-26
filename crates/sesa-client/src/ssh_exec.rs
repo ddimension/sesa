@@ -51,6 +51,8 @@ pub struct Destination {
     /// `ssh -G` reports a `ProxyCommand` or `ProxyJump`: the password prompts of the jump host
     /// cannot be told apart from the destination's.
     pub proxy: bool,
+    /// `ssh -G` reports a `KnownHostsCommand` other than `none`.
+    pub known_hosts_command: bool,
 }
 
 /// How `ssh` authenticates.
@@ -224,8 +226,18 @@ pub fn host_key_alias(hostname: &str, port: u16) -> String {
 /// check against the managed known_hosts file (inserted right after the program words):
 /// `HostKeyAlias` (the resolved destination the inventory stores the keys under; a user's own
 /// alias would look up other entries) and, since OpenSSH 8.5, `KnownHostsCommand=none` (a
-/// configured command could vouch for a key of its own).
-pub fn harden_prefix(prefix: &mut Vec<String>, alias: Option<&str>, version: Option<(u32, u32)>) {
+/// configured command could vouch for a key of its own). When the OpenSSH version cannot be
+/// detected, the option is not passed blindly; a configured `KnownHostsCommand`
+/// (`known_hosts_command`, from `ssh -G`) then fails closed with an error.
+pub fn harden_prefix(
+    prefix: &mut Vec<String>,
+    alias: Option<&str>,
+    version: Option<(u32, u32)>,
+    known_hosts_command: bool,
+) -> Result<(), String> {
+    if version.is_none() && known_hosts_command {
+        return Err("your ssh configuration sets a KnownHostsCommand, and the OpenSSH version could not be detected, so sesa cannot switch it off for the managed host key check. Remove the KnownHostsCommand for this host or make `ssh -V` work.".to_owned());
+    }
     let mut opts: Vec<String> = Vec::new();
     if let Some(a) = alias
         && !a.is_empty()
@@ -248,6 +260,7 @@ pub fn harden_prefix(prefix: &mut Vec<String>, alias: Option<&str>, version: Opt
         ins.push(o);
     }
     prefix.splice(at..at, ins);
+    Ok(())
 }
 
 fn build_args(
@@ -578,6 +591,7 @@ pub fn parse_ssh_g(out: &str) -> Destination {
             "port" if d.port.is_none() => d.port = v.parse().ok(),
             "proxycommand" | "proxyjump" if !v.eq_ignore_ascii_case("none") => d.proxy = true,
             "user" if d.user.is_none() => d.user = Some(v.to_owned()),
+            "knownhostscommand" if !v.eq_ignore_ascii_case("none") => d.known_hosts_command = true,
             _ => {}
         }
     }
@@ -653,19 +667,19 @@ fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
     if depth > 3 {
         return None;
     }
+    // `2>&1` / `<&3` are redirections, not command separators
+    let s = s.replace(">&", ">").replace("<&", "<");
     for seg in s.split(|c: char| ";|&()\n`".contains(c)) {
-        let words: Vec<String> = seg
-            .split_whitespace()
-            .map(|w| w.trim_matches(['\'', '"', '{', '}']).to_owned())
-            .filter(|w| !w.is_empty())
-            .collect();
+        let raw: Vec<String> = seg.split_whitespace().map(str::to_owned).collect();
+        let words = normalize_words(&raw);
         if let Some(p) = scan_words(&words, depth) {
             return Some(p);
         }
-        // `sh -c '...'` and friends: look into words that hold a whole command line.
+        // `sh -c '...'`, `su -c '...'` and friends: look into words that hold a whole command
+        // line.
         if let Some(i) = words
             .iter()
-            .position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic"))
+            .position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic" | "--command"))
             && i > 0
         {
             let rest = seg
@@ -681,7 +695,73 @@ fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
     None
 }
 
-fn scan_words(words: &[String], _depth: u8) -> Option<&'static str> {
+/// Prepares the words of one command segment for the comparison: backslashes and quotes inside
+/// a word are removed (`\ssh`, `s''sh`, `s"s"h`), redirections are dropped (`>/tmp/o`, `2>&1`,
+/// `< x`, and the target word of a lone `>`), a word is cut at `<` / `>` (`ssh</dev/null`),
+/// empty words vanish.
+fn normalize_words(words: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip_target = false;
+    for w in words {
+        if skip_target {
+            skip_target = false;
+            continue;
+        }
+        let (head, redirect) = match w.find(['<', '>']) {
+            Some(i) => (&w[..i], Some(&w[i..])),
+            None => (w.as_str(), None),
+        };
+        let clean: String = head
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '\'' | '"'))
+            .collect();
+        let clean = clean.trim_matches(['{', '}']).to_owned();
+        if let Some(r) = redirect {
+            // a lone operator (`>`, `2>`, `<`, `>>`) takes the next word as its target
+            skip_target = r.trim_start_matches(['<', '>', '&']).is_empty();
+            // `2>file`: the file descriptor is not a command word
+            if clean.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+        }
+        if !clean.is_empty() {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+/// Options of a wrapper that take the next word as their argument.
+fn wrapper_option_takes_arg(wrapper: &str, option: &str) -> bool {
+    match wrapper {
+        "sudo" | "doas" => matches!(
+            option,
+            "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-D" | "-U"
+        ),
+        "env" => matches!(option, "-u" | "-C" | "-S"),
+        "nice" | "watch" => option == "-n",
+        "ionice" => matches!(option, "-c" | "-n" | "-p" | "-t"),
+        "stdbuf" => matches!(option, "-i" | "-o" | "-e"),
+        "time" => matches!(option, "-f" | "-o"),
+        "exec" => option == "-a",
+        "xargs" => matches!(
+            option,
+            "-n" | "-I" | "-L" | "-P" | "-s" | "-d" | "-E" | "-a"
+        ),
+        "strace" => matches!(
+            option,
+            "-e" | "-o" | "-p" | "-s" | "-u" | "-E" | "-P" | "-a" | "-b" | "-O" | "-S"
+        ),
+        "flock" => matches!(option, "-w" | "-E" | "--timeout" | "--conflict-exit-code"),
+        "torsocks" => matches!(option, "-a" | "-p" | "-u" | "-P" | "-d"),
+        "proxychains" | "proxychains4" => option == "-f",
+        _ => false,
+    }
+}
+
+fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
+    let words = normalize_words(words);
+    let words = words.as_slice();
     let mut i = 0;
     while let Some(w) = words.get(i) {
         let base = w.rsplit('/').next().unwrap_or(w);
@@ -699,33 +779,44 @@ fn scan_words(words: &[String], _depth: u8) -> Option<&'static str> {
                 continue;
             }
             "exec" | "command" | "builtin" | "nohup" | "env" | "sudo" | "doas" | "nice"
-            | "time" | "stdbuf" | "eval" | "xargs" | "watch" | "setsid" | "ionice" => {
-                // A wrapper runs the program of one of its later words: look at all of them,
-                // whatever options with arguments come first (`sudo -u root ssh`, `xargs -n 1
-                // ssh`).
-                if let Some(p) = words[i + 1..].iter().find_map(|x| {
-                    let b = x.rsplit('/').next().unwrap_or(x);
-                    REFUSED.iter().copied().find(|p| *p == b)
-                }) {
-                    return Some(p);
+            | "time" | "stdbuf" | "eval" | "xargs" | "watch" | "setsid" | "ionice" | "strace"
+            | "flock" | "chroot" | "torsocks" | "proxychains" | "proxychains4" => {
+                if base == "eval" {
+                    // `eval` parses its arguments as a command line.
+                    return scan_string(&words[i + 1..].join(" "), depth + 1);
                 }
                 i += 1;
-                // options of the wrapper (with their arguments)
-                while let Some(o) = words.get(i).filter(|x| x.starts_with('-')) {
-                    let takes_arg = match base {
-                        "sudo" | "doas" => matches!(
-                            o.as_str(),
-                            "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-D" | "-U"
-                        ),
-                        "env" => matches!(o.as_str(), "-u" | "-C" | "-S"),
-                        "nice" | "watch" => o == "-n",
-                        "xargs" => matches!(
-                            o.as_str(),
-                            "-n" | "-I" | "-L" | "-P" | "-s" | "-d" | "-E" | "-a"
-                        ),
-                        _ => false,
+                // Options of the wrapper (with their arguments); then the wrapped command is
+                // the next word and is looked at on its own (nested wrappers recurse through
+                // this loop). Later arguments are the wrapped command's business: `sudo
+                // systemctl restart ssh` is not an ssh call.
+                while let Some(o) = words.get(i).filter(|x| x.starts_with('-') && x.len() > 1) {
+                    // `command -v` / `-V` only look a name up
+                    if base == "command" && (o.contains('v') || o.contains('V')) {
+                        return None;
+                    }
+                    if base == "env"
+                        && o == "-S"
+                        && let Some(s) = words.get(i + 1)
+                        && let Some(p) = scan_string(s, depth + 1)
+                    {
+                        return Some(p);
+                    }
+                    i += if wrapper_option_takes_arg(base, o) {
+                        2
+                    } else {
+                        1
                     };
-                    i += if takes_arg { 2 } else { 1 };
+                }
+                match base {
+                    // `flock FILE cmd` and `flock FILE -c 'cmd'`; `chroot ROOT cmd`
+                    "flock" | "chroot" => {
+                        i += 1;
+                        if words.get(i).is_some_and(|x| x == "-c" || x == "--command") {
+                            return words.get(i + 1).and_then(|s| scan_string(s, depth + 1));
+                        }
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -1108,7 +1199,13 @@ async fn run_announced(
             {
                 let mut p = build_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
                     .map_err(ExecError::Usage)?;
-                harden_prefix(&mut p, alias.as_deref(), ssh_version);
+                harden_prefix(
+                    &mut p,
+                    alias.as_deref(),
+                    ssh_version,
+                    dest.known_hosts_command,
+                )
+                .map_err(ExecError::Usage)?;
                 p
             },
             command.clone(),
@@ -1124,7 +1221,13 @@ async fn run_announced(
             let mut prefix =
                 build_scp_prefix(&target, &identity, agent.known_hosts.as_deref(), &auth)
                     .map_err(ExecError::Usage)?;
-            harden_prefix(&mut prefix, alias.as_deref(), ssh_version);
+            harden_prefix(
+                &mut prefix,
+                alias.as_deref(),
+                ssh_version,
+                dest.known_hosts_command,
+            )
+            .map_err(ExecError::Usage)?;
             if *recursive {
                 prefix.push("-r".into());
             }
@@ -1308,6 +1411,9 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         &PasswordAuth::None,
     )
     .map_err(ExecError::Usage)?;
+    let probe_dest = resolve_destination(&target)
+        .await
+        .map_err(ExecError::Usage)?;
     harden_prefix(
         &mut prefix,
         agent
@@ -1316,7 +1422,9 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
             .map(|_| host_key_alias(&t.hostname, t.port))
             .as_deref(),
         local_ssh_version().await,
-    );
+        probe_dest.known_hosts_command,
+    )
+    .map_err(ExecError::Usage)?;
     let (output, error) = probe_output(&prefix, &[]).await;
     client
         .host_probe_facts(agent.id.clone(), output, error)
@@ -1867,7 +1975,7 @@ mod tests {
         let kh = PathBuf::from("/run/kh-1");
         let mut a =
             build_prefix(&t, &Identity::LocalAgent, Some(&kh), &PasswordAuth::None).unwrap();
-        harden_prefix(&mut a, Some("web1.example.org"), Some((9, 6)));
+        harden_prefix(&mut a, Some("web1.example.org"), Some((9, 6)), true).unwrap();
         let joined = a.join(" ");
         assert!(joined.contains("-o HostKeyAlias=web1.example.org"));
         assert!(joined.contains("-o KnownHostsCommand=none"));
@@ -1884,14 +1992,27 @@ mod tests {
             "--".to_owned(),
             "h".to_owned(),
         ];
-        harden_prefix(&mut b, None, Some((8, 4)));
+        harden_prefix(&mut b, None, Some((8, 4)), false).unwrap();
         assert_eq!(b, ["ssh", "-T", "--", "h"]);
         // an alias that could be an option or a list is never passed
         for bad in ["-oProxyCommand=x", "a b", "a,b", ""] {
             let mut c = vec!["ssh".to_owned(), "--".to_owned()];
-            harden_prefix(&mut c, Some(bad), None);
+            harden_prefix(&mut c, Some(bad), None, false).unwrap();
             assert_eq!(c, ["ssh", "--"], "{bad:?}");
         }
+    }
+
+    #[test]
+    fn unknown_version_with_a_known_hosts_command_fails_closed() {
+        let mut a = vec!["ssh".to_owned(), "--".to_owned(), "h".to_owned()];
+        let e = harden_prefix(&mut a, None, None, true).unwrap_err();
+        assert!(e.contains("KnownHostsCommand"), "{e}");
+        assert_eq!(a, ["ssh", "--", "h"]);
+        assert!(harden_prefix(&mut a, None, None, false).is_ok());
+        assert!(harden_prefix(&mut a, None, Some((9, 6)), true).is_ok());
+        assert!(parse_ssh_g("hostname h\nknownhostscommand /bin/x %f\n").known_hosts_command);
+        assert!(!parse_ssh_g("hostname h\nknownhostscommand none\n").known_hosts_command);
+        assert!(!parse_ssh_g("hostname h\n").known_hosts_command);
     }
 
     #[test]
@@ -1933,6 +2054,71 @@ mod tests {
             "sudo ls",
         ] {
             assert_eq!(sh(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn harmless_commands_after_wrappers_are_not_refused() {
+        let sh = |c: &str| refused_program(&ExecCommand::Shell(c.into()));
+        for c in [
+            "sudo systemctl restart ssh",
+            "sudo journalctl -u ssh",
+            "sudo apt install sshpass",
+            "command -v ssh",
+            "command -V scp",
+            "sudo ufw allow ssh",
+            "sudo ls -l /usr/bin/scp",
+            "xargs grep ssh",
+            "time grep ssh f",
+            "nice -n 5 grep ssh f",
+            "env A=b grep ssh f",
+            "timeout 5 grep ssh f",
+            "strace -e trace=network ls ssh",
+            "echo ssh > /tmp/o",
+        ] {
+            assert_eq!(sh(c), None, "{c}");
+        }
+        assert_eq!(
+            refused_program(&ExecCommand::Argv(
+                ["sudo", "systemctl", "restart", "ssh"]
+                    .map(String::from)
+                    .to_vec()
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn spelling_variants_and_more_wrappers_are_refused() {
+        let sh = |c: &str| refused_program(&ExecCommand::Shell(c.into()));
+        for (c, p) in [
+            ("\\ssh web1", "ssh"),
+            ("s''sh web1", "ssh"),
+            ("s\"s\"h web1", "ssh"),
+            (">/tmp/o ssh web1", "ssh"),
+            ("2>&1 ssh web1", "ssh"),
+            ("2>/dev/null ssh web1", "ssh"),
+            ("> /tmp/o ssh web1", "ssh"),
+            ("<x scp a b:c", "scp"),
+            ("ssh</dev/null web1", "ssh"),
+            ("sudo -u root ssh web1", "ssh"),
+            ("sudo env A=b nice -n 3 ssh web1", "ssh"),
+            ("xargs -n 1 ssh", "ssh"),
+            ("eval \"echo x; ssh web1\"", "ssh"),
+            ("eval ssh web1", "ssh"),
+            ("strace -f -o /tmp/t ssh web1", "ssh"),
+            ("flock /tmp/l ssh web1", "ssh"),
+            ("flock -w 5 /tmp/l -c 'ssh web1'", "ssh"),
+            ("chroot /srv scp a b:c", "scp"),
+            ("torsocks ssh web1", "ssh"),
+            ("proxychains ssh web1", "ssh"),
+            ("proxychains4 -f /etc/p.conf ssh web1", "ssh"),
+            ("su -c 'ssh web1' root", "ssh"),
+            ("command -p ssh web1", "ssh"),
+            ("env -S 'ssh web1'", "ssh"),
+            ("time -p ssh web1", "ssh"),
+        ] {
+            assert_eq!(sh(c), Some(p), "{c}");
         }
     }
 

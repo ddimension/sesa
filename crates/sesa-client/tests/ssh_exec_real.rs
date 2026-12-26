@@ -151,7 +151,14 @@ async fn approve_next(
     let mut d = DecideParams::deny(pending.id);
     d.approve = true;
     d.duration = duration;
-    d.command_pattern = pattern.map(str::to_owned);
+    // an unbound grant never serves an ssh/scp string: default to "this host"
+    let host_pattern = match &pending.kind {
+        PendingKind::Access {
+            command: Some(c), ..
+        } => sesa_core::model::ssh_host_pattern(c),
+        _ => None,
+    };
+    d.command_pattern = pattern.map(str::to_owned).or(host_pattern);
     approver.decide(d).await.unwrap();
     *pending
 }

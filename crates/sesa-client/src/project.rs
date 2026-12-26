@@ -163,7 +163,8 @@ pub fn main_worktree(root: &Path) -> Option<PathBuf> {
         return None;
     }
     let back = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
-    let back = std::fs::canonicalize(back.trim()).ok()?;
+    // the back-pointer may be relative (to the git dir), never to our working directory
+    let back = std::fs::canonicalize(gitdir.join(back.trim())).ok()?;
     if back != std::fs::canonicalize(&dot_git).ok()? {
         return None;
     }
@@ -667,6 +668,28 @@ mod tests {
         std::fs::write(
             main.join(".git/worktrees/real/gitdir"),
             format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
+        assert_eq!(main_worktree(&wt), Some(main));
+    }
+
+    /// A relative `gitdir` back-pointer is relative to the git dir, not to the working directory.
+    #[test]
+    fn relative_back_pointer_is_resolved_against_the_git_dir() {
+        let t = dirs();
+        let main = std::fs::canonicalize(t.path()).unwrap().join("repo");
+        std::fs::create_dir_all(main.join(".git/worktrees/w")).unwrap();
+        let wt = main.join(".claude/worktrees/w");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/w").display()),
+        )
+        .unwrap();
+        std::fs::write(main.join(".git/worktrees/w/commondir"), "../..\n").unwrap();
+        std::fs::write(
+            main.join(".git/worktrees/w/gitdir"),
+            "../../../.claude/worktrees/w/.git\n",
         )
         .unwrap();
         assert_eq!(main_worktree(&wt), Some(main));

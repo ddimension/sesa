@@ -56,6 +56,138 @@ pub struct State {
     /// (ADR 0031): proposed from the container (compose service, else devcontainer folder, else
     /// image), `[i]` changes it.
     pub container: Option<sesa_core::container::ContainerBinding>,
+    /// What the approver changed by hand (so automatic follow-ups never overwrite it).
+    pub edits: Edits,
+}
+
+/// Bookkeeping of the approver's own choices.
+#[derive(Clone, Default)]
+pub struct Edits {
+    /// The agent's own renew interval when it is known; an unchanged value is not sent.
+    pub renew_orig: Option<u64>,
+    /// The command pattern was set with `[c]`.
+    pub pattern_set: bool,
+    /// The duration was set with `[t]`.
+    pub duration_set: bool,
+    /// Pattern / duration before an extension was selected (restored when going back to "new").
+    pub pre_extend: Option<(Option<String>, GrantDuration)>,
+}
+
+/// The duration an extension preselects (the daemon replaces the expiry, it cannot keep it):
+/// the smallest offered duration that covers the grant's remaining lifetime; `once` stays
+/// `once`, unlimited stays unlimited (mirror of `extensionDuration` in the GUI).
+pub fn extension_duration(g: &GrantHandle, now: chrono::DateTime<chrono::Utc>) -> GrantDuration {
+    if g.once {
+        return GrantDuration::Once;
+    }
+    let Some(exp) = g.expires_at else {
+        return GrantDuration::Unlimited;
+    };
+    let left = (exp - now).num_seconds().max(0).cast_unsigned();
+    for secs in [900, 3600, 8 * 3600, 86400, 7 * 86400, 30 * 86400] {
+        if secs >= left {
+            return GrantDuration::For(secs);
+        }
+    }
+    GrantDuration::For(30 * 86400)
+}
+
+/// Selects the grant to extend (`None` = a new grant) and applies the follow-ups that were not
+/// set by hand: the grant's own duration class, and its pattern when that covers the command;
+/// going back to "new" restores what was there before. A pattern set with `[c]` stays.
+pub fn apply_extend(
+    st: &mut State,
+    existing: &[GrantHandle],
+    command: Option<&str>,
+    new: Option<GrantId>,
+) {
+    let grant = new.and_then(|id| existing.iter().find(|g| g.grant_id == id));
+    if st.extend.is_none() && grant.is_some() && st.edits.pre_extend.is_none() {
+        st.edits.pre_extend = Some((st.command_pattern.clone(), st.duration));
+    }
+    st.extend = grant.map(|g| g.grant_id);
+    match grant {
+        Some(g) => {
+            if !st.edits.duration_set {
+                st.duration = extension_duration(g, chrono::Utc::now());
+            }
+            if !st.edits.pattern_set {
+                let before = st.edits.pre_extend.as_ref().and_then(|(p, _)| p.clone());
+                st.command_pattern = if keep_covers(g.command_pattern.as_deref(), command) {
+                    g.command_pattern.clone()
+                } else {
+                    before
+                };
+            }
+        }
+        None => {
+            if let Some((pat, dur)) = st.edits.pre_extend.take() {
+                if !st.edits.pattern_set {
+                    st.command_pattern = pat;
+                }
+                if !st.edits.duration_set {
+                    st.duration = dur;
+                }
+            }
+        }
+    }
+}
+
+/// "Keep the grant's pattern" is possible: it covers the command (an unbound grant only for
+/// commands that are not ssh/scp strings, which an unbound grant never serves).
+fn keep_covers(pattern: Option<&str>, command: Option<&str>) -> bool {
+    let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    match pattern {
+        Some(pat) => sesa_core::model::command_pattern_match(pat, cmd),
+        None => !sesa_core::model::is_ssh_command_string(cmd),
+    }
+}
+
+/// Why `[a]` is refused: an unsafe "exactly" (wildcards, several lines, too long) or an ssh/scp
+/// string needs a pattern chosen with `[c]` as soon as the approval is remembered (or replaces
+/// a grant's pattern); otherwise the default would silently become "any command".
+fn pattern_needed(p: &PendingApproval, st: &State, existing: &[GrantHandle]) -> bool {
+    let Some(cmd) = (match &p.kind {
+        PendingKind::Access {
+            command: Some(c),
+            ssh: None,
+            why,
+            ..
+        } if !matches!(
+            why,
+            ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse
+        ) =>
+        {
+            Some(c.trim())
+        }
+        PendingKind::PickItem {
+            command: Some(c), ..
+        }
+        | PendingKind::Multi {
+            command: Some(c), ..
+        } => Some(c.trim()),
+        _ => None,
+    }) else {
+        return false;
+    };
+    if cmd.is_empty() || st.edits.pattern_set {
+        return false;
+    }
+    let ssh_string = sesa_core::model::is_ssh_command_string(cmd);
+    if exact_issue(cmd).is_none() && !(ssh_string && st.command_pattern.is_none()) {
+        return false;
+    }
+    if let Some(g) = st
+        .extend
+        .and_then(|id| existing.iter().find(|g| g.grant_id == id))
+        && keep_covers(g.command_pattern.as_deref(), Some(cmd))
+        && st.command_pattern == g.command_pattern
+    {
+        return false;
+    }
+    st.duration != GrantDuration::Once || st.extend.is_some() || ssh_string
 }
 
 /// Grant limit of a request through a shared relay (`None` = no limit). A workload (CI job
@@ -705,6 +837,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 match st.extend {
                     Some(id) => {
                         o.push_str(&format!("Will:      EXTEND grant {id}\n"));
+                        o.push_str(&format!(
+                            "Duration:  REPLACES the grant's duration with: {}\n",
+                            st.duration
+                        ));
                         if let Some(old) = existing_grants.iter().find(|g| g.grant_id == id)
                             && old.command_pattern != st.command_pattern
                         {
@@ -758,10 +894,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     .and_then(|id| existing_grants.iter().find(|g| g.grant_id == id))
                 {
                     Some(old) if old.command_pattern != st.command_pattern => {
-                        "approve (extend grant, replaces pattern)"
+                        format!("approve (extend grant, {}, replaces pattern)", st.duration)
                     }
-                    Some(_) => "approve (extend grant)",
-                    None => "approve",
+                    Some(_) => format!("approve (extend grant, {})", st.duration),
+                    None => "approve".to_owned(),
                 };
                 o.push_str(&format!("\n[a] {approve_label}   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern{extend_key}   [r] renew interval   [q] quit\n"));
             }
@@ -1456,35 +1592,58 @@ fn default_command_pattern(p: &PendingApproval) -> Option<String> {
             .as_deref()
             .map(str::trim)
             .filter(|c| !c.is_empty() && exact_issue(c).is_none())
-            .map(str::to_owned),
+            .map(|c| sesa_core::model::ssh_host_pattern(c).unwrap_or_else(|| c.to_owned())),
         _ => None,
     }
 }
 
 fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Res<Option<String>> {
-    let mut items = vec![first.to_owned()];
+    // An unbound grant never serves ssh/scp strings: "any command" is not offered for them.
+    let no_any = command.is_some_and(|c| sesa_core::model::is_ssh_command_string(c.trim()));
+    let mut items = if no_any {
+        vec![]
+    } else {
+        vec![first.to_owned()]
+    };
     let sugg = command.map(pattern_suggestions).unwrap_or_default();
     items.extend(sugg.iter().cloned());
     items.push("custom glob...".to_owned());
     // The current pattern is preselected when it is one of the suggestions.
+    let off = usize::from(!no_any);
     let default = current
         .and_then(|c| sugg.iter().position(|s| s == c))
-        .map_or(0, |i| i + 1);
+        .map_or(0, |i| i + off);
     let i = Select::new()
         .with_prompt("Allow only commands matching")
         .items(&items)
         .default(default)
         .interact()?;
-    if i == 0 {
+    if !no_any && i == 0 {
         Ok(None)
     } else if i == items.len() - 1 {
         let s: String = Input::new()
             .with_prompt("Glob (* any, ? one character) over the whole command line")
             .with_initial_text(current.unwrap_or_default())
             .interact_text()?;
-        Ok(Some(s.trim().to_owned()).filter(|s| !s.is_empty()))
+        let pat = s.trim().to_owned();
+        if no_any && pat.is_empty() {
+            return Err(CliError::err(
+                "an ssh/scp approval needs a host or command pattern",
+            ));
+        }
+        // The daemon refuses a pattern that does not cover the command itself.
+        if let Some(c) = command
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && !pat.is_empty())
+            && !sesa_core::model::command_pattern_match(&pat, c)
+        {
+            return Err(CliError::err(
+                "the pattern does not cover the requested command",
+            ));
+        }
+        Ok(Some(pat).filter(|s| !s.is_empty()))
     } else {
-        Ok(Some(sugg[i - 1].clone()))
+        Ok(Some(sugg[i - off].clone()))
     }
 }
 
@@ -1527,8 +1686,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             .await
             .ok()
             .and_then(|a| a.into_iter().find(|x| x.id == *agent_id))
-            .map_or(3600, |a| a.renew_interval_secs),
-        PendingKind::Pairing { .. } => 3600,
+            .map(|a| a.renew_interval_secs),
+        PendingKind::Pairing { .. } => None,
     };
     let is_capture = matches!(&p.kind, PendingKind::CaptureCommand { .. });
     let mut st = State {
@@ -1539,7 +1698,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         } else {
             GrantDuration::For(3600)
         },
-        renew,
+        renew: renew.unwrap_or(3600),
         mapping: None,
         output: OutputMode::Masked,
         command_pattern: default_command_pattern(&p),
@@ -1573,7 +1732,24 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                 .filter(|k| !k.reported)
                 .and_then(|k| k.suggested_binding())
         },
+        edits: Edits {
+            renew_orig: renew,
+            ..Edits::default()
+        },
     };
+    // An extension that is preselected (a handle's grant that does not cover the command)
+    // starts with that grant's duration class and pattern.
+    if let (
+        Some(g),
+        PendingKind::Access {
+            existing_grants,
+            command,
+            ..
+        },
+    ) = (st.extend, &p.kind)
+    {
+        apply_extend(&mut st, existing_grants, command.as_deref(), Some(g));
+    }
     eprint!("\x07");
     loop {
         print!("{}", render_request(&p, &st, item.as_ref()));
@@ -1659,7 +1835,10 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             }
             Key::Char('t' | 'T') if (is_access && !renewing) || is_capture => {
                 match pick_duration(shared_limit(&p.caller)) {
-                    Ok(d) => st.duration = d,
+                    Ok(d) => {
+                        st.duration = d;
+                        st.edits.duration_set = true;
+                    }
                     Err(e) => eprintln!("{}", e.msg),
                 }
             }
@@ -1728,7 +1907,10 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     "any command (no restriction)"
                 };
                 match pick_pattern(cmd.as_deref(), st.command_pattern.as_deref(), first) {
-                    Ok(v) => st.command_pattern = v,
+                    Ok(v) => {
+                        st.command_pattern = v;
+                        st.edits.pattern_set = true;
+                    }
                     Err(e) => eprintln!("{}", e.msg),
                 }
             }
@@ -1750,23 +1932,11 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                 {
                     match pick_extend(existing_grants, st.extend) {
                         Ok(v) => {
-                            st.extend = v;
-                            // Keep the grant's pattern when it already covers the command
-                            // (an extension replaces the pattern with the one chosen here).
                             let cmd = match &p.kind {
                                 PendingKind::Access { command, .. } => command.as_deref(),
                                 _ => None,
                             };
-                            if let (Some(old), Some(cmd)) = (
-                                v.and_then(|id| existing_grants.iter().find(|g| g.grant_id == id)),
-                                cmd,
-                            ) && old
-                                .command_pattern
-                                .as_deref()
-                                .is_none_or(|pat| sesa_core::model::glob_match(pat, cmd.trim()))
-                            {
-                                st.command_pattern.clone_from(&old.command_pattern);
-                            }
+                            apply_extend(&mut st, existing_grants, cmd, v);
                         }
                         Err(e) => eprintln!("{}", e.msg),
                     }
@@ -1775,7 +1945,28 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             Key::Char('a' | 'A') => {
                 let mut d = DecideParams::deny(p.id);
                 d.approve = true;
-                d.renew_secs = Some(st.renew);
+                // Only a changed interval is sent: the agent keeps the value it has.
+                d.renew_secs = (Some(st.renew) != st.edits.renew_orig).then_some(st.renew);
+                if let PendingKind::Access {
+                    existing_grants, ..
+                } = &p.kind
+                    && pattern_needed(&p, &st, existing_grants)
+                {
+                    eprintln!(
+                        "This command cannot be remembered as it is (wildcards, several lines, too long, or an ssh/scp command that needs a host pattern): choose the allowed commands with [c] first."
+                    );
+                    continue;
+                }
+                if matches!(
+                    &p.kind,
+                    PendingKind::PickItem { .. } | PendingKind::Multi { .. }
+                ) && pattern_needed(&p, &st, &[])
+                {
+                    eprintln!(
+                        "This command cannot be remembered as it is (wildcards, several lines, too long, or an ssh/scp command that needs a host pattern): choose the allowed commands with [c] first."
+                    );
+                    continue;
+                }
                 if matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. }) {
                     d.relay_trust = Some(st.relay_trust);
                 }
@@ -2205,6 +2396,7 @@ mod tests {
             output: OutputMode::Masked,
             command_pattern: None,
             extend: None,
+            edits: Edits::default(),
             picked: None,
             more: Vec::new(),
             send: None,
@@ -2328,6 +2520,119 @@ mod tests {
         assert!(s.contains(&format!("the agent used grant {g}")));
         st.extend = Some(g);
         assert!(render_request(&p, &st, None).contains(&format!("EXTEND grant {g}")));
+    }
+
+    fn set_command(p: &mut PendingApproval, c: &str) {
+        if let PendingKind::Access { command, .. } = &mut p.kind {
+            *command = Some(c.into());
+        }
+    }
+
+    #[test]
+    fn extension_keeps_the_grants_duration_class() {
+        let now = Utc::now();
+        let mut g = handle(GrantId::new(), "A=password", None);
+        g.once = true;
+        assert_eq!(extension_duration(&g, now), GrantDuration::Once);
+        g.once = false;
+        assert_eq!(extension_duration(&g, now), GrantDuration::Unlimited);
+        g.expires_at = Some(now + chrono::Duration::minutes(10));
+        assert_eq!(extension_duration(&g, now), GrantDuration::For(900));
+        g.expires_at = Some(now + chrono::Duration::days(3));
+        assert_eq!(extension_duration(&g, now), GrantDuration::For(7 * 86400));
+        g.expires_at = Some(now - chrono::Duration::days(3));
+        assert_eq!(extension_duration(&g, now), GrantDuration::For(900));
+    }
+
+    #[test]
+    fn extending_follows_duration_and_pattern_unless_set_by_hand() {
+        let mut p = pending("r");
+        set_command(&mut p, "psql -c 'select 1'");
+        let g1 = GrantId::new();
+        let mut h = handle(g1, "A=password", Some("psql *"));
+        h.expires_at = Some(Utc::now() + chrono::Duration::days(2));
+        let existing = vec![h];
+        let cmd = Some("psql -c 'select 1'");
+        let mut st = state();
+        st.command_pattern = Some("psql -c 'select 1'".into());
+        st.duration = GrantDuration::For(3600);
+        apply_extend(&mut st, &existing, cmd, Some(g1));
+        assert_eq!(st.duration, GrantDuration::For(86400 * 7));
+        assert_eq!(st.command_pattern.as_deref(), Some("psql *"));
+        // back to "new": the previous values return
+        apply_extend(&mut st, &existing, cmd, None);
+        assert_eq!(st.duration, GrantDuration::For(3600));
+        assert_eq!(st.command_pattern.as_deref(), Some("psql -c 'select 1'"));
+        // a pattern set with [c] is never overwritten
+        st.command_pattern = Some("psql -c *".into());
+        st.edits.pattern_set = true;
+        apply_extend(&mut st, &existing, cmd, Some(g1));
+        assert_eq!(st.command_pattern.as_deref(), Some("psql -c *"));
+        apply_extend(&mut st, &existing, cmd, None);
+        assert_eq!(st.command_pattern.as_deref(), Some("psql -c *"));
+        // a grant whose pattern does not cover the command keeps the earlier choice
+        let other = GrantId::new();
+        let existing2 = vec![handle(other, "A=password", Some("npm *"))];
+        let mut st = state();
+        st.command_pattern = Some("psql -c 'select 1'".into());
+        apply_extend(&mut st, &existing2, cmd, Some(other));
+        assert_eq!(st.command_pattern.as_deref(), Some("psql -c 'select 1'"));
+    }
+
+    #[test]
+    fn unsafe_command_needs_a_pattern_before_it_is_remembered() {
+        let mut p = pending("r");
+        set_command(&mut p, "echo *");
+        let mut st = state();
+        st.duration = GrantDuration::Once;
+        assert!(!pattern_needed(&p, &st, &[]), "once stays possible");
+        st.duration = GrantDuration::For(3600);
+        assert!(pattern_needed(&p, &st, &[]));
+        st.edits.pattern_set = true;
+        assert!(!pattern_needed(&p, &st, &[]));
+        // a safe command is fine
+        set_command(&mut p, "echo hi");
+        st.edits.pattern_set = false;
+        assert!(!pattern_needed(&p, &st, &[]));
+        // an extension replaces the pattern: needed even for once, unless the grant's covers it
+        set_command(&mut p, "echo *");
+        let g = GrantId::new();
+        let existing = vec![handle(g, "A=password", Some("echo *"))];
+        let mut st = state();
+        st.duration = GrantDuration::Once;
+        st.extend = Some(g);
+        st.command_pattern = Some("echo *".into());
+        assert!(
+            !pattern_needed(&p, &st, &existing),
+            "keeps the covering pattern"
+        );
+        st.command_pattern = None;
+        assert!(pattern_needed(&p, &st, &existing));
+    }
+
+    #[test]
+    fn ssh_strings_never_get_an_unbound_approval() {
+        let mut p = pending("r");
+        set_command(&mut p, "ssh web1 uptime");
+        let mut st = state();
+        st.duration = GrantDuration::Once;
+        st.command_pattern = None;
+        assert!(
+            pattern_needed(&p, &st, &[]),
+            "even once: an unbound grant is never served"
+        );
+        st.command_pattern = Some("ssh web1 *".into());
+        assert!(!pattern_needed(&p, &st, &[]));
+        assert_eq!(
+            default_command_pattern(&p).as_deref(),
+            Some("ssh web1 *"),
+            "this host by default"
+        );
+        // keep: an unbound grant cannot be kept for an ssh string
+        assert!(!keep_covers(None, Some("ssh web1 uptime")));
+        assert!(keep_covers(None, Some("psql x")));
+        assert!(keep_covers(Some("ssh web1 *"), Some("ssh web1 uptime")));
+        assert!(!keep_covers(Some("ssh web* *"), Some("ssh webroot@evil x")));
     }
 
     #[test]
@@ -2610,6 +2915,7 @@ mod tests {
             output: OutputMode::ExitCodeOnly,
             command_pattern: Some("psql *".into()),
             extend: None,
+            edits: Edits::default(),
             picked: None,
             more: Vec::new(),
             send: None,
@@ -2719,6 +3025,7 @@ mod tests {
             output: OutputMode::Masked,
             command_pattern: None,
             extend: None,
+            edits: Edits::default(),
             picked: None,
             more: Vec::new(),
             send: None,
@@ -2760,6 +3067,7 @@ mod tests {
             output: OutputMode::Masked,
             command_pattern: None,
             extend: None,
+            edits: Edits::default(),
             picked: None,
             more: Vec::new(),
             send: None,

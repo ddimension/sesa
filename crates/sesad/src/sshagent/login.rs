@@ -18,21 +18,25 @@ pub enum LoginKind {
     Password,
 }
 
-/// The names a destination is known by: what the agent typed, what `ssh -G` resolved and the
-/// inventory name; lower case, without duplicates.
-pub fn dest_names(
-    name: Option<&str>,
-    hostname: Option<&str>,
-    inventory: Option<&str>,
-) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    for n in [name, hostname, inventory].into_iter().flatten() {
-        let n = n.trim().to_ascii_lowercase();
-        if !n.is_empty() && !v.contains(&n) {
-            v.push(n);
-        }
+/// The names a destination is matched by: the resolved host name and `hostname:port`
+/// (lower case). Neither the label the agent typed nor the inventory name takes part: both come
+/// from an agent (an ssh-config alias, the first agent's label) and must not select a login
+/// (ADR 0038, review round 2).
+pub fn dest_names(hostname: &str, port: u16) -> Vec<String> {
+    let h = hostname.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return Vec::new();
     }
-    v
+    vec![format!("{h}:{port}"), h]
+}
+
+/// A remote user name the daemon may put into the approval string: not empty, no leading `-`,
+/// no whitespace, control characters or `@` (the same rules as the client).
+pub fn valid_user(u: &str) -> bool {
+    !u.is_empty()
+        && !u.starts_with('-')
+        && !u.contains('@')
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Custom field `ssh_hosts` of an SSH-key item: comma-separated globs over the host names
@@ -319,9 +323,13 @@ mod tests {
 
     #[test]
     fn ssh_hosts_globs_match_names_and_addresses() {
-        let n = dest_names(Some("Web1"), Some("web1.example.org"), Some("web1"));
-        assert_eq!(n, ["web1", "web1.example.org"]);
+        let n = dest_names("Web1.example.org", 22);
+        assert_eq!(n, ["web1.example.org:22", "web1.example.org"]);
         assert!(ssh_hosts_match("web*", &n));
+        assert!(
+            !ssh_hosts_match("web1", &n),
+            "the typed label does not count"
+        );
         assert!(ssh_hosts_match("db1, *.EXAMPLE.org", &n));
         assert!(!ssh_hosts_match("db*,mail.example.org", &n));
         assert!(!ssh_hosts_match("", &n));
@@ -331,6 +339,17 @@ mod tests {
         assert!(!ssh_hosts_match("10.0.1.*", &ip));
         // the glob is anchored: `web` is not `web1`
         assert!(!ssh_hosts_match("web", &n));
+    }
+
+    #[test]
+    fn valid_user_rules() {
+        assert!(valid_user("deploy"));
+        assert!(valid_user("a.b-c_d"));
+        assert!(!valid_user(""));
+        assert!(!valid_user("John Doe"));
+        assert!(!valid_user("-oProxyCommand=x"));
+        assert!(!valid_user("a@b"));
+        assert!(!valid_user("a\nb"));
     }
 
     #[test]

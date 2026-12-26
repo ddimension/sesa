@@ -317,7 +317,7 @@ Optional second opinion on approval requests: the daemon asks a local OpenAI-com
    # api_key_file = "/home/me/.config/sesa/llm-key"  # bearer token, 0600/0400, owned by you
    # proxy = "socks5h://127.0.0.1:1080"   # optional SOCKS5 proxy to reach the model (e.g. `ssh -D 1080 llm-host`)
    # auto_deny = "high"                       # optional, see below
-   # language = "English"                     # language of the review text (e.g. "Deutsch")
+   # language = "English"                     # language of the review text (e.g. "Deutsch"); one or two ASCII words, otherwise English
    # deep_model = "a-larger-model"            # optional: model of the on-demand "Deep review"
    # deep_timeout = "60s"                     # 1s..120s, for the deep review
    ```

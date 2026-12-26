@@ -719,6 +719,7 @@ fn scp_project_root(
     home: Option<std::path::PathBuf>,
 ) -> Result<sesa_client::project::Detected, String> {
     use sesa_client::project::{RootInputs, detect_root};
+    let by_cwd_dir = cwd.clone();
     let by_cwd = detect_root(&RootInputs {
         own_cwd: cwd,
         home: home.clone(),
@@ -733,8 +734,22 @@ fn scp_project_root(
         ..Default::default()
     })
     .map_err(|e| format!("local paths need a project directory: {e}"))?;
+    // A working directory inside the SESA_PROJECT tree is that project even when git sees a
+    // nested repository, a submodule or no repository at all, as long as the root is a paired
+    // project (it has `.sesa/agent.toml`).
+    let inside_paired = || {
+        let cwd = std::fs::canonicalize(by_cwd_dir.as_ref()?).ok()?;
+        (cwd.starts_with(&by_env.root)
+            && by_env
+                .root
+                .join(sesa_client::project::PROJECT_DIR)
+                .join(sesa_client::project::PROJECT_FILE)
+                .is_file())
+        .then_some(())
+    };
     match by_cwd {
         Ok(c) if c.root == by_env.root => Ok(by_env),
+        _ if inside_paired().is_some() => Ok(by_env),
         _ => Err(format!(
             "SESA_PROJECT ({}) is not the project of the current directory; run `sesa scp` from inside that project (local paths are confined to the project of the working directory)",
             explicit.display()
@@ -923,5 +938,29 @@ mod scp_root_tests {
         assert!(e.contains("SESA_PROJECT"), "{e}");
         // so is a working directory outside any project (home)
         assert!(scp_project_root(Some(p.clone()), Some(base.clone()), Some(base.clone())).is_err());
+    }
+
+    /// SESA_PROJECT=/proj with the working directory in a subdirectory that has its own `.git`
+    /// (nested repository / submodule) or lies in a non-git project: fine when the root is paired.
+    #[test]
+    fn working_directory_inside_a_paired_project_is_accepted() {
+        let t = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(t.path()).unwrap();
+        let p = base.join("proj");
+        let nested = p.join("vendor/lib");
+        std::fs::create_dir_all(nested.join(".git")).unwrap();
+        std::fs::create_dir_all(p.join("docs")).unwrap();
+        // not paired: the nested repository is another project
+        assert!(scp_project_root(Some(p.clone()), Some(nested.clone()), None).is_err());
+        std::fs::create_dir_all(p.join(".sesa")).unwrap();
+        std::fs::write(p.join(".sesa/agent.toml"), "").unwrap();
+        for cwd in [&nested, &p.join("docs")] {
+            let d = scp_project_root(Some(p.clone()), Some(cwd.clone()), None).unwrap();
+            assert_eq!(d.root, p, "{}", cwd.display());
+        }
+        // a directory outside the root stays refused
+        let other = base.join("other");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        assert!(scp_project_root(Some(p.clone()), Some(other), None).is_err());
     }
 }

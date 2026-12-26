@@ -148,6 +148,9 @@ where
             if let Some(reply) = handle_line(&session, &line).await {
                 session.send(&reply).await;
             }
+            // A run interrupted by a signal ends the process with it once the last run of this
+            // session finished and its reply is sent (all guards are dropped by now).
+            sesa_client::exec::raise_pending_signal();
         });
     }
     // EOF: let in-flight calls finish their reply (the pipe may already be closed).

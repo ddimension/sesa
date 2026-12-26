@@ -578,6 +578,7 @@ impl Inner {
         let local_ok = self.cfg().ssh_exec.local_agent && caller_agent;
 
         // ---- the login: explicit key, or the daemon's choice (names the host: X3 clients)
+        let mut login_hint: Option<String> = None;
         let (vault, password, local_agent, command, final_user): Decided = match (name, explicit) {
             (None, _) => {
                 // X1/X2 clients named neither host nor destination: no inventory, no first
@@ -611,13 +612,10 @@ impl Inner {
                         .ok()
                         .and_then(|all| Inner::find_dest(&all, h, p).cloned());
                     let dest = super::choose::Dest {
-                        // Only the resolved destination and its inventory name count; the
-                        // label the agent typed never selects a key or password (S3).
-                        names: login::dest_names(
-                            None,
-                            Some(h),
-                            record.as_ref().map(|r| r.name.as_str()),
-                        ),
+                        // Only the resolved destination counts; neither the label the agent
+                        // typed nor the inventory name (the first agent's label) selects a
+                        // key or password (S3, review round 2).
+                        names: login::dest_names(h, p),
                         announced: &ann,
                         hostname: h,
                         port: p,
@@ -680,6 +678,14 @@ impl Inner {
                         .user
                         .clone()
                         .or_else(|| choice.password.as_ref().and_then(|p| p.username.clone()));
+                    if let Some(u) = final_user.as_deref()
+                        && !login::valid_user(u)
+                    {
+                        return bad(
+                            "the user name of the chosen login item is not usable for ssh (whitespace, control characters, `@` or a leading `-`); fix the item or name the user in the call (`user@host`)",
+                        );
+                    }
+                    login_hint = choice.hint.clone();
                     let c = login::build_command(
                         &ann,
                         choice.key.as_ref().map(|k| k.fingerprint.as_str()),
@@ -704,7 +710,7 @@ impl Inner {
             .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
         // Host inventory (X2): scan the host keys, decide first contact, write the managed
         // known_hosts file. Clients that do not name the host keep the X1 behaviour.
-        let host = match name {
+        let mut host = match name {
             None => None,
             Some(n) => {
                 let Some(h) = hostname.as_deref() else {
@@ -722,6 +728,9 @@ impl Inner {
                 }
             }
         };
+        if let (Some(c), Some(h)) = (host.as_mut(), login_hint.take()) {
+            c.line = Some(c.line.take().map_or(h.clone(), |l| format!("{l}; {h}")));
+        }
         let mut files: Vec<PathBuf> = Vec::new();
         fn cleanup(files: &[PathBuf], h: &Option<HostCtx>) {
             for f in files {

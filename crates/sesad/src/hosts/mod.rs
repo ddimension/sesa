@@ -348,12 +348,10 @@ impl Inner {
                 ));
             }
         };
-        // A known label that now resolves to another destination than its inventory record
-        // needs a fresh approval, like a first contact (S3).
-        let conflict = all.iter().find(|r| {
-            r.name.eq_ignore_ascii_case(name)
-                && !(r.port == port && r.hostname.eq_ignore_ascii_case(hostname))
-        });
+        // A known label that now resolves to another destination than every inventory record of
+        // that name needs a fresh approval, like a first contact (S3). A record of that name that
+        // matches the current destination exactly (`-p 2201 x` and `-p 2202 x`) is no conflict.
+        let conflict = label_conflict(&all, name, hostname, port);
         let mut first_contact = first_contact;
         let mut line = line;
         if let Some(r) = conflict {
@@ -365,16 +363,10 @@ impl Inner {
                 r.port
             );
             line = Some(line.map_or(w.clone(), |l| format!("{w}; {l}")));
-        } else if line.is_none()
-            && !name.eq_ignore_ascii_case(hostname)
-            && existing
-                .as_ref()
-                .is_some_and(|r| !r.name.eq_ignore_ascii_case(name))
-        {
-            line = Some(format!(
-                "host `{}` resolves to {hostname}:{port}",
-                one_line(name)
-            ));
+        } else if !name.eq_ignore_ascii_case(hostname) {
+            // The typed label is not the destination (ssh-config alias): always say so.
+            let w = format!("host `{}` resolves to {hostname}:{port}", one_line(name));
+            line = Some(line.map_or(w.clone(), |l| format!("{l}; {w}")));
         }
         let extra =
             (first_contact && existing.is_none()).then_some((hostname, port, keys.as_slice()));
@@ -451,8 +443,15 @@ impl Inner {
             return;
         }
         let seen = self.seen(Some(agent));
+        // One name, one destination: a label that an inventory record already uses for another
+        // destination (a renumbered host) is not reused; the new record is named by its
+        // destination and the stale one stays until the approver forgets it.
+        let name = match self.hosts_load().await {
+            Ok(all) => new_record_name(&all, &ctx.name, &ctx.hostname, ctx.port),
+            _ => ctx.name.clone(),
+        };
         let rec = HostRecord {
-            name: ctx.name.clone(),
+            name,
             hostname: ctx.hostname.clone(),
             port: ctx.port,
             user: ctx.user.clone(),
@@ -665,6 +664,45 @@ impl Inner {
     }
 }
 
+/// The inventory record that makes `name` conflict with the destination `hostname:port`: a
+/// record of that name exists, none of the records of that name is this destination, and the
+/// destination is not a record named after itself that the label spells out (`ssh -p 2202
+/// localhost` after `-p 2201 localhost` was approved).
+fn label_conflict<'a>(
+    all: &'a [HostRecord],
+    name: &str,
+    hostname: &str,
+    port: u16,
+) -> Option<&'a HostRecord> {
+    let same_name = |r: &&HostRecord| r.name.eq_ignore_ascii_case(name);
+    if all
+        .iter()
+        .filter(same_name)
+        .any(|r| r.port == port && r.hostname.eq_ignore_ascii_case(hostname))
+    {
+        return None;
+    }
+    let by_destination = format!("{hostname}:{port}");
+    if name.eq_ignore_ascii_case(hostname)
+        && Inner::find_dest(all, hostname, port)
+            .is_some_and(|r| r.name.eq_ignore_ascii_case(&by_destination))
+    {
+        return None;
+    }
+    all.iter().find(same_name)
+}
+
+/// The name of the record of an approved first contact: the label, or `hostname:port` when an
+/// inventory record already uses the label for another destination (a renumbered host); the
+/// stale record stays until an approver forgets it.
+fn new_record_name(all: &[HostRecord], label: &str, hostname: &str, port: u16) -> String {
+    if all.iter().any(|r| r.name.eq_ignore_ascii_case(label)) {
+        format!("{hostname}:{port}")
+    } else {
+        label.to_owned()
+    }
+}
+
 fn fp_list(keys: &[HostKey]) -> String {
     keys.iter()
         .map(|k| format!("{}:{}", k.key_type, k.fingerprint()))
@@ -684,5 +722,48 @@ fn response_text(r: &Response) -> String {
     match r {
         Response::Error { message, .. } => one_line(message),
         other => other.type_name().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::model::tests::record;
+    use super::*;
+
+    fn rec(name: &str, hostname: &str, port: u16) -> HostRecord {
+        let mut r = record();
+        r.name = name.into();
+        r.hostname = hostname.into();
+        r.port = port;
+        r
+    }
+
+    #[test]
+    fn two_destinations_with_one_label_are_no_conflict() {
+        let all = vec![
+            rec("localhost", "localhost", 2201),
+            rec("localhost", "localhost", 2202),
+        ];
+        assert!(label_conflict(&all, "localhost", "localhost", 2201).is_none());
+        assert!(label_conflict(&all, "localhost", "localhost", 2202).is_none());
+        assert!(label_conflict(&all, "localhost", "localhost", 2203).is_some());
+    }
+
+    #[test]
+    fn renumbered_host_conflicts_once_and_is_named_by_destination() {
+        let mut all = vec![rec("web1", "10.0.0.5", 22)];
+        assert!(label_conflict(&all, "web1", "10.0.0.9", 22).is_some());
+        let n = new_record_name(&all, "web1", "10.0.0.9", 22);
+        assert_eq!(n, "10.0.0.9:22");
+        all.push(rec(&n, "10.0.0.9", 22));
+        // the old destination is still fine, an alias onto the new one still needs approval
+        assert!(label_conflict(&all, "web1", "10.0.0.5", 22).is_none());
+        assert!(label_conflict(&all, "web1", "10.0.0.9", 22).is_some());
+        // a label that is the host itself is excused once the host has its own record
+        let mut all = vec![rec("localhost", "localhost", 2201)];
+        let n = new_record_name(&all, "localhost", "localhost", 2202);
+        all.push(rec(&n, "localhost", 2202));
+        assert!(label_conflict(&all, "localhost", "localhost", 2202).is_none());
+        assert_eq!(new_record_name(&[], "web1", "10.0.0.9", 22), "web1");
     }
 }

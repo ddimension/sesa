@@ -532,6 +532,8 @@ export interface ApprovalContext {
   requested: MapEntry[];
   suggested: MapEntry[];
   renew_secs: number;
+  /** `renew_secs` is the agent's own interval (else only the policy default). */
+  renew_known: boolean;
   reprompt: boolean;
 }
 

@@ -28,6 +28,9 @@ pub(super) struct Choice {
     pub password: Option<Arc<PwLogin>>,
     /// The caller's own ssh-agent is part of the login.
     pub local_agent: bool,
+    /// Why nothing matched although the typed label would have (ssh-config alias): shown to the
+    /// approver.
+    pub hint: Option<String>,
 }
 
 /// A choice the approver has to make.
@@ -46,6 +49,7 @@ pub(super) enum Chosen {
 /// The destination and the caller's abilities.
 pub(super) struct Dest<'a> {
     pub announced: &'a Announced,
+    /// The resolved destination's names (`login::dest_names`).
     pub names: Vec<String>,
     pub hostname: &'a str,
     pub port: u16,
@@ -202,7 +206,14 @@ impl Inner {
                 return Ok(Chosen::Pick(PickRequest {
                     kind: LoginKind::Key,
                     candidates: key_ids,
-                    why: "no SSH key is assigned to this host (custom field `ssh_hosts`) and no ssh-agent of the caller is available; pick the key to use".to_owned(),
+                    why: {
+                        let mut w = "no SSH key is assigned to this host (custom field `ssh_hosts`) and no ssh-agent of the caller is available; pick the key to use".to_owned();
+                        if let Some(h) = self.alias_hint(d, &idents).await {
+                            w.push_str("; ");
+                            w.push_str(&h);
+                        }
+                        w
+                    },
                 }));
             } else {
                 let mut msg = format!(
@@ -215,6 +226,10 @@ impl Inner {
                         " (this client cannot hand a password to ssh)"
                     }
                 );
+                if let Some(h) = self.alias_hint(d, &idents).await {
+                    msg.push_str("; ");
+                    msg.push_str(&h);
+                }
                 if !locked.is_empty() {
                     msg.push_str("; an account is locked: unlock it and retry");
                 }
@@ -226,11 +241,58 @@ impl Inner {
         if password.is_some() && key.is_none() {
             local = false;
         }
+        let hint = if key.is_none() && password.is_none() {
+            self.alias_hint(d, &idents).await
+        } else {
+            None
+        };
         Ok(Chosen::Done(Choice {
             key,
             password,
             local_agent: local,
+            hint,
         }))
+    }
+
+    /// A hint when no login matched the resolved destination but a key (`ssh_hosts`) or a login
+    /// item (`ssh://` URI) would match the label the agent typed (an ssh-config alias): logins
+    /// are keyed on the resolved host name, never on the label.
+    async fn alias_hint(&self, d: &Dest<'_>, idents: &[(super::Identity, bool)]) -> Option<String> {
+        let label = d.announced.host.to_ascii_lowercase();
+        if label == d.hostname.to_ascii_lowercase() {
+            return None;
+        }
+        let by_label = vec![label.clone()];
+        let mut found = None;
+        for (i, _) in idents {
+            if let Some(hosts) = custom_field(i, "ssh_hosts").await
+                && login::ssh_hosts_match(&hosts, &by_label)
+            {
+                found = Some("an SSH key");
+                break;
+            }
+        }
+        if found.is_none() {
+            let probe = Dest {
+                announced: d.announced,
+                names: by_label,
+                hostname: d.hostname,
+                port: d.port,
+                user: d.user.clone(),
+                record: None,
+                delivery: d.delivery,
+                local_ok: d.local_ok,
+            };
+            if !self.login_candidates(&probe).await.is_empty() {
+                found = Some("a login");
+            }
+        }
+        found.map(|what| {
+            format!(
+                "{what} exists for `{label}`, but it does not name the resolved host; its `ssh_hosts` field or ssh:// URI must name `{}` (logins are matched on the resolved host name only)",
+                d.hostname
+            )
+        })
     }
 
     /// Login items with an `ssh://host[:port]` URI for the destination whose user name fits.

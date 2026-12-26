@@ -104,6 +104,10 @@ pub struct ApprovalContext {
     pub suggested: Vec<MapEntry>,
     /// Renew interval to preselect (agent's current one, else the policy default).
     pub renew_secs: u64,
+    /// `renew_secs` is the agent's own current interval. Otherwise it is only the policy default
+    /// (unknown agent, failed lookup): the frontend then sends an interval only when the user
+    /// edited it, so an approval never overwrites an interval it could not see.
+    pub renew_known: bool,
     pub reprompt: bool,
 }
 
@@ -118,20 +122,41 @@ pub async fn approval_context(
         .ok_or("request is no longer pending")?;
     let client = core.client_for(source.as_deref()).await?;
     let src = Source::parse(source.as_deref())?;
+    // The agent of the request (every kind but a pairing has one): its current renew interval
+    // is preselected, and only a known value counts as "unchanged".
+    let request_agent = match &p.kind {
+        PendingKind::Access { agent_id, .. }
+        | PendingKind::PickItem { agent_id, .. }
+        | PendingKind::Multi { agent_id, .. }
+        | PendingKind::CaptureCommand { agent_id, .. }
+        | PendingKind::Send { agent_id, .. } => Some(*agent_id),
+        _ => None,
+    };
     let PendingKind::Access {
-        agent_id,
         item_display,
         mapping,
         item: item_ref,
         ..
     } = &p.kind
     else {
+        let default = default_renew(&core, &client, &src).await;
+        let (renew_secs, renew_known) = match request_agent {
+            Some(id) => match client.list_agents().await {
+                Ok(a) => a
+                    .into_iter()
+                    .find(|x| x.id == id)
+                    .map_or((default, false), |a| (a.renew_interval_secs, true)),
+                Err(_) => (default, false),
+            },
+            None => (default, false),
+        };
         return Ok(ApprovalContext {
             item: None,
             selectors: vec![],
             requested: vec![],
             suggested: vec![],
-            renew_secs: default_renew(&core, &client, &src).await,
+            renew_secs,
+            renew_known,
             reprompt: false,
         });
     };
@@ -144,10 +169,11 @@ pub async fn approval_context(
     );
     let items = items.unwrap_or_default();
     let item = find_item(&items, &p).cloned();
-    let renew_secs = agents
+    let own = agents
         .ok()
-        .and_then(|a| a.into_iter().find(|x| x.id == *agent_id))
-        .map_or(default_renew, |a| a.renew_interval_secs);
+        .and_then(|a| a.into_iter().find(|x| Some(x.id) == request_agent));
+    let renew_known = own.is_some();
+    let renew_secs = own.map_or(default_renew, |a| a.renew_interval_secs);
     let selectors = item
         .as_ref()
         .map(|li| logic::selectable(&li.item))
@@ -160,6 +186,7 @@ pub async fn approval_context(
         item,
         selectors,
         renew_secs,
+        renew_known,
     })
 }
 

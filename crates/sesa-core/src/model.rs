@@ -710,13 +710,32 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
             return false;
         }
     }
-    if cp.dest.is_empty() || !glob_match(pp.dest, cp.dest) {
+    if cp.dest.is_empty() || !destination_match(pp.dest, cp.dest) {
         return false;
     }
     if pp.rest.is_empty() {
         return cp.rest.is_empty();
     }
     glob_match(pp.rest, cp.rest)
+}
+
+/// Matches a `[user@]host` destination token: split at the last `@`, the host part is a glob,
+/// the user parts must match (a pattern without user only covers a command without user; a glob
+/// in the pattern's user never crosses an `@`). So `web*` does not cover `webroot@evil.host`
+/// and `*.example.org` does not cover `root@a.example.org`.
+fn destination_match(pattern: &str, dest: &str) -> bool {
+    let split = |s: &'_ str| match s.rfind('@') {
+        Some(i) => (Some(s[..i].to_owned()), s[i + 1..].to_owned()),
+        None => (None, s.to_owned()),
+    };
+    let (pu, ph) = split(pattern);
+    let (cu, ch) = split(dest);
+    let user_ok = match (pu, cu) {
+        (None, None) => true,
+        (Some(pu), Some(cu)) => !cu.contains('@') && glob_match(&pu, &cu),
+        _ => false,
+    };
+    user_ok && !ch.is_empty() && glob_match(&ph, &ch)
 }
 
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
@@ -1235,6 +1254,21 @@ mod tests {
             "scp-down db1:/var/backups/* ./b/*",
             "scp-down db2:/var/backups/a ./b/a"
         ));
+        // the destination glob covers only the host part
+        assert!(!m("ssh web* *", "ssh webroot@evil.host x"));
+        assert!(!m(
+            "ssh *.example.org uptime",
+            "ssh root@a.example.org uptime"
+        ));
+        assert!(m(
+            "ssh root@*.example.org uptime",
+            "ssh root@a.example.org uptime"
+        ));
+        assert!(!m("ssh root@web1 *", "ssh web1 x"));
+        assert!(!m("ssh web1 *", "ssh root@web1 x"));
+        assert!(!m("ssh *@web1 *", "ssh a@b@web1 x"));
+        let up = ssh_host_pattern("ssh root@web1 ls").unwrap();
+        assert!(m(&up, "ssh root@web1 df"));
         // other commands keep plain glob semantics
         assert!(m("psql *", "psql -c x"));
     }

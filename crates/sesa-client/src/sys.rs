@@ -40,8 +40,12 @@ pub fn signal_group(pgid: u32, sig: i32) -> std::io::Result<()> {
 }
 
 /// Restores the default action of `sig` and delivers it to this process (it normally ends the
-/// process the way the signal would have without our handler). Returns if the signal is ignored.
+/// process the way the signal would have without our handler). Does nothing if the signal is
+/// ignored (inherited `SIG_IGN`): an ignored signal must never turn into a kill.
 pub fn raise_default(sig: i32) {
+    if sesa_pty::signal_ignored(sig) {
+        return;
+    }
     // SAFETY: plain syscalls; SIG_DFL is a valid disposition.
     unsafe {
         libc::signal(sig, libc::SIG_DFL);

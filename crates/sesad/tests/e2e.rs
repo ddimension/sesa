@@ -994,6 +994,68 @@ async fn t15_stale_socket_and_double_start() {
     sesad::Daemon::start(opts).await.unwrap().shutdown().await;
 }
 
+/// A pattern must cover the command it is approved for, and an ssh/scp string needs a pattern.
+#[tokio::test(flavor = "multi_thread")]
+async fn t16b_approval_pattern_must_cover_the_command_and_bind_ssh_strings() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude Code").await;
+    for (cmd, bad, good) in [
+        ("psql -c 'select 1'", Some("npm *"), "psql *"),
+        ("ssh root@web1 uptime", None, "ssh root@web1 *"),
+        (
+            "ssh root@web2 uptime",
+            Some("ssh web* *"),
+            "ssh root@web2 *",
+        ),
+    ] {
+        let r = agent.access_cmd(LOGIN, MAP, cmd).await;
+        let Response::AccessPending { request_id } = r else {
+            panic!("{cmd}: {r:?}")
+        };
+        ap.event_where(is_access_request).await;
+        let decide = |pattern: Option<&str>, duration| Request::Decide {
+            request_id,
+            approve: true,
+            duration,
+            renew_secs: None,
+            mapping: None,
+            bindings: None,
+            note: None,
+            output_mode: None,
+            command_pattern: pattern.map(str::to_owned),
+            extend_grant: None,
+            item: None,
+            groups: Default::default(),
+            scope: None,
+            relay_trust: None,
+            confirm_each_use: false,
+            remote_trust: None,
+        };
+        for d in [GrantDuration::For(3600), GrantDuration::Once] {
+            let r = ap.call(decide(bad, d)).await;
+            assert!(
+                matches!(
+                    &r,
+                    Response::Error {
+                        code: ErrorCode::BadRequest,
+                        ..
+                    }
+                ),
+                "{cmd} / {bad:?} / {d:?}: {r:?}"
+            );
+        }
+        assert_eq!(
+            ap.call(decide(Some(good), GrantDuration::For(3600))).await,
+            Response::Ok
+        );
+        assert!(matches!(
+            agent.call(Request::WaitDecision { request_id }).await,
+            Response::AccessGranted { .. }
+        ));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn t16_command_binding_and_output_mode() {
     use sesa_core::model::OutputMode;

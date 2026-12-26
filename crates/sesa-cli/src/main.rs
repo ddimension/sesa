@@ -39,7 +39,11 @@ fn main() -> ExitCode {
             return ExitCode::from(ctx::EXIT_ERROR);
         }
     };
-    match rt.block_on(cmd::dispatch(cli)) {
+    let result = rt.block_on(cmd::dispatch(cli));
+    // A run that was interrupted by a signal ends the process with it, now that every guard
+    // of the command (files, private directories) is gone.
+    sesa_client::exec::raise_pending_signal();
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             if json {
