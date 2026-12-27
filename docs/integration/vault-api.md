@@ -35,7 +35,7 @@ Add `?fields=username,password` (provider: not available, use the full path; cur
 `GET /v1/sys/health`, `/v1/sys/seal-status` (unsealed = an account is unlocked), `/v1/sys/mounts`, `/v1/sys/internal/ui/mounts/<path>`, `GET /v1/sesa/data/<path>`, `GET /v1/sesa/metadata/<path>` (existence, only for items in the agent's search scope), `GET /v1/auth/token/lookup-self`, `POST /v1/auth/token/renew-self`, `POST /v1/auth/token/revoke-self`. `LIST`, writes and deletes: 405. `POST /v1/auth/token/create`: 403 (use `skip_child_token = true`). `POST /v1/auth/jwt/login` (also `auth/oidc/login`, `auth/<issuer>/login`): see "JWT login" below. Errors are `{"errors":[...]}`.
 
 ## Sockets and TCP
-Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
+Prefer the Unix socket (Linux; 0600, runtime directory). `unix://` status per tool:
 
 | Tool | `unix://` |
 |---|---|
@@ -46,6 +46,10 @@ Prefer the Unix socket (0600, runtime directory). `unix://` status per tool:
 | GitLab runner `secrets: vault:` | works with `VAULT_SERVER_URL=unix:///path/to/jobs-vault.sock`: the runner process on the host reads (openbao API client, accepts `unix://`; from the runner source, not run against a real runner), GitLab Premium/Ultimate; setup in [gitlab-runner.md](gitlab-runner.md) (H4b, [ADR 0030](../adr/0030-gitlab-runner-gateways.md)) |
 
 `tcp = "127.0.0.1:8200"` is an explicit opt-in: every local process can connect (the approval shows "tcp <peer> (process unknown)"), tokens still need approval. Never bind a non-loopback address (refused at load).
+
+## Windows
+
+The socket is a named pipe, which Vault clients and curl cannot open. `sesa run --vault` therefore always bridges `127.0.0.1` (`VAULT_ADDR=http://127.0.0.1:<port>`, as `--vault-tcp` does). For a tool outside `sesa run` (with `sesa vault token`) enable `[vault_api] tcp = "127.0.0.1:8200"`; then every local process can connect, and a token is still required.
 
 ## JWT login (CI jobs, H2)
 `POST /v1/auth/jwt/login` with `{"role": "<issuer name>", "jwt": "<id_token>"}` (`role` may be omitted when exactly one `[[oidc.issuer]]` exists; `auth/<issuer>/login` takes the issuer from the path). sesa validates the token ([ADR 0029](../adr/0029-oidc-workload-identity.md)), pairs the workload agent on first contact (the request **blocks until the approver decides**; set `VAULT_CLIENT_TIMEOUT`, e.g. 300) and answers a Vault `auth` object (`client_token`, `lease_duration`, `renewable: true`, `metadata: {role, identity}`). The token is bound to the workload agent and carries the token's claims, so grants with claim constraints apply to every read. TTL: at most `[vault_api] token_ttl` and at most the remaining validity of the JWT; `renew-self` never extends past the JWT's `exp`. Errors: 400 (no `jwt`, unknown issuer, wrong role), 403 (token refused: the message names the reason, never the token), 503 (Vault API disabled). Works on a relay (`[relay] vault_api = true`); the hub validates. Example: [GitLab CI](gitlab-ci.md).

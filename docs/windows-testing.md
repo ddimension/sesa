@@ -1,8 +1,17 @@
 # Manual tests on Windows 11
 
-What the automated tests cannot show (wine is not Windows, CI has no desktop session, Hello or OpenSSH server) and therefore needs a real Windows 11 machine before a release with Windows support is called usable ([ADR 0040](adr/0040-windows-11-support.md)). Nothing on this page has been run yet.
+What the automated tests cannot show (wine is not Windows, CI has no desktop session and no Hello) and therefore needs a real Windows 11 machine before a release with Windows support is called usable ([ADR 0040](adr/0040-windows-11-support.md)). Nothing on this page has been run yet.
 
 Run the priorities in order. **P1** is security: a failure blocks the release. **P2** is core function. **P3** is the installer and the rest of the desktop integration (P3.1, the installation, comes first in time, since everything else needs it).
+
+## Automated
+
+These run without a person and do not replace any item below ([what they cover](test-environment.md#windows-end-to-end-tests-wine-and-ci)):
+
+- `scripts/e2e-wine.sh` on Linux: daemon, CLI, approvals of the CLI approver in test mode, MCP, grants, `cmd` shell, stdio link to a Linux hub, under wine.
+- CI job `windows-msi` (`scripts/e2e-windows.ps1`): the same with the installed programs on a Windows Server runner, the Git Bash and PowerShell shells, the logon task, the process, thread and token probes of P1.2 (with `SeDebugPrivilege` given up) and a pipe squatter for part of P1.3; `sesa ssh` to a local sshd when the runner allows it.
+
+Not covered there: Windows Hello, the GUI, a desktop session (lock, suspend), ConPTY, another Windows user, a non-administrator account, Claude Code, real hubs and remote hosts.
 
 ## Setup
 
@@ -24,6 +33,10 @@ Run the priorities in order. **P1** is security: a failure blocks the release. *
 | Logon task | Task Scheduler, `\sesa\sesad-<user SID>`, "Last Run Result" |
 | Crashes | Event Viewer, Windows Logs, Application (`sesad` is excluded from error reports, so no dump) |
 
+## CLI approver
+
+`[approver] cli` is `false` on Windows: `sesa status`, `log`, `login`, `unlock`, `lock`, `quick-unlock`, `approve` and `hub ...` answer `the CLI approver is disabled`. First check that default: run `sesa status` (refused, with the hint how to enable it) and log in in the GUI. Then, for the steps below that use these commands, enable it with `sesa config set approver.cli true` and confirm the held change in the GUI (or do the step in the GUI). Run the GUI parts of P2.4 and P2.5 once more with it switched off.
+
 ## P1: security
 
 ### P1.1 The hardened daemon starts and Windows Hello works (highest risk)
@@ -37,7 +50,7 @@ Run the priorities in order. **P1** is security: a failure blocks the release. *
 
 Expected: `sesad` runs; the log has no `could not restrict` and no `mitigation policy ... not applied` warning; every Allow shows a Hello dialog that names agent, item, command and duration, in front or flashing in the taskbar; Deny does not ask; after Cancel the request stays pending; `sesa log` shows `hello_confirm` with `result=verified` / `cancelled`.
 
-If Hello or WinRT fails (access denied, `unavailable`, `busy`, no dialog): check the log and `sesa doctor`. The fallback is to remove the `restrict_default_dacl` step from `early()` in `crates/sesad/src/hardening_windows.rs` (the per-thread restriction stays), rebuild and retest P1.1 and P1.2, then update ADR 0040 point 4 and the [threat model](security/threat-model.md#windows-adr-0040-port-in-progress): threads are then restricted only when they attach. If it still fails, test whether the signed-only policy (`ProcessSignaturePolicy` in `mitigations()`) is the cause.
+If Hello or WinRT fails (access denied, `unavailable`, `busy`, no dialog): check the log and `sesa doctor`. The fallback is to remove the `restrict_default_dacl` step from `early()` in `crates/sesad/src/hardening_windows.rs` (the per-thread restriction stays), rebuild and retest P1.1 and P1.2, then update ADR 0040 point 4 and the [threat model](security/threat-model.md#windows-adr-0040): threads are then restricted only when they attach. If it still fails, test whether the signed-only policy (`ProcessSignaturePolicy` in `mitigations()`) is the cause.
 
 ### P1.2 Another process of the user cannot get into `sesad`
 
@@ -127,17 +140,17 @@ for ($i = 4; $i -lt 0x10000; $i += 4) {
 "done"
 ```
 
-Expected: every `LEAK:` line in the result shows `<concealed by sesa>`; Claude Code reports no MCP protocol or JSON error and the MCP server keeps working. Run it in both the Git Bash and PowerShell shell settings, and also with `sesa run` from the Bash tool with output piped. Failure: the clear-inherit step at the start of `sesa` ([threat model](security/threat-model.md#windows-adr-0040-port-in-progress), "Handles of the caller").
+Expected: every `LEAK:` line in the result shows `<concealed by sesa>`; Claude Code reports no MCP protocol or JSON error and the MCP server keeps working. Run it in both the Git Bash and PowerShell shell settings, and also with `sesa run` from the Bash tool with output piped. Failure: the clear-inherit step at the start of `sesa` ([threat model](security/threat-model.md#windows-adr-0040), "Handles of the caller").
 
 ### P1.5 Approval window and who may approve
 
 1. While typing in another program, let a request arrive.
 2. Press Escape in the approval window.
 3. Copy `sesa-gui.exe` to another folder, start the copy and try to approve.
-4. Run `sesa approve` from an agent's shell (no console) and from a terminal.
+4. Run `sesa approve` from a terminal with the default (`approver.cli` off), then enable it and run it from an agent's shell (no console) and from a terminal.
 5. Set `[approver] hello_confirm = false`: lowering must be held until confirmed (with Hello); then check the warnings in `sesa status`, `sesa doctor` and the GUI. Set it back.
 
-Expected: the window is on top without taking the keyboard focus (your typing stays where it was, also for a second request); Escape denies; the copied GUI and the agent's shell cannot approve; the terminal asks for a presence check.
+Expected: the window is on top without taking the keyboard focus (your typing stays where it was, also for a second request); Escape denies; the copied GUI and the agent's shell cannot approve; with the default the terminal is refused, with the CLI approver enabled it asks for a presence check.
 
 ### P1.6 Session lock and suspend
 
@@ -187,7 +200,7 @@ Expected: state `attached`; all actions work; the old hub shows `update sesa on 
 
 From the CLI and again from the GUI: `sesa remote add <host>`, `status`, `list`, `upgrade`, `remove` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)). Then pair the relay, run a command on the host that needs a secret, and use the relay's ssh-agent.
 
-Expected: the MSI's static Linux binaries are installed without `--source`; a new link asks for a presence check or Hello, an identical re-run does not; requests from the host show it as remote and work; `remove` ends the link.
+Expected: the MSI's static Linux binaries are installed without `--source`; a new link asks for a presence check or Hello, an identical re-run does not; with `approver.cli` off, the GUI flows (add, upgrade, remove, hub attach and detach) work too and `remove` in the GUI revokes the relay; requests from the host show it as remote and work; `remove` ends the link.
 
 ### P2.6 Links survive interruptions
 

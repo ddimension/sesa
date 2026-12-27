@@ -2,9 +2,9 @@
 //!
 //! The device id lives in `<state_dir>/devices/<account>.json` (file mode 0600, directories
 //! 0700). The remember token lets the device skip TOTP on later logins (Vaultwarden validates
-//! it together with the device id); it is kept in the Secret Service keyring (service `sesa`,
-//! user `remember-token:<instance>:<account>`). Without a usable keyring (headless host, no
-//! D-Bus session) it falls back to the 0600 file and logs a warning. A token found in the file
+//! it together with the device id); it is kept in the Secret Service keyring (Windows: the
+//! Credential Manager; service `sesa`, user `remember-token:<instance>:<account>`). Without a
+//! usable keyring (headless host, no D-Bus session; Windows: no logon session) it falls back to the 0600 file and logs a warning. A token found in the file
 //! is moved into the keyring on first use and removed from the file after a successful write.
 //! Access to the keyring is lazy: nothing is read before a login actually needs the token, so
 //! starting the daemon never pops up a keyring unlock prompt.
@@ -33,7 +33,8 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable>;
 }
 
-/// Secret Service keyring (`keyring` crate, D-Bus).
+/// The system keyring (`keyring` crate): Secret Service over D-Bus, on Windows the Credential
+/// Manager.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeyringStore;
 
@@ -370,6 +371,24 @@ mod tests {
         let m = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(m(d.path().join("devices")), 0o700);
         assert_eq!(m(d.path().join("devices/alice.json")), 0o600);
+    }
+
+    /// The Windows build must use the Credential Manager, not the in-memory mock of `keyring`
+    /// (which forgets a value with its `Entry`). Dummy value, removed again.
+    #[cfg(windows)]
+    #[test]
+    fn windows_keyring_is_persistent() {
+        let key = format!("remember-token:test:{}", Uuid::new_v4());
+        // e.g. a network logon has no credential store: the file fallback applies there
+        if let Err(e) = KeyringStore.set(&key, "dummy") {
+            eprintln!("skipped, no credential store: {}", e.0);
+            return;
+        }
+        let got = KeyringStore.get(&key);
+        let deleted = KeyringStore.delete(&key);
+        assert_eq!(got.unwrap().as_deref(), Some("dummy"));
+        deleted.unwrap();
+        assert_eq!(KeyringStore.get(&key).unwrap(), None);
     }
 
     fn mem() -> Arc<MemoryStore> {

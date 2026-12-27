@@ -52,6 +52,8 @@ When the user configured the helpers ([credential-helpers.md](credential-helpers
 
 Delivered verbatim in `initialize` -> `instructions` (`sesa_mcp::INSTRUCTIONS`; a unit test checks that this block equals the served text).
 
+On Windows the server appends one sentence that names the shell of command strings ([cli.md](../cli.md#shell-of-command-strings-exec-shell)).
+
 ```
 sesa provides credentials from Vaultwarden after approval by the user. You never receive secret values.
 Rules:

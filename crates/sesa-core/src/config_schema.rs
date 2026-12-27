@@ -687,7 +687,7 @@ const DEFS: &[Def] = &[
     def(
         "approver.cli",
         k_bool,
-        "Allow approving from a terminal (sesa decide, approve, ...). Off: only the GUI approves.",
+        "Allow approving from a terminal (sesa decide, approve, ...). Off: only the GUI approves. Default: on, on Windows off.",
     ),
     def(
         "approver.cli_presence",
@@ -1865,7 +1865,13 @@ mod tests {
     fn ui_fixture_matches_the_schema() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../sesa-gui/ui/src/lib/settings-schema.json");
-        let want = serde_json::to_string_pretty(&schema()).unwrap() + "\n";
+        let mut schema = schema();
+        // the checked-in copy holds the Linux defaults; this one differs per platform
+        if let Some(s) = schema.settings.iter_mut().find(|s| s.key == "approver.cli") {
+            assert_eq!(s.default, serde_json::json!(!cfg!(windows)));
+            s.default = serde_json::json!(true);
+        }
+        let want = serde_json::to_string_pretty(&schema).unwrap() + "\n";
         if std::env::var_os("SESA_UPDATE_FIXTURES").is_some() {
             std::fs::write(&path, &want).unwrap();
         }

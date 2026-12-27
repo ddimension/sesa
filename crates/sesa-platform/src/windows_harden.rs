@@ -20,7 +20,7 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
@@ -33,10 +33,13 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken, OpenThread,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, OpenProcessToken,
+    OpenThread,
 };
 
-use crate::windows::{LIMITED_THREAD_RIGHTS, PrivateDescriptor, limited_dacl};
+use crate::windows::{
+    LIMITED_THREAD_RIGHTS, PrivateDescriptor, limited_dacl, restrict_current_thread,
+};
 
 const READ_CONTROL: u32 = 0x2_0000;
 const WRITE_DAC: u32 = 0x4_0000;
@@ -93,18 +96,19 @@ fn set_dacl(handle: HANDLE, sd: &PrivateDescriptor) -> io::Result<()> {
 }
 
 /// Restricts all threads of this process: the existing ones now, later ones when they start.
-pub fn protect_threads() -> io::Result<()> {
+/// Fails if the calling thread cannot be restricted. Another thread that cannot be restricted
+/// (one that is ending, for example) does not stop the rest: it is described in the result.
+/// Safe to call again.
+pub fn protect_threads() -> io::Result<Vec<String>> {
     // Keeps the callback entry in the link.
     std::hint::black_box(&THREAD_CALLBACK);
     let sd: &'static PrivateDescriptor = Box::leak(Box::new(PrivateDescriptor::from_sddl(
         &limited_dacl(LIMITED_THREAD_RIGHTS)?,
     )?));
     THREAD_SD.store(sd.raw(), Ordering::SeqCst);
-    set_dacl(
-        // SAFETY: the pseudo handle of this thread.
-        unsafe { GetCurrentThread() },
-        sd,
-    )?;
+    restrict_current_thread()
+        .map_err(|e| io::Error::new(e.kind(), format!("the calling thread: {e}")))?;
+    let mut failed = Vec::new();
     // SAFETY: plain call.
     let h = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if h == INVALID_HANDLE_VALUE {
@@ -112,28 +116,30 @@ pub fn protect_threads() -> io::Result<()> {
     }
     // SAFETY: a fresh handle that we own.
     let snapshot = unsafe { OwnedHandle::from_raw_handle(h) };
-    // SAFETY: plain call.
-    let pid = unsafe { GetCurrentProcessId() };
+    // SAFETY: plain calls.
+    let (pid, this) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
     // SAFETY: zero is valid for this plain struct.
     let mut e: THREADENTRY32 = unsafe { std::mem::zeroed() };
     e.dwSize = size_of::<THREADENTRY32>() as u32;
     // SAFETY: valid snapshot and a sized entry.
     let mut ok = unsafe { Thread32First(snapshot.as_raw_handle(), &mut e) };
     while ok != 0 {
-        if e.th32OwnerProcessID == pid {
+        if e.th32OwnerProcessID == pid && e.th32ThreadID != this {
             // SAFETY: plain call; a null handle is skipped.
             let t = unsafe { OpenThread(WRITE_DAC, 0, e.th32ThreadID) };
             if !t.is_null() {
                 // SAFETY: a fresh handle that we own.
                 let t = unsafe { OwnedHandle::from_raw_handle(t) };
-                set_dacl(t.as_raw_handle(), sd)?;
+                if let Err(err) = set_dacl(t.as_raw_handle(), sd) {
+                    failed.push(format!("thread {}: {err}", e.th32ThreadID));
+                }
             }
             // else: restricted already (WRITE_DAC denied) or gone
         }
         // SAFETY: as above.
         ok = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut e) };
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// The handle to the own token (opened before the token is restricted) and its original
@@ -211,6 +217,10 @@ fn set_restricted(token: &OwnedHandle, sd: &PrivateDescriptor) -> io::Result<()>
 /// New objects of this process without an explicit descriptor (above all its threads) get the
 /// restricted DACL. Call before any thread is created.
 pub fn restrict_default_dacl() -> io::Result<()> {
+    // done already: the token could not be opened for writing a second time
+    if TOKEN.get().is_some() {
+        return Ok(());
+    }
     let handle = own_token()?;
     let original = read_default_dacl(&handle)?;
     let restricted = PrivateDescriptor::from_sddl(&limited_dacl(LIMITED_THREAD_RIGHTS)?)?;
@@ -227,6 +237,10 @@ pub fn restrict_default_dacl() -> io::Result<()> {
 /// Other processes of the user can no longer change the token (its default DACL above all).
 /// Call after [`restrict_default_dacl`], which keeps the only handle that still can.
 pub fn restrict_token_object() -> io::Result<()> {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let me = crate::windows::current_user_sid()?;
     let r = LIMITED_TOKEN_RIGHTS;
     let sd = PrivateDescriptor::from_sddl(&format!(
@@ -240,7 +254,9 @@ pub fn restrict_token_object() -> io::Result<()> {
             &fresh
         }
     };
-    set_dacl(token.as_raw_handle(), &sd)
+    set_dacl(token.as_raw_handle(), &sd)?;
+    DONE.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 pub(crate) fn spawning<T>(start: impl FnOnce() -> T) -> T {

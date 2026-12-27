@@ -216,6 +216,8 @@ enum Daemon {
     NotRunning,
     /// Answered, but refuses approver requests without a presence session (ADR 0023).
     PresenceRequired,
+    /// Answered, but the CLI approver is switched off (`[approver] cli = false`).
+    CliDisabled,
 }
 
 impl Daemon {
@@ -224,6 +226,7 @@ impl Daemon {
             Self::Running(_) => "running",
             Self::NotRunning => "not_running",
             Self::PresenceRequired => "presence_required",
+            Self::CliDisabled => "cli_disabled",
         }
     }
 
@@ -249,6 +252,10 @@ fn classify(r: Result<Vec<sesa_client::proto::RelayReport>, sesa_client::Error>)
             code: sesa_client::proto::ErrorCode::PresenceRequired,
             ..
         }) => Daemon::PresenceRequired,
+        Err(E::Server {
+            code: sesa_client::proto::ErrorCode::Forbidden,
+            message,
+        }) if message.starts_with(crate::ctx::CLI_DISABLED) => Daemon::CliDisabled,
         Err(_) => Daemon::NotRunning,
     }
 }
@@ -1152,6 +1159,9 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
         }
         Daemon::PresenceRequired => {
             eprintln!("sesa: relay pairing: unknown (run `sesa approver unlock`)")
+        }
+        Daemon::CliDisabled => {
+            eprintln!("sesa: relay pairing: not shown (the CLI approver is disabled; see the GUI)")
         }
         Daemon::Running(_) => {}
     }

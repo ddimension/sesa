@@ -15,7 +15,7 @@ use sesa_core::config::Config;
 use sesad::accounts::MockFactory;
 use sesad::{Daemon, DaemonOptions};
 
-const CONFIG: &str = "[approver]\ncli_presence = \"off\"\n";
+const CONFIG: &str = "[approver]\ncli = true\ncli_presence = \"off\"\n";
 
 struct Env {
     daemon: Arc<Daemon>,

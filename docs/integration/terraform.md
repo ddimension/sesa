@@ -8,6 +8,8 @@ sesa run --vault-tcp -- tofu plan      # or terraform (implies --vault)
 ```
 
 ## The provider cannot use the Unix socket
+On Windows the socket is a named pipe and `sesa run --vault` behaves like `--vault-tcp` (not tested with Terraform on Windows).
+
 The `vault` provider fails with `unix://` addresses (`failed to configure Vault API: attempting to specify unix:// address with non-transport transport`; the provider wraps the HTTP transport, the Vault Go client refuses `unix://` on a wrapped one). Checked with provider 4.8.0, 5.0.0 and 5.14.0, in the data source and in the ephemeral resource. sesa cannot fix this on the server side, and a permanent TCP listener would let every local process connect anonymously. So `sesa run --vault-tcp` starts an **ephemeral loopback bridge**: the `sesa run` process listens on `127.0.0.1:<random port>` for as long as the command runs, copies the bytes to the Vault API Unix socket (on a relay host to the relay's socket) and sets `VAULT_ADDR=http://127.0.0.1:<port>` and `VAULT_TOKEN` for that command only. When the command ends the bridge closes and the token is revoked. No `[vault_api] tcp` setting is needed.
 
 The token is still required on every request: another local user who finds the port gets `403`. The daemon sees the `sesa run` process (Unix peer credentials), so the approval shows the `sesa run` process chain (not "tcp ... (process unknown)"); the first read of an item needs an approval, a grant covers later runs.

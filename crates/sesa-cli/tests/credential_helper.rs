@@ -36,6 +36,8 @@ require_reason = true
 allow_unlimited = true
 
 [approver]
+# the default is off on Windows
+cli = true
 cli_presence = "off"
 "#;
 

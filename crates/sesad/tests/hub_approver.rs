@@ -842,7 +842,7 @@ async fn the_desktop_enforces_presence_before_it_signs_for_a_cli() {
     // terminal session
     let anna = Desk::new(&format!(
         "{}\n[approver]\ncli = true\n",
-        BASE_CONFIG.replace("[approver]\ncli_presence = \"off\"", "")
+        BASE_CONFIG.replace("[approver]\ncli = true\ncli_presence = \"off\"", "")
     ))
     .await;
     enroll(&hub, "", &[("anna", &anna, true)]).await;

@@ -31,14 +31,25 @@ fn new_and_existing_threads_are_restricted_and_children_still_work() {
     std::thread::sleep(std::time::Duration::from_millis(100));
     restrict_default_dacl().unwrap();
     restrict_token_object().unwrap();
+    eprintln!("not restricted: {:?}", protect_threads().unwrap());
+    // a second round is harmless
+    restrict_default_dacl().unwrap();
+    restrict_token_object().unwrap();
     protect_threads().unwrap();
+    assert!(restricted(&own_thread_dacl()), "calling thread");
 
     tx.send(()).unwrap();
     let dacl = arx.recv().unwrap();
     assert!(restricted(&dacl), "existing thread: {dacl}");
     old.join().unwrap();
     // a new thread, without calling anything
-    let dacl = std::thread::spawn(own_thread_dacl).join().unwrap();
+    let dacl = std::thread::spawn(|| {
+        // born restricted: restricting it again is no error
+        sesa_platform::windows::restrict_current_thread().unwrap();
+        own_thread_dacl()
+    })
+    .join()
+    .unwrap();
     assert!(restricted(&dacl), "new thread: {dacl}");
 
     // piped children start and talk

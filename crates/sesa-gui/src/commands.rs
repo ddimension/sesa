@@ -1047,9 +1047,34 @@ pub async fn remote_upgrade(core: Ctx<'_>, name: String) -> Res<()> {
 #[tauri::command]
 pub async fn remote_remove(core: Ctx<'_>, name: String, uninstall: bool) -> Res<()> {
     crate::remotes::add_args(&name, None, &[])?;
-    let mut a = vec!["remove".to_owned(), name, "--yes".to_owned()];
+    let mut a = vec!["remove".to_owned(), name.clone(), "--yes".to_owned()];
     if uninstall {
         a.push("--uninstall".into());
     }
-    sesa_remote(&core, a).await.map(|_| ())
+    // The child cannot revoke the relay: keep the pairing there and revoke it here.
+    let list = sesa_remote(&core, vec!["list".into()]).await?;
+    let relay = crate::remotes::relay_id_of(&list, &name);
+    a.push("--keep-pairing".into());
+    sesa_remote(&core, a).await?;
+    let Some(id) = relay.and_then(|id| id.parse().ok()) else {
+        return Ok(());
+    };
+    let failed = |e: &dyn std::fmt::Display| {
+        format!(
+            "the remote was removed, but revoking its relay failed ({e}): remove it on the Agents page"
+        )
+    };
+    match core
+        .client()
+        .map_err(|e| failed(&e))?
+        .remove_agent(id)
+        .await
+    {
+        Ok(())
+        | Err(sesa_client::Error::Server {
+            code: sesa_client::proto::ErrorCode::NotFound,
+            ..
+        }) => Ok(()),
+        Err(e) => Err(failed(&e)),
+    }
 }

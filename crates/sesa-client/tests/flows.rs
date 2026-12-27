@@ -35,6 +35,8 @@ require_reason = true
 allow_reveal = true
 
 [approver]
+# the default is off on Windows
+cli = true
 cli_presence = "off"
 "#;
 

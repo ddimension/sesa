@@ -1,6 +1,6 @@
 # Continuous integration: formatting, lint, tests and the Tauri GUI (frontend checks plus Rust checks),
 # plus the Debian package (static build, lintian, install/remove check), and on Windows clippy, tests and the MSI
-# (build, silent install, uninstall).
+# (build, silent install, end-to-end tests of the installed programs, uninstall).
 # The scripts under scripts/ keep their build output below $SESA_RELEASE_ROOT; in CI that is a folder in the runner's
 # temp directory, so scripts/env.sh works unchanged. The Vaultwarden test environment and the e2e script are not
 # used here: tests that need them are #[ignore]d and stay skipped (cargo test / nextest do not run ignored tests).
@@ -276,7 +276,7 @@ jobs:
           cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
   windows-msi:
-    name: windows MSI (build, install, uninstall)
+    name: windows MSI (build, install, e2e, uninstall)
     needs: deb
     runs-on: windows-latest
     timeout-minutes: 90
@@ -324,6 +324,14 @@ jobs:
         run: |
           $msi = (Get-ChildItem dist\*.msi).FullName
           ./scripts/smoke-msi.ps1 -Msi $msi -LogDir msi-logs -ExpectRemote
+      # End to end with the installed programs and the mock backend: the scenarios of e2e-wine.sh on a real
+      # kernel, plus hardening probes, the logon task and `sesa ssh` to a local sshd (docs/test-environment.md).
+      - name: End-to-end tests of the installed programs
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem dist\*.msi).FullName
+          ./scripts/e2e-windows.ps1 -Msi $msi -LogDir msi-logs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:

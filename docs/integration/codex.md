@@ -11,6 +11,8 @@ args = ["mcp", "--token-file", "/home/me/.config/sesa/codex.token"]
 # env_vars = ["SESA_TOKEN_FILE"]
 ```
 
+Windows (not tested with this client): the MSI puts `sesa.exe` on `PATH` (open a new terminal). Use `%APPDATA%\sesa\codex.token` for the token file; in JSON or TOML write an absolute path such as `C:/Users/<you>/AppData/Roaming/sesa/codex.token`. The Codex configuration is `%USERPROFILE%\.codex\config.toml`; an absolute command path is `C:/Program Files/sesa/sesa.exe`.
+
 ## Per-project pairing (recommended)
 
 ```toml

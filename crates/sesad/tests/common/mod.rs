@@ -36,6 +36,7 @@ approval_timeout_secs = 120
 
 # Tests drive approvals through the CLI-class approver connection of the test process.
 [approver]
+cli = true
 cli_presence = "off"
 "#;
 
@@ -73,7 +74,7 @@ impl H {
         let config_toml = &if config_toml.contains("[approver]") {
             config_toml.to_owned()
         } else {
-            format!("{config_toml}\n[approver]\ncli_presence = \"off\"\n")
+            format!("{config_toml}\n[approver]\ncli = true\ncli_presence = \"off\"\n")
         };
         std::fs::write(&config_path, config_toml).unwrap();
         let factory = Arc::new(factory);

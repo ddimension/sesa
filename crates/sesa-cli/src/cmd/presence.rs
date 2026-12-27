@@ -31,10 +31,7 @@ terminal with `sesa login <account>`, set a quick-unlock PIN, or use the sesa GU
 pub async fn ensure(ctx: &Ctx, c: &Client) -> Res<()> {
     let info = c.approver_presence().await?;
     if info.class == ApproverClassInfo::Cli && !info.cli_enabled {
-        return Err(CliError::new(
-            crate::ctx::EXIT_LOCKED,
-            "the CLI approver is disabled; use the sesa GUI",
-        ));
+        return Err(crate::ctx::cli_disabled());
     }
     if info.class == ApproverClassInfo::Gui || info.presence_off || info.session.is_some() {
         return Ok(());
@@ -143,7 +140,11 @@ fn print_info(i: &ApproverPresenceInfo) {
     );
     println!(
         "cli approver     {}",
-        if i.cli_enabled { "enabled" } else { "disabled" }
+        match i.cli_enabled {
+            true => "enabled",
+            false if cfg!(windows) => "disabled (the default on Windows)",
+            false => "disabled",
+        }
     );
     if i.presence_off {
         println!("presence check   OFF (test mode: cli_presence = \"off\")");
@@ -174,9 +175,10 @@ pub async fn run(ctx: &Ctx, cmd: ApproverCmd) -> Res<u8> {
         }
         ApproverCmd::Unlock { method, account } => {
             if info.class == ApproverClassInfo::Cli && !info.cli_enabled {
-                return Err(CliError::err(
-                    "the CLI approver is disabled; use the sesa GUI",
-                ));
+                let mut e = crate::ctx::cli_disabled();
+                // `approver unlock` reports a plain error, not a locked vault
+                e.code = crate::ctx::EXIT_ERROR;
+                return Err(e);
             }
             if info.class == ApproverClassInfo::Gui || info.presence_off {
                 if ctx.json {

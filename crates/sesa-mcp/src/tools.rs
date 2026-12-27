@@ -409,10 +409,15 @@ pub(crate) fn windows_shell_note(shell: &Result<Shell, String>) -> String {
 }
 
 /// What the agent must know on Windows: the shell of `run_with_secrets`.
+const WINDOWS_FILE_MODE: &str = "How `file_mapping` content is handed over. Windows: a private (owner-only) file below %LOCALAPPDATA%\\sesa\\tmp, removed after the command ended; `memfd` falls back to this, `fifo` is not available.";
+
 fn adjust_for_windows(tools: &mut Value, shell: &Result<Shell, String>) {
     for t in tools.as_array_mut().into_iter().flatten() {
         if t["name"] != "run_with_secrets" {
             continue;
+        }
+        if let Some(p) = t.pointer_mut("/inputSchema/properties/file_mode/description") {
+            *p = Value::String(WINDOWS_FILE_MODE.to_owned());
         }
         if let Some(d) = t["description"].as_str() {
             t["description"] = Value::String(format!(

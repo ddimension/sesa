@@ -96,6 +96,16 @@ fn attach_args(name: &str, ssh: &str, approver: Option<&str>, extra: &[&str]) ->
     Ok(v)
 }
 
+/// The approver name the enrollment command names: the given one, else the host name (what the
+/// daemon claims).
+fn claimed_name(approver: Option<&str>) -> String {
+    approver
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .or_else(|| Some(sesa_client::settings_transfer::local_host_name()))
+        .unwrap_or_default()
+}
+
 /// Dry run of `sesa hub attach`: the managed ssh block and the public key (nothing is written).
 #[tauri::command]
 pub async fn hub_attach_plan(
@@ -104,14 +114,27 @@ pub async fn hub_attach_plan(
     ssh: String,
     approver: Option<String>,
 ) -> Res<serde_json::Value> {
-    sesa_hub(
+    let mut plan = sesa_hub(
         &core,
         attach_args(&name, &ssh, approver.as_deref(), &["--dry-run"])?,
     )
-    .await
+    .await?;
+    // The child may not ask the daemon for the public key (no presence session).
+    if plan["public_key"].is_null()
+        && let Ok(c) = core.client()
+        && let Ok((Some(key), _)) = c.hub_targets().await
+    {
+        plan["enroll_command"] =
+            sesa_client::hub_attach::enroll_command(&claimed_name(approver.as_deref()), &key, true)
+                .ok()
+                .into();
+        plan["public_key"] = key.into();
+    }
+    Ok(plan)
 }
 
-/// `sesa hub attach --yes`: writes the managed ssh block and the attach record.
+/// Attaches the hub: the attach record in the daemon, the managed ssh block through
+/// `sesa hub attach --ssh-config-only`.
 #[tauri::command]
 pub async fn hub_attach(
     core: Ctx<'_>,
@@ -119,11 +142,46 @@ pub async fn hub_attach(
     ssh: String,
     approver: Option<String>,
 ) -> Res<serde_json::Value> {
-    sesa_hub(
-        &core,
-        attach_args(&name, &ssh, approver.as_deref(), &["--yes"])?,
-    )
-    .await
+    let approver = approver.as_deref();
+    // The child probes the hub, the GUI tells the daemon, the child writes the ssh block.
+    let plan = sesa_hub(&core, attach_args(&name, &ssh, approver, &["--dry-run"])?).await?;
+    let remote = plan["remote_socket"]
+        .as_str()
+        .ok_or("unexpected output of sesa hub attach")?
+        .to_owned();
+    let c = core.client()?;
+    let existed = c
+        .hub_targets()
+        .await
+        .map_err(|e| e.to_string())?
+        .1
+        .iter()
+        .any(|t| t.name == name);
+    let (target, public_key) = c
+        .hub_attach(&name, Some(&ssh), approver, Some(&remote))
+        .await
+        .map_err(|e| e.to_string())?;
+    let written = sesa_hub(&core, write_args(&name, &ssh, approver, &remote)?).await;
+    let mut out = match written {
+        Ok(v) => v,
+        Err(e) => {
+            // no half set-up hub; the error of the run is what the user needs
+            if !existed {
+                let _ = c.hub_detach(&name).await;
+            }
+            return Err(e);
+        }
+    };
+    out["public_key"] = public_key.into();
+    out["target"] = serde_json::to_value(target).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+fn write_args(name: &str, ssh: &str, approver: Option<&str>, remote: &str) -> Res<Vec<String>> {
+    let mut v = attach_args(name, ssh, approver, &["--yes", "--ssh-config-only"])?;
+    // one argument: a value from the hub is never read as an option
+    v.push(format!("--socket-path={remote}"));
+    Ok(v)
 }
 
 #[tauri::command]
@@ -131,9 +189,12 @@ pub async fn hub_detach(core: Ctx<'_>, name: String) -> Res<()> {
     if !valid_hub_name(&name) {
         return Err("invalid hub name".to_owned());
     }
-    sesa_hub(&core, vec!["detach".to_owned(), name])
+    core.client()?
+        .hub_detach(&name)
         .await
-        .map(|_| ())
+        .map_err(|e| e.to_string())?;
+    let args = vec!["detach".to_owned(), name, "--ssh-config-only".to_owned()];
+    sesa_hub(&core, args).await.map(|_| ())
 }
 
 #[cfg(test)]
@@ -160,5 +221,18 @@ mod tests {
             ["attach", "h", "--ssh", "a@b", "--approver-name", "laptop"]
         );
         assert!(attach_args("h", "a@b", Some("a b"), &[]).is_err());
+        assert_eq!(
+            write_args("h", "a@b", None, "/run/x.sock").unwrap(),
+            [
+                "attach",
+                "h",
+                "--ssh",
+                "a@b",
+                "--yes",
+                "--ssh-config-only",
+                "--socket-path=/run/x.sock"
+            ]
+        );
+        assert_eq!(claimed_name(Some("laptop")), "laptop");
     }
 }

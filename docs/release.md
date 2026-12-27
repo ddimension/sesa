@@ -13,7 +13,7 @@ Runs on pushes to `main` and on pull requests (a newer pull-request run cancels 
 | `gui` | `npm ci`, `svelte-check`, `vitest`, `vite build` in `crates/sesa-gui/ui`; then in `crates/sesa-gui` `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (Tauri Linux libraries installed with apt) |
 | `deb` | `scripts/build-static.sh --release --ci` (Docker, Alpine; `cache/target-musl` and `cache/cargo-home-musl` cached with `actions/cache`), `scripts/build-deb.sh`, `lintian --fail-on error` (warnings are shown; tag names differ between lintian versions), then installs the `.deb` with apt and checks `sesa`/`sesad --version`, the `git-credential-sesa` link, the polkit policy (`pkaction`), the remote bundle `SHA256SUMS` and the user unit, and removes it again. Uploads the package as artifact `sesa-deb` (14 days) and the static binaries as `musl-binaries` (1 day, for `windows-msi`) |
 | `windows` | on `windows-latest`, `x86_64-pc-windows-msvc` with the static CRT: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace` and doctests, frontend build, GUI `cargo clippy` (no GUI tests: a Tauri test binary has no application manifest on Windows) |
-| `windows-msi` | after `deb`: `scripts/build-msi.ps1` with the static Linux binaries, then `scripts/smoke-msi.ps1` (silent install; files, `--version`, `PATH`, shortcut, logon task; uninstall with a running `sesad`, everything gone). MSI as artifact `sesa-msi` (14 days), installer logs as `msi-logs` on failure |
+| `windows-msi` | after `deb`: `scripts/build-msi.ps1` with the static Linux binaries, then `scripts/smoke-msi.ps1` (silent install; files, `--version`, `PATH`, shortcut, logon task; uninstall with a running `sesad`, everything gone), then `scripts/e2e-windows.ps1` (end-to-end scenarios of the installed programs with the mock backend, hardening and pipe probes, `sesa ssh` to a local sshd if it can be set up; [test environment](test-environment.md#windows-end-to-end-tests-wine-and-ci)). MSI as artifact `sesa-msi` (14 days), installer logs as `msi-logs` on failure |
 | `version` | `scripts/check-version.sh` (all version declarations agree); reports a missing CHANGELOG section as a notice only |
 | `auto-tag` | push to `main` only, after all jobs above (including `deb`, so a broken package blocks tagging) are green: if tag `vX.Y.Z` for the workspace version does not exist yet, checks versions and the CHANGELOG section and creates the tag at the pushed commit |
 | `release` | only when `auto-tag` created a tag: calls the release workflow below (`workflow_call`) for that tag |
@@ -81,7 +81,7 @@ The `.zip` holds the plain `sesa.exe`, `sesad.exe`, `sesa-gui.exe`, `LICENSE.txt
 
 Only the `release` job has `permissions: contents: write`; all other jobs are read-only. The built binaries carry the short commit id in their version (`0.1.0+<id>`, `SESA_BUILD_ID`), like local builds.
 
-Check a downloaded release: `sha256sum -c SHA256SUMS --ignore-missing`.
+Check a downloaded release: `sha256sum -c SHA256SUMS --ignore-missing`. On Windows: `Get-FileHash .\sesa_X.Y.Z_x64.msi` and compare with `SHA256SUMS`.
 
 ## Not verified locally
 

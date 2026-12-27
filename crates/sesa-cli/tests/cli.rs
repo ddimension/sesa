@@ -32,6 +32,8 @@ default = true
 require_reason = true
 
 [approver]
+# the default is off on Windows
+cli = true
 cli_presence = "off"
 "#;
 

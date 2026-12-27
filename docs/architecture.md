@@ -58,9 +58,9 @@ Platform specifics sit behind `#[cfg(unix)]` / `#[cfg(windows)]`, mainly in the 
 
 On Windows the anchor rules also know Windows Terminal, OpenConsole, conhost, mintty and `explorer` as terminals, and take the outermost `pwsh`/`powershell`/`cmd`/`bash` when there is neither agent nor terminal. Processes with a Windows path are matched without `.exe` and without regard to case. Rendered files and `--file` deliveries are ordinary private files that are deleted after the command (no memfd, no fifo).
 
-In the client library (`sesa-client`) on Windows: `sesa run` starts its command in a kill-on-close Job Object (`sys::spawn`), which replaces process groups and signals (Ctrl+Break, console close and timeouts terminate the job; shell strings run in `cmd.exe`); daemon autostart spawns `sesad.exe` detached and takes a `LockFileEx` lock, and a missing pipe means "no daemon". Not available there yet: `ssh_exec`/`ssh_copy`/`ssh_su_exec`, hub attach, and the doctor checks of the logon task and GUI.
+In the client library (`sesa-client`) on Windows: `sesa run` starts its command in a kill-on-close Job Object (`sys::spawn`), which replaces process groups and signals (Ctrl+Break, console close and timeouts terminate the job; shell strings run in the shell of `[exec] shell`: Git Bash, PowerShell 7 or `cmd.exe`); daemon autostart spawns `sesad.exe` detached and takes a `LockFileEx` lock, and a missing pipe means "no daemon". The ssh tools use the OpenSSH Client of Windows, and hub links and `sesa remote` links run over `sesa link-stdio`. `sesa doctor` does not check the logon task, the GUI or the tray on Windows yet.
 
-In `sesad` on Windows: all sockets are named pipes (the one-shot and ssh-agent sockets included); `hardening` sets the process, token, default and thread DACLs (child processes are started through `sesa_platform::process::spawning`), excludes crash dumps and enables mitigations; `presence` replaces the controlling terminal by the console of the peer; `session_watch` turns WTS session and power notifications into the same events as logind; `autostart` registers the logon task; `gui_launch` starts `sesa-gui.exe`. `reload_config` and `shutdown` (all platforms) replace signals. The relay module is Unix only; hub tunnels, hub links and the approver socket compile and refuse until `sesa link-stdio` (ADR 0040 point 9).
+In `sesad` on Windows: all sockets are named pipes (the one-shot and ssh-agent sockets included); `hardening` sets the process, token, default and thread DACLs (child processes are started through `sesa_platform::process::spawning`), excludes crash dumps and enables mitigations; `presence` replaces the controlling terminal by the console of the peer; `session_watch` turns WTS session and power notifications into the same events as logind; `autostart` registers the logon task; `gui_launch` starts `sesa-gui.exe`. `reload_config` and `shutdown` (all platforms) replace signals. The relay, hub mode, hub tunnels and the approver socket are not available on Windows (`[hub]` is ignored with an error in the log). Hub links of a desktop and `sesa remote` links run over `sesa link-stdio` (ADR 0040 point 9).
 
 ## Backends
 
@@ -107,15 +107,15 @@ In `sesad` on Windows: all sockets are named pipes (the one-shot and ssh-agent s
 
 ## IPC and peer identification
 
-- Unix domain socket (Linux/macOS), named pipe (Windows), behind `sesa_ipc::transport::{LocalListener, LocalStream}` used by the client library (the daemon still uses Unix sockets directly until the Windows port switches it). The agent-key challenge signature binds `transport::endpoint_id` (socket inode / hash of the pipe name).
+- Unix domain socket (Linux/macOS), named pipe (Windows), behind `sesa_ipc::transport::{LocalListener, LocalStream}` used by the daemon and the client library. The agent-key challenge signature binds `transport::endpoint_id` (socket inode / hash of the pipe name).
 - Peer credentials: SO_PEERCRED + SO_PEERPIDFD (Linux, implemented in `sesa_ipc::peer`, pidfd from kernel 6.5, otherwise fallback without pidfd), LOCAL_PEERTOKEN (macOS, TODO), named-pipe client pid with the token user, creation time and a process handle (Windows). Details and limits: [Spike B](spikes/spike-b-peer-identification.md).
-- Process tree from `/proc/<pid>/{stat,exe,cmdline,cwd}` (never `environ`), start time against PID reuse, anchor detection by rules (`find_anchor`; versioned install paths `.../<name>/versions/<ver>` count as `<name>`, `tmux` is a terminal for the fallback anchor; an `anchor_exe` binding inside a `versions` directory matches that whole directory).
+- Process tree from `/proc/<pid>/{stat,exe,cmdline,cwd}` (never `environ`), start time against PID reuse, anchor detection by rules (`find_anchor`; versioned install paths `.../<name>/versions/<ver>` count as `<name>`, `tmux` is a terminal for the fallback anchor; an `anchor_exe` binding inside a `versions` directory matches that whole directory). On Windows: process snapshot and PEB.
 - Process tree analysis for anchor process, caller, cwd; used as a binding and for display, not as sole authentication.
 - Agent authentication: [agent-auth.md](agent-auth.md).
 
 ## Security measures in the daemon
 
-- Memory protection: zeroize/secrecy, mlock, `PR_SET_DUMPABLE=0`.
+- Memory protection: zeroize/secrecy, mlock, `PR_SET_DUMPABLE=0` (Windows: `VirtualLock` and a restrictive process DACL).
 - The token and grant store holds only hashes and metadata, never secrets.
 - Lock on screen lock and standby.
 - Approver role with executable/signature verification and its own secret.

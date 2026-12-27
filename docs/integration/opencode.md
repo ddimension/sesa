@@ -15,6 +15,8 @@ Status: MCP server implemented (P1.5); the configuration below is untested again
 }
 ```
 
+Windows (not tested with this client): the MSI puts `sesa.exe` on `PATH` (open a new terminal). Use `%APPDATA%\sesa\opencode.token` for the token file; in JSON or TOML write an absolute path such as `C:/Users/<you>/AppData/Roaming/sesa/opencode.token`.
+
 ## Per-project pairing (untested)
 
 ```jsonc

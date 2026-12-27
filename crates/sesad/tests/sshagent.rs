@@ -671,19 +671,53 @@ fn auto_approve(mut ap: Client) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// An OpenSSH program with a clean environment in `dir`.
+fn openssh(cmd: &str, dir: &std::path::Path) -> std::process::Command {
+    // Windows: the OpenSSH that ships with Windows, as sesa uses it; not the one of Git, whose
+    // agent protocol differs. Without `SystemRoot` it fails silently.
+    #[cfg(windows)]
+    let (mut c, keep) = {
+        let shipped = sesa_platform::windows::system_directory()
+            .unwrap()
+            .join("OpenSSH")
+            .join(format!("{cmd}.exe"));
+        let program = if shipped.is_file() {
+            shipped.into_os_string()
+        } else {
+            cmd.into()
+        };
+        (
+            std::process::Command::new(program),
+            &["PATH", "SystemRoot", "SystemDrive"][..],
+        )
+    };
+    #[cfg(not(windows))]
+    let (mut c, keep) = (std::process::Command::new(cmd), &["PATH"][..]);
+    c.current_dir(dir).env_clear().env("HOME", dir);
+    for name in keep {
+        c.env(name, std::env::var_os(name).unwrap_or_default());
+    }
+    c
+}
+
+/// The value of `SSH_AUTH_SOCK` for the socket of the daemon (Windows: the pipe name, as
+/// `sesa ssh-agent env` prints it).
+fn agent_name(sock: &std::path::Path) -> std::ffi::OsString {
+    #[cfg(windows)]
+    return sesa_ipc::transport::pipe_name(sock).unwrap().into();
+    #[cfg(not(windows))]
+    sock.into()
+}
+
 fn run(
     dir: &std::path::Path,
     sock: &std::path::Path,
     cmd: &str,
     args: &[&str],
 ) -> std::process::Output {
-    std::process::Command::new(cmd)
+    openssh(cmd, dir)
         .args(args)
-        .current_dir(dir)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", dir)
-        .env("SSH_AUTH_SOCK", sock)
+        .env("SSH_AUTH_SOCK", agent_name(sock))
         .output()
         .unwrap_or_else(|e| panic!("{cmd}: {e}"))
 }
@@ -729,7 +763,7 @@ async fn real_openssh_tools_list_and_sign() {
                     "message.txt",
                 ],
             );
-            let v = std::process::Command::new("ssh-keygen")
+            let v = openssh("ssh-keygen", &d)
                 .args([
                     "-Y",
                     "verify",
@@ -742,9 +776,6 @@ async fn real_openssh_tools_list_and_sign() {
                     "-s",
                     "message.txt.sig",
                 ])
-                .current_dir(&d)
-                .env_clear()
-                .env("HOME", &d)
                 .stdin(std::fs::File::open(d.join("message.txt")).unwrap())
                 .output()
                 .unwrap();
@@ -754,22 +785,21 @@ async fn real_openssh_tools_list_and_sign() {
     .await
     .unwrap();
     let (l, ll, s, v) = out;
-    assert!(l.status.success(), "{}", String::from_utf8_lossy(&l.stderr));
+    let shown = |o: &std::process::Output| {
+        format!(
+            "{}\nstdout: {}\nstderr: {}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    assert!(l.status.success(), "ssh-add -L: {}", shown(&l));
     assert!(
         String::from_utf8_lossy(&l.stdout).contains(k.public_line().split(' ').nth(1).unwrap())
     );
     assert!(String::from_utf8_lossy(&ll.stdout).contains(&fp));
-    assert!(
-        s.status.success(),
-        "sign: {}",
-        String::from_utf8_lossy(&s.stderr)
-    );
-    assert!(
-        v.status.success(),
-        "verify: {}{}",
-        String::from_utf8_lossy(&v.stdout),
-        String::from_utf8_lossy(&v.stderr)
-    );
+    assert!(s.status.success(), "sign: {}", shown(&s));
+    assert!(v.status.success(), "verify: {}", shown(&v));
     // The approval carried the SSHSIG namespace.
     let events = h.daemon.audit_tail(1000);
     assert!(events.iter().any(|e| {

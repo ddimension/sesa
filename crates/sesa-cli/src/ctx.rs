@@ -71,10 +71,33 @@ impl From<sesa_client::Error> for CliError {
                 code: ErrorCode::PresenceRequired,
                 ..
             } => c.hint = Some("run `sesa approver unlock` on a terminal".into()),
+            E::Server { message, .. } if message.starts_with(CLI_DISABLED) => {
+                c.hint = cli_disabled_hint();
+            }
             _ => {}
         }
         c
     }
+}
+
+/// How the daemon (and the CLI) refuse approver requests with `[approver] cli = false`.
+pub const CLI_DISABLED: &str = "the CLI approver is disabled; use the sesa GUI";
+
+/// Windows only, where `cli = false` is the default: how to switch the CLI approver on. Accepting
+/// the change needs an approver, which is then only the GUI.
+pub fn cli_disabled_hint() -> Option<String> {
+    cfg!(windows).then(|| {
+        "this is the default on Windows. To enable it: `sesa config set approver.cli true`, \
+         then confirm the held change in the sesa GUI"
+            .to_owned()
+    })
+}
+
+/// The error for a CLI approver that is switched off.
+pub fn cli_disabled() -> CliError {
+    let mut e = CliError::new(EXIT_LOCKED, CLI_DISABLED);
+    e.hint = cli_disabled_hint();
+    e
 }
 
 macro_rules! from_err {

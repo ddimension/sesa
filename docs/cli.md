@@ -1,6 +1,6 @@
 # `sesa` command line
 
-`sesa` talks to `sesad` over the Unix socket (library: `crates/sesa-client`). Approver commands authenticate with `approver.key` in the state directory; agent commands with the agent token. New to sesa? Start with the [user guide](howto.md).
+`sesa` talks to `sesad` over the Unix socket (Windows: a named pipe) (library: `crates/sesa-client`). Approver commands authenticate with `approver.key` in the state directory; agent commands with the agent token. New to sesa? Start with the [user guide](howto.md).
 
 ## Global options and environment
 
@@ -22,9 +22,14 @@
 
 | Command | Windows |
 |---|---|
+| approver commands (`login`, `unlock`, `lock`, `status`, `log`, `approve`, `decide`, `grants`, `quick-unlock`, ...) | refused by default: `[approver] cli` is `false` on Windows. Use the GUI, or enable it ([approver commands](#approver-commands)) |
+| paths | config `%APPDATA%\sesa\config.toml`, state and socket directory below `%LOCALAPPDATA%\sesa`; endpoints are named pipes derived from the socket paths; private files get an owner-only ACL instead of mode 0600 |
+| `doctor` | the systemd, polkit and GUI checks report "not checked on Windows yet" |
+| `run --pty`, `run --file`, `run --render` | ConPTY; no `memfd` or `fifo` (owner-only files below `%LOCALAPPDATA%\sesa\tmp`); a `TARGET` symlink needs Developer Mode |
+| `quick-unlock` | `pin` or `hello`; polkit and fingerprint are refused |
 | `relay`, `integrate gitlab-runner` | error: they configure a Linux host; run them there |
-| `hub` (status, key, gateway, tunnel, approver, setup) | error: the hub runs on Linux. `hub targets`, `hub attach` and `hub detach` work (the link runs over `sesa link-stdio`, ssh destination required) |
-| `remote` | works; `sesad` holds the link to the host over `sesa link-stdio` instead of a `RemoteForward` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)) |
+| `hub` (status, key, gateway, tunnel, approver, setup) | error: the hub runs on Linux. `hub targets`, `hub attach` and `hub detach` work (with `[approver] cli = true`, else use the GUI; the link runs over `sesa link-stdio`, ssh destination required) |
+| `remote` | works (with the CLI approver off a new link is confirmed with Windows Hello, `list`/`status` show no pairing state and `remove` cannot revoke the relay: remove it on the Agents page of the GUI); `sesad` holds the link to the host over `sesa link-stdio` instead of a `RemoteForward` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)) |
 | `link-stdio` | error: it runs on the Linux host |
 | `ssh`, `scp` | work with the OpenSSH Client of Windows ([requirements](integration/ssh-agent.md#the-ssh-tools-on-windows)) |
 | `daemon install` / `uninstall` | register or remove the task that starts `sesad` at logon (`sesad --install-autostart` / `--remove-autostart`); Windows only |
@@ -70,12 +75,12 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 
 ## Approver commands
 
-**Presence (S1a, [ADR 0023](adr/0023-approver-presence.md)).** Every command of this section talks to the daemon as approver. The daemon requires a CLI approver session for it: on a terminal (stdin and stdout are the terminal) the first command asks for a presence check (quick-unlock PIN, else master password of an unlocked account, polkit or fingerprint; order and availability: `[approver] methods`) and the session then covers all commands from the same terminal (same session id and tty) for `[approver] cli_session` (default 10 m, idle 5 m); `sesa approver unlock|lock|status` control it explicitly, `sesa lock` and a vault lock end all sessions. `sesa login` on a terminal asks for the master password anyway and opens the session too (the way in when the vault is locked and no PIN is set). Without a terminal (scripts, agent tools, pipes) the commands fail with exit code 5 and `presence required`; with `[approver] cli = false` they fail with "the CLI approver is disabled; use the sesa GUI". Automation (the e2e script, tests) uses `[approver] cli_presence = "off"`; `sesa status` then prints a warning.
+**Presence (S1a, [ADR 0023](adr/0023-approver-presence.md)).** Every command of this section talks to the daemon as approver. The daemon requires a CLI approver session for it: on a terminal (stdin and stdout are the terminal) the first command asks for a presence check (quick-unlock PIN, else master password of an unlocked account, polkit or fingerprint; order and availability: `[approver] methods`) and the session then covers all commands from the same terminal (same session id and tty) for `[approver] cli_session` (default 10 m, idle 5 m); `sesa approver unlock|lock|status` control it explicitly, `sesa lock` and a vault lock end all sessions. `sesa login` on a terminal asks for the master password anyway and opens the session too (the way in when the vault is locked and no PIN is set). Without a terminal (scripts, agent tools, pipes) the commands fail with exit code 5 and `presence required`; with `[approver] cli = false` (**the default on Windows**, where this covers `sesa login`, `unlock`, `lock`, `status` and `approve` too) they fail with "the CLI approver is disabled; use the sesa GUI". To enable it: `sesa config set approver.cli true`, then confirm in the GUI. Automation (the e2e script, tests) uses `[approver] cli_presence = "off"`; `sesa status` then prints a warning.
 
 | Command | Description |
 |---|---|
 | `status [--verbose] [--window 1h\|24h\|7d]` | accounts with state, number of pending requests. `--verbose`: sections Daemon (version, uptime, socket, config), Accounts (server, auth, state, last sync, live notifications, last error, and per unlocked account a `sync` line: live or polling with the reason and interval, last revision check, counters since unlock), Relays (trust, connected, last seen), Active agents, Counters of the window (deliveries and problems, default 24h) and Endpoints (ssh-agent, credential helpers, pending, inbox). `--json`: the full status report with stable field names for monitoring ([interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) plus the legacy key `pending`. Without both flags the output is the short table as before. |
-| `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it |
+| `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it On Windows the default browser opens for SSO. |
 | `lock [account]` | lock one or all accounts (also ends every CLI approver session) |
 | `config get [KEY]` | G1, [ADR 0025](adr/0025-settings-editor-schema.md): prints the effective value of a setting of `config.toml` (`policy.allow_reveal`, `lock.idle_lock_secs` -> `900 (15m)`); without a key a table of all settings with value, source (`file` / `default`) and `guarded`. `--json` adds default, `set`, `guarded` and help. Reads the file only (no daemon needed) |
 | `config set KEY VALUE` | sets a setting (comments and layout of the file kept, validated like the GUI: type, range, `Config` rules; nothing is written on an error) and reloads `sesad`. Values: `true`/`false`, a number, a duration (`10m`; seconds settings take `15m` or `900`, `off` for `idle_lock_secs`), a name, an absolute path, comma separated lists (`pin,password`) or JSON for lists of tables (`credential_helpers.docker|git`). A change that weakens a guarded setting is held by the daemon: the output lists it (`sesa config accept` / GUI confirm). `servers`/`accounts` are not settings (`sesa server`, `sesa account`) |
@@ -85,7 +90,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `config reject` | discards the held change; it is not announced again until `config.toml` changes |
 | `export [-o FILE] [--include-host-specific] [--json]` | settings export for another host ([ADR 0034](adr/0034-settings-export-import.md)): servers, accounts (no login data) and the settings of `config.toml` that the file sets, as TOML (header with sesa version, time and source host, `[sesa_export] format = 1`), to standard output or to `FILE` (mode 0600); `--json` prints JSON. Never contains agents, grants, pairings, tokens, relay keys, keyring entries, device ids, passwords, `[hub]` or `[[oidc.issuer]]`. Host-specific settings (`paths.*`, sockets, `ssh_agent.known_hosts`, `approver.gui_path`, `containers.runtime_cli`, the relay section except `relay.shared_max_grant`) are left out unless `--include-host-specific`. Reads the file only (no daemon needed) |
 | `import FILE [--dry-run] [--yes] [--overwrite] [--include-host-specific] [--ignore-unknown]` | merges an export (`-` reads standard input) into this host: prints a preview per server, account and setting (added / changed / unchanged / skipped, settings as old -> new), then asks on a terminal (`--yes` is required without one; `--dry-run` only prints). Servers and accounts that exist with another definition are skipped unless `--overwrite`; settings of the file replace local values; host-specific settings of the file are skipped unless `--include-host-specific`. Refuses an unknown or missing `format` and unknown keys (listed; `--ignore-unknown` skips them). The whole result is validated first (nothing is written on an error), the old file is saved as `config.toml.bak-<UTC timestamp>` (0600), the new one is written atomically (comments of the old file are kept, the mode stays) and the daemon is reloaded; weaker guarded settings are held (`sesa config pending` / `accept`, the preview lists them). Without a running daemon only the file is written. Prints the next steps: `sesa login <account>` for every added account, pair agents and relays anew |
-| `daemon reload` | SIGHUP: `sesad` re-reads `config.toml`; changes that weaken guarded settings are held (see `config pending`) |
+| `daemon reload` | `reload_config` request (SIGHUP for an older daemon): `sesad` re-reads `config.toml`; changes that weaken guarded settings are held (see `config pending`) |
 | `approver unlock [--method pin\|password\|polkit\|fprint] [--account A]` | presence check on this terminal; opens the CLI approver session of the terminal (S1a, below). With `polkit` the check is made for this process and a terminal agent (`pkttyagent`) asks for the password when no desktop agent does |
 | `approver lock` | ends the CLI approver session of this terminal |
 | `approver status` | approver class (`cli`/`gui`), whether the CLI approver is enabled, presence check off?, available methods, session of this terminal (`--json`) |
@@ -167,7 +172,7 @@ sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
 | Command | Description |
 |---|---|
 | `ssh-agent status` | enabled/disabled, listening or not, socket path, `expose` mode, number of SSH-key items and how many are listed to ssh clients (approver; `--json`: `enabled`, `running`, `socket`, `expose`, `identities`) |
-| `ssh-agent env` | prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;` for `eval "$(sesa ssh-agent env)"`; reads `config.toml` only, so it works without a running daemon; warns on stderr if the agent is not enabled |
+| `ssh-agent env` | prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;` for `eval "$(sesa ssh-agent env)"`; reads `config.toml` only, so it works without a running daemon; warns on stderr if the agent is not enabled Windows prints `$env:SSH_AUTH_SOCK = '\\.\pipe\...'`; use `sesa ssh-agent env \| Invoke-Expression`. |
 | `ssh-agent keys` | SSH-key items of the unlocked accounts: account, name, type, fingerprint, `LISTED` (currently exposed to ssh clients), `GRANT` (a live grant covers `ssh.sign`), public key (approver; `--json` prints the identity list) |
 | `ssh-agent enable` / `disable` | sets `[ssh_agent] enabled` in `config.toml` (comments preserved) and reloads `sesad` |
 
@@ -210,7 +215,7 @@ Human/approver tool on the desktop; walkthrough in [integration/remote-ssh.md](i
 
 | Command | Description |
 |---|---|
-| `remote add <ssh-host> [--name NAME] [--install\|--no-install] [--bin-dir DIR] [--forward-dir DIR] [--ssh-config PATH] [--source DIR] [--yes] [--dry-run]` | probe, install the static binaries (asks unless `--install`/`--yes`; default bin dir `$HOME/.local/bin`), remote `[relay]` config and forward dir (default `/tmp/sesa-%r`, 0700), managed ssh config `config.d/sesa` + `Include` as first line of the ssh config (diff, asks unless `--yes`; refuses headless without `--yes`), pair the relay (approve on this desktop), record. `<ssh-host>` is the alias or host name exactly as for `ssh` (no `user@`, no options) |
+| `remote add <ssh-host> [--name NAME] [--install\|--no-install] [--bin-dir DIR] [--forward-dir DIR] [--ssh-config PATH] [--source DIR] [--yes] [--dry-run]` | probe, install the static binaries (asks unless `--install`/`--yes`; default bin dir `$HOME/.local/bin`), remote `[relay]` config and forward dir (default `/tmp/sesa-%r`, 0700), managed ssh config `config.d/sesa` + `Include` as first line of the ssh config (diff, asks unless `--yes`; refuses headless without `--yes`), pair the relay (approve on this desktop), record. `<ssh-host>` is the alias or host name exactly as for `ssh` (no `user@`, no options) On Windows the binaries are searched in `$SESA_REMOTE_BIN_DIR` and `remote\linux-x86_64-musl` next to `sesa.exe` (shipped by the MSI), see [remote-ssh](integration/remote-ssh.md#quick-path-sesa-remote-add). |
 | `remote list` | recorded remotes with version, `upgrade_available`, pairing, trust, connected, last seen (joined with the daemon; works without it, then pairing is unknown). JSON: `daemon` (true when the daemon answered at all) and `daemon_state` = `running`, `not_running` or `presence_required` (the daemon refuses approver requests without a presence session, ADR 0023: on a terminal the check is asked once; with `--json` or without a terminal the relay fields `paired`, `trust`, `connected`, `open_connections`, `last_seen` are null and the table says "relay pairing: unknown (run `sesa approver unlock`)") |
 | `remote status [NAME]` | ssh probe per remote: reachable, remote version vs the installable one (`same`, `older`, `newer`, `differs`), forward live, relay status of the host; exit 4 if a host is unreachable |
 | `remote upgrade NAME\|--all [--source DIR] [--yes] [--dry-run]` | copy newer static binaries (hash verified), restart the relay on the host, update the record; no-op when current |
@@ -270,6 +275,8 @@ Pairing a gateway: `sesa relay pair` on the gateway, `sesa approve` / `sesa deci
 
 `sesa doctor [--hub NAME | --all-hubs] [--json]` checks the local installation and, on request, the attached hubs, and prints one line per check: `[ok  ]`, `[info]`, `[warn]` or `[fail]`, the check id, the finding, facts below it and the command that fixes it (`->`). It never changes anything, prints no secrets and works with the daemon down (the daemon checks are then skipped with a `fail` on `daemon.running`). Exit code 0 if no check failed, 1 otherwise (`warn` and `info` do not fail).
 
+On Windows only the binaries are checked among the local installation checks; `systemd.*`, `polkit.*` and `gui.*` report "not checked on Windows yet".
+
 `--json`: `{"passed": bool, "checks": [{"id", "status", "title", "detail", "fix"}]}`; the ids are stable. The same checks are a library call for other front ends: `sesa_client::doctor::run(Opts) -> Vec<Check>`.
 
 | Id | What it checks |
@@ -307,7 +314,7 @@ sesa profile list | show db | remove db
 sesa run --profile db --reason "migrate" -- ./migrate.sh
 ```
 
-Profiles are stored in `$XDG_CONFIG_HOME/sesa/profiles/<name>.toml` (mode 0600) with `item`, `map`, optional `reason`; `--item`/`--map` override them.
+Profiles are stored in `$XDG_CONFIG_HOME/sesa/profiles/<name>.toml` (Windows: `%APPDATA%\sesa\profiles`) (mode 0600) with `item`, `map`, optional `reason`; `--item`/`--map` override them.
 
 ## Servers and accounts
 
@@ -319,7 +326,7 @@ sesa account add --server home --email me@example.org --auth password --default
 sesa account list | remove me
 ```
 
-The configuration is edited with comments preserved, validated (`sesa-core`), written atomically with mode 0600, and the daemon is reloaded with SIGHUP if it runs. `account add` offers to log in. `server test` reports reachability, server name and version, `/api/alive` and SSO (`GET /identity/sso/prevalidate?domainHint=x`; 200 with a token means enabled, an error answer means disabled; checked against Vaultwarden 1.37.5). Exit code 1 if unreachable.
+The configuration is edited with comments preserved, validated (`sesa-core`), written atomically with mode 0600, and the daemon is reloaded if it runs. `account add` offers to log in. `server test` reports reachability, server name and version, `/api/alive` and SSO (`GET /identity/sso/prevalidate?domainHint=x`; 200 with a token means enabled, an error answer means disabled; checked against Vaultwarden 1.37.5). Exit code 1 if unreachable.
 
 ## Agent commands
 
@@ -353,7 +360,7 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 
 **Agent identity.** Agent-role commands (`run`, `secret`, `get`, `list`, `my-grants`, ...) without `--agent`, `--key-file`, `--token-file`, `SESA_AGENT`, `SESA_TOKEN_FILE`, `SESA_TOKEN` use the project paired through `.sesa/agent.toml` (git root of the working directory, the main working tree for a git worktree inside the repository, or `SESA_PROJECT`) and its key file, the same detection as `sesa mcp --agent auto`; otherwise the usual "no agent credentials" error. `SESA_VERBOSE=1` prints the identity used to stderr.
 
-`sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY).
+`sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY). On Windows the command runs in a Job Object: Ctrl+C, Ctrl+Break, closing the console and a timeout end the whole job.
 
 #### Items by URI, cards and identities (P2.10b, [ADR 0013](adr/0013-uri-matching.md))
 
@@ -386,6 +393,8 @@ Never run `sesa run` inside `sesa run` (or `run_with_secrets`): the command of a
 
 #### `--pty`
 
+Windows uses ConPTY; because ConPTY redraws the screen, parts of values may reappear after redraws.
+
 `sesa run --pty -- CMD` runs CMD on a pseudo terminal: sesa's own stdin and stdout must be terminals (otherwise exit 2); the MCP server never uses a pty. CMD gets the slave as stdin/stdout/stderr and as controlling terminal (own session), the window size is copied and `SIGWINCH` is forwarded; sesa's terminal is put into raw mode and restored on every exit path (also after a panic or a signal). **stdout and stderr are merged** (a terminal has one output stream) and pass through the masker; what you type is passed on **unmasked** to CMD (the terminal echo of a typed secret is masked like any other output). The exit code is propagated. Only output mode `masked` works with `--pty`; `--no-mask` and the modes `exit-code-only`/`none` are errors (a terminal session would show the output). `sshpass -e ssh host` with `--pty` is the usual interactive use.
 
 #### `--file`: attachments and fields as files (P2.11, [ADR 0014](adr/0014-attachments-and-file-delivery.md))
@@ -410,6 +419,8 @@ Attachments are **never** part of `--map`, `sesa get` or the environment: an att
 | Other containers / namespaces | no | no (path not visible) unless the runtime dir is mounted | only with a bind mount of the file |
 | On disk | never | never (a pipe) | only on tmpfs (a warning is printed when `$XDG_RUNTIME_DIR` is not one) |
 | Visible to | processes of the same uid that can open `/proc/<pid>/fd/N` of the child, root | whoever opens it first (one reader) | every same-uid process and root while the command runs |
+
+Windows: there is no `memfd` or `fifo`; `memfd` falls back to the `tmpfs` mode, which is an owner-only file below `%LOCALAPPDATA%\sesa\tmp` (on disk). Rendered files (`--render`) live there too.
 
 Details: memfd clears `FD_CLOEXEC` only for the child (`pre_exec`), so the path is valid only inside the child process tree that inherited the descriptor: not after `sudo`/`su` or wrappers that close inherited descriptors, not in other containers or namespaces, and not when the tool itself closes inherited fds. Without `$XDG_RUNTIME_DIR` the private directory is `/dev/shm/sesa-<uid>` on Linux and a directory `sesa-<uid>` in the temp dir elsewhere, with a warning. Fifo and tmpfs files keep the attachment name when it is a plain name (the extension helps tools). `--pty` supports files too (memfd descriptors are inherited).
 
@@ -592,6 +603,8 @@ Output: send id, expiry, max accesses, password yes/no, delivery and, only when 
 
 ## Examples (headless)
 
+The examples use POSIX shell syntax (Linux, or Git Bash on Windows).
+
 ```bash
 sesa pair --name ci --token-file /run/user/1000/sesa-ci.token &
 sesa pending                                  # in another shell
@@ -612,21 +625,21 @@ Read-only Vault-compatible API for tools such as Terraform ([integration/vault-a
 | Command | Meaning |
 |---|---|
 | `vault token [--ttl DURATION] [agent options]` | prints a short-lived token to stdout (for piping; a warning is printed when stdout is a terminal); the lifetime is capped by `[vault_api] token_ttl` (default 1h). Needs `[vault_api] enabled = true` (relay host: `[relay] vault_api = true`) |
-| `vault status` | enabled or not, socket path, the `VAULT_ADDR` line and a hint for `--vault-tcp`; reads `config.toml` only |
+| `vault status` | enabled or not, socket path, the `VAULT_ADDR` line and a hint for `--vault-tcp`; reads `config.toml` only. On Windows `sesa run --vault` always uses the loopback bridge. |
 | `run --vault [agent options] -- CMD` | runs CMD with `VAULT_ADDR=unix://<socket>`, `VAULT_TOKEN` and (if unset) `VAULT_CLIENT_TIMEOUT=300` in ITS environment only and revokes the token afterwards; no `--item/--map`; the output is not masked; conflicts with `--no-mask`, `--pty`, `--render`, `--file`, `--capture` |
 | `run --vault-tcp [agent options] -- CMD` | like `--vault` (implied), for tools that cannot use a Unix socket (Terraform/OpenTofu `vault` provider): `sesa run` opens an ephemeral bridge on `127.0.0.1:<random port>` that lives only while CMD runs and forwards to the Vault API socket (the relay's socket on a relay host); `VAULT_ADDR=http://127.0.0.1:<port>`. The token is still required on every request; the daemon attributes the read to the `sesa run` process chain. No `[vault_api] tcp` needed |
 | `integrate terraform [--dir DIR] [--print] [--yes]` | writes the managed `sesa_vault.tf` (provider `vault` pinned to `~> 5.14`, no `address` (taken from `VAULT_ADDR`), `skip_child_token = true`; recommends ephemeral resources, warns that data sources put values into the state), shows a diff, asks (`--yes` for scripts, `--print` only prints), ensures `.sesa/` and `*.vault-token` are git-ignored, idempotent; on a relay host uses the relay socket ([integration/terraform.md](integration/terraform.md)) |
 | `integrate docker\|git [options]` | aliases of `docker setup` and `git setup` |
 | `integrate gitlab-runner [--config FILE] [--runner NAME] [--print] [--yes] [--jobs-dir DIR] [--jobs-socket-name N] [--jobs-vault-socket-name N] [--jobs-group GROUP\|GID] [--sesa-bin FILE] [--audience AUD] [--issuer NAME]` | on a GitLab runner host (docker executor, H4b): checks the relay, shows a diff of the runner `config.toml` (read-only volumes for the jobs socket directory and the static sesa binary, `group_add`, `environment` `SESA_SOCKET`/`SESA_VAULT_SOCKET`; comment-preserving, backup `config.toml.sesa-backup-<time>`, atomic, idempotent), applies it with `--yes` (a permission error prints the `sudo` command), never restarts the runner, prints the `.gitlab-ci.yml` snippets (`--print`: only those); paths and group come from `[relay] jobs_socket / jobs_vault_socket / jobs_socket_group` unless given ([integration/gitlab-runner.md](integration/gitlab-runner.md), [ADR 0030](adr/0030-gitlab-runner-gateways.md)) |
-| `integrate devcontainer [--dir DIR] [--sesa-bin FILE] [--mount-dir]` | C1: prints a `devcontainer.json` fragment (read-only socket and static binary mounts, `SESA_SOCKET`, `updateRemoteUserUID`); never writes a file. `--mount-dir` mounts the runtime directory (survives a daemon restart, wider exposure) ([integration/containers.md](integration/containers.md)) |
-| `integrate compose [--service NAME] [--sesa-bin FILE] [--mount-dir]` | C1: prints a compose service fragment (`user: "${UID}:${GID}"`, read-only mounts, `SESA_SOCKET`); never writes |
-| `integrate claude-code [--project DIR \| --user] [--hook] [--instructions] [--dry-run] [--remove]` | X5: installs the Claude Code PreToolUse hook (matcher `Bash`, command `sesa hook claude-code-pretooluse` for a project install when `sesa` is on `PATH` (the file is usually committed, so no machine-specific path), else the absolute path with a warning; always the absolute path with `--user`) into `<DIR>/.claude/settings.json` (default `.`) or `~/.claude/settings.json` and the managed sesa snippet into `CLAUDE.md` (`~/.claude/CLAUDE.md` with `--user`); without `--hook` / `--instructions` both. JSON is merged (other keys and hooks stay), idempotent, atomic; a symlinked file (`CLAUDE.md -> AGENTS.md`) is written through and stays a link, but only when the target lies inside the project (`~/.claude` with `--user`), else it is refused with the resolved path; the project-level command is plain `sesa` only when the first `sesa` on `PATH` is this binary (the note says Claude Code's `PATH` must contain it); new files get mode 0644 (umask), existing modes are kept; `settings.json.bak` (the first version, never overwritten) and `settings.json.bak.latest` (the previous one, replaced safely) when the file changed, both with the file's mode and never through a symlink, a file that is not valid JSON is refused. `--dry-run` prints the diff, `--remove` removes exactly what was added |
+| `integrate devcontainer [--dir DIR] [--sesa-bin FILE] [--mount-dir]` | C1: prints a `devcontainer.json` fragment (read-only socket and static binary mounts, `SESA_SOCKET`, `updateRemoteUserUID`); never writes a file. `--mount-dir` mounts the runtime directory (survives a daemon restart, wider exposure) ([integration/containers.md](integration/containers.md)) Linux snippets only. |
+| `integrate compose [--service NAME] [--sesa-bin FILE] [--mount-dir]` | C1: prints a compose service fragment (`user: "${UID}:${GID}"`, read-only mounts, `SESA_SOCKET`); never writes. Linux snippets only. |
+| `integrate claude-code [--project DIR \| --user] [--hook] [--instructions] [--dry-run] [--remove]` | X5: installs the Claude Code PreToolUse hook (matcher `Bash`, command `sesa hook claude-code-pretooluse` for a project install when `sesa` is on `PATH` (the file is usually committed, so no machine-specific path), else the absolute path with a warning; always the absolute path with `--user`) into `<DIR>/.claude/settings.json` (default `.`) or `~/.claude/settings.json` and the managed sesa snippet into `CLAUDE.md` (`~/.claude/CLAUDE.md` with `--user`); without `--hook` / `--instructions` both. JSON is merged (other keys and hooks stay), idempotent, atomic; a symlinked file (`CLAUDE.md -> AGENTS.md`) is written through and stays a link, but only when the target lies inside the project (`~/.claude` with `--user`), else it is refused with the resolved path; the project-level command is plain `sesa` only when the first `sesa` on `PATH` is this binary (the note says Claude Code's `PATH` must contain it); new files get mode 0644 (umask), existing modes are kept; `settings.json.bak` (the first version, never overwritten) and `settings.json.bak.latest` (the previous one, replaced safely) when the file changed, both with the file's mode and never through a symlink, a file that is not valid JSON is refused. `--dry-run` prints the diff, `--remove` removes exactly what was added On Windows the hook also watches the PowerShell tool. |
 | `integrate agents-md [--project DIR] [--dry-run] [--remove]` | X5: the same snippet (use `ssh_exec` / `ssh_copy` / `list_hosts`, never ssh/scp/sftp/rsync yourself, never handle keys or passwords) between `<!-- BEGIN sesa-ssh -->` markers in `AGENTS.md` |
 | `integrate --list` | lists the integrations |
 
 Environment: `SESA_VAULT_SOCKET=<path>` makes `vault token` / `run --vault` use that Vault API socket and treat the API as enabled (job containers of a CI runner host have no `config.toml`).
 
-### `sesa hook claude-code-pretooluse` (hidden, [ADR 0038](adr/0038-ssh-tools-for-agents.md), X5)
+### `sesa hook claude-code-pretooluse` (hidden, [ADR 0038](adr/0038-ssh-tools-for-agents.md), X5) On Windows the hook also watches the PowerShell tool.
 
 Run by Claude Code, not by hand (install with `sesa integrate claude-code --hook`). Reads the PreToolUse JSON on stdin; for the Bash tool it denies `ssh`, `scp`, `sftp`, `sshpass` and rsync over ssh (same detector as the `run_with_secrets` refusal) with the documented `hookSpecificOutput` / `permissionDecision: "deny"` answer on stdout, exit 0. Other tools, other commands, `sesa ssh|scp|hosts ...` and unreadable input print nothing (unreadable input: a note on stderr) and exit 0. No daemon, no network, no configuration. Removing the hook (`sesa integrate claude-code --hook --remove`) disables it.
 

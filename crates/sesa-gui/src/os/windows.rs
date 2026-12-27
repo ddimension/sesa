@@ -46,6 +46,11 @@ pub fn harden() {
     if let Err(e) = restrict_current_process()
         .and_then(|()| restrict_token_object())
         .and_then(|()| protect_threads())
+        .map(|failed| {
+            for f in failed {
+                eprintln!("sesa-gui: could not restrict a thread: {f}");
+            }
+        })
     {
         eprintln!("sesa-gui: could not restrict the access to the GUI process: {e}");
     }

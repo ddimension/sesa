@@ -48,7 +48,11 @@ pub async fn run(ctx: &Ctx, cmd: HubCmd) -> Res<u8> {
         HubCmd::Gateway(HubGatewayCmd::Test { name }) => test(ctx, &name).await,
         HubCmd::Tunnel(HubTunnelCmd::Restart { name }) => restart(ctx, &name).await,
         HubCmd::Attach(a) => attach(ctx, a).await,
-        HubCmd::Detach { name, ssh_config } => detach(ctx, &name, ssh_config.as_deref()).await,
+        HubCmd::Detach {
+            name,
+            ssh_config,
+            ssh_config_only,
+        } => detach(ctx, &name, ssh_config.as_deref(), ssh_config_only).await,
         HubCmd::Targets => targets(ctx).await,
         HubCmd::Setup(a) => super::hub_setup::run(ctx, a).await,
         HubCmd::Approver(HubApproverCmd::Add {
@@ -700,6 +704,16 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
             return Ok(EXIT_OK);
         }
     }
+    if a.ssh_config_only {
+        let backups = plan.apply()?;
+        if ctx.json {
+            return print_json(&json!({
+                "attached": a.name, "managed_file": plan.managed_path, "backups": backups,
+            }));
+        }
+        println!("wrote the ssh block `{}`", plan.alias);
+        return Ok(EXIT_OK);
+    }
     let c = ctx.approver_raw().await?;
     let (target, public_key) = c
         .hub_attach(
@@ -845,10 +859,17 @@ fn suggest_remote_removal(ctx: &Ctx, a: &HubAttachArgs, ssh_prog: &std::ffi::OsS
     Ok(())
 }
 
-async fn detach(ctx: &Ctx, name: &str, ssh_config: Option<&Path>) -> Res<u8> {
+async fn detach(
+    ctx: &Ctx,
+    name: &str,
+    ssh_config: Option<&Path>,
+    ssh_config_only: bool,
+) -> Res<u8> {
     let files = ssh_files(ctx, ssh_config)?;
-    let c = ctx.approver_raw().await?;
-    c.hub_detach(name).await?;
+    if !ssh_config_only {
+        let c = ctx.approver_raw().await?;
+        c.hub_detach(name).await?;
+    }
     let removed = sesa_client::hub_attach::detach(&files, name)?;
     if ctx.json {
         return print_json(&json!({ "detached": name, "ssh_block_removed": removed }));

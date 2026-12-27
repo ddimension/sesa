@@ -122,6 +122,8 @@ pub fn render(r: &StatusReport) -> String {
         "  cli approver {}",
         if a.cli_enabled {
             "enabled"
+        } else if cfg!(windows) {
+            "disabled (default on Windows; only the sesa GUI approves)"
         } else {
             "disabled (only the sesa GUI approves)"
         }

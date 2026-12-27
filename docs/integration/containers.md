@@ -1,5 +1,7 @@
 # Agents in local containers (C1)
 
+**Linux only.** On Windows containers are not detected, and WSL or Docker Desktop containers cannot reach the named pipes.
+
 How an agent that runs in a container on the same machine as `sesad` (devcontainer, compose service, `docker run`, rootless podman) uses sesa. Design: [ADR 0031](../adr/0031-local-container-callers.md). For containers on other hosts see [remote-ssh.md](remote-ssh.md); for CI job containers see [gitlab-runner.md](gitlab-runner.md).
 
 ## What the daemon sees

@@ -11,7 +11,7 @@
 //! of the approver process that is attached to that console (the shell it was typed in): a
 //! process that merely attached has no such ancestor. A same-user process can still forge its
 //! parent at process creation, so the CLI approver is weaker here than on Linux (threat model);
-//! `[approver] cli = false` leaves the GUI only.
+//! `[approver] cli = false`, the default on Windows, leaves the GUI only.
 
 #![allow(unsafe_code)]
 
@@ -356,10 +356,37 @@ mod tests {
             exe_identity(me).unwrap(),
             crate::os::file_identity(&exe).unwrap()
         );
-        // the installed program itself, whatever the case of the configured path
-        assert_eq!(
-            classify_gui(me, 0, std::slice::from_ref(&exe), false),
-            Ok(exe_identity(me).unwrap())
-        );
+        // a build directory that others may write (CI runners) is refused
+        let trusted = [Some(exe.as_path()), exe.parent()]
+            .into_iter()
+            .flatten()
+            .all(|p| check_not_writable_by_others(p).is_ok());
+        match classify_gui(me, 0, std::slice::from_ref(&exe), false) {
+            Ok(id) => assert_eq!(id, exe_identity(me).unwrap()),
+            r => assert!(!trusted && matches!(r, Err(NotGui::Writable(_))), "{r:?}"),
+        }
+        // an installed program: running from a private directory, whatever the case of the
+        // configured path. (Canonical: the temporary directory may be given in 8.3 form.)
+        let private = sesa_platform::fs::canonicalize(d.path())
+            .unwrap()
+            .join("installed");
+        sesa_platform::fs::create_private_dir_all(&private).unwrap();
+        let installed = private.join("sesa-gui.exe");
+        let cmd = sesa_platform::windows::system_directory()
+            .unwrap()
+            .join("cmd.exe");
+        std::fs::copy(cmd, &installed).unwrap();
+        let mut child = std::process::Command::new(&installed)
+            .args(["/c", "ping -n 30 127.0.0.1"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let upper = PathBuf::from(installed.to_str().unwrap().replace("sesa-gui", "SESA-GUI"));
+        let found = classify_gui(child.id(), 0, &[upper], false);
+        let id = exe_identity(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(found, Ok(id.unwrap()));
     }
 }

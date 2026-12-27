@@ -16,9 +16,10 @@ use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, CheckTokenMembership, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    GetAce, GetTokenInformation, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER,
+    TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
@@ -391,7 +392,73 @@ fn apply_dacl(path: &Path, sd: &PrivateDescriptor) -> io::Result<()> {
 
 pub(crate) fn set_private(path: &Path) -> io::Result<()> {
     let inherit = std::fs::metadata(path)?.is_dir();
-    apply_dacl(path, &PrivateDescriptor::new(inherit)?)
+    let sd = PrivateDescriptor::new(inherit)?;
+    apply_dacl(path, &sd)?;
+    // An elevated administrator creates files that belong to the Administrators group (the
+    // default owner of the token): take them over. Other owners stay (and fail the check).
+    if file_owner(path)? == SID_ADMINISTRATORS && is_administrator() {
+        let w = path_w(path)?;
+        // SAFETY: NUL-terminated path and a valid descriptor (whose owner is this user). The
+        // DACL set above grants WRITE_OWNER.
+        check(unsafe { SetFileSecurityW(w.as_ptr(), OWNER_SECURITY_INFORMATION, sd.sd) })?;
+    }
+    Ok(())
+}
+
+/// Owner SID of a file or directory.
+fn file_owner(path: &Path) -> io::Result<String> {
+    let w = path_w(path)?;
+    let mut owner: PSID = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: NUL-terminated path; `owner` points into `sd`, which is freed below.
+    win32(unsafe {
+        GetNamedSecurityInfoW(
+            w.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        )
+    })?;
+    // SAFETY: owner SID inside the descriptor returned above.
+    let r = unsafe { sid_to_string(owner) };
+    // SAFETY: allocated by GetNamedSecurityInfoW.
+    unsafe { LocalFree(sd) };
+    r
+}
+
+/// Whether the Administrators group is enabled in the token of this process (an elevated
+/// administrator; a UAC-filtered one has it for denying only). Errors count as "no".
+fn is_administrator() -> bool {
+    // u64 elements keep the SID aligned; 68 bytes is SECURITY_MAX_SID_SIZE.
+    let mut sid = [0u64; 9];
+    let mut len = size_of_val(&sid) as u32;
+    // SAFETY: the buffer has `len` bytes.
+    let ok = unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    let mut member = 0;
+    // SAFETY: a valid SID; a null token means the one of this thread.
+    ok != 0
+        && unsafe { CheckTokenMembership(null_mut(), sid.as_mut_ptr().cast(), &mut member) } != 0
+        && member != 0
+}
+
+/// Whether `owner` counts as "this user owns it": the user, or the Administrators group if this
+/// process is an elevated administrator. Windows makes that group the owner of what an elevated
+/// administrator creates without naming an owner, and such a process can take over any file of
+/// the user anyway, so the rule gives away nothing. No other owner is accepted, and the DACL is
+/// checked separately.
+fn is_own_owner(owner: &str, me: &str) -> bool {
+    owner == me || (owner == SID_ADMINISTRATORS && is_administrator())
 }
 
 #[cfg(test)]
@@ -425,7 +492,7 @@ pub(crate) fn check_private(path: &Path) -> Result<(), crate::fs::PrivacyError> 
         let me = me?;
         // SAFETY: owner SID inside `sd`.
         let owner = unsafe { sid_to_string(owner) }?;
-        if owner != me {
+        if !is_own_owner(&owner, &me) {
             return Err(PrivacyError::Owner(owner));
         }
         if dacl.is_null() {
@@ -461,8 +528,10 @@ pub(crate) fn check_private(path: &Path) -> Result<(), crate::fs::PrivacyError> 
 /// `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE`: all that other
 /// processes of the user may do with a hardened sesa process (sesad, sesa-gui).
 pub const LIMITED_PROCESS_RIGHTS: u32 = 0x0010_0000 | 0x1000 | 0x0001;
-/// `SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION`, the same for its threads.
-pub const LIMITED_THREAD_RIGHTS: u32 = 0x0010_0000 | 0x0800;
+/// `SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION | READ_CONTROL`, the same for its threads.
+/// `READ_CONTROL` only reads the descriptor; a thread born with this DACL can then still check
+/// its own.
+pub const LIMITED_THREAD_RIGHTS: u32 = 0x0010_0000 | 0x0800 | 0x2_0000;
 
 /// The DACL (SDDL) that leaves the user, and the owner as such (`OWNER RIGHTS`, which takes the
 /// implicit `WRITE_DAC` away), only `rights`. SYSTEM keeps full access.
@@ -484,12 +553,24 @@ pub fn restrict_current_process() -> io::Result<()> {
 }
 
 /// Restricts the access to the calling thread (a `SET_CONTEXT` handle would be another way in).
+/// Succeeds for a thread that is restricted already (also one born that way, whose own pseudo
+/// handle may not be allowed to write the DACL).
 pub fn restrict_current_thread() -> io::Result<()> {
     // SAFETY: the pseudo handle of the current thread.
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThread() };
     let dacl = limited_dacl(LIMITED_THREAD_RIGHTS)?;
-    // SAFETY: the pseudo handle has all access.
-    unsafe { set_kernel_object_dacl(thread, &dacl) }
+    // SAFETY: the pseudo handle of this thread.
+    match unsafe { set_kernel_object_dacl(thread, &dacl) } {
+        // only sesa writes an OWNER RIGHTS entry on a thread
+        // SAFETY: as above.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => unsafe {
+            match kernel_object_dacl(thread) {
+                Ok(s) if s.contains(";;;OW)") || s.contains(";;;S-1-3-4)") => Ok(()),
+                _ => Err(e),
+            }
+        },
+        r => r,
+    }
 }
 
 /// The `System32` directory, from the system itself (not from `%SystemRoot%`, which any process

@@ -52,6 +52,8 @@ Phase 0 (spikes, test environment), Phase 1 (daemon, CLI, MCP), Phase 2 (GUI, mu
 
 ## Platforms (agreed 2026-12-11, not started)
 
+The Windows parts of this section (order, findings) are superseded by [ADR 0040](adr/0040-windows-11-support.md), the native port.
+
 Goal: one code base for Linux, macOS, Windows and WSL. Everything operating-system specific moves behind traits in a new crate `sesa-platform`; daemon, CLI, MCP server and the Tauri GUI only use these traits.
 
 | Trait | Linux (today) | macOS | Windows |

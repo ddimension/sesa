@@ -134,6 +134,8 @@ Open: `cargo-deny`, `cargo-about`, `cargo audit` (not installed, phase 0).
 
 ## Running the daemon (`sesad`)
 
+Paths, autostart and reload differ on Windows: see [sesad on Windows](#sesad-on-windows-adr-0040).
+
 ```
 sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]
 sesad --version | -h | --help
@@ -173,7 +175,7 @@ existing_item_grant_expiry = "1d"   # expiry preselected for proposals against e
 - Entries are ordinary Vaultwarden ciphers: list and place them with `sesa inbox list|place|discard` ([cli.md](cli.md)). Anything you place by hand in another client must remove the `sesa_inbox` field.
 - Clean-up of stale entries: `sesa inbox list` shows agent and age; `sesa inbox discard <id>` deletes the cipher permanently and revokes its grants. A full per-agent inbox answers `rate_limited`.
 - **Access of the creating agent ([ADR 0032](adr/0032-adjustable-inbox-auto-grant.md)).** `auto_grant = "unlimited"` (default) gives the agent an unlimited, masked grant that stays after placement; `"until_placed"` revokes it when the entry is placed unless the approver keeps it in the place dialog (`sesa inbox place --grant keep`); `"off"` creates no grant, the agent gets only the `secret_id` and every use needs the normal approval. The grant is bound like an approval would bind it (project root, relay host, container of the caller). The place dialog and `sesa inbox place` let the approver keep or revoke it and set an expiry and "confirm each use"; `existing_item_grant_expiry` (default `1d`) is preselected for proposals against existing items. Both keys are guarded configuration ([ADR 0024](adr/0024-guarded-configuration-changes.md)): loosening (`off` -> `until_placed` -> `unlimited`, a longer expiry) waits for a confirmation, tightening applies at once.
-- Changes apply on `SIGHUP` like the rest of the configuration.
+- Changes apply with `sesa daemon reload` (on Linux `SIGHUP` works too), like the rest of the configuration.
 
 ### Quickstart from zero (real Vaultwarden)
 
@@ -193,15 +195,17 @@ The end-to-end run of this flow against the local test environment is `scripts/e
 
 ### Servers, accounts and profiles with the CLI
 
-`sesa server add|list|remove|test|edit` and `sesa account add|list|remove` edit `config.toml` with comments preserved (`toml_edit`), validate with the `sesa-core` rules, write atomically (temp file + rename, mode 0600) and then send `SIGHUP` to the running daemon (its pid comes from the peer credentials of the CLI's own socket connection). Without a running daemon the change applies at the next start. `server add` runs a connection test (`/api/config`, `/api/alive`) and detects SSO via `GET /identity/sso/prevalidate?domainHint=x` (Vaultwarden 1.37.5, `src/api/identity.rs`: HTTP 200 with a `token` = SSO enabled, HTTP 400 "SSO sign-in is not available" = disabled). Reference: [cli.md](cli.md).
+`sesa server add|list|remove|test|edit` and `sesa account add|list|remove` edit `config.toml` with comments preserved (`toml_edit`), validate with the `sesa-core` rules, write atomically (temp file + rename, mode 0600) and then reload the running daemon (`reload_config` request; `SIGHUP` for an older daemon). Without a running daemon the change applies at the next start. `server add` runs a connection test (`/api/config`, `/api/alive`) and detects SSO via `GET /identity/sso/prevalidate?domainHint=x` (Vaultwarden 1.37.5, `src/api/identity.rs`: HTTP 200 with a `token` = SSO enabled, HTTP 400 "SSO sign-in is not available" = disabled). Reference: [cli.md](cli.md).
 
 Profiles (item + mapping) live in `$XDG_CONFIG_HOME/sesa/profiles/<name>.toml` (mode 0600): `sesa profile save|list|show|remove`, `sesa pick --save NAME`, and `--profile NAME` for `run`/`get`.
 
 ### Changing servers at runtime
 
-Edit `config.toml` (add/remove `[[instance]]`/`[[account]]`) and send `SIGHUP` (`pkill -HUP sesad` or `systemctl --user reload sesad`). The result is logged. An invalid file is rejected and the running configuration stays. New accounts start locked (log in via an approver client). Removed accounts are locked and dropped; their grants remain stored but access is denied with "account is not configured" until the account is configured again. Changing an instance URL or an account definition counts as remove + add (the account is locked afterwards); moving `default = true` to another account is applied in place and keeps the accounts unlocked. The daemon remembers the config path even if the file did not exist at start, so a file created later (e.g. by `sesa server add` or the GUI) is picked up on the next reload; a missing file reloads as an empty configuration.
+Edit `config.toml` (add/remove `[[instance]]`/`[[account]]`) and run `sesa daemon reload` (on Linux also `pkill -HUP sesad` or `systemctl --user reload sesad`). The result is logged. An invalid file is rejected and the running configuration stays. New accounts start locked (log in via an approver client). Removed accounts are locked and dropped; their grants remain stored but access is denied with "account is not configured" until the account is configured again. Changing an instance URL or an account definition counts as remove + add (the account is locked afterwards); moving `default = true` to another account is applied in place and keeps the accounts unlocked. The daemon remembers the config path even if the file did not exist at start, so a file created later (e.g. by `sesa server add` or the GUI) is picked up on the next reload; a missing file reloads as an empty configuration.
 
 ### Autostart (P2.8)
+
+The process details below are Linux. On Windows clients start a detached `sesad.exe` (log `%LOCALAPPDATA%\sesa\sesad.log`).
 
 Clients start the daemon themselves, so nothing has to be launched by hand: `sesa` commands that talk to the daemon, `sesa mcp`, `sesa run`, `sesa pair` and `sesa-gui` (once at startup) check the socket and, if nothing answers, spawn `sesad --foreground --socket S --state-dir D --config C` with the resolved paths. The `sesad` binary is looked up in `SESA_SESAD_BIN`, then next to the current executable, then in `PATH`.
 
@@ -222,6 +226,8 @@ Restarting (`sesa daemon restart`) sends the `shutdown` request, or `SIGTERM` to
 `sesa doctor` is the first thing to run when something does not work: it lists the copies of `sesa`/`sesad`/`sesa-gui` in `PATH` (an old `~/bin` or `~/.local/bin` copy shadowing `/usr/bin` after a package update), whether the running daemon is an old or deleted binary, whether the daemon can inspect its clients (sandboxed unit), the user unit, lingering, the polkit policy and agent, the GUI trust path, a stale running GUI, the tray host and, with `--all-hubs`, the links to the attached hubs. Every non-ok line carries the command that fixes it. It is read-only and prints no secrets; exit code 1 means at least one `fail`; `--json` is for scripts and the GUI. The daemon answers part of it through the read-only request `self_check` (approver role, no presence session needed, not available to remote approvers), which reports its version, executable, systemd unit, whether it can read `/proc/<pid>` of the caller, hub mode and socket, held configuration keys (names only) and the attached hubs with the versions they reported. Check ids and meaning: [cli.md](cli.md#diagnosis-sesa-doctor-u1).
 
 ### systemd user unit
+
+Linux only; Windows uses a logon task ([below](#sesad-on-windows-adr-0040)).
 
 `contrib/systemd/sesad.service` (not installed by any script). Install manually:
 
@@ -248,7 +254,7 @@ Differences to Linux:
 - Reload and stop: `sesa daemon restart` and the GUI use the IPC requests; Ctrl+C, closing the console, logoff and system shutdown lock all accounts and end the daemon.
 - Auto-lock: screen lock and logoff (session notifications) and suspend (power notifications) lock as `[lock]` says.
 - GUI on demand: `sesa-gui.exe` next to `sesad.exe`, when the daemon runs in an interactive session.
-- CLI approver (`sesa approve`): needs a console with console standard input and output in the daemon's session or the active console session, and a sesad without a console of its own (logon task, autostart). With `sesad` started in a terminal only that terminal counts. An approver run as administrator cannot be inspected.
+- CLI approver (`sesa approve`, `login`, `status`, ...): **off by default** (`[approver] cli = false`), only the GUI approves and unlocks. To enable it: `sesa config set approver.cli true` (or the GUI Settings page), then confirm the held change in the GUI ([ADR 0040](adr/0040-windows-11-support.md), point 13). When enabled it needs a console with console standard input and output in the daemon's session or the active console session, and a sesad without a console of its own (logon task, autostart). With `sesad` started in a terminal only that terminal counts. An approver run as administrator cannot be inspected.
 - Quick unlock: `method = "pin"` or `"hello"` (Windows Hello, verified by the daemon; needs Hello set up under Settings > Accounts > Sign-in options; not available in Remote Desktop sessions). polkit and fingerprint (`fprint`) are refused; a fingerprint reader works through Hello. The GUI and the CLI approver let the daemon bring its prompt to the front; a prompt nobody in the foreground asked for may still open behind other windows (it flashes in the taskbar).
 - Containers are not detected (callers in WSL or Docker Desktop do not reach the pipes).
 - Not available (run the hub or relay on Linux): `--hub`, `--relay`, `[hub]` (ignored with an error in the log), hub tunnels and the approver socket; a Windows desktop attaches to Linux hubs and sets up `sesa remote` hosts over `sesa link-stdio`.
@@ -275,6 +281,8 @@ The MSI `sesa_X.Y.Z_x64.msi` of a release ([build](release.md#windows-msi)) is a
 
 ## ssh-agent (P2.10)
 
+Windows (named pipe, PowerShell syntax): [integration/ssh-agent.md](integration/ssh-agent.md#windows).
+
 `sesad` can serve SSH keys from Vaultwarden over the OpenSSH agent protocol ([integration/ssh-agent.md](integration/ssh-agent.md), [ADR 0012](adr/0012-ssh-agent.md)).
 
 ```toml
@@ -298,6 +306,8 @@ expose = "granted"             # "granted" | "all_in_scope" | "list"
 
 ## Credential helpers (C2)
 
+On Windows the MSI installs both helpers as `.exe` in `%ProgramFiles%\sesa`.
+
 `scripts/install.sh` also creates the symlinks `~/bin/docker-credential-sesa` and `~/bin/git-credential-sesa` pointing to `sesa`. docker and git find them only through `PATH`, so `~/bin` must be on the `PATH` of the processes that run docker/git, including non-interactive agent shells. Configure the tools with `sesa docker setup` and `sesa git setup`; options in `[credential_helpers]` ([integration/credential-helpers.md](integration/credential-helpers.md), [ADR 0017](adr/0017-credential-helpers.md)).
 
 ## Sharing through Bitwarden Sends (P2.12)
@@ -317,7 +327,7 @@ url_to_agent = false    # default false: the URL goes only to the approver
 - **Server side:** Vaultwarden must allow Sends: `SENDS_ALLOWED` (default `true`) and no organization policy "Disable Send" that applies to the account; otherwise creation fails with the server's error.
 - **Audit:** `send_created` and `send_revoked` in `audit.jsonl` / `sesa log` (URL without the key fragment, never key, password or values).
 - **Management:** `sesa sends list` shows the Sends created through sesa (item, agent, recipient hint, limits, access count, state `active|expired|exhausted|revoked|gone`); `sesa sends revoke <id>` deletes the Send on the server. The GUI has the same in the "Sends" section. The list is kept in `sesa.db` (no URL, key, password or values).
-- Changes apply on `SIGHUP` like the rest of the configuration.
+- Changes apply with `sesa daemon reload` (on Linux `SIGHUP` works too), like the rest of the configuration.
 
 ## Quick unlock, device login, keyring (P2.9)
 
@@ -329,7 +339,7 @@ url_to_agent = false    # default false: the URL goes only to the approver
 
 ## Approver presence, headless servers and test mode (S1a)
 
-The CLI approver (`sesa decide`, `approve`, `grants`, `agents`, `login`, `status`, ...) needs a presence check on a terminal, the sesa GUI does not ([ADR 0023](adr/0023-approver-presence.md)). Settings in `[approver]` (see `docs/examples/config.toml`): `cli` (default true), `cli_presence` (`required` default, `off` = test mode), `cli_session` (default `10m`, `1m`..`8h`), `cli_session_idle` (default `5m`), `methods` (default `pin, password, polkit, fprint`), `gui_path` (default `sesa-gui` next to `sesad`), `gui_allow_ld_env`, `hello_confirm` (Windows only: a Windows Hello check by `sesad` before every allowing decision, for the GUI and the CLI approver alike; if Hello stops working, edit `config.toml` and restart with `sesad --accept-config`; [ADR 0040](adr/0040-windows-11-support.md) point 12).
+The CLI approver (`sesa decide`, `approve`, `grants`, `agents`, `login`, `status`, ...) needs a presence check on a terminal, the sesa GUI does not ([ADR 0023](adr/0023-approver-presence.md)). Settings in `[approver]` (see `docs/examples/config.toml`): `cli` (default true, on Windows false), `cli_presence` (`required` default, `off` = test mode), `cli_session` (default `10m`, `1m`..`8h`), `cli_session_idle` (default `5m`), `methods` (default `pin, password, polkit, fprint`; Windows has no polkit or fprint), `gui_path` (default `sesa-gui` next to `sesad`), `gui_allow_ld_env`, `hello_confirm` (Windows only: a Windows Hello check by `sesad` before every allowing decision, for the GUI and the CLI approver alike; if Hello stops working, edit `config.toml` and restart with `sesad --accept-config`; [ADR 0040](adr/0040-windows-11-support.md) point 12).
 
 - **Pitfall (GUI treated as CLI approver):** the daemon trusts the GUI only if `sesa-gui` lies in the same directory as the running `sesad` (`gui_path` default). If `sesad` is started through a symlink whose target directory has no `sesa-gui` (e.g. `~/bin/sesad` -> `~/.local/bin/sesad`), the GUI counts as a CLI approver and approvals fail with `PresenceRequired`. Fix: start `/usr/bin/sesad` (Debian package, next to `/usr/bin/sesa-gui`) or set `[approver] gui_path`.
 - **Desktop:** use the GUI; the CLI asks for the PIN or the master password once per terminal and period. `cli = false` makes the GUI the only approver.
@@ -371,7 +381,7 @@ Optional second opinion on approval requests: the daemon asks a local OpenAI-com
    model = "qwen2.5:7b"
    # endpoint = "http://127.0.0.1:11434/v1"   # default (Ollama); vLLM and llama.cpp server use /v1 as well
    # timeout = "20s"                          # 1s..120s
-   # api_key_file = "/home/me/.config/sesa/llm-key"  # bearer token, 0600/0400, owned by you
+   # api_key_file = "/home/me/.config/sesa/llm-key"  # bearer token, 0600/0400, owned by you (Windows: owner-only ACL)
    # proxy = "socks5h://127.0.0.1:1080"   # optional SOCKS5 proxy to reach the model (e.g. `ssh -D 1080 llm-host`)
    # auto_deny = "high"                       # optional, see below
    # language = "English"                     # language of the review text (e.g. "Deutsch"); one or two ASCII words, otherwise English
@@ -388,14 +398,14 @@ Optional second opinion on approval requests: the daemon asks a local OpenAI-com
 
 ## Guarded configuration changes (S1b)
 
-`sesad` holds changes of `config.toml` that make a security setting weaker until an approver confirms them ([ADR 0024](adr/0024-guarded-configuration-changes.md)); stricter changes and unrelated settings apply on SIGHUP as before. The accepted values are kept in `<state dir>/config-accepted.toml` (0600, written by the daemon; do not edit it).
+`sesad` holds changes of `config.toml` that make a security setting weaker until an approver confirms them ([ADR 0024](adr/0024-guarded-configuration-changes.md)); stricter changes and unrelated settings apply on a reload as before. The accepted values are kept in `<state dir>/config-accepted.toml` (0600, written by the daemon; do not edit it).
 
 - **What is guarded:** the weakening direction of `[policy]`, `[approver]`, `[quick_unlock]`, `[lock]`, `[review] rules`, `[review.llm]` (switching it off, `auto_deny` high -> off, a changed `endpoint`, `api_key_file` or `proxy` while enabled, or, also while it is off, a new non-loopback endpoint, any proxy or any key file; enabling it when the result has a non-loopback endpoint, a proxy or a key file), `[send]`, `[ssh_agent]`, `[credential_helpers]`, `[limits]`, `[mcp] max_exec_timeout`, `[relay]`, `[ssh_forward]`, the URL, SSO flag and account data of existing servers and accounts, and `[paths]`. The list is in the ADR; `docs/examples/config.toml` marks the settings.
 - **Seeing it:** the GUI shows a banner "Configuration change waiting for confirmation" on every page, a card with the accepted and requested values on the Status page, an OS notification and a tray badge. `sesa status` warns, `sesa config pending` prints the table, the daemon log has a `weakens guarded settings` warning and the audit log `config_change_held`. After `sesa daemon reload` (SIGHUP) check `sesa config pending`.
 - **Deciding:** GUI buttons Accept (second click confirms) / Reject, or `sesa config accept [--yes]` / `sesa config reject` (presence session, ADR 0023). A reject dismisses the change until the file changes again. If the file changed after the daemon recorded the change, accept answers `conflict`: reload and decide again.
 - **First start and upgrades:** on the first start (no snapshot, no `sesa.db`, no `approver.key`) the file is accepted as it is. After an upgrade from a version without the guard there is no snapshot: the defaults are the baseline, so settings that are weaker than the defaults (for example `cli_presence = "off"` or `allow_reveal = true`) are held at the first start and need one confirmation in the GUI.
 - **Test and emergency mode:** `sesad --accept-config` accepts the file at start. The log has a warning, the audit log `config_accepted reason=start_flag`, `sesa status --verbose` and the GUI status page show it until the next normal start. The e2e script uses it after checking that required -> off is held.
-- **Settings editors:** a client that writes `config.toml` can compute the hash (`sesa_core::config_guard::hash_bytes` over the file bytes), send SIGHUP, read the change with `config_pending` and send `config_decide { hash, accept }` after the user confirmed.
+- **Settings editors** (instead of `SIGHUP`, Windows and newer daemons use the `reload_config` request): a client that writes `config.toml` can compute the hash (`sesa_core::config_guard::hash_bytes` over the file bytes), send SIGHUP, read the change with `config_pending` and send `config_decide { hash, accept }` after the user confirmed.
 - **Settings editors (G1, [ADR 0025](adr/0025-settings-editor-schema.md)):** the GUI Settings page edits every setting of `config.toml` and follows exactly this flow (write, SIGHUP, confirm dialog, `config_decide`); `sesa config get|set|unset KEY [VALUE]` does the same from a terminal (a held change then needs `sesa config accept` or the GUI). Both keep comments, order and the file mode, validate before writing and write nothing on an error. A setting that is removed (`unset`, GUI **Reset**) falls back to its default; removing a guarded setting can weaken it (for example `policy.require_reason` is `true` by default, so unsetting `require_reason = false` is stricter and unsetting `allow_unlimited = false` is not) and is held like any other change.
 
 ## Moving to another host (E1)
@@ -430,7 +440,7 @@ sesa status --json --window 1h | jq '{unlocked: [.accounts[] | select(.status ==
   denied: .counters.problems.denied, bypass: .counters.problems.relay_bypass_rejected}'
 ```
 
-The command needs the approver key (same user) and exits 4 when the daemon is not running. Useful checks: an unlocked account with `notifications != "connected"` for longer than a few minutes (no live updates, revocations in the vault are only noticed at the next sync); `counters.problems.relay_bypass_rejected > 0` (something tried to use the forwarded socket without a relay); `sesa doctor` reporting `daemon.grants` (invalid or unsigned grant rows, unavailable signing key, unexpected key items); `endpoints.pending_approvals` staying above 0 (nobody approving). The counters come from the audit log (`audit.jsonl`, last 7 days) and survive daemon restarts; connection data (open connections, relay last seen) restarts empty. Details and field list: [interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2).
+In PowerShell use `sesa status --json | ConvertFrom-Json`. The command needs the approver key (same user) and exits 4 when the daemon is not running. Useful checks: an unlocked account with `notifications != "connected"` for longer than a few minutes (no live updates, revocations in the vault are only noticed at the next sync); `counters.problems.relay_bypass_rejected > 0` (something tried to use the forwarded socket without a relay); `sesa doctor` reporting `daemon.grants` (invalid or unsigned grant rows, unavailable signing key, unexpected key items); `endpoints.pending_approvals` staying above 0 (nobody approving). The counters come from the audit log (`audit.jsonl`, last 7 days) and survive daemon restarts; connection data (open connections, relay last seen) restarts empty. Details and field list: [interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2).
 
 ## Signed grant store (G1, [ADR 0039](adr/0039-signed-local-grant-store.md))
 

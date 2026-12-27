@@ -1,4 +1,4 @@
-# Example sesa configuration: $XDG_CONFIG_HOME/sesa/config.toml
+# Example sesa configuration: $XDG_CONFIG_HOME/sesa/config.toml (Windows: %APPDATA%\sesa\config.toml)
 # Two instances: one with SSO (Keycloak), one without (email + master password + TOTP).
 # Every setting below can also be changed in the GUI (Settings page) or with `sesa config get|set|unset KEY [VALUE]`
 # (comments in this file are kept).
@@ -67,8 +67,8 @@ language = "English"                      # language of the summary / findings (
 deep_timeout = "60s"                      # 1s..120s, for the deep review
 
 [lock]
-on_screen_lock = true         # lock all accounts when the screen/session locks (Linux)
-on_sleep = true               # lock all accounts before suspend (Linux)
+on_screen_lock = true         # lock all accounts when the screen/session locks (Linux, Windows; also on Windows logoff)
+on_sleep = true               # lock all accounts before suspend (Linux, Windows)
 idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 
 # Quick unlock (ADR 0010): after a lock the key stays in memory, wrapped by a PIN or released by
@@ -76,7 +76,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # GUI Settings); runtime changes are stored in the state directory, not in this file.
 # [quick_unlock]
 # enabled = false
-# method = "pin"                # "pin" | "polkit" | "fprint"
+# method = "pin"                # "pin" | "polkit" | "fprint" | "hello" (Windows: "pin" or "hello" only)
 # lifetime_secs = 86400         # maximum age since the last FULL unlock (24 h)
 # max_pin_attempts = 5          # wrong PINs before the wrapped key is wiped
 
@@ -93,7 +93,8 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # approver.key) needs a presence check on a terminal (PIN, master password, polkit, fingerprint)
 # that opens a session bound to the terminal.
 # [approver]
-# cli = true                    # false: only the GUI may approve ("use the sesa GUI")
+# cli = true                    # false: only the GUI may approve ("use the sesa GUI").
+                                # Default: true, on Windows false.
 # cli_presence = "required"     # "off" = test/automation mode WITHOUT presence check (warned everywhere)
 # cli_session = "10m"           # session lifetime, 1m..8h
 # cli_session_idle = "5m"       # ends the session after this long without a request, 30s..8h

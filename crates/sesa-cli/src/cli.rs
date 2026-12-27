@@ -1567,6 +1567,9 @@ pub enum HubCmd {
         /// ssh client configuration that holds the managed block (default ~/.ssh/config)
         #[arg(long, value_name = "PATH")]
         ssh_config: Option<PathBuf>,
+        /// Only remove the ssh configuration: the caller (the GUI) told the daemon.
+        #[arg(long, hide = true)]
+        ssh_config_only: bool,
     },
     /// Desktop: list the attached hubs with their state
     Targets,
@@ -1628,6 +1631,9 @@ pub struct HubAttachArgs {
     /// With --enroll: enroll without the unlock permission
     #[arg(long, requires = "enroll")]
     pub no_unlock: bool,
+    /// Only write the ssh configuration: the caller (the GUI, as approver) tells the daemon.
+    #[arg(long, hide = true, conflicts_with = "enroll")]
+    pub ssh_config_only: bool,
 }
 
 #[derive(Subcommand, Debug)]

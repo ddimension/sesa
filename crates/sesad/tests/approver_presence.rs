@@ -11,7 +11,13 @@ use sesa_ipc::proto::*;
 use sesad::accounts::MockFactory;
 
 fn cfg(approver: &str) -> String {
-    format!("{BASE_CONFIG_NO_APPROVER}\n[approver]\n{approver}\n")
+    // the CLI approver is off by default on Windows
+    let cli = if approver.contains("cli =") {
+        ""
+    } else {
+        "cli = true\n"
+    };
+    format!("{BASE_CONFIG_NO_APPROVER}\n[approver]\n{cli}{approver}\n")
 }
 
 /// `BASE_CONFIG` without its test-mode `[approver]` section.
@@ -197,8 +203,50 @@ async fn presence_off_works_and_is_reported() {
     assert!(!kinds.contains(&AuditKind::ApproverPresenceOff));
 }
 
+/// Windows accepts the running test binary as the installed GUI only from a directory that
+/// nobody else can write, which build directories of CI runners are not. There the test `name`
+/// runs again from a private copy of the binary; returns true when that is done.
+fn ran_from_a_private_copy(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use sesa_platform::windows::check_not_writable_by_others;
+        const MARK: &str = "SESA_TEST_PRIVATE_COPY";
+        let me = std::env::current_exe().unwrap();
+        let trusted = [Some(me.as_path()), me.parent()]
+            .into_iter()
+            .flatten()
+            .all(|p| check_not_writable_by_others(p).is_ok());
+        if trusted {
+            return false;
+        }
+        assert!(std::env::var_os(MARK).is_none(), "the private copy is open");
+        let t = tempfile::tempdir().unwrap();
+        let dir = sesa_platform::fs::canonicalize(t.path())
+            .unwrap()
+            .join("installed");
+        sesa_platform::fs::create_private_dir_all(&dir).unwrap();
+        let copy = dir.join(me.file_name().unwrap());
+        std::fs::copy(&me, &copy).unwrap();
+        let status = std::process::Command::new(&copy)
+            .args(["--exact", name, "--nocapture"])
+            .env(MARK, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name} from a private copy: {status}");
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 #[tokio::test]
 async fn gui_classification_by_executable() {
+    if ran_from_a_private_copy("gui_classification_by_executable") {
+        return;
+    }
     let me = std::env::current_exe().unwrap();
     // The installed GUI is this test binary: trusted (unless the environment loads libraries,
     // which is exactly what the classification refuses).
@@ -259,6 +307,41 @@ async fn gui_classification_by_executable() {
     let mut ap = raw_approver(&h).await;
     let r = ap.call(Request::Status).await;
     assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
+}
+
+/// With the CLI approver off (the default on Windows, ADR 0040) the GUI alone can confirm the
+/// guarded change that switches it on.
+#[tokio::test]
+async fn the_gui_confirms_switching_the_cli_approver_on() {
+    if ran_from_a_private_copy("the_gui_confirms_switching_the_cli_approver_on") {
+        return;
+    }
+    let gui = format!(
+        "gui_path = '{}'\ngui_allow_ld_env = true",
+        std::env::current_exe().unwrap().display()
+    );
+    let h = H::start(
+        &cfg(&format!("cli = false\n{gui}")),
+        MockFactory::new().unlocked(),
+    )
+    .await;
+    std::fs::write(&h.config_path, cfg(&format!("cli = true\n{gui}"))).unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert_eq!(rep.held, ["approver.cli"]);
+    assert!(!h.daemon.config().approver.cli);
+
+    let mut ap = raw_approver(&h).await;
+    let Response::ConfigPending { pending } = ap.call(Request::ConfigPending).await else {
+        panic!("config_pending")
+    };
+    let r = ap
+        .call(Request::ConfigDecide {
+            hash: pending.expect("pending").hash,
+            accept: true,
+        })
+        .await;
+    assert_eq!(r, Response::ConfigPending { pending: None });
+    assert!(h.daemon.config().approver.cli);
 }
 
 #[tokio::test]

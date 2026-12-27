@@ -184,6 +184,15 @@ pub async fn run(opts: Opts) -> Vec<Check> {
         |c| c.approver.methods.clone(),
     );
     v.extend(local::polkit(&methods, path_env.as_deref()).await);
+    if cfg!(windows) && !cfg.as_ref().is_some_and(|c| c.approver.cli) {
+        v.push(
+            Check::info(
+                "approver.cli",
+                "CLI approver disabled (default on Windows): approve in the sesa GUI",
+            )
+            .detail("to enable it: `sesa config set approver.cli true`, then confirm in the GUI"),
+        );
+    }
     v.extend(local::gui(&opts.paths, info, daemon.as_ref(), path_env.as_deref()).await);
     v.extend(config_checks(&opts.paths, info));
     v.extend(hubs::hub_side(&opts.paths, info, daemon.is_some()));

@@ -295,7 +295,8 @@ impl<'de> Deserialize<'de> for HelloConfirm {
 #[serde(default, deny_unknown_fields)]
 pub struct ApproverConfig {
     /// `false`: only the sesa GUI may act as approver; every other approver connection is
-    /// refused.
+    /// refused. Default `true`, on Windows `false`: there a program of the same user can forge
+    /// its parent process and attach to the user's console (ADR 0040).
     pub cli: bool,
     /// `required` (default) or `off` (test mode).
     pub cli_presence: CliPresence,
@@ -320,7 +321,7 @@ pub struct ApproverConfig {
 impl Default for ApproverConfig {
     fn default() -> Self {
         Self {
-            cli: true,
+            cli: !cfg!(windows),
             cli_presence: CliPresence::Required,
             cli_session: "10m".to_owned(),
             cli_session_idle: "5m".to_owned(),

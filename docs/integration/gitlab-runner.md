@@ -1,5 +1,7 @@
 # GitLab runner hosts as gateways (H4b)
 
+**Linux only.** `sesa integrate gitlab-runner` reports an error on Windows.
+
 How a GitLab runner host with the **docker executor** (no Kubernetes) gets secrets from the hub without any stored credential: the runner host runs `sesad --relay` as a **gateway**, job containers reach it through a dedicated **jobs socket**, jobs prove themselves with their `id_token`, a remote approver decides. Design and the research behind it: [ADR 0030](../adr/0030-gitlab-runner-gateways.md). Related: [hub](hub.md), [GitLab CI and OIDC](gitlab-ci.md), [Vault API](vault-api.md), [Terraform](terraform.md).
 
 ```

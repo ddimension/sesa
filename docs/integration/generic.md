@@ -5,7 +5,7 @@ Works with any agent that can run shell commands. Full command reference: [../cl
 ## One-time setup (human)
 
 ```bash
-sesad &                                   # daemon (see operations.md)
+sesad &                                   # daemon (see operations.md; Windows: not needed, it starts automatically)
 sesa server add --url https://vault.example.org
 sesa account add --server example --email me@example.org
 sesa login me                             # unlock (master password, TOTP, browser)
@@ -18,7 +18,7 @@ sesa approve                              # leave running in a terminal: approva
 sesa pair --name my-agent --token-file ~/.config/sesa/token   # approve in `sesa approve` (check the 6-char code)
 ```
 
-The token file has mode 0600. Give the agent process `SESA_TOKEN_FILE=<path>` (preferred), or `--token-file`. `SESA_TOKEN` also works but is the least preferred source (environment variables leak into children and `/proc`).
+The token file has mode 0600. Give the agent process `SESA_TOKEN_FILE=<path>` (preferred), or `--token-file`. `SESA_TOKEN` also works but is the least preferred source (environment variables leak into children and `/proc`). On Windows the default is `%APPDATA%\sesa\token`, readable by its owner only.
 
 ## Agents in containers (C1)
 An agent in a local container (devcontainer, compose) mounts the socket and the static `sesa` binary and runs as your uid; the approval then shows the container and grants can be bound to its compose service or image. `sesa integrate devcontainer|compose` print the snippet. Details: [containers.md](containers.md).
@@ -33,7 +33,7 @@ sesa run --item "prod db" --map DB_USER=username,DB_PASS=password \
 
 - Waits for approval if there is no valid grant; `--no-wait` exits with code 6 and prints the request id.
 - Injects the values as environment variables of that one command (not into the agent session; `SESA_TOKEN*` are not inherited by the child).
-- Masks the values in stdout/stderr (`<concealed by sesa>`; `--no-mask` disables). Exit code and SIGINT/SIGTERM are forwarded. Details and limits: [cli.md](../cli.md#output-masking).
+- Masks the values in stdout/stderr (`<concealed by sesa>`; `--no-mask` disables). Exit code and SIGINT/SIGTERM are forwarded. Details and limits: [cli.md](../cli.md#output-masking). On Windows Ctrl+C ends the whole job of the command.
 - Prints `sesa: grant <id>` to stderr (`--quiet` suppresses). Reuse that approval later without naming item or mapping: `sesa run --grant <id> -- ./migrate.sh`. A rejected handle exits 3 with the code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`); then request again.
 - Item unknown? `sesa run --map DB_USER,DB_PASS --hint netbox --reason R -- ./migrate.sh` asks the approver to pick the item and the fields (`sesa approve`, or headless `sesa approve <request-id> --item REF --map DB_USER=username,DB_PASS=password`).
 - `--profile NAME` replaces `--item/--map` (create with `sesa pick --save NAME` or `sesa profile save`).
@@ -57,7 +57,7 @@ Agents run remote commands with `ssh_exec { host, command, reason, key?, ... }` 
 
 **Key and password logins (X3).** The agent normally gives no `key`: sesa chooses the login. Order: the key remembered for the host, SSH-key items whose custom field `ssh_hosts` (comma-separated globs over the resolved host name, not an ssh-config alias; optional `ssh_user`) matches, the user's own ssh-agent. A login item with the URI `ssh://host[:port]` (or one remembered for the host) provides a password; its username is the remote user. Several candidates become an item picker in the approval. The approved string carries the source (`ssh -i SHA256:<fp> --password <item id> host cmd`). The agent never sees or passes a password and never uses `sshpass` itself; verification codes (TOTP) are answered from the same login item. If sesa finds no login, add the field `ssh_hosts` to an SSH-key item or an `ssh://host` URI to a login item (ask the user); name the real host as `ssh -G` resolves it, not an alias from ~/.ssh/config.
 
-**Enforcement (X5).** `sesa integrate claude-code` installs a Claude Code PreToolUse hook that denies ssh, scp, sftp, sshpass and rsync over ssh in the Bash tool, plus a managed snippet in `CLAUDE.md`; `sesa integrate agents-md` writes the snippet into `AGENTS.md` for other agents (see [claude-code.md](claude-code.md)).
+**Enforcement (X5).** `sesa integrate claude-code` installs a Claude Code PreToolUse hook that denies ssh, scp, sftp, sshpass and rsync over ssh in the Bash tool, plus a managed snippet in `CLAUDE.md`; `sesa integrate agents-md` writes the snippet into `AGENTS.md` for other agents (see [claude-code.md](claude-code.md)). On Windows the hook also watches the PowerShell tool.
 
 **Host keys and `list_hosts` (X2).** sesa keeps its own known hosts in the vault inventory (folder `sesa hosts`); `ssh_exec` does not use the user's `known_hosts`. The first `ssh_exec` to a host shows the user its host key fingerprint and always needs a fresh approval, even if a grant pattern matches; afterwards the host is in the inventory together with facts sesa collected itself (OS, version). A changed host key makes `ssh_exec` fail without running anything: tell the user (they run `sesa hosts rekey`). `list_hosts { query? }` returns the known hosts: name, hostname, port, user, host key fingerprints, facts and the NAME of the remembered key item (`key_item`, or `local_agent`); never secrets or key references.
 
@@ -85,7 +85,7 @@ sesa run --item "prod db" --map DB_USER=username,DB_PASS=password --render app.c
 sesa run ... --render app.conf.tpl:config/app.conf -- ./migrate     # symlink at config/app.conf during the run
 ```
 
-The rendered file lives in `$XDG_RUNTIME_DIR/sesa/render/...` (0600) and disappears when the command ends. MCP: `files: [{template: "app.conf.tpl", target: "config/app.conf"}]`.
+The rendered file lives in `$XDG_RUNTIME_DIR/sesa/render/...` (0600) and disappears when the command ends. MCP: `files: [{template: "app.conf.tpl", target: "config/app.conf"}]`. On Windows: below `%LOCALAPPDATA%\sesa\tmp`.
 
 ### Files and attachments (`--file`, P2.11)
 
@@ -95,7 +95,7 @@ sesa run --item "prod api" --file CERT=attachment:client.pem --file KEY=ssh.priv
 sesa run --item cluster --file KUBECONFIG=attachment:kubeconfig.yaml --reason "list pods" -- kubectl get pods
 ```
 
-`--file NAME=selector` delivers a field or an attachment (`attachment:<file name>`, `attachment#<id>`) as a file: the command gets NAME=path in its environment and `{{file:NAME}}` in the arguments is replaced by the path. Modes `--file-mode memfd|fifo|tmpfs` (default memfd on Linux), `--file-max-reads N` for fifo. Attachments never go through `--map` or reveal and are not covered by `*`. Full description, mode comparison and tool recipes (kubectl, curl, ssh -i, gpg, docker, sudo): [cli.md](../cli.md#--file-attachments-and-fields-as-files-p211-adr-0014). MCP: `file_mapping: "CERT=attachment:client.pem,KEY=ssh.private_key"`, optional `file_mode`.
+`--file NAME=selector` delivers a field or an attachment (`attachment:<file name>`, `attachment#<id>`) as a file: the command gets NAME=path in its environment and `{{file:NAME}}` in the arguments is replaced by the path. Modes `--file-mode memfd|fifo|tmpfs` (default memfd on Linux), `--file-max-reads N` for fifo. Attachments never go through `--map` or reveal and are not covered by `*`. Full description, mode comparison and tool recipes (kubectl, curl, ssh -i, gpg, docker, sudo): [cli.md](../cli.md#--file-attachments-and-fields-as-files-p211-adr-0014). MCP: `file_mapping: "CERT=attachment:client.pem,KEY=ssh.private_key"`, optional `file_mode`. On Windows there is no `memfd` or `fifo`; files are private files below `%LOCALAPPDATA%\sesa\tmp`.
 
 ## `sesa get` (reveal)
 
@@ -195,7 +195,7 @@ MCP: `{"tool": "share_via_send", "arguments": {"item": "wifi guest", "fields": [
 The approver (`sesa approve`: keys `o`, `c`; or `sesa decide --output-mode M --command-pattern GLOB`) can restrict a grant:
 
 - Output mode `masked` (default: masked stdout/stderr and exit code), `exit-code-only` (no output) or `none` (only success/failure). The daemon returns the mode with the values and `sesa_client::exec` enforces it for `sesa run` and the MCP server; agents cannot widen it.
-- Command pattern: glob over the whole command line (`*` any run of characters, `?` one character, everything else literal). `sesa run` sends its argv shell-quoted and joined; the MCP server sends the `sh -c` string. A request whose command does not match (or that gives none) needs a new approval, whose prompt shows the command. Reveal requests never match a command-bound grant.
+- Command pattern: glob over the whole command line (`*` any run of characters, `?` one character, everything else literal). `sesa run` sends its argv shell-quoted and joined; the MCP server sends the command string (Linux: run with `sh -c`; Windows: the `[exec] shell`). A request whose command does not match (or that gives none) needs a new approval, whose prompt shows the command. Reveal requests never match a command-bound grant.
 
 ## Later
 

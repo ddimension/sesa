@@ -457,7 +457,14 @@ impl Inner {
         if proven && !self.hello_required().await {
             return Ok(());
         }
+        let cli_off = !self.cfg().approver.cli;
         let Some(verifier) = verifier else {
+            if cli_off && matches!(ac.class, Class::Cli) {
+                return Err(err(
+                    ErrorCode::Forbidden,
+                    "the CLI approver is disabled; use the sesa GUI to add the remote",
+                ));
+            }
             return Err(err(
                 ErrorCode::PresenceRequired,
                 "presence required to add or change a remote link: run `sesa remote add` on a \
@@ -486,7 +493,12 @@ impl Inner {
                 ErrorCode::Forbidden,
                 format!(
                     "Windows Hello confirmation of the remote link failed ({m}); nothing was \
-                     changed. `sesa approver unlock` on a terminal works too"
+                     changed{}",
+                    if cli_off {
+                        ""
+                    } else {
+                        ". `sesa approver unlock` on a terminal works too"
+                    }
                 ),
             )),
         }

@@ -25,6 +25,12 @@ const MASTER: &str = "mock-master-password";
 
 fn config(extra: &str) -> String {
     let me = std::env::current_exe().unwrap();
+    // the CLI approver is off by default on Windows
+    let cli = if extra.contains("cli =") {
+        ""
+    } else {
+        "cli = true\n"
+    };
     format!(
         r#"
 [[instance]]
@@ -46,7 +52,7 @@ method = "pin"
 gui_path = "{}"
 gui_allow_ld_env = true
 methods = ["pin", "password"]
-{extra}
+{cli}{extra}
 "#,
         me.display()
     )

@@ -304,7 +304,7 @@
       "nullable": false,
       "null_label": null,
       "unit": null,
-      "help": "Allow approving from a terminal (sesa decide, approve, ...). Off: only the GUI approves.",
+      "help": "Allow approving from a terminal (sesa decide, approve, ...). Off: only the GUI approves. Default: on, on Windows off.",
       "guarded": true,
       "guard_key": "approver.cli",
       "restart": false,

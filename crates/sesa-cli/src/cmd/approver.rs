@@ -257,15 +257,49 @@ pub async fn do_login_with(
     }
 }
 
-/// Best effort: `xdg-open` / `open`. The URL is always printed as well.
+/// Only web URLs are handed to the system: the URL comes from the server, and anything else (a
+/// path, another protocol handler) could start a program.
+fn is_web_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+}
+
+/// The programs that may open `url` in the default browser, tried in order. No shell is
+/// involved: the URL is one argument (`cmd /c start` would interpret its `&`).
+fn browser_commands(url: &str) -> Vec<std::process::Command> {
+    #[cfg(windows)]
+    let commands = {
+        // System32 from the API, not from %SystemRoot% (any process can set that variable)
+        match sesa_platform::windows::system_directory() {
+            Ok(dir) => {
+                let mut c = std::process::Command::new(dir.join("rundll32.exe"));
+                c.args(["url.dll,FileProtocolHandler", url]);
+                vec![c]
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+    #[cfg(not(windows))]
+    let commands = ["xdg-open", "open"]
+        .map(|prog| {
+            let mut c = std::process::Command::new(prog);
+            c.arg(url);
+            c
+        })
+        .into();
+    commands
+}
+
+/// Best effort: `xdg-open` / `open`, on Windows the default URL handler. The URL is always
+/// printed as well.
 fn open_browser(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    if !is_web_url(url) {
         return;
     }
-    for prog in ["xdg-open", "open"] {
-        if std::process::Command::new(prog)
-            .arg(url)
-            .stdin(std::process::Stdio::null())
+    for mut c in browser_commands(url) {
+        if c.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -1732,4 +1766,32 @@ pub async fn grants_rekey(ctx: &Ctx, a: crate::cli::GrantsRekeyArgs) -> Res<u8> 
         eprintln!("failed: {e}");
     }
     Ok(if r.errors.is_empty() { EXIT_OK } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_web_urls_reach_the_browser() {
+        let oauth = "https://id.example.org/authorize?client_id=a&state=b%20c&x=^|<>";
+        assert!(super::is_web_url(oauth));
+        assert!(super::is_web_url("http://127.0.0.1:8000/cb"));
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "C:\\Windows\\System32\\calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "-https://x",
+            "https://x y",
+            "https://x\ny",
+            "https://x\0",
+            "https://x\"y",
+        ] {
+            assert!(!super::is_web_url(bad), "{bad:?}");
+        }
+        // the URL is one argument of the opener, unchanged
+        for c in super::browser_commands(oauth) {
+            assert_eq!(c.get_args().last(), Some(std::ffi::OsStr::new(oauth)));
+        }
+    }
 }

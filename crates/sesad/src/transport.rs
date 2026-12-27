@@ -139,14 +139,27 @@ pub async fn serve_kind(
     mut shutdown: watch::Receiver<bool>,
     kind: SockKind,
 ) {
+    // Windows: the name of a pipe stays taken while any connected instance is open, so the
+    // connections end with their listener (dropping the set aborts them). A restarted daemon
+    // could not create the pipe otherwise.
+    #[cfg(windows)]
+    let mut connections = JoinSet::new();
     loop {
+        #[cfg(windows)]
+        while connections.try_join_next().is_some() {}
         tokio::select! {
             _ = shutdown.changed() => break,
             acc = listener.accept() => match acc {
                 Ok(stream) => {
                     // Identify the peer immediately after accept (before any data is read).
                     match stream.peer_cred() {
-                        Ok(peer) => { tokio::spawn(connection(inner.clone(), stream, peer, kind)); }
+                        Ok(peer) => {
+                            let c = connection(inner.clone(), stream, peer, kind);
+                            #[cfg(windows)]
+                            connections.spawn(c);
+                            #[cfg(not(windows))]
+                            tokio::spawn(c);
+                        }
                         Err(e) => tracing::warn!("peer identification failed: {e}"),
                     }
                 }
@@ -795,13 +808,14 @@ pub(crate) async fn connection(
         return;
     }
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMessage>();
-    let writer = tokio::spawn(async move {
+    // aborted with this task too, so that no half of the stream outlives the connection
+    let writer = AbortOnDrop(tokio::spawn(async move {
         while let Some(m) = out_rx.recv().await {
             if write_frame(&mut wr, &m).await.is_err() {
                 break;
             }
         }
-    });
+    }));
     let act_agent = match &role {
         Role::Agent { agent_id } => Some(*agent_id),
         _ => None,
@@ -959,7 +973,16 @@ pub(crate) async fn connection(
         });
     }
     tasks.abort_all();
-    writer.abort();
+    drop(writer);
+}
+
+/// A task that ends when its owner does.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Text of the error for a request frame this daemon cannot deserialize.

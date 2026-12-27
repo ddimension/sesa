@@ -1508,6 +1508,19 @@ mod tests {
     const ISSUER: &str = "[[oidc.issuer]]\nname = \"gitlab\"\nissuer = \"https://gitlab.example\"\naudiences = [\"sesa\"]\n";
 
     #[test]
+    fn a_missing_approver_cli_key_follows_the_platform_default() {
+        let unset = cfg("");
+        assert_eq!(unset.approver.cli, !cfg!(windows));
+        // no spurious diff between a file without the key and its accepted snapshot
+        let (e, w) = guard(&acc(""), &unset);
+        assert!(w.is_empty() && e.approver.cli == !cfg!(windows));
+        // switching it on is a weakening, held where the default is off
+        let (e, w) = guard(&acc(""), &cfg("[approver]\ncli = true\n"));
+        assert_eq!(w.is_empty(), !cfg!(windows));
+        assert_eq!(e.approver.cli, !cfg!(windows));
+    }
+
+    #[test]
     fn oidc_issuers_gain_is_held() {
         let base = acc(ISSUER);
         // unchanged and removed: not held
@@ -1767,7 +1780,7 @@ mod tests {
         assert_eq!(e.approver.methods.len(), 1);
         // cli false -> true
         let a3 = acc("[approver]\ncli = false\n");
-        let (_, w) = guard(&a3, &cfg(""));
+        let (_, w) = guard(&a3, &cfg("[approver]\ncli = true\n"));
         assert_eq!(keys(&w), ["approver.cli"]);
     }
 

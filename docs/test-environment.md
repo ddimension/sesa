@@ -2,6 +2,8 @@
 
 Purpose: reproducible environment for spikes and integration tests (SSO login, SDK seeding, org events). Dummy data only, local only.
 
+This environment and the e2e script run on Linux; Windows manual tests are in [windows-testing.md](windows-testing.md).
+
 ## Components
 
 | Service | Image | Port | Container |
@@ -105,6 +107,13 @@ The ignored test `alice_card_identity_linked_uri_items` (`scripts/hostnet-test.s
 Attachment section (P2.11, ADR 0014; needs the seeded login `attachment-demo (test)`, i.e. re-run `seed` once after updating): the seed creates for alice that login with a text attachment `dummy.pem` (132 bytes, dummy PEM-like content) and a binary attachment `dummy.bin` (128 bytes: 64 x 0x00, 64 x 0xff), uploaded with the v2 attachment API. The e2e step `e2e_attachments` runs `sesa run --item 'attachment-demo (test)' --file CERT=attachment:dummy.pem --file-mode memfd|fifo|tmpfs -- sh -c 'sha256sum < "$CERT"'` and compares the hash with the one it computes from the same literal text, checks the binary attachment (hash and size), the `{{file:CERT}}` placeholder, that an attachment in `--map` is refused with a hint, and that no content appears in output. It then creates an attachment secret with `sesa secret new --name N --attach client.pem=PATH`, checks the size in `inbox show`, places it into the personal vault and delivers it again (upload/download roundtrip with the original hash). Finally the daemon log and audit log must not contain attachment content. Placement into an organization was not exercised.
 
 SSO interactive login is covered by the backend integration test (`scripts/hostnet-test.sh`). The run needs about 5 token requests; the raised login rate limit (burst 1000, refill 1/s in `testenv/compose.yaml`) means no waiting between runs.
+
+## Windows end-to-end tests (wine and CI)
+
+`scripts/e2e_windows.py` runs the Windows programs `sesad.exe` and `sesa.exe` with `sesad --mock` and dummy data; no test environment is needed. The CLI approver decides in its test mode (`[approver] cli = true`, `cli_presence = "off"`, `hello_confirm = false`). Scenarios: daemon start and the refusal of a second one, agent pairing, `sesa run` (masking, exit code, `--file`, `--render`, output mode), grant reuse and revoke, the MCP server over stdio, `[exec] shell` (`cmd`, `auto`, `powershell`), `daemon reload` and `stop`. Two starters:
+
+- `scripts/e2e-wine.sh` (Linux, about 3 minutes plus the build): builds for `x86_64-pc-windows-gnu` (needs what `scripts/check-windows.sh` needs) and runs under wine in the private prefix `$SESA_RELEASE_ROOT/cache/wine-e2e`. It also tests the stdio link: the Windows desktop daemon attaches a Linux hub (`sesad --mock` with `[hub] desktop = true`) and approves for it. A Windows process cannot give pipes to a Linux program under wine, so the fake ssh is a small Windows program (`scripts/e2e/fake_ssh.rs`) that carries stdin and stdout over loopback TCP. `SESA_E2E_WINE_BUILD=0` skips the build. wine has no Git Bash and no real PowerShell, and it enforces no DACL or mitigation policy.
+- `scripts/e2e-windows.ps1` (CI job `windows-msi`, installed programs): the same driver on a real kernel, plus the logon task (MSI, `--remove-autostart`, `--install-autostart`), probes that another process of the user cannot open `sesad`, its token or its threads with dangerous rights, a squatter on the daemon's pipe name (the client sends nothing, a second daemon does not start) and, if the runner's OpenSSH server can be set up, `sesa ssh` to localhost with a key in the Windows ssh-agent. It changes the machine: run it only on throw-away machines.
 
 ## Verification (P0.2, Vaultwarden 1.37.5, Keycloak 26.4.7)
 

@@ -38,6 +38,8 @@ default_renew_secs = 3600
 approval_timeout_secs = 120
 
 [approver]
+# the default is off on Windows
+cli = true
 cli_presence = "off"
 
 [vault_api]

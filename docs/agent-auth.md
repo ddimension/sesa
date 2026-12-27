@@ -14,6 +14,8 @@ Modular via the trait `AgentAuthenticator`. Several methods can be combined (e.g
 | Delegation to sub-agents | Token exchange (RFC 8693) or macaroons/Biscuit with restricted scope | Agent hierarchies |
 | Process identity (additional) | Peer credentials, hash/signature of the executable, cwd; not sufficient on its own | Binding and display |
 
+On Windows ([ADR 0040](adr/0040-windows-11-support.md)): `socket_inode` is a hash of the pipe name, file permissions are checked as ACLs (owner only), `<config dir>/sesa` is `%APPDATA%\sesa`, the working directory of a process is read from its PEB instead of `/proc`, and the relay runs on Linux only.
+
 ## Implementation order
 
 1. Phase 1: bearer + lease, plus pairing.

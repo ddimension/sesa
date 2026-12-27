@@ -831,7 +831,12 @@ async fn t14_config_reload() {
     let rep = h.daemon.reload_config().await.unwrap();
     // the empty configuration was accepted (stricter: presence required); the test config
     // turns the presence check off again, which needs a confirmation
-    assert_eq!(rep.held, vec!["approver.cli_presence", "instance.home.url"]);
+    let mut held = vec!["approver.cli_presence", "instance.home.url"];
+    if cfg!(windows) {
+        // the default is off there
+        held.insert(0, "approver.cli");
+    }
+    assert_eq!(rep.held, held);
     assert_eq!(rep.added, vec!["alice"]);
     let pending = h.daemon.config_pending().unwrap();
     h.daemon.config_decide(&pending.hash, true).await.unwrap();

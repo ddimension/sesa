@@ -2,6 +2,11 @@
 //! One implementation of the flow (the CLI), no second code path; the child talks to the same
 //! daemon socket and uses the same ssh client as the user's terminal would.
 //!
+//! The child is a CLI approver without a terminal: it never holds a presence session (ADR 0023),
+//! and on Windows the CLI approver is off by default (ADR 0040). So the GUI sends the approver
+//! requests of a flow itself, over its own connection, and the child only does the rest. No token
+//! or secret is passed to it.
+//!
 //! Nothing here handles secrets: the CLI output contains paths, versions and ssh config diffs.
 
 use std::path::{Path, PathBuf};
@@ -95,6 +100,16 @@ pub fn link_request(plan: &Value) -> Result<Option<LinkRequest>, String> {
                 .map_err(|e| format!("unexpected output of sesa remote: {e}"))
         })
         .transpose()
+}
+
+/// The relay id of the remote `name` in `sesa remote list --json` output.
+pub fn relay_id_of(list: &Value, name: &str) -> Option<String> {
+    list["remotes"]
+        .as_array()?
+        .iter()
+        .find(|r| r["name"] == name)?["relay_id"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Whether the configuration asks for stdio links (always on Windows). An unreadable
@@ -350,5 +365,17 @@ mod tests {
         ] {
             assert!(v["remotes"][0][k].is_null(), "{k}");
         }
+    }
+
+    #[test]
+    fn relay_id_comes_from_the_listed_record() {
+        let v = serde_json::json!({"remotes": [
+            {"name": "a", "relay_id": null},
+            {"name": "b", "relay_id": "id-b"},
+        ]});
+        assert_eq!(relay_id_of(&v, "b").as_deref(), Some("id-b"));
+        assert_eq!(relay_id_of(&v, "a"), None);
+        assert_eq!(relay_id_of(&v, "c"), None);
+        assert_eq!(relay_id_of(&serde_json::json!({}), "b"), None);
     }
 }

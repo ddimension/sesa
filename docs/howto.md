@@ -8,7 +8,7 @@ Reference documents: [CLI](cli.md), [GUI](gui.md), [operations](operations.md), 
 
 The shortest path from download to a first approved request, everything in the desktop GUI.
 
-1. **Install.** On Debian/Ubuntu: add the APT repository and `sudo apt install sesa sesa-gui` ([Install](#2-install)). Otherwise download the release assets from the GitHub release page: the GUI (`sesa-gui_X.Y.Z_amd64.deb` or the `.AppImage`) and `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (contains `sesa` and `sesad`). Install the `.deb` (or make the `.AppImage` executable) and copy `sesa` and `sesad` to `~/bin` (must be on `PATH`). Details: [Install](#2-install).
+1. **Install.** On Windows 11: run the MSI from the release page ([Windows 11](#windows-11)). On Debian/Ubuntu: add the APT repository and `sudo apt install sesa sesa-gui` ([Install](#2-install)). Otherwise download the release assets from the GitHub release page: the GUI (`sesa-gui_X.Y.Z_amd64.deb` or the `.AppImage`) and `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (contains `sesa` and `sesad`). Install the `.deb` (or make the `.AppImage` executable) and copy `sesa` and `sesad` to `~/bin` (must be on `PATH`). Details: [Install](#2-install).
 2. **Start the GUI** (`sesa-gui`, or from the application menu). It starts `sesad` itself and opens on the **Status** page. If a banner says "sesad is not running", press **Start sesad**.
 3. **Add your Vaultwarden server.** Sidebar **Servers & Accounts** → **Add server** → enter the URL (e.g. `https://vault.example.com`) → **Test connection** (detects SSO) → **Save**.
 4. **Add your account.** **Add account** → choose the server, enter the email (e.g. `alice@example.com`), choose *master password* or *SSO* → **Save**.
@@ -78,6 +78,7 @@ Without the repository, from the release page:
 | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `sesa`, `sesad` (glibc 2.39 or newer) |
 | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` | fully static `sesa`, `sesad` (any Linux x86_64, also what `sesa remote add` copies to servers) |
 | `sesa-gui_X.Y.Z_amd64.deb`, `sesa-gui_X.Y.Z_amd64.AppImage` | the desktop GUI |
+| `sesa_X.Y.Z_x64.msi`, Windows `.zip` | Windows 11: CLI, daemon, GUI and helpers ([below](#windows-11)) |
 | `SHA256SUMS`, `*.cdx.json` | checksums and SBOMs |
 
 ```bash
@@ -89,6 +90,10 @@ sudo apt install ./sesa-gui_X.Y.Z_amd64.deb   # GUI (or: chmod +x the .AppImage 
 ```
 
 The tarball contains only the CLI and the daemon; the GUI is a separate package. The two binaries find each other (`sesad` is looked up next to `sesa`, then in `PATH`).
+
+### Windows 11
+
+Run `sesa_X.Y.Z_x64.msi` from the release page (unsigned: SmartScreen asks for confirmation), then open a new terminal (for `PATH`). [Git for Windows](https://git-scm.com/download/win) is recommended (shell of the commands); the ssh tools need the Windows feature **OpenSSH Client**. Upgrade by installing the newer MSI; uninstall in Settings, Apps. Details: [operations](operations.md#install-upgrade-and-remove-on-windows).
 
 ### From source
 
@@ -112,11 +117,12 @@ scripts/install.sh --desktop  # also the application menu entry and icon of the 
   ```
 
 - **systemd (optional).** `contrib/systemd/sesad.service` is a user unit; install it manually: `install -Dm644 contrib/systemd/sesad.service ~/.config/systemd/user/sesad.service && systemctl --user enable --now sesad`. A daemon started by systemd has no display, so it never launches the GUI on demand. See [operations](operations.md#systemd-user-unit).
+- **Windows.** The daemon log is `%LOCALAPPDATA%\sesa\sesad.log`. Instead of the systemd unit there is a logon task (`sesa daemon install`); the GUI autostart is an entry under `HKCU\...\Run`.
 - **GUI.** Start `sesa-gui` (application menu, or from a shell). It opens the dashboard on the **Status** page (accounts that are locked show **Unlock** / **Log in** there); `sesa-gui --background` starts only the tray icon and opens windows when an approval arrives. The sidebar shows Status, Approvals, Inbox, Grants, Agents, Activity, Items, Servers & Accounts, Hubs and Settings. A second `sesa-gui` only opens the dashboard of the running one. If `sesad` is not running a banner offers **Start sesad**.
 - **Tray.** Menu entries: *Pending approvals (n)*, *Reopen approval window*, *Open dashboard*, *Lock all*, *Quit*. The icon gets a red dot while requests wait. Stock GNOME needs the AppIndicator extension (`gnome-shell-extension-appindicator`, log in again after enabling it); without a tray the notifications and the approval window still work.
 - **GUI autostart at login:** Settings page, switch *autostart* (writes `~/.config/autostart/sesa-gui.desktop`). The reverse also works: when an approval is pending and no approver is connected, `sesad` starts `sesa-gui` itself if it has a display (`[gui] autostart_on_approval`).
 
-More: [gui.md](gui.md#windows), [operations](operations.md#autostart-p28).
+More: [gui.md](gui.md#application-windows), [operations](operations.md#autostart-p28).
 
 ## 4. Connect Vaultwarden
 
@@ -170,15 +176,15 @@ sesa quick-unlock status
 sesa quick-unlock disable alice                               # wipes the key
 ```
 
-The GUI Settings page has the same table per account. The remember token for two-step login goes to the desktop keyring when there is one (file fallback on headless hosts). Details: [operations](operations.md#quick-unlock-device-login-keyring-p29), [ADR 0010](adr/0010-quick-unlock-and-device-login.md).
+On Windows the methods are PIN and Windows Hello (`--method hello`); polkit and fingerprint are not available. The GUI Settings page has the same table per account. The remember token for two-step login goes to the desktop keyring when there is one (Windows: the Windows Credential Manager; file fallback on headless hosts). Details: [operations](operations.md#quick-unlock-device-login-keyring-p29), [ADR 0010](adr/0010-quick-unlock-and-device-login.md).
 
 ### Auto-lock
 
-The `[lock]` section locks all accounts on screen lock (`on_screen_lock`), suspend (`on_sleep`) and, optionally, after idle time: `sesa config set lock.idle_lock_secs 15m` (`off` disables it). Grants stay valid while locked; accesses simply fail until you unlock again. The GUI tray has **Lock all**.
+The `[lock]` section locks all accounts on screen lock (`on_screen_lock`), suspend (`on_sleep`) and, optionally, after idle time: `sesa config set lock.idle_lock_secs 15m` (`off` disables it). On Windows screen lock, logoff and suspend lock too. Grants stay valid while locked; accesses simply fail until you unlock again. The GUI tray has **Lock all**.
 
 ## 5. Connect an agent
 
-An agent must be **paired** once; you approve the pairing. The agent then authenticates with an Ed25519 key (`~/.config/sesa/agents/<name>.key`, mode 0600) that never leaves its machine.
+An agent must be **paired** once; you approve the pairing. The agent then authenticates with an Ed25519 key (`~/.config/sesa/agents/<name>.key`, mode 0600) that never leaves its machine (Windows: `%APPDATA%\sesa\agents`, owner-only access).
 
 ### Recommended: per-project self-pairing over MCP
 
@@ -199,6 +205,8 @@ sesa pending                                   # or list and decide headlessly
 sesa decide <request-id> --approve --renew 1h
 SESA_AGENT=my-agent sesa run --item db-prod --map DB_PASS=password --reason "migrate" -- ./migrate.sh
 ```
+
+PowerShell sets the variable with `$env:SESA_AGENT = 'my-agent'`.
 
 `--bearer` pairs with a token file instead (older mode). Agent commands pick their identity from `--agent`/`--key-file`/`--token-file`, `SESA_AGENT`/`SESA_TOKEN_FILE`, or the `.sesa/agent.toml` of the current project.
 
@@ -224,6 +232,8 @@ The MCP server hands the agent a fixed set of rules (never print or store values
 ### The approval window
 
 Every request opens the approval window (GUI) or shows up in `sesa approve`: agent, caller process chain, directory, host (`remote:` marker for relays), item, requested fields (names only), command, reason and why the prompt appears. **Nothing is denied by accident** (GUI: only Esc or a click on Deny denies, the window never takes the keyboard focus and ignores keys for 1.5 s after it appears; CLI: Enter/Esc deny); Approve and Deny are dimmed with a thin progress bar for the first second (Deny: half a second) and a blocked click says so; the Approve button names what it grants (`Approve for 1 hour · this command`), and a request with a command is limited to exactly that command unless you choose another pattern. An unanswered request is denied after `[policy] approval_timeout_secs`.
+
+On Windows an allowing decision is additionally confirmed with Windows Hello when it is set up (`[approver] hello_confirm`, [gui.md](gui.md#windows-11)).
 
 Decisions you can make while approving:
 
@@ -261,7 +271,7 @@ GUI: **Grants** page (table with Edit, Duplicate, Revoke, *New grant*; search; g
 
 ### Approving on a terminal
 
-The CLI approver (`approve`, `decide`, `grants`, `login`, ...) needs a **presence check** on a terminal: the first command asks for your quick-unlock PIN or master password and the session then covers that terminal for `[approver] cli_session` (default 10 minutes). Control it with `sesa approver unlock|lock|status`. Scripts and agents without a terminal cannot approve (by design); `[approver] cli = false` makes the GUI the only approver. [ADR 0023](adr/0023-approver-presence.md).
+The CLI approver (`approve`, `decide`, `grants`, `login`, ...) needs a **presence check** on a terminal: the first command asks for your quick-unlock PIN or master password and the session then covers that terminal for `[approver] cli_session` (default 10 minutes). Control it with `sesa approver unlock|lock|status`. Scripts and agents without a terminal cannot approve (by design); `[approver] cli = false` makes the GUI the only approver. **On Windows that is the default:** log in and approve in the GUI, or enable the terminal with `sesa config set approver.cli true` and confirm the change in the GUI. [ADR 0023](adr/0023-approver-presence.md).
 
 ### Where grants are stored, and revoking
 
@@ -270,6 +280,8 @@ Grants live in sesa's own database (`sesa.db` in the state directory), every ent
 ## 7. Using secrets
 
 ### `sesa run`
+
+The examples use POSIX shell syntax. On Windows, command strings of the MCP server run in the `[exec] shell` ([cli.md](cli.md#shell-of-command-strings-exec-shell)); there is no `memfd` or `fifo` file delivery.
 
 ```bash
 # one item, mapped to environment variables of the command only
@@ -409,7 +421,7 @@ Entry syntax and examples: [cli.md](cli.md#search-scope-of-agents), [ADR 0011](a
 
 ```bash
 sesa ssh-agent enable                  # guarded setting: confirm it in the GUI or with `sesa config accept`
-eval "$(sesa ssh-agent env)"           # exports SSH_AUTH_SOCK
+eval "$(sesa ssh-agent env)"           # exports SSH_AUTH_SOCK (PowerShell: sesa ssh-agent env | Invoke-Expression)
 sesa ssh-agent keys                    # SSH-key items, listed/granted state, public keys
 ssh user@host.example.com              # approval window appears
 sesa grants add --agent "ssh client" --item "deploy key" --map SSH_SIGN=ssh.sign --expires 8h --command-pattern 'ssh-sign *.example.com *'
@@ -427,7 +439,7 @@ sesa git setup --host gitlab.example.com --global       # credential.helper sesa
 sesa git status
 ```
 
-`docker-credential-sesa` and `git-credential-sesa` are symlinks to `sesa` created by `scripts/install.sh`; they must be on the `PATH` of docker and git. Every use needs a grant or an approval; the value goes only to the docker or git process. [credential-helpers.md](integration/credential-helpers.md).
+`docker-credential-sesa` and `git-credential-sesa` are symlinks to `sesa` created by `scripts/install.sh` (Windows: the MSI installs both as `.exe`); they must be on the `PATH` of docker and git. Every use needs a grant or an approval; the value goes only to the docker or git process. [credential-helpers.md](integration/credential-helpers.md).
 
 ### Sends and attachments
 
@@ -444,14 +456,14 @@ Every share needs a fresh approval that creates the Send; URL and password are s
 
 ## 12. Vault-compatible API and `sesa integrate`
 
-Tools that speak the HashiCorp Vault API (Terraform/OpenTofu `vault` provider, Vault CLI, GitLab runner `secrets: vault:`) read your items through a read-only API on a Unix socket, without sesa code in the tool.
+Tools that speak the HashiCorp Vault API (Terraform/OpenTofu `vault` provider, Vault CLI, GitLab runner `secrets: vault:`) read your items through a read-only API on a Unix socket (Windows: a named pipe, reached through the loopback bridge of `sesa run --vault`), without sesa code in the tool.
 
 ```bash
 sesa config set vault_api.enabled true          # guarded: confirm it
 sesa vault status
 sesa integrate terraform --dir infra/           # writes the managed sesa_vault.tf (shows a diff and asks; --print only prints, --yes for scripts)
 sesa run --vault-tcp -- tofu plan               # loopback bridge for providers that cannot use unix:// ; VAULT_TOKEN only in this command
-sesa run --vault -- some-vault-client           # VAULT_ADDR=unix://... for tools that support it
+sesa run --vault -- some-vault-client           # VAULT_ADDR=unix://... (Windows: http://127.0.0.1:<port>)
 ```
 
 Other targets of `sesa integrate`: `docker`, `git` (aliases of the `setup` commands), `gitlab-runner`, `devcontainer`, `compose`; `sesa integrate --list` shows them. [vault-api.md](integration/vault-api.md), [terraform.md](integration/terraform.md), [ADR 0026](adr/0026-vault-api-subset.md).
@@ -473,6 +485,8 @@ sesa remote remove build --uninstall
 `<ssh-host>` is an alias or host name exactly as for `ssh`; it must work without a prompt. The approval shows `remote: <host>`; the process data is reported by the relay and unverified. **Trust levels:** `shared` (default; other users of the remote account can use the connection, so only short grants of up to `[relay] shared_max_grant`, 15 minutes by default) and `personal`. Change it with `sesa agents set <relay> --relay-trust personal` or when approving the pairing (`--relay-trust`). `sesa remote add build --ssh-agent` also serves an ssh-agent socket there. The GUI Status page has the same flow (*Add remote...*). [remote-ssh.md](integration/remote-ssh.md), [ADR 0016](adr/0016-ssh-relay.md), [ADR 0018](adr/0018-multi-desktop-relay-and-trust.md), [ADR 0021](adr/0021-static-server-build-and-remote-comfort.md).
 
 ## 14. Containers and devcontainers
+
+Not available on Windows.
 
 Agents in local containers (devcontainer, compose, podman) mount the daemon socket and a static `sesa`, and must run under your uid. The approval then shows container, image and compose service and you can bind a grant to them.
 
@@ -537,7 +551,7 @@ GUI: **Status** page (same report, refreshed every 5 seconds; a problem counter 
   sesa daemon reload                       # after editing config.toml by hand
   ```
 
-- **File:** `$XDG_CONFIG_HOME/sesa/config.toml`; a commented reference is [examples/config.toml](examples/config.toml). The daemon re-reads it on `sesa daemon reload` (SIGHUP).
+- **File:** `$XDG_CONFIG_HOME/sesa/config.toml`; a commented reference is [examples/config.toml](examples/config.toml). The daemon re-reads it on `sesa daemon reload` (on Linux `SIGHUP` works too). Windows: `%APPDATA%\sesa\config.toml`.
 - **Guarded settings.** A change that makes a security setting weaker (`policy.allow_reveal`, `approver.cli_presence = "off"`, longer grants, enabling the ssh-agent or Vault API, another server URL, ...) is held by the daemon until you confirm it. Stricter changes apply at once. The GUI shows a banner "Configuration change waiting for confirmation" (and a confirm dialog when you save in Settings); on the CLI:
 
   ```bash
@@ -558,13 +572,18 @@ GUI: **Status** page (same report, refreshed every 5 seconds; a problem counter 
 | Exit code 4, "daemon not reachable" | `sesa daemon status`, `sesa daemon start`; log in `<state dir>/sesad.log`. Autostart disabled? (`SESA_NO_AUTOSTART`, `autostart_daemon`). |
 | Exit code 5, "account locked" | `sesa unlock <account>` or *Log in* in the GUI. After a restart or a screen lock accounts are locked; grants stay valid. |
 | Exit code 5, "presence required" | A CLI approver command without a terminal or without a session: run it on a terminal and answer the PIN/password prompt (`sesa approver unlock`), or use the GUI. |
-| "the CLI approver is disabled; use the sesa GUI" | `[approver] cli = false`; approve in the GUI. |
+| "the CLI approver is disabled; use the sesa GUI" | `[approver] cli = false` (the default on Windows); approve and log in in the GUI, or `sesa config set approver.cli true` and confirm in the GUI. |
 | Exit code 3 | Denied or timed out. `sesa run` also prints the reason code for a grant (`expired`, `revoked`, `command_not_covered`, `binding_mismatch`, `lease_expired`): approve again or `sesa renew`. A mapped field that is empty or missing is rejected before any prompt. |
 | "This project is not paired" | The agent calls `pair_project` (or `sesa pair --name ...`); approve the pairing. |
 | Agent finds no items | The agent has no search scope: `sesa agents scope add ...` (section 10). |
 | A config change seems ignored | It may be held: `sesa config pending`, then `sesa config accept`. |
 | Tool cannot find `docker-credential-sesa` | `~/bin` is not on the `PATH` of that shell. |
 | ssh or git signing hangs | An approval is pending (GUI or `sesa pending`); or the account is locked (`sesa unlock`). |
+| Windows: `sesa` not found after the installation | Open a new terminal (the MSI adds `%ProgramFiles%\sesa` to `PATH`, including the docker and git helpers). |
+| Windows: the daemon does not start | `%LOCALAPPDATA%\sesa\sesad.log`; "Last Run Result" of the task `sesad-<SID>` in Task Scheduler (folder `sesa`). |
+| Windows: the ssh tools fail | Install the Windows feature **OpenSSH Client** (8.6 or newer). |
+| Windows: an approval seems to hang | Look for the Windows Hello dialog behind other windows. |
+| Windows: `sesa doctor` reports little | It does not check the logon task, the GUI or the tray there yet. |
 | Nested `sesa run` exits 2 | Pass several `--item`/`--grant` to one `sesa run` instead. |
 | Remote host: "connection closed" or no forward | Open the forward with `ssh <host>`; `sesa remote status`. [remote-ssh.md](integration/remote-ssh.md#troubleshooting) |
 | "grant signature invalid" (audit `grant_signature_invalid`, `sesa status`, `sesa doctor`: *grants with an invalid signature are not served*) | The stored grant was changed outside sesa, or it was signed with a key that is gone (the key item `sesa grant signing key` was deleted or replaced, a different vault). The grant is ignored; approve the access again. If you did not change anything, treat it as a possible tampering with `sesa.db` and check `sesa log`. The key item itself must stay in the vault. If the reason is *not signed* on a second computer after an upgrade, review and adopt the rows with `sesa grants adopt`; `sesa grants purge-invalid` deletes rows you do not want. |

@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Docs: Windows notes across the user documentation.
+- Windows: `[approver] cli` defaults to `false`, only the GUI approves and unlocks (the CLI approver is weaker there). Enable it with `sesa config set approver.cli true` and confirm in the GUI. Linux is unchanged.
+
 ### Added
 - GUI: the Remote hosts section shows the state of the stdio link (`link up`, `connecting`, `link down`, `update needed`) with the error or the "update sesa on <host>" hint.
 - Manual test plan for a real Windows 11 machine ([docs/windows-testing.md](docs/windows-testing.md)); releases carry separate CycloneDX SBOMs for the Windows programs (`*-x86_64-pc-windows-msvc.cdx.json`).
@@ -17,7 +21,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - IPC requests `reload_config` and `shutdown`: reload and stop a running daemon without signals. Clients use them and fall back to `SIGHUP`/`SIGTERM` for an older daemon; the signals keep working.
 - `[exec] shell` (Windows, [ADR 0040](docs/adr/0040-windows-11-support.md)): command strings of `run_with_secrets` and verify candidates run in Git Bash when it is installed (`auto`), else PowerShell 7, else `cmd.exe`; or set `bash`, `pwsh`, `powershell`, `cmd` or an absolute path. Named shells are only taken from administrator-owned locations; a path is a guarded setting and is used after you confirm it. The MCP tool descriptions and instructions name the effective shell. Linux always uses `sh` as before.
 - `sesa` CLI and MCP server on Windows: `sesa integrate claude-code` (the hook uses the exec form and also watches the PowerShell tool), `sesa run` including `--vault` (through a loopback bridge), `ssh-agent env` (PowerShell syntax) the home directory from `%USERPROFILE%` and `sesa daemon install|uninstall` for the logon task of `sesad`. `sesa relay`, the hub side of `sesa hub` and `sesa integrate gitlab-runner` report that they are not available on Windows.
-- Developer tooling for the Windows 11 port: `scripts/check-windows.sh` cross-checks, lints and tests (under wine) the workspace and the GUI for `x86_64-pc-windows-gnu` from Linux, and `scripts/tools.sh` installs the pinned `zig` and `cargo-zigbuild` it needs. Only part of the workspace builds for Windows so far ([docs/operations.md](docs/operations.md#windows-cross-check-scriptscheck-windowssh)).
+- End-to-end tests for Windows without a Windows machine: `scripts/e2e-wine.sh` runs `sesad.exe`, `sesa.exe` and the MCP server under wine with the mock backend; CI runs the same scenarios with the installed programs on Windows, plus hardening and named-pipe probes (`scripts/e2e-windows.ps1`).
+- Developer tooling for the Windows 11 port: `scripts/check-windows.sh` cross-checks, lints and tests (under wine) the workspace and the GUI for `x86_64-pc-windows-gnu` from Linux, and `scripts/tools.sh` installs the pinned `zig` and `cargo-zigbuild` it needs. See [docs/operations.md](docs/operations.md#windows-cross-check-scriptscheck-windowssh).
 - Windows platform layer ([ADR 0040](docs/adr/0040-windows-11-support.md)): new crate `sesa-platform` (private files with owner-only DACLs, user identity, standard directories, memory locking), a named-pipe transport and peer identification in `sesa-ipc`, Windows anchor names, and file delivery and rendering in `sesa-render`. `sesa-core`, `sesa-ipc` and `sesa-render` build and test for Windows; Linux behaviour is unchanged.
 - Client library and MCP server on Windows (`sesa-client`, `sesa-mcp`): named-pipe connections, daemon autostart, private token and key files, `sesa run` with the command in a kill-on-close Job Object (shell strings run in the `[exec] shell`).
 - The output masker also finds values split by terminal escape sequences (on all platforms); for Windows pseudo console output also across line wraps.
@@ -31,6 +36,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI and release workflows pin actions by commit and the Tauri CLI through a lockfile.
 
 ### Fixed
+- Windows, elevated administrators: files owned by the Administrators group (token and API key files) are accepted by an elevated process, restricted files are taken over by the user; restricting the threads no longer fails as a whole when one thread cannot be restricted and can be repeated; a daemon that is stopped closes its open connections, so that it can be started again at once.
+- GUI: "Attach hub", "Detach" and "Remove remote" work without a CLI presence session. The `sesa` program started by the GUI has none, so the daemon refused (`presence_required`) and a removed remote host stayed paired. The GUI now sends these approver requests itself, on every platform.
+- Windows: the two-factor "remember device" token is kept in the Credential Manager. It was held in memory only, so every restart of `sesad` asked for the second factor again.
+- Windows: `sesa login` opens the sign-in URL in the default browser.
 - GUI: adding a remote with `[ssh_forward] link = "stdio"` works on Linux; the GUI sets up the link as approver (the `sesa` child has no presence session). `sesa remote add --dry-run --json` reports it as `link_request`.
 - Windows: the custom `[exec] shell` path is taken from the daemon (hello and `exec_shell` request) instead of the accepted-settings file in the state directory, which the calling process can write. Older daemons mean `auto`.
 - Windows: a Windows Hello prompt triggered by the CLI approver can come to the front.

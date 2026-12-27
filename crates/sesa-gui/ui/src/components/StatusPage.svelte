@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isWindows } from '../lib/platform';
   import { resizableColumns } from '../lib/columns';
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
@@ -369,7 +370,7 @@
         {/if}
         <dl>
           <dt>CLI approver</dt>
-          <dd><span class="pill {ap.cli_enabled ? '' : 'ok'}">{ap.cli_enabled ? 'enabled' : 'disabled (only this GUI approves)'}</span></dd>
+          <dd><span class="pill {ap.cli_enabled ? '' : 'ok'}">{ap.cli_enabled ? 'enabled' : isWindows() ? 'disabled (default on Windows; only this GUI approves)' : 'disabled (only this GUI approves)'}</span></dd>
           <dt>Sessions</dt>
           <dd>
             {#if ap.sessions.length === 0}

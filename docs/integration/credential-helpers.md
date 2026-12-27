@@ -6,6 +6,8 @@
 
 There is no extra program. `scripts/install.sh` creates the symlinks `~/bin/docker-credential-sesa` and `~/bin/git-credential-sesa` pointing to `sesa`, which dispatches on its own file name (also with `.exe`). Where symlinks are impossible (and in tests) use the hidden subcommands `sesa credential-helper docker <action>` and `sesa credential-helper git <action>`.
 
+On Windows the MSI installs `git-credential-sesa.exe` and `docker-credential-sesa.exe` in `%ProgramFiles%\sesa`, which is on `PATH`.
+
 **PATH requirement.** docker and git look up `docker-credential-sesa` / `git-credential-sesa` on the `PATH` of the docker/git process. Non-interactive agent shells often lack `~/bin`: put `~/bin` on the `PATH` for those shells (for example in `~/.zshenv` or `~/.bashrc` sections that non-interactive shells read, or in the agent's environment). git also accepts an absolute helper: `credential.helper = '!/home/user/bin/sesa credential-helper git'`. docker only supports `PATH` lookup.
 
 ### Docker
@@ -16,7 +18,7 @@ sesa docker setup --all                                                # credsSt
 sesa docker status                                                     # helpers, PATH check, number of plaintext auths
 ```
 
-`setup` writes `credHelpers` entries (per registry) or `credsStore: "sesa"` (`--all`) into `$DOCKER_CONFIG/config.json` (default `~/.docker/config.json`) atomically with a `.bak` backup and keeps all other keys. It refuses to replace a different existing helper (`desktop`, `pass`, ...) without `--force`, warns when `docker-credential-sesa` is not on `PATH`, and supports `--dry-run` and `--json`. Equivalent manual configuration:
+`setup` writes `credHelpers` entries (per registry) or `credsStore: "sesa"` (`--all`) into `$DOCKER_CONFIG/config.json` (default `~/.docker/config.json`) atomically with a `.bak` backup and keeps all other keys. It refuses to replace a different existing helper (`desktop`, `pass`, ...) without `--force`, warns when `docker-credential-sesa` is not on `PATH`, and supports `--dry-run` and `--json`. Equivalent manual configuration: On Windows the default file is `%USERPROFILE%\.docker\config.json`; Docker Desktop sets `credsStore: "desktop"`, so use `--force` or per-registry entries.
 
 ```json
 { "credHelpers": { "registry.example.org": "sesa" } }
@@ -33,6 +35,13 @@ sesa git status
 ```
 
 `setup` uses `git config` (so `GIT_CONFIG_GLOBAL` is respected); `--force` replaces an existing different setting. Only `protocol=https` is served; `http` only with `[credential_helpers] allow_http = true` (default false).
+
+Git for Windows configures Git Credential Manager in its system configuration, and git asks it before sesa (not verified on Windows). To use only sesa, reset the list first:
+
+```powershell
+git config --global --add credential.helper ""
+git config --global --add credential.helper sesa
+```
 
 ## Per-project DOCKER_CONFIG
 
@@ -126,7 +135,7 @@ Kind `credential_helper`: helper, op, target host, outcome (`found`, `not_found`
 | Symptom | Check |
 |---|---|
 | docker asks for a login / `credentials not found in native keychain` | No item matched: check the item's URI (Docker Hub needs one matching `https://index.docker.io`), the account is unlocked, the agent's search scope with `restrict_requests_to_scope`, or add an explicit `[[credential_helpers.docker]]` entry |
-| `docker-credential-sesa: executable file not found in $PATH` / git ignores the helper | `~/bin` is not on the `PATH` of that process (typical for agent shells); fix the `PATH`, or for git use the absolute `!` form |
+| `docker-credential-sesa: executable file not found in $PATH` / git ignores the helper | `~/bin` is not on the `PATH` of that process (typical for agent shells); fix the `PATH`, or for git use the absolute `!` form (Windows: `%ProgramFiles%\sesa`, open a new terminal) |
 | `sesa: account locked - run "sesa unlock"` | Unlock the account (`sesa unlock`, GUI); the GUI is started and shows an unlock notice |
 | The docker/git command hangs | It waits for the approval (up to `approval_timeout_secs`); open the GUI or `sesa approve`. On timeout the request is denied and docker/git fail with an error |
 | The wrong item is used | Several items matched and the approver picked another; make the URI more specific or add an explicit entry. A username from git restricts matching to that username |

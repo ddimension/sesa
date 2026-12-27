@@ -45,7 +45,7 @@ Notes: probe, upload and status sessions of sesa use `ControlPath=none`, `Contro
 - `sesa remote list` / `status` show the state of the link: `up`, `connecting`, `ssh_down` (with the message of ssh), `update_needed` (the host has a sesa without `link-stdio`; run `sesa remote upgrade`) or `disabled` (the setting or the record does not allow it). `sesa status` and `sesa doctor` list the links the daemon holds.
 - **Presence.** Adding a link, or changing its host or directories, needs a presence check: on a terminal `sesa remote add` asks for it; on Windows without a session `sesad` asks for Windows Hello (so it also works from the GUI). On a Linux desktop with `link = "stdio"` run `sesa remote add` on a terminal (the GUI cannot answer the check). Re-running an identical setup (also after an upgrade) asks nothing.
 - The link uses your `~/.ssh/config`: `--ssh-config` with another file is not possible for it (put the host in your config, or `Include` the file there).
-- `sesa remote add` installs Linux binaries on the host. On Windows pass `--source <directory>` with the static Linux `sesa`, `sesad` and `SHA256SUMS`, or place them in `remote\linux-x86_64-musl` next to `sesa.exe`.
+- `sesa remote add` installs Linux binaries on the host. The Windows MSI ships them in `%ProgramFiles%\sesa\remote\linux-x86_64-musl`, so nothing is needed; with the .zip or another build, pass `--source <directory>` with the static Linux `sesa`, `sesad` and `SHA256SUMS`.
 - On Linux the same behaviour is selected with `[ssh_forward] link = "stdio"` (guarded); the default stays `RemoteForward`.
 
 ## What runs where
@@ -68,6 +68,8 @@ Notes: probe, upload and status sessions of sesa use `ControlPath=none`, `Contro
 - The relay holds no state besides `<config dir>/relays/<desktop id>.key` (one per desktop, mode 0600; legacy `relay.key`) and `config.toml`.
 
 ## Setup (manual path)
+
+Linux desktops only. On Windows use `sesa remote add`; `sesad` holds the link itself ([Windows desktops](#windows-desktops-and-link--stdio)).
 
 The steps `sesa remote add` automates. Assumptions: laptop uid 1000, remote uid 1001, `sesad` and `sesa` installed on both machines (same version recommended), laptop daemon running.
 
@@ -230,6 +232,8 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad-relay
 
 ## Keeping the forward up (laptop)
 
+Linux desktops only. On Windows `sesad` keeps the link up.
+
 A plain `ssh` session ends when you close it, and so does the forward. For a long-lived forward use a user service on the laptop, for example with autossh:
 
 ```ini
@@ -296,7 +300,7 @@ The relay logs to `<state dir>/sesad.log` when started by the CLI (connection pr
 
 ## Limits
 
-- Linux only (Unix sockets, `/proc` for the process chain); the SSH server must allow stream-local forwarding.
+- The relay and the remote host are Linux only (Unix sockets, `/proc` for the process chain). The desktop may run Linux or Windows ([Windows desktops](#windows-desktops-and-link--stdio)). With a forward (Linux desktop) the SSH server must allow stream-local forwarding.
 - Several laptops per remote account are supported (one forward and one key per desktop, see above); a forward created by a separate `ssh -N` connection cannot be linked to a login session (use `SESA_UPSTREAM`).
 - The relay's ssh-agent socket is opt-in (`[relay] ssh_agent`); `SSH_AUTH_SOCK` is not set automatically; the remote user's `known_hosts` is not sent to the desktop.
 - The relay keeps no state: nothing works while the forward is down, there is no queue or cache.

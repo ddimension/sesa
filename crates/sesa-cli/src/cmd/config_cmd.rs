@@ -252,9 +252,17 @@ async fn set(ctx: &Ctx, key: &str, value: Option<&str>) -> Res<u8> {
                 rows.push(vec![w.key.clone(), w.accepted.clone(), w.requested.clone()]);
             }
             print!("{}", table(&rows));
-            println!(
-                "confirm with `sesa config accept` (or in the sesa GUI), see `sesa config pending`"
-            );
+            // With the CLI approver off (the Windows default) only the GUI can confirm.
+            let gui_only = cfg!(windows)
+                && (h.iter().any(|w| w.key == "approver.cli")
+                    || cf.config().is_ok_and(|c| !c.approver.cli));
+            if gui_only {
+                println!("confirm in the sesa GUI (the CLI approver is disabled)");
+            } else {
+                println!(
+                    "confirm with `sesa config accept` (or in the sesa GUI), see `sesa config pending`"
+                );
+            }
         }
         Some(_) => {}
         None if spec.guarded => println!(

@@ -1,6 +1,6 @@
 # ssh-agent: SSH keys from Vaultwarden with approval per use (P2.10)
 
-`sesad` can serve the OpenSSH agent protocol on a second Unix socket. `ssh`, `git`, `ssh-keygen -Y sign`, `scp`, `rsync` and every other client that honours `SSH_AUTH_SOCK` can then use the **SSH-key items** of your unlocked Vaultwarden accounts without the private key ever leaving the daemon. Every signature is an access request for the pseudo field `ssh.sign` and goes through the normal grant model: a live grant allows it, otherwise you see an approval (GUI or `sesa approve`) that names the key, the destination host, the process that asks and what is being signed. Decision: [ADR 0012](../adr/0012-ssh-agent.md); threat model: [threat-model.md](../security/threat-model.md#ssh-agent-p210-adr-0012).
+`sesad` can serve the OpenSSH agent protocol on a second Unix socket (Windows: a named pipe). `ssh`, `git`, `ssh-keygen -Y sign`, `scp`, `rsync` and every other client that honours `SSH_AUTH_SOCK` can then use the **SSH-key items** of your unlocked Vaultwarden accounts without the private key ever leaving the daemon. Every signature is an access request for the pseudo field `ssh.sign` and goes through the normal grant model: a live grant allows it, otherwise you see an approval (GUI or `sesa approve`) that names the key, the destination host, the process that asks and what is being signed. Decision: [ADR 0012](../adr/0012-ssh-agent.md); threat model: [threat-model.md](../security/threat-model.md#ssh-agent-p210-adr-0012).
 
 Why: keys stay in the vault (no `~/.ssh/id_*` files, no passphrase typing), every use is visible and revocable, and AI agents that run `ssh` or `git` get no standing access: they are attributed, shown in the approval and limited by their grants.
 
@@ -15,7 +15,7 @@ eval "$(sesa ssh-agent env)"       # exports SSH_AUTH_SOCK for this shell (works
 ssh-add -L                         # lists the exposed public keys
 ```
 
-or in `config.toml` (applied on `SIGHUP`, `sesa ssh-agent enable|disable` and `sesa daemon restart`):
+or in `config.toml` (applied by `sesa daemon reload` or, on Linux, `SIGHUP`, by `sesa ssh-agent enable|disable` and `sesa daemon restart`):
 
 ```toml
 [ssh_agent]
@@ -29,6 +29,17 @@ enabled = true
 The socket lives in the same directory as `sesad.sock` (`$XDG_RUNTIME_DIR/sesa/`, directory mode 0700, socket mode 0600). Connections from another uid are dropped. Disabling the agent (or removing the section and sending `SIGHUP`) closes the socket and removes the file.
 
 `sesa ssh-agent env` prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;` (the path is single-quoted when needed) and a warning on stderr if the agent is not enabled. `--json` is supported by `status` and `keys`.
+
+### Windows
+
+The agent listens on a named pipe. Enable it with `sesa ssh-agent enable` (applied by `sesa daemon reload`), then:
+
+```powershell
+sesa ssh-agent env | Invoke-Expression    # sets $env:SSH_AUTH_SOCK = '\\.\pipe\...'
+ssh-add -L
+```
+
+Per host, put `IdentityAgent //./pipe/<name>` (the pipe name printed above, written with forward slashes: ssh's config parser treats backslashes as escapes) into `%USERPROFILE%\.ssh\config`; for all sessions set the user environment variable `SSH_AUTH_SOCK` to it. Use the OpenSSH Client of Windows: the ssh bundled with Git for Windows cannot open named pipes, so for git set `core.sshCommand` to `C:/Windows/System32/OpenSSH/ssh.exe` (these settings are not verified on a real Windows machine). The Windows service "OpenSSH Authentication Agent" uses another pipe.
 
 ## Which keys are listed (`expose`)
 
@@ -73,7 +84,7 @@ git commit -S -m "signed"
 ssh-keygen -Y sign -f <public key file> -n file document.txt
 ```
 
-systemd user services and desktop sessions: set `SSH_AUTH_SOCK=%t/sesa/ssh-agent.sock` in `~/.config/environment.d/50-sesa-ssh.conf`, or for the running session `systemctl --user set-environment SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/sesa/ssh-agent.sock`.
+systemd user services and desktop sessions: set `SSH_AUTH_SOCK=%t/sesa/ssh-agent.sock` in `~/.config/environment.d/50-sesa-ssh.conf`, or for the running session `systemctl --user set-environment SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/sesa/ssh-agent.sock`. This is Linux only; Windows: see [Windows](#windows).
 
 **Conflicts.** A session that already exports `SSH_AUTH_SOCK` (gnome-keyring, a running `ssh-agent`, `gpg-agent --enable-ssh-support`, the desktop's agent) keeps using it until you override the variable. Use `eval "$(sesa ssh-agent env)"` in the shell you want, or `IdentityAgent` per host. Both agents can exist side by side; only one is addressed by `SSH_AUTH_SOCK`.
 
@@ -178,7 +189,7 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 
 | Symptom | Check |
 |---|---|
-| `ssh-add -L`: `Could not open a connection to your authentication agent` | `SSH_AUTH_SOCK` not set or pointing to another agent; `sesa ssh-agent status`; `ls -l $XDG_RUNTIME_DIR/sesa/`; the agent must be enabled and `sesad` running (any `sesa` command starts it, see [operations.md](../operations.md#ssh-agent-p210); the ssh socket exists only while `enabled = true` is loaded) |
+| `ssh-add -L`: `Could not open a connection to your authentication agent` | `SSH_AUTH_SOCK` not set or pointing to another agent; `sesa ssh-agent status`; `ls -l $XDG_RUNTIME_DIR/sesa/`; the agent must be enabled and `sesad` running (any `sesa` command starts it, see [operations.md](../operations.md#ssh-agent-p210); the ssh socket exists only while `enabled = true` is loaded) Windows: check `sesa ssh-agent status` and `$env:SSH_AUTH_SOCK`. |
 | `The agent has no identities` | Account locked (`sesa status`), or `expose = "granted"` with no grant yet (see the first approval caveat), or `list` with names that do not match (`sesa ssh-agent keys`) |
 | `Permission denied (publickey)` right after the command | Signing failed: denied, timed out, account locked, passphrase-protected key, or a grant whose host pattern does not match; see `sesa log` (`ssh_sign`) |
 | ssh seems to hang | It waits for the approval (up to `approval_timeout_secs`). Open the GUI or `sesa approve`; with no approver connected the GUI is started if a display is available |
@@ -219,7 +230,7 @@ The automated tests cannot run OpenSSH under wine. On a Windows 11 machine with 
 
 ## Limits and security notes
 
-- The socket is an authority: any process of your uid can connect. That is why every use needs a grant or an approval and the approval shows the process chain.
+- The socket is an authority: any process of your user can connect. That is why every use needs a grant or an approval and the approval shows the process chain.
 - **Do not use `ssh -A` / `ForwardAgent yes` with this socket** (the ssh tools' `forward_agent` uses its own, per-execution socket with per-signature approvals instead). A forwarded agent is just OpenSSH relaying requests to this socket; root on the remote host and anything that can use the forwarded connection can ask for signatures. sesa cannot prevent forwarding but shows `forwarded` in the approval. Treat it as a high-risk case, prefer `ForwardAgent no` and `ProxyJump`, and if you remember such a grant, bind it to the host key and use a short duration.
 - `session-bind` binds a signature to the verified host key, so a signature obtained for host A cannot be replayed against host B. It does not prove the host name.
 - SSHSIG signatures (git commit signing, `ssh-keygen -Y sign`) are not host bound; the namespace is shown. A grant without a pattern covers them.

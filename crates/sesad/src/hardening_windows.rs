@@ -42,8 +42,20 @@ use windows_sys::Win32::System::Threading::{
     ProcessStrictHandleCheckPolicy, SetProcessMitigationPolicy,
 };
 
-/// Failures of [`early`], logged by [`apply`] once logging is up.
+/// Failures of [`early`], logged by [`apply`] once logging is up. The daemon starts anyway: the
+/// restrictions are defence in depth against code of the same user, and without the daemon there
+/// is no approval at all.
 static EARLY: OnceLock<Vec<String>> = OnceLock::new();
+
+/// [`protect_threads`] as a step of [`early`]: threads it could not restrict are one error.
+fn threads() -> io::Result<()> {
+    let failed = protect_threads()?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failed.join("; ")))
+    }
+}
 
 /// Restricts the threads and the token (see the module documentation). Call it first in `main`,
 /// before anything can create a thread.
@@ -52,7 +64,7 @@ pub fn early() {
     let steps: [(&str, Step); 3] = [
         ("the default DACL of new threads", restrict_default_dacl),
         ("the access to the process token", restrict_token_object),
-        ("the access to the threads", protect_threads),
+        ("the access to the threads", threads),
     ];
     let failed = steps
         .iter()

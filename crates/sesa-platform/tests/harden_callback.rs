@@ -18,7 +18,10 @@ fn restricted(sddl: &str) -> bool {
 
 #[test]
 fn the_callback_restricts_threads_that_start_later() {
+    eprintln!("not restricted: {:?}", protect_threads().unwrap());
+    // a second call is harmless
     protect_threads().unwrap();
+    assert!(restricted(&own_thread_dacl()), "calling thread");
     let dacl = std::thread::spawn(own_thread_dacl).join().unwrap();
     assert!(restricted(&dacl), "new thread: {dacl}");
 }

@@ -608,8 +608,14 @@ impl Daemon {
         self.inner.hublinks.stop();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        // Windows: let the answer to `Request::Shutdown` leave before the connections end.
+        #[cfg(windows)]
+        tokio::time::sleep(Duration::from_millis(50)).await;
         for t in tasks {
             t.abort();
+            // Windows: the pipe of the daemon is free once its listener is gone.
+            #[cfg(windows)]
+            let _ = t.await;
         }
         let _ = std::fs::remove_file(&self.socket);
     }
