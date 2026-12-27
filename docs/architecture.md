@@ -89,7 +89,7 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 
 - Unix domain socket (Linux/macOS), named pipe (Windows).
 - Peer credentials: SO_PEERCRED + SO_PEERPIDFD (Linux, implemented in `sesa_ipc::peer`, pidfd from kernel 6.5, otherwise fallback without pidfd), LOCAL_PEERTOKEN (macOS, TODO), pipe impersonation (Windows, TODO). Details and limits: [Spike B](spikes/spike-b-peer-identification.md).
-- Process tree from `/proc/<pid>/{stat,exe,cmdline,cwd}` (never `environ`), start time against PID reuse, anchor detection by rules (`find_anchor`).
+- Process tree from `/proc/<pid>/{stat,exe,cmdline,cwd}` (never `environ`), start time against PID reuse, anchor detection by rules (`find_anchor`; versioned install paths `.../<name>/versions/<ver>` count as `<name>`, `tmux` is a terminal for the fallback anchor; an `anchor_exe` binding inside a `versions` directory matches that whole directory).
 - Process tree analysis for anchor process, caller, cwd; used as a binding and for display, not as sole authentication.
 - Agent authentication: [agent-auth.md](agent-auth.md).
 

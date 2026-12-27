@@ -7,7 +7,7 @@ Status: completed (P0.3). Code: `crates/sesa-ipc/src/peer.rs`, tests `crates/ses
 - `PeerCred::from_socket`: `getsockopt(SO_PEERCRED)` returns pid/uid/gid as of `connect()`; additionally `SO_PEERPIDFD` (value 77, Linux >= 6.5) for a pidfd. `EINVAL`/`ENOPROTOOPT` result in `pidfd = None`, other errors are reported.
 - `ProcessInfo::read`: `/proc/<pid>/{stat,exe,cmdline,cwd}`, uid from the owner of `/proc/<pid>`. `environ` is deliberately never read. `stat` is split after the last `)` (comm may contain spaces/parentheses); field 22 = start time in ticks.
 - `process_chain(pid)`: parents up to PID 1, max. 32 levels.
-- `find_anchor(chain, rules)`: nearest agent from the peer upward (`claude`, `codex`, `opencode`, `gemini`, `aider`, `goose`, `cursor`, `code`; `node`/`bun`/`python*` with agent names in the script path argv[1]); fallback: first terminal/multiplexer/sshd in the chain, the anchor is the process directly below it.
+- `find_anchor(chain, rules)`: nearest agent from the peer upward (`claude`, `codex`, `opencode`, `gemini`, `aider`, `goose`, `cursor`, `code`; `node`/`bun`/`python*` with agent names in the script path argv[1]); a versioned install path `.../<name>/versions/<ver>` also counts as `<name>`; fallback: first terminal/multiplexer (`tmux` by exe name)/sshd in the chain, the anchor is the process directly below it.
 - PID-reuse protection: `verify_same_process` compares the start time again; `PeerCred::verify` additionally checks with the pidfd (poll + `pidfd_send_signal(0)`) that the process is alive.
 - Dependency: only `libc` (leaner than `rustix`, which does not know `SO_PEERPIDFD` and offers no generic getsockopt). Small, commented `unsafe` blocks.
 

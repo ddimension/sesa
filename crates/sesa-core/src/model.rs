@@ -289,7 +289,9 @@ impl CallerContext {
 pub struct Bindings {
     /// Caller's cwd must be below this directory.
     pub cwd_prefix: Option<PathBuf>,
-    /// Caller's anchor executable must equal this path.
+    /// Caller's anchor executable must equal this path. A path directly inside a directory named
+    /// `versions` (`.../claude/versions/2.1.357`) matches every file of that directory, so the
+    /// binding survives agent updates.
     pub anchor_exe: Option<PathBuf>,
     /// Caller's host must equal this name. `None` = local callers only (a remote caller never
     /// matches); [`HOST_ANY`] (`*`) = any caller. Grants and agents that come from a remote
@@ -303,6 +305,22 @@ pub struct Bindings {
     /// never matches; an unknown container attribute does not match either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<crate::container::ContainerBinding>,
+}
+
+/// Binding path vs. caller exe: equal, or both directly inside the same `versions` directory.
+fn exe_matches(binding: &std::path::Path, exe: &std::path::Path) -> bool {
+    if binding == exe {
+        return true;
+    }
+    match (binding.parent(), exe.parent()) {
+        (Some(a), Some(b)) => {
+            a == b
+                && a.file_name().is_some_and(|n| n == "versions")
+                && binding.file_name().is_some()
+                && exe.file_name().is_some()
+        }
+        _ => false,
+    }
 }
 
 impl Bindings {
@@ -346,7 +364,7 @@ impl Bindings {
         let exe_ok = self
             .anchor_exe
             .as_ref()
-            .is_none_or(|p| c.anchor_exe.as_ref() == Some(p));
+            .is_none_or(|p| c.anchor_exe.as_ref().is_some_and(|e| exe_matches(p, e)));
         let host_ok = match self.host.as_deref() {
             Some(HOST_ANY) => true,
             Some(h) => c.host.as_deref() == Some(h),
@@ -1668,6 +1686,18 @@ mod tests {
             .matches(&unknown)
         );
         assert!(Bindings::default().is_empty());
+        let mut v = caller();
+        v.anchor_exe = Some("/h/.local/share/claude/versions/2.1.358".into());
+        let bind = |p: &str| Bindings {
+            anchor_exe: Some(p.into()),
+            ..Default::default()
+        };
+        assert!(bind("/h/.local/share/claude/versions/2.1.357").matches(&v));
+        assert!(!bind("/h/.local/share/codex/versions/2.1.357").matches(&v));
+        assert!(!bind("/h/.local/share/claude/bin/2.1.357").matches(&v));
+        assert!(!bind("/h/.local/share/claude/versions/x/2.1.357").matches(&v));
+        v.anchor_exe = Some("/h/.local/share/claude/bin/2.1.358".into());
+        assert!(!bind("/h/.local/share/claude/bin/2.1.357").matches(&v));
     }
 
     fn in_container() -> CallerContext {

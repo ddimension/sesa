@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+### Fixed
+- The approval window showed "Caller: unknown" for Claude Code installed by its native installer (`~/.local/share/claude/versions/<version>`): the agent rule now also recognizes the program name of a `.../<name>/versions/<version>` path, and `tmux` (its server keeps `tmux` as exe/argv[0] on Linux) counts as terminal for the fallback anchor.
+- A binding to an agent path inside a `versions` directory (`exe=.../claude/versions/2.1.357`) now matches every binary in that same directory, so it survives agent updates.
+
 ## [0.3.1] - 2026-12-27
 
 ### Fixed

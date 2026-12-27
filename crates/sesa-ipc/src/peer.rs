@@ -129,7 +129,10 @@ impl AnchorRule {
         });
         for t in [
             "sshd",
-            "tmux: server",
+            // The tmux server renames itself only on some platforms; on Linux its exe and
+            // argv[0] stay `tmux`. A tmux *client* is never an ancestor of a pane process
+            // (panes are children of the server), so the exe name alone is safe here.
+            "tmux",
             "*-terminal*",
             "konsole",
             "alacritty",
@@ -156,14 +159,29 @@ fn basename(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
-/// Candidate names of a process: exe basename, argv[0] basename, first token of argv[0].
+/// Name of a versioned install path `.../<name>/versions/<version>` (the native installer
+/// layout of Claude Code, e.g. `~/.local/share/claude/versions/2.1.357`). Deliberately only
+/// this shape: arbitrary path components would make `/home/x/code/...` look like `code`.
+fn versioned_name(path: &str) -> Option<&str> {
+    let mut it = path.rsplit('/');
+    let version = it.next()?;
+    let dir = it.next()?;
+    let name = it.next()?;
+    (dir == "versions" && !version.is_empty() && !name.is_empty()).then_some(name)
+}
+
+/// Candidate names of a process: exe basename, argv[0] basename, first token of argv[0],
+/// plus the program name of a versioned install path (see [`versioned_name`]).
 fn names(p: &ProcessInfo) -> Vec<String> {
     let mut v = Vec::new();
     if let Some(e) = &p.exe {
-        v.push(basename(&e.to_string_lossy()).to_string());
+        let e = e.to_string_lossy();
+        v.push(basename(&e).to_string());
+        v.extend(versioned_name(&e).map(str::to_string));
     }
     if let Some(a0) = p.cmdline.first() {
         v.push(basename(a0).to_string());
+        v.extend(versioned_name(a0).map(str::to_string));
         if let Some(t) = a0.split_whitespace().next() {
             v.push(basename(t.trim_end_matches(':')).to_string());
         }
@@ -522,6 +540,47 @@ mod tests {
             ),
         ];
         assert_eq!(find_anchor(&c, &r), Some(0));
+    }
+
+    #[test]
+    fn anchor_versioned_claude_under_tmux() {
+        let r = AnchorRule::defaults();
+        let v = "/home/u/.local/share/claude/versions/2.1.357";
+        let c = vec![
+            p(3, "/usr/bin/sesa", &["sesa", "mcp", "--agent", "auto"]),
+            p(2, v, &[v, "--resume"]),
+            p(
+                1,
+                "/usr/bin/tmux",
+                &["tmux", "new-session", "-A", "-s", "work"],
+            ),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+        assert_eq!(anchor_label(&c[1], &r).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn anchor_not_arbitrary_path_component() {
+        let r = AnchorRule::defaults();
+        let t = p(2, "/home/x/code/project/bin/tool", &["tool"]);
+        assert_eq!(anchor_label(&t, &r), None);
+        let t = p(2, "/home/x/code/versions", &["versions"]);
+        assert_eq!(anchor_label(&t, &r), None);
+    }
+
+    #[test]
+    fn anchor_tmux_terminal_fallback() {
+        let r = AnchorRule::defaults();
+        let c = vec![
+            p(4, "/usr/bin/sesa", &["sesa"]),
+            p(3, "/opt/mytool/run", &["run"]),
+            p(
+                2,
+                "/usr/bin/tmux",
+                &["tmux", "new-session", "-A", "-s", "x"],
+            ),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(1));
     }
 
     #[test]
