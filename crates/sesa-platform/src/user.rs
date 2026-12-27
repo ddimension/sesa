@@ -152,6 +152,13 @@ pub fn user_name() -> Option<String> {
     std::env::var(k).ok().filter(|u| !u.is_empty())
 }
 
+/// Windows: name of the logon task of `sesad` in the Task Scheduler library; one per user (the SID
+/// keeps the tasks of several users apart). Shared by `sesad`, which registers it, and
+/// `sesa doctor`, which checks it.
+pub fn logon_task_name(user_sid: &str) -> String {
+    format!(r"\sesa\sesad-{user_sid}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -25,7 +25,7 @@ Not covered there: Windows Hello, the GUI, a desktop session (lock, suspend), Co
 | What | Where |
 |---|---|
 | Daemon log | `%LOCALAPPDATA%\sesa\sesad.log` (`sesad.log.1` after rotation); written when `sesad` was started by the logon task or by a client. For debug output, stop it and run `$env:RUST_LOG='debug'; sesad` in a terminal |
-| Overview | `sesa doctor`, `sesa status --verbose` (accounts, pipe names, links, Hello warnings) |
+| Overview | `sesa doctor` (`bin.sesa-gui` shows a version, `autostart.task` and `gui.binary` are `ok` for an MSI installation), `sesa status --verbose` (accounts, pipe names, links, Hello warnings) |
 | Audit | `sesa log -n 50` |
 | Configuration and state | `%APPDATA%\sesa`, `%LOCALAPPDATA%\sesa` |
 | GUI | no log file: `Start-Process "$env:ProgramFiles\sesa\sesa-gui.exe" -RedirectStandardError gui.log` |

@@ -93,6 +93,13 @@ pub fn cli_disabled_hint() -> Option<String> {
     })
 }
 
+/// What a message says about a file that only the user can read.
+pub const PRIVATE_FILE: &str = if cfg!(windows) {
+    "readable by you only"
+} else {
+    "mode 0600"
+};
+
 /// The error for a CLI approver that is switched off.
 pub fn cli_disabled() -> CliError {
     let mut e = CliError::new(EXIT_LOCKED, CLI_DISABLED);
@@ -270,6 +277,25 @@ impl Ctx {
             &self.paths.config_file,
             |k| std::env::var(k).ok(),
         )?)
+    }
+
+    /// Windows with `[approver] cli` off (the default there): only the GUI approves, so
+    /// messages do not name the approver commands. Never on Linux.
+    pub fn gui_only(&self) -> bool {
+        cfg!(windows)
+            && !self.paths.config.as_ref().map_or_else(
+                || sesa_core::config::ApproverConfig::default().cli,
+                |c| c.approver.cli,
+            )
+    }
+
+    /// Printed below "pending approval: request ...".
+    pub fn how_to_approve(&self, request_id: impl std::fmt::Display) -> String {
+        if self.gui_only() {
+            "approve it in the sesa GUI".to_owned()
+        } else {
+            format!("approve with `sesa approve` or `sesa decide {request_id} --approve`")
+        }
     }
 
     /// Directory of the config file (`$XDG_CONFIG_HOME/sesa`).

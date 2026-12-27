@@ -405,7 +405,12 @@ async fn add(ctx: &Ctx, a: HubGatewayAdd) -> Res<u8> {
         ),
     }
     println!(
-        "then pair the relay: on the gateway run `sesa relay pair` and approve it here with `sesa approve`"
+        "then pair the relay: on the gateway run `sesa relay pair` and approve it here {}",
+        if ctx.gui_only() {
+            "in the sesa GUI"
+        } else {
+            "with `sesa approve`"
+        }
     );
     Ok(EXIT_OK)
 }

@@ -275,7 +275,7 @@ Pairing a gateway: `sesa relay pair` on the gateway, `sesa approve` / `sesa deci
 
 `sesa doctor [--hub NAME | --all-hubs] [--json]` checks the local installation and, on request, the attached hubs, and prints one line per check: `[ok  ]`, `[info]`, `[warn]` or `[fail]`, the check id, the finding, facts below it and the command that fixes it (`->`). It never changes anything, prints no secrets and works with the daemon down (the daemon checks are then skipped with a `fail` on `daemon.running`). Exit code 0 if no check failed, 1 otherwise (`warn` and `info` do not fail).
 
-On Windows only the binaries are checked among the local installation checks; `systemd.*`, `polkit.*` and `gui.*` report "not checked on Windows yet".
+On Windows the local installation checks differ: `bin.sesa-gui` shows the version from the program's version resource (the GUI is not started) and warns when its release differs from the CLI's; `autostart.task` replaces `systemd.unit`: the per-user logon task `\sesa\sesad-<SID>` exists, is enabled and starts the `sesad.exe` that runs (else the one next to `sesa.exe`); fix: `sesa daemon install`. `gui.binary` checks `sesa-gui.exe` where `sesad` trusts it, with the daemon's own rule (no link, not changeable by other users: else warn); an installation that your own programs can replace (not owned by administrators) is reported as `info`. `systemd.linger`, `polkit.*`, `gui.desktop`, `gui.running` and `gui.tray` are not emitted; Windows Hello is covered by `approver.hello`.
 
 `--json`: `{"passed": bool, "checks": [{"id", "status", "title", "detail", "fix"}]}`; the ids are stable. The same checks are a library call for other front ends: `sesa_client::doctor::run(Opts) -> Vec<Check>`.
 

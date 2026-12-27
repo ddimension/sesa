@@ -21,9 +21,19 @@ Exit codes:
 #[command(name = "sesa", version, about = "Approval-based secret access for agents", after_help = EXIT_CODES)]
 pub struct Cli {
     /// Daemon socket (default: $SESA_SOCKET, [paths].socket, $XDG_RUNTIME_DIR/sesa/sesad.sock)
+    #[cfg_attr(
+        windows,
+        arg(
+            help = r"Daemon socket (default: %SESA_SOCKET%, [paths].socket, %LOCALAPPDATA%\sesa\run\sesad.sock)"
+        )
+    )]
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// Configuration file (default: $SESA_CONFIG or $XDG_CONFIG_HOME/sesa/config.toml)
+    #[cfg_attr(
+        windows,
+        arg(help = r"Configuration file (default: %SESA_CONFIG% or %APPDATA%\sesa\config.toml)")
+    )]
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
     /// Machine-readable JSON output and no interactive prompts
@@ -206,6 +216,7 @@ pub enum Command {
     /// Check the installation (binaries in PATH, daemon, systemd unit, polkit, GUI and tray) and
     /// the attached hubs; prints ok/warn/fail per check with the command that fixes it. Changes
     /// nothing; exit code 1 if a check failed. `--hub NAME` checks that attached hub.
+    #[cfg_attr(windows, command(about = "Check the installation (binaries in PATH, daemon, logon task, GUI) and the attached hubs; prints ok/warn/fail per check with the command that fixes it. Changes nothing; exit code 1 if a check failed. `--hub NAME` checks that attached hub.", long_about = None))]
     Doctor {
         /// Check all attached hubs (link, ssh block, version)
         #[arg(long)]
@@ -1372,6 +1383,10 @@ pub enum DaemonCmd {
 #[derive(Args, Debug)]
 pub struct ExportArgs {
     /// Write to this file (mode 0600) instead of standard output
+    #[cfg_attr(
+        windows,
+        arg(help = r"Write to this file (readable by you only) instead of standard output")
+    )]
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<std::path::PathBuf>,
     /// Also export settings that are bound to this machine (paths, sockets, the relay section)
@@ -1839,12 +1854,24 @@ pub struct PairArgs {
     #[arg(long)]
     pub bearer: bool,
     /// Where to store the Ed25519 key (mode 0600; default <config dir>/sesa/agents/NAME.key)
+    #[cfg_attr(
+        windows,
+        arg(
+            help = r"Where to store the Ed25519 key (readable by you only; default %APPDATA%\sesa\agents\NAME.key)"
+        )
+    )]
     #[arg(long, value_name = "FILE", conflicts_with = "bearer")]
     pub key_file: Option<PathBuf>,
     /// Replace an existing key file
     #[arg(long, conflicts_with = "bearer")]
     pub force: bool,
     /// With --bearer: where to store the token (mode 0600; default <config dir>/sesa/token)
+    #[cfg_attr(
+        windows,
+        arg(
+            help = r"With --bearer: where to store the token (readable by you only; default %APPDATA%\sesa\token)"
+        )
+    )]
     #[arg(long, requires = "bearer")]
     pub token_file: Option<PathBuf>,
     /// With --bearer: print the token to stdout instead of writing a file
@@ -1935,6 +1962,12 @@ pub struct RunArgs {
     /// /proc/self/fd/N, valid only in the child process tree), fifo (named pipe, single read,
     /// no seek) or tmpfs (0600 file in a private directory below $XDG_RUNTIME_DIR, removed
     /// after the run)
+    #[cfg_attr(
+        windows,
+        arg(
+            help = r"How --file content is handed over: a private file (readable by you only) below %LOCALAPPDATA%\sesa\tmp, removed after the run. This is tmpfs, the default; memfd falls back to it, fifo is not available"
+        )
+    )]
     #[arg(long, value_name = "MODE", value_parser = ["memfd", "fifo", "tmpfs"])]
     pub file_mode: Option<String>,
     /// Fifo mode: how many readers are served before the fifo disappears
@@ -2401,6 +2434,12 @@ pub struct DockerSetupArgs {
     #[arg(long, value_name = "DIR", conflicts_with = "podman")]
     pub config_dir: Option<PathBuf>,
     /// Configure podman (`${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`) instead
+    #[cfg_attr(
+        windows,
+        arg(
+            help = r"Configure podman (%XDG_CONFIG_HOME%, else %USERPROFILE%\.config, then containers\auth.json) instead"
+        )
+    )]
     #[arg(long)]
     pub podman: bool,
     /// Replace a different existing helper

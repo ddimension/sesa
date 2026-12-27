@@ -44,11 +44,12 @@ pub fn export(ctx: &Ctx, a: ExportArgs) -> Res<u8> {
             sesa_client::fsutil::write_private(p, text.as_bytes())
                 .map_err(|e| CliError::err(format!("cannot write {}: {e}", p.display())))?;
             eprintln!(
-                "exported {} server(s), {} account(s), {} setting(s) to {} (mode 0600)",
+                "exported {} server(s), {} account(s), {} setting(s) to {} ({})",
                 data.servers.len(),
                 data.accounts.len(),
                 data.settings.len(),
-                p.display()
+                p.display(),
+                crate::ctx::PRIVATE_FILE
             );
         }
         None => print!("{text}"),

@@ -1,7 +1,9 @@
 //! Local installation checks: binaries in `PATH`, systemd unit and linger, polkit, GUI, tray.
 //!
-//! Windows: only the binaries are checked; the logon task, the GUI and the tray are not checked
-//! yet.
+//! Windows (see the `win` module): the binaries (the GUI version from its version resource), the
+//! logon task instead of the systemd unit, and whether the daemon trusts `sesa-gui.exe`. There
+//! is no linger, polkit (Windows Hello is covered by `approver.hello`), desktop entry or tray
+//! host to check; a running GUI is not inspected.
 
 use std::path::{Path, PathBuf};
 
@@ -22,7 +24,7 @@ pub(crate) struct BinInfo {
     pub path: PathBuf,
     /// The file behind the symlinks.
     pub canonical: PathBuf,
-    /// `<bin> --version` (not run for the GUI).
+    /// `<bin> --version`; the GUI is never run (Windows: its version resource).
     pub version: Option<String>,
     /// SHA-256 of the file, only computed when several different files are found.
     pub fingerprint: Option<String>,
@@ -66,11 +68,6 @@ fn is_executable(f: &Path) -> bool {
     })
 }
 
-/// The one answer of the checks that do not exist on Windows yet.
-fn not_on_windows(id: &str) -> Check {
-    Check::info(id, "not checked on Windows yet")
-}
-
 /// `sesa 0.2.7+abc` -> `0.2.7+abc`.
 pub(crate) fn parse_version_output(out: &str) -> Option<String> {
     out.lines()
@@ -94,7 +91,11 @@ pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
             let canonical = sesa_platform::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
             // sesa-gui would open a window: never started here.
             let version = if name == "sesa-gui" {
-                None
+                #[cfg(windows)]
+                let v = super::win::file_version(&canonical);
+                #[cfg(not(windows))]
+                let v = None;
+                v
             } else {
                 run_cmd(&p, &["--version"])
                     .await
@@ -119,10 +120,22 @@ pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
                 b.fingerprint = fingerprint(&b.canonical);
             }
         }
+        let first_version = found.first().and_then(|b| b.version.clone());
+        let check = analyze_binary(name, &found);
+        #[cfg(windows)]
+        let check = if name == "sesa-gui" {
+            super::win::gui_version_check(
+                check,
+                first_version.as_deref(),
+                &sesa_core::version::current(),
+            )
+        } else {
+            check
+        };
         reports.push(BinReport {
             name,
-            first_version: found.first().and_then(|b| b.version.clone()),
-            check: analyze_binary(name, &found),
+            first_version,
+            check,
         });
     }
     reports
@@ -140,7 +153,9 @@ pub(crate) fn analyze_binary(name: &str, found: &[BinInfo]) -> Check {
         };
         return c
             .detail("only matters for what starts it by name (autostart, the CLI)")
-            .fix(if name == "sesa-gui" {
+            .fix(if cfg!(windows) {
+                "repair or reinstall the sesa MSI, which adds its folder to PATH"
+            } else if name == "sesa-gui" {
                 "install the sesa-gui package, or set `[approver] gui_path`"
             } else {
                 "install sesa (package or `scripts/install.sh`) and put its directory into PATH"
@@ -346,8 +361,10 @@ pub(crate) async fn systemd(
     hub_mode: bool,
     daemon_running: bool,
 ) -> Vec<Check> {
+    // the logon task is the counterpart of the unit; there is no lingering
+    #[cfg(windows)]
     if cfg!(windows) {
-        return vec![not_on_windows("systemd.unit")];
+        return vec![super::win::logon_task(info).await];
     }
     let Some(u) = query_unit().await else {
         return vec![Check::info(
@@ -463,8 +480,9 @@ pub(crate) fn polkit_check(
 }
 
 pub(crate) async fn polkit(methods: &[PresenceMethod], path: Option<&str>) -> Vec<Check> {
+    // no polkit; the Windows presence check is covered by `approver.hello`
     if cfg!(windows) {
-        return vec![not_on_windows("polkit.action")];
+        return Vec::new();
     }
     let wanted = methods.contains(&PresenceMethod::Polkit);
     let action = if !wanted {
@@ -643,8 +661,12 @@ pub(crate) async fn gui(
     daemon: Option<&Daemon>,
     path: Option<&str>,
 ) -> Vec<Check> {
+    // no tray host or desktop entries there, and no `/proc` to inspect a running GUI
+    #[cfg(windows)]
     if cfg!(windows) {
-        return vec![not_on_windows("gui.binary")];
+        return vec![super::win::gui_binary(&gui_candidates(
+            paths, info, daemon, path,
+        ))];
     }
     let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
@@ -779,7 +801,10 @@ fn gui_candidates(
     {
         return vec![p];
     }
-    let next_to = |p: PathBuf| p.parent().map(|d| d.join("sesa-gui"));
+    let next_to = |p: PathBuf| {
+        p.parent()
+            .map(|d| d.join(format!("sesa-gui{}", std::env::consts::EXE_SUFFIX)))
+    };
     daemon
         .and_then(|d| d.client.daemon_pid())
         .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
@@ -788,6 +813,13 @@ fn gui_candidates(
             find_in_path("sesad", path)
                 .into_iter()
                 .next()
+                .and_then(next_to)
+        })
+        // Windows has no `/proc`: the programs are installed into one folder
+        .or_else(|| {
+            cfg!(windows)
+                .then(std::env::current_exe)
+                .and_then(Result::ok)
                 .and_then(next_to)
         })
         .into_iter()

@@ -8,6 +8,8 @@
 
 mod hubs;
 mod local;
+#[cfg(any(windows, test))]
+mod win;
 
 use std::ffi::OsStr;
 use std::time::Duration;
@@ -316,7 +318,11 @@ async fn connect(p: &Resolved) -> Result<Daemon, Check> {
             format!("sesad is not running (socket {})", p.socket.display()),
         )
         .detail("checks that need the daemon are skipped")
-        .fix("`sesa daemon start` (or `systemctl --user start sesad.service`)"));
+        .fix(if cfg!(windows) {
+            "`sesa daemon start`"
+        } else {
+            "`sesa daemon start` (or `systemctl --user start sesad.service`)"
+        }));
     }
     let client = match Client::connect_approver(&p.socket, &p.state_dir, ClientKind::Cli).await {
         Ok(c) => c,
@@ -403,7 +409,11 @@ pub(crate) fn version_check(
     installed_sesad: Option<&str>,
 ) -> Check {
     let id = "daemon.version";
-    let restart = "`sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`";
+    let restart = if cfg!(windows) {
+        "`sesa daemon restart` (locks all accounts)"
+    } else {
+        "`sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"
+    };
     let Some(r) = running else {
         return Check::warn(id, "the running sesad is of an unknown (older) version").fix(restart);
     };
@@ -426,7 +436,11 @@ pub(crate) fn exe_check(exe: Option<(String, bool)>) -> Check {
             "the running sesad binary was replaced or deleted on disk (an update)",
         )
         .detail(format!("it still runs the old {p}"))
-        .fix("restart sesad: `sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"),
+        .fix(if cfg!(windows) {
+            "restart sesad: `sesa daemon restart` (locks all accounts)"
+        } else {
+            "restart sesad: `sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"
+        }),
         Some((p, false)) => Check::ok("daemon.exe", format!("running binary: {p}")),
         None => Check::info("daemon.exe", "the daemon's binary could not be read"),
     }

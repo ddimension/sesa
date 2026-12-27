@@ -949,8 +949,13 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         (None, None)
     };
     if !ctx.json {
+        let or_cli = if ctx.gui_only() {
+            ""
+        } else {
+            ", or `sesa approve`"
+        };
         eprintln!(
-            "Pairing: approve the relay on this desktop (GUI Approvals page, or `sesa approve`). Compare the fingerprint shown below."
+            "Pairing: approve the relay on this desktop (GUI Approvals page{or_cli}). Compare the fingerprint shown below."
         );
     }
     let paired = match t.script_with_forward(&pair_script(&p.bin_dir, upstream.as_deref())) {

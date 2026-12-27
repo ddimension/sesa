@@ -140,7 +140,7 @@ fn pending(ctx: &Ctx, request_id: sesa_core::ids::RequestId) -> Res<u8> {
         print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
     } else {
         println!("pending approval: request {request_id}");
-        println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+        println!("{}", ctx.how_to_approve(request_id));
     }
     Ok(EXIT_PENDING)
 }

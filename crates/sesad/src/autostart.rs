@@ -6,11 +6,8 @@
 //! The task runs `sesad.exe --foreground --no-console` in the user's interactive session when
 //! the user logs on, and starts it again when it fails.
 
-/// Name of the task in the Task Scheduler library; one per user (the SID keeps the tasks of
-/// several users apart).
-pub fn task_name(user_sid: &str) -> String {
-    format!(r"\sesa\sesad-{user_sid}")
-}
+/// Name of the task in the Task Scheduler library.
+pub use sesa_platform::user::logon_task_name as task_name;
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")

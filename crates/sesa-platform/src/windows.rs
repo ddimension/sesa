@@ -715,6 +715,38 @@ pub fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
     ))
 }
 
+/// The file version of the VERSIONINFO resource of a program or DLL, as the two words
+/// `dwFileVersionMS` and `dwFileVersionLS` of `VS_FIXEDFILEINFO`. The file is only read, never
+/// run. `None`: the file has no such resource (or cannot be read).
+pub fn file_version(path: &Path) -> Option<(u32, u32)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    };
+    let name = wide(path);
+    // SAFETY: NUL-terminated path, the handle argument may be null.
+    let len = unsafe { GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut()) };
+    if len == 0 {
+        return None;
+    }
+    // u32 elements: the block holds DWORD structures
+    let mut block = vec![0u32; (len as usize).div_ceil(4)];
+    // SAFETY: the buffer has at least `len` bytes.
+    if unsafe { GetFileVersionInfoW(name.as_ptr(), 0, len, block.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    let root = wide("\\");
+    let mut ptr = std::ptr::null_mut();
+    let mut n = 0u32;
+    // SAFETY: a block filled above, NUL-terminated name, valid out pointers.
+    let ok = unsafe { VerQueryValueW(block.as_ptr().cast(), root.as_ptr(), &mut ptr, &mut n) } != 0;
+    if !ok || ptr.is_null() || (n as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+        return None;
+    }
+    // SAFETY: the pointer is into `block` and covers a VS_FIXEDFILEINFO.
+    let info = unsafe { std::ptr::read_unaligned(ptr.cast::<VS_FIXEDFILEINFO>()) };
+    (info.dwSignature == 0xfeef_04bd).then_some((info.dwFileVersionMS, info.dwFileVersionLS))
+}
+
 /// `MachineGuid` of the Windows installation.
 pub(crate) fn machine_guid() -> Option<String> {
     machine_registry_string(r"SOFTWARE\Microsoft\Cryptography", "MachineGuid")
@@ -778,4 +810,21 @@ pub fn program_files_directories() -> Vec<std::path::PathBuf> {
         unsafe { CoTaskMemFree(path.cast()) };
     }
     out
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn the_version_resource_is_read_without_running_the_file() {
+        let dll = system_directory().unwrap().join("kernel32.dll");
+        let (ms, _) = file_version(&dll).expect("kernel32.dll has a version resource");
+        assert!(ms >> 16 > 0);
+        let d = tempfile::tempdir().unwrap();
+        let text = d.path().join("plain.exe");
+        std::fs::write(&text, b"no resource").unwrap();
+        assert_eq!(file_version(&text), None);
+        assert_eq!(file_version(&d.path().join("missing")), None);
+    }
 }

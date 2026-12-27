@@ -130,7 +130,14 @@ pub async fn share(ctx: &Ctx, a: ShareArgs) -> Res<u8> {
                 print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
             } else {
                 println!("pending approval: request {request_id}");
-                println!("approve with `sesa approve`");
+                println!(
+                    "{}",
+                    if ctx.gui_only() {
+                        "approve it in the sesa GUI"
+                    } else {
+                        "approve with `sesa approve`"
+                    }
+                );
             }
             Ok(EXIT_PENDING)
         }

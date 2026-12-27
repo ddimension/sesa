@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Windows: `sesa pair` and other waiting messages (CLI and MCP) point to the sesa GUI instead of the disabled CLI approver, messages say "readable by you only" instead of "mode 0600", and `--help` shows the Windows default paths and file delivery.
+- Windows: `sesa doctor` shows the version of `sesa-gui.exe` (read from its version resource, without starting it) instead of "unknown version", and checks the logon task of `sesad` (`autostart.task`) and the trust in `sesa-gui.exe` (`gui.binary`) instead of "not checked on Windows yet"; the Linux-only checks (polkit) and systemd hints are no longer printed there.
+
 ### Changed
 - Docs: Windows notes across the user documentation.
 - Windows: `[approver] cli` defaults to `false`, only the GUI approves and unlocks (the CLI approver is weaker there). Enable it with `sesa config set approver.cli true` and confirm in the GUI. Linux is unchanged.

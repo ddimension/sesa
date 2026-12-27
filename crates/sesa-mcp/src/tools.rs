@@ -52,8 +52,13 @@ const HANDLE_HINT: &str = "Remember only the grant_id: reuse it with run_with_se
 const REJECT_HINT: &str = "The grant cannot be used (any more): call request_access again, with the item or with targets and a hint. Do not look for other sources of the secret.";
 const VERIFY_HINT: &str = "Only match / no_match was returned; the stored value was not revealed and nothing else about it is known. Do not try to learn it by repeated compares (they are rate limited and need a fresh approval).";
 const STALE_HINT: &str = "The remembered id is no longer valid; the user picked a replacement. Update your notes with the new secret_id.";
-const WAIT_HINT: &str = "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
-Do not look for other sources of the secret and do not ask the user to paste it into the chat.";
+const WAIT_HINT: &str = if cfg!(windows) {
+    "Tell the user that approval is needed (in the sesa GUI) and wait. \
+     Do not look for other sources of the secret and do not ask the user to paste it into the chat."
+} else {
+    "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
+     Do not look for other sources of the secret and do not ask the user to paste it into the chat."
+};
 const DENIED_HINT: &str = "Tell the user the access was denied or has expired. Do not work around it: \
 do not look for other sources of the secret and do not ask for it in the chat.";
 
@@ -413,6 +418,12 @@ const WINDOWS_FILE_MODE: &str = "How `file_mapping` content is handed over. Wind
 
 fn adjust_for_windows(tools: &mut Value, shell: &Result<Shell, String>) {
     for t in tools.as_array_mut().into_iter().flatten() {
+        // only the GUI approves by default there
+        if t["name"] == "pair_project"
+            && let Some(d) = t["description"].as_str()
+        {
+            t["description"] = Value::String(d.replace("(GUI or `sesa approve`)", "(in the GUI)"));
+        }
         if t["name"] != "run_with_secrets" {
             continue;
         }

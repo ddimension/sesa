@@ -8,7 +8,9 @@ use tokio::io::AsyncWriteExt;
 
 use super::print_json;
 use crate::cli::{AccessArgs, GetArgs, GetFormat, PairArgs, RunArgs, SshArgs, Tok, TokenArg};
-use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_PENDING, Res, write_private};
+use crate::ctx::{
+    CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_PENDING, PRIVATE_FILE, Res, write_private,
+};
 use crate::fmt::{dotenv_quote, sh_quote, table, ts, ts_opt};
 use crate::profile;
 
@@ -38,9 +40,12 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
             a.scope.clone(),
         )
         .await?;
-    eprintln!(
-        "Pairing request {rid}\nCode: {code}\nWaiting for approval (`sesa approve`, or `sesa decide {rid} --approve`)..."
-    );
+    let how = if ctx.gui_only() {
+        " in the sesa GUI".to_owned()
+    } else {
+        format!(" (`sesa approve`, or `sesa decide {rid} --approve`)")
+    };
+    eprintln!("Pairing request {rid}\nCode: {code}\nWaiting for approval{how}...");
     match c.pair_wait(rid).await? {
         PairOutcome::Denied { reason } => Err(CliError::new(
             EXIT_DENIED,
@@ -55,7 +60,7 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
                     );
                 }
                 println!(
-                    "paired as agent {agent_id} (Ed25519); key saved to {} (mode 0600)",
+                    "paired as agent {agent_id} (Ed25519); key saved to {} ({PRIVATE_FILE})",
                     path.display()
                 );
                 eprintln!(
@@ -88,7 +93,7 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
                     );
                 }
                 println!(
-                    "paired as agent {agent_id}; token saved to {} (mode 0600)",
+                    "paired as agent {agent_id}; token saved to {} ({PRIVATE_FILE})",
                     path.display()
                 );
                 eprintln!(
@@ -382,7 +387,7 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
                 print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
             } else {
                 println!("pending approval: request {request_id}");
-                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+                println!("{}", ctx.how_to_approve(request_id));
             }
             Ok(Obtained::Exit(EXIT_PENDING))
         }
@@ -584,7 +589,7 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
                 print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
             } else {
                 println!("pending approval: request {request_id}");
-                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+                println!("{}", ctx.how_to_approve(request_id));
             }
             Ok(EXIT_PENDING)
         }
@@ -701,7 +706,7 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
                 print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
             } else {
                 println!("pending approval: request {request_id}");
-                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+                println!("{}", ctx.how_to_approve(request_id));
             }
             Ok(EXIT_PENDING)
         }
@@ -830,7 +835,7 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
                 print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
             } else {
                 println!("pending approval: request {request_id}");
-                println!("approve with `sesa approve` or `sesa decide {request_id} --approve`");
+                println!("{}", ctx.how_to_approve(request_id));
             }
             Ok(EXIT_PENDING)
         }
