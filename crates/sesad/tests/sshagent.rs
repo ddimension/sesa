@@ -688,7 +688,20 @@ fn openssh(cmd: &str, dir: &std::path::Path) -> std::process::Command {
         };
         (
             std::process::Command::new(program),
-            &["PATH", "SystemRoot", "SystemDrive"][..],
+            // Win32-OpenSSH reads its profile, ProgramData config and temp dirs from these
+            &[
+                "PATH",
+                "SystemRoot",
+                "SystemDrive",
+                "windir",
+                "USERPROFILE",
+                "USERNAME",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "ProgramData",
+                "TEMP",
+                "TMP",
+            ][..],
         )
     };
     #[cfg(not(windows))]
@@ -793,7 +806,21 @@ async fn real_openssh_tools_list_and_sign() {
             String::from_utf8_lossy(&o.stderr)
         )
     };
-    assert!(l.status.success(), "ssh-add -L: {}", shown(&l));
+    if !l.status.success() {
+        // one verbose rerun, so that the log says why
+        let dbg = tokio::task::spawn_blocking({
+            let (d, sock) = (d.clone(), sock.clone());
+            move || run(&d, &sock, "ssh-add", &["-vvv", "-L"])
+        })
+        .await
+        .unwrap();
+        panic!(
+            "ssh-add -L: {}\nSSH_AUTH_SOCK={:?}\nverbose rerun: {}",
+            shown(&l),
+            agent_name(&sock),
+            shown(&dbg)
+        );
+    }
     assert!(
         String::from_utf8_lossy(&l.stdout).contains(k.public_line().split(' ').nth(1).unwrap())
     );
