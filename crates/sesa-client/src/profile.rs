@@ -112,11 +112,15 @@ mod tests {
             reason: Some("deploy".into()),
         };
         let path = save(d.path(), "db", &p).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        sesa_platform::fs::check_private(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         assert_eq!(load(d.path(), "db").unwrap(), p);
         assert_eq!(list(d.path()), ["db"]);
         remove(d.path(), "db").unwrap();

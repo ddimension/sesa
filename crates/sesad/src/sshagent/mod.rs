@@ -28,7 +28,7 @@ use sesa_core::policy::Decision;
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::peer::{PeerCred, ProcessInfo};
 use sesa_ipc::proto::{Event, Response, SshIdentityInfo, SshSignInfo};
-use tokio::net::{UnixListener, UnixStream};
+use sesa_ipc::transport::{LocalListener, LocalStream};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -421,7 +421,7 @@ impl Inner {
         Response::SshAgentInfo {
             enabled: cfg.ssh_agent.enabled,
             running: self.ssh.socket().is_some(),
-            socket: socket.display().to_string(),
+            socket: crate::os::endpoint_name(&socket).display().to_string(),
             expose: cfg.ssh_agent.expose.as_str().to_owned(),
             identities: ids
                 .into_iter()
@@ -887,10 +887,10 @@ impl Inner {
 
 // -------------------------------------------------------------------- server
 
-async fn serve(inner: Arc<Inner>, listener: UnixListener) {
+async fn serve(inner: Arc<Inner>, listener: LocalListener) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+            Ok(stream) => match stream.peer_cred() {
                 Ok(peer) => {
                     tokio::spawn(connection(inner.clone(), stream, peer));
                 }
@@ -904,8 +904,8 @@ async fn serve(inner: Arc<Inner>, listener: UnixListener) {
     }
 }
 
-async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred) {
-    if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
+async fn connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred) {
+    if !crate::hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "ssh-agent");
         return;
     }
@@ -917,7 +917,7 @@ async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred) {
 /// the relay reported (remote, unverified); the trust level is refreshed for every message.
 pub(crate) async fn serve_relayed(
     inner: Arc<Inner>,
-    mut stream: UnixStream,
+    mut stream: LocalStream,
     caller: CallerContext,
     chain: Vec<ProcessInfo>,
 ) {
@@ -926,7 +926,7 @@ pub(crate) async fn serve_relayed(
 
 async fn run_connection(
     inner: &Arc<Inner>,
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     caller: CallerContext,
     chain: Vec<ProcessInfo>,
     fwd: Option<FwdCtx>,

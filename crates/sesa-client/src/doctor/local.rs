@@ -1,6 +1,8 @@
 //! Local installation checks: binaries in `PATH`, systemd unit and linger, polkit, GUI, tray.
+//!
+//! Windows: only the binaries are checked; the logon task, the GUI and the tray are not checked
+//! yet.
 
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use sesa_core::config::PresenceMethod;
@@ -37,18 +39,36 @@ pub(crate) struct BinReport {
 pub(crate) fn find_in_path(name: &str, path: Option<&str>) -> Vec<PathBuf> {
     let mut seen = Vec::<PathBuf>::new();
     let mut out = Vec::new();
-    for d in path.unwrap_or("").split(':').filter(|d| !d.is_empty()) {
-        let dir = PathBuf::from(d);
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    for dir in std::env::split_paths(path.unwrap_or("")).filter(|d| !d.as_os_str().is_empty()) {
         if seen.contains(&dir) {
             continue;
         }
         seen.push(dir.clone());
-        let f = dir.join(name);
-        if std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+        let f = dir.join(&file);
+        if is_executable(&f) {
             out.push(f);
         }
     }
     out
+}
+
+/// A regular file that may be executed (Windows: any regular file with the `.exe` name).
+fn is_executable(f: &Path) -> bool {
+    std::fs::metadata(f).is_ok_and(|m| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            m.is_file() && m.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        m.is_file()
+    })
+}
+
+/// The one answer of the checks that do not exist on Windows yet.
+fn not_on_windows(id: &str) -> Check {
+    Check::info(id, "not checked on Windows yet")
 }
 
 /// `sesa 0.2.7+abc` -> `0.2.7+abc`.
@@ -71,7 +91,7 @@ pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
     for name in ["sesa", "sesad", "sesa-gui"] {
         let mut found: Vec<BinInfo> = Vec::new();
         for p in find_in_path(name, path) {
-            let canonical = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let canonical = sesa_platform::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
             // sesa-gui would open a window: never started here.
             let version = if name == "sesa-gui" {
                 None
@@ -311,8 +331,14 @@ pub(crate) fn user_name() -> String {
     std::env::var("USER")
         .ok()
         .filter(|u| !u.is_empty())
-        // SAFETY: getuid never fails.
-        .unwrap_or_else(|| format!("#{}", unsafe { libc::getuid() }))
+        .unwrap_or_else(|| {
+            #[cfg(unix)]
+            {
+                format!("#{}", sesa_platform::user::current_uid())
+            }
+            #[cfg(windows)]
+            sesa_platform::user::user_name().unwrap_or_else(|| "?".to_owned())
+        })
 }
 
 pub(crate) async fn systemd(
@@ -320,6 +346,9 @@ pub(crate) async fn systemd(
     hub_mode: bool,
     daemon_running: bool,
 ) -> Vec<Check> {
+    if cfg!(windows) {
+        return vec![not_on_windows("systemd.unit")];
+    }
     let Some(u) = query_unit().await else {
         return vec![Check::info(
             "systemd.unit",
@@ -365,8 +394,7 @@ pub(crate) async fn query_unit() -> Option<UnitState> {
 }
 
 pub(crate) async fn query_linger() -> Option<bool> {
-    // SAFETY: getuid never fails.
-    let uid = unsafe { libc::getuid() }.to_string();
+    let uid = sesa_platform::user::current_uid().to_string();
     run_cmd("loginctl", &["show-user", &uid, "-p", "Linger"])
         .await
         .filter(|o| o.ok)
@@ -435,6 +463,9 @@ pub(crate) fn polkit_check(
 }
 
 pub(crate) async fn polkit(methods: &[PresenceMethod], path: Option<&str>) -> Vec<Check> {
+    if cfg!(windows) {
+        return vec![not_on_windows("polkit.action")];
+    }
     let wanted = methods.contains(&PresenceMethod::Polkit);
     let action = if !wanted {
         PkAction::Present
@@ -465,15 +496,20 @@ pub(crate) fn gui_processes() -> Vec<GuiProc> {
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
-    // SAFETY: getuid never fails.
-    let me = unsafe { libc::getuid() };
+    #[cfg(unix)]
+    let me = sesa_platform::user::current_uid();
     let mut v = Vec::new();
     for e in rd.flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
         let dir = e.path();
-        if std::fs::metadata(&dir).map(|m| m.uid()).ok() != Some(me) {
+        #[cfg(unix)]
+        if std::fs::metadata(&dir)
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+            .ok()
+            != Some(me)
+        {
             continue;
         }
         let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
@@ -546,7 +582,7 @@ pub(crate) fn gui_running_check(procs: &[GuiProc], candidates: &[PathBuf]) -> Ch
     }
     let cands: Vec<PathBuf> = candidates
         .iter()
-        .filter_map(|c| std::fs::canonicalize(c).ok())
+        .filter_map(|c| sesa_platform::fs::canonicalize(c).ok())
         .collect();
     if !cands.is_empty()
         && let Some(p) = procs
@@ -607,15 +643,13 @@ pub(crate) async fn gui(
     daemon: Option<&Daemon>,
     path: Option<&str>,
 ) -> Vec<Check> {
+    if cfg!(windows) {
+        return vec![not_on_windows("gui.binary")];
+    }
     let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
     let candidates = gui_candidates(paths, info, daemon, path);
-    let usable: Vec<bool> = candidates
-        .iter()
-        .map(|c| {
-            std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .collect();
+    let usable: Vec<bool> = candidates.iter().map(|c| is_executable(c)).collect();
     let mut v = vec![
         gui_binary_check(&candidates, &usable, graphical),
         gui_running_check(&gui_processes(), &candidates),

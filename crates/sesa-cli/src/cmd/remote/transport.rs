@@ -39,6 +39,13 @@ pub struct RealSsh {
     pub batch: bool,
 }
 
+/// The ssh program (`SESA_REMOTE_SSH` for tests and automation, else `ssh`).
+fn ssh_program() -> Result<std::ffi::OsString, String> {
+    sesa_client::hub_attach::system_ssh(
+        std::env::var_os("SESA_REMOTE_SSH").unwrap_or_else(|| "ssh".into()),
+    )
+}
+
 /// Rejects characters that could break out of the quoting used in remote scripts.
 pub fn safe_remote_path(p: &str) -> Result<(), String> {
     let bad = p.is_empty()
@@ -57,8 +64,8 @@ pub fn safe_remote_path(p: &str) -> Result<(), String> {
 }
 
 impl RealSsh {
-    fn base(&self, forwards: bool) -> Command {
-        let mut c = Command::new(std::env::var("SESA_REMOTE_SSH").unwrap_or_else(|_| "ssh".into()));
+    fn base(&self, forwards: bool) -> Result<Command, String> {
+        let mut c = Command::new(ssh_program()?);
         if let Some(f) = &self.ssh_config {
             c.arg("-F").arg(f);
         }
@@ -80,7 +87,7 @@ impl RealSsh {
             ]);
         }
         c.arg("--").arg(&self.host);
-        c
+        Ok(c)
     }
 
     fn run(&self, mut cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Out, String> {
@@ -110,7 +117,8 @@ impl RealSsh {
     /// Asks the multiplexing master of the host to exit (`ssh -O exit`), best effort: it closes
     /// the forward at once instead of after `ControlPersist`.
     pub fn close_master(&self) {
-        let mut c = Command::new(std::env::var("SESA_REMOTE_SSH").unwrap_or_else(|_| "ssh".into()));
+        let Ok(program) = ssh_program() else { return };
+        let mut c = Command::new(program);
         if let Some(f) = &self.ssh_config {
             c.arg("-F").arg(f);
         }
@@ -125,20 +133,20 @@ impl RealSsh {
 
 impl Transport for RealSsh {
     fn script(&self, script: &str) -> Result<Out, String> {
-        let mut c = self.base(false);
+        let mut c = self.base(false)?;
         c.args(["sh", "-s"]);
         self.run(c, script.as_bytes(), false)
     }
 
     fn script_with_forward(&self, script: &str) -> Result<Out, String> {
-        let mut c = self.base(true);
+        let mut c = self.base(true)?;
         c.args(["sh", "-s"]);
         self.run(c, script.as_bytes(), true)
     }
 
     fn upload(&self, path: &str, data: &[u8]) -> Result<(), String> {
         safe_remote_path(path)?;
-        let mut c = self.base(false);
+        let mut c = self.base(false)?;
         c.arg(format!("cat > '{path}'"));
         let o = self.run(c, data, false)?;
         if o.ok() {

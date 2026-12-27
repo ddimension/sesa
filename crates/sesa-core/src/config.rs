@@ -42,6 +42,8 @@ pub enum ConfigError {
     UnknownInboxAccount(String),
     #[error("[ssh_exec] inventory_account `{0}` is not a configured account")]
     UnknownInventoryAccount(String),
+    #[error("[exec] shell `{0}`: use auto, bash, pwsh, powershell, cmd or an absolute local path")]
+    BadExecShell(String),
     #[error("[inbox] {0}")]
     BadInbox(String),
     #[error("[limits] attachment_max_bytes must be between 1 and 16 MiB (16777216)")]
@@ -70,7 +72,11 @@ pub enum ConfigError {
     BadCredentialHelper(String),
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
-    #[error("neither $HOME nor an XDG variable is set")]
+    #[cfg_attr(not(windows), error("neither $HOME nor an XDG variable is set"))]
+    #[cfg_attr(
+        windows,
+        error("neither %USERPROFILE% nor %APPDATA%/%LOCALAPPDATA% is set")
+    )]
     NoHome,
 }
 
@@ -113,6 +119,8 @@ pub enum QuickMethod {
     Polkit,
     /// Fingerprint reader via `fprintd-verify`.
     Fprint,
+    /// Windows Hello (PIN, fingerprint, face) of the Windows user (ADR 0040; Windows only).
+    Hello,
 }
 
 impl QuickMethod {
@@ -121,6 +129,7 @@ impl QuickMethod {
             Self::Pin => "pin",
             Self::Polkit => "polkit",
             Self::Fprint => "fprint",
+            Self::Hello => "hello",
         }
     }
 }
@@ -132,8 +141,9 @@ impl std::str::FromStr for QuickMethod {
             "pin" => Ok(Self::Pin),
             "polkit" => Ok(Self::Polkit),
             "fprint" | "fprintd" => Ok(Self::Fprint),
+            "hello" => Ok(Self::Hello),
             o => Err(format!(
-                "unknown quick unlock method `{o}` (pin, polkit, fprint)"
+                "unknown quick unlock method `{o}` (pin, polkit, fprint, hello)"
             )),
         }
     }
@@ -215,6 +225,71 @@ pub enum CliPresence {
     Off,
 }
 
+/// `[approver] hello_confirm`: whether an allowing decision needs a Windows Hello verification
+/// (Windows only). Ordered from the weakest to the strictest. In the file: `true`, `false` or
+/// `"auto"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum HelloConfirm {
+    /// Never ask.
+    Off,
+    /// Ask when Windows Hello is set up on this machine, else allow without (with a warning).
+    #[default]
+    Auto,
+    /// Always ask; nothing can be allowed when Windows Hello cannot be used.
+    On,
+}
+
+impl HelloConfirm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "false",
+            Self::Auto => "auto",
+            Self::On => "true",
+        }
+    }
+}
+
+impl Serialize for HelloConfirm {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Off => s.serialize_bool(false),
+            Self::Auto => s.serialize_str("auto"),
+            Self::On => s.serialize_bool(true),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HelloConfirm {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Value;
+        impl serde::de::Visitor<'_> for Value {
+            type Value = HelloConfirm;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("\"auto\", true or false")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<HelloConfirm, E> {
+                Ok(if v {
+                    HelloConfirm::On
+                } else {
+                    HelloConfirm::Off
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<HelloConfirm, E> {
+                match v {
+                    "auto" => Ok(HelloConfirm::Auto),
+                    "true" => Ok(HelloConfirm::On),
+                    "false" => Ok(HelloConfirm::Off),
+                    other => Err(E::unknown_variant(other, &["auto", "true", "false"])),
+                }
+            }
+        }
+        d.deserialize_any(Value)
+    }
+}
+
 /// Approver role outside the GUI (ADR 0023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -233,6 +308,10 @@ pub struct ApproverConfig {
     pub methods: Vec<PresenceMethod>,
     /// Installed `sesa-gui` binary; default: `sesa-gui` next to the running `sesad`.
     pub gui_path: Option<PathBuf>,
+    /// Windows only: every decision that grants access needs a Windows Hello verification by
+    /// the daemon (default `"auto"`: when Hello is set up). Without it approvals are not
+    /// protected against programs of the same user. Ignored elsewhere.
+    pub hello_confirm: HelloConfirm,
     /// Accept the GUI although `LD_PRELOAD` / `LD_AUDIT` / `LD_LIBRARY_PATH` was set in its
     /// environment at start (default false).
     pub gui_allow_ld_env: bool,
@@ -252,6 +331,7 @@ impl Default for ApproverConfig {
                 PresenceMethod::Fprint,
             ],
             gui_path: None,
+            hello_confirm: HelloConfirm::Auto,
             gui_allow_ld_env: false,
         }
     }
@@ -967,6 +1047,50 @@ impl Default for SshExecConfig {
     }
 }
 
+/// Shell names of `[exec] shell` besides an absolute path.
+pub const EXEC_SHELLS: &[&str] = &["auto", "bash", "pwsh", "powershell", "cmd"];
+
+/// How command strings run (`sesa run`, `run_with_secrets`, ADR 0040). Windows only: on Unix
+/// they always run with `sh -c`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExecConfig {
+    /// `auto` (Git Bash, else PowerShell 7, else cmd), `bash`, `pwsh`, `powershell`, `cmd`, or
+    /// the absolute path of one of these.
+    pub shell: String,
+}
+
+impl Default for ExecConfig {
+    fn default() -> Self {
+        Self {
+            shell: "auto".to_owned(),
+        }
+    }
+}
+
+impl ExecConfig {
+    /// True for a configured program path (not one of [`EXEC_SHELLS`]).
+    pub fn is_shell_path(shell: &str) -> bool {
+        !EXEC_SHELLS.contains(&shell)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let s = self.shell.as_str();
+        let drive = {
+            let b = s.as_bytes();
+            b.len() > 2
+                && b[0].is_ascii_alphabetic()
+                && b[1] == b':'
+                && matches!(b[2], b'\\' | b'/')
+        };
+        if EXEC_SHELLS.contains(&s) || drive || s.starts_with('/') && !s.starts_with("//") {
+            Ok(())
+        } else {
+            Err(ConfigError::BadExecShell(s.to_owned()))
+        }
+    }
+}
+
 /// Default `[vault_api] token_ttl`: 1 hour.
 pub const DEFAULT_VAULT_TOKEN_TTL_SECS: u64 = 3600;
 /// Longest `[vault_api] token_ttl`: 24 hours.
@@ -1523,12 +1647,34 @@ impl HubConfig {
 pub struct SshForwardConfig {
     /// Base names of the executables treated as ssh clients (default `["ssh"]`).
     pub ssh_clients: Vec<String>,
+    /// How the desktop daemon reaches hubs and `sesa remote` hosts (ADR 0040 point 9). Windows
+    /// always uses `stdio`.
+    pub link: LinkMode,
+}
+
+/// `[ssh_forward] link`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkMode {
+    /// Unix socket forwards of OpenSSH (`RemoteForward`, `LocalForward`).
+    #[default]
+    Forward,
+    /// `sesa link-stdio` over ssh's stdin and stdout; the daemon holds the connection.
+    Stdio,
+}
+
+impl LinkMode {
+    /// The mode in effect on this system: OpenSSH for Windows cannot forward to a local pipe.
+    pub fn effective(self) -> Self {
+        if cfg!(windows) { Self::Stdio } else { self }
+    }
 }
 
 impl Default for SshForwardConfig {
     fn default() -> Self {
         Self {
             ssh_clients: vec!["ssh".to_owned()],
+            link: LinkMode::default(),
         }
     }
 }
@@ -1569,7 +1715,7 @@ impl ContainersConfig {
     }
 }
 
-/// Optional path overrides; unset values use the XDG defaults of [`Dirs`].
+/// Optional path overrides; unset values use the platform defaults of [`Dirs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Paths {
@@ -1588,34 +1734,11 @@ pub struct Dirs {
 impl Dirs {
     /// Resolves from an environment lookup (injectable for tests).
     pub fn from_env_fn(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let abs = |k: &str| {
-            get(k)
-                .filter(|v| Path::new(v).is_absolute())
-                .map(PathBuf::from)
-        };
-        let home = abs("HOME");
-        let under_home = |rel: &str| {
-            home.as_ref()
-                .map(|h| h.join(rel))
-                .ok_or(ConfigError::NoHome)
-        };
-        let config = match abs("XDG_CONFIG_HOME") {
-            Some(p) => p,
-            None => under_home(".config")?,
-        };
-        let state = match abs("XDG_STATE_HOME") {
-            Some(p) => p,
-            None => under_home(".local/state")?,
-        };
-        let state_dir = state.join("sesa");
-        // Without XDG_RUNTIME_DIR the socket lives in the (user-private) state directory.
-        let socket = abs("XDG_RUNTIME_DIR")
-            .map_or_else(|| state_dir.join("run"), |r| r.join("sesa"))
-            .join("sesad.sock");
+        let d = sesa_platform::dirs::standard_dirs_from(get).ok_or(ConfigError::NoHome)?;
         Ok(Self {
-            config_file: config.join("sesa").join("config.toml"),
-            state_dir,
-            socket,
+            config_file: d.config_dir.join("config.toml"),
+            state_dir: d.state_dir,
+            socket: d.runtime_dir.join("sesad.sock"),
         })
     }
 
@@ -1668,6 +1791,8 @@ pub struct Config {
     pub ssh_agent: SshAgentConfig,
     /// `ssh_exec` / `sesa ssh` (ADR 0038).
     pub ssh_exec: SshExecConfig,
+    /// Command execution of the clients (the shell on Windows).
+    pub exec: ExecConfig,
     /// Vault-compatible read-only API (ADR 0026).
     pub vault_api: VaultApiConfig,
     /// OIDC workload identity: trusted issuers and the grant limit of workload agents (ADR 0029).
@@ -1709,6 +1834,7 @@ impl Default for Config {
             mcp: McpConfig::default(),
             ssh_agent: SshAgentConfig::default(),
             ssh_exec: SshExecConfig::default(),
+            exec: ExecConfig::default(),
             vault_api: VaultApiConfig::default(),
             oidc: crate::oidc::OidcConfig::default(),
             credential_helpers: CredentialHelpersConfig::default(),
@@ -1851,6 +1977,7 @@ impl Config {
         {
             return Err(ConfigError::UnknownInboxAccount(a.to_string()));
         }
+        self.exec.validate()?;
         if let Some(a) = &self.ssh_exec.inventory_account
             && !self.accounts.iter().any(|x| &x.id == a)
         {
@@ -2024,14 +2151,18 @@ url = "http://b.example"
         let c = Config::from_toml_str("").unwrap();
         assert_eq!(c.containers.inspect, ContainerInspect::Auto);
         assert!(c.containers.runtime_cli.is_none());
-        let c = Config::from_toml_str(
+        let c = Config::from_toml_str(&crate::host_toml(
             "[containers]\ninspect = \"off\"\nruntime_cli = \"/usr/bin/podman\"\n",
-        )
+        ))
         .unwrap();
         assert_eq!(c.containers.inspect, ContainerInspect::Off);
         assert_eq!(
             c.containers.runtime_cli.as_deref(),
-            Some(Path::new("/usr/bin/podman"))
+            Some(Path::new(if cfg!(windows) {
+                "C:/usr/bin/podman"
+            } else {
+                "/usr/bin/podman"
+            }))
         );
         assert!(Config::from_toml_str("[containers]\nruntime_cli = \"docker\"\n").is_err());
         assert!(Config::from_toml_str("[containers]\ninspect = \"sometimes\"\n").is_err());
@@ -2064,7 +2195,7 @@ url = "http://b.example"
         let ok = format!(
             "[hub]\napprover_group = \"sesa-approvers\"\napprover_socket = \"/run/x/approver.sock\"\n[[hub.approver]]\nname = \"anna\"\npubkey = \"{key}\"\ncan_unlock = true\n[[hub.approver]]\nname = \"ben\"\npubkey = \"{key}\"\n[hub.notify]\nntfy_url = \"https://ntfy.example.org/sesa\"\ndetail = \"names\"\ntoken_file = \"/etc/sesa/ntfy.token\"\n"
         );
-        let c = Config::from_toml_str(&ok).unwrap();
+        let c = Config::from_toml_str(&crate::host_toml(&ok)).unwrap();
         assert_eq!(c.hub_approvers().len(), 2);
         assert!(c.hub_approvers()[0].can_unlock && !c.hub_approvers()[1].can_unlock);
         assert_eq!(c.hub_notify().unwrap().detail, NotifyDetail::Names);
@@ -2164,9 +2295,9 @@ url = "http://b.example"
 
     #[test]
     fn relay_jobs_sockets() {
-        let c = Config::from_toml_str(
+        let c = Config::from_toml_str(&crate::host_toml(
             "[relay]\njobs_socket = \"/run/sesa-jobs/agent.sock\"\njobs_vault_socket = \"/run/sesa-jobs/vault.sock\"\njobs_socket_group = \"gitlab-jobs\"\njobs_socket_mode = \"0660\"\n",
-        )
+        ))
         .unwrap();
         assert!(c.is_relay());
         let r = c.relay.as_ref().unwrap();
@@ -2522,6 +2653,7 @@ url = "http://b.example"
         assert_eq!(c.accounts[0].id.as_str(), "x");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn xdg_dirs() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {

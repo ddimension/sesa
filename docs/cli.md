@@ -16,6 +16,37 @@
 | `--key-file F`, `--agent NAME`, `SESA_AGENT` | Ed25519 agent key: file, or `<config dir>/sesa/agents/NAME.key` (mode 0600). Default method since P2.3a. |
 | `--token-file F`, `SESA_TOKEN_FILE`, `SESA_TOKEN` | bearer token sources (after the key options, in this order), then `<config dir>/sesa/token`. `SESA_TOKEN` is least preferred. Token files must be mode 0600. |
 
+## Windows
+
+`sesa.exe` has the same commands as on Linux ([ADR 0040](adr/0040-windows-11-support.md)), with these differences:
+
+| Command | Windows |
+|---|---|
+| `relay`, `integrate gitlab-runner` | error: they configure a Linux host; run them there |
+| `hub` (status, key, gateway, tunnel, approver, setup) | error: the hub runs on Linux. `hub targets`, `hub attach` and `hub detach` work (the link runs over `sesa link-stdio`, ssh destination required) |
+| `remote` | works; `sesad` holds the link to the host over `sesa link-stdio` instead of a `RemoteForward` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)) |
+| `link-stdio` | error: it runs on the Linux host |
+| `ssh`, `scp` | not supported yet |
+| `daemon install` / `uninstall` | register or remove the task that starts `sesad` at logon (`sesad --install-autostart` / `--remove-autostart`); Windows only |
+| `run --vault` | always bridges `127.0.0.1` to the daemon (tools cannot open the pipe), as `--vault-tcp` does |
+| `ssh-agent env` | prints `$env:SSH_AUTH_SOCK = '\\.\pipe\...'` for PowerShell |
+| `integrate claude-code` | files below `%USERPROFILE%\.claude`; the hook is written as `command` + `args` and matches `Bash` and `PowerShell` |
+| `docker setup`, `git setup` | need `docker-credential-sesa.exe` / `git-credential-sesa.exe` (a copy or hard link of `sesa.exe`) on `PATH` |
+
+### Shell of command strings (`[exec] shell`)
+
+`run_with_secrets` of the MCP server (and verify candidate commands) takes a command **string**. Linux runs it with `sh -c`. Windows:
+
+| `[exec] shell` | Program |
+|---|---|
+| `auto` (default) | Git Bash, else PowerShell 7, else `cmd.exe` |
+| `bash` | `<Git for Windows>\bin\bash.exe` (registry `HKLM\SOFTWARE\GitForWindows`, else `%ProgramFiles%\Git`), `bash -c` |
+| `pwsh`, `powershell` | `%ProgramFiles%\PowerShell\7\pwsh.exe`, Windows PowerShell 5.1; `-NoProfile -Command`, the exit code of the last program is kept |
+| `cmd` | `System32\cmd.exe /d /s /c` |
+| absolute path | that program; its file name selects the syntax (`pwsh`, `powershell`, `cmd`, else bash-like `-c`) |
+
+Named shells are only used from locations that administrators own, so a Git installed for one user only (below `%LOCALAPPDATA%`) needs the full path. A path is a guarded setting: it is used after you confirm it (`sesa config accept` or the GUI), because the shell receives the secrets. `{{file:NAME}}` is quoted for the shell in use. For Git Bash, sesa lists the injected variables in `MSYS2_ENV_CONV_EXCL` so that values starting with `/` are not rewritten as paths. `sesa run -- CMD ARGS` uses no shell.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -185,7 +216,11 @@ Human/approver tool on the desktop; walkthrough in [integration/remote-ssh.md](i
 | `remote upgrade NAME\|--all [--source DIR] [--yes] [--dry-run]` | copy newer static binaries (hash verified), restart the relay on the host, update the record; no-op when current |
 | `remote remove NAME [--uninstall] [--keep-pairing] [--ssh-config PATH] [--yes] [--dry-run]` | remove the managed `Host` block (the file when empty), revoke the relay on the desktop (unless `--keep-pairing`), forget the record; `--uninstall` also deletes the key, and when no other desktop is paired there the binaries, `[relay]` section and forward dir (asks) |
 
-The installable binaries are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` (copied there by `scripts/install.sh`), `/usr/lib/sesa/remote/linux-x86_64-musl` (shipped by the `sesa` Debian package). Environment: `SESA_REMOTE_SSH` (ssh program), `SESA_REMOTE_NO_BATCH` (allow password prompts via `SSH_ASKPASS`).
+The installable binaries are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` (copied there by `scripts/install.sh`), `/usr/lib/sesa/remote/linux-x86_64-musl` (shipped by the `sesa` Debian package). Directories others can write are skipped; on Windows the folder `remote\linux-x86_64-musl` next to `sesa.exe` comes first and the Unix paths are not used ([remote-ssh](integration/remote-ssh.md)). Environment: `SESA_REMOTE_SSH` (ssh program), `SESA_REMOTE_NO_BATCH` (allow password prompts via `SSH_ASKPASS`).
+
+On Windows, and on Linux with `[ssh_forward] link = "stdio"`, `sesad` holds the link to the host instead of a `RemoteForward` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)).
+
+`sesa link-stdio [--mode listen|connect] <socket>` is the host end of such a link. `sesad` starts it over ssh; it is not meant to be run by hand (stdin and stdout carry the protocol). Linux only.
 
 ## Remote hosts: relay (`sesa relay`, `sesad --relay`, P3.1)
 
@@ -566,8 +601,8 @@ SESA_TOKEN_FILE=/run/user/1000/sesa-ci.token sesa run --item db --map PGPASSWORD
 
 ## Unlock, quick unlock and login with device (P2.9)
 
-- `sesa unlock [ACCOUNT] [--pin]`: tries quick unlock first (PIN from the tty or stdin with `--pin`; polkit/fprint authenticate through their own prompt), then falls back to the full login. Status shows `locked (quick unlock available: pin|polkit|fprint)`.
-- `sesa quick-unlock enable [ACCOUNT] [--method pin|polkit|fprint] [--lifetime HOURS] [--pin-stdin]`, `sesa quick-unlock disable [ACCOUNT]` (wipes the key), `sesa quick-unlock status`.
+- `sesa unlock [ACCOUNT] [--pin]`: tries quick unlock first (PIN from the tty or stdin with `--pin`; polkit/fprint authenticate through their own prompt), then falls back to the full login. Status shows `locked (quick unlock available: pin|polkit|fprint|hello)`.
+- `sesa quick-unlock enable [ACCOUNT] [--method pin|polkit|fprint|hello] [--lifetime HOURS] [--pin-stdin]`, `sesa quick-unlock disable [ACCOUNT]` (wipes the key), `sesa quick-unlock status`.
 - `sesa login ACCOUNT --device` (conflicts with `--password-stdin`): login with device; prints `Confirm on your other device; fingerprint: <phrase>` and waits. Ctrl-C cancels. With several allowed methods an interactive login asks which one to use.
 
 ### Vault API (`sesa vault`, `sesa run --vault`, `sesa integrate`, H4a)

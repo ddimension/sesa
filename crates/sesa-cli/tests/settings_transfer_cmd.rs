@@ -3,6 +3,9 @@
 //! An import sends SIGHUP to the daemon, whose pid is this test process: a handler turns the
 //! signal into `reload_config` (so this is the only test of the binary).
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;

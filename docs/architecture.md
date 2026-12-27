@@ -26,21 +26,41 @@ See [Interfaces](design/interfaces.md) for the binding trait, protocol and gramm
 
 | Crate | Status | Purpose |
 |---|---|---|
+| `sesa-platform` | implemented | Leaf crate with the OS primitives ([Platform layer](#platform-layer-adr-0040)): private files and directories, user identity, standard directories, memory locking |
 | `sesa-core` | implemented | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine, configuration (schema, guarded settings), hub and OIDC types |
 | `sesa-backend` | implemented | Trait `VaultBackend`, mock (feature `mock`) |
 | `sesa-backend-sdk` | implemented | `VaultBackend` on `bitwarden/sdk-internal` and own HTTP (password, TOTP, SSO login, sync, websocket) |
-| `sesa-ipc` | implemented | Protocol (length-prefixed JSON), Unix sockets, peer credentials, process tree, socket forwarding, secure memory |
+| `sesa-ipc` | implemented | Protocol (length-prefixed JSON), local transport (Unix sockets / Windows named pipes), peer credentials, process tree, socket forwarding, secure memory |
 | `sesad` | implemented | Daemon: accounts, approval broker, signed grant store (`sesa.db`, ADR 0039), audit, GrantMirror, ssh-agent, relay, hub and remote approvers, Vault API, review |
 | `sesa-client` | implemented | Async client library: connection, typed requests, events, output masker, ssh tools, SSO relay, hub attach, config editing |
 | `sesa-cli` | implemented | Binary `sesa`: all commands in [cli.md](cli.md) |
 | `sesa-mcp` | implemented | stdio MCP server (`sesa mcp`), no values in MCP messages |
-| `sesa-pty`, `sesa-render` | implemented | pseudo terminal for `--pty`; template rendering for `--render` and `files` |
+| `sesa-pty`, `sesa-render` | implemented | pseudo terminal for `--pty` (Unix PTY; on Windows ConPTY with the command in a kill-on-close Job Object, where the re-rendered output makes literal masking weaker); template rendering for `--render` and `files` |
 | `sesa-gui` | implemented | Tauri v2: tray, notifications, approval window, dashboard (own workspace, built in a container) |
 | `sesa-web` | planned | Web UI served by the daemon on 127.0.0.1 with a one-time token and host/origin checks |
 
 ## GUI (`sesa-gui`, P2.1)
 
 Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backoff, pending queue, tray, notifications, window management) and a Svelte 5 frontend that only talks to an abstract `Api` interface (`ui/src/lib/api.ts`; Tauri implementation now, web implementation for the later web UI). Secret values never reach the frontend, there is no command that returns them; the Rust side re-validates decisions (unlimited/reveal confirmation, re-prompt item name). The crate is excluded from the root Cargo workspace and built in a Debian 13 container ([ADR 0006](adr/0006-gui-build-container.md)). Details: [gui.md](gui.md).
+
+## Platform layer ([ADR 0040](adr/0040-windows-11-support.md))
+
+Platform specifics sit behind `#[cfg(unix)]` / `#[cfg(windows)]`, mainly in the two modules below; Linux behaviour is unchanged.
+
+| Module | Unix | Windows |
+|---|---|---|
+| `sesa_platform::fs` | modes `0600`/`0700`, owner uid, `O_NOFOLLOW` | protected DACL (current user and SYSTEM), owner SID; reparse points count as links |
+| `sesa_platform::user` | effective uid | token user SID (`numeric()` gives the `u32` used where structures carry a uid) |
+| `sesa_platform::dirs` | XDG | `%APPDATA%\sesa`, `%LOCALAPPDATA%\sesa` (`run`, `tmp`) |
+| `sesa_platform::mem` | `mlock` | `VirtualLock` |
+| `sesa_ipc::transport` | Unix sockets | named pipes `\\.\pipe\sesa-<user>-<per-user secret>-<file name>-<directory hash>`, derived from the configured socket path; clients check that the server is a sesa program |
+| `sesa_ipc::peer` | `SO_PEERCRED`, pidfd, `/proc` | pipe client pid, process handle, Toolhelp snapshot, PEB (command line and cwd of same-user processes); a parent created after its child ends the chain |
+
+On Windows the anchor rules also know Windows Terminal, OpenConsole, conhost, mintty and `explorer` as terminals, and take the outermost `pwsh`/`powershell`/`cmd`/`bash` when there is neither agent nor terminal. Processes with a Windows path are matched without `.exe` and without regard to case. Rendered files and `--file` deliveries are ordinary private files that are deleted after the command (no memfd, no fifo).
+
+In the client library (`sesa-client`) on Windows: `sesa run` starts its command in a kill-on-close Job Object (`sys::spawn`), which replaces process groups and signals (Ctrl+Break, console close and timeouts terminate the job; shell strings run in `cmd.exe`); daemon autostart spawns `sesad.exe` detached and takes a `LockFileEx` lock, and a missing pipe means "no daemon". Not available there yet: `ssh_exec`/`ssh_copy`/`ssh_su_exec`, hub attach, and the doctor checks of the logon task and GUI.
+
+In `sesad` on Windows: all sockets are named pipes (the one-shot and ssh-agent sockets included); `hardening` sets the process, token, default and thread DACLs (child processes are started through `sesa_platform::process::spawning`), excludes crash dumps and enables mitigations; `presence` replaces the controlling terminal by the console of the peer; `session_watch` turns WTS session and power notifications into the same events as logind; `autostart` registers the logon task; `gui_launch` starts `sesa-gui.exe`. `reload_config` and `shutdown` (all platforms) replace signals. The relay module is Unix only; hub tunnels, hub links and the approver socket compile and refuse until `sesa link-stdio` (ADR 0040 point 9).
 
 ## Backends
 
@@ -87,8 +107,8 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 
 ## IPC and peer identification
 
-- Unix domain socket (Linux/macOS), named pipe (Windows).
-- Peer credentials: SO_PEERCRED + SO_PEERPIDFD (Linux, implemented in `sesa_ipc::peer`, pidfd from kernel 6.5, otherwise fallback without pidfd), LOCAL_PEERTOKEN (macOS, TODO), pipe impersonation (Windows, TODO). Details and limits: [Spike B](spikes/spike-b-peer-identification.md).
+- Unix domain socket (Linux/macOS), named pipe (Windows), behind `sesa_ipc::transport::{LocalListener, LocalStream}` used by the client library (the daemon still uses Unix sockets directly until the Windows port switches it). The agent-key challenge signature binds `transport::endpoint_id` (socket inode / hash of the pipe name).
+- Peer credentials: SO_PEERCRED + SO_PEERPIDFD (Linux, implemented in `sesa_ipc::peer`, pidfd from kernel 6.5, otherwise fallback without pidfd), LOCAL_PEERTOKEN (macOS, TODO), named-pipe client pid with the token user, creation time and a process handle (Windows). Details and limits: [Spike B](spikes/spike-b-peer-identification.md).
 - Process tree from `/proc/<pid>/{stat,exe,cmdline,cwd}` (never `environ`), start time against PID reuse, anchor detection by rules (`find_anchor`; versioned install paths `.../<name>/versions/<ver>` count as `<name>`, `tmux` is a terminal for the fallback anchor; an `anchor_exe` binding inside a `versions` directory matches that whole directory).
 - Process tree analysis for anchor process, caller, cwd; used as a binding and for display, not as sole authentication.
 - Agent authentication: [agent-auth.md](agent-auth.md).

@@ -4,7 +4,7 @@ Run agents (`sesa run`, `sesa mcp`, Claude Code, Codex, ...) on a remote host or
 
 ## Quick path: `sesa remote add`
 
-The static binaries to copy are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` and `/usr/lib/sesa/remote/linux-x86_64-musl` (shipped by the `sesa` Debian package as symlinks to `/usr/bin/sesa` and `/usr/bin/sesad`, with a `SHA256SUMS`).
+The static binaries to copy are searched in `--source`, `$SESA_REMOTE_BIN_DIR`, `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`, `~/.local/share/sesa/remote/linux-x86_64-musl` and `/usr/lib/sesa/remote/linux-x86_64-musl` (shipped by the `sesa` Debian package as symlinks to `/usr/bin/sesa` and `/usr/bin/sesad`, with a `SHA256SUMS`). A directory that others can write is skipped (`--source` is taken as given). Windows searches `$SESA_REMOTE_BIN_DIR`, `remote\linux-x86_64-musl` next to `sesa.exe`, then the release root and the user's data directory, never `/vol` or `/usr/lib`.
 
 For a host you can reach with `ssh <host>` without a prompt (key or agent, host key accepted), one command on the desktop does steps 1 to 4 of the [manual setup](#setup-manual-path) below:
 
@@ -37,6 +37,16 @@ sesa remote remove build [--uninstall] [--keep-pairing]
 `remove` deletes the managed block, revokes the relay on this desktop (unless `--keep-pairing`) and forgets the record; `--uninstall` additionally deletes the relay key, and, when no other desktop is paired on that account, the binaries, the `[relay]` section (backup kept) and the forward directory (after a confirmation). The GUI offers the same on the Status page ([gui.md](../gui.md#status-g2)). Design: [ADR 0021](../adr/0021-static-server-build-and-remote-comfort.md).
 
 Notes: probe, upload and status sessions of sesa use `ControlPath=none`, `ControlMaster=no` and `ClearAllForwardings`, so they neither use nor block the master and never open a forward. Without multiplexing (own `ControlMaster no`, or a plain `ssh -R`), a second session with the same forward path replaces the first one's socket when the server has `StreamLocalBindUnlink yes`. Only Linux x86_64 hosts get binaries; for other hosts use the manual path with `--no-install`. Quote `--bin-dir '$HOME/.local/bin'` (or `'~/.local/bin'`) in single quotes so that your local shell does not expand it. `SESA_REMOTE_SSH` names another ssh program, `SESA_REMOTE_NO_BATCH=1` lets ssh ask for a password through `SSH_ASKPASS` (automation, tests); by default non-interactive runs use `BatchMode=yes`.
+
+### Windows desktops (and `link = "stdio"`)
+
+`sesa remote add/status/upgrade/remove` work on Windows. Its OpenSSH cannot forward Unix sockets, so no `RemoteForward` is written: `sesad` on the desktop runs `ssh <host> -- <bin_dir>/sesa link-stdio --mode listen <forward_dir>/upstream-<id>.sock` and keeps it running (also after a restart of the daemon). The socket, its directory (0700), mode (0600) and what gets through it (only a paired relay) are the same as with a forward. You do not need an open `ssh` session for the link, but `sesad` must run and its ssh must log in without a prompt (key or ssh-agent; `BatchMode=yes`).
+
+- `sesa remote list` / `status` show the state of the link: `up`, `connecting`, `ssh_down` (with the message of ssh), `update_needed` (the host has a sesa without `link-stdio`; run `sesa remote upgrade`) or `disabled` (the setting or the record does not allow it). `sesa status` and `sesa doctor` list the links the daemon holds.
+- **Presence.** Adding a link, or changing its host or directories, needs a presence check: on a terminal `sesa remote add` asks for it; on Windows without a session `sesad` asks for Windows Hello (so it also works from the GUI). On a Linux desktop with `link = "stdio"` run `sesa remote add` on a terminal (the GUI cannot answer the check). Re-running an identical setup (also after an upgrade) asks nothing.
+- The link uses your `~/.ssh/config`: `--ssh-config` with another file is not possible for it (put the host in your config, or `Include` the file there).
+- `sesa remote add` installs Linux binaries on the host. On Windows pass `--source <directory>` with the static Linux `sesa`, `sesad` and `SHA256SUMS`, or place them in `remote\linux-x86_64-musl` next to `sesa.exe`.
+- On Linux the same behaviour is selected with `[ssh_forward] link = "stdio"` (guarded); the default stays `RemoteForward`.
 
 ## What runs where
 

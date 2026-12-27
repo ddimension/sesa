@@ -61,8 +61,14 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
             p.weakenings.len()
         );
     }
+    // Links of `sesa remote` the daemon holds (none with `RemoteForward`, older daemons).
+    let links = c.remote_links().await.unwrap_or_default();
     if ctx.json {
-        return print_json(&serde_json::json!({"accounts": accounts, "pending": pending.len()}));
+        let mut v = serde_json::json!({"accounts": accounts, "pending": pending.len()});
+        if !links.is_empty() {
+            v["remote_links"] = serde_json::json!(links);
+        }
+        return print_json(&v);
     }
     let mut rows = vec![vec!["ACCOUNT".into(), "SERVER".into(), "STATE".into()]];
     for a in &accounts {
@@ -74,6 +80,9 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     }
     print!("{}", table(&rows));
     println!("pending requests: {}", pending.len());
+    for l in &links {
+        println!("remote link {}: {} ({})", l.name, l.host, l.state);
+    }
     Ok(EXIT_OK)
 }
 

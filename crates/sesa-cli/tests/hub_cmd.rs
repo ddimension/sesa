@@ -1,6 +1,9 @@
 //! `sesa hub gateway add|list|remove`, `sesa hub key` without a daemon (ADR 0027). `ssh-keyscan`
 //! is replaced by a script in front of `PATH` that prints a real host key line.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

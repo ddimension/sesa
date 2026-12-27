@@ -1,6 +1,5 @@
 //! Agent token sources: file, `SESA_TOKEN_FILE`, `SESA_TOKEN` (least preferred), default file.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use secrecy::SecretString;
@@ -16,7 +15,9 @@ pub fn default_token_file(config_file: &Path) -> PathBuf {
     config_file.with_file_name("token")
 }
 
-fn read_file(path: &Path) -> Result<SecretString> {
+#[cfg(unix)]
+fn check_access(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path)
         .map_err(|e| Error::Config(format!("cannot read token file {}: {e}", path.display())))?
         .permissions()
@@ -28,6 +29,24 @@ fn read_file(path: &Path) -> Result<SecretString> {
             mode & 0o777
         )));
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_access(path: &Path) -> Result<()> {
+    std::fs::metadata(path)
+        .map_err(|e| Error::Config(format!("cannot read token file {}: {e}", path.display())))?;
+    match crate::fsutil::private_file_problem(path) {
+        Some(why) => Err(Error::Config(format!(
+            "token file {} {why}",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn read_file(path: &Path) -> Result<SecretString> {
+    check_access(path)?;
     let s = std::fs::read_to_string(path)?;
     let s = s.trim();
     if s.is_empty() {
@@ -73,7 +92,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("t");
         std::fs::write(&f, "sesa_file\n").unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        sesa_platform::fs::set_private(&f).unwrap();
         let env = |k: &str| match k {
             ENV_TOKEN => Some("sesa_env".to_owned()),
             _ => None,
@@ -91,8 +110,12 @@ mod tests {
             load_token(None, None, envf).unwrap().expose_secret(),
             "sesa_file"
         );
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(load_token(Some(&f), None, |_| None).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(load_token(Some(&f), None, |_| None).is_err());
+        }
         assert!(load_token(None, None, |_| None).is_err());
     }
 }

@@ -2,7 +2,8 @@
 # Cleanup: bounded build directories (cargo sweep by age and size), old incremental dirs, old version folders.
 # Usage: scripts/clean.sh [--all [--yes]]
 #   --all  additionally deletes the entire cache (with prompt, unless --yes)
-# Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_MUSL_TARGET_MAX_SIZE=10G, SESA_SWEEP_DAYS=14,
+# Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_MUSL_TARGET_MAX_SIZE=10G,
+#   SESA_WIN_TARGET_MAX_SIZE=15G, SESA_SWEEP_DAYS=14,
 #   SESA_INCREMENTAL_DAYS=7, SESA_INCREMENTAL_MAX_SIZE=10G, SESA_INCREMENTAL_MIN_AGE_MIN=60, SESA_KEEP_VERSIONS=5.
 #   incremental/ is kept (cache hits): entries older than SESA_INCREMENTAL_DAYS go, then the oldest session dirs go until
 #   each incremental/ directory is under SESA_INCREMENTAL_MAX_SIZE (never entries modified in the last
@@ -16,7 +17,7 @@ for arg in "$@"; do
   case "$arg" in
     --all) ALL=1 ;;
     --yes) YES=1 ;;
-    -h | --help) sed -n '2,4p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,5p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -29,9 +30,11 @@ SWEEP_DAYS="${SESA_SWEEP_DAYS:-14}"
 INC_DAYS="${SESA_INCREMENTAL_DAYS:-7}"
 GUI_TARGET="$SESA_RELEASE_ROOT/cache/target-gui"
 MUSL_TARGET="$SESA_RELEASE_ROOT/cache/target-musl"
+WIN_TARGET="$SESA_RELEASE_ROOT/cache/target-win"
+ZIG_CACHE="$SESA_RELEASE_ROOT/cache/zig"
 
 echo "==> Removing incremental entries older than $INC_DAYS days" >&2
-for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET"; do
+for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET" "$WIN_TARGET"; do
   [ -d "$t" ] || continue
   find "$t" -mindepth 3 -maxdepth 4 -type d -path '*/incremental/*' -prune -mtime "+$INC_DAYS" -exec rm -rf {} + 2>/dev/null || true
 done
@@ -62,7 +65,7 @@ bound_incremental() {
 }
 
 echo "==> Bounding incremental directories to $INC_MAX (not touching entries newer than $INC_MIN_AGE min)" >&2
-for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET"; do
+for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET" "$WIN_TARGET"; do
   [ -d "$t" ] || continue
   while IFS= read -r -d '' inc; do
     bound_incremental "$inc"
@@ -88,9 +91,21 @@ if command -v cargo-sweep >/dev/null 2>&1; then
       && cargo sweep --time "$SWEEP_DAYS" . >&2 \
       && cargo sweep --maxsize "$(v=${SESA_MUSL_TARGET_MAX_SIZE:-10G}; echo ${v%B}B)" . >&2) || echo "warning: cargo sweep failed (target-musl)" >&2
   fi
-  echo "==> after sweep: target $(size_of "$CARGO_TARGET_DIR"), target-gui $(size_of "$GUI_TARGET"), target-musl $(size_of "$MUSL_TARGET")" >&2
+  if [ -d "$WIN_TARGET" ]; then
+    echo "==> cargo sweep: target-win (>${SWEEP_DAYS} days, max ${SESA_WIN_TARGET_MAX_SIZE}); now $(size_of "$WIN_TARGET")" >&2
+    (cd "$PROJECT_DIR" && export CARGO_TARGET_DIR="$WIN_TARGET" \
+      && cargo sweep --time "$SWEEP_DAYS" . >&2 \
+      && cargo sweep --maxsize "${SESA_WIN_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target-win)" >&2
+  fi
+  echo "==> after sweep: target $(size_of "$CARGO_TARGET_DIR"), target-gui $(size_of "$GUI_TARGET"), target-musl $(size_of "$MUSL_TARGET"), target-win $(size_of "$WIN_TARGET")" >&2
 else
   echo "==> cargo-sweep not installed (scripts/tools.sh): build directories are not bounded" >&2
+fi
+
+# zig's cache has no eviction of its own and is cheap to rebuild: drop it when it grows too large.
+if [ -d "$ZIG_CACHE" ] && [ "$(du -sb "$ZIG_CACHE" | cut -f1)" -gt $((5 * 1024 * 1024 * 1024)) ]; then
+  echo "==> Removing zig cache (over 5 GiB)" >&2
+  rm -rf -- "$ZIG_CACHE"
 fi
 
 echo "==> Removing old versions (keeping $KEEP)" >&2

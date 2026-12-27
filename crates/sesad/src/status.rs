@@ -116,23 +116,27 @@ impl Inner {
             ssh_agent: SshEndpointReport {
                 enabled: cfg.ssh_agent.enabled,
                 running: self.ssh.socket().is_some(),
-                socket: self
-                    .ssh
-                    .socket()
-                    .unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket))
-                    .display()
-                    .to_string(),
+                socket: crate::os::endpoint_name(
+                    &self
+                        .ssh
+                        .socket()
+                        .unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket)),
+                )
+                .display()
+                .to_string(),
                 identities: count(identities),
             },
             vault_api: VaultEndpointReport {
                 enabled: cfg.vault_api.enabled,
                 running: self.vault.socket().is_some(),
-                socket: self
-                    .vault
-                    .socket()
-                    .unwrap_or_else(|| cfg.vault_socket(&self.daemon_socket))
-                    .display()
-                    .to_string(),
+                socket: crate::os::endpoint_name(
+                    &self
+                        .vault
+                        .socket()
+                        .unwrap_or_else(|| cfg.vault_socket(&self.daemon_socket)),
+                )
+                .display()
+                .to_string(),
                 tcp: self.vault.tcp().map(|a| a.to_string()),
                 active_tokens: count(self.vault_active_tokens()),
             },
@@ -148,6 +152,9 @@ impl Inner {
             ),
         };
 
+        let mut approver = self.approver_report();
+        approver.hello_warning = self.hello_warning().await;
+
         let uptime = (now - self.started_at).num_seconds().max(0);
         let counters: CountersReport = self.audit.stats.counters(window, now);
         Response::StatusReport {
@@ -159,7 +166,9 @@ impl Inner {
                     pid: std::process::id(),
                     started_at: self.started_at,
                     uptime_secs: uptime.unsigned_abs(),
-                    socket: self.daemon_socket.display().to_string(),
+                    socket: crate::os::endpoint_name(&self.daemon_socket)
+                        .display()
+                        .to_string(),
                     config_path: self.config_path.as_ref().map(|p| p.display().to_string()),
                     desktop_id: self.desktop_id.clone(),
                     hostname: self.hostname.clone(),
@@ -169,7 +178,7 @@ impl Inner {
                 agents,
                 counters,
                 endpoints,
-                approver: self.approver_report(),
+                approver,
                 config: self.guard.report(),
                 hub: self.hub_report(),
             }),

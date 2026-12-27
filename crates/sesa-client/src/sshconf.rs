@@ -143,8 +143,9 @@ pub struct HubBlock {
     pub user: Option<String>,
     /// More `Key=Value` options from the allow-list of `sesa_core::hub::valid_ssh_option`.
     pub options: Vec<String>,
-    /// Socket the forward creates on this desktop.
-    pub local_socket: String,
+    /// Socket the forward creates on this desktop; `None` = no forward in the block (Windows:
+    /// the daemon carries the link over `sesa link-stdio`, ADR 0040 point 9).
+    pub local_socket: Option<String>,
     /// Approver socket on the hub.
     pub remote_socket: String,
     /// `ControlPath` pattern, as in [`Block::control_path`].
@@ -187,11 +188,14 @@ pub fn render_hub_block(b: &HubBlock) -> String {
             t.push_str(&format!("    {k} {}\n", quote_arg(v)));
         }
     }
-    t.push_str(&format!(
-        "    # The hub's approver socket, reachable only through this forward (no TCP port).\n    LocalForward {} {}\n    StreamLocalBindUnlink yes\n    ExitOnForwardFailure yes\n    ServerAliveInterval 15\n    ServerAliveCountMax 3\n",
-        quote_arg(&b.local_socket),
-        quote_arg(&b.remote_socket)
-    ));
+    if let Some(local) = &b.local_socket {
+        t.push_str(&format!(
+            "    # The hub's approver socket, reachable only through this forward (no TCP port).\n    LocalForward {} {}\n    StreamLocalBindUnlink yes\n    ExitOnForwardFailure yes\n",
+            quote_arg(local),
+            quote_arg(&b.remote_socket)
+        ));
+    }
+    t.push_str("    ServerAliveInterval 15\n    ServerAliveCountMax 3\n");
     if let Some(c) = &b.control_path {
         t.push_str(&format!(
             "    # Interactive `ssh {}` shares one connection (host key confirmation, tests). The daemon's link\n    # never uses it: it needs non-interactive authentication (key in an ssh-agent, no 2FA).\n    ControlMaster auto\n    ControlPath {}\n    ControlPersist {CONTROL_PERSIST}\n",
@@ -466,7 +470,7 @@ mod tests {
             host: "hub.example.org".into(),
             user: Some("admin".into()),
             options: vec!["Port=2222".into(), "ProxyJump=jump@bastion".into()],
-            local_socket: "/run/user/1000/sesa/hubs/hub1.sock".into(),
+            local_socket: Some("/run/user/1000/sesa/hubs/hub1.sock".into()),
             remote_socket: "/run/sesa-approvers/approver.sock".into(),
             control_path: Some("/home/u/.ssh/sesa-cm/%C".into()),
         }

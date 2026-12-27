@@ -255,10 +255,13 @@ export function matchesQuery(spec: SettingSchema, sectionTitle: string, query: s
 }
 
 /** Sections with their visible fields for a search text; sections without a match are dropped. */
-export function sectionViews(schema: SettingsSchema, snap: SettingsSnapshot, edits: Edits, query = '', raw: Raw = {}, errors: Record<string, string> = {}): SectionView[] {
+/** Settings that only have an effect on Windows; hidden elsewhere. */
+export const WINDOWS_ONLY_KEYS = ['approver.hello_confirm'];
+
+export function sectionViews(schema: SettingsSchema, snap: SettingsSnapshot, edits: Edits, query = '', raw: Raw = {}, errors: Record<string, string> = {}, windows = false): SectionView[] {
   const out: SectionView[] = [];
   for (const sec of schema.sections) {
-    const specs = schema.settings.filter((s) => s.section === sec.id && !SPECIAL_KEYS.includes(s.key));
+    const specs = schema.settings.filter((s) => s.section === sec.id && !SPECIAL_KEYS.includes(s.key) && (windows || !WINDOWS_ONLY_KEYS.includes(s.key)));
     const fields = specs.filter((s) => matchesQuery(s, sec.title, query)).map((s) => fieldView(s, snap, edits, raw, errors));
     if (fields.length === 0) continue;
     out.push({ id: sec.id, title: sec.title, help: sec.help, fields, changed: fields.filter((f) => f.modified).length });

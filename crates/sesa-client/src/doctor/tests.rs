@@ -81,6 +81,8 @@ fn binaries_missing() {
     assert_eq!(analyze_binary("sesa-gui", &[]).status, Status::Info);
 }
 
+// Unix only: execute bits and `:`-separated PATH.
+#[cfg(unix)]
 #[test]
 fn path_search_dedups_directories() {
     let d = tempfile::tempdir().unwrap();
@@ -271,6 +273,7 @@ fn daemon_version_and_exe() {
 #[test]
 fn proc_inspection() {
     let mut i = SelfCheckInfo {
+        hello_warning: None,
         grant_problems: Vec::new(),
         proc_inspect_ok: true,
         ..Default::default()
@@ -404,8 +407,13 @@ fn ssh_block_checks() {
         Some(dest),
         "/run/sesa-approvers/approver.sock",
     );
-    assert_eq!(c.status, Status::Warn);
-    assert!(c.title.contains("forward"));
+    if cfg!(windows) {
+        // no forward in the block there: sesad names the socket to `sesa link-stdio` itself
+        assert_eq!(c.status, Status::Ok);
+    } else {
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.title.contains("forward"));
+    }
     assert_eq!(
         ssh_check("office", None, None, None, sock).status,
         Status::Info
@@ -443,6 +451,7 @@ fn hub_side_cases() {
     let c = hub_side_checks(&none, true, true);
     assert_eq!(c[0].status, Status::Warn);
     let mut hub = SelfCheckInfo {
+        hello_warning: None,
         grant_problems: Vec::new(),
         hub: true,
         hub_desktop: true,

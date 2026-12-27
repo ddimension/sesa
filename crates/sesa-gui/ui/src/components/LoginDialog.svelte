@@ -183,7 +183,7 @@
           <button type="button" onclick={close}>Cancel</button>
           <button type="button" onclick={fullLoginInstead}>Use full login</button>
           <button class="primary" type="button" disabled={login.submitting} onclick={() => void tryQuick(null)}>
-            {login.method === 'fprint' ? 'Use fingerprint' : 'Authenticate'}
+            {login.method === 'fprint' ? 'Use fingerprint' : login.method === 'hello' ? 'Use Windows Hello' : 'Authenticate'}
           </button>
         </div>
       {/if}

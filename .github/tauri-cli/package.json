@@ -1,0 +1,9 @@
+{
+  "name": "sesa-ci-tauri-cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Tauri CLI of CI and release builds, pinned with integrity hashes (npm ci).",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

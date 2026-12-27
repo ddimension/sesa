@@ -1674,7 +1674,6 @@ impl Inner {
     /// item references, mappings (field names), bindings, approval metadata.
     fn write_grants_backup(&self, account: &AccountId) -> std::io::Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let records = self
             .store
             .grant_records(account.as_str())
@@ -1690,11 +1689,10 @@ impl Inner {
             "grants-backup-{}.json",
             now.format("%Y%m%d-%H%M%S")
         ));
-        let mut f = std::fs::OpenOptions::new()
+        let mut f = crate::os::private_options()
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
             .open(&path)?;
         f.write_all(serde_json::to_string_pretty(&doc)?.as_bytes())?;
         f.sync_all()

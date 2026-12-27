@@ -1,6 +1,9 @@
 //! Runs the built `sesa` binary against an in-process `sesad` (mock backend) and a fake
 //! Vaultwarden HTTP server.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;

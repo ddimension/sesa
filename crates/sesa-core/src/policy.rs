@@ -221,7 +221,11 @@ pub fn evaluate(
 
     // Project-paired agents work only from inside their project; elsewhere the approver decides.
     if let Some(p) = &agent.project
-        && !req.caller.cwd.as_ref().is_some_and(|c| c.starts_with(p))
+        && !req
+            .caller
+            .cwd
+            .as_ref()
+            .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
     {
         return NeedApproval {
             why: A::BindingMismatch,
@@ -381,7 +385,11 @@ pub fn evaluate_handle(
         };
     }
     if let Some(p) = &agent.project
-        && !req.caller.cwd.as_ref().is_some_and(|c| c.starts_with(p))
+        && !req
+            .caller
+            .cwd
+            .as_ref()
+            .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
     {
         return NeedApproval {
             why: A::BindingMismatch,

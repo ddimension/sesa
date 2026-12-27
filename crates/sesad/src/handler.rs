@@ -54,6 +54,10 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
     ) {
         inner.touch_activity();
     }
+    // Allowing decisions wait for the user's verification (ADR 0040 point 12).
+    if let Err(refusal) = inner.consent_gate(&req).await {
+        return refusal;
+    }
     match req {
         // ---- agent ----
         Request::Access {
@@ -570,6 +574,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::Hub { hub, request } => inner.hub_proxy(conn, id, hub, *request).await,
         Request::HubTargets => inner.hub_targets(),
         Request::SelfCheck => inner.self_check(conn).await,
+        Request::ReloadConfig => inner.reload_request(conn).await,
+        Request::Shutdown => inner.shutdown_request(conn),
         Request::HubAttach {
             name,
             ssh,
@@ -581,6 +587,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .await
         }
         Request::HubDetach { name } => inner.hub_detach(name).await,
+        Request::RemoteLinkSet {
+            name,
+            host,
+            ssh_config,
+            bin_dir,
+            forward_dir,
+        } => {
+            inner
+                .remote_link_set(conn, name, host, ssh_config, bin_dir, forward_dir)
+                .await
+        }
+        Request::RemoteLinkRemove { name } => inner.remote_link_remove(name).await,
+        Request::RemoteLinks => inner.remote_links(),
         Request::HubTunnelRestart { name } => {
             if inner.hub.restart(&name) {
                 Response::Ok

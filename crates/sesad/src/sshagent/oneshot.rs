@@ -32,7 +32,7 @@ use sesa_core::model::AuditKind;
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::peer::{PeerCred, ProcessInfo};
 use sesa_ipc::proto::{ErrorCode, PasswordDelivery, Response};
-use tokio::net::{UnixListener, UnixStream};
+use sesa_ipc::transport::{LocalListener, LocalStream};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -1211,7 +1211,7 @@ impl Inner {
             match crate::transport::bind(&path).await {
                 Ok(l) => {
                     guard.add(path.clone());
-                    forward_path = Some(path);
+                    forward_path = Some(crate::os::endpoint_name(&path));
                     forward_listener = Some(l);
                 }
                 Err(e) => return internal(&e),
@@ -1439,9 +1439,9 @@ impl Inner {
     ) -> Result<
         (
             Option<PathBuf>,
-            Option<UnixListener>,
+            Option<LocalListener>,
             Option<PathBuf>,
-            Option<UnixListener>,
+            Option<LocalListener>,
         ),
         Response,
     > {
@@ -1452,7 +1452,7 @@ impl Inner {
             match crate::transport::bind(&path).await {
                 Ok(l) => {
                     guard.add(path.clone());
-                    out.0 = Some(path);
+                    out.0 = Some(crate::os::endpoint_name(&path));
                     out.1 = Some(l);
                 }
                 Err(e) => return Err(internal(&e)),
@@ -1463,7 +1463,7 @@ impl Inner {
             match crate::transport::bind(&path).await {
                 Ok(l) => {
                     guard.add(path.clone());
-                    out.2 = Some(path);
+                    out.2 = Some(crate::os::endpoint_name(&path));
                     out.3 = Some(l);
                 }
                 Err(e) => return Err(internal(&e)),
@@ -1784,9 +1784,9 @@ impl Inner {
         conn: &Arc<crate::transport::Conn>,
         id: Uuid,
         entry: Entry,
-        listener: Option<UnixListener>,
-        askpass: Option<UnixListener>,
-        forward: Option<UnixListener>,
+        listener: Option<LocalListener>,
+        askpass: Option<LocalListener>,
+        forward: Option<LocalListener>,
     ) -> Result<(), Response> {
         {
             let mut st = self.ssh.exec();
@@ -1897,7 +1897,7 @@ impl Inner {
             let path = dir.join(format!("x-{}.sock", &id.simple().to_string()[..12]));
             match crate::transport::bind(&path).await {
                 Ok(l) => {
-                    socket = Some(path);
+                    socket = Some(crate::os::endpoint_name(&path));
                     listener = Some(l);
                 }
                 Err(e) => {
@@ -2267,10 +2267,10 @@ impl Inner {
     }
 }
 
-async fn serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
+async fn serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+            Ok(stream) => match stream.peer_cred() {
                 Ok(peer) => {
                     tokio::spawn(connection(inner.clone(), stream, peer, id));
                 }
@@ -2291,10 +2291,10 @@ struct Bind {
 }
 
 /// Serves the forward socket of the execution `id` (F1).
-async fn forward_serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
+async fn forward_serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+            Ok(stream) => match stream.peer_cred() {
                 Ok(peer) => {
                     tokio::spawn(forward_connection(inner.clone(), stream, peer, id));
                 }
@@ -2308,13 +2308,29 @@ async fn forward_serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
     }
 }
 
-/// Directories a forwarding `ssh` (or the `sshpass` in front of it) must run from.
-const FWD_TRUSTED_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
+/// Directories a forwarding `ssh` (or the `sshpass` in front of it) must run from. Windows: the
+/// OpenSSH that ships with Windows only (there is no `sshpass`).
+#[cfg(unix)]
+fn forward_dirs() -> Vec<String> {
+    ["/usr/bin", "/bin", "/usr/local/bin"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[cfg(windows)]
+fn forward_dirs() -> Vec<String> {
+    sesa_platform::windows::system_directory()
+        .ok()
+        .map(|d| d.join("OpenSSH").to_string_lossy().into_owned())
+        .into_iter()
+        .collect()
+}
 
 /// `exe` is a program called `name` in a root-owned, not group/other-writable directory of
 /// `dirs` and is itself root-owned and not group/other-writable (the rule of the client's
 /// `trusted_program`).
-fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[&str]) -> bool {
+#[cfg(unix)]
+fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[String]) -> bool {
     use std::os::unix::fs::MetadataExt;
     let safe = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
     if exe.file_name().and_then(|n| n.to_str()) != Some(name) {
@@ -2328,11 +2344,30 @@ fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[&str]) -> bool {
         && std::fs::metadata(exe).is_ok_and(|m| m.is_file() && safe(&m))
 }
 
+/// `exe` is `<name>.exe` in one of `dirs`, and it and the directory belong to Windows
+/// (ADR 0040 point 8: owned by SYSTEM or TrustedInstaller, not writable by users).
+#[cfg(windows)]
+fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[String]) -> bool {
+    use sesa_platform::fs::path_eq;
+    use sesa_platform::windows::check_system_owned;
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    path_eq(exe, &dir.join(format!("{name}.exe")))
+        && dirs.iter().any(|d| path_eq(std::path::Path::new(d), dir))
+        && check_system_owned(dir).is_ok()
+        && check_system_owned(exe).is_ok()
+}
+
 /// Who may connect to the forward socket: the destination's `ssh`, a DIRECT child of the
 /// announcing client (or of the `sshpass` the client runs for an `ssh-su` login) whose
 /// executable is a trusted `ssh`. A descendant further down (a shell or script the agent's
 /// command started) is refused. `chain[0]` is the peer.
-fn forward_peer_ok(chain: &[sesa_ipc::peer::ProcessInfo], client_pid: u32, dirs: &[&str]) -> bool {
+fn forward_peer_ok(
+    chain: &[sesa_ipc::peer::ProcessInfo],
+    client_pid: u32,
+    dirs: &[String],
+) -> bool {
     let ssh_ok = |p: &sesa_ipc::peer::ProcessInfo| {
         p.exe
             .as_deref()
@@ -2365,8 +2400,8 @@ fn forward_peer_ok(chain: &[sesa_ipc::peer::ProcessInfo], client_pid: u32, dirs:
 /// is the destination's ssh process: only a trusted `ssh` that is a direct child of the
 /// announcing client may connect ([`forward_peer_ok`]). What the remote host asks is served by
 /// the agent protocol of [`super`], with the identity of the execution's agent.
-async fn forward_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred, id: Uuid) {
-    if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
+async fn forward_connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred, id: Uuid) {
+    if !crate::hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "forward socket");
         return;
     }
@@ -2390,7 +2425,7 @@ async fn forward_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: Pee
     let Some((client_pid, fwd)) = ctx else {
         return;
     };
-    if !forward_peer_ok(&chain, client_pid, FWD_TRUSTED_DIRS) {
+    if !forward_peer_ok(&chain, client_pid, &forward_dirs()) {
         tracing::warn!(
             "forward socket: connection refused (not a trusted ssh started by the announcing client)"
         );
@@ -2399,8 +2434,8 @@ async fn forward_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: Pee
     super::run_connection(&inner, &mut stream, caller, chain, Some(fwd)).await;
 }
 
-async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred, id: Uuid) {
-    if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
+async fn connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred, id: Uuid) {
+    if !crate::hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "ssh_exec agent");
         return;
     }
@@ -2703,11 +2738,10 @@ impl Inner {
             // an explicit client path is a test setup (`DaemonOptions::su_client_exe`): same
             // executable file only (cargo sets `LD_LIBRARY_PATH` for its test processes and a
             // test binary may live in a directory of another user)
-            use std::os::unix::fs::MetadataExt;
-            let same = std::fs::metadata(format!("/proc/{}/exe", caller.pid))
+            let same = crate::presence::peer_exe_identity(caller.pid)
                 .ok()
-                .zip(std::fs::metadata(p).ok())
-                .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino());
+                .zip(crate::os::file_identity(p).ok())
+                .is_some_and(|(a, b)| a == b);
             return if same {
                 Ok(())
             } else {
@@ -2716,7 +2750,10 @@ impl Inner {
         }
         let candidates: Vec<PathBuf> = std::env::current_exe()
             .ok()
-            .and_then(|e| e.parent().map(|d| d.join("sesa")))
+            .and_then(|e| {
+                e.parent()
+                    .map(|d| d.join(format!("sesa{}", std::env::consts::EXE_SUFFIX)))
+            })
             .into_iter()
             .collect();
         crate::presence::classify_gui(caller.pid, self.own_uid, &candidates, false)
@@ -2868,10 +2905,10 @@ impl Inner {
     }
 }
 
-async fn askpass_serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
+async fn askpass_serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+            Ok(stream) => match stream.peer_cred() {
                 Ok(peer) => {
                     tokio::spawn(askpass_connection(inner.clone(), stream, peer, id));
                 }
@@ -2888,20 +2925,38 @@ async fn askpass_serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
 /// Longest accepted prompt.
 const MAX_PROMPT: usize = 1024;
 
+/// The prompt of the askpass helper: everything up to the end of the sending direction.
+#[cfg(unix)]
+async fn read_prompt(stream: &mut LocalStream, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    stream.take(MAX_PROMPT as u64).read_to_end(buf).await?;
+    Ok(())
+}
+
+/// Windows: a pipe has no half-close; the helper ends its one-line prompt with a newline.
+#[cfg(windows)]
+async fn read_prompt(stream: &mut LocalStream, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    tokio::io::BufReader::new(stream.take(MAX_PROMPT as u64))
+        .read_until(b'\n', buf)
+        .await?;
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    Ok(())
+}
+
 /// One helper connection: the prompt (one line) in, `OK\n<value>` or `ERR\n<message>` out.
-async fn askpass_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred, id: Uuid) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
+async fn askpass_connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred, id: Uuid) {
+    use tokio::io::AsyncWriteExt;
+    if !crate::hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "ssh_exec askpass");
         return;
     }
     let (_, chain) = crate::transport::caller_with_chain(&inner, &peer).await;
     let mut buf = Vec::new();
-    let read = tokio::time::timeout(
-        Duration::from_secs(10),
-        (&mut stream).take(MAX_PROMPT as u64).read_to_end(&mut buf),
-    )
-    .await;
+    let read =
+        tokio::time::timeout(Duration::from_secs(10), read_prompt(&mut stream, &mut buf)).await;
     let reply: Vec<u8> = if read.is_err() {
         b"ERR\nsesa: the askpass request timed out".to_vec()
     } else {
@@ -2926,7 +2981,8 @@ async fn askpass_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: Pee
     let _ = stream.shutdown().await;
 }
 
-#[cfg(test)]
+// Unix only: real system paths and modes; the Windows rule is in `windows_forward_tests`.
+#[cfg(all(test, unix))]
 mod forward_peer_tests {
     use super::*;
     use sesa_ipc::peer::ProcessInfo;
@@ -2948,7 +3004,7 @@ mod forward_peer_tests {
 
     #[test]
     fn only_a_trusted_exe_by_name_and_directory_counts() {
-        let dirs = FWD_TRUSTED_DIRS;
+        let dirs = &forward_dirs();
         assert!(trusted_exe(
             std::path::Path::new("/usr/bin/env"),
             "env",
@@ -2978,7 +3034,7 @@ mod forward_peer_tests {
         if !std::path::Path::new("/usr/bin/ssh").exists() {
             return;
         }
-        let dirs = FWD_TRUSTED_DIRS;
+        let dirs = &forward_dirs();
         // ssh directly below the client
         let ssh = proc(4100, CLIENT, "/usr/bin/ssh");
         assert!(forward_peer_ok(
@@ -3015,5 +3071,22 @@ mod forward_peer_tests {
         ];
         assert!(!forward_peer_ok(&via_other, CLIENT, dirs));
         assert!(!forward_peer_ok(&[], CLIENT, dirs));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_forward_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_of_the_user_is_never_a_trusted_ssh() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("ssh.exe");
+        std::fs::write(&f, b"MZ").unwrap();
+        let own = vec![d.path().to_string_lossy().into_owned()];
+        // right name, listed directory, but the user can replace it
+        assert!(!trusted_exe(&f, "ssh", &own));
+        // not in a trusted directory
+        assert!(!trusted_exe(&f, "ssh", &forward_dirs()));
     }
 }

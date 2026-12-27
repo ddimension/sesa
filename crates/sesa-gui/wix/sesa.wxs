@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Additions to the MSI template of the Tauri bundler (ADR 0040 point 10), pulled in through the component group
+  SesaPrograms (tauri.msi.conf.json). The template installs sesa-gui.exe into INSTALLDIR and creates the Start menu
+  shortcut with the AppUserModelID org.sesa.gui. This fragment adds the other programs, the PATH entry, the logon
+  task of sesad and the stop of running sesa processes.
+
+  TAURI_SESA_BIN: directory with sesa.exe, sesad.exe and LICENSE.txt (scripts/build-msi.ps1). The name starts with
+  TAURI because the bundler passes only such variables (plus TEMP, TMP, SYSTEMROOT) on to candle.
+  TAURI_SESA_REMOTE: "1" when TAURI_SESA_BIN\remote holds the static Linux sesa, sesad and SHA256SUMS that
+  `sesa remote add` copies to hosts (it looks in remote\linux-x86_64-musl next to sesa.exe), else "0".
+  Note: the bundler renders this file with handlebars, so it must not contain double curly braces.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="SesaCli" Guid="*" Win64="yes">
+        <File Id="SesaExe" Name="sesa.exe" Source="$(env.TAURI_SESA_BIN)\sesa.exe" KeyPath="yes" />
+        <Environment Id="SesaPath" Name="PATH" Value="[INSTALLDIR]" Part="last" Action="set" System="yes" Permanent="no" />
+      </Component>
+      <Component Id="SesaDaemon" Guid="*" Win64="yes">
+        <File Id="SesadExe" Name="sesad.exe" Source="$(env.TAURI_SESA_BIN)\sesad.exe" KeyPath="yes" />
+      </Component>
+      <!-- Helpers are sesa.exe under another name: sesa selects its role by the file stem. -->
+      <Component Id="SesaAskpass" Guid="*" Win64="yes">
+        <File Id="SesaAskpassExe" Name="sesa-askpass.exe" Source="$(env.TAURI_SESA_BIN)\sesa.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="SesaGitHelper" Guid="*" Win64="yes">
+        <File Id="SesaGitHelperExe" Name="git-credential-sesa.exe" Source="$(env.TAURI_SESA_BIN)\sesa.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="SesaDockerHelper" Guid="*" Win64="yes">
+        <File Id="SesaDockerHelperExe" Name="docker-credential-sesa.exe" Source="$(env.TAURI_SESA_BIN)\sesa.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="SesaLicense" Guid="*" Win64="yes">
+        <File Id="SesaLicenseTxt" Name="LICENSE.txt" Source="$(env.TAURI_SESA_BIN)\LICENSE.txt" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <?if $(env.TAURI_SESA_REMOTE) = "1" ?>
+    <DirectoryRef Id="INSTALLDIR">
+      <Directory Id="SesaRemoteDir" Name="remote">
+        <Directory Id="SesaRemoteMuslDir" Name="linux-x86_64-musl">
+          <Component Id="SesaRemoteCli" Guid="*" Win64="yes">
+            <File Id="SesaRemoteSesa" Name="sesa" Source="$(env.TAURI_SESA_BIN)\remote\sesa" KeyPath="yes" />
+          </Component>
+          <Component Id="SesaRemoteDaemon" Guid="*" Win64="yes">
+            <File Id="SesaRemoteSesad" Name="sesad" Source="$(env.TAURI_SESA_BIN)\remote\sesad" KeyPath="yes" />
+          </Component>
+          <Component Id="SesaRemoteSums" Guid="*" Win64="yes">
+            <File Id="SesaRemoteSha256" Name="SHA256SUMS" Source="$(env.TAURI_SESA_BIN)\remote\SHA256SUMS" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </DirectoryRef>
+    <?endif?>
+
+    <ComponentGroup Id="SesaPrograms">
+      <?if $(env.TAURI_SESA_REMOTE) = "1" ?>
+      <ComponentRef Id="SesaRemoteCli" />
+      <ComponentRef Id="SesaRemoteDaemon" />
+      <ComponentRef Id="SesaRemoteSums" />
+      <?endif?>
+      <ComponentRef Id="SesaCli" />
+      <ComponentRef Id="SesaDaemon" />
+      <ComponentRef Id="SesaAskpass" />
+      <ComponentRef Id="SesaGitHelper" />
+      <ComponentRef Id="SesaDockerHelper" />
+      <ComponentRef Id="SesaLicense" />
+    </ComponentGroup>
+
+    <!--
+      The programs always go to %ProgramFiles%\sesa, which users cannot write to: they are on the system PATH and
+      one of them holds the vault. The bundler template would take the folder from HKCU (writable by any process of
+      the user) or from the folder dialog; both are overridden here and the dialog is skipped.
+    -->
+    <SetProperty Id="INSTALLDIR" Value="[ProgramFiles64Folder]sesa\" After="CostInitialize" Sequence="execute" />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="5">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="5">NOT Installed</Publish>
+    </UI>
+
+    <!-- Running programs are ended by SesaStopProcesses; the Restart Manager would only ask or demand a reboot. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <!--
+      WixQuietExec64 runs a command line without a console window; a deferred action reads it from the property
+      with its own name. Failures are logged and ignored: none of these steps may leave a broken installation.
+    -->
+    <!-- Ends the programs of all users (upgrade, repair, uninstall); sesad locks its accounts by ending. -->
+    <CustomAction Id="SesaStopProcesses" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="SesaStopProcesses" Before="SesaStopProcesses" Sequence="execute"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM sesa-gui.exe /IM sesad.exe /IM sesa.exe /IM sesa-askpass.exe /IM git-credential-sesa.exe /IM docker-credential-sesa.exe" />
+
+    <!-- The logon task and the Run key are per user: run as the installing user, never as SYSTEM. -->
+    <CustomAction Id="SesaInstallAutostart" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <SetProperty Id="SesaInstallAutostart" Before="SesaInstallAutostart" Sequence="execute"
+                 Value="&quot;[INSTALLDIR]sesad.exe&quot; --install-autostart" />
+    <CustomAction Id="SesaRemoveAutostart" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <SetProperty Id="SesaRemoveAutostart" Before="SesaRemoveAutostart" Sequence="execute"
+                 Value="&quot;[INSTALLDIR]sesad.exe&quot; --remove-autostart" />
+    <CustomAction Id="SesaRemoveRunKey" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <SetProperty Id="SesaRemoveRunKey" Before="SesaRemoveRunKey" Sequence="execute"
+                 Value="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v sesa-gui /f" />
+
+    <InstallExecuteSequence>
+      <Custom Action="SesaStopProcesses" Before="RemoveFiles">Installed OR WIX_UPGRADE_DETECTED</Custom>
+      <!-- Not during a major upgrade: the new version keeps both entries. -->
+      <Custom Action="SesaRemoveAutostart" Before="SesaStopProcesses">(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SesaRemoveRunKey" Before="SesaRemoveAutostart">(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SesaInstallAutostart" After="InstallFiles">NOT (REMOVE = "ALL") AND NOT (UserSID = "S-1-5-18")</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

@@ -5,8 +5,6 @@
 //! (`data`), so the schema stays stable while the model evolves.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, RwLock};
 
@@ -244,10 +242,9 @@ fn item_column(g: &Grant) -> String {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         // Create the file with 0600 before SQLite does.
-        OpenOptions::new()
+        crate::os::private_options()
             .create(true)
             .append(true)
-            .mode(0o600)
             .open(path)?;
         Self::init(Connection::open(path)?)
     }

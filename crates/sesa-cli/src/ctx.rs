@@ -104,6 +104,17 @@ pub struct Ctx {
     pub hub: Option<String>,
 }
 
+/// The home directory: `HOME`, on Windows `USERPROFILE` (Git Bash sets `HOME` to a POSIX path).
+pub fn home_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// [`home_dir_from`] with the process environment.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(|k| std::env::var(k).ok())
+}
+
 impl Ctx {
     pub fn new(socket: Option<PathBuf>, config: Option<PathBuf>, json: bool) -> Res<Self> {
         let paths = sesa_client::resolve(socket, config, |k| std::env::var(k).ok())?;
@@ -208,7 +219,7 @@ impl Ctx {
         let det = project::detect_root(&RootInputs {
             explicit: env(project::ENV_PROJECT).map(PathBuf::from),
             own_cwd: std::env::current_dir().ok(),
-            home: env("HOME").map(PathBuf::from),
+            home: home_dir_from(env),
             ..Default::default()
         })
         .ok()?;

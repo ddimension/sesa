@@ -32,9 +32,38 @@ fn snippet_block() -> String {
 
 // ---------------------------------------------------------------- hook JSON
 
-/// True for a hook command that is ours (`<sesa> hook claude-code-pretooluse`).
-fn is_ours(command: &str) -> bool {
-    command.trim_end().ends_with(HOOK_ARGS)
+/// True for a hook that is ours: `<sesa> hook claude-code-pretooluse`, as a command string or
+/// (Windows) in the exec form with `args`.
+fn is_ours(hook: &Value) -> bool {
+    let Some(command) = hook.get("command").and_then(|c| c.as_str()) else {
+        return false;
+    };
+    if command.trim_end().ends_with(HOOK_ARGS) {
+        return true;
+    }
+    let args = hook.get("args").and_then(|a| a.as_array());
+    let file = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    matches!(file, "sesa" | "sesa.exe")
+        && args.is_some_and(|a| a.iter().filter_map(Value::as_str).eq(HOOK_ARGS.split(' ')))
+}
+
+/// The hook entry for `bin`. Windows uses the exec form (`args`): Claude Code then starts
+/// `sesa.exe` itself, whether it has Git Bash or only PowerShell, and no quoting applies.
+pub fn hook_entry(bin: &Path, windows: bool) -> Value {
+    if windows {
+        json!({"type": "command", "command": bin.to_string_lossy(), "args": HOOK_ARGS.split(' ').collect::<Vec<_>>()})
+    } else {
+        json!({"type": "command", "command": hook_command(bin)})
+    }
+}
+
+/// The tools the hook watches (Windows: Claude Code also has a PowerShell tool).
+fn hook_matcher() -> &'static str {
+    if cfg!(windows) {
+        "Bash|PowerShell"
+    } else {
+        "Bash"
+    }
 }
 
 /// The command string of the hook: the absolute path of the binary (single-quoted if needed).
@@ -55,7 +84,7 @@ fn bad(msg: &str) -> CliError {
 
 /// Adds (or updates the path of) our PreToolUse hook. Everything else stays. Returns whether
 /// the document changed.
-pub fn add_hook(doc: &mut Value, command: &str) -> Result<bool, CliError> {
+pub fn add_hook(doc: &mut Value, want: &Value) -> Result<bool, CliError> {
     let root = doc
         .as_object_mut()
         .ok_or_else(|| bad("the settings file is not a JSON object"))?;
@@ -69,7 +98,6 @@ pub fn add_hook(doc: &mut Value, command: &str) -> Result<bool, CliError> {
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
         .ok_or_else(|| bad("\"hooks.PreToolUse\" in the settings file is not an array"))?;
-    let want = json!({"type": "command", "command": command});
     let mut found = false;
     let mut changed = false;
     for group in pre.iter_mut() {
@@ -77,25 +105,21 @@ pub fn add_hook(doc: &mut Value, command: &str) -> Result<bool, CliError> {
             continue;
         };
         for h in list.iter_mut() {
-            let ours = h
-                .get("command")
-                .and_then(|c| c.as_str())
-                .is_some_and(is_ours);
-            if !ours {
+            if !is_ours(h) {
                 continue;
             }
             if found {
                 continue;
             }
             found = true;
-            if *h != want {
+            if h != want {
                 *h = want.clone();
                 changed = true;
             }
         }
     }
     if !found {
-        pre.push(json!({"matcher": "Bash", "hooks": [want]}));
+        pre.push(json!({"matcher": hook_matcher(), "hooks": [want]}));
         changed = true;
     }
     Ok(changed)
@@ -123,11 +147,7 @@ pub fn remove_hook(doc: &mut Value) -> Result<bool, CliError> {
     for group in pre.iter_mut() {
         if let Some(list) = group.get_mut("hooks").and_then(|h| h.as_array_mut()) {
             let before = list.len();
-            list.retain(|h| {
-                !h.get("command")
-                    .and_then(|c| c.as_str())
-                    .is_some_and(is_ours)
-            });
+            list.retain(|h| !is_ours(h));
             if list.len() != before {
                 changed = true;
                 if list.is_empty() {
@@ -258,7 +278,7 @@ fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Re
     let changed = if remove {
         remove_hook(&mut doc)?
     } else {
-        add_hook(&mut doc, &hook_command(bin))?
+        add_hook(&mut doc, &hook_entry(bin, cfg!(windows)))?
     };
     let new = if changed {
         render_settings(&doc)
@@ -299,13 +319,21 @@ fn plan_snippet(path: PathBuf, roots: Vec<PathBuf>, remove: bool) -> Res<Plan> {
 /// the source file (created 0600 first). Returns the path of the backup of this run.
 fn write_backup(path: &Path, old: &str) -> std::io::Result<PathBuf> {
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    #[cfg(unix)]
     let mode = std::fs::metadata(path)
         .ok()
         .map(|m| m.permissions().mode() & 0o7777);
+    // Windows: the backup gets an owner-only DACL
+    #[cfg(windows)]
+    let write_new = |target: &Path| -> std::io::Result<()> {
+        sesa_platform::fs::create_private_file(target)?.write_all(old.as_bytes())
+    };
+    #[cfg(unix)]
     let write_new = |target: &Path| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -383,28 +411,42 @@ fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u
 }
 
 fn home() -> Res<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    crate::ctx::home_dir()
         .filter(|p| p.is_absolute())
-        .ok_or_else(|| CliError::err("HOME is not set"))
+        .ok_or_else(|| {
+            CliError::err(if cfg!(windows) {
+                "USERPROFILE is not set"
+            } else {
+                "HOME is not set"
+            })
+        })
 }
 
 /// The `PATH` directory whose `sesa` is this very binary (same file after resolving links), if
 /// any. Another `sesa` earlier or later on `PATH` does not count: the hook would run it.
 fn sesa_on_path(exe: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let me = std::fs::canonicalize(exe).ok()?;
+    let me = sesa_platform::fs::canonicalize(exe).ok()?;
     let path = std::env::var_os("PATH")?;
     for d in std::env::split_paths(&path) {
-        let cand = d.join("sesa");
-        let runnable = std::fs::metadata(&cand)
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        if runnable {
+        let cand = d.join(if cfg!(windows) { "sesa.exe" } else { "sesa" });
+        if std::fs::metadata(&cand).is_ok_and(|m| is_runnable(&m)) {
             // the first `sesa` on PATH is the one that runs
-            return (std::fs::canonicalize(&cand).ok()? == me).then_some(d);
+            return (sesa_platform::fs::canonicalize(&cand).ok()? == me).then_some(d);
         }
     }
     None
+}
+
+fn is_runnable(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    {
+        m.is_file()
+    }
 }
 
 /// The binary named in the hook. A project-level `.claude/settings.json` is usually committed,
@@ -506,6 +548,25 @@ mod tests {
 
     const CMD: &str = "/usr/bin/sesa hook claude-code-pretooluse";
 
+    fn want(command: &str) -> Value {
+        json!({"type": "command", "command": command})
+    }
+
+    #[test]
+    fn windows_hooks_use_the_exec_form_and_are_recognized() {
+        let e = hook_entry(Path::new(r"C:\Program Files\sesa\sesa.exe"), true);
+        assert_eq!(e["args"], json!(["hook", "claude-code-pretooluse"]));
+        assert!(is_ours(&e));
+        assert!(!is_ours(
+            &json!({"command": "other.exe", "args": ["hook", "claude-code-pretooluse"]})
+        ));
+        let mut d = json!({});
+        assert!(add_hook(&mut d, &e).unwrap());
+        assert!(!add_hook(&mut d, &e).unwrap());
+        assert!(remove_hook(&mut d).unwrap());
+        assert_eq!(d, json!({}));
+    }
+
     #[test]
     fn project_hook_prefers_path_relative_command() {
         let exe = || Ok(PathBuf::from("/home/u/bin/sesa"));
@@ -526,9 +587,10 @@ mod tests {
             hook_command(Path::new("sesa")),
             "sesa hook claude-code-pretooluse"
         );
-        assert!(is_ours("sesa hook claude-code-pretooluse"));
+        assert!(is_ours(&want("sesa hook claude-code-pretooluse")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn backups_keep_the_first_and_replace_the_latest_without_following_links() {
         use std::os::unix::fs::PermissionsExt;
@@ -565,6 +627,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "x");
     }
 
+    #[cfg(unix)]
     #[test]
     fn sesa_on_path_requires_the_same_file() {
         let t = tempfile::tempdir().unwrap();
@@ -604,6 +667,7 @@ mod tests {
         assert_eq!(with(&[&other]), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn apply_refuses_a_symlink_that_leaves_the_project() {
         let t = tempfile::tempdir().unwrap();
@@ -620,6 +684,7 @@ mod tests {
         assert!(!t.path().join("p/AGENTS.md.bak").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn apply_keeps_a_symlinked_instruction_file() {
         let t = tempfile::tempdir().unwrap();
@@ -644,13 +709,13 @@ mod tests {
     #[test]
     fn add_to_empty_file_and_idempotent() {
         let mut d = doc("");
-        assert!(add_hook(&mut d, CMD).unwrap());
+        assert!(add_hook(&mut d, &want(CMD)).unwrap());
         assert_eq!(
             d,
-            json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": CMD}]}]}})
+            json!({"hooks": {"PreToolUse": [{"matcher": hook_matcher(), "hooks": [{"type": "command", "command": CMD}]}]}})
         );
         let once = d.clone();
-        assert!(!add_hook(&mut d, CMD).unwrap());
+        assert!(!add_hook(&mut d, &want(CMD)).unwrap());
         assert_eq!(d, once);
     }
 
@@ -663,7 +728,7 @@ mod tests {
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other-check"}]}]
           }}"#);
         let before = d.clone();
-        assert!(add_hook(&mut d, CMD).unwrap());
+        assert!(add_hook(&mut d, &want(CMD)).unwrap());
         assert_eq!(d["model"], "x");
         assert_eq!(d["permissions"], before["permissions"]);
         assert_eq!(d["hooks"]["PostToolUse"], before["hooks"]["PostToolUse"]);
@@ -680,8 +745,8 @@ mod tests {
     #[test]
     fn updates_the_binary_path() {
         let mut d = doc("");
-        add_hook(&mut d, "/old/sesa hook claude-code-pretooluse").unwrap();
-        assert!(add_hook(&mut d, CMD).unwrap());
+        add_hook(&mut d, &want("/old/sesa hook claude-code-pretooluse")).unwrap();
+        assert!(add_hook(&mut d, &want(CMD)).unwrap());
         let list = d["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["hooks"][0]["command"], CMD);
@@ -690,7 +755,7 @@ mod tests {
     #[test]
     fn remove_cleans_up_only_what_it_added() {
         let mut d = doc("");
-        add_hook(&mut d, CMD).unwrap();
+        add_hook(&mut d, &want(CMD)).unwrap();
         assert!(remove_hook(&mut d).unwrap());
         assert_eq!(d, json!({}));
         assert!(!remove_hook(&mut d).unwrap());
@@ -716,9 +781,9 @@ mod tests {
         assert!(parse_settings("{ not json").is_err());
         assert!(parse_settings("[1,2]").is_err());
         let mut d = doc(r#"{"hooks": []}"#);
-        assert!(add_hook(&mut d, CMD).is_err());
+        assert!(add_hook(&mut d, &want(CMD)).is_err());
         let mut d = doc(r#"{"hooks": {"PreToolUse": {}}}"#);
-        assert!(add_hook(&mut d, CMD).is_err());
+        assert!(add_hook(&mut d, &want(CMD)).is_err());
     }
 
     #[test]
@@ -728,8 +793,10 @@ mod tests {
             hook_command(Path::new("/home/a b/sesa")),
             "'/home/a b/sesa' hook claude-code-pretooluse"
         );
-        assert!(is_ours("'/home/a b/sesa' hook claude-code-pretooluse"));
-        assert!(!is_ours("other hook"));
+        assert!(is_ours(&want(
+            "'/home/a b/sesa' hook claude-code-pretooluse"
+        )));
+        assert!(!is_ours(&want("other hook")));
     }
 
     #[test]

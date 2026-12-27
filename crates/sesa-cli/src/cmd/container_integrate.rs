@@ -59,6 +59,7 @@ fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Pl
     let bin = sesa_bin.map(Path::to_path_buf).or_else(|| {
         super::remote::probe::source_candidates(None)
             .into_iter()
+            .filter(|d| super::remote::probe::check_source_dir(d).is_ok())
             .map(|d| d.join("sesa"))
             .find(|f| f.is_file())
     });

@@ -10,6 +10,13 @@
 //! (lower/upper), percent-encoding and the JSON string form. Encodings whose stable core is
 //! shorter than [`MIN_ENC_LEN`] are skipped. This is a guard against accidental leakage, not a
 //! boundary: reversed, split, re-encoded or partially printed values are not caught.
+//!
+//! Terminal escape sequences (CSI, OSC and the other `ESC` forms) between the characters of a
+//! value do not hide it: the values are also matched against the stream without its complete
+//! sequences, and a match replaces the visible characters together with the sequences inside it.
+//! For pseudo console output (ConPTY renders its screen instead of passing bytes through),
+//! [`Masker::screen_output`] additionally ignores line breaks and reads "cursor forward" as
+//! blanks. A redraw that reorders or omits characters cannot be matched.
 
 /// Replacement for every masked value.
 pub const MARKER: &str = "<concealed by sesa>";
@@ -196,6 +203,163 @@ pub fn card_number_forms(v: &str) -> Vec<String> {
     out
 }
 
+/// Spellings of a value with line breaks as programs and terminals print it: LF, CRLF (Windows
+/// tools, the `ONLCR` mode of a pseudo terminal) and without the breaks (the screen view of
+/// pseudo console output drops them). Empty for a single line.
+fn line_ending_forms(v: &str) -> Vec<String> {
+    if !v.contains('\n') {
+        return Vec::new();
+    }
+    let lf = v.replace("\r\n", "\n");
+    let mut out = vec![lf.replace('\n', "\r\n"), lf.replace('\n', ""), lf];
+    out.retain(|o| o != v);
+    out
+}
+
+/// Longest CSI sequence, and longest string sequence (OSC, DCS, ...), that is skipped; anything
+/// longer is treated as ordinary bytes.
+const MAX_CSI_LEN: usize = 64;
+const MAX_STRING_LEN: usize = 4096;
+/// Most bytes held back beyond the longest pattern while a value may still be completed across
+/// escape sequences.
+const MAX_HELD_EXTRA: usize = 16 * 1024;
+
+/// What starts at an `ESC`.
+enum Escape {
+    /// A complete sequence of this length.
+    Complete(usize),
+    /// The buffer ends inside the sequence.
+    Partial,
+    /// Not an escape sequence.
+    Not,
+}
+
+/// Classifies the bytes at `b` (`b[0]` is `ESC`).
+fn escape_at(b: &[u8]) -> Escape {
+    let Some(&kind) = b.get(1) else {
+        return Escape::Partial;
+    };
+    match kind {
+        b'[' => {
+            for (i, &c) in b.iter().enumerate().take(MAX_CSI_LEN).skip(2) {
+                match c {
+                    0x20..=0x3f => {}
+                    0x40..=0x7e => return Escape::Complete(i + 1),
+                    _ => return Escape::Not,
+                }
+            }
+            if b.len() < MAX_CSI_LEN {
+                Escape::Partial
+            } else {
+                Escape::Not
+            }
+        }
+        b']' | b'P' | b'X' | b'^' | b'_' => {
+            for (i, &c) in b.iter().enumerate().take(MAX_STRING_LEN).skip(2) {
+                match c {
+                    0x07 if kind == b']' => return Escape::Complete(i + 1),
+                    0x1b => {
+                        return match b.get(i + 1) {
+                            Some(b'\\') => Escape::Complete(i + 2),
+                            Some(_) => Escape::Not,
+                            None => Escape::Partial,
+                        };
+                    }
+                    b'\r' | b'\n' => return Escape::Not,
+                    _ => {}
+                }
+            }
+            if b.len() < MAX_STRING_LEN {
+                Escape::Partial
+            } else {
+                Escape::Not
+            }
+        }
+        0x20..=0x2f => {
+            for (i, &c) in b.iter().enumerate().take(8).skip(2) {
+                match c {
+                    0x20..=0x2f => {}
+                    0x30..=0x7e => return Escape::Complete(i + 1),
+                    _ => return Escape::Not,
+                }
+            }
+            if b.len() < 8 {
+                Escape::Partial
+            } else {
+                Escape::Not
+            }
+        }
+        0x30..=0x7e => Escape::Complete(2),
+        _ => Escape::Not,
+    }
+}
+
+/// Number of cells a "cursor forward" sequence (`ESC [ n C`) moves.
+fn cursor_forward(seq: &[u8]) -> Option<usize> {
+    let n = seq.strip_prefix(b"\x1b[")?.strip_suffix(b"C")?;
+    let n = if n.is_empty() {
+        1
+    } else {
+        std::str::from_utf8(n).ok()?.parse::<usize>().ok()?
+    };
+    Some(n.clamp(1, 512))
+}
+
+/// The visible bytes of a buffer, each with the raw range it came from.
+#[derive(Default)]
+struct View {
+    text: Vec<u8>,
+    range: Vec<(usize, usize)>,
+}
+
+impl View {
+    /// `buf` without complete escape sequences (and an unfinished one at its end); `screen`
+    /// also drops line breaks and turns "cursor forward" into blanks.
+    fn new(buf: &[u8], screen: bool) -> Self {
+        let mut v = Self::default();
+        let mut i = 0;
+        while i < buf.len() {
+            match buf[i] {
+                0x1b => match escape_at(&buf[i..]) {
+                    Escape::Complete(n) => {
+                        if screen && let Some(cells) = cursor_forward(&buf[i..i + n]) {
+                            for _ in 0..cells {
+                                v.push(b' ', i, i + n);
+                            }
+                        }
+                        i += n;
+                        continue;
+                    }
+                    Escape::Partial => break,
+                    Escape::Not => v.push(0x1b, i, i + 1),
+                },
+                b'\r' | b'\n' if screen => {}
+                b => v.push(b, i, i + 1),
+            }
+            i += 1;
+        }
+        v
+    }
+
+    fn push(&mut self, b: u8, start: usize, end: usize) {
+        self.text.push(b);
+        self.range.push((start, end));
+    }
+}
+
+/// The filtered views of `buf` that differ from the raw bytes (none for plain text).
+fn views(buf: &[u8], screen: bool) -> Vec<View> {
+    let esc = buf.contains(&0x1b);
+    let mut v = Vec::new();
+    if esc {
+        v.push(View::new(buf, false));
+    }
+    if screen && (esc || buf.iter().any(|&b| b == b'\r' || b == b'\n')) {
+        v.push(View::new(buf, true));
+    }
+    v
+}
+
 pub struct Masker {
     /// Sorted, deduplicated patterns (for the prefix check).
     patterns: Vec<Vec<u8>>,
@@ -208,6 +372,8 @@ pub struct Masker {
     scratch: Vec<u8>,
     skipped_short: usize,
     fed: u64,
+    /// The input is the rendered screen of a pseudo console.
+    screen: bool,
 }
 
 impl Masker {
@@ -217,9 +383,14 @@ impl Masker {
         for v in values {
             let mut short = false;
             let forms = card_number_forms(v);
+            let lines: Vec<String> = [v, v.trim()]
+                .into_iter()
+                .flat_map(line_ending_forms)
+                .collect();
             for cand in [v, v.trim()]
                 .into_iter()
                 .chain(forms.iter().map(String::as_str))
+                .chain(lines.iter().map(String::as_str))
             {
                 if cand.is_empty() {
                     continue;
@@ -260,7 +431,16 @@ impl Masker {
             scratch: Vec::new(),
             skipped_short,
             fed: 0,
+            screen: false,
         }
+    }
+
+    /// For output of a pseudo console (ConPTY): values are also found across line breaks and
+    /// cursor-forward blanks that the renderer inserts.
+    #[must_use]
+    pub fn screen_output(mut self) -> Self {
+        self.screen = true;
+        self
     }
 
     /// Number of values that were too short to be masked.
@@ -276,6 +456,30 @@ impl Masker {
     /// Total number of input bytes passed to [`Masker::feed`] / [`Masker::feed_into`].
     pub fn fed_bytes(&self) -> u64 {
         self.fed
+    }
+
+    /// Merged match intervals `[start, end)` of the raw bytes and of the `views` of them.
+    fn all_intervals(&self, buf: &[u8], views: &[View]) -> Vec<(usize, usize)> {
+        let mut iv = self.intervals(buf);
+        if views.is_empty() {
+            return iv;
+        }
+        for v in views {
+            iv.extend(
+                self.intervals(&v.text)
+                    .into_iter()
+                    .map(|(s, e)| (v.range[s].0, v.range[e - 1].1)),
+            );
+        }
+        iv.sort_unstable();
+        let mut out: Vec<(usize, usize)> = Vec::with_capacity(iv.len());
+        for (s, e) in iv {
+            match out.last_mut() {
+                Some(l) if s <= l.1 => l.1 = l.1.max(e),
+                _ => out.push((s, e)),
+            }
+        }
+        out
     }
 
     /// Merged match intervals `[start, end)` in `buf` (overlapping or touching matches merged).
@@ -358,9 +562,17 @@ impl Masker {
             owned.extend_from_slice(chunk);
             &owned
         };
-        let iv = self.intervals(buf);
+        let views = views(buf, self.screen);
+        let iv = self.all_intervals(buf, &views);
         // Bytes at or after `upto` might still be the start of a match completed by later input.
         let mut upto = buf.len() - self.held_suffix(buf);
+        for v in &views {
+            let l = self.held_suffix(&v.text);
+            if l > 0 {
+                upto = upto.min(v.range[v.text.len() - l].0);
+            }
+        }
+        upto = upto.max(buf.len().saturating_sub(self.max_len + MAX_HELD_EXTRA));
         for &(s, e) in &iv {
             if s < upto && e > upto {
                 upto = s;
@@ -382,7 +594,7 @@ impl Masker {
     /// Like [`Masker::finish`], appending to `out`.
     pub fn finish_into(&mut self, out: &mut Vec<u8>) {
         let buf = std::mem::take(&mut self.carry);
-        let iv = self.intervals(&buf);
+        let iv = self.all_intervals(&buf, &views(&buf, self.screen));
         Self::render(&buf, buf.len(), &iv, out);
     }
 }
@@ -424,6 +636,104 @@ mod tests {
         }
         out.extend(m.finish());
         out
+    }
+
+    /// Output as a pseudo console renders it, fed with every possible split point.
+    fn conpty(screen: bool, secret: &str, input: &str) -> Vec<String> {
+        (0..=input.len())
+            .map(|cut| {
+                let mut m = Masker::new([secret]);
+                if screen {
+                    m = m.screen_output();
+                }
+                let (a, b) = input.as_bytes().split_at(cut);
+                String::from_utf8(run(&mut m, &[a, b])).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn multi_line_values_are_masked_with_any_line_ending() {
+        let pem = "-----BEGIN KEY-----\nAAAAbbbbCCCCdddd\nEEEEffffGGGGhhhh\n-----END KEY-----\n";
+        let crlf = pem.replace('\n', "\r\n");
+        let lf = pem;
+        for (value, output) in [(lf, crlf.as_str()), (crlf.as_str(), lf), (lf, lf)] {
+            for screen in [false, true] {
+                for out in conpty(screen, value, &format!("x {output}y")) {
+                    assert!(!out.contains("AAAA") && !out.contains("GGGG"), "{out:?}");
+                    assert!(out.starts_with("x "), "{out:?}");
+                }
+            }
+        }
+        // ConPTY wraps a long line: the breaks are not the value's own
+        let wrapped =
+            "-----BEGIN KEY-----\r\nAAAAbbbbCC\r\nCCdddd\r\nEEEEffffGGGGhhhh\r\n-----END KEY-----";
+        for out in conpty(true, pem, wrapped) {
+            assert!(!out.contains("AAAA") && !out.contains("GGGG"), "{out:?}");
+        }
+        // base64 of the CRLF form
+        let enc = String::from_utf8(b64(crlf.as_bytes(), STD)).unwrap();
+        for out in conpty(false, pem, &enc) {
+            assert!(out.contains(MARKER), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn escape_sequences_inside_a_value_do_not_hide_it() {
+        for seq in [
+            "\x1b[?25l",
+            "\x1b[1;5H",
+            "\x1b]0;title\x07",
+            "\x1b]8;;http://x\x1b\\",
+            "\x1b[m\x1b[?25h",
+            "\x1b7",
+            "\x1b(B",
+        ] {
+            for screen in [false, true] {
+                let input = format!("a \x1b[1mhunter2{seq}-secret\x1b[0m z");
+                for out in conpty(screen, "hunter2-secret", &input) {
+                    assert_eq!(out, format!("a \x1b[1m{MARKER}\x1b[0m z"), "{seq:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_output_matches_across_line_wrap_and_cursor_forward() {
+        for out in conpty(true, "hunter2-secret", "x hunter2\r\n-sec\x1b[2;1Hret y") {
+            assert_eq!(out, format!("x {MARKER} y"));
+        }
+        for out in conpty(
+            true,
+            "correct horse  battery",
+            "correct\x1b[Chorse\x1b[2Cbattery!",
+        ) {
+            assert_eq!(out, format!("{MARKER}!"));
+        }
+        // without `screen_output` a line break separates
+        for out in conpty(false, "hunter2-secret", "hunter2\n-secret") {
+            assert_eq!(out, "hunter2\n-secret");
+        }
+    }
+
+    #[test]
+    fn unrelated_and_malformed_escapes_pass_unchanged() {
+        for input in [
+            "plain \x1b[31mred\x1b[0m text\r\n",
+            "stray \x1b]never ends",
+            "lone \x1b",
+            "hunt\x1b[2Jing",
+        ] {
+            for screen in [false, true] {
+                for out in conpty(screen, "hunter2-secret", input) {
+                    assert_eq!(out, input);
+                }
+            }
+        }
+        // a value after an unterminated sequence is still found
+        for out in conpty(true, "hunter2-secret", "\x1b]hunter2-secret") {
+            assert_eq!(out, format!("\x1b]{MARKER}"));
+        }
     }
 
     #[test]

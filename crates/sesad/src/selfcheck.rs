@@ -33,6 +33,15 @@ pub(crate) fn inspect_peer(pid: u32) -> Result<(), String> {
     if pid == 0 {
         return Err("the peer pid is unknown".to_owned());
     }
+    #[cfg(windows)]
+    {
+        sesa_ipc::peer::ProcessInfo::read(pid)
+            .ok()
+            .and_then(|p| p.exe)
+            .map(|_| ())
+            .ok_or_else(|| format!("process {pid} cannot be inspected (elevated?)"))
+    }
+    #[cfg(not(windows))]
     for what in ["exe", "fd/0"] {
         match std::fs::metadata(format!("/proc/{pid}/{what}")) {
             Ok(_) => {}
@@ -41,6 +50,7 @@ pub(crate) fn inspect_peer(pid: u32) -> Result<(), String> {
             Err(e) => return Err(format!("/proc/{pid}/{what}: {e}")),
         }
     }
+    #[cfg(not(windows))]
     Ok(())
 }
 
@@ -48,7 +58,11 @@ impl Inner {
     pub(crate) async fn self_check(self: &Arc<Self>, conn: &Arc<Conn>) -> Response {
         let cfg = self.cfg();
         let pid = std::process::id();
-        let (exe, exe_deleted) = std::fs::read_link("/proc/self/exe")
+        #[cfg(windows)]
+        let link = std::env::current_exe();
+        #[cfg(not(windows))]
+        let link = std::fs::read_link("/proc/self/exe");
+        let (exe, exe_deleted) = link
             .ok()
             .map(|p| split_deleted(&p.to_string_lossy()))
             .map_or((None, false), |(p, d)| (Some(p), d));
@@ -83,6 +97,7 @@ impl Inner {
                 hub_targets,
                 hub_versions,
                 grant_problems: self.grant_problems().await,
+                hello_warning: self.hello_warning().await,
             }),
         }
     }

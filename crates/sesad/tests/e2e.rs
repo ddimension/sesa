@@ -34,6 +34,9 @@ fn audit_kinds(h: &H) -> Vec<AuditKind> {
     h.daemon.audit_tail(1000).iter().map(|e| e.kind).collect()
 }
 
+/// An absolute directory on this platform.
+const WORK: &str = if cfg!(windows) { r"C:\work" } else { "/work" };
+
 #[tokio::test]
 async fn t01_pairing() {
     let h = H::unlocked().await;
@@ -692,19 +695,23 @@ async fn t13_audit_has_no_secret_values() {
             "db leaks a secret value"
         );
     }
-    use std::os::unix::fs::PermissionsExt;
-    for f in ["audit.jsonl", "sesa.db", "approver.key"] {
-        let m = std::fs::metadata(h.daemon.state_dir().join(f))
+    // Unix only: file modes and socket files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for f in ["audit.jsonl", "sesa.db", "approver.key"] {
+            let m = std::fs::metadata(h.daemon.state_dir().join(f))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(m & 0o077, 0, "{f} must be private");
+        }
+        let m = std::fs::metadata(h.daemon.socket_path())
             .unwrap()
             .permissions()
             .mode();
-        assert_eq!(m & 0o077, 0, "{f} must be private");
+        assert_eq!(m & 0o077, 0);
     }
-    let m = std::fs::metadata(h.daemon.socket_path())
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(m & 0o077, 0);
 }
 
 async fn status(ap: &mut Client) -> Vec<String> {
@@ -844,13 +851,18 @@ async fn t15_stale_socket_and_double_start() {
         h.factory.clone(),
     );
     assert!(sesad::Daemon::start(opts).await.is_err());
-    // a stale socket file is replaced
-    let sock = h.dir.path().join("stale.sock");
-    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
-    assert!(sock.exists());
-    let cfg = Config::from_toml_str(BASE_CONFIG).unwrap();
-    let opts = sesad::DaemonOptions::new(cfg, h.dir.path().join("state3"), sock, h.factory.clone());
-    sesad::Daemon::start(opts).await.unwrap().shutdown().await;
+    // Unix only: file modes and socket files.
+    #[cfg(unix)]
+    {
+        // a stale socket file is replaced
+        let sock = h.dir.path().join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+        let cfg = Config::from_toml_str(BASE_CONFIG).unwrap();
+        let opts =
+            sesad::DaemonOptions::new(cfg, h.dir.path().join("state3"), sock, h.factory.clone());
+        sesad::Daemon::start(opts).await.unwrap().shutdown().await;
+    }
 }
 
 /// A pattern must cover the command it is approved for, and an ssh/scp string needs a pattern.
@@ -1040,7 +1052,7 @@ async fn t20_update_grant_attributes_and_mirror() {
             reason: Some("new reason SECRETWORD".into()),
             output_mode: Some(sesa_core::model::OutputMode::ExitCodeOnly),
             command_pattern: Some(Some("psql *".into())),
-            cwd_prefix: Some(Some("/work".into())),
+            cwd_prefix: Some(Some(WORK.into())),
             container: None,
             host: None,
             confirm_each_use: Some(false),
@@ -1062,7 +1074,7 @@ async fn t20_update_grant_attributes_and_mirror() {
     assert_eq!(grant.command_pattern.as_deref(), Some("psql *"));
     assert_eq!(
         grant.bindings.cwd_prefix.as_deref(),
-        Some(std::path::Path::new("/work"))
+        Some(std::path::Path::new(WORK))
     );
     assert_eq!(h.daemon.store().grant(id).unwrap().unwrap(), *grant);
     events

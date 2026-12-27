@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{
     ApproverConfig, AuthMethod, AutoGrant, CliPresence, Config, CredentialHelpersConfig,
-    HelperList, HelperStore, HubApprover, HubConfig, HubGateway, HubNotify, LimitsConfig,
-    LockConfig, McpConfig, Paths, QuickUnlockConfig, RelayConfig, SendConfig, SshAgentConfig,
-    SshExecConfig, SshExpose, SshForwardConfig, VaultApiConfig,
+    ExecConfig, HelperList, HelperStore, HubApprover, HubConfig, HubGateway, HubNotify,
+    LimitsConfig, LinkMode, LockConfig, McpConfig, Paths, QuickUnlockConfig, RelayConfig,
+    SendConfig, SshAgentConfig, SshExecConfig, SshExpose, SshForwardConfig, VaultApiConfig,
 };
 use crate::duration::{format_secs, parse_secs};
 use crate::ids::{AccountId, InstanceId};
@@ -52,6 +52,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "approver.methods",
     "approver.gui_path",
     "approver.gui_allow_ld_env",
+    "approver.hello_confirm",
     "mcp.max_exec_timeout",
     "quick_unlock.enabled",
     "quick_unlock.method",
@@ -73,6 +74,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_exec.refuse_in_run",
     "ssh_exec.inventory_account",
     "ssh_exec.forward_agent_hosts",
+    "exec.shell",
     "vault_api.enabled",
     "vault_api.socket",
     "vault_api.tcp",
@@ -108,6 +110,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "hub.approver_socket",
     "hub.notify",
     "ssh_forward.ssh_clients",
+    "ssh_forward.link",
     "device_login_timeout",
     "inbox.account",
     "inbox.auto_grant",
@@ -182,6 +185,8 @@ pub struct GuardedSettings {
     pub ssh_agent: SshAgentConfig,
     /// `[ssh_exec]` (ADR 0038); snapshots written before it existed hold the defaults.
     pub ssh_exec: SshExecConfig,
+    /// `[exec]`; snapshots written before it existed hold the defaults.
+    pub exec: ExecConfig,
     pub vault_api: VaultApiConfig,
     /// `[oidc]` (ADR 0029).
     pub oidc: OidcConfig,
@@ -224,6 +229,7 @@ impl GuardedSettings {
             send: c.send.clone(),
             ssh_agent: c.ssh_agent.clone(),
             ssh_exec: c.ssh_exec.clone(),
+            exec: c.exec.clone(),
             vault_api: c.vault_api.clone(),
             oidc: c.oidc.clone(),
             credential_helpers: c.credential_helpers.clone(),
@@ -733,6 +739,16 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         show_bool,
     );
 
+    hold(
+        out,
+        "approver.hello_confirm",
+        &a.approver.hello_confirm,
+        &mut ap.hello_confirm,
+        // lower is weaker: true > "auto" > false
+        |acc, req| req < acc,
+        |v| v.as_str().to_owned(),
+    );
+
     // quick unlock
     let q = &mut c.quick_unlock;
     hold(
@@ -1006,6 +1022,17 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |v| show_list(v),
     );
 
+    // the shell receives the secrets of a run: another program path is held (the named shells
+    // are resolved from administrator-owned locations only)
+    hold(
+        out,
+        "exec.shell",
+        &a.exec.shell,
+        &mut c.exec.shell,
+        |a, r| a != r && ExecConfig::is_shell_path(r),
+        |v| v.clone(),
+    );
+
     // vault api: enabling it, adding a TCP listener or a longer token lifetime is weaker
     let va = &mut c.vault_api;
     hold(
@@ -1273,6 +1300,18 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |a, r| cmp_loses(a, r),
         |v| show_list(v),
     );
+    // stdio links are held by the daemon: a remote host reaches it without an open session
+    hold(
+        out,
+        "ssh_forward.link",
+        &a.ssh_forward.link,
+        &mut c.ssh_forward.link,
+        |a, r| *a == LinkMode::Forward && *r == LinkMode::Stdio,
+        |v| match v {
+            LinkMode::Forward => "forward".to_owned(),
+            LinkMode::Stdio => "stdio".to_owned(),
+        },
+    );
 
     hold(
         out,
@@ -1455,7 +1494,7 @@ mod tests {
     use super::*;
 
     fn cfg(s: &str) -> Config {
-        Config::from_toml_str(s).unwrap()
+        Config::from_toml_str(&crate::host_toml(s)).unwrap()
     }
 
     fn keys(w: &[Weakening]) -> Vec<&str> {
@@ -1667,6 +1706,36 @@ mod tests {
         let (e, w) = guard(&a, &new);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(e, new);
+    }
+
+    #[test]
+    fn hello_confirm_stricter_applies_and_weaker_is_held() {
+        use crate::config::HelloConfirm;
+        let set = |v: &str| format!("[approver]\nhello_confirm = {v}\n");
+        let value = |v: &str| cfg(&set(v)).approver.hello_confirm;
+        assert_eq!(cfg("").approver.hello_confirm, HelloConfirm::Auto);
+        // booleans stay valid, and their names as strings
+        assert_eq!(value("true"), HelloConfirm::On);
+        assert_eq!(value("\"true\""), HelloConfirm::On);
+        assert_eq!(value("\"auto\""), HelloConfirm::Auto);
+        assert_eq!(value("false"), HelloConfirm::Off);
+        assert!(Config::from_toml_str(&set("\"yes\"")).is_err());
+
+        let (e, w) = guard(&GuardedSettings::default(), &cfg(&set("true")));
+        assert!(w.is_empty() && e.approver.hello_confirm == HelloConfirm::On);
+        for (from, to) in [
+            ("true", "\"auto\""),
+            ("true", "false"),
+            ("\"auto\"", "false"),
+        ] {
+            let (e, w) = guard(&acc(&set(from)), &cfg(&set(to)));
+            assert_eq!(keys(&w), ["approver.hello_confirm"], "{from} -> {to}");
+            assert_eq!(e.approver.hello_confirm, value(from), "held");
+        }
+        // the accepted snapshot keeps the value
+        let a = acc(&set("\"auto\""));
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<GuardedSettings>(&json).unwrap(), a);
     }
 
     #[test]

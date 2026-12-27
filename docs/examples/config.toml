@@ -99,6 +99,9 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # cli_session_idle = "5m"       # ends the session after this long without a request, 30s..8h
 # methods = ["pin", "password", "polkit", "fprint"]   # order offered, restricted to what is available
 # gui_path = "/home/me/bin/sesa-gui"   # default: sesa-gui next to sesad
+# hello_confirm = "auto"        # Windows only: "auto" | true | false. An allowing decision needs a Windows Hello
+                                # check by sesad: auto = when Hello is set up, true = always (fail closed),
+                                # false = never (approvals unprotected). Guarded: lowering it (ADR 0040 point 12).
 # gui_allow_ld_env = false      # accept the GUI although LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH was set
 
 # ssh-agent (ADR 0012): sesad serves the OpenSSH agent protocol on a second socket
@@ -107,6 +110,9 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # the socket) must start with a signed relay hello (ADR 0016).
 # [ssh_forward]
 # ssh_clients = ["ssh"]
+# How sesad reaches hubs and `sesa remote` hosts: "forward" (ssh -L/-R, default) or "stdio"
+# (`sesa link-stdio` over ssh; always used on Windows, ADR 0040). Guarded: forward -> stdio.
+# link = "forward"
 
 # [ssh_agent]
 # enabled = false
@@ -132,6 +138,10 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 #                               # approved on its own anyway. To restrict forwarding, list the hosts here. The list
 #                               # matches the host name the client announces: it guards against mistakes, it is not
 #                               # a boundary against a hostile client. Emptying or widening the list is guarded
+
+# [exec]                      # Windows only (Linux always uses `sh -c`): the shell of the command strings of
+# shell = "auto"              # run_with_secrets: "auto" (Git Bash, else PowerShell 7, else cmd), "bash", "pwsh",
+#                             # "powershell", "cmd" or an absolute path (guarded: used after you confirm it)
 
 # device_login_timeout_secs = 300   # how long "login with device" waits for the approval
 

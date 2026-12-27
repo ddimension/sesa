@@ -16,6 +16,7 @@ use sesa_render::{RenderSpec, Rendered};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::masker::Masker;
+use crate::shell::{self, Shell, ShellKind};
 use crate::{AccessOutcome, AccessParams, Client, ENV_AGENT, ENV_TOKEN, ENV_TOKEN_FILE};
 
 /// Environment variable set to `1` in the environment of every command started by `sesa run`
@@ -133,6 +134,9 @@ pub struct ExecSpec {
     /// More variables to remove from the child environment (the variable that holds the OIDC
     /// token of a CI job, `--oidc-token-env`).
     pub env_remove_extra: Vec<String>,
+    /// The shell of [`ExecCommand::Shell`] (see [`crate::shell::from_config`]); `None`: the
+    /// platform default.
+    pub shell: Option<Result<Shell, String>>,
     /// Kill the command (process group) after this long.
     pub timeout: Option<Duration>,
     /// `true`: collect masked output into the result (MCP). `false`: stream it to this
@@ -182,6 +186,7 @@ impl ExecSpec {
             cwd: None,
             env_clear_tokens: true,
             env_remove_extra: Vec::new(),
+            shell: None,
             timeout: None,
             capture: false,
             mask: true,
@@ -209,6 +214,14 @@ impl ExecSpec {
 }
 
 impl ExecSpec {
+    /// The shell that runs a command string.
+    fn shell(&self) -> Result<Shell, ExecError> {
+        self.shell
+            .clone()
+            .unwrap_or_else(shell::default_shell)
+            .map_err(ExecError::Usage)
+    }
+
     /// Capture-only run: no secret is injected; the command's output is stored as new secrets
     /// (add them to `capture_secrets`). Needs a human approval of the command.
     pub fn capture_only(reason: String, command: ExecCommand) -> Self {
@@ -387,6 +400,9 @@ fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
     if !spec.allow_argv_secret && sshpass_password_argument(&spec.command) {
         return Err(ExecError::Usage(SSHPASS_MSG.to_owned()));
     }
+    if spec.ssh.is_none() && matches!(spec.command, ExecCommand::Shell(_)) {
+        spec.shell()?;
+    }
     if spec.pty {
         if spec.capture {
             return Err(ExecError::Usage(
@@ -521,8 +537,8 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             }
             let mut rendered: Option<Rendered> = None;
             if !spec.render.is_empty() {
-                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-                    sesa_render::sweep_stale(std::path::Path::new(&dir), Duration::from_secs(3600));
+                if let Some(dir) = render_runtime_dir() {
+                    sesa_render::sweep_stale(&dir, Duration::from_secs(3600));
                 }
                 let plain: Vec<(String, String)> = inj
                     .env_values
@@ -594,7 +610,8 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
                 }
             }
             if spec.ssh.is_none() {
-                spec.command = substitute_command(&spec.command, &placeholders);
+                spec.command =
+                    substitute_command(&spec.command, &placeholders, spec.shell().ok().as_ref());
             }
             let mut su_cleanup_failed = None;
             let res = if let Some((env, files)) = su_job {
@@ -639,6 +656,18 @@ pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecRes
             o.warnings = warnings;
             Ok(ExecResult::Ran(Box::new(o)))
         }
+    }
+}
+
+/// Where rendered files of earlier (crashed) runs may still lie.
+fn render_runtime_dir() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    }
+    #[cfg(windows)]
+    {
+        sesa_platform::dirs::standard_dirs().map(|d| d.temp_dir)
     }
 }
 
@@ -787,6 +816,18 @@ impl Injection {
         })
     }
 
+    /// Windows: Git Bash (MSYS) rewrites values that start with `/` when it starts a native
+    /// program, which would corrupt a secret and defeat the masking. Exclude the injected names.
+    fn msys_env(&self) -> Option<(&'static str, String)> {
+        if !cfg!(windows) || self.stdin.is_some() {
+            return None;
+        }
+        shell::msys_env_exclusion(
+            std::env::var("MSYS2_ENV_CONV_EXCL").ok(),
+            self.env_values.iter().map(|(k, _)| k.as_str()),
+        )
+    }
+
     /// Values to mask: environment values plus the extra patterns.
     fn mask_values(&self) -> impl Iterator<Item = &str> {
         self.env_values
@@ -805,7 +846,12 @@ impl Injection {
         for (n, p) in self.files.placeholders() {
             cmd.env(n, p);
         }
+        if let Some((k, v)) = self.msys_env() {
+            cmd.env(k, v);
+        }
+        #[cfg(unix)]
         let fds = self.files.inherit_fds();
+        #[cfg(unix)]
         if !fds.is_empty() {
             // SAFETY: the closure only calls fcntl, which is async-signal-safe.
             #[allow(unsafe_code)]
@@ -907,7 +953,11 @@ pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<Exec
 
 /// Replaces `{{file:NAME}}` by the path of the delivered or rendered file (shell-quoted in a
 /// shell command string, verbatim in argv: no shell expansion).
-fn substitute_command(c: &ExecCommand, files: &[(String, PathBuf)]) -> ExecCommand {
+fn substitute_command(
+    c: &ExecCommand,
+    files: &[(String, PathBuf)],
+    shell: Option<&Shell>,
+) -> ExecCommand {
     match c {
         ExecCommand::Argv(a) => ExecCommand::Argv(
             a.iter()
@@ -921,19 +971,21 @@ fn substitute_command(c: &ExecCommand, files: &[(String, PathBuf)]) -> ExecComma
                 .collect(),
         ),
         ExecCommand::Shell(s) => {
+            let Some(shell) = shell else {
+                return c.clone(); // `make_command` reports the unusable shell
+            };
             let mut out = s.clone();
             for (name, path) in files {
-                out = out.replace(
-                    &format!("{{{{file:{name}}}}}"),
-                    &shell_quote(&path.to_string_lossy()),
-                );
+                let path = path.to_string_lossy();
+                let quoted = shell.quote_path(&path);
+                out = out.replace(&format!("{{{{file:{name}}}}}"), &quoted);
             }
             ExecCommand::Shell(out)
         }
     }
 }
 
-fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
+fn make_command(spec: &ExecSpec) -> Result<(tokio::process::Command, String), ExecError> {
     let (mut cmd, name) = match &spec.command {
         ExecCommand::Argv(a) => {
             let mut c = tokio::process::Command::new(&a[0]);
@@ -941,16 +993,15 @@ fn make_command(spec: &ExecSpec) -> (tokio::process::Command, String) {
             (c, a[0].clone())
         }
         ExecCommand::Shell(s) => {
-            let mut c = tokio::process::Command::new("sh");
-            c.arg("-c").arg(s);
-            (c, "sh".to_owned())
+            let shell = spec.shell()?;
+            (shell.command(s), shell.name())
         }
     };
     if let Some(d) = &spec.cwd {
         cmd.current_dir(d);
     }
     apply_spawn_env(&mut cmd, spec);
-    (cmd, name)
+    Ok((cmd, name))
 }
 
 /// The environment every child of a run gets: the nesting guard, the askpass variables and the
@@ -1007,12 +1058,9 @@ async fn execute(
     if spec.pty {
         return execute_pty(spec, grant_id, inj, mode, unmasked_short, sigs).await;
     }
-    let (mut cmd, name) = make_command(spec);
+    let (mut cmd, name) = make_command(spec)?;
     inj.apply(&mut cmd);
     cmd.kill_on_drop(spec.capture || spec.timeout.is_some());
-    if spec.capture || spec.timeout.is_some() {
-        cmd.process_group(0);
-    }
     // Output only reaches the caller in masked mode; otherwise it is drained and dropped.
     let show = mode == OutputMode::Masked;
     let inherit_out = !spec.capture && show && !spec.mask;
@@ -1028,10 +1076,12 @@ async fn execute(
     } else {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
-    let mut child = cmd.spawn().map_err(|source| ExecError::Spawn {
-        program: name,
-        source,
-    })?;
+    let new_group = spec.capture || spec.timeout.is_some();
+    let (mut child, _group) =
+        crate::sys::spawn(&mut cmd, new_group).map_err(|source| ExecError::Spawn {
+            program: name,
+            source,
+        })?;
     if let (Some(payload), Some(mut si)) = (inj.stdin.as_ref(), child.stdin.take()) {
         // The bootstrap is small; a broken pipe (ssh failed early) is reported by its exit code.
         let data = payload.to_vec();
@@ -1135,15 +1185,16 @@ async fn execute_su(
     if let Some(n) = sigs.pending() {
         return Ok(interrupted_outcome(grant_id, mode, n));
     }
-    let (mut cmd, name) = make_command(spec);
-    cmd.kill_on_drop(true).process_group(0);
+    let (mut cmd, name) = make_command(spec)?;
+    cmd.kill_on_drop(true);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|source| ExecError::Spawn {
-        program: name,
-        source,
-    })?;
+    let (mut child, _group) =
+        crate::sys::spawn(&mut cmd, true).map_err(|source| ExecError::Spawn {
+            program: name,
+            source,
+        })?;
     let pid = child.id();
     let show = mode == OutputMode::Masked;
     let cap = if spec.capture && show {
@@ -1244,14 +1295,15 @@ async fn execute_capturing(
     if let Some(n) = sigs.pending() {
         return Ok(interrupted_outcome(grant_id, mode, n));
     }
-    let (mut cmd, name) = make_command(spec);
+    let (mut cmd, name) = make_command(spec)?;
     inj.apply(&mut cmd);
-    cmd.kill_on_drop(true).process_group(0).stdin(Stdio::null());
+    cmd.kill_on_drop(true).stdin(Stdio::null());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|source| ExecError::Spawn {
-        program: name,
-        source,
-    })?;
+    let (mut child, _group) =
+        crate::sys::spawn(&mut cmd, true).map_err(|source| ExecError::Spawn {
+            program: name,
+            source,
+        })?;
     let read_all = |r: Option<Box<dyn AsyncRead + Unpin + Send>>, cap: usize| {
         tokio::spawn(async move {
             let mut kept = Vec::new();
@@ -1415,9 +1467,14 @@ async fn execute_pty(
     sigs: &mut Signals,
 ) -> Result<ExecOutcome, ExecError> {
     use std::sync::{Arc, Mutex};
+    let mut quote_args = false;
     let argv = match &spec.command {
         ExecCommand::Argv(a) => a.clone(),
-        ExecCommand::Shell(s) => vec!["sh".to_owned(), "-c".to_owned(), s.clone()],
+        ExecCommand::Shell(s) => {
+            let shell = spec.shell()?;
+            quote_args = shell.kind == ShellKind::Bash;
+            shell.argv(s).map_err(ExecError::Usage)?
+        }
     };
     let mut env: Vec<(String, String)> = inj
         .env_values
@@ -1431,6 +1488,9 @@ async fn execute_pty(
             .map(|(n, p)| (n, p.to_string_lossy().into_owned())),
     );
     env.push((ENV_RUN_DEPTH.to_owned(), "1".to_owned()));
+    if let Some((k, v)) = inj.msys_env() {
+        env.push((k.to_owned(), v));
+    }
     if let Some((k, v)) = spec
         .ssh
         .as_ref()
@@ -1449,16 +1509,22 @@ async fn execute_pty(
     } else {
         Vec::new()
     };
-    let masker = Arc::new(Mutex::new(Masker::new(inj.mask_values())));
+    let mut masker = Masker::new(inj.mask_values());
+    if cfg!(windows) {
+        // ConPTY renders its screen and may split a value with escape sequences and wraps
+        masker = masker.screen_output();
+    }
+    let masker = Arc::new(Mutex::new(masker));
     let (m1, m2) = (masker.clone(), masker);
     let out = sesa_pty::run_pty_with(
         sesa_pty::PtyCommand {
             argv,
+            quote_args,
             env,
             env_remove,
             cwd: spec.cwd.clone(),
             timeout: spec.timeout,
-            inherit_fds: inj.files.inherit_fds(),
+            inherit_fds: inherit_fds(inj),
         },
         &mut sigs.s,
         move |chunk, out| {
@@ -1498,6 +1564,19 @@ async fn execute_pty(
     })
 }
 
+/// Descriptors the command must inherit (Unix memfds; Windows delivers real files).
+fn inherit_fds(inj: &Injection) -> Vec<sesa_pty::RawFd> {
+    #[cfg(unix)]
+    {
+        inj.files.inherit_fds()
+    }
+    #[cfg(windows)]
+    {
+        let _ = inj;
+        Vec::new()
+    }
+}
+
 enum Sink {
     Capture,
     Stdout,
@@ -1514,6 +1593,21 @@ fn sink(spec: &ExecSpec, show: bool, stderr: bool) -> Sink {
     }
 }
 
+/// Windows: the low byte of the exit code, never turning a failure into success; a Ctrl+C exit
+/// is 130 as on Unix.
+#[cfg(windows)]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013Au32 as i32;
+    match status.code() {
+        Some(STATUS_CONTROL_C_EXIT) => 130,
+        Some(0) => 0,
+        Some(c) if c & 0xff == 0 => 1,
+        Some(c) => c & 0xff,
+        None => 1,
+    }
+}
+
+#[cfg(unix)]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
@@ -1619,6 +1713,7 @@ impl Drop for Signals {
 /// tokio keeps a signal handler installed after its last listener is gone, which would make a
 /// long-lived process (`sesa mcp`) ignore SIGINT/SIGTERM once a run has happened. One watcher
 /// per signal stays and gives the signal its default action again whenever no run is active.
+#[cfg(unix)]
 fn watch_after_run() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::signal::unix::{SignalKind, signal};
@@ -1656,6 +1751,34 @@ fn watch_after_run() {
             }
         });
     }
+}
+
+/// Windows: the same for Ctrl+C (2), Ctrl+Break (15) and the closing of the console (1).
+#[cfg(windows)]
+fn watch_after_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    static SPAWNED: AtomicBool = AtomicBool::new(false);
+    if SPAWNED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (ctrl_c(), ctrl_break(), ctrl_close()) else {
+        SPAWNED.store(false, Ordering::SeqCst);
+        return;
+    };
+    tokio::spawn(async move {
+        loop {
+            let n = tokio::select! {
+                Some(()) = int.recv() => 2,
+                Some(()) = term.recv() => 15,
+                Some(()) = hup.recv() => 1,
+                else => return,
+            };
+            if ACTIVE_RUNS.load(Ordering::SeqCst) == 0 {
+                crate::sys::raise_default(n);
+            }
+        }
+    });
 }
 
 /// Outcome of a run that was interrupted by a signal before the command was spawned.
@@ -1729,8 +1852,9 @@ async fn wait_child(
                     stop_group(sigs, pid, INT, &mut grace);
                 } else if own_group && let Some(p) = pid {
                     let _ = crate::sys::signal_group(p, INT);
-                } else if !tty_stdin && let Some(p) = pid {
-                    // A terminal delivers Ctrl-C to the whole foreground group itself.
+                } else if cfg!(unix) && !tty_stdin && let Some(p) = pid {
+                    // A terminal delivers Ctrl-C to the whole foreground group itself (Windows:
+                    // the console delivers Ctrl+C to every process attached to it, always).
                     let _ = crate::sys::signal_process(p, INT);
                 }
             }
@@ -1945,21 +2069,54 @@ pub fn check_not_nested() -> Result<(), String> {
     if std::env::var_os(ENV_RUN_DEPTH).is_some_and(|v| !v.is_empty()) {
         return Err(NESTED_MSG.to_owned());
     }
-    // SAFETY: getppid has no preconditions.
-    let mut pid = u32::try_from(unsafe { libc::getppid() }).unwrap_or(0);
+    if ancestor_is_sesa_run_or_mcp() {
+        return Err(NESTED_MSG.to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ancestor_is_sesa_run_or_mcp() -> bool {
+    let mut pid = std::os::unix::process::parent_id();
     for _ in 0..64 {
         if pid <= 1 {
             break;
         }
         if is_sesa_run_or_mcp(pid) {
-            return Err(NESTED_MSG.to_owned());
+            return true;
         }
         let Some(pp) = parent_pid(pid) else { break };
         pid = pp;
     }
-    Ok(())
+    false
 }
 
+/// Windows: the chain of parents from Toolhelp (it stops at reused pids).
+#[cfg(windows)]
+fn ancestor_is_sesa_run_or_mcp() -> bool {
+    sesa_ipc::peer::process_chain(std::process::id())
+        .iter()
+        .skip(1)
+        .any(|p| p.exe.as_deref().is_some_and(is_sesa_binary) && runs_commands(&p.cmdline))
+}
+
+#[cfg(windows)]
+fn is_sesa_binary(exe: &std::path::Path) -> bool {
+    exe.file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("sesa.exe"))
+}
+
+/// The first argument that is not an option names the subcommand.
+#[cfg(windows)]
+fn runs_commands(cmdline: &[String]) -> bool {
+    cmdline
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with('-'))
+        .is_some_and(|a| a == "run" || a == "mcp")
+}
+
+#[cfg(unix)]
 fn parent_pid(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
@@ -1967,6 +2124,7 @@ fn parent_pid(pid: u32) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
+#[cfg(unix)]
 fn is_sesa_run_or_mcp(pid: u32) -> bool {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
@@ -2022,10 +2180,64 @@ mod argv_tests {
         )));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_sesa_run_and_mcp_count_as_nesting() {
+        let v = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(runs_commands(&v(&["sesa.exe", "-v", "run", "--", "x"])));
+        assert!(runs_commands(&v(&["sesa", "mcp"])));
+        assert!(!runs_commands(&v(&["sesa", "doctor", "run"])));
+        assert!(is_sesa_binary(std::path::Path::new(r"C:\x\SESA.exe")));
+        assert!(!is_sesa_binary(std::path::Path::new(r"C:\x\sesad.exe")));
+        assert!(!ancestor_is_sesa_run_or_mcp());
+    }
+
+    // Unix only: `/proc`.
+    #[cfg(unix)]
     #[test]
     fn nesting_env_is_refused() {
         // Only the pure helper is testable without touching the process environment.
         assert!(!is_sesa_run_or_mcp(std::process::id()));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod job_tests {
+    use super::*;
+
+    fn spec(command: &str, timeout: Option<Duration>) -> ExecSpec {
+        let mut spec = ExecSpec::capture_only("t".into(), ExecCommand::Shell(command.into()));
+        spec.capture = true;
+        spec.timeout = timeout;
+        spec
+    }
+
+    async fn run(spec: ExecSpec) -> ExecOutcome {
+        let inj = Injection::prepare(&spec, Vec::new(), &[]).unwrap();
+        let mut sigs = Signals::install(true).unwrap();
+        let nil = GrantId::from_uuid(uuid::Uuid::nil());
+        execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_shell_string_runs_in_cmd_with_its_quotes() {
+        let mut sp = spec(r#"echo "a b"& exit /b 3"#, None);
+        sp.shell = Some(shell::resolve("cmd", None));
+        let o = run(sp).await;
+        assert_eq!(o.exit_code, 3, "{o:?}");
+        assert!(o.stdout.contains(r#""a b""#), "{}", o.stdout);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_ends_the_whole_job() {
+        let start = std::time::Instant::now();
+        let mut sp = spec("ping -n 60 127.0.0.1", Some(Duration::from_secs(1)));
+        sp.shell = Some(shell::resolve("cmd", None));
+        let o = run(sp).await;
+        assert!(o.timed_out, "{o:?}");
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 }
 
@@ -2071,7 +2283,8 @@ mod capture_tests {
     }
 }
 
-#[cfg(test)]
+// Unix only: raises signals and checks process groups (Windows: see `sys` and `job_tests`).
+#[cfg(all(test, unix))]
 mod signal_tests {
     use super::*;
 
@@ -2109,7 +2322,7 @@ mod signal_tests {
         let mut spec =
             ExecSpec::capture_only("t".into(), ExecCommand::Shell("sleep 30 & wait".into()));
         spec.capture = true;
-        let (mut cmd, _) = make_command(&spec);
+        let (mut cmd, _) = make_command(&spec).unwrap();
         cmd.process_group(0).kill_on_drop(true);
         let mut child = cmd.spawn().unwrap();
         let pid = child.id();

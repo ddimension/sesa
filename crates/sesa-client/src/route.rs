@@ -9,6 +9,11 @@
 //! socket). The inner commands are nested through `-o ProxyCommand=`; OpenSSH runs a
 //! `ProxyCommand` with `$SHELL -c "exec <command>"`, so the command is a safely quoted single
 //! line (see [`proxy_command_line`]).
+//!
+//! Windows: OpenSSH starts a `ProxyCommand` with `CreateProcess` (no shell), so the line is
+//! quoted by the rules of the C runtime and starts with a quoted program path; a hop's askpass
+//! environment is set by `sesa-askpass.exe --sesa-env` (there is no `env`, see
+//! [`crate::askpass::env_wrapper`]).
 
 use std::path::PathBuf;
 
@@ -257,6 +262,44 @@ pub fn forward_spec(hostname: &str, port: u16) -> String {
 /// `%` (ssh expands `%h`, `%p`, ... in a `ProxyCommand`, and nested commands would be expanded
 /// once more per level) and control characters.
 pub fn proxy_command_line(words: &[String]) -> Result<String, String> {
+    proxy_command_line_for(words, cfg!(windows))
+}
+
+/// One argument of a Windows command line (rules of `CommandLineToArgvW`). Words with anything
+/// but plain path characters are quoted: OpenSSH also checks the quotes of the whole option
+/// line, where `'` and `#` are special outside `"..."`. `force` quotes in any case.
+fn windows_quote(w: &str, force: bool) -> String {
+    if !force
+        && !w.is_empty()
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@+[]\\".contains(c))
+    {
+        return w.to_owned();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0;
+    for c in w.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                backslashes = 0;
+                out.push('"');
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                out.push(c);
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// [`proxy_command_line`] for one platform.
+fn proxy_command_line_for(words: &[String], windows: bool) -> Result<String, String> {
     if let Some(w) = words
         .iter()
         .find(|w| w.contains('%') || w.chars().any(char::is_control))
@@ -268,7 +311,16 @@ pub fn proxy_command_line(words: &[String]) -> Result<String, String> {
     }
     Ok(words
         .iter()
-        .map(|w| shell_quote(w))
+        .enumerate()
+        // Windows: the program (first word) is quoted always, so that OpenSSH passes the line
+        // to `CreateProcess` as it is
+        .map(|(i, w)| {
+            if windows {
+                windows_quote(w, i == 0)
+            } else {
+                shell_quote(w)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" "))
 }
@@ -277,12 +329,24 @@ pub fn proxy_command_line(words: &[String]) -> Result<String, String> {
 /// the command of the last hop, which in turn names the previous hop as its own `ProxyCommand`;
 /// the first hop connects directly (`ProxyCommand=none` so that a `ProxyJump`/`ProxyCommand`
 /// of the ssh configuration for that host does not apply). `ssh_program` and `env_program` are
-/// absolute paths when the caller resolved them from the trusted directories.
+/// absolute paths when the caller resolved them from the trusted directories; `env_program`
+/// is `env`, on Windows the askpass helper.
 pub fn build_proxy_command(
     hops: &[HopLaunch],
     ssh_program: &str,
     env_program: &str,
     version: Option<(u32, u32)>,
+) -> Result<String, String> {
+    build_proxy_command_for(hops, ssh_program, env_program, version, cfg!(windows))
+}
+
+/// [`build_proxy_command`] for one platform. The hop's own argv is built for the running one.
+fn build_proxy_command_for(
+    hops: &[HopLaunch],
+    ssh_program: &str,
+    env_program: &str,
+    version: Option<(u32, u32)>,
+    windows: bool,
 ) -> Result<String, String> {
     let mut inner: Option<String> = None;
     for h in hops {
@@ -307,10 +371,16 @@ pub fn build_proxy_command(
         let mut words = Vec::new();
         if !h.env.is_empty() {
             words.push(env_program.to_owned());
+            if windows {
+                words.push(crate::askpass::ENV_WRAPPER_FLAG.to_owned());
+            }
             words.extend(h.env.iter().map(|(k, v)| format!("{k}={v}")));
+            if windows {
+                words.push("--".to_owned());
+            }
         }
         words.extend(argv);
-        inner = Some(proxy_command_line(&words)?);
+        inner = Some(proxy_command_line_for(&words, windows)?);
     }
     inner.ok_or_else(|| "the route has no hops".to_owned())
 }
@@ -318,6 +388,83 @@ pub fn build_proxy_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `CommandLineToArgvW` for the arguments after the program.
+    fn crt_split(line: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let (mut cur, mut quoted, mut any) = (String::new(), false, false);
+        let mut slashes = 0;
+        for c in line.chars() {
+            match c {
+                '\\' => {
+                    slashes += 1;
+                    any = true;
+                }
+                '"' => {
+                    cur.extend(std::iter::repeat_n('\\', slashes / 2));
+                    if slashes % 2 == 1 {
+                        cur.push('"');
+                    } else {
+                        quoted = !quoted;
+                    }
+                    slashes = 0;
+                    any = true;
+                }
+                c => {
+                    cur.extend(std::iter::repeat_n('\\', slashes));
+                    slashes = 0;
+                    if (c == ' ' || c == '\t') && !quoted {
+                        if any {
+                            out.push(std::mem::take(&mut cur));
+                            any = false;
+                        }
+                    } else {
+                        cur.push(c);
+                        any = true;
+                    }
+                }
+            }
+        }
+        cur.extend(std::iter::repeat_n('\\', slashes));
+        if any {
+            out.push(cur);
+        }
+        out
+    }
+
+    #[test]
+    fn windows_command_lines_round_trip_through_every_level() {
+        let inner: Vec<String> = [
+            r"C:\Windows\System32\OpenSSH\ssh.exe",
+            "-o",
+            "UserKnownHostsFile=\"C:/Users/A B/o'brien/kh\"",
+            r"SESA_ASKPASS_SOCKET=\\.\pipe\sesa-0-a-1",
+            r"C:\a b\",
+            "",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let line = proxy_command_line_for(&inner, true).unwrap();
+        assert!(
+            line.starts_with(r#""C:\Windows\System32\OpenSSH\ssh.exe" -o "#),
+            "{line}"
+        );
+        assert_eq!(crt_split(&line), inner);
+        // the whole line as one word of an outer command, twice nested
+        let mut nested = line;
+        for _ in 0..2 {
+            let words: Vec<String> = vec![
+                "ssh".into(),
+                "-o".into(),
+                format!("ProxyCommand={nested}"),
+                "--".into(),
+                "h".into(),
+            ];
+            nested = proxy_command_line_for(&words, true).unwrap();
+            assert_eq!(crt_split(&nested), words);
+        }
+        assert!(proxy_command_line_for(&["a%h".to_owned()], true).is_err());
+    }
 
     #[test]
     fn hops_are_parsed_and_normalized() {
@@ -402,6 +549,8 @@ mod tests {
         assert!(parse_config_jump("a,-b").is_err());
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn proxy_command_lines_are_quoted_and_refuse_percent() {
         let w = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -413,6 +562,7 @@ mod tests {
         assert!(proxy_command_line(&w(&["ssh", "a\nb"])).is_err());
     }
 
+    #[cfg(unix)]
     fn launch(host: &str, forward: &str, kh: &str) -> HopLaunch {
         HopLaunch {
             target: SshTarget {
@@ -429,6 +579,8 @@ mod tests {
         }
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn nested_proxy_commands_carry_the_full_hardening() {
         let hops = vec![
@@ -461,6 +613,8 @@ mod tests {
         assert!(!c.contains('%'));
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn odd_hop_names_cannot_inject_into_the_command() {
         // a user with `+` and a dotted host: still literal words
@@ -480,6 +634,8 @@ mod tests {
         assert!(build_proxy_command(&[h], "/usr/bin/ssh", "/usr/bin/env", None).is_err());
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn each_hop_gets_its_own_askpass_environment() {
         let mut a = launch("bastion", "t:22", "/run/u/kh-1");

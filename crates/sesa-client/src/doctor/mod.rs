@@ -169,6 +169,10 @@ pub async fn run(opts: Opts) -> Vec<Check> {
     v.extend(daemon_check);
     if let Some(d) = &daemon {
         v.extend(daemon_checks(d, sesad_version.as_deref()));
+        // Older daemons do not know the request.
+        if let Ok(links) = d.client.remote_links().await {
+            v.extend(links.iter().map(remote_link_check));
+        }
     }
     let info = daemon.as_ref().and_then(|d| d.info.as_ref());
 
@@ -251,6 +255,18 @@ fn config_checks(p: &Resolved, info: Option<&SelfCheckInfo>) -> Vec<Check> {
         ));
     }
     v
+}
+
+/// A link to a `sesa remote` host that the daemon holds.
+fn remote_link_check(l: &sesa_ipc::proto::RemoteLinkInfo) -> Check {
+    let id = format!("remote.{}.link", l.name);
+    let title = format!("the daemon holds a link to {} ({})", l.host, l.state);
+    if l.state == "up" {
+        return Check::ok(id, title);
+    }
+    Check::warn(id, title)
+        .detail(l.last_error.clone().unwrap_or_default())
+        .fix("`sesa remote list`; `sesa remote remove NAME` ends a link you do not want")
 }
 
 pub(crate) fn held_check(keys: &[String]) -> Check {
@@ -345,6 +361,16 @@ fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
             Check::warn("daemon.grants", "signed grant store has problems")
                 .detail(i.grant_problems.join("\n"))
                 .fix("see docs/howto.md \"Grant signature invalid\"; approve the access again, or `sesa grants rekey` after fixing the key item"),
+        );
+    }
+    if let Some(w) = d.info.as_ref().and_then(|i| i.hello_warning.clone()) {
+        v.push(
+            Check::warn(
+                "approver.hello",
+                "approvals are not confirmed with Windows Hello",
+            )
+            .detail(w)
+            .fix("set up Windows Hello, or `[approver] hello_confirm` as documented"),
         );
     }
     match (&d.info, &d.info_error) {

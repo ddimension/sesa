@@ -1,9 +1,8 @@
 //! Append-only audit log (JSON lines, 0600) with live broadcast to subscribed approvers.
 //! Entries never contain secret values.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -23,10 +22,9 @@ pub struct Audit {
 
 impl Audit {
     pub fn open(path: &Path, events: broadcast::Sender<Event>) -> std::io::Result<Self> {
-        let file = OpenOptions::new()
+        let file = crate::os::private_options()
             .create(true)
             .append(true)
-            .mode(0o600)
             .open(path)?;
         let stats = Stats::load(path, chrono::Utc::now());
         Ok(Self {

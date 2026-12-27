@@ -1,5 +1,8 @@
 //! `sesa config pending|accept|reject` against an in-process `sesad` (ADR 0024).
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;

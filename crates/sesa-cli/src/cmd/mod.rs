@@ -19,6 +19,7 @@ mod hub_setup;
 mod inbox;
 mod inbox_bulk;
 mod integrate;
+mod link_stdio;
 mod oidc_cmd;
 mod pick;
 pub(crate) mod presence;
@@ -44,6 +45,10 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
     // never fail because of them.
     if let Command::Hook(HookCmd::ClaudeCodePretooluse) = cli.command {
         return hook::run();
+    }
+    // Neither does `link-stdio`, and its stdout belongs to the protocol.
+    if let Command::LinkStdio(a) = cli.command {
+        return link_stdio::run(a).await;
     }
     let mut ctx = Ctx::new(cli.socket, cli.config, cli.json)?;
     if let Some(h) = cli.hub {
@@ -104,6 +109,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Export(a) => settings_cmd::export(&ctx, a),
         Command::Import(a) => settings_cmd::import(&ctx, a).await,
         Command::Relay(c) => relay::run(&ctx, c).await,
+        Command::LinkStdio(a) => link_stdio::run(a).await,
         Command::Remote(c) => remote::run(&ctx, c).await,
         Command::Hub(c) => hub::run(&ctx, c).await,
         Command::Doctor { all_hubs } => doctor::run(&ctx, all_hubs).await,

@@ -1,7 +1,7 @@
 //! Memory hygiene for binary secrets (attachments): zeroizing buffers that are `mlock`ed on a
 //! best-effort basis (P2.11, ADR 0014).
 //!
-//! `mlock` keeps the plaintext out of swap. It is best effort: when it fails (`EPERM`,
+//! `mlock` (`VirtualLock` on Windows) keeps the plaintext out of swap. It is best effort: when it fails (`EPERM`,
 //! `ENOMEM` because of `RLIMIT_MEMLOCK`) a debug message is logged and the buffer is used
 //! unlocked. The buffer is zeroized on drop either way.
 
@@ -17,21 +17,16 @@ pub struct LockedBytes {
 }
 
 impl LockedBytes {
-    /// Takes ownership of `buf` and tries to `mlock` it.
-    #[allow(unsafe_code)]
+    /// Takes ownership of `buf` and tries to lock it (`mlock` / `VirtualLock`).
     pub fn new(buf: Zeroizing<Vec<u8>>) -> Self {
         let mut locked = false;
+        // The allocation is not moved or freed while `self` exists (the Vec is never grown).
         if !buf.is_empty() {
-            // SAFETY: pointer and length describe the live heap allocation of `buf`; the
-            // allocation is not moved or freed while `self` exists (the Vec is never grown).
-            let rc = unsafe { libc::mlock(buf.as_ptr().cast(), buf.len()) };
-            if rc == 0 {
-                locked = true;
-            } else {
-                tracing::debug!(
-                    "mlock of an attachment buffer failed (continuing unlocked): {}",
-                    std::io::Error::last_os_error()
-                );
+            match sesa_platform::mem::lock(&buf) {
+                Ok(()) => locked = true,
+                Err(e) => tracing::debug!(
+                    "mlock of an attachment buffer failed (continuing unlocked): {e}"
+                ),
             }
         }
         Self { buf, locked }
@@ -72,13 +67,9 @@ impl LockedBytes {
 }
 
 impl Drop for LockedBytes {
-    #[allow(unsafe_code)]
     fn drop(&mut self) {
         if self.locked {
-            // SAFETY: same range that was locked in `new`.
-            unsafe {
-                libc::munlock(self.buf.as_ptr().cast(), self.buf.len());
-            }
+            sesa_platform::mem::unlock(&self.buf);
         }
     }
 }

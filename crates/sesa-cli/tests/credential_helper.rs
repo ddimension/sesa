@@ -1,6 +1,9 @@
 //! The built `sesa` binary used as `docker-credential-sesa` / `git-credential-sesa` (argv0
 //! dispatch) against an in-process `sesad` with the mock backend. Dummy data only.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

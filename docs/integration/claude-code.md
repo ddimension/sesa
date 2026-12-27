@@ -43,6 +43,16 @@ Typical flow with handles: the first `run_with_secrets { item, mapping, reason, 
 
 Optional idea (not implemented): a PostToolUse hook for the `mcp__sesa__run_with_secrets` tool that scans the tool output for known token shapes and redacts it before it enters the context (defence in depth; the output is already masked by sesa).
 
+## Windows (Claude Code native)
+
+Claude Code running natively on Windows 11 uses the Windows build of sesa ([ADR 0040](../adr/0040-windows-11-support.md)); the MSI puts `sesa.exe` on `PATH`.
+
+1. Install the sesa MSI, start `sesa-gui`, add your server and account and log in.
+2. In a new terminal: `claude mcp add --scope user sesa -- sesa mcp --agent auto`.
+3. Optional: `sesa integrate claude-code --user` installs the hook and the instruction snippet below `%USERPROFILE%\.claude`.
+
+Claude Code runs its Bash tool in Git Bash when Git for Windows is installed, and `run_with_secrets` then uses Git Bash too (`[exec] shell = "auto"`), so the agent writes the same POSIX syntax in both. Without Git Bash it gets PowerShell 7 or `cmd.exe`; the tool description names the shell. Details: [shell of command strings](../cli.md#shell-of-command-strings-exec-shell). `ssh_exec`, `ssh_su_exec` and `ssh_copy` use the OpenSSH Client of Windows ([requirements](ssh-agent.md#the-ssh-tools-on-windows)). Not tested with a real Claude Code on Windows.
+
 ## ssh, scp, sftp, rsync (ADR 0038, X5)
 
 ```bash

@@ -202,11 +202,13 @@ async fn gui_classification_by_executable() {
     let me = std::env::current_exe().unwrap();
     // The installed GUI is this test binary: trusted (unless the environment loads libraries,
     // which is exactly what the classification refuses).
-    let ld_env = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some());
+    // Windows has no such check (and wine shows the Linux variables to the test).
+    let ld_env = cfg!(unix)
+        && ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some());
     let h = H::start(
-        &cfg(&format!("gui_path = \"{}\"", me.display())),
+        &cfg(&format!("gui_path = '{}'", me.display())),
         MockFactory::new().unlocked(),
     )
     .await;
@@ -220,7 +222,7 @@ async fn gui_classification_by_executable() {
     // ... and with the explicit opt-in always
     let h = H::start(
         &cfg(&format!(
-            "gui_path = \"{}\"\ngui_allow_ld_env = true",
+            "gui_path = '{}'\ngui_allow_ld_env = true",
             me.display()
         )),
         MockFactory::new().unlocked(),
@@ -239,7 +241,7 @@ async fn gui_classification_by_executable() {
     std::fs::copy(&me, &copy).unwrap();
     let h = H::start(
         &cfg(&format!(
-            "gui_path = \"{}\"\ngui_allow_ld_env = true",
+            "gui_path = '{}'\ngui_allow_ld_env = true",
             copy.display()
         )),
         MockFactory::new().unlocked(),

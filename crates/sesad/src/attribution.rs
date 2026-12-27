@@ -30,10 +30,12 @@ impl Inner {
                 continue;
             }
             let bound = !a.bindings.is_empty() || a.project.is_some();
-            let project_ok = a
-                .project
-                .as_ref()
-                .is_none_or(|p| caller.cwd.as_ref().is_some_and(|c| c.starts_with(p)));
+            let project_ok = a.project.as_ref().is_none_or(|p| {
+                caller
+                    .cwd
+                    .as_ref()
+                    .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
+            });
             if bound && project_ok && a.bindings.matches(caller) {
                 let weight = a
                     .bindings

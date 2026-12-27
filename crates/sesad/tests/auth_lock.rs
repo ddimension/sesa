@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -62,7 +61,7 @@ async fn pair_key(h: &H, ap: &mut Client, name: &str, k: &SigningKey) -> AgentId
 }
 
 fn inode(h: &H) -> u64 {
-    std::fs::metadata(h.daemon.socket_path()).unwrap().ino()
+    sesa_ipc::transport::endpoint_id(h.daemon.socket_path()).unwrap()
 }
 
 async fn connect_key(h: &H, id: AgentId, sign: &dyn Fn(&[u8]) -> String) -> HelloReply {

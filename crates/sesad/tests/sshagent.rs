@@ -12,11 +12,11 @@ use sesa_core::duration::GrantDuration;
 use sesa_core::ids::AccountId;
 use sesa_core::model::AuditKind;
 use sesa_ipc::proto::*;
+use sesa_ipc::transport::LocalStream;
 use sesad::accounts::MockFactory;
 use sesad::sshagent::wire::{self, put_string, put_u32};
 use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
-use tokio::net::UnixStream;
 
 const CFG_LIST: &str = r#"
 [ssh_agent]
@@ -55,13 +55,13 @@ impl TestKey {
     }
 }
 
-struct SshClient(UnixStream);
+struct SshClient(LocalStream);
 
 impl SshClient {
     async fn connect(h: &H) -> Self {
         let path = ssh_socket(h);
         for _ in 0..50 {
-            if let Ok(s) = UnixStream::connect(&path).await {
+            if let Ok(s) = LocalStream::connect(&path).await {
                 return Self(s);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -231,12 +231,16 @@ async fn disabled_by_default_and_read_only_when_enabled() {
     assert!(!ssh_socket(&h).exists());
     let k = TestKey::new(Algorithm::Ed25519);
     let h = start(CFG_LIST, &[("deploy key", &k)]).await;
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(ssh_socket(&h))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    // Unix only: file modes and socket files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(ssh_socket(&h))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let mut c = SshClient::connect(&h).await;
     // Adding, removing, locking: refused.
     for t in [17u8, 18, 19, 22, 23, 25, 20, 99] {
@@ -457,7 +461,7 @@ async fn session_bind_host_and_host_bound_grants() {
     std::fs::write(&kh, format!("a.example.org {}\n", host_a.public_line())).unwrap();
     let h = start(
         &format!(
-            "[ssh_agent]\nenabled = true\nexpose = \"list\"\nkeys = [\"deploy key\"]\nknown_hosts = [\"{}\"]\n",
+            "[ssh_agent]\nenabled = true\nexpose = \"list\"\nkeys = [\"deploy key\"]\nknown_hosts = ['{}']\n",
             kh.display()
         ),
         &[("deploy key", &k)],

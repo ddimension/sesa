@@ -1,6 +1,8 @@
 //! ssh-agent through the relay (ADR 0022): the relay serves an agent socket on the remote host
 //! and forwards every client to the desktop daemon, which signs after the usual approval. The
 //! desktop daemon (mock backend) and the relay run in this process; throwaway keys only.
+// Unix only: the relay side runs on Linux (ADR 0040 point 9).
+#![cfg(unix)]
 
 mod common;
 

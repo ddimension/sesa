@@ -143,24 +143,12 @@ pub fn key_fingerprint(public_key_b64: &str) -> String {
 
 /// Host name, user and machine id of this machine (what a relay reports about itself).
 pub fn local_identity(host_override: Option<&str>) -> (String, String, String) {
-    let read = |p: &str| {
-        std::fs::read_to_string(p)
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-    };
+    use sesa_platform::user;
     let host = host_override
         .map(str::to_owned)
-        .or_else(|| read("/proc/sys/kernel/hostname"))
+        .or_else(user::host_name)
         .unwrap_or_else(|| "unknown-host".to_owned());
-    let user = std::env::var("USER")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| format!("uid{}", uid()));
-    let machine = read("/etc/machine-id").unwrap_or_else(|| "unknown".to_owned());
-    (host, user, machine)
-}
-
-fn uid() -> u32 {
-    std::fs::metadata("/proc/self").map_or(0, |m| std::os::unix::fs::MetadataExt::uid(&m))
+    let name = user::user_name().unwrap_or_else(|| format!("uid{}", user::current_uid()));
+    let machine = user::machine_id().unwrap_or_else(|| "unknown".to_owned());
+    (host, name, machine)
 }

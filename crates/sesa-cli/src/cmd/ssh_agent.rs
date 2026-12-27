@@ -29,7 +29,13 @@ fn socket_from_config(ctx: &Ctx) -> Res<(bool, std::path::PathBuf)> {
     Ok((cfg.ssh_agent.enabled, cfg.ssh_socket(&ctx.paths.socket)))
 }
 
+#[cfg(unix)]
+const USE_HINT: &str = "eval \"$(sesa ssh-agent env)\"";
+#[cfg(windows)]
+const USE_HINT: &str = "sesa ssh-agent env | Invoke-Expression  (PowerShell)";
+
 /// Single-quotes a path for a POSIX shell.
+#[cfg_attr(windows, allow(dead_code))]
 fn sh_quote(s: &str) -> String {
     if s.chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c))
@@ -64,6 +70,15 @@ async fn env(ctx: &Ctx) -> Res<u8> {
             }
         );
     }
+    // Windows OpenSSH takes the pipe name; the line is PowerShell syntax
+    #[cfg(windows)]
+    println!(
+        "$env:SSH_AUTH_SOCK = '{}'",
+        sesa_ipc::transport::pipe_name(&sock)
+            .map_err(|e| CliError::err(format!("cannot name the pipe of the ssh-agent: {e}")))?
+            .replace('\'', "''")
+    );
+    #[cfg(unix)]
     println!(
         "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
         sh_quote(&sock.display().to_string())
@@ -78,7 +93,9 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         .is_relay()
     {
         // Relay host: no vault here; the keys live on the desktop.
-        let up = tokio::net::UnixStream::connect(&sock).await.is_ok();
+        let up = sesa_ipc::transport::LocalStream::connect(&sock)
+            .await
+            .is_ok();
         println!(
             "ssh-agent (relay host): {} ({})",
             if enabled { "enabled" } else { "disabled" },
@@ -87,7 +104,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         println!("socket:    {}", sock.display());
         println!("keys:      on the desktop (`sesa ssh-agent keys` there)");
         if enabled {
-            println!("use:       eval \"$(sesa ssh-agent env)\"");
+            println!("use:       {USE_HINT}");
         }
         return Ok(EXIT_OK);
     }
@@ -113,7 +130,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         s.identities.len()
     );
     if s.enabled {
-        println!("use:       eval \"$(sesa ssh-agent env)\"");
+        println!("use:       {USE_HINT}");
     }
     Ok(EXIT_OK)
 }

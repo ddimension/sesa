@@ -159,6 +159,18 @@ where
     Ok(())
 }
 
+/// The instructions of this machine: Windows adds one sentence about the shell.
+fn instructions(state: &tools::State) -> String {
+    if cfg!(windows) {
+        format!(
+            "{INSTRUCTIONS}\nThis machine runs Windows: {}",
+            tools::windows_shell_note(&state.shell())
+        )
+    } else {
+        INSTRUCTIONS.to_owned()
+    }
+}
+
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -223,7 +235,7 @@ async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
                 "protocolVersion": ver,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "sesa", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(state),
             })
         }
         "ping" => json!({}),
@@ -281,7 +293,10 @@ mod tests {
             by_id(1)["result"]["protocolVersion"],
             SUPPORTED_PROTOCOLS[0]
         );
-        assert_eq!(by_id(1)["result"]["instructions"], INSTRUCTIONS);
+        // Windows adds a sentence about the shell
+        let said = by_id(1)["result"]["instructions"].as_str().unwrap();
+        assert!(said.starts_with(INSTRUCTIONS));
+        assert_eq!(said == INSTRUCTIONS, !cfg!(windows));
         assert_eq!(by_id(2)["result"], json!({}));
         assert_eq!(by_id(3)["error"]["code"], -32602);
         // invalid arguments are a tool error, not a protocol error

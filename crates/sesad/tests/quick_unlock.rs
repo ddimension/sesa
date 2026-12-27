@@ -357,7 +357,7 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
         let peers = fake.peers.lock().unwrap();
         let p = peers.last().copied().flatten().expect("a local peer");
         assert_eq!(p.pid, std::process::id());
-        assert_eq!(p.uid, unsafe { libc::getuid() });
+        assert_eq!(p.uid, sesa_platform::user::current_uid());
     }
     assert_eq!(count(&h, Call::Login), 0);
     // switch to fprint (runtime override), unavailable mechanism is refused

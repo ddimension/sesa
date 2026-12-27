@@ -142,7 +142,7 @@ pub const SECTIONS: &[SectionInfo] = &[
     SectionInfo {
         id: "quick_unlock",
         title: "Quick unlock",
-        help: "Unlock a locked account with a PIN, polkit or fingerprint. Per-account switches are below.",
+        help: "Unlock a locked account with a PIN, polkit, fingerprint or Windows Hello. Per-account switches are below.",
     },
     SectionInfo {
         id: "lock",
@@ -193,6 +193,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         id: "ssh_exec",
         title: "SSH for agents",
         help: "ssh_exec / sesa ssh: remote commands that agents run through sesa (the command is approved as `ssh <host> <command>`).",
+    },
+    SectionInfo {
+        id: "exec",
+        title: "Command execution",
+        help: "How command strings of sesa run and run_with_secrets are executed (Windows; Linux always uses sh).",
     },
     SectionInfo {
         id: "vault_api",
@@ -335,6 +340,32 @@ fn k_inbox_open() -> SettingKind {
         max: 10_000,
     }
 }
+fn k_hello() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("auto", "when Windows Hello is set up on this machine"),
+            (
+                "true",
+                "always; nothing can be allowed while Windows Hello cannot be used",
+            ),
+            (
+                "false",
+                "never; approvals are not protected against programs of your user",
+            ),
+        ]),
+    }
+}
+fn k_link() -> SettingKind {
+    SettingKind::Enum {
+        options: opts(&[
+            ("forward", "OpenSSH socket forwards"),
+            (
+                "stdio",
+                "the daemon holds an ssh connection running `sesa link-stdio`",
+            ),
+        ]),
+    }
+}
 fn k_auto_grant() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -432,6 +463,7 @@ fn k_quick_method() -> SettingKind {
             ("pin", "a short PIN"),
             ("polkit", "polkit authentication"),
             ("fprint", "fingerprint reader"),
+            ("hello", "Windows Hello (Windows only)"),
         ]),
     }
 }
@@ -689,6 +721,11 @@ const DEFS: &[Def] = &[
         k_bool,
         "Accept the GUI although LD_PRELOAD, LD_AUDIT or LD_LIBRARY_PATH was set in its environment.",
     ),
+    def(
+        "approver.hello_confirm",
+        k_hello,
+        "Windows only: confirm every decision that grants access with Windows Hello.",
+    ),
     // quick unlock
     def(
         "quick_unlock.enabled",
@@ -912,6 +949,12 @@ const DEFS: &[Def] = &[
         k_strings,
         "Host globs (resolved destination name) that may receive forward_agent. Empty: every host may; each signature on the forwarded agent is approved separately anyway.",
     ),
+    def(
+        "exec.shell",
+        k_text,
+        "Windows: shell of command strings: auto (Git Bash, else PowerShell 7, else cmd), bash, pwsh, powershell, cmd or an absolute path. Ignored on Linux (sh).",
+    )
+    .host(),
     // vault api
     def(
         "vault_api.enabled",
@@ -950,6 +993,11 @@ const DEFS: &[Def] = &[
         "ssh_forward.ssh_clients",
         k_strings,
         "Base names of executables treated as ssh clients: their connections must open with a signed relay hello.",
+    ),
+    def(
+        "ssh_forward.link",
+        k_link,
+        "How attached hubs and `sesa remote` hosts are connected. Windows always uses stdio.",
     ),
     // credential helpers
     def(
@@ -1128,9 +1176,16 @@ pub fn effective_values(cfg: &Config) -> Map<String, Value> {
             serde_json::to_value(crate::config::RelayConfig::default()).unwrap_or(Value::Null),
         );
     }
-    DEFS.iter()
+    let mut values: Map<String, Value> = DEFS
+        .iter()
         .map(|d| (d.key.to_owned(), lookup(&tree, d.key)))
-        .collect()
+        .collect();
+    // written as `true` / `false` / `"auto"`, offered as one list of choices
+    values.insert(
+        "approver.hello_confirm".to_owned(),
+        Value::from(cfg.approver.hello_confirm.as_str()),
+    );
+    values
 }
 
 /// Last key segments that denote secret material; such settings never leave the daemon through
@@ -1373,7 +1428,8 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
             if t.trim().is_empty() {
                 return Err("must not be empty (remove the setting instead)".into());
             }
-            if matches!(s.kind, SettingKind::Path) && !t.starts_with('/') {
+            // rooted: `/...` (Unix), `C:\...` or `\\...` (Windows)
+            if matches!(s.kind, SettingKind::Path) && !std::path::Path::new(t).has_root() {
                 return Err("must be an absolute path".into());
             }
         }
@@ -1536,6 +1592,7 @@ pub fn example_value(s: &SettingSchema) -> Value {
             Value::String(format!("/tmp/sesa-example/{}", s.key.replace('.', "-")))
         }
         SettingKind::Text if s.key == "vault_api.tcp" => Value::String("127.0.0.1:8200".to_owned()),
+        SettingKind::Text if s.key == "exec.shell" => Value::String("cmd".to_owned()),
         SettingKind::Text => Value::String("example".to_owned()),
         SettingKind::StringList => json!(["alpha", "beta"]),
         SettingKind::PathList => json!(["/tmp/sesa-example/one", "/tmp/sesa-example/two"]),

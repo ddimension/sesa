@@ -19,6 +19,13 @@
 //! with `sshpass -e` (`SSHPASS` only in the ssh child's environment).
 //!
 //! Remote requirements for secrets: a POSIX `sh` and `base64 -d` (coreutils or busybox).
+//!
+//! Windows (ADR 0038, "Windows"): only the OpenSSH of Windows (`System32\OpenSSH`, 8.6 or newer;
+//! `ssh_copy` 8.7) runs, the daemon's sockets are named pipes written as `//./pipe/...` (OpenSSH's
+//! configuration parser eats backslashes), paths in `-o` values use forward slashes and are
+//! quoted, password logins always use the askpass helper `sesa-askpass.exe`, and a
+//! `ProxyCommand` is a Windows command line (OpenSSH starts it with `CreateProcess`, not a
+//! shell).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -151,12 +158,23 @@ pub struct SuPlan {
     pub sshpass_program: Option<String>,
 }
 
-/// Directories the su run takes `ssh` and `sshpass` from, in this order.
+/// Oldest OpenSSH of Windows that `ssh_exec` supports (`SSH_ASKPASS_REQUIRE`, `ForwardAgent`
+/// with a path).
+pub const MIN_WINDOWS_SSH: (u32, u32) = (8, 6);
+
+/// Oldest OpenSSH of Windows for `ssh_copy` (`scp -s`, the sftp protocol).
+pub const MIN_WINDOWS_SCP: (u32, u32) = (8, 7);
+
+/// Longest pipe path OpenSSH keeps (`sockaddr_un.sun_path`, longer ones are cut silently).
+const MAX_AGENT_PIPE: usize = 107;
+
+/// Directories the su run takes `ssh` and `sshpass` from, in this order (Unix).
 pub const TRUSTED_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
 
 /// Resolves `name` for an `ssh_su_exec` run from [`TRUSTED_DIRS`] only: the file and its
 /// directory must be owned by root and not writable by group or others, the file must be
-/// executable. Debug builds (never release builds) honour `SESA_TEST_TRUSTED_DIRS`
+/// executable. Windows: only the OpenSSH of Windows (`System32\OpenSSH`, `ssh`, `scp`,
+/// `sftp`), owned by SYSTEM or TrustedInstaller and not writable by users. Debug builds (never release builds) honour `SESA_TEST_TRUSTED_DIRS`
 /// (colon separated, ownership not checked) for the stub programs of the tests.
 pub fn trusted_program(name: &str) -> Result<String, String> {
     #[cfg(debug_assertions)]
@@ -169,19 +187,115 @@ pub fn trusted_program(name: &str) -> Result<String, String> {
         }
         return Err(format!("`{name}` not found in SESA_TEST_TRUSTED_DIRS"));
     }
+    trusted_system_program(name)
+}
+
+#[cfg(unix)]
+fn trusted_system_program(name: &str) -> Result<String, String> {
     trusted_program_in(name, TRUSTED_DIRS)
+}
+
+#[cfg(windows)]
+fn trusted_system_program(name: &str) -> Result<String, String> {
+    if !matches!(name, "ssh" | "scp" | "sftp") {
+        return Err(format!("`{name}` does not exist on Windows"));
+    }
+    let dir = sesa_platform::windows::system_directory()
+        .map_err(|e| format!("cannot find the system directory: {e}"))?
+        .join("OpenSSH");
+    let file = dir.join(format!("{name}.exe"));
+    if !file.is_file() {
+        return Err(format!(
+            "`{}` was not found: install the Windows feature \"OpenSSH Client\"",
+            file.display()
+        ));
+    }
+    for p in [&dir, &file] {
+        sesa_platform::windows::check_system_owned(p).map_err(|e| {
+            format!(
+                "`{}` {e}: sesa runs only the unmodified OpenSSH of Windows",
+                p.display()
+            )
+        })?;
+    }
+    Ok(file.display().to_string())
+}
+
+/// The program that runs for `name` (`ssh`, `scp`): on Windows always the absolute path of the
+/// OpenSSH of Windows ([`trusted_program`]), elsewhere the name (looked up in `PATH`).
+pub(crate) fn local_program(name: &str) -> Result<String, String> {
+    if cfg!(windows) {
+        trusted_program(name)
+    } else {
+        Ok(name.to_owned())
+    }
+}
+
+/// Windows: the short `ssh` calls (`-V`, `-G`, the facts probe) open no console window (the GUI
+/// has none to share). No effect elsewhere.
+fn no_window(c: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(not(windows))]
+    let _ = c;
+}
+
+/// A file or pipe path as the value of an ssh `-o` option. Unix: unchanged, whitespace is
+/// refused. Windows: OpenSSH's parser treats `\\` as an escape, so forward slashes are used
+/// (Windows accepts them, also in `//./pipe/...`); a value with a space, `'` or `#` is quoted;
+/// `"`, `%` and `$` (OpenSSH would expand them) are refused.
+fn ssh_path_value(path: &Path, windows: bool) -> Result<String, String> {
+    let s = path.display().to_string();
+    if !windows {
+        return if s.contains(char::is_whitespace) {
+            Err(format!(
+                "`{s}` contains whitespace and cannot be passed to ssh"
+            ))
+        } else {
+            Ok(s)
+        };
+    }
+    if s.contains(|c: char| c.is_control() || matches!(c, '"' | '%' | '$')) {
+        return Err(format!(
+            "`{s}` contains a character that OpenSSH would expand (`\"`, `%`, `$`)"
+        ));
+    }
+    let s = s.replace('\\', "/");
+    Ok(if s.contains([' ', '\'', '#']) {
+        format!("\"{s}\"")
+    } else {
+        s
+    })
+}
+
+/// The agent pipe as OpenSSH takes it (`//./pipe/<name>`, at most [`MAX_AGENT_PIPE`] bytes).
+fn pipe_value(path: &Path) -> Result<String, String> {
+    let s = path.display().to_string().replace('\\', "/");
+    if !s.starts_with("//./pipe/")
+        || s.len() > MAX_AGENT_PIPE
+        || s.contains(|c: char| {
+            c.is_whitespace() || c.is_control() || matches!(c, '"' | '%' | '$' | ',' | '\'')
+        })
+    {
+        return Err(format!("the pipe `{s}` is not usable for ssh"));
+    }
+    Ok(s)
 }
 
 /// `SHELL` for an ssh process whose argv carries a ProxyCommand built by sesa: OpenSSH runs a
 /// `ProxyCommand` with the caller's `$SHELL -c "exec <command>"`, and the quoting of the route
 /// is written for a POSIX shell. `None` when the prefix has no proxy.
 pub fn route_shell_env(prefix: &[String]) -> Option<(&'static str, &'static str)> {
+    if cfg!(windows) {
+        return None;
+    }
     prefix
         .iter()
         .any(|w| w.starts_with("ProxyCommand=") && w != "ProxyCommand=none")
         .then_some(("SHELL", "/bin/sh"))
 }
 
+#[cfg(unix)]
 fn trusted_program_in(name: &str, dirs: &[&str]) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
     let safe = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
@@ -350,6 +464,11 @@ pub fn build_prefix_via(
     build_args(t, identity, known_hosts, auth, false, via)
 }
 
+/// `scp -S <ssh>`: the ssh program an scp argv starts (inserted after the program word).
+fn with_ssh_program(scp_prefix: &mut Vec<String>, ssh: String) {
+    scp_prefix.splice(1..1, ["-S".to_owned(), ssh]);
+}
+
 /// The scp argv up to (not including) the `--` before the two paths (`ssh_copy`, X4): `scp -s -q`
 /// (sftp protocol, no progress meter), the same fixed options as [`build_prefix`], `-P PORT`.
 /// The user belongs to the remote spec `user@host:path`, not to an option.
@@ -431,6 +550,19 @@ fn build_args(
     scp: bool,
     via: &Via,
 ) -> Result<Vec<String>, String> {
+    build_args_for(t, identity, known_hosts, auth, scp, via, cfg!(windows))
+}
+
+/// [`build_args`] for one platform (`windows` selects the path and pipe forms).
+fn build_args_for(
+    t: &SshTarget,
+    identity: &Identity,
+    known_hosts: Option<&Path>,
+    auth: &PasswordAuth,
+    scp: bool,
+    via: &Via,
+    windows: bool,
+) -> Result<Vec<String>, String> {
     let t = normalize_target(t)?;
     let mut a: Vec<String> = if scp {
         vec!["scp".into(), "-s".into(), "-q".into()]
@@ -455,13 +587,19 @@ fn build_args(
         a.push(o.into());
     }
     if let Some(kh) = known_hosts {
-        let kh = kh.display().to_string();
-        if kh.contains(char::is_whitespace) || kh.contains(',') {
-            return Err("the managed known_hosts path contains whitespace".into());
-        }
+        let kh = if windows {
+            ssh_path_value(kh, true)?
+        } else {
+            let kh = kh.display().to_string();
+            if kh.contains(char::is_whitespace) || kh.contains(',') {
+                return Err("the managed known_hosts path contains whitespace".into());
+            }
+            kh
+        };
+        let devnull = if windows { "NUL" } else { "/dev/null" };
         for o in [
             format!("UserKnownHostsFile={kh}"),
-            "GlobalKnownHostsFile=/dev/null".to_owned(),
+            format!("GlobalKnownHostsFile={devnull}"),
             "UpdateHostKeys=no".to_owned(),
             "CheckHostIP=no".to_owned(),
             "HashKnownHosts=no".to_owned(),
@@ -507,14 +645,19 @@ fn build_args(
         public_key_file,
     } = identity
     {
+        let (agent, file) = if windows {
+            (pipe_value(socket)?, ssh_path_value(public_key_file, true)?)
+        } else {
+            (
+                ssh_path_value(socket, false)?,
+                ssh_path_value(public_key_file, false)?,
+            )
+        };
         for o in [
             "IdentitiesOnly=yes".to_owned(),
-            format!("IdentityAgent={}", socket.display()),
-            format!("IdentityFile={}", public_key_file.display()),
+            format!("IdentityAgent={agent}"),
+            format!("IdentityFile={file}"),
         ] {
-            if o.contains(char::is_whitespace) {
-                return Err("the one-shot agent path contains whitespace".into());
-            }
             a.push("-o".into());
             a.push(o);
         }
@@ -812,7 +955,8 @@ pub fn parse_ssh_g(out: &str) -> Destination {
 
 /// Resolves the destination with `ssh -G` (nothing is connected).
 pub async fn resolve_destination(t: &SshTarget) -> Result<Destination, String> {
-    let mut c = tokio::process::Command::new("ssh");
+    let mut c = tokio::process::Command::new(local_program("ssh")?);
+    no_window(&mut c);
     c.arg("-G");
     if let Some(p) = t.port {
         c.arg("-p").arg(p.to_string());
@@ -864,7 +1008,289 @@ fn rsync_over_ssh(words: &[String]) -> bool {
 /// The refused program (`ssh`, `scp`, `sftp`, `sshpass`) a command runs, looking at the first
 /// word of every command segment (after environment assignments and the prefixes `exec`,
 /// `command`, `nohup`, `timeout N`, `env`, `sudo`) and into `sh -c '...'` strings.
+///
+/// Windows: also `ssh.exe`, `SCP.EXE`, `C:\Windows\System32\OpenSSH\ssh.exe` (either separator,
+/// quoted or not) and the command after `cmd /c` or `powershell -Command`.
 pub fn refused_program(command: &ExecCommand) -> Option<&'static str> {
+    refused_program_for(command, cfg!(windows))
+}
+
+/// [`refused_program`] for one platform.
+fn refused_program_for(command: &ExecCommand, windows: bool) -> Option<&'static str> {
+    // the command as written first (POSIX forms), then with the Windows spellings reduced
+    refused_posix(command).or_else(|| {
+        if !windows {
+            return None;
+        }
+        let mut encoded = false;
+        let mut reduce = |line: &str| reduce_windows_line(line, &mut encoded);
+        let found = match command {
+            ExecCommand::Argv(a) => {
+                let reduced = ExecCommand::Argv(
+                    a.iter()
+                        .enumerate()
+                        .map(|(i, w)| {
+                            // one argument with blanks is a command line, not a path
+                            if i > 0 && w.contains(char::is_whitespace) {
+                                reduce(w)
+                            } else {
+                                windows_program(w).map_or_else(|| reduce(w), str::to_owned)
+                            }
+                        })
+                        .collect(),
+                );
+                // a Windows shell reads all its arguments as one command line
+                let shell = a.first().and_then(|w| windows_program(w));
+                refused_posix(&reduced).or_else(|| {
+                    matches!(shell, Some("cmd" | "powershell" | "pwsh" | "wsl"))
+                        .then(|| refused_posix(&ExecCommand::Shell(reduce(&a.join(" ")))))
+                        .flatten()
+                })
+            }
+            ExecCommand::Shell(s) => refused_posix(&ExecCommand::Shell(reduce(s))),
+        };
+        found.or(encoded.then_some(ENCODED_COMMAND))
+    })
+}
+
+/// What [`refused_program`] reports for `powershell -EncodedCommand`: the command cannot be
+/// looked at.
+pub const ENCODED_COMMAND: &str = "powershell -EncodedCommand";
+
+/// The canonical name of a program the refusal looks at, for a Windows spelling of it (a path
+/// with `\` or `/`, `.exe`, any case). `None` for everything else.
+fn windows_program(word: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &[
+        "ssh",
+        "scp",
+        "sftp",
+        "sshpass",
+        "rsync",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "wsl",
+    ];
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let base = base.to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    NAMES.iter().copied().find(|n| *n == base)
+}
+
+/// A Windows command line in the form the POSIX scan understands: quoted program paths and
+/// program words become the plain names, `\` becomes `/`, and what follows `cmd /c` (also
+/// glued as `/d/c` or `/cssh`), `powershell -Command`, `call`, `wsl`, `iex` /
+/// `Invoke-Expression` starts a new command, as does a refused program among the arguments of
+/// `start` / `Start-Process` / `saps`. `encoded` is set for `powershell -EncodedCommand` in any
+/// of its short forms. (`rsync` itself reads `C:\x` as a host `C`, so drive paths need no
+/// special case.)
+fn reduce_windows_line(line: &str, encoded: &mut bool) -> String {
+    // quoted paths (which may hold blanks) first
+    let mut s = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(['"', '\'']) {
+        let q = &rest[at..=at];
+        let Some(len) = rest[at + 1..].find(q) else {
+            break;
+        };
+        let inner = &rest[at + 1..at + 1 + len];
+        let path =
+            inner.contains(['/', '\\']) && inner.get(1..2) == Some(":") && !inner.contains('\n');
+        s.push_str(&rest[..at]);
+        match windows_program(inner).filter(|_| path) {
+            Some(name) => s.push_str(name),
+            None => s.push_str(&rest[at..at + len + 2]),
+        }
+        rest = &rest[at + len + 2..];
+    }
+    s.push_str(rest);
+    let s = s.replace('\\', "/");
+    let separator = |c: char| c.is_whitespace() || ";|&()<>`\"'{}=".contains(c);
+    let mut r = Reducer {
+        out: String::new(),
+        state: WinState::Command,
+        encoded: false,
+    };
+    let mut word = String::new();
+    for c in s.chars().chain([' ']) {
+        if !separator(c) {
+            word.push(c);
+            continue;
+        }
+        r.word(&std::mem::take(&mut word));
+        if ";|&\n(){}".contains(c) {
+            r.state = WinState::Command;
+        }
+        r.out.push(c);
+    }
+    r.out.pop();
+    *encoded |= r.encoded;
+    r.out
+}
+
+/// Where [`reduce_windows_line`] is within a command.
+#[derive(Clone, Copy)]
+enum WinState {
+    /// The next word is a command.
+    Command,
+    /// Arguments of an ordinary program.
+    Args,
+    /// Options of `cmd`.
+    Cmd,
+    /// Options of `powershell` / `pwsh`.
+    PowerShell,
+    /// Arguments of `start` / `Start-Process`: the program may follow titles and options.
+    Start,
+    /// Options of `wsl`; `true`: the next word is the value of an option.
+    Wsl(bool),
+}
+
+struct Reducer {
+    out: String,
+    state: WinState,
+    encoded: bool,
+}
+
+impl Reducer {
+    fn word(&mut self, w: &str) {
+        if w.is_empty() {
+            return;
+        }
+        let lower = w.to_ascii_lowercase();
+        match self.state {
+            WinState::Command => self.command(w),
+            WinState::Args => self.plain(w),
+            WinState::Cmd => self.cmd_option(w),
+            WinState::PowerShell => {
+                // PowerShell takes `/` and the typographic dashes like `-`
+                match w.strip_prefix(['-', '/', '\u{2013}', '\u{2014}', '\u{2015}']) {
+                    Some(name) => {
+                        let name = name.to_ascii_lowercase();
+                        if name == "ec"
+                            || (name.starts_with('e') && "encodedcommand".starts_with(&name))
+                        {
+                            self.encoded = true;
+                        }
+                        self.out.push_str(w);
+                        if !name.is_empty() && "command".starts_with(&name) {
+                            self.new_command();
+                        }
+                    }
+                    None => self.plain(w),
+                }
+            }
+            WinState::Start => {
+                if let Some(
+                    name @ ("ssh" | "scp" | "sftp" | "sshpass" | "cmd" | "powershell" | "pwsh"
+                    | "wsl"),
+                ) = windows_program(w)
+                {
+                    self.out.push('\n');
+                    self.command(name);
+                } else {
+                    self.out.push_str(w);
+                }
+            }
+            WinState::Wsl(value) => {
+                if value {
+                    self.out.push_str(w);
+                    self.state = WinState::Wsl(false);
+                } else if w.starts_with('-') {
+                    self.out.push_str(w);
+                    self.state = WinState::Wsl(matches!(
+                        lower.as_str(),
+                        "-d" | "--distribution" | "--distribution-id" | "-u" | "--user" | "--cd"
+                    ));
+                } else {
+                    self.out.push('\n');
+                    self.command(w);
+                }
+            }
+        }
+    }
+
+    fn new_command(&mut self) {
+        self.out.push('\n');
+        self.state = WinState::Command;
+    }
+
+    /// A word that changes nothing about the state (but is reduced to a program name).
+    fn plain(&mut self, w: &str) {
+        self.out.push_str(windows_program(w).unwrap_or(w));
+    }
+
+    fn command(&mut self, w: &str) {
+        // `@ssh host` in cmd
+        let w = w.strip_prefix('@').unwrap_or(w);
+        let lower = w.to_ascii_lowercase();
+        // `cmd/c ssh host`
+        for p in ["cmd/", "cmd.exe/"] {
+            if lower.starts_with(p) {
+                self.out.push_str("cmd ");
+                self.state = WinState::Cmd;
+                self.cmd_option(&w[p.len() - 1..]);
+                return;
+            }
+        }
+        self.state = WinState::Args;
+        match lower.strip_suffix(".exe").unwrap_or(&lower) {
+            "call" | "iex" | "invoke-expression" => {
+                self.out.push_str(w);
+                self.new_command();
+            }
+            "start" | "start-process" | "saps" => {
+                self.out.push_str(w);
+                self.state = WinState::Start;
+            }
+            _ => match windows_program(w) {
+                Some(name) => {
+                    self.out.push_str(name);
+                    self.state = match name {
+                        "cmd" => WinState::Cmd,
+                        "powershell" | "pwsh" => WinState::PowerShell,
+                        "wsl" => WinState::Wsl(false),
+                        _ => WinState::Args,
+                    };
+                }
+                None => self.out.push_str(w),
+            },
+        }
+    }
+
+    /// One word of `cmd`'s options; switches may be glued (`/d/c`, `/cssh`).
+    fn cmd_option(&mut self, w: &str) {
+        let Some(mut rest) = w.strip_prefix('/') else {
+            self.plain(w);
+            return;
+        };
+        loop {
+            let first = rest.chars().next().map(|c| c.to_ascii_lowercase());
+            if matches!(first, Some('c' | 'k' | 'r')) {
+                self.out.push_str("/c");
+                self.new_command();
+                if rest.len() > 1 {
+                    self.command(&rest[1..]);
+                }
+                return;
+            }
+            let (switch, more) = match rest.split_once('/') {
+                Some((a, b)) => (a, Some(b)),
+                None => (rest, None),
+            };
+            self.out.push('/');
+            self.out.push_str(switch);
+            match more {
+                Some(m) => {
+                    self.out.push(' ');
+                    rest = m;
+                }
+                None => return,
+            }
+        }
+    }
+}
+
+fn refused_posix(command: &ExecCommand) -> Option<&'static str> {
     match command {
         ExecCommand::Argv(a) => scan_words(a, 0).or_else(|| {
             a.iter()
@@ -1332,6 +1758,11 @@ pub fn privilege_message(word: &str) -> String {
 
 /// Message of the refusal in `run_with_secrets` / `sesa run`.
 pub fn refusal_message(program: &str) -> String {
+    if program == ENCODED_COMMAND {
+        return "`powershell -EncodedCommand` (also `-e`, `-ec`, `-enc`) is not run through run_with_secrets: the command cannot be looked at, and ssh, scp and sftp are refused there. Pass the command as plain text. \
+(The user can allow it again with [ssh_exec] refuse_in_run = false.)"
+            .to_owned();
+    }
     if program == "ssh-su" {
         return "an `ssh` command that starts `su`/`sudo` on the remote host must not be built by hand: use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`); \
 the user approves the su user and the command as `ssh-su <host> --su <user> <command>`, the su password comes from the vault and never reaches you. sudo is not supported. \
@@ -1370,14 +1801,22 @@ struct PrivDir(PathBuf);
 
 impl PrivDir {
     fn create() -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
+        #[cfg(unix)]
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
+        #[cfg(windows)]
+        let base = {
+            let base = sesa_platform::dirs::standard_dirs()
+                .ok_or_else(|| std::io::Error::other("%LOCALAPPDATA% is not set"))?
+                .temp_dir;
+            sesa_platform::fs::create_private_dir_all(&base)?;
+            base
+        };
         let name = format!("sesa-ssh-{}", uuid::Uuid::new_v4().simple());
         let p = base.join(name);
-        std::fs::DirBuilder::new().mode(0o700).create(&p)?;
+        sesa_platform::fs::create_private_dir(&p)?;
         Ok(Self(p))
     }
 }
@@ -1410,6 +1849,8 @@ pub struct SshOptions {
 /// OpenSSH version of `ssh -V` (`OpenSSH_9.6p1 Ubuntu-3, OpenSSL ...`): `(major, minor)`.
 pub fn parse_ssh_version(out: &str) -> Option<(u32, u32)> {
     let rest = out.split("OpenSSH_").nth(1)?;
+    // the Windows build: `OpenSSH_for_Windows_9.5p2, LibreSSL ...`
+    let rest = rest.strip_prefix("for_Windows_").unwrap_or(rest);
     let mut parts = rest.splitn(2, '.');
     let major: u32 = parts.next()?.parse().ok()?;
     let minor: String = parts
@@ -1428,13 +1869,22 @@ pub fn forward_agent_path_supported(v: (u32, u32)) -> bool {
 /// Puts the daemon's forward socket into the `ForwardAgent` option of the DESTINATION's ssh
 /// argv (replacing `ForwardAgent=no`; ADR 0038, F1). Jump hops are separate ssh processes whose
 /// option stays `no`. `ClearAllForwardings=yes` stays: it clears port forwards only.
+///
+/// Windows: the daemon's pipe as `//./pipe/...`. OpenSSH `stat()`s the path first and may print
+/// "Cannot forward agent socket path" for a pipe; it is not fatal (no
+/// `ExitOnForwardFailure`), the pipe is opened when the remote asks for the agent.
 pub fn with_forward_agent(prefix: &mut [String], socket: &Path) -> Result<(), String> {
-    let path = socket.display().to_string();
-    if !path.starts_with('/')
-        || path.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',' || c == '"')
-    {
-        return Err("the forward socket path is not usable for ssh".into());
-    }
+    let path = if cfg!(windows) {
+        pipe_value(socket)?
+    } else {
+        let path = socket.display().to_string();
+        if !path.starts_with('/')
+            || path.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',' || c == '"')
+        {
+            return Err("the forward socket path is not usable for ssh".into());
+        }
+        path
+    };
     let at = prefix
         .iter()
         .position(|w| w == "ForwardAgent=no")
@@ -1451,7 +1901,9 @@ pub fn askpass_supported(v: (u32, u32)) -> bool {
 pub(crate) async fn local_ssh_version() -> Option<(u32, u32)> {
     static V: tokio::sync::OnceCell<Option<(u32, u32)>> = tokio::sync::OnceCell::const_new();
     *V.get_or_init(|| async {
-        let out = tokio::process::Command::new("ssh")
+        let mut c = tokio::process::Command::new(local_program("ssh").ok()?);
+        no_window(&mut c);
+        let out = c
             .arg("-V")
             .stdin(std::process::Stdio::null())
             .output()
@@ -1467,11 +1919,16 @@ pub(crate) async fn local_ssh_version() -> Option<(u32, u32)> {
 fn program_in_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| {
         std::env::split_paths(&p).any(|d| {
-            let f = d.join(name);
+            let f = d.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            #[cfg(unix)]
+            {
+                f.is_file()
+                    && std::fs::metadata(&f).is_ok_and(|m| {
+                        std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+                    })
+            }
+            #[cfg(windows)]
             f.is_file()
-                && std::fs::metadata(&f).is_ok_and(|m| {
-                    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
-                })
         })
     })
 }
@@ -1482,7 +1939,8 @@ async fn password_delivery() -> Option<sesa_ipc::proto::PasswordDelivery> {
     use sesa_ipc::proto::PasswordDelivery as D;
     match local_ssh_version().await {
         Some(v) if askpass_supported(v) => Some(D::Askpass),
-        _ if program_in_path("sshpass") => Some(D::Sshpass),
+        // there is no sshpass on Windows
+        _ if !cfg!(windows) && program_in_path("sshpass") => Some(D::Sshpass),
         _ => None,
     }
 }
@@ -1648,6 +2106,33 @@ pub(crate) async fn apply_config_route(target: &mut SshTarget) -> Result<(), Str
 /// Rounds of announcing (route hints, host key discoveries) before a call gives up.
 const MAX_OPEN_ROUNDS: usize = crate::route::MAX_HOPS + 3;
 
+/// Windows: fails before the user is asked when the OpenSSH of Windows is missing, was modified
+/// or is too old.
+async fn require_windows_ssh(copy: bool) -> Result<(), String> {
+    trusted_program("ssh")?;
+    if copy {
+        trusted_program("scp")?;
+    }
+    let min = if copy {
+        MIN_WINDOWS_SCP
+    } else {
+        MIN_WINDOWS_SSH
+    };
+    match local_ssh_version().await {
+        Some(v) if v >= min => Ok(()),
+        v => Err(format!(
+            "{} needs the OpenSSH of Windows {}.{} or newer (found {}); install the Windows updates",
+            if copy { "ssh_copy" } else { "ssh_exec" },
+            min.0,
+            min.1,
+            v.map_or_else(
+                || "an unknown version".to_owned(),
+                |v| format!("{}.{}", v.0, v.1)
+            )
+        )),
+    }
+}
+
 /// The shared flow of `ssh_exec` and `ssh_copy`: announce the login to the daemon, get the
 /// approved (marker-carrying) string approved, run the plan, report the end for the audit.
 pub(crate) async fn run_remote(
@@ -1659,6 +2144,11 @@ pub(crate) async fn run_remote(
     opts: SshOptions,
 ) -> Result<(ExecResult, Option<u64>), ExecError> {
     let usage = |m: String| ExecError::Usage(m);
+    if cfg!(windows) {
+        require_windows_ssh(matches!(job, Job::Copy { .. }))
+            .await
+            .map_err(usage)?;
+    }
     if target.forward_agent {
         if matches!(job, Job::Copy { .. }) {
             return Err(usage("ssh_copy does not support forward_agent".into()));
@@ -1681,6 +2171,10 @@ pub(crate) async fn run_remote(
     let dest = resolve_destination(&target).await.map_err(usage)?;
     let started = Instant::now();
     let delivery = match opts.delivery {
+        // Windows has no sshpass: a requested sshpass login goes through the askpass helper
+        Some(Some(sesa_ipc::proto::PasswordDelivery::Sshpass)) if cfg!(windows) => {
+            Some(sesa_ipc::proto::PasswordDelivery::Askpass)
+        }
         Some(d) => d,
         None => password_delivery().await,
     };
@@ -1942,8 +2436,16 @@ fn route_proxy(
     // the hops run only programs from root-owned directories: no PATH lookup
     let ssh_program = trusted_program("ssh")
         .map_err(|e| ExecError::Usage(format!("cannot build the route: {e}")))?;
-    let env_program = trusted_program("env")
-        .map_err(|e| ExecError::Usage(format!("cannot build the route: {e}")))?;
+    // the program that puts a hop's askpass environment in front of its ssh: `env`, on Windows
+    // the askpass helper (`--sesa-env`); Windows needs none for hops without a password
+    let env_program = if !cfg!(windows) {
+        trusted_program("env")
+            .map_err(|e| ExecError::Usage(format!("cannot build the route: {e}")))?
+    } else if launches.iter().any(|l| !l.env.is_empty()) {
+        askpass_program(dir, opts)?.display().to_string()
+    } else {
+        String::new()
+    };
     crate::route::build_proxy_command(&launches, &ssh_program, &env_program, ssh_version)
         .map(Some)
         .map_err(ExecError::Usage)
@@ -2037,6 +2539,7 @@ async fn run_discovery(
         learn_dest.known_hosts_command,
     )
     .map_err(usage)?;
+    prefix[0] = local_program("ssh").map_err(usage)?;
     // no secret input, no remote command: the discovery only asks for its approval
     let mut dspec = spec.clone();
     dspec.item = None;
@@ -2191,7 +2694,10 @@ async fn run_announced(
                 prefix.push("-r".into());
             }
             let remote = crate::ssh_copy::remote_spec(&target, remote_path);
-            let local = local.display().to_string();
+            let mut local = local.display().to_string();
+            if cfg!(windows) {
+                local = local.replace('\\', "/");
+            }
             let args = if *upload {
                 vec![local, remote]
             } else {
@@ -2200,6 +2706,14 @@ async fn run_announced(
             (prefix, String::new(), Some(args))
         }
     };
+    let mut prefix = prefix;
+    let program = if copy.is_some() { "scp" } else { "ssh" };
+    prefix[0] = local_program(program).map_err(ExecError::Usage)?;
+    // Windows' scp looks its `ssh` up itself (by name, not necessarily next to it): name it
+    if cfg!(windows) && copy.is_some() {
+        let ssh = trusted_program("ssh").map_err(ExecError::Usage)?;
+        with_ssh_program(&mut prefix, ssh);
+    }
     spec.command = ExecCommand::Shell(approved.to_owned());
     // su reads its password from a terminal: ssh gets a remote pty (`-tt`, also with a pipe as
     // its own stdin); the facts probe below keeps the plain `-T` prefix
@@ -2279,14 +2793,42 @@ fn askpass_program(dir: &PrivDir, opts: &SshOptions) -> Result<PathBuf, ExecErro
     if let Some(p) = &opts.askpass_program {
         return Ok(p.clone());
     }
-    let link = dir.0.join(crate::askpass::HELPER_NAME);
     // one helper link serves the destination and every hop (each with its own socket)
-    if std::fs::symlink_metadata(&link).is_ok() {
-        return Ok(link);
+    #[cfg(unix)]
+    {
+        let link = dir.0.join(crate::askpass::HELPER_NAME);
+        if std::fs::symlink_metadata(&link).is_ok() {
+            return Ok(link);
+        }
+        let exe = std::env::current_exe()?;
+        std::os::unix::fs::symlink(exe, &link)?;
+        Ok(link)
     }
-    let exe = std::env::current_exe()?;
-    std::os::unix::fs::symlink(exe, &link)?;
-    Ok(link)
+    #[cfg(windows)]
+    {
+        // installed next to sesa.exe (a copy of it); without it a private copy is made
+        let exe = std::env::current_exe()?;
+        let name = format!("{}.exe", crate::askpass::HELPER_NAME);
+        if let Some(beside) = exe.parent().map(|d| d.join(&name))
+            && beside.is_file()
+        {
+            return Ok(beside);
+        }
+        if !exe
+            .file_stem()
+            .is_some_and(|s| s.eq_ignore_ascii_case("sesa"))
+        {
+            return Err(ExecError::Usage(format!(
+                "password logins need `{name}` next to {}",
+                exe.display()
+            )));
+        }
+        let copy = dir.0.join(name);
+        if !copy.is_file() {
+            std::fs::copy(exe, &copy)?;
+        }
+        Ok(copy)
+    }
 }
 
 /// The identity ssh authenticates with: the one-shot agent socket of a vault key (its public
@@ -2361,6 +2903,7 @@ pub async fn probe_output(
         return (None, Some("no ssh command".into()));
     };
     let mut c = tokio::process::Command::new(prog);
+    no_window(&mut c);
     c.envs(env.iter().map(|(k, v)| (k, v)));
     if let Some((k, v)) = route_shell_env(prefix) {
         c.env(k, v);
@@ -2462,6 +3005,7 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         probe_dest.known_hosts_command,
     )
     .map_err(ExecError::Usage)?;
+    prefix[0] = local_program("ssh").map_err(ExecError::Usage)?;
     let (output, error) = probe_output(&prefix, &[]).await;
     client
         .host_probe_facts(agent.id.clone(), output, error)
@@ -2507,6 +3051,95 @@ async fn run_approved_ssh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_spellings_of_the_refused_programs() {
+        let hit = |s: &str| refused_program_for(&ExecCommand::Shell(s.to_owned()), true);
+        for (line, program) in [
+            ("ssh.exe web1 uptime", "ssh"),
+            ("SSH.EXE web1", "ssh"),
+            (r"C:\Windows\System32\OpenSSH\ssh.exe web1", "ssh"),
+            ("C:/Windows/System32/OpenSSH/ssh.exe web1", "ssh"),
+            (r#""C:\Windows\System32\OpenSSH\scp.exe" a web1:b"#, "scp"),
+            (r#"& "C:\Program Files\OpenSSH\ssh.exe" web1"#, "ssh"),
+            (r"'c:\windows\system32\openssh\SFTP.EXE' web1", "sftp"),
+            ("echo x; Sshpass.exe -e ssh h", "sshpass"),
+            ("cmd /c ssh web1", "ssh"),
+            (r#"cmd.exe /C "scp.exe a web1:b""#, "scp"),
+            (r#"powershell -NoProfile -Command "ssh web1""#, "ssh"),
+            (r"cd C:\tmp && ssh.exe web1", "ssh"),
+            ("rsync.exe -a x web1:y", "rsync"),
+        ] {
+            assert_eq!(hit(line), Some(program), "{line}");
+        }
+        for line in [
+            "ssh-keygen.exe -l -f x",
+            r"type C:\Windows\System32\OpenSSH\notes.txt",
+            "grep ssh file",
+            "cmd /c echo ssh",
+        ] {
+            assert_eq!(hit(line), None, "{line}");
+        }
+        let argv = ExecCommand::Argv(vec![
+            r"C:\Windows\System32\OpenSSH\ssh.exe".into(),
+            "web1".into(),
+        ]);
+        assert_eq!(refused_program_for(&argv, true), Some("ssh"));
+        // elsewhere these spellings are other programs
+        assert_eq!(refused_program_for(&argv, false), None);
+        assert_eq!(
+            refused_program_for(&ExecCommand::Shell("SSH.EXE h".into()), false),
+            None
+        );
+    }
+
+    #[test]
+    fn windows_ssh_argv_uses_pipes_and_quoted_forward_slash_paths() {
+        let t = SshTarget {
+            host: "web1".into(),
+            ..Default::default()
+        };
+        let identity = Identity::Vault {
+            socket: PathBuf::from(r"\\.\pipe\sesa-0123-x-ab.sock-cd"),
+            public_key_file: PathBuf::from(r"C:\Users\A B\AppData\Local\Temp\k.pub"),
+        };
+        let a = build_args_for(
+            &t,
+            &identity,
+            Some(Path::new(r"C:\Users\o'brien\sesa\kh-1")),
+            &PasswordAuth::None,
+            false,
+            &Via::default(),
+            true,
+        )
+        .unwrap();
+        for want in [
+            "IdentityAgent=//./pipe/sesa-0123-x-ab.sock-cd",
+            "IdentityFile=\"C:/Users/A B/AppData/Local/Temp/k.pub\"",
+            "UserKnownHostsFile=\"C:/Users/o'brien/sesa/kh-1\"",
+            "GlobalKnownHostsFile=NUL",
+        ] {
+            assert!(a.iter().any(|w| w == want), "{want} missing in {a:?}");
+        }
+        for bad in [r"C:\a%h", r#"C:\a"b"#, r"C:\${X}"] {
+            assert!(ssh_path_value(Path::new(bad), true).is_err(), "{bad}");
+        }
+        assert!(pipe_value(Path::new(r"C:\not\a\pipe")).is_err());
+        let long = format!(r"\\.\pipe\{}", "a".repeat(110));
+        assert!(pipe_value(Path::new(&long)).is_err());
+    }
+
+    #[test]
+    fn windows_ssh_version_is_parsed() {
+        assert_eq!(
+            parse_ssh_version("OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2"),
+            Some((9, 5))
+        );
+        assert_eq!(
+            parse_ssh_version("OpenSSH_for_Windows_8.6p1, LibreSSL 3.4.3"),
+            Some((8, 6))
+        );
+    }
 
     fn t(host: &str) -> SshTarget {
         SshTarget {
@@ -2602,6 +3235,8 @@ mod tests {
         assert_eq!(&a[a.len() - 2..], ["--", "web1"]);
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn agent_forwarding_changes_only_the_destinations_forward_agent_option() {
         let sock = Path::new("/run/user/1000/sesa/f-0123456789ab.sock");
@@ -2655,6 +3290,8 @@ mod tests {
         assert!(forward_agent_path_supported((9, 6)));
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn prefix_for_a_vault_key() {
         let a = build_prefix(
@@ -2687,6 +3324,8 @@ mod tests {
         );
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn prefix_with_the_managed_known_hosts() {
         let kh = std::path::Path::new("/run/user/1/sesa/kh-1");
@@ -2750,6 +3389,8 @@ mod tests {
     }
 
     /// Runs the remote command locally with `sh` (stands in for ssh + the remote shell).
+    // Unix only: needs `sh`.
+    #[cfg(unix)]
     fn simulate(command: &str, env: &[(&str, &str)]) -> (String, i32) {
         use std::io::Write;
         use std::process::{Command, Stdio};
@@ -2778,6 +3419,8 @@ mod tests {
         )
     }
 
+    // Unix only: runs the remote bootstrap with a local `sh`.
+    #[cfg(unix)]
     #[test]
     fn bootstrap_delivers_awkward_values() {
         let values = [
@@ -2810,6 +3453,8 @@ mod tests {
     }
 
     /// Runs the files bootstrap locally; returns (stdout, exit code, the remote directory).
+    // Unix only: needs `sh`.
+    #[cfg(unix)]
     fn simulate_files(
         command: &str,
         env: &[(&str, &str)],
@@ -2849,6 +3494,8 @@ mod tests {
         )
     }
 
+    // Unix only: runs the remote bootstrap with a local `sh`.
+    #[cfg(unix)]
     #[test]
     fn files_bootstrap_writes_private_files_and_cleans_up() {
         let content = b"user=\"a'b\"\npass=$(id) `x`\n\x00binary\xff\n";
@@ -2916,6 +3563,80 @@ mod tests {
             content: Zeroizing::new(vec![0; MAX_REMOTE_FILE + 1]),
         };
         assert!(remote_command_with_files("x", &[], &[big]).is_err());
+    }
+
+    #[test]
+    fn windows_wrappers_and_encoded_commands_are_refused() {
+        let sh = |c: &str| refused_program_for(&ExecCommand::Shell(c.into()), true);
+        for (cmd, want) in [
+            ("start ssh h", "ssh"),
+            (r#"start "" /b ssh.exe h"#, "ssh"),
+            (r#"cmd /c start "a title" scp a h:b"#, "scp"),
+            ("Start-Process ssh -ArgumentList h", "ssh"),
+            ("saps -FilePath ssh.exe", "ssh"),
+            ("call ssh h", "ssh"),
+            ("@ssh h", "ssh"),
+            ("echo x && call scp.exe a h:b", "scp"),
+            ("wsl ssh h", "ssh"),
+            ("wsl.exe -d Debian -u root -- ssh h", "ssh"),
+            ("wsl -e sftp h", "sftp"),
+            (r#"iex "ssh h""#, "ssh"),
+            ("Invoke-Expression 'scp a h:b'", "scp"),
+            ("cmd /d/c ssh h", "ssh"),
+            ("cmd /s/d/c\"ssh h\"", "ssh"),
+            ("cmd /cssh h", "ssh"),
+            ("cmd/c ssh h", "ssh"),
+            ("powershell -e SQBFAFgA", ENCODED_COMMAND),
+            ("pwsh -NoProfile -enc SQBFAFgA", ENCODED_COMMAND),
+            ("pwsh.exe -EC SQBFAFgA", ENCODED_COMMAND),
+            (
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe /EncodedCommand x",
+                ENCODED_COMMAND,
+            ),
+            ("cmd /c powershell -encodedc x", ENCODED_COMMAND),
+        ] {
+            assert_eq!(sh(cmd), Some(want), "{cmd}");
+        }
+        for ok in [
+            "systemctl start ssh",
+            "docker start web",
+            "start notepad readme.txt",
+            "wsl -d Debian grep ssh /etc/services",
+            "cmd /d /c echo ssh",
+            "powershell -ExecutionPolicy Bypass -File x.ps1",
+            "powershell -ep bypass -c echo",
+            "git -c core.editor=true commit",
+        ] {
+            assert_eq!(sh(ok), None, "{ok}");
+        }
+        let argv = |a: &[&str]| {
+            refused_program_for(
+                &ExecCommand::Argv(a.iter().map(|w| (*w).to_owned()).collect()),
+                true,
+            )
+        };
+        assert_eq!(argv(&["cmd", "/c", "ssh", "h"]), Some("ssh"));
+        assert_eq!(argv(&["cmd.exe", "/d/c", "scp", "a", "h:b"]), Some("scp"));
+        assert_eq!(argv(&["wsl", "ssh", "h"]), Some("ssh"));
+        assert_eq!(argv(&["pwsh", "-enc", "x"]), Some(ENCODED_COMMAND));
+        // Unix is unchanged
+        assert_eq!(
+            refused_program_for(&ExecCommand::Shell("pwsh -enc x".into()), false),
+            None
+        );
+    }
+
+    #[test]
+    fn scp_is_told_which_ssh_to_start() {
+        let mut p: Vec<String> = ["scp", "-s", "-q", "-o", "BatchMode=yes"]
+            .map(str::to_owned)
+            .to_vec();
+        with_ssh_program(&mut p, r"C:\Windows\System32\OpenSSH\ssh.exe".to_owned());
+        assert_eq!(
+            p[..3],
+            ["scp", "-S", r"C:\Windows\System32\OpenSSH\ssh.exe"]
+        );
+        assert_eq!(p[3..5], ["-s", "-q"]);
     }
 
     #[test]
@@ -3047,6 +3768,8 @@ mod tests {
         );
     }
 
+    // Unix only: on Windows ssh does not take `$SHELL`.
+    #[cfg(unix)]
     #[test]
     fn a_sesa_built_proxy_command_runs_with_a_fixed_shell() {
         let w = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -3066,6 +3789,19 @@ mod tests {
         assert_eq!(route_shell_env(&w(&["ssh", "web1"])), None);
     }
 
+    // Wine has no `System32\OpenSSH`, so only refusals can be checked.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_of_the_user_is_not_a_system_program() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("ssh.exe");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(sesa_platform::windows::check_system_owned(&f).is_err());
+        assert!(trusted_system_program("env").is_err());
+        assert_eq!(route_shell_env(&["ProxyCommand=x".to_owned()]), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn trusted_programs_need_root_owned_unwritable_locations() {
         use std::os::unix::fs::PermissionsExt;
@@ -3392,13 +4128,7 @@ mod tests {
             ("OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1", (10, 0)),
             ("OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2", (9, 5)),
         ] {
-            let got = parse_ssh_version(out);
-            // `OpenSSH_for_Windows_9.5` is not a plain version: it must not be taken for one
-            if out.contains("for_Windows") {
-                assert_eq!(got, None, "{out}");
-            } else {
-                assert_eq!(got, Some(v), "{out}");
-            }
+            assert_eq!(parse_ssh_version(out), Some(v), "{out}");
         }
         assert_eq!(parse_ssh_version("Dropbear v2022.83"), None);
         assert_eq!(parse_ssh_version(""), None);
@@ -3408,6 +4138,8 @@ mod tests {
         assert!(!askpass_supported((8, 3)) && !askpass_supported((7, 9)));
     }
 
+    // Unix forms; the Windows ones have their own tests.
+    #[cfg(unix)]
     #[test]
     fn password_logins_change_the_ssh_options() {
         let key = Identity::Vault {

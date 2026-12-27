@@ -1,5 +1,8 @@
 //! `sesad [--config P] [--state-dir D] [--socket S] [--mock] [--foreground]`, `sesad --hub`,
 //! `sesad --relay`
+//!
+//! Windows: the desktop daemon only (the hub and relay side run on Linux, ADR 0040), plus
+//! `--install-autostart` / `--remove-autostart` (the logon task) and `--no-console`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,7 +10,6 @@ use std::sync::Arc;
 use sesa_core::config::{Config, Dirs};
 use sesad::accounts::BackendFactory;
 use sesad::{Daemon, DaemonOptions, hardening};
-use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Default)]
 struct Cli {
@@ -20,10 +22,14 @@ struct Cli {
     hub: bool,
     upstream: Option<PathBuf>,
     relay_key: Option<PathBuf>,
+    /// Windows: give up the console and log to `sesad.log` (the logon task).
+    no_console: bool,
+    install_autostart: bool,
+    remove_autostart: bool,
 }
 
 const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--accept-config] [--foreground]\n       sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]
-       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --version | -h | --help";
+       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --install-autostart | --remove-autostart   (Windows: the task at logon)\n       sesad --version | -h | --help";
 
 fn parse_args() -> Result<Cli, String> {
     let mut cli = Cli::default();
@@ -41,6 +47,9 @@ fn parse_args() -> Result<Cli, String> {
             "--upstream" => cli.upstream = Some(val("--upstream")?.into()),
             "--relay-key" => cli.relay_key = Some(val("--relay-key")?.into()),
             "--foreground" => {} // the only mode in Phase 1
+            "--no-console" => cli.no_console = true,
+            "--install-autostart" => cli.install_autostart = true,
+            "--remove-autostart" => cli.remove_autostart = true,
             "-V" | "--version" => {
                 println!("sesad {}", sesa_core::version::build_version());
                 std::process::exit(0);
@@ -71,31 +80,113 @@ fn factory(mock: bool, config: &Config) -> Result<Arc<dyn BackendFactory>, Strin
     Err("this build has no real backend (feature `sdk`); run with --mock".into())
 }
 
-fn init_logging() {
+fn init_logging(log_file: Option<std::fs::File>) {
     let level = std::env::var("RUST_LOG")
         .ok()
         .and_then(|s| s.parse::<tracing::Level>().ok())
         .unwrap_or(tracing::Level::INFO);
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_max_level(level)
-        .with_target(false)
+        .with_target(false);
+    match log_file {
+        Some(f) => builder
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(f))
+            .init(),
         // The log usually goes to `sesad.log` (autostart): no escape codes there.
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-        .init();
+        None => builder
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+            .init(),
+    }
 }
 
-#[tokio::main]
-async fn main() {
-    init_logging();
-    if let Err(e) = run().await {
+/// `--no-console` (Windows, started by the logon task): detach from the console that came with
+/// the process and log to `<state dir>\sesad.log`, as the autostart of the clients does.
+#[cfg(windows)]
+fn leave_console(cli: &Cli) -> Option<std::fs::File> {
+    if !cli.no_console {
+        return None;
+    }
+    // SAFETY: plain call; without a console it only fails.
+    #[allow(unsafe_code)]
+    unsafe {
+        windows_sys::Win32::System::Console::FreeConsole()
+    };
+    let dir = cli
+        .state_dir
+        .clone()
+        .or_else(|| Dirs::from_env().ok().map(|d| d.state_dir))?;
+    sesa_platform::fs::create_private_dir_all(&dir).ok()?;
+    let log = dir.join("sesad.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 10 * 1024 * 1024) {
+        let _ = std::fs::rename(&log, dir.join("sesad.log.1"));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .ok()
+}
+
+#[cfg(not(windows))]
+fn leave_console(cli: &Cli) -> Option<std::fs::File> {
+    let _ = cli.no_console;
+    None
+}
+
+/// `--install-autostart` / `--remove-autostart`.
+#[cfg(windows)]
+fn autostart(cli: &Cli) -> Result<(), String> {
+    if cli.remove_autostart {
+        sesad::autostart::remove().map_err(|e| e.to_string())?;
+        println!("the logon task of sesad is removed");
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = sesad::autostart::install(&exe).map_err(|e| e.to_string())?;
+    println!("sesad starts at logon (scheduled task {name})");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn autostart(_cli: &Cli) -> Result<(), String> {
+    Err("the logon task exists on Windows only; on Linux use the systemd user unit".into())
+}
+
+fn main() {
+    // Windows: before anything creates a thread (ADR 0040 point 4).
+    hardening::early();
+    let cli = parse_args();
+    let log = cli.as_ref().ok().and_then(leave_console);
+    init_logging(log);
+    let result = match cli {
+        Ok(cli) if cli.install_autostart || cli.remove_autostart => autostart(&cli),
+        Ok(cli) => {
+            hardening::apply();
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .on_thread_start(hardening::protect_thread)
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(run(cli)))
+        }
+        Err(e) => Err(format!("{e}\n{USAGE}")),
+    };
+    if let Err(e) = result {
+        // with `--no-console` there is no terminal: the log has it
+        tracing::debug!("{e}");
         eprintln!("sesad: {e}");
         std::process::exit(1);
     }
 }
 
-async fn run() -> Result<(), String> {
-    let cli = parse_args().map_err(|e| format!("{e}\n{USAGE}"))?;
-    hardening::apply();
+async fn run(cli: Cli) -> Result<(), String> {
+    // The hub and the relay side run on Linux (ADR 0040 point 9).
+    if cfg!(windows) && (cli.hub || cli.relay) {
+        return Err(
+            "--hub and --relay are not available on Windows: run the hub or relay on Linux".into(),
+        );
+    }
     let dirs = Dirs::from_env().map_err(|e| e.to_string())?;
     let config_file = cli
         .config
@@ -140,7 +231,11 @@ async fn run() -> Result<(), String> {
     }
     // Hub features (approver socket, notifications, gateways) follow `--hub` or `[hub]`.
     opts.hub_mode = cli.hub || opts.config.is_hub();
-    if opts.config.headless(cli.hub) {
+    if cfg!(windows) && opts.hub_mode {
+        tracing::error!("[hub] is ignored: hub features are not available on Windows");
+        opts.hub_mode = false;
+    }
+    if opts.config.headless(cli.hub) && !cfg!(windows) {
         // Headless (ADR 0027): no GUI, no screen-lock / suspend events; tunnels follow `[hub]`.
         opts.session_source = None;
         tracing::info!("hub mode: headless, outbound tunnels to the configured gateways");
@@ -154,6 +249,17 @@ async fn run() -> Result<(), String> {
     let daemon = Daemon::start(opts).await.map_err(|e| e.to_string())?;
     tracing::info!(socket = %daemon.socket_path().display(), "sesad started");
 
+    serve_until_stopped(&daemon).await?;
+    tracing::info!("shutting down: locking all accounts");
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// Runs until a stop is asked for: `SIGTERM` / `SIGINT` (`SIGHUP` reloads) or a `Shutdown`
+/// request.
+#[cfg(unix)]
+async fn serve_until_stopped(daemon: &Daemon) -> Result<(), String> {
+    use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut hup = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
@@ -161,18 +267,47 @@ async fn run() -> Result<(), String> {
         tokio::select! {
             _ = term.recv() => break,
             _ = int.recv() => break,
+            () = daemon.shutdown_requested() => break,
             _ = hup.recv() => match daemon.reload_config().await {
                 Ok(r) => tracing::info!(added = ?r.added, removed = ?r.removed, held = ?r.held, "configuration reloaded"),
                 Err(e) => tracing::error!("reload failed: {e}"),
             },
         }
     }
-    tracing::info!("shutting down: locking all accounts");
-    daemon.shutdown().await;
     Ok(())
 }
 
+/// Runs until a stop is asked for: a `Shutdown` request, or a console event when started in a
+/// terminal (Ctrl+C, window closed, logoff, system shutdown). Reload is a request as well.
+#[cfg(windows)]
+async fn serve_until_stopped(daemon: &Daemon) -> Result<(), String> {
+    use tokio::signal::windows::{ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+    let mut int = ctrl_c().map_err(|e| e.to_string())?;
+    let mut close = ctrl_close().map_err(|e| e.to_string())?;
+    let mut logoff = ctrl_logoff().map_err(|e| e.to_string())?;
+    let mut shutdown = ctrl_shutdown().map_err(|e| e.to_string())?;
+    tokio::select! {
+        _ = int.recv() => {},
+        _ = close.recv() => {},
+        _ = logoff.recv() => {},
+        _ = shutdown.recv() => {},
+        () = daemon.shutdown_requested() => {},
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn run_relay(
+    _cli: &Cli,
+    _config: &Config,
+    _dirs: &Dirs,
+    _config_file: &std::path::Path,
+) -> Result<(), String> {
+    Err("relay mode is not available on Windows: run the relay on Linux (ADR 0040)".into())
+}
+
 /// Relay mode (ADR 0016): no vault, no accounts, no approver; forwards to the upstream socket.
+#[cfg(unix)]
 async fn run_relay(
     cli: &Cli,
     config: &Config,
@@ -223,6 +358,7 @@ async fn run_relay(
         .await
         .map_err(|e| e.to_string())?;
     tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), ssh_agent = ?relay.ssh_socket_path(), vault_api = ?relay.vault_socket_path(), jobs = ?relay.jobs_socket_paths(), "sesad relay started");
+    use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
     tokio::select! {

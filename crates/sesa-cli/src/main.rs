@@ -10,6 +10,11 @@ mod profile;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Windows: before anything is spawned, keep the handles of our caller (the agent harness'
+    // pipes, e.g. the MCP JSON-RPC stream) away from every child process. Covers all modes,
+    // also the askpass helper and its `--sesa-env` wrapper.
+    #[cfg(windows)]
+    sesa_client::sys::seal_inherited_handles();
     // `docker-credential-sesa` / `git-credential-sesa` are `sesa` under another file name.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // `sesa-askpass` is `sesa` under another file name: OpenSSH runs it as `$SSH_ASKPASS` for
@@ -18,6 +23,9 @@ fn main() -> ExitCode {
         .first()
         .is_some_and(|a| sesa_client::askpass::is_helper_name(a))
     {
+        if let Some(code) = sesa_client::askpass::env_wrapper(&args[1..]) {
+            return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        }
         let prompt = args
             .get(1)
             .map(|a| a.to_string_lossy().into_owned())

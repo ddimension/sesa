@@ -1,10 +1,12 @@
-//! Peer identification over Unix domain sockets (Linux) and process tree analysis.
+//! Peer identification over Unix domain sockets (Linux) or named pipes (Windows) and process
+//! tree analysis.
 //!
 //! The results serve as a binding and for display, **not** as sole
 //! authentication (see `docs/spikes/spike-b-peer-identification.md`).
-//! `/proc/<pid>/environ` is deliberately never read.
+//! `/proc/<pid>/environ` (the environment block on Windows) is deliberately never read.
 
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 
@@ -22,14 +24,24 @@ pub enum PeerError {
     Parse(String),
 }
 
-/// Credentials of the peer of a Unix socket.
+/// Credentials of the peer of a Unix socket or named pipe.
 #[derive(Debug)]
 pub struct PeerCred {
     pub pid: u32,
+    /// Uid; on Windows [`sesa_platform::user::UserId::numeric`] of the token user (compare
+    /// [`PeerCred::user`] or use [`PeerCred::is_current_user`] for decisions).
     pub uid: u32,
+    /// Gid; 0 on Windows.
     pub gid: u32,
     /// Stable process handle (`SO_PEERPIDFD`, Linux >= 6.5), if available.
+    #[cfg(unix)]
     pub pidfd: Option<OwnedFd>,
+    /// SID of the token user.
+    #[cfg(windows)]
+    pub user: sesa_platform::user::UserId,
+    /// Process handle opened at accept time; it keeps the pid from being reused.
+    #[cfg(windows)]
+    pub process: Option<std::os::windows::io::OwnedHandle>,
 }
 
 /// Information about a process from `/proc/<pid>`.
@@ -41,7 +53,8 @@ pub struct ProcessInfo {
     pub exe: Option<PathBuf>,
     pub cmdline: Vec<String>,
     pub cwd: Option<PathBuf>,
-    /// Start time in clock ticks since boot (stat field 22); protection against PID reuse.
+    /// Start time in clock ticks since boot (stat field 22), on Windows the creation FILETIME;
+    /// protection against PID reuse.
     pub start_time_ticks: u64,
 }
 
@@ -82,11 +95,16 @@ pub enum RuleKind {
     Interpreter,
     /// Terminal/multiplexer/login service: the fallback anchor is the process directly below it.
     Terminal,
+    /// Shell, only in the Windows defaults: without agent and terminal the outermost shell of the
+    /// chain is the anchor (a console window is not an ancestor of its shell there).
+    Shell,
 }
 
 /// Rule for detecting an anchor process.
 ///
-/// Patterns: exact, `foo*` (prefix) or `*foo*` (contains), each case-sensitive.
+/// Patterns: exact, `foo*` (prefix) or `*foo*` (contains), each case-sensitive. For processes
+/// with a Windows path (drive letter or UNC) names are compared without `.exe` and without regard
+/// to case.
 /// For [`RuleKind::Interpreter`], `interpreters` are the interpreter patterns and
 /// `patterns` are the words that must occur in the script path (argv[1]).
 #[derive(Debug, Clone)]
@@ -143,6 +161,27 @@ impl AnchorRule {
         ] {
             v.push(Self::terminal(t));
         }
+        #[cfg(windows)]
+        {
+            // `explorer` starts the user's programs, like the login service on Linux.
+            for t in [
+                "windowsterminal",
+                "openconsole",
+                "conhost",
+                "mintty",
+                "explorer",
+            ] {
+                v.push(Self::terminal(t));
+            }
+            for t in ["pwsh", "powershell", "cmd", "bash"] {
+                v.push(Self {
+                    label: t.into(),
+                    kind: RuleKind::Shell,
+                    patterns: vec![t.into()],
+                    interpreters: vec![],
+                });
+            }
+        }
         v
     }
 }
@@ -155,35 +194,69 @@ fn pat_match(pat: &str, s: &str) -> bool {
     }
 }
 
-fn basename(s: &str) -> &str {
-    s.rsplit('/').next().unwrap_or(s)
+/// `C:\...` or `\\server\...`. No Linux path has this shape.
+fn is_windows_path(s: &str) -> bool {
+    matches!(s.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+        || s.starts_with(r"\\")
+}
+
+/// The process runs on Windows, judged by the shape of its paths.
+fn windows_style(p: &ProcessInfo) -> bool {
+    p.exe
+        .as_ref()
+        .is_some_and(|e| is_windows_path(&e.to_string_lossy()))
+        || p.cmdline.first().is_some_and(|a| is_windows_path(a))
+}
+
+fn separators(windows: bool) -> &'static [char] {
+    if windows { &['/', '\\'] } else { &['/'] }
+}
+
+/// Last path component; Windows: lower case without `.exe`.
+fn basename(s: &str, windows: bool) -> String {
+    let b = s.rsplit(separators(windows)).next().unwrap_or(s);
+    if !windows {
+        return b.to_owned();
+    }
+    let b = b.to_lowercase();
+    b.strip_suffix(".exe")
+        .map_or_else(|| b.clone(), str::to_owned)
 }
 
 /// Name of a versioned install path `.../<name>/versions/<version>` (the native installer
 /// layout of Claude Code, e.g. `~/.local/share/claude/versions/2.1.357`). Deliberately only
 /// this shape: arbitrary path components would make `/home/x/code/...` look like `code`.
-fn versioned_name(path: &str) -> Option<&str> {
-    let mut it = path.rsplit('/');
+fn versioned_name(path: &str, windows: bool) -> Option<String> {
+    let mut it = path.rsplit(separators(windows));
     let version = it.next()?;
     let dir = it.next()?;
     let name = it.next()?;
-    (dir == "versions" && !version.is_empty() && !name.is_empty()).then_some(name)
+    let is_versions = dir == "versions" || (windows && dir.eq_ignore_ascii_case("versions"));
+    (is_versions && !version.is_empty() && !name.is_empty()).then(|| {
+        if windows {
+            name.to_lowercase()
+        } else {
+            name.to_owned()
+        }
+    })
 }
 
 /// Candidate names of a process: exe basename, argv[0] basename, first token of argv[0],
 /// plus the program name of a versioned install path (see [`versioned_name`]).
 fn names(p: &ProcessInfo) -> Vec<String> {
+    let w = windows_style(p);
     let mut v = Vec::new();
     if let Some(e) = &p.exe {
         let e = e.to_string_lossy();
-        v.push(basename(&e).to_string());
-        v.extend(versioned_name(&e).map(str::to_string));
+        v.push(basename(&e, w));
+        v.extend(versioned_name(&e, w));
     }
     if let Some(a0) = p.cmdline.first() {
-        v.push(basename(a0).to_string());
-        v.extend(versioned_name(a0).map(str::to_string));
-        if let Some(t) = a0.split_whitespace().next() {
-            v.push(basename(t.trim_end_matches(':')).to_string());
+        v.push(basename(a0, w));
+        v.extend(versioned_name(a0, w));
+        // Process titles (`sshd: ...`) are a Unix thing; `C:\Program Files\...` must not split.
+        if !w && let Some(t) = a0.split_whitespace().next() {
+            v.push(basename(t.trim_end_matches(':'), w));
         }
     }
     v
@@ -191,11 +264,12 @@ fn names(p: &ProcessInfo) -> Vec<String> {
 
 fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
     let n = names(p);
+    let w = windows_style(p);
     match r.kind {
         RuleKind::Agent => {
             let mut cand = n;
             if let Some(a1) = p.cmdline.get(1) {
-                cand.push(basename(a1).to_string());
+                cand.push(basename(a1, w));
             }
             cand.iter()
                 .any(|c| r.patterns.iter().any(|pt| pat_match(pt, c)))
@@ -207,7 +281,7 @@ fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
             let script = p.cmdline.get(1).map(|s| s.to_lowercase());
             is_interp && script.is_some_and(|s| r.patterns.iter().any(|w| s.contains(w.as_str())))
         }
-        RuleKind::Terminal => n
+        RuleKind::Terminal | RuleKind::Shell => n
             .iter()
             .any(|c| r.patterns.iter().any(|pt| pat_match(pt, c))),
     }
@@ -218,19 +292,21 @@ fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
 /// 1. Nearest agent (agent/interpreter rule) from the peer upward.
 /// 2. Otherwise: first terminal in the chain; the anchor is the process directly below it
 ///    (index - 1). If the peer itself is the terminal, there is no anchor.
+/// 3. Otherwise (Windows defaults): the outermost shell.
 pub fn find_anchor(chain: &[ProcessInfo], known: &[AnchorRule]) -> Option<usize> {
-    let agent_rules = || known.iter().filter(|r| r.kind != RuleKind::Terminal);
+    let rules = |kinds: &'static [RuleKind]| known.iter().filter(move |r| kinds.contains(&r.kind));
+    let hit =
+        |p: &ProcessInfo, kinds: &'static [RuleKind]| rules(kinds).any(|r| matches_rule(p, r));
     if let Some(i) = chain
         .iter()
-        .position(|p| agent_rules().any(|r| matches_rule(p, r)))
+        .position(|p| hit(p, &[RuleKind::Agent, RuleKind::Interpreter]))
     {
         return Some(i);
     }
-    let term = known.iter().filter(|r| r.kind == RuleKind::Terminal);
-    let t = chain
-        .iter()
-        .position(|p| term.clone().any(|r| matches_rule(p, r)))?;
-    t.checked_sub(1)
+    match chain.iter().position(|p| hit(p, &[RuleKind::Terminal])) {
+        Some(t) => t.checked_sub(1),
+        None => chain.iter().rposition(|p| hit(p, &[RuleKind::Shell])),
+    }
 }
 
 /// Label of the first matching rule for a process (display only).
@@ -284,6 +360,11 @@ mod linux {
                 gid: cred.gid,
                 pidfd,
             })
+        }
+
+        /// The peer runs with the same effective uid as this process.
+        pub fn is_current_user(&self) -> bool {
+            self.uid == sesa_platform::user::current_uid()
         }
 
         /// Process is still alive (meaningful only with a pidfd; otherwise `true`).
@@ -396,7 +477,30 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub use linux::{process_chain, verify_same_process};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(unix)]
+impl PeerCred {
+    /// Credentials of a child process of this one: the daemon's ssh, on whose behalf it takes
+    /// the channels of a stdio link (ADR 0040 point 9).
+    pub fn of_child(pid: u32) -> Result<PeerCred, PeerError> {
+        Ok(PeerCred {
+            pid,
+            uid: sesa_platform::user::current_uid(),
+            gid: 0,
+            pidfd: None,
+        })
+    }
+}
+
+#[cfg(windows)]
+#[path = "peer_windows.rs"]
+mod windows;
+
+#[cfg(windows)]
+pub(crate) use windows::{now_filetime, server_pid};
+#[cfg(windows)]
+pub use windows::{process_chain, standard_handles, verify_same_process};
+
+#[cfg(all(unix, not(target_os = "linux")))]
 mod other {
     use super::*;
 
@@ -404,6 +508,9 @@ mod other {
         /// Not supported on this platform.
         pub fn from_socket<S: AsFd>(_sock: &S) -> Result<PeerCred, PeerError> {
             Err(PeerError::Unsupported)
+        }
+        pub fn is_current_user(&self) -> bool {
+            false
         }
         pub fn is_alive(&self) -> bool {
             false
@@ -428,7 +535,7 @@ mod other {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub use other::{process_chain, verify_same_process};
 
 #[cfg(test)]
@@ -557,6 +664,66 @@ mod tests {
         ];
         assert_eq!(find_anchor(&c, &r), Some(1));
         assert_eq!(anchor_label(&c[1], &r).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn anchor_windows_paths() {
+        let r = AnchorRule::defaults();
+        let c = vec![
+            p(3, r"C:\x\sesa.exe", &["sesa"]),
+            p(2, r"C:\Users\u\.local\bin\Claude.EXE", &["claude"]),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+        let v = r"C:\Users\u\.local\share\claude\versions\2.1.357";
+        assert_eq!(anchor_label(&p(2, v, &[v]), &r).as_deref(), Some("claude"));
+        let node = p(
+            2,
+            r"C:\Program Files\nodejs\node.exe",
+            &[
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\u\node_modules\@anthropic-ai\claude-code\cli.js",
+            ],
+        );
+        assert_eq!(
+            anchor_label(&node, &r).as_deref(),
+            Some("script-agent"),
+            "{node:?}"
+        );
+        // A backslash in a Linux file name stays part of the name.
+        let linux = p(2, "/tmp/a\\claude", &["x"]);
+        assert_eq!(anchor_label(&linux, &r), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn anchor_windows_terminals_and_shells() {
+        let r = AnchorRule::defaults();
+        let sys = |pid, exe: &str| p(pid, &format!(r"C:\Windows\{exe}"), &[exe]);
+        let me = sys(9, "sesa.exe");
+        // Windows Terminal: the process below it.
+        let c = [
+            me.clone(),
+            sys(8, "pwsh.exe"),
+            sys(7, "WindowsTerminal.exe"),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+        // Classic console: conhost is not an ancestor; explorer started the shell.
+        let c = [me.clone(), sys(8, "cmd.exe"), sys(7, "explorer.exe")];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+        // Git Bash.
+        let c = [me.clone(), sys(8, "bash.exe"), sys(7, "mintty.exe")];
+        assert_eq!(find_anchor(&c, &r), Some(1));
+        // The parent of the shell is gone: the outermost shell.
+        let c = [me.clone(), sys(8, "cmd.exe"), sys(7, "powershell.exe")];
+        assert_eq!(find_anchor(&c, &r), Some(2));
+        // An agent wins over everything.
+        let c = [
+            me,
+            sys(8, "cmd.exe"),
+            sys(7, "claude.exe"),
+            sys(6, "explorer.exe"),
+        ];
+        assert_eq!(find_anchor(&c, &r), Some(2));
     }
 
     #[test]

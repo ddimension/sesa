@@ -18,18 +18,33 @@
 //! Without `$XDG_RUNTIME_DIR` (macOS, minimal environments) the directory falls back to
 //! `/dev/shm` on Linux and to a private directory in the temp dir elsewhere, with a warning
 //! when it is not a tmpfs. Content is never written to a path outside the private directory.
+//!
+//! **Windows** has only the file mode (`tmpfs` by name, `memfd` falls back to it): a file with an
+//! owner-only DACL in a private directory below `%LOCALAPPDATA%\sesa\tmp`, on disk, deleted after
+//! the command. It is weaker than memfd and fifo: other processes of the same user can open it
+//! while the command runs, nothing limits the number of reads, and it can reach the disk (see the
+//! crate documentation). `fifo` is refused with an error rather than silently downgraded.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::thread::JoinHandle;
+#[cfg(unix)]
 use std::time::Duration;
 
-use crate::{RenderError, Result, render_base, statfs_is_memfs};
+use sesa_platform::fs as private;
+
+use crate::{
+    RenderError, Result, check_base, env_runtime_dir, remove_file_reliably, render_base,
+    statfs_is_memfs,
+};
 
 fn e<T>(m: impl Into<String>) -> Result<T> {
     Err(RenderError::Msg(m.into()))
@@ -102,6 +117,7 @@ impl Default for FileOptions {
     }
 }
 
+#[cfg(unix)]
 struct Fifo {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -113,7 +129,9 @@ pub struct FileDelivery {
     mode: FileMode,
     dir: Option<PathBuf>,
     files: Vec<(String, PathBuf)>,
+    #[cfg(unix)]
     memfds: Vec<OwnedFd>,
+    #[cfg(unix)]
     fifos: Vec<Fifo>,
     warnings: Vec<String>,
 }
@@ -136,35 +154,59 @@ fn plain_file_name(n: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
+/// True for a name that Windows reads as a device (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
+/// `LPT1`-`LPT9`), in any case and also with an extension: writing a secret "file" of that name
+/// would go to the device, and the command reading it would read from it.
+fn reserved_device_name(n: &str) -> bool {
+    let stem = n.split('.').next().unwrap_or(n).trim_end_matches(' ');
+    let s = stem.to_ascii_lowercase();
+    matches!(s.as_str(), "con" | "prn" | "aux" | "nul")
+        || matches!(s.as_bytes(), [b'c', b'o', b'm', d] | [b'l', b'p', b't', d] if matches!(d, b'1'..=b'9'))
+}
+
+/// Refuses a delivered or rendered file name that is a device name (Windows only).
+pub(crate) fn check_file_name(n: &str) -> Result<()> {
+    if cfg!(windows) && reserved_device_name(n) {
+        return e(format!(
+            "`{n}` is a reserved Windows device name and cannot be a file; choose another name"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn fallback_dir() -> Result<PathBuf> {
+    let uid = sesa_platform::user::current_uid();
+    let shm = Path::new("/dev/shm");
+    let base = if cfg!(target_os = "linux") && shm.is_dir() {
+        shm.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    Ok(base.join(format!("sesa-{uid}")))
+}
+
+/// Windows: without a profile directory there is no private place.
+#[cfg(windows)]
+fn fallback_dir() -> Result<PathBuf> {
+    e("%LOCALAPPDATA% is not set; refusing to write files")
+}
+
 /// Base directory for fifo / tmpfs files plus a warning when it is not a tmpfs/ramfs.
 fn base_dir(opt: Option<&Path>) -> Result<(PathBuf, Option<String>)> {
     let runtime = match opt {
         Some(p) => Some(p.to_path_buf()),
-        None => std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from),
+        None => env_runtime_dir(),
     };
     let (rt, fallback) = match runtime {
         Some(r) if r.is_absolute() => (r, false),
         Some(_) => return e("XDG_RUNTIME_DIR is not an absolute path; refusing to write files"),
-        None => {
-            // SAFETY: geteuid has no preconditions.
-            let uid = unsafe { libc::geteuid() };
-            let shm = Path::new("/dev/shm");
-            let base = if cfg!(target_os = "linux") && shm.is_dir() {
-                shm.to_path_buf()
-            } else {
-                std::env::temp_dir()
-            };
-            (base.join(format!("sesa-{uid}")), true)
-        }
+        None => (fallback_dir()?, true),
     };
     let base = render_base(&rt);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&base)
+    private::create_private_dir_all(&base)
         .map_err(|x| RenderError::Msg(format!("cannot create {}: {}", base.display(), x.kind())))?;
+    check_base(&base)?;
     let warn = (statfs_is_memfs(&base) != Some(true)).then(|| {
         if fallback {
             "XDG_RUNTIME_DIR is not set and the fallback directory is not a tmpfs/ramfs; \
@@ -190,12 +232,17 @@ impl FileDelivery {
             mode,
             dir: None,
             files: Vec::new(),
+            #[cfg(unix)]
             memfds: Vec::new(),
+            #[cfg(unix)]
             fifos: Vec::new(),
             warnings,
         };
         if items.is_empty() {
             return Ok(d);
+        }
+        if cfg!(windows) && mode == FileMode::Fifo {
+            return e("fifo delivery is not available on Windows; use --file-mode tmpfs");
         }
         let mut seen = std::collections::HashSet::new();
         for it in items {
@@ -208,9 +255,7 @@ impl FileDelivery {
             d.warnings.extend(warn);
             let id: u128 = rand::random();
             let dir = base.join(format!("{id:032x}"));
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
+            private::create_private_dir(&dir)
                 .map_err(|x| RenderError::Msg(format!("cannot create file dir: {}", x.kind())))?;
             d.dir = Some(dir);
         }
@@ -218,7 +263,10 @@ impl FileDelivery {
             match mode {
                 FileMode::Memfd => d.add_memfd(it)?,
                 FileMode::Tmpfs => d.add_tmpfs(it)?,
+                #[cfg(unix)]
                 FileMode::Fifo => d.add_fifo(it, opts.max_reads.max(1))?,
+                #[cfg(not(unix))]
+                FileMode::Fifo => return e("fifo delivery is not available on this platform"),
             }
         }
         Ok(d)
@@ -239,6 +287,7 @@ impl FileDelivery {
 
     /// Descriptors the child must inherit (memfd mode): the caller clears `FD_CLOEXEC` on
     /// them between fork and exec ([`clear_cloexec`]).
+    #[cfg(unix)]
     pub fn inherit_fds(&self) -> Vec<RawFd> {
         self.memfds.iter().map(AsRawFd::as_raw_fd).collect()
     }
@@ -252,6 +301,7 @@ impl FileDelivery {
             .file_name
             .filter(|n| plain_file_name(n))
             .unwrap_or(it.name);
+        check_file_name(fname)?;
         Ok(dir.join(fname))
     }
 
@@ -300,12 +350,7 @@ impl FileDelivery {
 
     fn add_tmpfs(&mut self, it: &FileItem<'_>) -> Result<()> {
         let path = self.entry_path(it)?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
+        let mut f = private::create_private_temp_file(&path)
             .map_err(|x| RenderError::Msg(format!("cannot create file: {}", x.kind())))?;
         self.files.push((it.name.to_owned(), path));
         f.write_all(it.content)
@@ -313,6 +358,7 @@ impl FileDelivery {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn add_fifo(&mut self, it: &FileItem<'_>, max_reads: u32) -> Result<()> {
         use std::os::unix::ffi::OsStrExt;
         let path = self.entry_path(it)?;
@@ -343,21 +389,25 @@ impl FileDelivery {
 
     /// Stops fifo writers and removes files and the directory. Idempotent.
     pub fn cleanup(&mut self) {
-        for f in &self.fifos {
-            f.stop.store(true, Ordering::SeqCst);
-        }
-        for f in &mut self.fifos {
-            if let Some(t) = f.thread.take() {
-                let _ = t.join();
+        #[cfg(unix)]
+        {
+            for f in &self.fifos {
+                f.stop.store(true, Ordering::SeqCst);
             }
-            let _ = fs::remove_file(&f.path);
+            for f in &mut self.fifos {
+                if let Some(t) = f.thread.take() {
+                    let _ = t.join();
+                }
+                let _ = fs::remove_file(&f.path);
+            }
+            self.fifos.clear();
         }
-        self.fifos.clear();
         for (_, p) in self.files.drain(..) {
             if !p.starts_with("/proc/") {
-                let _ = fs::remove_file(p);
+                remove_file_reliably(&p);
             }
         }
+        #[cfg(unix)]
         self.memfds.clear();
         if let Some(d) = self.dir.take() {
             let _ = fs::remove_dir(d);
@@ -372,6 +422,7 @@ impl Drop for FileDelivery {
 }
 
 /// Clears `FD_CLOEXEC` on `fds`. Async-signal-safe: meant for `pre_exec` closures.
+#[cfg(unix)]
 pub fn clear_cloexec(fds: &[RawFd]) -> std::io::Result<()> {
     for &fd in fds {
         // SAFETY: fcntl with F_GETFD/F_SETFD is async-signal-safe and has no memory effects.
@@ -387,6 +438,7 @@ pub fn clear_cloexec(fds: &[RawFd]) -> std::io::Result<()> {
 
 /// Writes `data` to the fifo once per reader, `max_reads` readers at most, then unlinks it
 /// (a later `open` fails with `ENOENT` instead of blocking forever).
+#[cfg(unix)]
 fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -449,7 +501,7 @@ fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
     let _ = fs::remove_file(path);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -660,5 +712,77 @@ mod tests {
         let mut o = opts(FileMode::Tmpfs, rt.path());
         o.runtime_dir = Some("relative".into());
         assert!(FileDelivery::create(&[it("A")], &o).is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn opts(mode: FileMode, rt: &Path) -> FileOptions {
+        FileOptions {
+            mode,
+            max_reads: 1,
+            runtime_dir: Some(rt.to_path_buf()),
+        }
+    }
+
+    fn item(name: &str) -> FileItem<'_> {
+        FileItem {
+            name,
+            content: b"dummy\x00content",
+            file_name: Some("client.pem"),
+        }
+    }
+
+    #[test]
+    fn device_names_are_recognized() {
+        for bad in [
+            "CON",
+            "con",
+            "Nul.txt",
+            "AUX.tar.gz",
+            "prn.",
+            "COM1",
+            "lpt9.cfg",
+            "NUL .x",
+        ] {
+            assert!(reserved_device_name(bad), "{bad}");
+        }
+        for good in [
+            "CONFIG", "com0", "com10", "lpt", "null", "a.nul", ".con", "console",
+        ] {
+            assert!(!reserved_device_name(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn private_file_and_cleanup() {
+        let rt = tempfile::tempdir().unwrap();
+        for mode in [FileMode::Tmpfs, FileMode::Memfd] {
+            let mut d = FileDelivery::create(&[item("CERT")], &opts(mode, rt.path())).unwrap();
+            assert_eq!(d.mode(), FileMode::Tmpfs);
+            assert!(!d.warnings().is_empty());
+            let path = d.placeholders()[0].1.clone();
+            assert_eq!(fs::read(&path).unwrap(), b"dummy\x00content");
+            private::check_private(&path).unwrap();
+            private::check_private(path.parent().unwrap()).unwrap();
+            d.cleanup();
+            assert!(!path.exists() && !path.parent().unwrap().exists());
+        }
+    }
+
+    #[test]
+    fn fifo_is_refused_and_stale_dirs_are_swept() {
+        let rt = tempfile::tempdir().unwrap();
+        let r = FileDelivery::create(&[item("A")], &opts(FileMode::Fifo, rt.path()));
+        assert!(r.unwrap_err().to_string().contains("Windows"));
+        let base = render_base(rt.path());
+        private::create_private_dir_all(&base).unwrap();
+        let stale = base.join("0".repeat(32));
+        private::create_private_dir(&stale).unwrap();
+        fs::write(stale.join("X"), b"old").unwrap();
+        assert_eq!(crate::sweep_stale(rt.path(), std::time::Duration::ZERO), 1);
+        assert!(!stale.exists());
     }
 }

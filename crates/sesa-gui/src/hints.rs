@@ -3,7 +3,6 @@
 //! wizard (package U2). Pure decisions are separate functions with tests.
 
 use std::ffi::OsString;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,10 +31,28 @@ pub struct ExeId {
 impl ExeId {
     pub fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let (ino, mtime, mtime_nsec) = {
+            use std::os::unix::fs::MetadataExt;
+            (m.ino(), m.mtime(), m.mtime_nsec())
+        };
+        #[cfg(windows)]
+        let (ino, mtime, mtime_nsec) = {
+            let t = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            (
+                sesa_platform::windows::file_identity(path).ok()?.1,
+                i64::try_from(t.as_secs()).ok()?,
+                i64::from(t.subsec_nanos()),
+            )
+        };
         Some(Self {
-            ino: m.ino(),
-            mtime: m.mtime(),
-            mtime_nsec: m.mtime_nsec(),
+            ino,
+            mtime,
+            mtime_nsec,
             len: m.len(),
         })
     }
@@ -81,6 +98,7 @@ fn link_deleted() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(not(windows))]
 /// The program and arguments that start the new executable once this process is gone: the
 /// single-instance plugin would hand a second start over to the old instance and exit, so the
 /// helper waits until `pid` has exited and then execs the binary at the original path.
@@ -90,6 +108,19 @@ pub fn restart_command(pid: u32, exe: &Path, args: &[String]) -> (String, Vec<Os
     v.push(exe.into());
     v.extend(args.iter().map(OsString::from));
     ("sh".into(), v)
+}
+
+/// Windows has no `exec`: the new GUI is started right away and waits itself (`--wait-pid`)
+/// until `pid` has exited.
+#[cfg(windows)]
+pub fn restart_command(pid: u32, exe: &Path, args: &[String]) -> (String, Vec<OsString>) {
+    let mut v: Vec<OsString> = args
+        .iter()
+        .filter(|a| !a.starts_with("--wait-pid="))
+        .map(OsString::from)
+        .collect();
+    v.push(format!("--wait-pid={pid}").into());
+    (exe.display().to_string(), v)
 }
 
 // ---- tray ----
@@ -109,6 +140,10 @@ pub fn tray_missing(created: bool, watcher: Option<bool>) -> bool {
 /// `Some(true)` when something owns `org.kde.StatusNotifierWatcher`; `None` when `busctl` is not
 /// available.
 fn watcher_present() -> Option<bool> {
+    // Windows has its own notification area: the tray is there when it could be created.
+    if cfg!(windows) {
+        return None;
+    }
     let st = Command::new("busctl")
         .args(["--user", "status", "org.kde.StatusNotifierWatcher"])
         .stdin(Stdio::null())
@@ -234,7 +269,7 @@ pub async fn doctor_run(core: Ctx<'_>) -> Res<Vec<DoctorCheck>> {
     let socket = core.paths.socket.clone();
     let config = core.paths.config_file.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let o = Command::new(&sesa)
+        let o = crate::os::command(&sesa)
             .arg("--socket")
             .arg(&socket)
             .arg("--config")
@@ -259,6 +294,7 @@ pub async fn doctor_run(core: Ctx<'_>) -> Res<Vec<DoctorCheck>> {
 // ---- attach wizard: enrollment terminal ----
 
 /// Terminal emulators in order of preference with the argument that precedes the command.
+#[cfg(not(windows))]
 const TERMINALS: &[(&str, &[&str])] = &[
     ("x-terminal-emulator", &["-e"]),
     ("gnome-terminal", &["--"]),
@@ -293,7 +329,17 @@ pub fn hub_enroll_terminal(
     }
     let command = sesa_client::hub_attach::enroll_command(&approver, &pubkey, can_unlock)
         .map_err(|e| e.to_string())?;
-    let argv = enroll_terminal_argv(&ssh, &command);
+    open_enroll_terminal(&ssh, &command)
+}
+
+#[cfg(windows)]
+fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
+    crate::os::enroll_terminal(ssh, command)
+}
+
+#[cfg(not(windows))]
+fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
+    let argv = enroll_terminal_argv(ssh, command);
     for (term, pre) in TERMINALS {
         let spawned = Command::new(term)
             .args(*pre)
@@ -353,6 +399,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn restart_waits_for_the_old_process() {
         let (prog, a) = restart_command(
             42,

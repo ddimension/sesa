@@ -25,6 +25,17 @@ use crate::ctx::{CliError, Ctx, EXIT_ERROR, EXIT_OK, Res};
 use crate::fmt::table;
 
 pub async fn run(ctx: &Ctx, cmd: HubCmd) -> Res<u8> {
+    // The hub side is Linux (ADR 0040); a Windows desktop only attaches to one.
+    if cfg!(windows)
+        && !matches!(
+            cmd,
+            HubCmd::Attach(_) | HubCmd::Detach { .. } | HubCmd::Targets
+        )
+    {
+        return Err(CliError::err("the sesa hub runs on Linux, not on Windows").hint(
+            "run this on the hub host; a Windows desktop uses `sesa hub targets|detach` and `--hub`",
+        ));
+    }
     match cmd {
         HubCmd::Status => status(ctx).await,
         HubCmd::Key { force } => key(ctx, force),
@@ -51,8 +62,11 @@ pub async fn run(ctx: &Ctx, cmd: HubCmd) -> Res<u8> {
 }
 
 /// The ssh program (`SESA_HUB_SSH` for tests, else `ssh`).
-fn ssh_program() -> std::ffi::OsString {
-    std::env::var_os("SESA_HUB_SSH").unwrap_or_else(|| "ssh".into())
+fn ssh_program() -> Res<std::ffi::OsString> {
+    sesa_client::hub_attach::system_ssh(
+        std::env::var_os("SESA_HUB_SSH").unwrap_or_else(|| "ssh".into()),
+    )
+    .map_err(CliError::err)
 }
 
 fn hub_paths(ctx: &Ctx) -> HubPaths {
@@ -60,10 +74,9 @@ fn hub_paths(ctx: &Ctx) -> HubPaths {
 }
 
 fn ensure_dir(paths: &HubPaths) -> Res<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(&paths.dir)
+    sesa_platform::fs::create_private_dir_all(&paths.dir)
         .map_err(|e| CliError::err(format!("cannot create {}: {e}", paths.dir.display())))?;
-    let _ = std::fs::set_permissions(&paths.dir, std::fs::Permissions::from_mode(0o700));
+    let _ = sesa_platform::fs::set_private(&paths.dir);
     Ok(())
 }
 
@@ -326,14 +339,22 @@ fn trust_host_key(ctx: &Ctx, gw: &HubGateway, fingerprint: Option<&str>) -> Res<
 
 fn write_private(path: &Path, text: &str) -> Res<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| CliError::err(format!("cannot write {}: {e}", path.display())))?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+    };
+    #[cfg(windows)]
+    let file = {
+        let _ = std::fs::remove_file(path);
+        sesa_platform::fs::create_private_file(path)
+    };
+    let mut f = file.map_err(|e| CliError::err(format!("cannot write {}: {e}", path.display())))?;
     f.write_all(text.as_bytes())
         .map_err(|e| CliError::err(format!("cannot write {}: {e}", path.display())))
 }
@@ -458,7 +479,7 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
         return Err(CliError::err("the hub has no known_hosts file yet")
             .hint("`sesa hub gateway add` stores the host key"));
     }
-    let mut child = tokio::process::Command::new(ssh_program())
+    let mut child = tokio::process::Command::new(ssh_program()?)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -542,7 +563,7 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
 // ---- desktop: attach, detach, targets (ADR 0028) ----
 
 fn ssh_files(ctx: &Ctx, explicit: Option<&Path>) -> Res<sesa_client::hub_attach::SshFiles> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = crate::ctx::home_dir();
     sesa_client::hub_attach::SshFiles::resolve(explicit, home.as_deref())
         .map_err(|e| CliError::err(format!("{e} ({})", ctx.paths.config_file.display())))
 }
@@ -566,7 +587,7 @@ fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
 
 async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
     use sesa_client::hub_attach::{AttachSpec, plan_attach};
-    let ssh_prog = ssh_program();
+    let ssh_prog = ssh_program()?;
     if a.enroll && !a.dry_run {
         if ctx.json {
             return Err(CliError::err(
@@ -724,11 +745,9 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
 
 /// The approver name the attach claims (`--approver-name` or the host name).
 fn approver_name(a: &HubAttachArgs) -> String {
-    a.approver_name.clone().unwrap_or_else(|| {
-        std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default()
-    })
+    a.approver_name
+        .clone()
+        .unwrap_or_else(|| sesa_platform::user::host_name().unwrap_or_default())
 }
 
 /// `--enroll`: runs the enrollment on the hub over an interactive ssh session, waits for the

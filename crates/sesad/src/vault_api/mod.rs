@@ -29,10 +29,11 @@ use sesa_core::ids::AgentId;
 use sesa_core::item_ref::{ItemKey, ItemRefInput};
 use sesa_core::model::{AccessMode, AuditKind, CallerContext};
 use sesa_core::token::{AgentToken, TokenHash};
-use sesa_ipc::peer::{PeerCred, ProcessInfo};
+use sesa_ipc::peer::ProcessInfo;
 use sesa_ipc::proto::{ErrorCode, HelperInfo, Response as IpcResponse, SecretValue};
+use sesa_ipc::transport::LocalListener;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::Inner;
@@ -188,8 +189,11 @@ impl Inner {
             token: SecretValue::from(SecretString::from(token)),
             expires_at,
             ttl_secs: ttl,
-            socket: (!caller.remote)
-                .then(|| cfg.vault_socket(&self.daemon_socket).display().to_string()),
+            socket: (!caller.remote).then(|| {
+                crate::os::endpoint_name(&cfg.vault_socket(&self.daemon_socket))
+                    .display()
+                    .to_string()
+            }),
         }
     }
 
@@ -341,11 +345,11 @@ impl Inner {
     }
 }
 
-async fn serve_unix(inner: Arc<Inner>, listener: UnixListener) {
+async fn serve_unix(inner: Arc<Inner>, listener: LocalListener) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
-                Ok(peer) if crate::hardening::uid_allowed(peer.uid, inner.own_uid) => {
+            Ok(stream) => match stream.peer_cred() {
+                Ok(peer) if crate::hardening::peer_allowed(&peer, inner.own_uid) => {
                     let me = inner.clone();
                     tokio::spawn(async move {
                         let (caller, chain) = crate::transport::caller_with_chain(&me, &peer).await;

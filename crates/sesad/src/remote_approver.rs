@@ -9,7 +9,6 @@
 //! about it is trusted: the presence of the human is checked on the desktop, which holds the key.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +24,7 @@ use sesa_ipc::proto::{
     ApprovalOutcome, CHALLENGE_LEN, ClientProof, ErrorCode, Event, HelloReply, Request, Response,
     approver_message, read_frame, write_frame,
 };
+use sesa_ipc::transport::{LocalListener, LocalReadHalf, LocalWriteHalf};
 use tokio::sync::{Notify, watch};
 
 use crate::transport::{Conn, SockKind};
@@ -124,8 +124,8 @@ pub(crate) async fn handshake(
     inner: &Inner,
     name: &str,
     desktop_id: &str,
-    rd: &mut tokio::net::unix::OwnedReadHalf,
-    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    rd: &mut LocalReadHalf,
+    wr: &mut LocalWriteHalf,
 ) -> std::result::Result<RemoteApprover, (ErrorCode, String)> {
     let unauthorized = || (ErrorCode::Unauthorized, "authentication failed".to_owned());
     if !core_hub::valid_name(name)
@@ -373,6 +373,7 @@ impl Drop for LiveGuard {
 // The approver socket
 
 /// Numeric id of a group in `/etc/group`.
+#[cfg(unix)]
 pub(crate) fn gid_of_group(name: &str) -> Option<u32> {
     std::fs::read_to_string("/etc/group")
         .ok()?
@@ -384,7 +385,9 @@ pub(crate) fn gid_of_group(name: &str) -> Option<u32> {
 }
 
 /// Binds the socket (replacing a stale file) with mode 0600; the caller opens it up afterwards.
-fn bind_private(path: &Path, group_dir: bool) -> std::io::Result<tokio::net::UnixListener> {
+#[cfg(unix)]
+fn bind_private(path: &Path, group_dir: bool) -> std::io::Result<LocalListener> {
+    use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = path.parent()
         && !dir.exists()
     {
@@ -395,10 +398,51 @@ fn bind_private(path: &Path, group_dir: bool) -> std::io::Result<tokio::net::Uni
     if path.exists() {
         std::fs::remove_file(path)?;
     }
-    let l = tokio::net::UnixListener::bind(path)?;
+    let l = LocalListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(l)
 }
+
+#[cfg(windows)]
+fn bind_private(path: &Path, _group_dir: bool) -> std::io::Result<LocalListener> {
+    LocalListener::bind(path)
+}
+
+/// Group access: chown first, then 0660. Without a group (or on failure) 0600.
+#[cfg(unix)]
+fn open_to_group(path: &Path, group: Option<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut mode = 0o600;
+    if let Some(g) = group {
+        match gid_of_group(&g).map(|gid| std::os::unix::fs::chown(path, None, Some(gid))) {
+            Some(Ok(())) => {
+                mode = 0o660;
+                if let Some(dir) = path.parent()
+                    && std::fs::metadata(dir).is_ok_and(|m| m.permissions().mode() & 0o010 == 0)
+                {
+                    tracing::warn!(
+                        "{} is not traversable by the group `{g}`: remote approvers cannot reach {}",
+                        dir.display(),
+                        path.display()
+                    );
+                }
+            }
+            Some(Err(e)) => tracing::error!(
+                "cannot give the approver socket to the group `{g}`: {e} (the service user must be a member); the socket stays private"
+            ),
+            None => {
+                tracing::error!("approver_group `{g}` does not exist; the socket stays private")
+            }
+        }
+    }
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+        tracing::error!("cannot set the mode of {}: {e}", path.display());
+    }
+}
+
+/// There is no hub side on Windows (never reached: the socket is not opened).
+#[cfg(windows)]
+fn open_to_group(_path: &Path, _group: Option<String>) {}
 
 impl Inner {
     /// Where the approver socket lives: `[hub] approver_socket`, else next to the agent socket.
@@ -436,6 +480,14 @@ impl Inner {
             old.stop();
         }
         let Some(path) = want else { return };
+        // The hub side runs on Linux (ADR 0040 point 9): no Windows machine could be reached
+        // by a desktop.
+        if cfg!(windows) {
+            tracing::error!(
+                "hub mode: the approver socket is not available on Windows (run the hub on Linux)"
+            );
+            return;
+        }
         if st.is_none() {
             match bind_private(&path, group.is_some()) {
                 Ok(listener) => {
@@ -457,33 +509,7 @@ impl Inner {
                 }
             }
         }
-        // Group access: chown first, then 0660. Without a group (or on failure) 0600.
-        let mut mode = 0o600;
-        if let Some(g) = group {
-            match gid_of_group(&g).map(|gid| std::os::unix::fs::chown(&path, None, Some(gid))) {
-                Some(Ok(())) => {
-                    mode = 0o660;
-                    if let Some(dir) = path.parent()
-                        && std::fs::metadata(dir).is_ok_and(|m| m.permissions().mode() & 0o010 == 0)
-                    {
-                        tracing::warn!(
-                            "{} is not traversable by the group `{g}`: remote approvers cannot reach {}",
-                            dir.display(),
-                            path.display()
-                        );
-                    }
-                }
-                Some(Err(e)) => tracing::error!(
-                    "cannot give the approver socket to the group `{g}`: {e} (the service user must be a member); the socket stays private"
-                ),
-                None => {
-                    tracing::error!("approver_group `{g}` does not exist; the socket stays private")
-                }
-            }
-        }
-        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)) {
-            tracing::error!("cannot set the mode of {}: {e}", path.display());
-        }
+        open_to_group(&path, group);
     }
 
     /// Path of the open approver socket.

@@ -206,6 +206,9 @@ pub(crate) fn error_hint(state: &str, err: &str) -> Option<String> {
         "unlock this computer's vault (the approver key is a vault item): `sesa login <account>` or the GUI".to_owned()
     } else if state == "not_enrolled" {
         "enroll this desktop on the hub: `sesa hub approver add <approver> --pubkey '...'` there, then `sesa config accept` (or `sesa hub attach --enroll`)".to_owned()
+    } else if e.contains("update sesa on") {
+        "install a sesa with `sesa link-stdio` on the hub (the same version as this computer)"
+            .to_owned()
     } else if e.contains("could not resolve hostname") {
         format!(
             "the ssh block has a host name that does not resolve (an alias, before 0.2.7): `sesa hub attach {name} --ssh <dest>` again"
@@ -301,9 +304,11 @@ pub(crate) fn ssh_check(
             .detail("`~/.ssh/config` lacks the Include line of the managed file, or the block was removed")
             .fix(format!("`sesa hub attach {name} --ssh {dest}` writes it again"));
     }
-    if !block_out
-        .lines()
-        .any(|l| l.to_ascii_lowercase().starts_with("localforward") && l.contains(remote_socket))
+    // Windows: the block has no forward; the daemon runs `sesa link-stdio` over it.
+    if !cfg!(windows)
+        && !block_out.lines().any(|l| {
+            l.to_ascii_lowercase().starts_with("localforward") && l.contains(remote_socket)
+        })
     {
         return Check::warn(
             &id,

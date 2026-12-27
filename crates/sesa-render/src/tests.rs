@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 const PW: &str = "dummy-p@ss\"w'\\ord\n{{x}} é";
@@ -105,6 +106,7 @@ fn parse_spec() {
     assert!(RenderSpec::parse(":x").is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn perms_and_cleanup() {
     let env = env();
@@ -139,6 +141,7 @@ fn perms_and_cleanup() {
     assert!(!p2.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_targets() {
     let env = env();
@@ -177,6 +180,52 @@ fn symlink_targets() {
     fs::remove_file(&link).unwrap();
     // missing parent
     assert!(render(&env, &[spec(t, Some(env.cwd.path().join("nodir/x")))]).is_err());
+}
+
+/// Windows: owner-only DACLs; a symbolic link target may be refused without Developer Mode.
+#[cfg(windows)]
+#[test]
+fn perms_cleanup_and_targets() {
+    let env = env();
+    let t = tpl(&env, "a.conf", "{{USER_X}}");
+    let mut r = render(&env, &[spec(t.clone(), None)]).unwrap();
+    let path = r.placeholders()[0].1.clone();
+    let dir = path.parent().unwrap().to_owned();
+    for p in [&path, &dir, dir.parent().unwrap()] {
+        private::check_private(p).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alice");
+    r.cleanup();
+    r.cleanup();
+    assert!(!dir.exists());
+    let link = env.cwd.path().join("out.conf");
+    // Wine creates the symbolic link but cannot open a file through it: this part needs real
+    // Windows.
+    if std::env::var_os("WINEPREFIX").is_some() {
+        return;
+    }
+    match render(&env, &[spec(t.clone(), Some(link.clone()))]) {
+        Ok(r) => {
+            assert_eq!(fs::read_to_string(&link).unwrap(), "alice");
+            drop(r);
+            assert!(fs::symlink_metadata(&link).is_err());
+        }
+        Err(e) => assert!(e.to_string().contains("Developer Mode"), "{e}"),
+    }
+    fs::write(&link, "mine").unwrap();
+    assert!(render(&env, &[spec(t, Some(link.clone()))]).is_err());
+    assert_eq!(fs::read_to_string(&link).unwrap(), "mine");
+}
+
+#[test]
+fn drive_letters_do_not_split_the_spec() {
+    let s = RenderSpec::parse(r"C:\t\a.tpl:C:\out\b.conf").unwrap();
+    if cfg!(windows) {
+        assert_eq!(s.template, Path::new(r"C:\t\a.tpl"));
+        assert_eq!(s.target.as_deref(), Some(Path::new(r"C:\out\b.conf")));
+    } else {
+        assert_eq!(s.template, Path::new("C"));
+    }
 }
 
 #[test]
@@ -223,6 +272,9 @@ fn runtime_dir_required_and_tmpfs_warning() {
     assert!(is_memfs_magic(0x0102_1994) && !is_memfs_magic(1));
 }
 
+// Setting the modification time of a directory needs a Unix file handle; Windows: see
+// `files::windows_tests`.
+#[cfg(unix)]
 #[test]
 fn sweep() {
     let env = env();

@@ -695,16 +695,16 @@ impl PendingQueue {
 /// Locates `sesad`: `~/bin/sesad` first, then `PATH`.
 pub fn find_sesad(home: Option<&str>, path: Option<&str>) -> Option<PathBuf> {
     let exe = |p: &PathBuf| p.is_file();
+    let name = format!("sesad{}", std::env::consts::EXE_SUFFIX);
     if let Some(h) = home {
-        let p = PathBuf::from(h).join("bin/sesad");
+        let p = PathBuf::from(h).join("bin").join(&name);
         if exe(&p) {
             return Some(p);
         }
     }
-    path?
-        .split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| PathBuf::from(d).join("sesad"))
+    std::env::split_paths(path?)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(&name))
         .find(exe)
 }
 
@@ -1192,12 +1192,12 @@ mod tests {
     #[test]
     fn sesad_lookup() {
         let d = tempfile::tempdir().unwrap();
-        let bin = d.path().join("sesad");
+        let bin = d
+            .path()
+            .join(format!("sesad{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&bin, b"").unwrap();
-        assert_eq!(
-            find_sesad(None, Some(&format!("/nonexistent:{}", d.path().display()))),
-            Some(bin)
-        );
+        let path = std::env::join_paths([std::path::Path::new("/nonexistent"), d.path()]).unwrap();
+        assert_eq!(find_sesad(None, path.to_str()), Some(bin));
         assert_eq!(find_sesad(Some("/nonexistent"), None), None);
     }
 

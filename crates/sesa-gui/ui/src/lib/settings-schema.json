@@ -18,7 +18,7 @@
     {
       "id": "quick_unlock",
       "title": "Quick unlock",
-      "help": "Unlock a locked account with a PIN, polkit or fingerprint. Per-account switches are below."
+      "help": "Unlock a locked account with a PIN, polkit, fingerprint or Windows Hello. Per-account switches are below."
     },
     {
       "id": "lock",
@@ -69,6 +69,11 @@
       "id": "ssh_exec",
       "title": "SSH for agents",
       "help": "ssh_exec / sesa ssh: remote commands that agents run through sesa (the command is approved as `ssh <host> <command>`)."
+    },
+    {
+      "id": "exec",
+      "title": "Command execution",
+      "help": "How command strings of sesa run and run_with_secrets are executed (Windows; Linux always uses sh)."
     },
     {
       "id": "vault_api",
@@ -448,6 +453,37 @@
       "host_specific": false
     },
     {
+      "key": "approver.hello_confirm",
+      "section": "approver",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "auto",
+            "help": "when Windows Hello is set up on this machine"
+          },
+          {
+            "value": "true",
+            "help": "always; nothing can be allowed while Windows Hello cannot be used"
+          },
+          {
+            "value": "false",
+            "help": "never; approvals are not protected against programs of your user"
+          }
+        ]
+      },
+      "default": "auto",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Windows only: confirm every decision that grants access with Windows Hello.",
+      "guarded": true,
+      "guard_key": "approver.hello_confirm",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
       "key": "quick_unlock.enabled",
       "section": "quick_unlock",
       "kind": {
@@ -481,6 +517,10 @@
           {
             "value": "fprint",
             "help": "fingerprint reader"
+          },
+          {
+            "value": "hello",
+            "help": "Windows Hello (Windows only)"
           }
         ]
       },
@@ -1214,6 +1254,23 @@
       "host_specific": false
     },
     {
+      "key": "exec.shell",
+      "section": "exec",
+      "kind": {
+        "type": "text"
+      },
+      "default": "auto",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Windows: shell of command strings: auto (Git Bash, else PowerShell 7, else cmd), bash, pwsh, powershell, cmd or an absolute path. Ignored on Linux (sh).",
+      "guarded": true,
+      "guard_key": "exec.shell",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": true
+    },
+    {
       "key": "vault_api.enabled",
       "section": "vault_api",
       "kind": {
@@ -1319,6 +1376,33 @@
       "help": "Base names of executables treated as ssh clients: their connections must open with a signed relay hello.",
       "guarded": true,
       "guard_key": "ssh_forward.ssh_clients",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "ssh_forward.link",
+      "section": "ssh_forward",
+      "kind": {
+        "type": "enum",
+        "options": [
+          {
+            "value": "forward",
+            "help": "OpenSSH socket forwards"
+          },
+          {
+            "value": "stdio",
+            "help": "the daemon holds an ssh connection running `sesa link-stdio`"
+          }
+        ]
+      },
+      "default": "forward",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "How attached hubs and `sesa remote` hosts are connected. Windows always uses stdio.",
+      "guarded": true,
+      "guard_key": "ssh_forward.link",
       "restart": false,
       "relay_only": false,
       "host_specific": false

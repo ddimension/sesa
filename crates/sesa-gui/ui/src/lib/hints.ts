@@ -28,6 +28,7 @@ export function restartReason(replaced: boolean, daemon: string | null | undefin
 }
 
 export const TRAY_NOTICE = 'No tray icon: GNOME needs the AppIndicator extension.';
+export const TRAY_NOTICE_WINDOWS = 'The tray icon could not be created; the dashboard and notifications work without it.';
 export const TRAY_FIX = ['sudo apt install gnome-shell-extension-appindicator', 'gnome-extensions enable ubuntu-appindicators@ubuntu.com', '# then log out and in again'].join('\n');
 
 export const showTrayNotice = (missing: boolean, dismissed: boolean): boolean => missing && !dismissed;

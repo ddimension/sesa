@@ -6,6 +6,9 @@
 //! session bus. The D-Bus wiring sits behind [`EventSource`] so tests can inject events. If the
 //! buses are unavailable the daemon warns once and keeps running without auto-lock.
 //! Grants stay valid; only the accounts are locked (backends zeroize their keys).
+//!
+//! Windows: [`WtsSource`] (`session_watch_windows.rs`) gives the same events from the session
+//! and power notifications of a hidden window.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,9 +89,25 @@ impl EventSource for ChannelSource {
     }
 }
 
+/// The event source of this system.
+pub fn system_source() -> Arc<dyn EventSource> {
+    #[cfg(unix)]
+    return Arc::new(DbusSource);
+    #[cfg(windows)]
+    return Arc::new(windows::WtsSource);
+}
+
+#[cfg(windows)]
+#[path = "session_watch_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::WtsSource;
+
 /// D-Bus based source (Linux).
+#[cfg(unix)]
 pub struct DbusSource;
 
+#[cfg(unix)]
 #[async_trait]
 impl EventSource for DbusSource {
     async fn run(&self, tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
@@ -98,10 +117,12 @@ impl EventSource for DbusSource {
     }
 }
 
+#[cfg(unix)]
 fn warn_once(what: &str, e: &str) {
     tracing::warn!("auto-lock: {what} unavailable ({e}); continuing without it");
 }
 
+#[cfg(unix)]
 async fn logind(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     match logind_inner(tx).await {
         Ok(()) => Ok(()),
@@ -112,6 +133,7 @@ async fn logind(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 async fn logind_inner(tx: mpsc::UnboundedSender<SessionEvent>) -> zbus::Result<()> {
     use futures_util::StreamExt;
     let conn = zbus::Connection::system().await?;
@@ -151,6 +173,7 @@ async fn logind_inner(tx: mpsc::UnboundedSender<SessionEvent>) -> zbus::Result<(
     }
 }
 
+#[cfg(unix)]
 async fn screensavers(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     let conn = match zbus::Connection::session().await {
         Ok(c) => c,

@@ -4,13 +4,29 @@
 //! escapes for a literal `{{` and `}}`. `NAME` must be one of the environment targets of the
 //! request. Rendered files live in a private directory below `$XDG_RUNTIME_DIR/sesa/render/`
 //! (dir 0700, file 0600) and are removed on cleanup/drop. Values never appear in errors.
+//!
+//! # Windows
+//!
+//! The directory is below `%LOCALAPPDATA%\sesa\tmp`, with an owner-only DACL (current user and
+//! SYSTEM) instead of the modes. The guarantees are weaker than on Linux:
+//!
+//! * There is no tmpfs: the files are on disk. They are marked temporary (kept in the cache when
+//!   possible) and not content-indexed, but the content can reach the disk, and deleting does not
+//!   overwrite it.
+//! * `FILE_FLAG_DELETE_ON_CLOSE` is not used, because the command could not open such a file
+//!   without asking for delete sharing. Files are deleted when the command has ended (with a few
+//!   retries while a process still holds one open); what a killed `sesa` leaves behind is removed
+//!   by [`sweep_stale`].
+//! * A `TARGET` is a symbolic link, which Windows allows only with Developer Mode (or elevated);
+//!   without it rendering with a target fails.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use sesa_platform::fs as private;
 
 /// Largest accepted template in bytes.
 pub const MAX_TEMPLATE_BYTES: u64 = 1024 * 1024;
@@ -42,7 +58,7 @@ impl RenderSpec {
     /// Parses `TEMPLATE[:TARGET]`; split at the FIRST `:`. A trailing `:` with an empty target
     /// is treated as no target. Template paths containing `:` are not supported.
     pub fn parse(s: &str) -> Result<Self> {
-        let (t, tg) = match s.split_once(':') {
+        let (t, tg) = match split_spec(s) {
             Some((t, tg)) => (t, Some(tg).filter(|x| !x.is_empty())),
             None => (s, None),
         };
@@ -59,6 +75,17 @@ impl RenderSpec {
     pub fn name(&self) -> String {
         base(self.target.as_deref().unwrap_or(&self.template))
     }
+}
+
+/// Splits `TEMPLATE:TARGET` at the first `:`; on Windows the colon of a leading drive letter of
+/// the template (`C:\...`) does not split.
+fn split_spec(s: &str) -> Option<(&str, &str)> {
+    let skip = match s.as_bytes() {
+        [d, b':', ..] if cfg!(windows) && d.is_ascii_alphabetic() => 2,
+        _ => 0,
+    };
+    let i = skip + s[skip..].find(':')?;
+    Some((&s[..i], &s[i + 1..]))
 }
 
 fn base(p: &Path) -> String {
@@ -298,6 +325,7 @@ pub(crate) fn render_base(runtime: &Path) -> PathBuf {
     runtime.join("sesa").join("render")
 }
 
+#[cfg(unix)]
 pub(crate) fn statfs_is_memfs(p: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
@@ -307,6 +335,59 @@ pub(crate) fn statfs_is_memfs(p: &Path) -> Option<bool> {
         return None;
     }
     Some(is_memfs_magic(s.f_type as i64))
+}
+
+/// Windows has no memory file system.
+#[cfg(windows)]
+pub(crate) fn statfs_is_memfs(_p: &Path) -> Option<bool> {
+    Some(false)
+}
+
+/// The base directory when the caller gives none: `$XDG_RUNTIME_DIR` (`None` if unset).
+#[cfg(not(windows))]
+pub(crate) fn env_runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The base directory when the caller gives none: `%LOCALAPPDATA%\sesa\tmp`.
+#[cfg(windows)]
+pub(crate) fn env_runtime_dir() -> Option<PathBuf> {
+    sesa_platform::dirs::standard_dirs().map(|d| d.temp_dir)
+}
+
+/// Windows: the base directory must be ours alone (no junction, no foreign DACL).
+pub(crate) fn check_base(base: &Path) -> Result<()> {
+    if cfg!(windows) {
+        private::check_private(base)
+            .map_err(|x| RenderError::Msg(format!("refusing to use {}: {x}", base.display())))?;
+    }
+    Ok(())
+}
+
+/// Removes a delivered file. On Windows a file that a process still holds open cannot be deleted,
+/// so this retries for a short while.
+pub(crate) fn remove_file_reliably(p: &Path) {
+    let tries = if cfg!(windows) { 40 } else { 1 };
+    for i in 1..=tries {
+        match fs::remove_file(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && i < tries => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => return,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
 }
 
 /// True for the `statfs` magic of tmpfs and ramfs.
@@ -365,9 +446,9 @@ impl Rendered {
     ) -> Result<Self> {
         let runtime = match runtime_dir {
             Some(r) => r,
-            None => match std::env::var_os("XDG_RUNTIME_DIR") {
-                Some(r) if !r.is_empty() => PathBuf::from(r),
-                _ => return e("XDG_RUNTIME_DIR is not set; refusing to render files"),
+            None => match env_runtime_dir() {
+                Some(r) => r,
+                None => return e("XDG_RUNTIME_DIR is not set; refusing to render files"),
             },
         };
         if !runtime.is_absolute() {
@@ -394,13 +475,10 @@ impl Rendered {
             }
         }
         let rbase = render_base(&runtime);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&rbase)
-            .map_err(|x| {
-                RenderError::Msg(format!("cannot create {}: {}", rbase.display(), x.kind()))
-            })?;
+        private::create_private_dir_all(&rbase).map_err(|x| {
+            RenderError::Msg(format!("cannot create {}: {}", rbase.display(), x.kind()))
+        })?;
+        check_base(&rbase)?;
         let mut warnings = Vec::new();
         if memfs(&rbase) == Some(false) {
             warnings
@@ -408,9 +486,7 @@ impl Rendered {
         }
         let id: u128 = rand::random();
         let dir = rbase.join(format!("{id:032x}"));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
+        private::create_private_dir(&dir)
             .map_err(|x| RenderError::Msg(format!("cannot create render dir: {}", x.kind())))?;
         let mut r = Self {
             dir: Some(dir.clone()),
@@ -440,16 +516,11 @@ impl Rendered {
                 }
             }
             let fname = base(&s.template);
+            files::check_file_name(&fname)?;
             let path = dir.join(&fname);
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&path)
-                .map_err(|x| {
-                    RenderError::Msg(format!("cannot create rendered file: {}", x.kind()))
-                })?;
+            let mut f = private::create_private_temp_file(&path).map_err(|x| {
+                RenderError::Msg(format!("cannot create rendered file: {}", x.kind()))
+            })?;
             r.files.push((s.name(), path.clone()));
             f.write_all(out.as_bytes()).map_err(|x| {
                 RenderError::Msg(format!("cannot write rendered file: {}", x.kind()))
@@ -463,8 +534,17 @@ impl Rendered {
                         RenderError::Msg(format!("cannot replace {}: {}", link.display(), x.kind()))
                     })?;
                 }
-                std::os::unix::fs::symlink(&path, &link).map_err(|x| {
-                    RenderError::Msg(format!("cannot create {}: {}", link.display(), x.kind()))
+                link_file(&path, &link).map_err(|x| {
+                    let hint = if cfg!(windows) {
+                        " (a TARGET is a symbolic link; Windows needs Developer Mode for it)"
+                    } else {
+                        ""
+                    };
+                    RenderError::Msg(format!(
+                        "cannot create {}: {}{hint}",
+                        link.display(),
+                        x.kind()
+                    ))
                 })?;
                 r.links.push((link, path));
             }
@@ -502,7 +582,7 @@ impl Rendered {
             }
         }
         for (_, f) in self.files.drain(..) {
-            let _ = fs::remove_file(f);
+            remove_file_reliably(&f);
         }
         if let Some(d) = self.dir.take() {
             let _ = fs::remove_dir(d);
@@ -552,8 +632,6 @@ pub fn sweep_stale(runtime_dir: &Path, max_age: Duration) -> usize {
     let Ok(rd) = fs::read_dir(&base) else {
         return 0;
     };
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
     let now = SystemTime::now();
     let mut n = 0;
     for ent in rd.flatten() {
@@ -564,7 +642,7 @@ pub fn sweep_stale(runtime_dir: &Path, max_age: Duration) -> usize {
         let Ok(m) = fs::symlink_metadata(ent.path()) else {
             continue;
         };
-        if !m.file_type().is_dir() || m.uid() != uid {
+        if !m.file_type().is_dir() || !is_own_dir(&ent.path(), &m) {
             continue;
         }
         let old = m
@@ -576,8 +654,19 @@ pub fn sweep_stale(runtime_dir: &Path, max_age: Duration) -> usize {
             n += 1;
         }
     }
-    let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+    let _ = private::set_private(&base);
     n
+}
+
+#[cfg(unix)]
+fn is_own_dir(_p: &Path, m: &fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::uid(m) == sesa_platform::user::current_uid()
+}
+
+/// Windows: not a junction, owned by us and private.
+#[cfg(windows)]
+fn is_own_dir(p: &Path, m: &fs::Metadata) -> bool {
+    !private::is_link(m) && private::check_private(p).is_ok()
 }
 
 pub mod files;

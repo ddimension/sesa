@@ -56,7 +56,46 @@ fn view_script(view: &str) -> String {
     format!("window.__SESA_VIEW__ = '{view}';")
 }
 
+/// Windows: a window must not be created inside an event handler or a synchronous command
+/// (WebView2 deadlocks there), so windows are opened from a thread of their own, one at a time.
+#[cfg(windows)]
+fn off_main(
+    app: &AppHandle,
+    open: impl FnOnce(&AppHandle) -> tauri::Result<()> + Send + 'static,
+) -> tauri::Result<()> {
+    static OPENING: Mutex<()> = Mutex::new(());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+        // A window that is being destroyed still has its label for a moment.
+        for _ in 0..100 {
+            if !APPROVAL_CLOSING.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Err(e) = open(&app) {
+            eprintln!("sesa-gui: cannot open a window: {e}");
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+static APPROVAL_CLOSING: AtomicBool = AtomicBool::new(false);
+
 pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        off_main(app, open_dashboard_here)
+    }
+    #[cfg(not(windows))]
+    {
+        open_dashboard_here(app)
+    }
+}
+
+fn open_dashboard_here(app: &AppHandle) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(DASHBOARD) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -78,6 +117,17 @@ pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
 /// instead (`request_user_attention`). `take_focus` = true is for deliberate actions of the
 /// user (tray menu, Approvals page). The page ignores keys for a moment after it gains focus.
 pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        off_main(app, move |app| open_approval_here(app, take_focus))
+    }
+    #[cfg(not(windows))]
+    {
+        open_approval_here(app, take_focus)
+    }
+}
+
+fn open_approval_here(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(APPROVAL) {
         let was_hidden = !w.is_visible().unwrap_or(true);
         if was_hidden {
@@ -113,6 +163,10 @@ pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     // assertions from the webview on GTK); closing hides it and the next request reuses it.
     let hidden = w.clone();
     w.on_window_event(move |e| {
+        #[cfg(windows)]
+        if let tauri::WindowEvent::Destroyed = e {
+            APPROVAL_CLOSING.store(false, Ordering::SeqCst);
+        }
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
             if close_ignored() {
@@ -137,9 +191,21 @@ pub fn close_approval(app: &AppHandle) {
     }
 }
 
+/// Windows: the approval window is destroyed, not hidden. Showing a hidden window again would
+/// activate it (`SW_SHOW`); only a new window that is not focused opens without taking the
+/// keyboard (`SW_SHOWNOACTIVATE`), and WebView2 needs no reuse.
+#[cfg(windows)]
+fn hide_approval(w: &tauri::WebviewWindow) {
+    APPROVAL_CLOSING.store(true, Ordering::SeqCst);
+    if w.destroy().is_err() {
+        APPROVAL_CLOSING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Hides the approval window and reloads its page right away, so that no state of the previous
 /// request is left and the next request finds a ready page (the reload used to happen when the
 /// window was shown again, which made it appear blank while the store of all sources loaded).
+#[cfg(not(windows))]
 fn hide_approval(w: &tauri::WebviewWindow) {
     let _ = w.hide();
     let _ = w.eval("window.location.reload()");

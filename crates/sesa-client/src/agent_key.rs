@@ -125,17 +125,26 @@ impl AgentKey {
 
     /// Reads a key file (refuses files accessible by group/others).
     pub fn load(path: &Path) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)
-            .map_err(|e| Error::Config(format!("cannot read key file {}: {e}", path.display())))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return Err(Error::Config(format!(
-                "key file {} must not be accessible by group/others (mode {:o}); run chmod 600",
-                path.display(),
-                mode & 0o777
-            )));
+        let meta = std::fs::metadata(path)
+            .map_err(|e| Error::Config(format!("cannot read key file {}: {e}", path.display())))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = meta.permissions().mode();
+            if mode & 0o077 != 0 {
+                return Err(Error::Config(format!(
+                    "key file {} must not be accessible by group/others (mode {:o}); run chmod 600",
+                    path.display(),
+                    mode & 0o777
+                )));
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = meta;
+            if let Some(why) = crate::fsutil::private_file_problem(path) {
+                return Err(Error::Config(format!("key file {} {why}", path.display())));
+            }
         }
         let text = SecretString::from(std::fs::read_to_string(path)?);
         let malformed = || Error::Config(format!("key file {} is malformed", path.display()));
@@ -267,7 +276,6 @@ pub fn load_creds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn save_load_roundtrip_and_perms() {
@@ -277,15 +285,24 @@ mod tests {
         let k = AgentKey::generate();
         let pk = k.public_key_b64();
         k.with_agent_id(id).save(&p).unwrap();
-        assert_eq!(
-            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        sesa_platform::fs::check_private(&p).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         let l = AgentKey::load(&p).unwrap();
         assert_eq!(l.agent_id(), Some(id));
         assert_eq!(l.public_key_b64(), pk);
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(AgentKey::load(&p).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(AgentKey::load(&p).is_err());
+        }
         assert!(key_path(d.path(), "../x").is_err());
     }
 
@@ -310,7 +327,7 @@ mod tests {
         // an explicit token file beats SESA_AGENT
         let tf = d.path().join("t");
         std::fs::write(&tf, "sesa_file\n").unwrap();
-        std::fs::set_permissions(&tf, std::fs::Permissions::from_mode(0o600)).unwrap();
+        sesa_platform::fs::set_private(&tf).unwrap();
         let src = CredSources {
             token_file: Some(tf),
             ..Default::default()

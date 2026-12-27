@@ -17,6 +17,12 @@ use crate::cli::RelayCmd;
 use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_UNREACHABLE, Res};
 
 pub async fn run(ctx: &Ctx, cmd: RelayCmd) -> Res<u8> {
+    if cfg!(windows) {
+        return Err(
+            CliError::err("`sesa relay` runs on the remote Linux host, not on Windows")
+                .hint("run it on that host: ssh <host> sesa relay status"),
+        );
+    }
     match cmd {
         RelayCmd::Pair { force, forward } => pair(ctx, force, forward).await,
         RelayCmd::Status => status(ctx).await,
@@ -94,8 +100,7 @@ fn forward_dir(ctx: &Ctx) -> PathBuf {
 }
 
 fn own_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
+    sesa_platform::user::current_uid()
 }
 
 /// All forwards: the discovered ones plus the legacy upstream if it exists.
@@ -111,7 +116,7 @@ fn forwards(ctx: &Ctx) -> Vec<PathBuf> {
 async fn is_live(p: &Path) -> bool {
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        tokio::net::UnixStream::connect(p),
+        sesa_ipc::transport::LocalStream::connect(p),
     )
     .await
     .is_ok_and(|r| r.is_ok())

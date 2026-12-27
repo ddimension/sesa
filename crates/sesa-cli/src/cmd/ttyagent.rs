@@ -65,7 +65,7 @@ impl TtyAgent {
     }
 
     /// Whether an agent was started.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn is_running(&self) -> bool {
         self.child.is_some()
     }
@@ -78,7 +78,8 @@ impl TtyAgent {
     }
 }
 
-#[cfg(test)]
+// Unix only: polkit agent stand-ins are shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

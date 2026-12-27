@@ -1,9 +1,12 @@
 //! IPC protocol (UDS/named pipe), peer identification and process tree analysis.
 //!
-//! Currently contains: [`peer`] (Spike B, peer identification over Unix domain sockets) and
-//! [`proto`] (wire types and framing; the transport follows in a later package).
+//! Contains [`transport`] (Unix sockets / Windows named pipes), [`peer`] (peer identification and
+//! process chain), [`proto`] (wire types and framing), [`forward`] (relay host forwards), [`mux`] (stdio links) and
+//! [`secmem`] (locked buffers).
 
 pub mod forward;
+pub mod mux;
 pub mod peer;
 pub mod proto;
 pub mod secmem;
+pub mod transport;

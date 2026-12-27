@@ -3,7 +3,10 @@
   import type { Api } from '../lib/api';
   import type { Store } from '../lib/store.svelte';
   import { clean } from '../lib/format';
-  import { TRAY_FIX, TRAY_NOTICE, checkTone, doctorSummary, showTrayNotice } from '../lib/hints';
+  import { TRAY_FIX, TRAY_NOTICE, TRAY_NOTICE_WINDOWS, checkTone, doctorSummary, showTrayNotice } from '../lib/hints';
+  import { isWindows } from '../lib/platform';
+
+  const windows = isWindows();
   import type { DoctorCheck } from '../lib/types';
 
   let { api, store }: { api: Api; store: Store } = $props();
@@ -39,10 +42,14 @@
 
 {#if store.self && showTrayNotice(store.self.tray_missing, store.self.tray_dismissed)}
   <div class="banner warn" role="status" aria-label="No tray">
-    <strong>{TRAY_NOTICE}</strong>
-    Without it sesa shows notifications and windows, but no icon.
-    <pre class="fix mono">{TRAY_FIX}</pre>
-    <button class="small" onclick={() => copy(TRAY_FIX.split('\n').filter((l) => !l.startsWith('#')).join('\n'), 'tray')}>{copied === 'tray' ? 'Copied' : 'Copy commands'}</button>
+    {#if windows}
+      <strong>{TRAY_NOTICE_WINDOWS}</strong>
+    {:else}
+      <strong>{TRAY_NOTICE}</strong>
+      Without it sesa shows notifications and windows, but no icon.
+      <pre class="fix mono">{TRAY_FIX}</pre>
+      <button class="small" onclick={() => copy(TRAY_FIX.split('\n').filter((l) => !l.startsWith('#')).join('\n'), 'tray')}>{copied === 'tray' ? 'Copied' : 'Copy commands'}</button>
+    {/if}
     <button class="small" onclick={() => store.dismissTrayNotice()}>Do not show again</button>
   </div>
 {/if}
@@ -70,7 +77,7 @@
       {/each}
     </ul>
   {:else if !running}
-    <p class="muted">Checks the daemon, the tray, the ssh-agent, polkit and the attached hubs, and tells you what to do about each problem.</p>
+    <p class="muted">Checks the daemon, the tray, the ssh-agent{windows ? '' : ', polkit'} and the attached hubs, and tells you what to do about each problem.</p>
   {/if}
 </section>
 

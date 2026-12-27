@@ -444,10 +444,20 @@ fn failure(reason: &str) -> Vec<ReviewFinding> {
 
 /// Reads the bearer token; the file must be private and owned by the daemon's user.
 fn read_api_key(path: &std::path::Path, own_uid: u32) -> Result<String, &'static str> {
-    use std::os::unix::fs::MetadataExt;
     let md = std::fs::metadata(path).map_err(|_| "api key file unreadable")?;
-    if !md.is_file() || md.mode() & 0o077 != 0 || md.uid() != own_uid {
-        return Err("api key file must be 0600/0400 and owned by you");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !md.is_file() || md.mode() & 0o077 != 0 || md.uid() != own_uid {
+            return Err("api key file must be 0600/0400 and owned by you");
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = own_uid;
+        if !md.is_file() || sesa_platform::fs::check_private(path).is_err() {
+            return Err("api key file must be readable by you only and owned by you");
+        }
     }
     let t = std::fs::read_to_string(path).map_err(|_| "api key file unreadable")?;
     let t = t.trim().to_owned();
@@ -1168,6 +1178,19 @@ mod tests {
         assert!(!j.contains("evidence"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_private_api_key_file_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("k");
+        std::fs::write(&p, "dummy-token\n").unwrap();
+        sesa_platform::fs::set_private(&p).unwrap();
+        assert_eq!(read_api_key(&p, 0).unwrap(), "dummy-token");
+        assert!(read_api_key(d.path(), 0).is_err());
+    }
+
+    // Unix only: modes and uids.
+    #[cfg(unix)]
     #[test]
     fn api_key_file_must_be_private_and_owned() {
         use std::os::unix::fs::PermissionsExt;

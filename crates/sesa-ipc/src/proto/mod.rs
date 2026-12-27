@@ -979,6 +979,21 @@ pub struct HubApproverReport {
     pub last_seen: Option<DateTime<Utc>>,
 }
 
+/// A stdio link to a `sesa remote` host (ADR 0040 point 9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLinkInfo {
+    pub name: String,
+    pub host: String,
+    /// `connecting`, `up`, `ssh_down` or `update_needed`.
+    pub state: String,
+    /// The forward socket on the host.
+    pub socket: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+}
+
 /// An attached hub as the desktop daemon sees it (ADR 0028): the target list of the GUI and CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubTargetInfo {
@@ -1067,6 +1082,9 @@ pub struct SelfCheckInfo {
     /// available, grants whose signature does not verify. No values, no key material.
     #[serde(default)]
     pub grant_problems: Vec<String>,
+    /// See [`ApproverReport::hello_warning`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hello_warning: Option<String>,
 }
 
 /// Answer of [`Request::StatusReport`] (approver only). Field names are stable: monitoring
@@ -1137,6 +1155,10 @@ pub struct ApproverReport {
     /// `[approver] cli_presence = "off"`: CLI approvers need no presence check (test mode).
     pub presence_off: bool,
     pub sessions: Vec<ApproverSessionInfo>,
+    /// Windows: approvals are not confirmed with Windows Hello, or cannot be given (ADR 0040
+    /// point 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hello_warning: Option<String>,
 }
 
 impl Default for ApproverReport {
@@ -1145,6 +1167,7 @@ impl Default for ApproverReport {
             cli_enabled: true,
             presence_off: false,
             sessions: Vec::new(),
+            hello_warning: None,
         }
     }
 }
@@ -2886,6 +2909,13 @@ pub enum Request {
     /// version, own executable, whether the daemon can inspect the calling process, systemd unit,
     /// hub state. No secrets. Answered with [`Response::SelfCheck`].
     SelfCheck,
+    /// Re-reads the configuration file (what `SIGHUP` does; Windows has no signals). Answered
+    /// with [`Response::Ok`]; a daemon too old for it answers `unsupported`. Only for the local
+    /// user of the daemon: see [`Request::is_local_control`].
+    ReloadConfig,
+    /// Ends the daemon gracefully (what `SIGTERM` does): accounts are locked, then it exits.
+    /// Answered with [`Response::Ok`] before that. See [`Request::is_local_control`].
+    Shutdown,
     /// Desktop daemon: attaches a hub (writes the attach record, creates the approver key when
     /// missing). The ssh configuration is the client's business. Answered with
     /// [`Response::HubAttached`].
@@ -2905,6 +2935,28 @@ pub enum Request {
     HubDetach {
         name: String,
     },
+    /// Desktop daemon (ADR 0040 point 9): keeps an ssh connection to the `sesa remote` host
+    /// `host` that runs `sesa link-stdio` and serves a forward socket there. Replaces a link of
+    /// the same name (and reconnects). Answered with [`Response::RemoteLinks`] (that link).
+    RemoteLinkSet {
+        name: String,
+        /// ssh destination as for `ssh <host>`.
+        host: String,
+        /// `ssh -F` file, `None` = the default configuration.
+        #[serde(default)]
+        ssh_config: Option<String>,
+        /// Directory of `sesa` on the host.
+        bin_dir: String,
+        /// Forward directory on the host (`%r` already replaced).
+        forward_dir: String,
+    },
+    /// Desktop daemon: ends and forgets a link of [`Request::RemoteLinkSet`].
+    RemoteLinkRemove {
+        name: String,
+    },
+    /// Desktop daemon: the links of [`Request::RemoteLinkSet`] and their states. Answered with
+    /// [`Response::RemoteLinks`].
+    RemoteLinks,
 }
 
 impl Request {
@@ -2991,8 +3043,13 @@ impl Request {
             Self::Hub { .. } => "hub",
             Self::HubTargets => "hub_targets",
             Self::SelfCheck => "self_check",
+            Self::ReloadConfig => "reload_config",
+            Self::Shutdown => "shutdown",
             Self::HubAttach { .. } => "hub_attach",
             Self::HubDetach { .. } => "hub_detach",
+            Self::RemoteLinkSet { .. } => "remote_link_set",
+            Self::RemoteLinkRemove { .. } => "remote_link_remove",
+            Self::RemoteLinks => "remote_links",
         }
     }
 
@@ -3028,6 +3085,14 @@ impl Request {
 }
 
 impl Request {
+    /// Control of the daemon process itself (reload, stop): approvers, and the pairing role of
+    /// a process of the daemon's user on this machine, which could send the signals anyway.
+    /// Never agents, helpers, relays, containers or remote approvers. No presence session is
+    /// needed.
+    pub fn is_local_control(&self) -> bool {
+        matches!(self, Self::ReloadConfig | Self::Shutdown)
+    }
+
     /// Requests a remote approver may send to a hub (ADR 0028): everything an approver decides
     /// or reads, but nothing that is local to the hub host (presence sessions, quick unlock),
     /// changes the item policy or chains to another hub. The inbox (list, place, discard) is
@@ -3045,8 +3110,13 @@ impl Request {
                     | Self::Hub { .. }
                     | Self::HubTargets
                     | Self::SelfCheck
+                    | Self::ReloadConfig
+                    | Self::Shutdown
                     | Self::HubAttach { .. }
                     | Self::HubDetach { .. }
+                    | Self::RemoteLinkSet { .. }
+                    | Self::RemoteLinkRemove { .. }
+                    | Self::RemoteLinks
                     | Self::OidcTest { .. }
                     // the facts probe runs ssh on the approver's machine, with its socket paths
                     | Self::HostProbeOpen { .. }
@@ -3340,6 +3410,10 @@ pub enum Response {
     GrantsRekeyed {
         result: GrantsRekeyed,
     },
+    /// Answer of [`Request::RemoteLinks`] and [`Request::RemoteLinkSet`].
+    RemoteLinks {
+        links: Vec<RemoteLinkInfo>,
+    },
     /// Answer of [`Request::HubTargets`] (ADR 0028).
     HubTargets {
         /// Public half of this desktop's approver key (`ssh-ed25519 ...`), `None` before the
@@ -3574,6 +3648,7 @@ impl Response {
             Self::GrantsRekeyed { .. } => "grants_rekeyed",
             Self::GrantsAdopted { .. } => "grants_adopted",
             Self::GrantsPurged { .. } => "grants_purged",
+            Self::RemoteLinks { .. } => "remote_links",
             Self::HubTargets { .. } => "hub_targets",
             Self::SelfCheck { .. } => "self_check",
             Self::HubAttached { .. } => "hub_attached",

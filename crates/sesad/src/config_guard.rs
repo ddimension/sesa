@@ -3,7 +3,6 @@
 //! confirms them and persists the accepted values in `state_dir/config-accepted.toml`.
 
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -88,10 +87,9 @@ fn write_snapshot(state_dir: &Path, s: &GuardedSettings) -> Result<()> {
     let path = snapshot_path(state_dir);
     let tmp = path.with_extension("toml.tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::os::private_options()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(&tmp)?;
     f.write_all(
         b"# sesa: last accepted values of the guarded settings (ADR 0024). Written by sesad.\n",

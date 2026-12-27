@@ -1,4 +1,6 @@
+//! Unix end-to-end tests (Windows: `src/windows_tests.rs`).
 //! Runs `examples/pty_runner` under a test-allocated PTY so that its stdin/stdout are TTYs.
+#![cfg(unix)]
 
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

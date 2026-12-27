@@ -10,7 +10,12 @@
 //! (sshd marks it non-dumpable), the socket credentials are.
 //!
 //! All `/proc` and socket access goes through [`ProcEnv`] so that the logic is testable.
+//!
+//! The relay host is Linux (ADR 0040 point 9). On Windows the functions compile and keep their
+//! privacy checks, but there are no socket files: [`discover`] finds nothing and
+//! [`probe_listener`] never reports a stale socket.
 
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -44,6 +49,7 @@ pub fn is_forward_name(name: &str) -> bool {
 
 /// Checks the forward directory: a real directory (no symlink) owned by `uid` and not
 /// accessible by group or others.
+#[cfg(unix)]
 pub fn validate_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
     let m = std::fs::symlink_metadata(dir)
         .map_err(|e| format!("forward directory {}: {e}", dir.display()))?;
@@ -70,14 +76,25 @@ pub fn validate_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Windows: a real directory (no junction) with an owner-only DACL; `uid` is not used.
+#[cfg(windows)]
+pub fn validate_forward_dir(dir: &Path, _uid: u32) -> Result<(), String> {
+    let m = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("forward directory {}: {e}", dir.display()))?;
+    if !m.is_dir() {
+        return Err(format!(
+            "forward directory {} is not a directory (or a symlink)",
+            dir.display()
+        ));
+    }
+    sesa_platform::fs::check_private(dir)
+        .map_err(|e| format!("forward directory {} {e}", dir.display()))
+}
+
 /// Creates the forward directory with mode 0700 when missing, then validates it.
 pub fn ensure_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
     if std::fs::symlink_metadata(dir).is_err() {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        sesa_platform::fs::create_private_dir_all(dir)
             .map_err(|e| format!("cannot create forward directory {}: {e}", dir.display()))?;
     }
     validate_forward_dir(dir, uid)
@@ -98,6 +115,7 @@ pub fn is_in_forward_dir(path: &Path, dir: &Path) -> bool {
 
 /// The forward sockets in `dir` (sorted): sockets owned by `uid`, no symlinks. The directory
 /// itself must pass [`validate_forward_dir`], else the result is empty.
+#[cfg(unix)]
 pub fn discover(dir: &Path, uid: u32) -> Vec<PathBuf> {
     if validate_forward_dir(dir, uid).is_err() {
         return Vec::new();
@@ -108,14 +126,27 @@ pub fn discover(dir: &Path, uid: u32) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = rd
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().is_some_and(is_forward_name))
-        .filter(|e| {
-            std::fs::symlink_metadata(e.path())
-                .is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
-        })
+        .filter(|e| is_own_socket(&e.path(), uid))
         .map(|e| e.path())
         .collect();
     out.sort();
     out
+}
+
+#[cfg(unix)]
+fn is_own_socket(p: &Path, uid: u32) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
+}
+
+#[cfg(windows)]
+fn is_own_socket(_p: &Path, _uid: u32) -> bool {
+    false
+}
+
+/// Windows has no socket files (see the module documentation).
+#[cfg(windows)]
+pub fn discover(_dir: &Path, _uid: u32) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// Result of a non-blocking connect to a socket file.
@@ -131,6 +162,7 @@ pub enum Listener {
 
 /// Connects to the Unix socket at `path` without blocking (`SOCK_NONBLOCK`); the kernel answers a
 /// local connect at once, so no timeout is needed. Only `ECONNREFUSED` means "nobody listens".
+#[cfg(unix)]
 #[allow(unsafe_code)]
 pub fn probe_listener(path: &Path) -> Listener {
     use std::os::unix::ffi::OsStrExt;
@@ -173,6 +205,30 @@ pub fn probe_listener(path: &Path) -> Listener {
     }
 }
 
+/// Windows: opens the pipe of `path`. `Alive` if that works or all instances are busy, else
+/// `Unknown`; a pipe without a server does not exist, so there is nothing stale.
+#[cfg(windows)]
+pub fn probe_listener(path: &Path) -> Listener {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    match open_pipe(path) {
+        Ok(_) => Listener::Alive,
+        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => Listener::Alive,
+        Err(_) => Listener::Unknown,
+    }
+}
+
+/// Opens the client end of the pipe of `path`, allowing the server to identify us only.
+#[cfg(windows)]
+fn open_pipe(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(crate::transport::pipe_name(path)?)
+}
+
 /// Removes stale forward sockets from `dir`: `upstream-*.sock` files that are sockets (checked
 /// with `symlink_metadata`, symlinks are never followed), owned by `uid`, and whose connect fails
 /// with `ECONNREFUSED`. The directory must pass [`validate_forward_dir`]. Returns the removed
@@ -182,9 +238,7 @@ pub fn prune_stale(dir: &Path, uid: u32) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut failed = Vec::new();
     for p in stale_forwards(dir, uid) {
         // Re-check right before unlinking: a live forward may have replaced the file.
-        let still = std::fs::symlink_metadata(&p)
-            .is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
-            && probe_listener(&p) == Listener::Refused;
+        let still = is_own_socket(&p, uid) && probe_listener(&p) == Listener::Refused;
         if !still {
             continue;
         }
@@ -227,6 +281,26 @@ pub trait ProcEnv {
 pub struct RealProcEnv;
 
 impl ProcEnv for RealProcEnv {
+    #[cfg(windows)]
+    fn node(&self, pid: u32) -> Option<ProcNode> {
+        let p = crate::peer::ProcessInfo::read(pid).ok()?;
+        Some(ProcNode {
+            ppid: p.ppid,
+            uid: p.uid,
+            title: p.cmdline.into_iter().next().unwrap_or_default(),
+        })
+    }
+
+    #[cfg(windows)]
+    fn listener_pid(&self, path: &Path) -> Option<u32> {
+        let pipe = open_pipe(path).ok()?;
+        crate::peer::PeerCred::from_server_pipe(&pipe)
+            .ok()
+            .map(|p| p.pid)
+            .filter(|p| *p != std::process::id())
+    }
+
+    #[cfg(unix)]
     fn node(&self, pid: u32) -> Option<ProcNode> {
         let dir = format!("/proc/{pid}");
         let stat = std::fs::read_to_string(format!("{dir}/stat")).ok()?;
@@ -251,7 +325,7 @@ impl ProcEnv for RealProcEnv {
             .filter(|p| *p != std::process::id())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     fn listener_pid(&self, _path: &Path) -> Option<u32> {
         None
     }
@@ -369,14 +443,10 @@ pub fn migrate_legacy_key(config_dir: &Path, desktop_id: &str) -> std::io::Resul
     Ok(true)
 }
 
-/// Creates `dir` with mode 0700 (and tightens an existing one).
+/// Creates `dir` private to the user (mode 0700) and tightens an existing one.
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    sesa_platform::fs::create_private_dir_all(dir)?;
+    sesa_platform::fs::set_private(dir)
 }
 
 /// The key files of all desktops: `(desktop id, path)` from `relays/*.key`, sorted.
@@ -395,7 +465,28 @@ pub fn list_relay_keys(config_dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn private_dirs_keys_and_probe() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("fwd");
+        ensure_forward_dir(&d, 0).unwrap();
+        assert!(discover(&d, 0).is_empty());
+        std::fs::write(legacy_key_path(t.path()), "dummy").unwrap();
+        assert!(migrate_legacy_key(t.path(), "desk").unwrap());
+        sesa_platform::fs::check_private(&relays_dir(t.path())).unwrap();
+        assert_eq!(list_relay_keys(t.path()).len(), 1);
+        assert_eq!(
+            probe_listener(&d.join("upstream-x.sock")),
+            Listener::Unknown
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::HashMap;

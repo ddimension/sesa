@@ -741,7 +741,7 @@ fn scp_project_root(
     // nested repository, a submodule or no repository at all, as long as the root is a paired
     // project (it has `.sesa/agent.toml`).
     let inside_paired = || {
-        let cwd = std::fs::canonicalize(by_cwd_dir.as_ref()?).ok()?;
+        let cwd = sesa_platform::fs::canonicalize(by_cwd_dir.as_ref()?).ok()?;
         (cwd.starts_with(&by_env.root)
             && by_env
                 .root
@@ -776,7 +776,7 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     let det = scp_project_root(
         env(sesa_client::project::ENV_PROJECT).map(std::path::PathBuf::from),
         std::env::current_dir().ok(),
-        env("HOME").map(std::path::PathBuf::from),
+        crate::ctx::home_dir_from(env),
     )
     .map_err(|m| CliError::new(2, m))?;
     let scope = LocalScope {
@@ -926,7 +926,7 @@ mod scp_root_tests {
     #[test]
     fn explicit_project_must_match_the_working_directory_project() {
         let t = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(t.path()).unwrap();
+        let base = sesa_platform::fs::canonicalize(t.path()).unwrap();
         let (p, other) = (base.join("proj"), base.join("other"));
         for d in [&p, &other] {
             std::fs::create_dir_all(d.join(".git")).unwrap();
@@ -949,7 +949,7 @@ mod scp_root_tests {
     #[test]
     fn working_directory_inside_a_paired_project_is_accepted() {
         let t = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(t.path()).unwrap();
+        let base = sesa_platform::fs::canonicalize(t.path()).unwrap();
         let p = base.join("proj");
         let nested = p.join("vendor/lib");
         std::fs::create_dir_all(nested.join(".git")).unwrap();

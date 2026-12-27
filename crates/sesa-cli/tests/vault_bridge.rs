@@ -2,6 +2,9 @@
 //! (mock backend, Vault API enabled, no daemon TCP listener). The command reads through the
 //! ephemeral loopback bridge. Dummy data only.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;

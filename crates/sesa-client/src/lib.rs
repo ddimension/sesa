@@ -3,6 +3,9 @@
 //!
 //! Used by the `sesa` CLI and the MCP server. Secrets are only exposed where a method hands
 //! out [`SecretValue`]s the caller asked for.
+//!
+//! Windows (ADR 0040): connections are named pipes, commands run in Job Objects ([`sys`]); the
+//! ssh tools and hub attach are not supported yet.
 
 pub mod agent_key;
 pub mod askpass;
@@ -22,6 +25,7 @@ pub mod project;
 pub mod relay_probe;
 pub mod route;
 pub mod settings_transfer;
+pub mod shell;
 pub mod ssh_copy;
 pub mod ssh_exec;
 pub mod sshconf;
@@ -36,7 +40,7 @@ pub mod verify;
 pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds, load_oidc_token};
 pub use client::{
     AccessOutcome, AccessParams, CaptureApproval, Client, CreateGrantParams, CreateSecretParams,
-    CreatedSecret, DecideParams, HelperParams, LoginStream, PairOutcome, ResponseStream,
+    CreatedSecret, DecideParams, HelperParams, LoginStream, PairOutcome, Reload, ResponseStream,
     SearchPage, SearchParams, SendApproved, ShareOutcome, ShareParams, SshAgentStatus,
     SshExecAgent, SshExecOpen, SshExecOpenParams, VerifyOutcome, VerifyParams,
 };

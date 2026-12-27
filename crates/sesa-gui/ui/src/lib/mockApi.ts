@@ -1195,7 +1195,7 @@ export class MockApi implements Api {
   private noop = async (): Promise<Unsubscribe> => () => {};
   connection = async (): Promise<ConnState> => ({ state: 'connected' });
   // Account 0 unlocked (PIN not yet set -> `needs_pin`), 1 locked with a wrapped key, 2 logged out.
-  // `?qm=pin|polkit|fprint` picks the method (default pin); `?noquick` hides quick unlock.
+  // `?qm=pin|polkit|fprint|hello` picks the method (default pin); `?noquick` hides quick unlock.
   status = async (): Promise<AccountStatus[]> =>
     SERVERS.accounts.map((a, i) => {
       const st = (['unlocked', 'locked', 'logged_out'] as const)[i % 3];
@@ -1498,7 +1498,7 @@ export class MockApi implements Api {
   settingsImportApply = async (_text: string, opts: ImportOpts): Promise<ImportOutcome> => ({
     plan: mockImportPlan(opts),
     backup: '/home/user/.config/sesa/config.toml.bak-20261214T102030Z',
-    note: 'sent SIGHUP to sesad (pid 4242); it reloads the configuration',
+    note: 'sesad (pid 4242) reloaded the configuration',
     daemon_running: true,
     pending: null,
   });
@@ -1532,7 +1532,7 @@ export class MockApi implements Api {
     const hash = `mock-hash-${this.mockHash}`;
     const pending = weak.length > 0 ? { hash, weakenings: weak, requested_at: new Date().toISOString() } : null;
     if (pending) this.heldConfig = pending;
-    return { errors: [], hash, note: 'sent SIGHUP to sesad (pid 4242); it reloads the configuration', pending };
+    return { errors: [], hash, note: 'sesad (pid 4242) reloaded the configuration', pending };
   };
   autostartSet = async (): Promise<void> => {};
   sshAgentSetEnabled = async (enabled: boolean): Promise<string> => {

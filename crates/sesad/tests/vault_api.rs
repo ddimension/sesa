@@ -1,6 +1,8 @@
 //! Vault-compatible API (ADR 0026): health/seal state, mounts, token lifecycle, KV v2 reads
 //! with approval, grants, always-confirm, field filtering, TCP opt-in, relay forwarding.
 //! Mock backend, dummy data only.
+// Some tests are Unix only (relay side, shell scripts, file modes).
+#![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
 mod common;
 
@@ -18,10 +20,11 @@ use sesa_core::ids::{AccountId, AgentId};
 use sesa_core::model::{AuditKind, RelayInfo, RelayTrust};
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::*;
+use sesa_ipc::transport::LocalStream;
 use sesad::accounts::MockFactory;
+#[cfg(unix)]
 use sesad::relay::{Relay, RelayOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 const VAULT: &str = "[vault_api]\nenabled = true\n";
 const PW: &str = "dummy-vault-pass-1";
@@ -109,9 +112,9 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Http<S> {
     }
 }
 
-async fn unix(path: &Path) -> Http<UnixStream> {
+async fn unix(path: &Path) -> Http<LocalStream> {
     for _ in 0..100 {
-        if let Ok(s) = UnixStream::connect(path).await {
+        if let Ok(s) = LocalStream::connect(path).await {
             return Http(s);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -706,12 +709,14 @@ async fn tcp_listener_is_opt_in_and_marks_the_process_unknown() {
 
 // ------------------------------------------------------------------------------- relay
 
+#[cfg(unix)]
 struct Remote {
     w: World,
     relay: Relay,
     _dir: tempfile::TempDir,
 }
 
+#[cfg(unix)]
 async fn relay_world(trust: RelayTrust) -> Remote {
     let mut w = world(VAULT).await;
     let dir = tempfile::tempdir().unwrap();
@@ -787,6 +792,7 @@ async fn relay_world(trust: RelayTrust) -> Remote {
     }
 }
 
+#[cfg(unix)]
 fn write_relay_key(dir: &Path, key: &SigningKey, id: AgentId) {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("relay.key");
@@ -798,6 +804,7 @@ fn write_relay_key(dir: &Path, key: &SigningKey, id: AgentId) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn relay_forwards_the_vault_api_to_the_desktop() {
     let mut r = relay_world(RelayTrust::Personal).await;
@@ -844,6 +851,7 @@ async fn relay_forwards_the_vault_api_to_the_desktop() {
     assert_eq!(data(&v)["password"], PW);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn jobs_vault_socket_refuses_tokens_that_do_not_come_from_an_oidc_login() {
     use std::os::unix::fs::PermissionsExt;
@@ -890,6 +898,7 @@ async fn jobs_vault_socket_refuses_tokens_that_do_not_come_from_an_oidc_login() 
     assert!(st == 400 || st == 403, "{st}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn relay_without_desktop_vault_api_answers_503() {
     // desktop with the API disabled: the relay's connection is refused at the hello

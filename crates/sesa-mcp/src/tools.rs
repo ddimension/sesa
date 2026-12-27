@@ -17,6 +17,7 @@ use sesa_client::project::{
 use sesa_client::proto::{
     ClientKind, ErrorCode, GrantHandle, McpExecLimits as ExecLimits, SendDeliver, VerifyResult,
 };
+use sesa_client::shell::{self, Shell};
 use sesa_client::verify::{CommandCandidate, Extract as VerifyExtract};
 use sesa_client::{
     AccessOutcome, AccessParams, AgentKey, Client, Error as ClientError, PairOutcome, ShareOutcome,
@@ -96,12 +97,17 @@ pub fn tool_definitions() -> Value {
 /// The tool list with the effective exec timeouts of this machine (`[mcp]`): they appear in
 /// the `timeout_secs` schema (`maximum`) and description of `run_with_secrets`.
 pub fn tool_definitions_with(limits: ExecLimits) -> Value {
+    tool_definitions_for(limits, &shell::default_shell())
+}
+
+/// [`tool_definitions_with`] for the given shell of command strings (only named on Windows).
+fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Value {
     let max_secs = limits.max_secs;
     let timeout_help = format!(
         "Kill the command after this many seconds. Always set it to the realistic expected runtime of the command (default {}, max {} on this machine; larger values are clamped to the max, 0 and negative values are rejected).",
         limits.default_secs, limits.max_secs
     );
-    json!([
+    let mut tools = json!([
         {
             "name": "pair_project",
             "title": "Pair this project with sesa",
@@ -384,7 +390,38 @@ pub fn tool_definitions_with(limits: ExecLimits) -> Value {
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }
-    ])
+    ]);
+    if cfg!(windows) {
+        adjust_for_windows(&mut tools, shell);
+    }
+    tools
+}
+
+/// The shell sentence for agents on Windows.
+pub(crate) fn windows_shell_note(shell: &Result<Shell, String>) -> String {
+    match shell {
+        Ok(s) => format!(
+            "command strings of run_with_secrets run in {}: write its syntax.",
+            s.describe()
+        ),
+        Err(e) => format!("command strings of run_with_secrets cannot run ({e}); tell the user."),
+    }
+}
+
+/// What the agent must know on Windows: the shell of `run_with_secrets`.
+fn adjust_for_windows(tools: &mut Value, shell: &Result<Shell, String>) {
+    for t in tools.as_array_mut().into_iter().flatten() {
+        if t["name"] != "run_with_secrets" {
+            continue;
+        }
+        if let Some(d) = t["description"].as_str() {
+            t["description"] = Value::String(format!(
+                "WINDOWS: {} {}",
+                windows_shell_note(shell),
+                d.replace("Run `sh -c <command>`", "Run the command")
+            ));
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -832,7 +869,7 @@ impl State {
         if !known {
             let _ = tokio::time::timeout(Duration::from_secs(3), self.client()).await;
         }
-        tool_definitions_with(self.limits())
+        tool_definitions_for(self.limits(), &self.shell())
     }
 
     /// True for `--agent auto`.
@@ -1270,6 +1307,14 @@ impl State {
             std::env::var(k).ok()
         })
         .map_err(|e| ToolOut::err(format!("cannot locate the sesa configuration: {e}")))
+    }
+
+    /// The shell of command strings on this machine (`[exec] shell`).
+    pub(crate) fn shell(&self) -> Result<Shell, String> {
+        match self.paths() {
+            Ok(p) => shell::from_config(&p),
+            Err(_) => shell::default_shell(),
+        }
     }
 
     /// Connected client; reconnects if the connection dropped.
@@ -1888,8 +1933,9 @@ impl State {
                 Some(c) => Some(PathBuf::from(c)),
                 None => self.file_root().await.ok(),
             };
+            let shell = self.shell();
             match sesa_client::verify::from_command(
-                &c, &command, cwd, &a.reason, &extract, attachment, wait,
+                &c, &command, cwd, &a.reason, &extract, attachment, wait, shell,
             )
             .await
             {
@@ -2309,6 +2355,7 @@ impl State {
             })
             .collect();
         spec.cwd = cwd;
+        spec.shell = Some(self.shell());
         spec.capture = true;
         spec.capture_secrets = captures;
         spec.timeout = Some(Duration::from_secs(timeout_secs));
@@ -3068,5 +3115,31 @@ mod tests {
         });
         assert!(d.is_error);
         assert!(d.text.contains("disabled"));
+    }
+}
+
+#[cfg(test)]
+mod windows_note_tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_notes_name_the_shell_and_disable_no_tool() {
+        let shell = sesa_client::shell::resolve("auto", None);
+        let note = windows_shell_note(&shell);
+        assert!(
+            note.starts_with("command strings of run_with_secrets "),
+            "{note}"
+        );
+        let mut tools = json!([
+            {"name": "run_with_secrets", "description": "Run `sh -c <command>`."},
+            {"name": "ssh_exec", "description": "ssh."},
+        ]);
+        adjust_for_windows(&mut tools, &shell);
+        let d = tools[0]["description"].as_str().unwrap();
+        assert!(
+            d.starts_with("WINDOWS: ") && d.ends_with("Run the command."),
+            "{d}"
+        );
+        assert_eq!(tools[1]["description"], "ssh.");
     }
 }

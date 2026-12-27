@@ -33,7 +33,7 @@ impl SshFiles {
                 (home.join(".ssh/config"), true)
             }
         };
-        let config = std::fs::canonicalize(&config).unwrap_or(config);
+        let config = sesa_platform::fs::canonicalize(&config).unwrap_or(config);
         let dir = config
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -82,6 +82,16 @@ pub struct Resolved {
     pub port: Option<u16>,
     pub user: Option<String>,
     pub proxy_jump: Option<String>,
+}
+
+/// The ssh client to run for `program` (normally `ssh`): on Windows the verified OpenSSH of
+/// Windows ([`crate::ssh_exec::local_program`], ADR 0040 point 8), never `%SystemRoot%` or the
+/// first `ssh` in `PATH`; an error if it cannot be trusted. Elsewhere `program` as it is.
+pub fn system_ssh(program: std::ffi::OsString) -> std::result::Result<std::ffi::OsString, String> {
+    if cfg!(windows) && program == "ssh" {
+        return crate::ssh_exec::local_program("ssh").map(Into::into);
+    }
+    Ok(program)
 }
 
 /// Parses the output of `ssh -G`: `hostname`, `port` (not 22), `user`, `proxyjump` (not `none`).
@@ -301,22 +311,32 @@ fn read_opt(p: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Creates `dir` (and parents) and restricts it to the current user.
+fn create_private(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    sesa_platform::fs::set_private(dir)
+}
+
 /// Atomic write; an existing file is copied to `<name>.sesa-bak-<time>` first and keeps its mode.
 fn write_local(p: &Path, content: &str, new_mode: u32) -> Result<Option<PathBuf>> {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = p.parent()
         && !dir.exists()
     {
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        create_private(dir)?;
     }
     let mut backup = None;
+    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
     let mut mode = new_mode;
     let name = p
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Ok(md) = std::fs::metadata(p) {
-        mode = md.permissions().mode() & 0o777;
+        #[cfg(unix)]
+        {
+            mode = std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o777;
+        }
+        #[cfg(windows)]
+        let _ = md;
         let b = p.with_file_name(format!(
             "{name}.sesa-bak-{}",
             chrono::Utc::now().format("%Y%m%d%H%M%S")
@@ -326,7 +346,11 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Result<Option<PathBuf>
     }
     let tmp = p.with_file_name(format!(".{name}.sesa-tmp"));
     std::fs::write(&tmp, content)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        &tmp,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode),
+    )?;
     std::fs::rename(&tmp, p)?;
     Ok(backup)
 }
@@ -378,7 +402,8 @@ pub fn plan_attach(
     let user_control = cfg_text
         .as_deref()
         .and_then(|t| sshconf::find_user_control(t, &alias));
-    let control_dir = if user_control.is_some() {
+    // Windows OpenSSH has no connection multiplexing.
+    let control_dir = if user_control.is_some() || cfg!(windows) {
         None
     } else {
         files.control_dir(runtime_dir)
@@ -389,7 +414,9 @@ pub fn plan_attach(
         host,
         user,
         options,
-        local_socket: spec.local_socket.display().to_string(),
+        // Windows OpenSSH cannot forward to a local pipe (ADR 0040 point 9): the daemon runs
+        // `sesa link-stdio` over this block instead.
+        local_socket: (!cfg!(windows)).then(|| spec.local_socket.display().to_string()),
         remote_socket: spec.remote_socket.clone(),
         control_path,
     };
@@ -420,11 +447,9 @@ impl AttachPlan {
 
     /// Writes the managed file and, if needed, the `Include` line. Returns the backups made.
     pub fn apply(&self) -> Result<Vec<PathBuf>> {
-        use std::os::unix::fs::PermissionsExt;
         let mut backups = Vec::new();
         if let Some(d) = &self.control_dir {
-            std::fs::create_dir_all(d)?;
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+            create_private(d)?;
         }
         if let Some(m) = &self.managed_new {
             backups.extend(write_local(&self.managed_path, m, 0o600)?);
@@ -454,7 +479,8 @@ pub fn detach(files: &SshFiles, name: &str) -> Result<bool> {
     Ok(true)
 }
 
-#[cfg(test)]
+// Unix only: the block with the `LocalForward` (Windows has none, see [`plan_attach`]).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -646,5 +672,41 @@ mod tests {
         let mut s = spec();
         s.name = "a b".into();
         assert!(plan_attach(&files, &s, None).is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_block_has_no_forward_and_no_multiplexing() {
+        let home = tempfile::tempdir().unwrap();
+        let files = SshFiles::resolve(None, Some(home.path())).unwrap();
+        let spec = AttachSpec {
+            name: "hub1".into(),
+            destination: "admin@hub.example.org".into(),
+            options: vec![],
+            local_socket: r"C:\Users\a\hubs\hub1.sock".into(),
+            remote_socket: "/run/sesa-approvers/approver.sock".into(),
+            resolved: None,
+        };
+        let plan = plan_attach(&files, &spec, None).unwrap();
+        assert!(
+            plan.block.contains("HostName hub.example.org"),
+            "{}",
+            plan.block
+        );
+        for not in [
+            "LocalForward",
+            "ControlMaster",
+            "ControlPath",
+            "StreamLocal",
+        ] {
+            assert!(!plan.block.contains(not), "{not}: {}", plan.block);
+        }
+        assert!(plan.control_dir.is_none());
+        plan.apply().unwrap();
+        assert!(detach(&files, "hub1").unwrap());
     }
 }

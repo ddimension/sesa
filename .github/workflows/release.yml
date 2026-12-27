@@ -1,4 +1,4 @@
-# Release: on a pushed tag vX.Y.Z (or when CI calls it after tagging a new version) build the Linux binaries, the GUI packages, checksums and an SBOM and publish them
+# Release: on a pushed tag vX.Y.Z (or when CI calls it after tagging a new version) build the Linux binaries, the GUI packages, the Windows MSI, checksums and an SBOM and publish them
 # as a GitHub prerelease. See docs/release.md. Nothing is built or published unless the tag matches the version
 # declared in the repository (scripts/check-version.sh) and CHANGELOG.md has a section for it.
 name: Release
@@ -34,7 +34,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Tag must equal the workspace version
@@ -46,7 +46,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p release-notes
           scripts/changelog-notes.sh "$version" > release-notes/notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-notes
           path: release-notes/notes.md
@@ -58,14 +58,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Select the sesa build root
         run: echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release-gnu
           cache-directories: ${{ runner.temp }}/sesa/cache/target
@@ -87,7 +87,7 @@ jobs:
           cp "$DEST/sesa" "$DEST/sesad" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: asset-gnu
           path: dist/*.tar.gz
@@ -99,7 +99,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Select the sesa build root
@@ -126,7 +126,7 @@ jobs:
           # RPM for AlmaLinux 10 / EL10 with the same static binaries (rpmbuild in an almalinux:10 container)
           scripts/build-rpm.sh --source "$DEST" --out dist --ci
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: asset-musl
           path: |
@@ -141,7 +141,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Select the sesa build root
@@ -154,14 +154,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libssl-dev file xdg-utils \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/sesa-gui/ui/package-lock.json
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release-gui
           workspaces: crates/sesa-gui
@@ -173,7 +173,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
       - name: Install the Tauri CLI
-        run: npm install --global @tauri-apps/cli@2
+        shell: bash
+        run: |
+          npm ci --prefix .github/tauri-cli --no-audit --no-fund
+          echo "$GITHUB_WORKSPACE/.github/tauri-cli/node_modules/.bin" >> "$GITHUB_PATH"
       # tauri.release.conf.json switches bundling on (tauri.conf.json has bundle.active = false for the plain
       # `cargo build`) and names the binary and package sesa-gui, so it cannot clash with the CLI `sesa`.
       - name: tauri build
@@ -207,13 +210,91 @@ jobs:
           [ "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 1 ] || { echo "expected exactly one .deb" >&2; exit 1; }
           [ "$(find dist -maxdepth 1 -name '*.AppImage' | wc -l)" -eq 1 ] || { echo "expected exactly one .AppImage" >&2; exit 1; }
           [ "$(find dist -maxdepth 1 -name '*.rpm' | wc -l)" -eq 1 ] || { echo "expected exactly one .rpm" >&2; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: asset-gui
           path: |
             dist/*.deb
             dist/*.AppImage
             dist/*.rpm
+          if-no-files-found: error
+
+  # Windows 11 (ADR 0040): sesa_<version>_x64.msi (unsigned) and a zip with the plain programs. A broken MSI
+  # (silent install and uninstall on the runner) blocks the release.
+  build-windows:
+    name: Windows MSI (x86_64-pc-windows-msvc)
+    # build-musl: the MSI ships its static binaries for `sesa remote`
+    needs: [verify, build-musl]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Configure git
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Select the sesa build root
+        shell: pwsh
+        run: |
+          "SESA_RELEASE_ROOT=$env:RUNNER_TEMP\sesa" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/sesa-gui/ui/package-lock.json
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-msi
+          workspaces: |
+            .
+            crates/sesa-gui
+          cache-directories: |
+            ${{ runner.temp }}\sesa\cache\target
+            ${{ runner.temp }}\sesa\cache\target-gui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the Tauri CLI
+        shell: bash
+        run: |
+          npm ci --prefix .github/tauri-cli --no-audit --no-fund
+          echo "$GITHUB_WORKSPACE/.github/tauri-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: asset-musl
+          path: ${{ runner.temp }}/asset-musl
+      - name: Unpack the static Linux binaries
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          $name = "sesa-$env:VERSION-x86_64-unknown-linux-musl"
+          # bsdtar of Windows by path: a GNU tar on PATH would read "D:" as a host name
+          & "$env:SystemRoot\System32\tar.exe" -C "$env:RUNNER_TEMP\asset-musl" -xzf "$env:RUNNER_TEMP\asset-musl\$name.tar.gz"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SESA_MUSL_DIR=$env:RUNNER_TEMP\asset-musl\$name" >> $env:GITHUB_ENV
+      - name: Build the MSI
+        shell: pwsh
+        run: ./scripts/build-msi.ps1 -OutDir dist -MuslDir $env:SESA_MUSL_DIR
+      - name: Install, verify, uninstall
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem dist\*.msi).FullName
+          ./scripts/smoke-msi.ps1 -Msi $msi -LogDir msi-logs -ExpectRemote
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: msi-logs-release
+          path: msi-logs
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: asset-windows
+          path: |
+            dist/*.msi
+            dist/*.zip
           if-no-files-found: error
 
   # Installs both RPMs in an AlmaLinux 10 container (EPEL for the GUI dependencies); a broken package blocks the release.
@@ -223,10 +304,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: asset-*
           path: artifacts
@@ -242,12 +323,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release-sbom
           workspaces: |
@@ -255,7 +336,7 @@ jobs:
             crates/sesa-gui
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-cyclonedx
-        run: cargo install --locked cargo-cyclonedx
+        run: cargo install --locked cargo-cyclonedx --version 0.5.10
       # One bill of materials per shipped program: the CLI, the daemon (both in the main workspace) and the GUI
       # (its own workspace). Each lists the dependencies from Cargo.lock.
       - name: Generate
@@ -269,7 +350,7 @@ jobs:
           cp crates/sesad/sbom.json "dist/sesad-$VERSION.cdx.json"
           cp crates/sesa-gui/sbom.json "dist/sesa-gui-$VERSION.cdx.json"
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: asset-sbom
           path: dist/*.cdx.json
@@ -277,19 +358,25 @@ jobs:
 
   release:
     name: publish GitHub prerelease
-    needs: [verify, build-gnu, build-musl, build-gui, smoke-rpm, sbom]
+    needs: [verify, build-gnu, build-musl, build-gui, build-windows, smoke-rpm, sbom]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      # Only this workflow's assets: called by CI, the run also holds the artifacts of the CI jobs.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: asset-*
           path: artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-notes
+          path: release-notes
       - name: Checksums
         run: |
           mkdir -p assets
-          find artifacts -type f ! -name notes.md -exec cp {} assets/ \;
+          find artifacts -type f -exec cp {} assets/ \;
           cd assets
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
@@ -302,11 +389,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --prerelease --title "sesa $VERSION" --notes-file artifacts/release-notes/notes.md
+            gh release edit "$TAG" --prerelease --title "sesa $VERSION" --notes-file release-notes/notes.md
             gh release upload "$TAG" assets/* --clobber
           else
             gh release create "$TAG" assets/* --verify-tag --prerelease --title "sesa $VERSION" \
-              --notes-file artifacts/release-notes/notes.md
+              --notes-file release-notes/notes.md
           fi
       # Publish the .deb files in the APT repository (ddimension/debian_repository,
       # workflow import, list .github/ci/imports there). Needs the secret APT_REPO_DISPATCH_TOKEN: a

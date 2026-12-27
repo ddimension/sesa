@@ -1,5 +1,7 @@
 //! Daemon autostart, version check and stop/start with the real `sesad` binary. Everything
 //! lives in temp dirs; spawned daemons are killed by pid (guard) at the end of each test.
+// Unix only: signals, `/proc` and process groups (the Windows logon task is tested in `src/autostart.rs`).
+#![cfg(unix)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};

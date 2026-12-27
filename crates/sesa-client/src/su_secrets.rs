@@ -253,6 +253,8 @@ pub struct StageSession {
     stdin: Option<tokio::process::ChildStdin>,
     stderr: tokio::task::JoinHandle<String>,
     dir: String,
+    /// Windows: the job of the ssh process; dropping it ends what is left of it.
+    _group: crate::sys::Group,
 }
 
 impl StageSession {
@@ -350,11 +352,9 @@ pub(crate) async fn stage(
     c.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
-    let mut child = c
-        .spawn()
-        .map_err(|e| deliver(format!("cannot run ssh: {e}")))?;
+        .kill_on_drop(true);
+    let (mut child, group) =
+        crate::sys::spawn(&mut c, true).map_err(|e| deliver(format!("cannot run ssh: {e}")))?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -420,10 +420,12 @@ pub(crate) async fn stage(
         stdin: Some(stdin),
         stderr: stderr_task,
         dir,
+        _group: group,
     })))
 }
 
-#[cfg(test)]
+// Unix only: runs the remote scripts with `/bin/sh` and raises signals.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

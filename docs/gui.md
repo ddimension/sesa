@@ -4,6 +4,20 @@ Tauri v2 application (Rust backend, Svelte 5 + TypeScript frontend) that acts as
 
 New to sesa? Start with the [user guide](howto.md).
 
+## Windows 11
+
+The same GUI runs on Windows ([ADR 0040](adr/0040-windows-11-support.md)) with the WebView2 runtime. The sections below describe Linux; the differences are:
+
+- **Tray** in the notification area (tooltip with the count; no title next to the icon). **Notifications** are Windows toasts; they carry the app name only for an installed GUI (Start menu shortcut of the installer).
+- **Approval window:** opens on top without taking the keyboard focus; after a decision or closing it is destroyed and created anew for the next request (a hidden window would be activated when shown again). Escape denies, as on Linux.
+- **Windows Hello confirmation of approvals** (Settings, Approver section: `approver.hello_confirm`, shown on Windows only; `auto` by default, `true`, `false`). With `auto`, `sesad` shows a Windows Hello dialog for every Allow (also pairing, Send, grant creation and widening, accepting weaker settings, and decisions for a hub) whenever Hello is set up, and applies it only after you verified. Cancelling leaves the request pending; Deny never asks. Without it, approvals are not protected against other programs of your user, and the status page warns ([threat model](security/threat-model.md)). Lowering the setting asks for Hello too ([ADR 0040](adr/0040-windows-11-support.md), point 12).
+- **Autostart:** the switch under Settings writes `sesa-gui` = `"<path>" --background` to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- **sesad:** started if it is not running; the GUI takes the `sesad.exe` next to itself before anything in `PATH` (`sesa.exe` likewise). Child processes get no console window.
+- **Quick unlock:** PIN or **Windows Hello** (`hello`), see [operations](operations.md#sesad-on-windows-adr-0040). polkit and fingerprint are not offered.
+- **Browser** (SSO): the default browser through the shell. **Restart** after an update starts the new executable, which waits for the old one.
+- **Enrollment on a hub** (attach wizard): a PowerShell window that runs `ssh -t` with the OpenSSH Client of Windows.
+- **Hardening:** restricted process, token and thread DACLs, no crash dumps, no extension point DLLs, `WEBVIEW2_*` variables ignored ([threat model](security/threat-model.md)).
+
 ## Windows
 
 | Window | Opens | Content |

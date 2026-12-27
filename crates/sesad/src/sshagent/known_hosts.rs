@@ -16,10 +16,19 @@ use sha1::Sha1;
 /// Default `known_hosts` locations (user file first).
 pub fn default_files() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Some(h) = std::env::var_os("HOME").filter(|h| Path::new(h).is_absolute()) {
-        v.push(PathBuf::from(h).join(".ssh/known_hosts"));
+    let absolute = |k: &str| std::env::var_os(k).filter(|h| Path::new(h).is_absolute());
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    if let Some(h) = absolute(home) {
+        v.push(PathBuf::from(h).join(".ssh").join("known_hosts"));
     }
-    v.push(PathBuf::from("/etc/ssh/ssh_known_hosts"));
+    if cfg!(windows) {
+        // the system-wide file of Windows OpenSSH
+        if let Some(d) = absolute("ProgramData") {
+            v.push(PathBuf::from(d).join("ssh").join("ssh_known_hosts"));
+        }
+    } else {
+        v.push(PathBuf::from("/etc/ssh/ssh_known_hosts"));
+    }
     v
 }
 

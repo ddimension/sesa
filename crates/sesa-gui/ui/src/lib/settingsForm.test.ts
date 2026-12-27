@@ -61,7 +61,7 @@ describe('rendering from the schema', () => {
   });
 
   it('renders a section with every field of the schema (except the special ones)', () => {
-    const views = sectionViews(schema, snapshot(), {});
+    const views = sectionViews(schema, snapshot(), {}, '', {}, {}, true);
     const total = views.reduce((n, v) => n + v.fields.length, 0);
     expect(total).toBe(schema.settings.length - 1); // ssh_agent.enabled has its own control
     expect(views.map((v) => v.id)).toEqual(schema.sections.map((s) => s.id));
@@ -257,5 +257,13 @@ describe('weakening confirm flow', () => {
     if (held.kind !== 'held') throw new Error('expected a held change');
     const r = await decideHeld(w, held.pending, true);
     expect(r.kind).toBe('conflict');
+  });
+});
+
+describe('Windows only settings', () => {
+  const keys = (windows: boolean) => sectionViews(schema, snapshot(), {}, '', {}, {}, windows).flatMap((s) => s.fields.map((f) => f.spec.key));
+  it('shows the Hello confirmation on Windows only', () => {
+    expect(keys(true)).toContain('approver.hello_confirm');
+    expect(keys(false)).not.toContain('approver.hello_confirm');
   });
 });

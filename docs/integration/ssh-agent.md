@@ -191,6 +191,32 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 
 `ssh_exec` / `ssh_su_exec` (`sesa ssh`) accept `forward_agent` ([ADR 0038](../adr/0038-ssh-tools-for-agents.md), "Agent forwarding (F1)"). That is NOT this socket: the daemon opens a dedicated forward socket for that one execution and gives it to the destination's ssh as `-o ForwardAgent=<socket>` (OpenSSH 8.2+; never to jump hosts). It lists the SSH keys in the search scope of the agent that runs the command (whatever `[ssh_agent] expose` says) and every signature on it is an ordinary approval, like the ones above, marked **forwarded via <destination>** and showing the destination of the onward login (the host key from `session-bind`). The approval of the remote command never covers a signature, a remembered approval is bound to the forwarding destination (`ssh-sign-fwd <via> * <hostkey>`) and a local grant (`ssh-sign ...`, also "any host") does not cover it either. Forwarding is allowed for every host unless `[ssh_exec] forward_agent_hosts` lists the allowed destinations (it matches the name the client announces: a guard against mistakes, not a boundary against a hostile client). The destination counts as verified only when sesa checked its host key through the session-bind of the run's own key login; a forwarded signature without an onward host key can only be approved once; the socket accepts only a trusted `ssh` that is a direct child of the sesa client.
 
+## The ssh tools on Windows
+
+`ssh_exec`, `ssh_su_exec`, `ssh_copy` and `list_hosts` behave as on Linux ([ADR 0038](../adr/0038-ssh-tools-for-agents.md), "Windows"). Requirements:
+
+- the Windows optional feature **OpenSSH Client** (`C:\Windows\System32\OpenSSH`), version 8.6 or newer (`ssh -V`), `ssh_copy` 8.7 or newer; an OpenSSH installed elsewhere is not used
+- `sesa-askpass.exe` next to `sesa.exe` for password logins (a copy of `sesa.exe`; without it sesa copies itself for each run)
+- remote hosts as on Linux (POSIX `sh`, `base64 -d`)
+
+Your `%USERPROFILE%\.ssh\config` applies as on Linux (`ssh -G`). Differences: password logins never use `sshpass`; a one-letter host needs a user in `ssh_copy` (`user@x`); with `forward_agent` the output may contain "Cannot forward agent socket path" (harmless for a pipe).
+
+### Windows manual checklist
+
+The automated tests cannot run OpenSSH under wine. On a Windows 11 machine with a Linux test server (dummy accounts and passwords only):
+
+1. `ssh -V` shows 8.6 or newer; `sesa ssh --key <item> <host> -- id` asks once and runs (vault key through the pipe).
+2. A host without `--key` uses the Windows ssh-agent when `[ssh_exec] local_agent` allows it.
+3. First contact shows the host key fingerprint; a changed key fails.
+4. A password login item (`ssh://host`), also with a TOTP code; try it with a user profile path that contains a space.
+5. Secrets and `files` for the remote command arrive (`printenv` of a dummy value shows `<concealed by sesa>`).
+6. `sesa ssh --su <user> <host> -- id`, then with secrets and `files` (ACL directory removed afterwards).
+7. `sesa scp` upload and download, a directory with `-r`, a local path with `C:\` and one with a space in the project path.
+8. Jump host: `--jump bastion` with a key, with a password on the hop, with two hops; first contact of a host behind the hop.
+9. `--forward-agent`: `ssh-add -L` on the remote lists the keys, an onward `ssh` asks for the forwarded signature.
+10. Ctrl+C and a timeout end `ssh.exe` and its `ProxyCommand` children (no leftover processes in Task Manager).
+11. `sesa run -- ssh.exe h` is refused; with the Claude Code hook, `ssh` in the Bash and PowerShell tools is denied.
+
 ## Limits and security notes
 
 - The socket is an authority: any process of your uid can connect. That is why every use needs a grant or an approval and the approval shows the process chain.

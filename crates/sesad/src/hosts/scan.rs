@@ -40,12 +40,22 @@ pub fn parse_keyscan(out: &str) -> Vec<HostKey> {
     keys
 }
 
+/// `ssh-keyscan` from `PATH`; Windows: the one of the OpenSSH that ships with Windows (ADR 0040).
+fn keyscan_program() -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Ok(dir) = sesa_platform::windows::system_directory() {
+        return dir.join("OpenSSH").join("ssh-keyscan.exe");
+    }
+    std::path::PathBuf::from("ssh-keyscan")
+}
+
 /// `ssh-keyscan -T 5 -p PORT HOST` (argv, no shell). Errors when no key was returned.
 pub async fn scan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
     if !valid_hostname(hostname) {
         return Err("invalid host name".into());
     }
-    let mut c = tokio::process::Command::new("ssh-keyscan");
+    let mut c = tokio::process::Command::new(keyscan_program());
+    crate::os::no_window(&mut c);
     c.arg("-T")
         .arg(SCAN_TIMEOUT_SECS.to_string())
         .arg("-p")
@@ -53,8 +63,15 @@ pub async fn scan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
         .arg("--")
         .arg(hostname)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(SCAN_TIMEOUT_SECS * 3 + 5), c.output())
+    let run = async {
+        sesa_platform::process::spawning(|| c.spawn())?
+            .wait_with_output()
+            .await
+    };
+    let out = tokio::time::timeout(Duration::from_secs(SCAN_TIMEOUT_SECS * 3 + 5), run)
         .await
         .map_err(|_| "ssh-keyscan timed out".to_owned())?
         .map_err(|e| format!("cannot run `ssh-keyscan` (is OpenSSH installed?): {e}"))?;
@@ -202,13 +219,8 @@ pub fn known_hosts_text(records: &[HostRecord], extra: Option<(&str, u16, &[Host
 /// Writes `text` to `path` with mode 0600 (replacing the file).
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut f = sesa_platform::fs::create_private_file(path)?;
     f.write_all(text.as_bytes())
 }
 

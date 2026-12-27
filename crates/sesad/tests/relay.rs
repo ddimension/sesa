@@ -1,5 +1,7 @@
 //! Relay mode (ADR 0016): a laptop daemon with a mock backend and a relay (as run on the remote
 //! host) in the same process, connected through the daemon's socket (what the SSH forward does).
+// Unix only: the relay side runs on Linux (ADR 0040 point 9).
+#![cfg(unix)]
 
 mod common;
 

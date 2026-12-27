@@ -217,7 +217,7 @@ async fn prune_loop(dir: PathBuf) {
 
 impl Relay {
     pub async fn start(opts: RelayOptions) -> Result<Self> {
-        let listener = crate::transport::bind(&opts.socket).await?;
+        let listener = crate::transport::bind(&opts.socket).await?.into_unix();
         let inode = std::fs::metadata(&opts.socket)?.ino();
         // The forward directory exists with mode 0700 before the first `ssh -R` needs it. An
         // unusable directory (foreign owner, group/other access) is reported when it matters.
@@ -228,12 +228,12 @@ impl Relay {
         let socket = opts.socket.clone();
         let ssh_socket = opts.ssh_socket.clone();
         let ssh_listener = match &ssh_socket {
-            Some(p) => Some(crate::transport::bind(p).await?),
+            Some(p) => Some(crate::transport::bind(p).await?.into_unix()),
             None => None,
         };
         let vault_socket = opts.vault_socket.clone();
         let vault_listener = match &vault_socket {
-            Some(p) => Some(crate::transport::bind(p).await?),
+            Some(p) => Some(crate::transport::bind(p).await?.into_unix()),
             None => None,
         };
         let vault_tcp = match opts.vault_tcp {

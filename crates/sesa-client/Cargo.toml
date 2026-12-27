@@ -13,6 +13,7 @@ sesa-backend.workspace = true
 sesa-ipc = { path = "../sesa-ipc" }
 sesa-render = { path = "../sesa-render" }
 sesa-pty = { path = "../sesa-pty" }
+sesa-platform = { path = "../sesa-platform" }
 thiserror.workspace = true
 serde.workspace = true
 toml.workspace = true
@@ -23,7 +24,6 @@ zeroize.workspace = true
 secrecy.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-libc = "0.2"
 aho-corasick = "1"
 regex = "1"
 serde_yaml = "0.9"
@@ -33,8 +33,25 @@ rand.workspace = true
 ed25519-dalek = "3"
 tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util", "time", "process", "signal", "io-std"] }
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
+
+# The integration tests (`tests/`) run a real `sesad`, which is Unix only for now.
+[target.'cfg(unix)'.dev-dependencies]
 sesad = { path = "../sesad" }
+
+[dev-dependencies]
 tempfile = "3"
 ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ed25519", "rand_core", "getrandom"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }

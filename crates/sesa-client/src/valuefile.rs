@@ -96,12 +96,10 @@ fn confine(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, PathBuf), String
     {
         return Err("`value_file` must be a path relative to the project root without `..`".into());
     }
-    let canon_root = root
-        .canonicalize()
+    let canon_root = sesa_platform::fs::canonicalize(root)
         .map_err(|e| format!("project root is not accessible: {}", kind(&e)))?;
     let lexical = canon_root.join(rel_path);
-    let canon = lexical
-        .canonicalize()
+    let canon = sesa_platform::fs::canonicalize(&lexical)
         .map_err(|e| format!("cannot open the file: {}", kind(&e)))?;
     if !canon.starts_with(&canon_root) {
         return Err("`value_file` resolves to a path outside the project root".into());
@@ -109,7 +107,7 @@ fn confine(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, PathBuf), String
     // The directory that holds the file (for `remove_source`) must be inside as well.
     let parent = lexical
         .parent()
-        .and_then(|p| p.canonicalize().ok())
+        .and_then(|p| sesa_platform::fs::canonicalize(p).ok())
         .ok_or("cannot resolve the directory of the file")?;
     if !parent.starts_with(&canon_root) {
         return Err("`value_file` resolves to a path outside the project root".into());
@@ -124,12 +122,22 @@ pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue
     let value = read_limited(&canon, trim)?;
     let display_path = lexical
         .strip_prefix(&canon_root)
-        .map_or_else(|_| rel.to_owned(), |p| p.display().to_string());
+        .map_or_else(|_| rel.to_owned(), relative_display);
     Ok(FileValue {
         value,
         display_path,
         source: lexical,
     })
+}
+
+/// A path inside the project as it is shown (forward slashes on every platform).
+fn relative_display(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s
+    }
 }
 
 /// A binary file read for an attachment.
@@ -188,7 +196,7 @@ pub fn read_project_bytes(root: &Path, rel: &str, max: u64) -> Result<FileBytes,
     let bytes = read_bytes_limited(&canon, max)?;
     let display_path = lexical
         .strip_prefix(&canon_root)
-        .map_or_else(|_| rel.to_owned(), |p| p.display().to_string());
+        .map_or_else(|_| rel.to_owned(), relative_display);
     Ok(FileBytes {
         bytes,
         display_path,
@@ -243,6 +251,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // Unix only: creating symlinks needs a privilege on Windows.
+    #[cfg(unix)]
     #[test]
     fn confinement() {
         let d = tmp("conf");

@@ -1,9 +1,12 @@
 //! The automatic grant of an agent-created secret (ADR 0032): `[inbox] auto_grant` modes,
 //! inherited bindings, adjustment while placing, failed placement, bulk placement and discard.
 //! Mock backend, dummy data only.
+// Some tests are Unix only (relay side, shell scripts, file modes).
+#![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
 mod common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -379,6 +382,7 @@ async fn discard_still_revokes_the_grant() {
 
 // ---- inherited bindings ----
 
+#[cfg(unix)]
 fn fake_docker(dir: &Path, inside: &Path) -> PathBuf {
     let path = dir.join("fake-docker");
     let body = format!(
@@ -396,6 +400,7 @@ JSON\n",
     path
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn bindings_of_a_container_caller_are_inherited() {
     let proc = tempfile::tempdir().unwrap();

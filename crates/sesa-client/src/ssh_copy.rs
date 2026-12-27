@@ -117,6 +117,19 @@ pub fn validate_remote_path(p: &str) -> Result<(), String> {
 /// Splits a command line endpoint into `(user@host, path)` when it is a remote spec
 /// `[user@]host:path` (a `:` before any `/`, like scp); `None` for a local path.
 pub fn split_remote(arg: &str) -> Option<(&str, &str)> {
+    split_remote_for(arg, cfg!(windows))
+}
+
+/// [`split_remote`]; `windows`: `C:\file`, `C:/file` and a path with a `\` before the `:` are
+/// local.
+fn split_remote_for(arg: &str, windows: bool) -> Option<(&str, &str)> {
+    if windows {
+        let b = arg.as_bytes();
+        let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+        if drive || arg.find(':').is_some_and(|i| arg[..i].contains('\\')) {
+            return None;
+        }
+    }
     let colon = arg.find(':')?;
     if arg[..colon].contains('/') || colon == 0 {
         return None;
@@ -147,6 +160,17 @@ pub fn parse_endpoints(
         ..Default::default()
     };
     Ok((target, direction, remote.1.to_owned(), local.to_owned()))
+}
+
+/// Windows' scp reads `x:path` as a drive, not as the host `x`.
+pub(crate) fn check_copy_host(t: &SshTarget, windows: bool) -> Result<(), String> {
+    if windows && t.user.is_none() && t.host.len() == 1 {
+        return Err(format!(
+            "scp on Windows reads `{}:` as a drive letter: give a user (`user@{}`) or a longer alias",
+            t.host, t.host
+        ));
+    }
+    Ok(())
 }
 
 /// `[user@]host:path` as scp takes it.
@@ -256,6 +280,8 @@ fn within(canon: &Path, root: &Path) -> bool {
 fn display_path(p: &Path, workdir: &Path) -> Result<String, String> {
     let s = match p.strip_prefix(workdir) {
         Ok(rel) if rel.as_os_str().is_empty() => ".".to_owned(),
+        // forward slashes on every platform: the string is approved and matched by grants
+        Ok(rel) if cfg!(windows) => format!("./{}", rel.display()).replace('\\', "/"),
         Ok(rel) => format!("./{}", rel.display()),
         Err(_) => p.display().to_string(),
     };
@@ -291,9 +317,9 @@ pub fn confine_local(
     remote_path: &str,
 ) -> Result<LocalPaths, String> {
     bad_local(input)?;
-    let root = std::fs::canonicalize(&scope.root)
+    let root = sesa_platform::fs::canonicalize(&scope.root)
         .map_err(|e| format!("the project directory is not usable: {}", e.kind()))?;
-    let workdir = std::fs::canonicalize(&scope.workdir).unwrap_or_else(|_| root.clone());
+    let workdir = sesa_platform::fs::canonicalize(&scope.workdir).unwrap_or_else(|_| root.clone());
     let outside = || {
         format!(
             "`{input}` is outside the project directory; local paths of ssh_copy must stay inside it (no `..`, no symlink out)"
@@ -306,7 +332,7 @@ pub fn confine_local(
     };
     match direction {
         Direction::Upload => {
-            let c = std::fs::canonicalize(&base)
+            let c = sesa_platform::fs::canonicalize(&base)
                 .map_err(|e| format!("cannot read `{input}`: {}", e.kind()))?;
             if !within(&c, &root) {
                 return Err(outside());
@@ -340,7 +366,7 @@ pub fn confine_local(
                             "`{input}` is a symlink; downloads never write through links"
                         ));
                     }
-                    let c = std::fs::canonicalize(&base).map_err(|e| e.to_string())?;
+                    let c = sesa_platform::fs::canonicalize(&base).map_err(|e| e.to_string())?;
                     if !within(&c, &root) {
                         return Err(outside());
                     }
@@ -394,7 +420,7 @@ pub fn confine_local(
                     let parent = base
                         .parent()
                         .ok_or_else(|| format!("`{input}` has no directory"))?;
-                    let pc = std::fs::canonicalize(parent).map_err(|e| {
+                    let pc = sesa_platform::fs::canonicalize(parent).map_err(|e| {
                         format!(
                             "the directory of `{input}` does not exist ({}); create it first",
                             e.kind()
@@ -453,6 +479,7 @@ pub async fn ssh_copy_with(
                 .into(),
         ));
     }
+    check_copy_host(&target, cfg!(windows)).map_err(usage)?;
     validate_remote_path(&req.remote_path).map_err(usage)?;
     if !spec.render.is_empty()
         || !spec.file_targets.is_empty()
@@ -510,11 +537,12 @@ pub async fn ssh_copy_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     fn scope() -> (tempfile::TempDir, LocalScope) {
         let d = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(d.path()).unwrap();
+        let root = sesa_platform::fs::canonicalize(d.path()).unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("a.txt"), "hello").unwrap();
         std::fs::write(root.join("sub/b.txt"), "bb").unwrap();
@@ -564,6 +592,28 @@ mod tests {
     }
 
     #[test]
+    fn windows_drive_letters_are_local() {
+        for local in [r"C:\tmp\a", "c:/tmp/a", "D:", r".\a:b", r"dir\x:y"] {
+            assert_eq!(split_remote_for(local, true), None, "{local}");
+        }
+        assert_eq!(
+            split_remote_for("db1:/var/x", true),
+            Some(("db1", "/var/x"))
+        );
+        assert_eq!(split_remote_for("u@a:/x", true), Some(("u@a", "/x")));
+        assert_eq!(split_remote_for(r"C:\tmp", false), Some(("C", r"\tmp")));
+        let t = |host: &str, user: Option<&str>| SshTarget {
+            host: host.into(),
+            user: user.map(str::to_owned),
+            ..Default::default()
+        };
+        assert!(check_copy_host(&t("a", None), true).is_err());
+        assert!(check_copy_host(&t("a", Some("u")), true).is_ok());
+        assert!(check_copy_host(&t("ab", None), true).is_ok());
+        assert!(check_copy_host(&t("a", None), false).is_ok());
+    }
+
+    #[test]
     fn approved_strings() {
         let mut t = SshTarget {
             host: "db1".into(),
@@ -608,6 +658,8 @@ mod tests {
         assert!(confine_local(&s, "a.txt", Direction::Upload, true, "/r").is_err());
     }
 
+    // Unix only: creating symlinks needs a privilege on Windows.
+    #[cfg(unix)]
     #[test]
     fn symlinks_out_of_the_project_are_refused() {
         let (_d, s) = scope();

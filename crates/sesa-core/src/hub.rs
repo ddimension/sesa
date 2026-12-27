@@ -163,23 +163,32 @@ pub fn ssh_config_text() -> String {
         .to_owned()
 }
 
-/// A path as the value of an ssh option (quoted when it has whitespace).
+/// A path as the value of an ssh option (quoted when it has whitespace). On Windows the
+/// separators are written as `/`, which OpenSSH accepts and does not treat as an escape.
 fn opt_path(p: &Path) -> Result<OsString, String> {
-    use std::os::unix::ffi::OsStrExt;
-    let b = p.as_os_str().as_bytes();
-    if b.iter().any(|c| *c == b'"' || *c == b'\\' || *c < 0x20) {
+    let b = p.as_os_str().as_encoded_bytes();
+    let bad = |c: &u8| *c == b'"' || (!cfg!(windows) && *c == b'\\') || *c < 0x20;
+    if b.iter().any(bad) {
         return Err(format!(
             "path {} contains a quote, backslash or control character",
             p.display()
         ));
     }
+    #[cfg(windows)]
+    let value = OsString::from(
+        p.to_str()
+            .ok_or_else(|| format!("path {} is not valid Unicode", p.display()))?
+            .replace('\\', "/"),
+    );
+    #[cfg(not(windows))]
+    let value = p.as_os_str().to_owned();
     if b.iter().any(u8::is_ascii_whitespace) {
         let mut q = OsString::from("\"");
-        q.push(p.as_os_str());
+        q.push(value);
         q.push("\"");
         return Ok(q);
     }
-    Ok(p.as_os_str().to_owned())
+    Ok(value)
 }
 
 fn push_o(args: &mut Vec<OsString>, key: &str, value: impl AsRef<std::ffi::OsStr>) {
@@ -594,7 +603,12 @@ mod tests {
         assert!(!a.iter().any(|x| x == "-i"));
         let with_key =
             strs(&tunnel_args(&g, &paths, Path::new("/run/sesa/sesad.sock"), true).unwrap());
-        assert!(with_key.contains(&"/var/lib/sesa/hub/id_ed25519".to_owned()));
+        // `Path` equality: Windows joins with `\`.
+        assert!(
+            with_key
+                .iter()
+                .any(|a| Path::new(a) == Path::new("/var/lib/sesa/hub/id_ed25519"))
+        );
         assert!(with_key.contains(&"IdentitiesOnly=yes".to_owned()));
     }
 

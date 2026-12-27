@@ -123,11 +123,11 @@ mod tests {
         )
     }
 
-    /// First free port of the allowed range (the tests cannot bind port 0 here).
-    async fn free_port() -> u16 {
+    /// First free port of the allowed range, kept bound by the returned listener.
+    async fn hold_free_port() -> (u16, TcpListener) {
         for p in cb::PORTS {
-            if TcpListener::bind(("127.0.0.1", p)).await.is_ok() {
-                return p;
+            if let Ok(l) = TcpListener::bind(("127.0.0.1", p)).await {
+                return (p, l);
             }
         }
         panic!("no free port in the SSO range");
@@ -170,8 +170,9 @@ mod tests {
 
     #[tokio::test]
     async fn busy_port_and_bad_url_fail_clearly() {
-        let p = free_port().await;
-        let _hold = TcpListener::bind(("127.0.0.1", p)).await.unwrap();
+        // Hold the port with the listener that found it (no drop and re-bind: Windows/wine may
+        // refuse an immediate re-bind of a just-released port).
+        let (p, _hold) = hold_free_port().await;
         let e = Catcher::bind(&url(p)).await.err().unwrap();
         assert!(e.contains(&p.to_string()) && e.contains("free the port"));
         assert!(

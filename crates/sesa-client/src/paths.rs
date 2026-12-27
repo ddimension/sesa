@@ -1,6 +1,5 @@
 //! Socket, state and config locations, and the approver secret.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use secrecy::SecretString;
@@ -63,17 +62,31 @@ pub fn resolve(
 /// Reads `state_dir/approver.key` (refuses files accessible by group/others).
 pub fn read_approver_secret(state_dir: &Path) -> Result<SecretString> {
     let path = state_dir.join("approver.key");
+    #[cfg(unix)]
     let meta = std::fs::metadata(&path).map_err(|e| {
         Error::Config(format!(
             "cannot read approver key {}: {e} (is sesad running with this state dir?)",
             path.display()
         ))
     })?;
-    if meta.permissions().mode() & 0o077 != 0 {
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
         return Err(Error::Config(format!(
             "{} must not be accessible by group/others",
             path.display()
         )));
+    }
+    #[cfg(windows)]
+    {
+        std::fs::metadata(&path).map_err(|e| {
+            Error::Config(format!(
+                "cannot read approver key {}: {e} (is sesad running with this state dir?)",
+                path.display()
+            ))
+        })?;
+        if let Some(why) = crate::fsutil::private_file_problem(&path) {
+            return Err(Error::Config(format!("{} {why}", path.display())));
+        }
     }
     let s = std::fs::read_to_string(&path)?.trim().to_owned();
     if s.len() < 32 {
@@ -82,7 +95,8 @@ pub fn read_approver_secret(state_dir: &Path) -> Result<SecretString> {
     Ok(SecretString::from(s))
 }
 
-#[cfg(test)]
+// Unix only: XDG paths.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

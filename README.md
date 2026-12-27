@@ -58,6 +58,14 @@ sudo dnf install ./sesa-X.Y.Z-1.el10.x86_64.rpm ./sesa-gui-X.Y.Z-1.el10.x86_64.r
 systemctl --user enable --now sesad
 ```
 
+**Windows 11 (x64), MSI from the [releases page](https://github.com/ddimension/sesa/releases):** download `sesa_X.Y.Z_x64.msi` and run it (administrator rights needed). The MSI is **not signed** yet: SmartScreen shows "Windows protected your PC" (More info, Run anyway) and UAC names an unknown publisher; compare the file with `SHA256SUMS` of the release first (`Get-FileHash .\sesa_X.Y.Z_x64.msi`). It installs into `C:\Program Files\sesa`:
+
+- `sesa-gui.exe` (with a Start menu shortcut), `sesad.exe`, `sesa.exe`, and `sesa-askpass.exe`, `git-credential-sesa.exe`, `docker-credential-sesa.exe` (`sesa.exe` under other names),
+- the static Linux `sesa`/`sesad` that `sesa remote add` copies to hosts,
+- the folder on the system `PATH`, the WebView2 runtime if it is missing (downloaded by Microsoft's bootstrapper), and a scheduled task that starts `sesad` when you log on.
+
+First steps: open a new terminal (for the new `PATH`), start **sesa** from the Start menu (it starts `sesad` if needed), add your server and account there, then connect your agent with `sesa integrate claude-code`. Install [Git for Windows](https://git-scm.com/download/win) as well: agents write POSIX shell syntax, and `run_with_secrets` uses Git Bash when it is present (`[exec] shell`, [ADR 0040](docs/adr/0040-windows-11-support.md)). The ssh tools need the Windows feature "OpenSSH Client". Details: [docs/operations.md](docs/operations.md#install-upgrade-and-remove-on-windows).
+
 For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`, enables sccache/mold if installed). `scripts/tools.sh` installs these optional build tools into the cache folder, `scripts/test.sh` runs the tests (nextest if available). There is no `target/` in the project folder.
 
 ## CLI quick start
@@ -88,6 +96,7 @@ All commands: [docs/cli.md](docs/cli.md).
 
 | Path | Contents |
 |---|---|
+| `crates/sesa-platform` | OS primitives (private files, user identity, directories, memory locking), Unix and Windows |
 | `crates/sesa-core` | Domain types, constants |
 | `crates/sesa-backend` | Trait `VaultBackend`, `BackendError` |
 | `crates/sesa-backend-sdk` | `VaultBackend` on `bitwarden/sdk-internal` (login incl. SSO, sync, crypto) |
@@ -98,7 +107,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
 | `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): pair_project, list_access, list_items, request_access, run_with_secrets, create_secret, verify_secret, share_via_send, ssh_exec, ssh_su_exec, ssh_copy, list_hosts |
-| `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh` |
+| `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh`, `check-windows.sh`, `build-msi.ps1`, `smoke-msi.ps1` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |
 
@@ -114,7 +123,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 
 ## Releases and CI
 
-GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Downloads on the [releases page](https://github.com/ddimension/sesa/releases).
+GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, the Windows 11 MSI and a zip of the Windows programs, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Downloads on the [releases page](https://github.com/ddimension/sesa/releases).
 
 ## Documentation
 

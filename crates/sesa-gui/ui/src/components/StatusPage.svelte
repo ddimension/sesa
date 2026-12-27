@@ -361,6 +361,9 @@
       {@const ap = report.approver}
       <section class="card" id="cli-approver">
         <h2>CLI approver</h2>
+        {#if ap.hello_warning}
+          <p class="warnline" role="alert"><b>Windows Hello:</b> {clean(ap.hello_warning)}</p>
+        {/if}
         {#if ap.presence_off}
           <p class="warnline" role="alert"><b>Presence check is OFF</b> (<code>[approver] cli_presence = "off"</code>): any process of this user holding <code>approver.key</code> can approve requests. Test and automation mode only.</p>
         {/if}

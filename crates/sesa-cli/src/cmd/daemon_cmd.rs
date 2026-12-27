@@ -21,7 +21,31 @@ pub async fn run(ctx: &Ctx, cmd: DaemonCmd) -> Res<u8> {
             start(ctx).await
         }
         DaemonCmd::Reload => reload(ctx).await,
+        DaemonCmd::Install => logon_task("--install-autostart"),
+        DaemonCmd::Uninstall => logon_task("--remove-autostart"),
     }
+}
+
+/// The logon task is registered by `sesad` itself (ADR 0040 point 6).
+fn logon_task(flag: &str) -> Res<u8> {
+    if !cfg!(windows) {
+        return Err(CliError::err(
+            "the logon task exists on Windows only; on Linux use the systemd user unit",
+        )
+        .hint("systemctl --user enable --now sesad"));
+    }
+    let path = std::env::var("PATH").ok();
+    let sesad = daemon::find_sesad(None, std::env::current_exe().ok(), path.as_deref())
+        .ok_or_else(|| CliError::err("sesad.exe was not found next to sesa.exe or on PATH"))?;
+    let status = std::process::Command::new(&sesad)
+        .arg(flag)
+        .status()
+        .map_err(|e| CliError::err(format!("cannot run {}: {e}", sesad.display())))?;
+    Ok(if status.success() {
+        EXIT_OK
+    } else {
+        crate::ctx::EXIT_ERROR
+    })
 }
 
 /// SIGHUP: sesad re-reads config.toml. Weakening changes of guarded settings are held (ADR 0024).

@@ -145,7 +145,8 @@ fn sha_hex(data: &[u8]) -> String {
         .collect()
 }
 
-/// Candidate directories, first match wins.
+/// Candidate directories, first match wins. The Unix system paths are never used on Windows:
+/// `\vol\...` and `\usr\...` there are directories any local user can create.
 pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(e) = explicit {
@@ -155,36 +156,85 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Some(d) = std::env::var_os("SESA_REMOTE_BIN_DIR") {
         v.push(PathBuf::from(d));
     }
-    let root = std::env::var_os("SESA_RELEASE_ROOT")
-        .map_or_else(|| PathBuf::from("/vol/release/sesa"), PathBuf::from);
-    v.push(root.join("latest/linux-x86_64-musl"));
+    // Windows: next to the installed programs (the desktop does not run these binaries).
+    #[cfg(windows)]
+    if let Some(d) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
+        v.push(d.join("remote").join("linux-x86_64-musl"));
+    }
+    let root = std::env::var_os("SESA_RELEASE_ROOT").map(PathBuf::from);
+    #[cfg(unix)]
+    let root = root.or_else(|| Some(PathBuf::from("/vol/release/sesa")));
+    if let Some(root) = root {
+        v.push(root.join("latest/linux-x86_64-musl"));
+    }
     if let Some(d) = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .or_else(|| crate::ctx::home_dir().map(|h| h.join(".local/share")))
     {
         v.push(d.join("sesa/remote/linux-x86_64-musl"));
     }
     // Shipped by the Debian package `sesa` (symlinks to /usr/bin/sesa and /usr/bin/sesad).
+    #[cfg(unix)]
     v.push(PathBuf::from("/usr/lib/sesa/remote/linux-x86_64-musl"));
     v
 }
 
-/// First candidate directory that holds both binaries.
+const PAYLOAD: [&str; 3] = ["sesa", "sesad", "SHA256SUMS"];
+
+/// Why the binaries of `dir` cannot be taken: they end up on the remote hosts of the user, so
+/// nobody else may be able to replace them (the sums beside them prove nothing then).
+#[cfg(unix)]
+pub fn check_source_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let dir_abs = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    // The directory and everything above it (a sticky directory keeps others from renaming).
+    for (i, d) in dir_abs.ancestors().enumerate() {
+        let m = std::fs::metadata(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        if m.mode() & 0o002 != 0 && (i == 0 || m.mode() & 0o1000 == 0) {
+            return Err(format!("{} is writable by others", d.display()));
+        }
+    }
+    for f in PAYLOAD.map(|n| dir.join(n)) {
+        // follows the symlinks of the Debian package
+        if std::fs::metadata(&f).is_ok_and(|m| m.mode() & 0o002 != 0) {
+            return Err(format!("{} is writable by others", f.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Windows: the directory and the files belong to the current user, the Administrators or the
+/// system, and nobody else may write them.
+#[cfg(windows)]
+pub fn check_source_dir(dir: &Path) -> Result<(), String> {
+    use sesa_platform::windows::check_not_writable_by_others;
+    let files = PAYLOAD.map(|n| dir.join(n));
+    for p in std::iter::once(dir).chain(files.iter().map(PathBuf::as_path)) {
+        if p.exists() {
+            check_not_writable_by_others(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// First candidate directory that holds both binaries and that others cannot write. A directory
+/// the user names with `--source` is taken as it is.
 pub fn find_dir(explicit: Option<&Path>) -> Option<PathBuf> {
     source_candidates(explicit)
         .into_iter()
-        .find(|d| d.join("sesa").is_file() && d.join("sesad").is_file())
+        .filter(|d| d.join("sesa").is_file() && d.join("sesad").is_file())
+        .find(|d| explicit.is_some() || check_source_dir(d).is_ok())
 }
 
 /// Build version of the binaries in `dir` (`sesad --version`, else the release folder name).
 pub fn dir_version(dir: &Path) -> Option<String> {
-    std::process::Command::new(dir.join("sesad"))
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.split_whitespace().last().map(str::to_owned))
+    run_version(dir)
+        .or_else(|| bundled_version(dir))
         .or_else(|| {
             dir.canonicalize()
                 .ok()?
@@ -195,13 +245,52 @@ pub fn dir_version(dir: &Path) -> Option<String> {
         })
 }
 
+/// `sesad --version` of the directory (the binaries are Linux binaries: only runnable on Unix).
+#[cfg(unix)]
+fn run_version(dir: &Path) -> Option<String> {
+    std::process::Command::new(dir.join("sesad"))
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.split_whitespace().last().map(str::to_owned))
+}
+
+#[cfg(not(unix))]
+fn run_version(_dir: &Path) -> Option<String> {
+    None
+}
+
+/// The Linux payload the Windows installer ships in `remote\linux-x86_64-musl` next to `sesa.exe`
+/// is built from the same release as this program, so it carries this program's version.
+fn bundled_version(dir: &Path) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let bundled = exe_dir.join("remote").join("linux-x86_64-musl");
+    let same = match (dir.canonicalize(), bundled.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    same.then(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
 /// Loads `sesa` and `sesad` from the first candidate directory that has both, and checks them
 /// against `SHA256SUMS` there.
 pub fn load_source(explicit: Option<&Path>) -> Result<Source, String> {
     let Some(dir) = find_dir(explicit) else {
+        let candidates = source_candidates(explicit);
+        let refused: String = candidates
+            .iter()
+            .filter(|d| d.join("sesa").is_file() && d.join("sesad").is_file())
+            .filter_map(|d| check_source_dir(d).err())
+            .map(|e| format!("; refused: {e}"))
+            .collect();
         return Err(format!(
-            "no static sesa/sesad found (looked in: {}); build them with scripts/build.sh or scripts/build-static.sh, or pass --source DIR",
-            source_candidates(explicit)
+            "no static sesa/sesad found (looked in: {}{refused}); build them with scripts/build.sh or scripts/build-static.sh, or pass --source DIR",
+            candidates
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
@@ -265,6 +354,7 @@ pub const RESTART_RELAY: &str = "pkill -u \"$(id -u)\" -x sesad >/dev/null 2>&1 
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn candidates_end_with_the_deb_directory() {
         assert_eq!(
@@ -276,6 +366,51 @@ mod tests {
             source_candidates(Some(Path::new("/x"))),
             vec![PathBuf::from("/x")]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_has_no_unix_candidates() {
+        let c = source_candidates(None);
+        // (a release root set in the environment is the user's choice)
+        let env_root = std::env::var_os("SESA_RELEASE_ROOT").is_some();
+        for p in &c {
+            let s = p.to_string_lossy().replace('\\', "/");
+            assert!(!s.starts_with("/usr/"), "{s}");
+            assert!(env_root || !s.starts_with("/vol/"), "{s}");
+        }
+        assert!(c.iter().any(|p| p.ends_with("remote/linux-x86_64-musl")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_source_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        for n in PAYLOAD {
+            std::fs::write(src.join(n), b"x").unwrap();
+        }
+        let mode = |p: &Path, m| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(&src, 0o775);
+        for n in PAYLOAD {
+            mode(&src.join(n), 0o664);
+        }
+        check_source_dir(&src).unwrap();
+        mode(&src.join("sesad"), 0o666);
+        assert!(check_source_dir(&src).unwrap_err().contains("sesad"));
+        mode(&src.join("sesad"), 0o644);
+        mode(&src, 0o777);
+        assert!(check_source_dir(&src).is_err());
+        mode(&src, 0o755);
+        // a world-writable parent without the sticky bit lets others swap the directory
+        mode(d.path(), 0o777);
+        assert!(check_source_dir(&src).is_err());
+        mode(d.path(), 0o1777);
+        check_source_dir(&src).unwrap();
     }
 
     #[test]

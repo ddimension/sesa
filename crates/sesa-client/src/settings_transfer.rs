@@ -79,11 +79,7 @@ pub struct ExportData {
 
 /// Host name for the export header.
 pub fn local_host_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_owned())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown-host".to_owned())
+    sesa_platform::user::host_name().unwrap_or_else(|| "unknown-host".to_owned())
 }
 
 /// A value without the `null` members of its objects (the editors report unset optional table
@@ -677,6 +673,7 @@ pub fn commit(path: &Path, plan: &ImportPlan, now: DateTime<Utc>) -> Res<Option<
 mod tests {
     use super::*;
     use sesa_core::ids::InstanceId;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn now() -> DateTime<Utc> {
@@ -738,7 +735,7 @@ item = "registry-login"
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         if !text.is_empty() {
             std::fs::write(&p, text).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            sesa_platform::fs::set_private(&p).unwrap();
         }
         let c = ConfigFile::load(&p).unwrap();
         (d, c)
@@ -1060,6 +1057,8 @@ item = "registry-login"
         assert!(!dst.text().contains("new_option"));
     }
 
+    // Unix only: mode bits.
+    #[cfg(unix)]
     #[test]
     fn a_backup_is_made_next_to_the_file_with_mode_0600() {
         let (_d, src) = file(SOURCE);

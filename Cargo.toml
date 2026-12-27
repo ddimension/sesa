@@ -3,6 +3,7 @@ resolver = "3"
 # sesa-gui needs GTK/WebKit dev libraries and is built in a container (scripts/build-gui.sh).
 exclude = ["spikes/*", "crates/sesa-gui"]
 members = [
+  "crates/sesa-platform",
   "crates/sesa-core",
   "crates/sesa-backend",
   "crates/sesa-backend-sdk",

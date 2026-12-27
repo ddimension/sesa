@@ -1,0 +1,24 @@
+//! The thread callback alone (without the restricted default DACL), Windows. A test binary of
+//! its own: the change is process-wide.
+#![cfg(windows)]
+#![allow(unsafe_code)]
+
+use sesa_platform::windows::kernel_object_dacl;
+use sesa_platform::windows_harden::protect_threads;
+use windows_sys::Win32::System::Threading::GetCurrentThread;
+
+fn own_thread_dacl() -> String {
+    // SAFETY: the pseudo handle of this thread.
+    unsafe { kernel_object_dacl(GetCurrentThread()) }.unwrap()
+}
+
+fn restricted(sddl: &str) -> bool {
+    !sddl.contains("GA;;;S-1-5-21") && (sddl.contains(";;;OW)") || sddl.contains(";;;S-1-3-4)"))
+}
+
+#[test]
+fn the_callback_restricts_threads_that_start_later() {
+    protect_threads().unwrap();
+    let dacl = std::thread::spawn(own_thread_dacl).join().unwrap();
+    assert!(restricted(&dacl), "new thread: {dacl}");
+}

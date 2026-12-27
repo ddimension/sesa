@@ -2,7 +2,6 @@
 //! on first start. Local approver clients (CLI, GUI) read the same file.
 
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -20,12 +19,7 @@ pub fn key_path(state_dir: &Path) -> PathBuf {
 /// Reads the approver secret, creating the file when missing.
 pub fn load_or_create(state_dir: &Path) -> Result<String> {
     let path = key_path(state_dir);
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-    {
+    match sesa_platform::fs::create_private_file(&path) {
         Ok(mut f) => {
             let mut bytes = [0u8; 32];
             rand::rng().fill_bytes(&mut bytes);
@@ -41,7 +35,18 @@ pub fn load_or_create(state_dir: &Path) -> Result<String> {
 /// Reads an existing approver secret (client side). Refuses files readable by others.
 pub fn read(state_dir: &Path) -> Result<String> {
     let path = key_path(state_dir);
-    let mode = std::fs::metadata(&path)?.permissions().mode();
+    check_private(&path)?;
+    let s = std::fs::read_to_string(&path)?.trim().to_owned();
+    if s.len() < 32 {
+        return Err(Error::Other(format!("{} is malformed", path.display())));
+    }
+    Ok(s)
+}
+
+#[cfg(unix)]
+fn check_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)?.permissions().mode();
     if mode & 0o077 != 0 {
         return Err(Error::Other(format!(
             "{} must not be accessible by group/others (mode {:o})",
@@ -49,9 +54,11 @@ pub fn read(state_dir: &Path) -> Result<String> {
             mode & 0o777
         )));
     }
-    let s = std::fs::read_to_string(&path)?.trim().to_owned();
-    if s.len() < 32 {
-        return Err(Error::Other(format!("{} is malformed", path.display())));
-    }
-    Ok(s)
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_private(path: &Path) -> Result<()> {
+    sesa_platform::fs::check_private(path)
+        .map_err(|e| Error::Other(format!("{}: {e}", path.display())))
 }

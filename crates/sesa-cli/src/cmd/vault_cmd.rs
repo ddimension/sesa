@@ -82,10 +82,16 @@ async fn token_cmd(ctx: &Ctx, ttl: Option<String>, t: &TokenArg) -> Res<u8> {
              or pipe it (`sesa vault token | ...`)"
         );
     }
-    eprintln!(
-        "sesa: token valid for {ttl}s; VAULT_ADDR=unix://{}",
-        sock.display()
-    );
+    if cfg!(windows) {
+        eprintln!(
+            "sesa: token valid for {ttl}s; tools on Windows cannot open the daemon's pipe: use `sesa run --vault -- CMD`"
+        );
+    } else {
+        eprintln!(
+            "sesa: token valid for {ttl}s; VAULT_ADDR=unix://{}",
+            sock.display()
+        );
+    }
     println!("{}", token.expose());
     Ok(EXIT_OK)
 }
@@ -98,10 +104,16 @@ fn status(ctx: &Ctx) -> Res<u8> {
         if enabled { "enabled" } else { "disabled" }
     );
     println!("socket:    {}", sock.display());
-    println!("VAULT_ADDR=unix://{}", sock.display());
-    println!(
-        "tcp tools: `sesa run --vault-tcp -- CMD` bridges to 127.0.0.1 while the command runs"
-    );
+    if cfg!(windows) {
+        println!(
+            "use:       `sesa run --vault -- CMD` bridges 127.0.0.1 to the pipe while the command runs"
+        );
+    } else {
+        println!("VAULT_ADDR=unix://{}", sock.display());
+        println!(
+            "tcp tools: `sesa run --vault-tcp -- CMD` bridges to 127.0.0.1 while the command runs"
+        );
+    }
     if enabled {
         println!("use:       sesa run --vault -- terraform plan");
     }
@@ -112,7 +124,8 @@ fn status(ctx: &Ctx) -> Res<u8> {
 pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
     let (token, _ttl, sock) = issue(ctx, None, &a.access.token).await?;
     // --vault-tcp: an ephemeral loopback bridge that lives as long as the child.
-    let bridge = if a.vault_tcp {
+    // Windows: the tools cannot open the daemon's pipe, so they always get the loopback bridge
+    let bridge = if a.vault_tcp || cfg!(windows) {
         match Bridge::start(sock.clone()).await {
             Ok(b) => Some(b),
             Err(e) => {
@@ -167,6 +180,7 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
     Ok(status)
 }
 
+#[cfg(unix)]
 async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
     use std::os::unix::process::ExitStatusExt;
     use tokio::signal::unix::{SignalKind, signal};
@@ -196,6 +210,39 @@ async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
             .map(|c| (c & 0xff) as u8)
             .or_else(|| s.signal().map(|n| (128 + n) as u8))
             .unwrap_or(1)
+    }
+}
+
+/// Windows: Ctrl+C and Ctrl+Break reach every process of the console, so the child gets them
+/// itself and `sesa` stays to revoke the token. A second one, or a closing console, ends it.
+#[cfg(windows)]
+async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    fn code(s: std::process::ExitStatus) -> u8 {
+        s.code().map_or(1, |c| {
+            // never turn a failure into success
+            match (c & 0xff) as u8 {
+                0 if c != 0 => 1,
+                low => low,
+            }
+        })
+    }
+    let (Ok(mut int), Ok(mut brk), Ok(mut close)) = (ctrl_c(), ctrl_break(), ctrl_close()) else {
+        return child.wait().await.map_or(1, code);
+    };
+    let mut interrupts = 0;
+    let kill = |pid: Option<u32>| {
+        if let Some(p) = pid {
+            let _ = sesa_client::sys::signal_process(p, 15);
+        }
+    };
+    loop {
+        tokio::select! {
+            st = child.wait() => return st.map_or(1, code),
+            _ = int.recv() => { interrupts += 1; if interrupts > 1 { kill(pid); } }
+            _ = brk.recv() => { interrupts += 1; if interrupts > 1 { kill(pid); } }
+            _ = close.recv() => kill(pid),
+        }
     }
 }
 

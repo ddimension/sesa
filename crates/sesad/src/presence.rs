@@ -12,10 +12,18 @@
 //!   terminal (uid, session id, controlling tty). Requests from other terminals, from processes
 //!   without a controlling terminal or from other sessions are refused with `presence_required`.
 //!
+//! Windows (`presence_windows.rs`): the GUI is compared by volume serial and file index and
+//! must not be writable by other users; a "terminal" is the console of the peer (stdin and
+//! stdout are console handles, in the daemon's or the active desktop session), and a session is
+//! bound to that console and to the outermost ancestor of the peer attached to it (the shell).
+//!
 //! Nothing here handles secrets except the PIN / password in transit to the verifier.
 
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Utc};
@@ -82,6 +90,7 @@ pub struct ProcTerm {
     pub start_ticks: u64,
 }
 
+#[cfg(unix)]
 /// Parses `/proc/<pid>/stat` (session id, controlling tty, start time).
 pub fn parse_term(stat: &str) -> Option<ProcTerm> {
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -94,10 +103,12 @@ pub fn parse_term(stat: &str) -> Option<ProcTerm> {
     })
 }
 
+#[cfg(unix)]
 pub fn read_term(pid: u32) -> Option<ProcTerm> {
     parse_term(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
+#[cfg(unix)]
 /// Device major/minor of a kernel `tty_nr` (old 8+8 bit encoding with the high minor bits).
 fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
     let major = ((tty_nr >> 8) & 0xfff) as u32;
@@ -105,6 +116,7 @@ fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
     (major, minor)
 }
 
+#[cfg(unix)]
 /// `pts/3`, `tty1`, ... for the controlling terminal number.
 pub fn tty_name(tty_nr: u64) -> String {
     let (major, minor) = tty_major_minor(tty_nr);
@@ -116,13 +128,24 @@ pub fn tty_name(tty_nr: u64) -> String {
     }
 }
 
+#[cfg(windows)]
+pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (is it elevated? run the approver in a terminal without administrator rights)";
+
 /// Why `/proc/<pid>/...` of a client cannot be inspected: a sandbox (a systemd *user* unit with
 /// `PrivateTmp`/`ProtectSystem`/`ProtectHome` runs in a private user namespace) hides it.
+#[cfg(unix)]
 pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (/proc/<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)";
 
 /// True if `e` says that the kernel refused the access (not that the file is missing).
 pub fn is_denied(e: &std::io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+    }
+    #[cfg(windows)]
+    {
+        e.kind() == std::io::ErrorKind::PermissionDenied
+    }
 }
 
 /// Result of [`stdio_state`].
@@ -134,6 +157,7 @@ pub enum StdioState {
     Inaccessible,
 }
 
+#[cfg(unix)]
 /// Whether file descriptors 0 and 1 of `pid` are the character device `tty_nr` (the controlling
 /// terminal): a command that reads and writes on a real terminal.
 pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
@@ -157,6 +181,7 @@ pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
     stdio_state(pid, tty_nr) == StdioState::Tty
 }
 
+#[cfg(unix)]
 /// True if `gid` is a private group of the user `own_uid`: `/etc/group` lists no member other
 /// than the owner (user private groups, the default on most distributions).
 pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> bool {
@@ -173,6 +198,7 @@ pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> 
         .all(|m| Some(m) == owner_name)
 }
 
+#[cfg(unix)]
 fn user_name(uid: u32, passwd_txt: &str) -> Option<String> {
     passwd_txt.lines().find_map(|l| {
         let mut f = l.split(':');
@@ -181,6 +207,7 @@ fn user_name(uid: u32, passwd_txt: &str) -> Option<String> {
     })
 }
 
+#[cfg(unix)]
 /// True if a file (or directory) can be modified by someone other than the owner or root:
 /// world-writable, owned by another user, or group-writable by a group with other members.
 pub fn writable_by_others(m: &std::fs::Metadata, own_uid: u32) -> bool {
@@ -217,6 +244,7 @@ pub enum NotGui {
     ProcInaccessible,
 }
 
+#[cfg(unix)]
 /// Checks `candidates` (installed `sesa-gui` paths) against the executable of `pid`.
 pub fn classify_gui(
     pid: u32,
@@ -272,6 +300,27 @@ pub fn classify_gui(
     })
 }
 
+/// Identity of the executable the process `pid` runs ([`crate::os::file_identity`]).
+pub(crate) fn peer_exe_identity(pid: u32) -> std::io::Result<(u64, u64)> {
+    // `metadata` follows the magic link: the file the process really runs.
+    #[cfg(unix)]
+    {
+        crate::os::file_identity(Path::new(&format!("/proc/{pid}/exe")))
+    }
+    #[cfg(windows)]
+    {
+        windows::exe_identity(pid)
+    }
+}
+
+#[cfg(windows)]
+#[path = "presence_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::own_session_id;
+#[cfg(windows)]
+pub use windows::{classify_gui, read_term, stdio_state, tty_name};
+
 /// Default installed GUI location: `sesa-gui` next to the running daemon.
 pub fn default_gui_paths(cfg: &ApproverConfig) -> Vec<PathBuf> {
     if let Some(p) = &cfg.gui_path {
@@ -279,7 +328,7 @@ pub fn default_gui_paths(cfg: &ApproverConfig) -> Vec<PathBuf> {
     }
     std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|d| d.join("sesa-gui")))
+        .and_then(|e| e.parent().map(|d| d.join(crate::gui_launch::gui_name())))
         .into_iter()
         .collect()
 }
@@ -456,6 +505,14 @@ pub fn needs_no_session(req: &Request) -> bool {
             | Request::ApproverUnlock { .. }
             | Request::ApproverLock
             | Request::SelfCheck
+            | Request::ReloadConfig
+            | Request::Shutdown
+            // The stdio links of `sesa remote` (ADR 0040 point 9): listing, removing and setting
+            // an identical link again need no presence. A new or changed link is gated in
+            // `stdiolink.rs` (presence or Windows Hello), which knows the stored records.
+            | Request::RemoteLinkSet { .. }
+            | Request::RemoteLinkRemove { .. }
+            | Request::RemoteLinks
     )
 }
 
@@ -525,8 +582,11 @@ impl Inner {
         let cfg = self.cfg();
         if let Class::Gui { dev, ino } = ac.class {
             // Still the same executable (an exec after connecting changes it).
-            let exe = std::fs::metadata(format!("/proc/{}/exe", conn.caller.pid));
-            if exe.as_ref().is_ok_and(|m| m.dev() == dev && m.ino() == ino) {
+            let exe = peer_exe_identity(conn.caller.pid);
+            // Windows has no `exec`, but pids are reused quickly: the start time counts too.
+            let same_process = !cfg!(windows)
+                || read_term(conn.caller.pid).is_some_and(|t| t.start_ticks == ac.start_ticks);
+            if same_process && exe.as_ref().is_ok_and(|id| *id == (dev, ino)) {
                 return Ok(());
             }
             if exe.as_ref().is_err_and(is_denied) {
@@ -936,6 +996,8 @@ impl Inner {
             cli_enabled: cfg.approver.cli,
             presence_off: cfg.approver.cli_presence == CliPresence::Off,
             sessions,
+            // filled by the status report: asking Windows Hello takes a moment
+            hello_warning: None,
         }
     }
 
@@ -957,6 +1019,7 @@ impl Inner {
     }
 }
 
+#[cfg(unix)]
 /// Helper for tests: a path is a usable GUI candidate.
 pub fn is_trusted_binary(p: &Path, own_uid: u32) -> bool {
     std::fs::metadata(p).is_ok_and(|m| !writable_by_others(&m, own_uid))
@@ -992,6 +1055,8 @@ mod tests {
         }
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     #[test]
     fn parses_stat_with_odd_comm() {
         let stat = "123 (we) ird) S 1 123 456 34817 123 4194304 1 0 0 0 0 0 0 0 20 0 1 0 9999 1 1 18446744073709551615";
@@ -1001,6 +1066,8 @@ mod tests {
         assert_eq!(t.start_ticks, 9999);
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     #[test]
     fn tty_names() {
         // pts/3 = major 136, minor 3
@@ -1085,6 +1152,8 @@ mod tests {
         assert!(s.open(session(term(0, 1), 600, 120)));
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     /// A process in a container runs a binary from another file system: its `/proc/<pid>/exe`
     /// is a different (device, inode) than the installed GUI, or unreadable from the host. Both
     /// must classify as "not the GUI" (ADR 0031); the daemon also refuses the approver role
@@ -1105,6 +1174,8 @@ mod tests {
         );
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     /// A refused `/proc/<pid>` (sandbox, other user) is told apart from "not a terminal".
     #[test]
     fn a_refused_proc_entry_is_reported_as_inaccessible() {
@@ -1125,6 +1196,8 @@ mod tests {
         }
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     #[test]
     fn gui_classification_by_inode_and_mode() {
         use std::os::unix::fs::PermissionsExt;
@@ -1165,6 +1238,8 @@ mod tests {
         }
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     #[test]
     fn private_groups() {
         let grp = "root:x:0:\nusers:x:100:alice,bob\nalice:x:1000:\nteam:x:1001:alice\nshared:x:1002:alice,carol\n";
@@ -1184,6 +1259,8 @@ mod tests {
         assert_eq!(user_name(7, pw), None);
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     #[test]
     fn writable_file_is_not_trusted() {
         use std::os::unix::fs::PermissionsExt;
@@ -1213,6 +1290,8 @@ mod tests {
         assert!(writable_by_others(&std::fs::metadata(&f).unwrap(), own));
     }
 
+    // Unix only: `/proc`, ttys, modes and groups.
+    #[cfg(unix)]
     fn unsafe_uid() -> u32 {
         std::fs::metadata("/proc/self").unwrap().uid()
     }

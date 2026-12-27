@@ -5,28 +5,28 @@
 //! Nothing here handles secrets: the CLI output contains paths, versions and ssh config diffs.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::Value;
 
 /// Locates `sesa`: next to the GUI binary (same release folder or `~/bin`), then `~/bin/sesa`, then `PATH`.
 pub fn find_sesa(exe: Option<&Path>, home: Option<&str>, path: Option<&str>) -> Option<PathBuf> {
     let is_file = |p: &PathBuf| p.is_file();
-    if let Some(p) = exe.and_then(Path::parent).map(|d| d.join("sesa"))
+    let binary = format!("sesa{}", std::env::consts::EXE_SUFFIX);
+    if let Some(p) = exe.and_then(Path::parent).map(|d| d.join(&binary))
         && is_file(&p)
     {
         return Some(p);
     }
     if let Some(h) = home {
-        let p = PathBuf::from(h).join("bin/sesa");
+        let p = PathBuf::from(h).join("bin").join(&binary);
         if is_file(&p) {
             return Some(p);
         }
     }
-    path?
-        .split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| PathBuf::from(d).join("sesa"))
+    std::env::split_paths(path?)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(&binary))
         .find(is_file)
 }
 
@@ -165,7 +165,7 @@ pub fn run_in(
     config: &Path,
     args: &[&str],
 ) -> Result<Value, String> {
-    let o = Command::new(sesa)
+    let o = crate::os::command(sesa)
         .args(build_args_in(group, socket, config, args))
         .stdin(Stdio::null())
         .output()

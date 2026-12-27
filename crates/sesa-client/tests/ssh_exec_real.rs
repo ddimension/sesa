@@ -14,6 +14,8 @@
 //! The user's `known_hosts` is not used (the host is learned through the first-contact
 //! approval); the test writes the public half of a fresh throwaway key to
 //! `SESA_REAL_SSH_AUTH`. Dummy data only.
+// Unix only: needs a running `sesad`, Unix sockets and `/bin` programs.
+#![cfg(unix)]
 
 use std::sync::Arc;
 use std::time::Duration;

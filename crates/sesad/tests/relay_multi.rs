@@ -2,6 +2,8 @@
 //! daemons run in this process with a mock backend; the relay is the one of the remote account;
 //! a small proxy per forward stands in for `ssh -R`, and the session ancestry (`/proc`) is a
 //! fake so that every test connection can claim to come from a chosen ssh session.
+// Unix only: the relay side runs on Linux (ADR 0040 point 9).
+#![cfg(unix)]
 
 mod common;
 

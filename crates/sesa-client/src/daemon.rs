@@ -7,14 +7,17 @@
 //! `sesad --daemonize`: the spawner owns the log file and can report early exits.
 //! Concurrent clients are serialized by an `flock` on `spawn.lock` next to the socket, and
 //! the daemon itself refuses a second instance on the same socket.
+//!
+//! Windows: `sesad.exe` is spawned without a console in its own process group, the lock is a
+//! `LockFileEx` lock, and "no daemon" means that the named pipe does not exist (there is no
+//! stale socket file).
 
 use std::fs::OpenOptions;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use tokio::net::UnixStream;
+use sesa_ipc::transport::LocalStream;
 
 use crate::error::{Error, Result};
 use crate::paths::Resolved;
@@ -42,7 +45,7 @@ pub enum Autostart {
 
 /// True if something accepts connections on `socket`.
 pub async fn reachable(socket: &Path) -> bool {
-    UnixStream::connect(socket).await.is_ok()
+    LocalStream::connect(socket).await.is_ok()
 }
 
 /// `sesad` binary: `override_path`, else next to `current_exe`, else in `path`.
@@ -54,14 +57,14 @@ pub fn find_sesad(
     if let Some(p) = override_path.filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
+    let name = format!("sesad{}", std::env::consts::EXE_SUFFIX);
     let next_to = current_exe
-        .and_then(|e| e.parent().map(|d| d.join("sesad")))
+        .and_then(|e| e.parent().map(|d| d.join(&name)))
         .filter(|p| p.is_file());
     next_to.or_else(|| {
-        path?
-            .split(':')
-            .filter(|d| !d.is_empty())
-            .map(|d| PathBuf::from(d).join("sesad"))
+        std::env::split_paths(path?)
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.join(&name))
             .find(|p| p.is_file())
     })
 }
@@ -115,10 +118,14 @@ pub async fn start_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autosta
 }
 
 async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
-    let dir = r
-        .socket
-        .parent()
-        .ok_or_else(|| Error::Other("socket path has no parent directory".into()))?;
+    // A Windows socket may be given as a pipe name, which has no usable parent directory.
+    let dir = if cfg!(windows) && r.socket.starts_with(r"\\.\pipe") {
+        r.state_dir.as_path()
+    } else {
+        r.socket
+            .parent()
+            .ok_or_else(|| Error::Other("socket path has no parent directory".into()))?
+    };
     let lock_path = dir.join("spawn.lock");
     let _lock = acquire_lock(&lock_path).await?;
     // Another client may have started the daemon while we waited for the lock.
@@ -129,20 +136,26 @@ async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart
     Ok(Autostart::Spawned(pid))
 }
 
+/// Options for a file that only we may read when it gets created (Windows: the DACL comes from
+/// the private directory).
+fn private_options() -> OpenOptions {
+    #[allow(unused_mut)]
+    let mut o = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o
+}
+
 async fn acquire_lock(path: &Path) -> Result<sys::FileLock> {
     if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        sesa_platform::fs::create_private_dir_all(dir)?;
     }
     let deadline = Instant::now() + START_TIMEOUT * 2;
     loop {
-        let f = OpenOptions::new()
+        let f = private_options()
             .create(true)
             .truncate(false)
             .write(true)
-            .mode(0o600)
             .open(path)?;
         if let Some(l) = sys::try_lock_exclusive(f)? {
             return Ok(l);
@@ -165,17 +178,10 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
         std::env::var("PATH").ok().as_deref(),
     )
     .ok_or_else(|| Error::Other("sesad binary not found (next to sesa or in PATH)".into()))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&r.state_dir)?;
+    sesa_platform::fs::create_private_dir_all(&r.state_dir)?;
     let log = log_path(&r.state_dir);
     rotate_log(&log, LOG_MAX_BYTES)?;
-    let out = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&log)?;
+    let out = private_options().create(true).append(true).open(&log)?;
     let err = out.try_clone()?;
     let mut cmd = Command::new(&exe);
     cmd.arg("--foreground")
@@ -256,8 +262,9 @@ mod tests {
         let (a, b) = (d.join("a"), d.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("sesad"), b"").unwrap();
-        std::fs::write(b.join("sesad"), b"").unwrap();
+        let bin = format!("sesad{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(a.join(&bin), b"").unwrap();
+        std::fs::write(b.join(&bin), b"").unwrap();
         let p = b.display().to_string();
         assert_eq!(
             find_sesad(Some("/x/sesad"), Some(a.join("sesa")), Some(&p)),
@@ -265,11 +272,11 @@ mod tests {
         );
         assert_eq!(
             find_sesad(None, Some(a.join("sesa")), Some(&p)),
-            Some(a.join("sesad"))
+            Some(a.join(&bin))
         );
         assert_eq!(
             find_sesad(None, Some(d.join("none/sesa")), Some(&p)),
-            Some(b.join("sesad"))
+            Some(b.join(&bin))
         );
         assert_eq!(find_sesad(None, None, None), None);
         std::fs::remove_dir_all(&d).unwrap();

@@ -2,7 +2,6 @@
 //! state directory. A relay uses it to keep one key per desktop; it is not a secret.
 
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use rand::RngCore;
@@ -32,11 +31,10 @@ pub fn load_or_create(state_dir: &Path) -> Result<String> {
         "desk-{}",
         b.iter().map(|x| format!("{x:02x}")).collect::<String>()
     );
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::os::private_options()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(&p)?;
     writeln!(f, "{id}")?;
     Ok(id)

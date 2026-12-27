@@ -1,9 +1,10 @@
 //! Guarded configuration changes (ADR 0024): weakening changes of `config.toml` are held until
 //! an approver confirms them.
+// Some tests are Unix only (relay side, shell scripts, file modes).
+#![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -67,8 +68,13 @@ async fn first_start_is_accepted_and_snapshotted() {
     let h = H::unlocked().await;
     assert!(h.daemon.config_pending().is_none());
     let snap = h.daemon.state_dir().join("config-accepted.toml");
-    let mode = std::fs::metadata(&snap).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    // Unix only: file modes and socket files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&snap).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     let text = snapshot(&h);
     assert!(text.contains("version = 1"), "{text}");
     let ev = h

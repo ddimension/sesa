@@ -2,6 +2,9 @@
 //! `ssh_exec` (ADR 0038, X3): it asks the one-shot socket, prints the answer once and reports
 //! a refusal on stderr with exit code 1. Dummy values only.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::process::Command;

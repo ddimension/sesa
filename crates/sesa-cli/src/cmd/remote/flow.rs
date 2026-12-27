@@ -6,6 +6,8 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use sesa_client::Client;
 use sesa_client::proto::ClientKind;
+use sesa_core::config::LinkMode;
+use sesa_ipc::proto::RemoteLinkInfo;
 
 use super::probe::{self, Probe};
 use super::store::{Remote, Store};
@@ -116,11 +118,11 @@ fn ssh_files(opt: Option<&Path>) -> Res<SshFiles> {
     let (config, default_config) = match opt {
         Some(p) => (p.to_path_buf(), false),
         None => {
-            let home = std::env::var_os("HOME").ok_or_else(|| err("HOME is not set"))?;
-            (PathBuf::from(home).join(".ssh/config"), true)
+            let home = crate::ctx::home_dir().ok_or_else(|| err("HOME is not set"))?;
+            (home.join(".ssh").join("config"), true)
         }
     };
-    let config = std::fs::canonicalize(&config).unwrap_or(config);
+    let config = sesa_platform::fs::canonicalize(&config).unwrap_or(config);
     let dir = config
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -141,17 +143,21 @@ fn read_opt(p: &Path) -> Res<Option<String>> {
 
 /// Atomic write; an existing file is copied to `<name>.sesa-bak-<time>` first and keeps its mode.
 fn write_local(p: &Path, content: &str, new_mode: u32) -> Res<Option<PathBuf>> {
-    use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = p.parent()
         && !dir.exists()
     {
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        sesa_platform::fs::create_private_dir_all(dir)?;
     }
     let mut backup = None;
+    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
     let mut mode = new_mode;
     if let Ok(md) = std::fs::metadata(p) {
-        mode = md.permissions().mode() & 0o777;
+        #[cfg(unix)]
+        {
+            mode = std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o777;
+        }
+        #[cfg(windows)]
+        let _ = md;
         let name = p
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -167,8 +173,18 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Res<Option<PathBuf>> {
         p.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     ));
-    std::fs::write(&tmp, content)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    #[cfg(unix)]
+    {
+        std::fs::write(&tmp, content)?;
+        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+    }
+    // Windows: the files are private
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        let _ = std::fs::remove_file(&tmp);
+        sesa_platform::fs::create_private_file(&tmp)?.write_all(content.as_bytes())?;
+    }
     std::fs::rename(&tmp, p)?;
     Ok(backup)
 }
@@ -256,11 +272,93 @@ fn q(s: &str) -> String {
     format!("'{s}'")
 }
 
-fn pair_script(bin_dir: &str) -> String {
+/// `upstream`: the socket of a stdio link; without it the forward of the ssh session is used.
+fn pair_script(bin_dir: &str, upstream: Option<&str>) -> String {
+    let up = upstream.map_or_else(String::new, |u| {
+        format!("SESA_UPSTREAM={}; export SESA_UPSTREAM\n", q(u))
+    });
     format!(
-        "PATH={}:\"$PATH\"; export PATH\necho '@@pair'\nsesa --json relay pair\necho \"@@pair_exit=$?\"\necho '@@status'\nsesa --json relay status\n",
+        "PATH={}:\"$PATH\"; export PATH\n{up}echo '@@pair'\nsesa --json relay pair\necho \"@@pair_exit=$?\"\necho '@@status'\nsesa --json relay status\n",
         bin_dir_q(bin_dir)
     )
+}
+
+// ---------------------------------------------------------------- stdio links
+
+/// Whether the links of this desktop go over `sesa link-stdio` (always on Windows).
+fn stdio_links(ctx: &Ctx) -> bool {
+    ctx.paths
+        .config
+        .as_ref()
+        .map(|c| c.ssh_forward.link)
+        .unwrap_or_default()
+        .effective()
+        == LinkMode::Stdio
+}
+
+/// How long a new link may take to log in and answer.
+const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// An approver connection for the link requests (they need no presence session, so this also
+/// works without a terminal, e.g. run by the GUI).
+async fn link_approver(ctx: &Ctx) -> Res<Client> {
+    ctx.ensure_daemon().await;
+    approver(ctx).await.ok_or_else(|| {
+        err("the daemon on this computer is not running (it holds the link to the host)")
+    })
+}
+
+/// Asks the daemon for the link and waits until it is up. A new or changed link needs a
+/// presence check (or a Windows Hello confirmation); on a terminal it is asked for here.
+async fn open_link(ctx: &Ctx, c: &Client, r: &Remote, fwd: &str) -> Res<String> {
+    let set = || {
+        c.remote_link_set(
+            &r.name,
+            &r.ssh_host,
+            r.ssh_config.as_deref(),
+            &r.bin_dir,
+            fwd,
+        )
+    };
+    let mut info = match set().await {
+        Err(sesa_client::Error::Server {
+            code: sesa_client::proto::ErrorCode::PresenceRequired,
+            ..
+        }) if ctx.interactive() => {
+            crate::cmd::presence::ensure(ctx, c).await?;
+            set().await?
+        }
+        other => other?,
+    };
+    let start = std::time::Instant::now();
+    loop {
+        if info.state == "up" {
+            return Ok(info.socket);
+        }
+        // `connecting` carries no error yet on the first attempt
+        if info.state != "connecting" || start.elapsed() > LINK_WAIT {
+            return Err(err(format!(
+                "the link to {} did not come up: {}",
+                r.ssh_host,
+                info.last_error.as_deref().unwrap_or("timed out")
+            )));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        info = c
+            .remote_links()
+            .await?
+            .into_iter()
+            .find(|l| l.name == r.name)
+            .ok_or_else(|| err("the link was removed meanwhile"))?;
+    }
+}
+
+/// The links by name, if the daemon answers (without asking for a presence check).
+async fn link_states(ctx: &Ctx) -> Vec<RemoteLinkInfo> {
+    match approver(ctx).await {
+        Some(c) => c.remote_links().await.unwrap_or_default(),
+        None => Vec::new(),
+    }
 }
 
 fn status_script(bin_dir: &str) -> String {
@@ -349,6 +447,7 @@ fn parse_pair(out: &str) -> Res<PairResult> {
 // ---------------------------------------------------------------- add
 
 pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
+    let stdio = stdio_links(ctx);
     let c = &a.common;
     let host = a.host.clone();
     valid_token(&host, "host")?;
@@ -502,62 +601,77 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
     safe_remote_path(&cfg_file).map_err(err)?;
     let cfg_text = read_opt(&sf.config)?;
     let managed_text = read_opt(&sf.managed)?;
-    // Connection multiplexing: one connection (and one forward) per host for all terminals.
-    let user_control = cfg_text
+    let has_block = managed_text
         .as_deref()
-        .and_then(|t| sshconf::find_user_control(t, &host));
-    let control_dir = control_dir(&sf);
-    let control_path = if user_control.is_some() {
-        None
+        .is_some_and(|t| sshconf::hosts(t).contains(&host));
+    // The directory of the multiplexing sockets, when the new block uses it.
+    let mut control: Option<PathBuf> = None;
+    let (managed_new, cfg_new) = if stdio {
+        // The daemon holds the link: no forward in the ssh configuration (one left from an
+        // earlier setup goes).
+        let m = managed_text
+            .as_deref()
+            .filter(|_| has_block)
+            .map(|t| sshconf::remove(t, &host).0);
+        (m, None)
     } else {
-        control_dir.as_ref().map(|d| format!("{}/%C", d.display()))
-    };
-    if let Some(l) = &user_control {
-        rep.step(
+        // Connection multiplexing: one connection (and one forward) per host for all terminals.
+        let user_control = cfg_text
+            .as_deref()
+            .and_then(|t| sshconf::find_user_control(t, &host));
+        let control_dir = control_dir(&sf);
+        let control_path = if user_control.is_some() {
+            None
+        } else {
+            control_dir.as_ref().map(|d| format!("{}/%C", d.display()))
+        };
+        if let Some(l) = &user_control {
+            rep.step(
             "ssh_control",
             "warning",
             &format!("your ssh config sets connection multiplexing for {host}; sesa does not override it. Make sure all sessions to the host share one connection (ControlMaster), otherwise a second terminal replaces the forward of the first"),
             Some(l),
         );
-    } else if control_dir.is_none() {
-        rep.step(
+        } else if control_dir.is_none() {
+            rep.step(
             "ssh_control",
             "warning",
             "no short private directory for the ControlPath socket was found; multiplexing is not configured, a second terminal replaces the forward of the first",
             None,
         );
-    }
-    let block = sshconf::Block {
-        host: host.clone(),
-        remote_path: format!("{}/upstream-%C.sock", a.forward_dir),
-        local_socket: ctx.paths.socket.display().to_string(),
-        control_path,
-    };
-    let own_forward = cfg_text
-        .as_deref()
-        .and_then(|t| sshconf::find_user_forward(t, &host));
-    let has_block = managed_text
-        .as_deref()
-        .is_some_and(|t| sshconf::hosts(t).contains(&host));
-    let (managed_new, cfg_new) = if own_forward.is_some() && !has_block {
-        (None, None)
-    } else {
-        let m = sshconf::upsert(managed_text.as_deref().unwrap_or(""), &block);
-        let inc = sshconf::include_line(&sf.managed, sf.default_config);
-        let cfg_new = sshconf::ensure_include(cfg_text.as_deref().unwrap_or(""), &inc);
-        (
-            (managed_text.as_deref() != Some(m.as_str())).then_some(m),
-            cfg_new,
-        )
-    };
-    if let Some(l) = &own_forward {
-        rep.step(
+        }
+        let block = sshconf::Block {
+            host: host.clone(),
+            remote_path: format!("{}/upstream-%C.sock", a.forward_dir),
+            local_socket: ctx.paths.socket.display().to_string(),
+            control_path,
+        };
+        let own_forward = cfg_text
+            .as_deref()
+            .and_then(|t| sshconf::find_user_forward(t, &host));
+        if block.control_path.is_some() {
+            control.clone_from(&control_dir);
+        }
+        if let Some(l) = &own_forward {
+            rep.step(
             "ssh_config",
             "warning",
             &format!("your ssh config already forwards the sesa socket for {host}; not adding another forward"),
             Some(l),
         );
-    }
+        }
+        if own_forward.is_some() && !has_block {
+            (None, None)
+        } else {
+            let m = sshconf::upsert(managed_text.as_deref().unwrap_or(""), &block);
+            let inc = sshconf::include_line(&sf.managed, sf.default_config);
+            let cfg_new = sshconf::ensure_include(cfg_text.as_deref().unwrap_or(""), &inc);
+            (
+                (managed_text.as_deref() != Some(m.as_str())).then_some(m),
+                cfg_new,
+            )
+        }
+    };
     if let Some(m) = &managed_new {
         let d = diff::unified(
             &sf.managed.display().to_string(),
@@ -671,6 +785,14 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
                 None,
             );
         }
+        if stdio {
+            rep.step(
+                "link",
+                "done",
+                &format!("sesad keeps `ssh {host} sesa link-stdio` running for {fwd_resolved}"),
+                None,
+            );
+        }
         rep.step(
             "pair",
             "done",
@@ -746,10 +868,9 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             None,
         );
     }
-    if let (Some(d), Some(_)) = (&control_dir, &block.control_path) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(d)?;
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    if let Some(d) = &control {
+        sesa_platform::fs::create_private_dir_all(d)?;
+        sesa_platform::fs::set_private(d)?;
     }
     if let Some(m) = &managed_new {
         write_local(&sf.managed, m, 0o600)?;
@@ -766,22 +887,78 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         }
     }
 
-    // 5. Pair through a session that has the forward.
+    // 5. Pair through the link: the forward of the pairing session, or the daemon's stdio link.
     ctx.ensure_daemon().await;
+    let mut rec = Remote {
+        name: name.clone(),
+        ssh_host: host.clone(),
+        ssh_config: c.ssh_config.clone(),
+        remote_user: user,
+        bin_dir: p.bin_dir.clone(),
+        forward_dir: a.forward_dir.clone(),
+        version: installed_version.clone(),
+        relay_id: None,
+        added_at: store.get(&name).map_or_else(Utc::now, |r| r.added_at),
+        link: stdio.then(|| "stdio".to_owned()),
+    };
+    let (link, upstream) = if stdio {
+        let o = t
+            .script(&format!(
+                "{} link-stdio --help >/dev/null 2>&1",
+                q(&format!("{}/sesa", p.bin_dir))
+            ))
+            .map_err(err)?;
+        if !o.ok() {
+            return Err(err(format!(
+                "update sesa on {host}: its version has no `sesa link-stdio`"
+            )));
+        }
+        let c = link_approver(ctx).await?;
+        match open_link(ctx, &c, &rec, &fwd_resolved).await {
+            Ok(socket) => {
+                rep.step(
+                    "link",
+                    "done",
+                    &format!("sesad holds the link to {host} ({socket})"),
+                    None,
+                );
+                (Some(c), Some(socket))
+            }
+            Err(e) => {
+                // only a link this run added: re-adding must not delete a working one
+                if store.get(&name).is_none() {
+                    let _ = c.remote_link_remove(&name).await;
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        (None, None)
+    };
     if !ctx.json {
         eprintln!(
             "Pairing: approve the relay on this desktop (GUI Approvals page, or `sesa approve`). Compare the fingerprint shown below."
         );
     }
-    let o = t
-        .script_with_forward(&pair_script(&p.bin_dir))
-        .map_err(err)?;
-    if o.code == 255 {
-        return Err(
-            err("ssh failed during the pairing session").hint("run `ssh <host>` once by hand")
-        );
-    }
-    let pr = parse_pair(&o.stdout)?;
+    let paired = match t.script_with_forward(&pair_script(&p.bin_dir, upstream.as_deref())) {
+        Ok(o) if o.code == 255 => {
+            Err(err("ssh failed during the pairing session").hint("run `ssh <host>` once by hand"))
+        }
+        Ok(o) => parse_pair(&o.stdout),
+        Err(e) => Err(err(e)),
+    };
+    let pr = match paired {
+        Ok(pr) => pr,
+        Err(e) => {
+            // no half set-up link
+            if let Some(c) = &link
+                && store.get(&name).is_none()
+            {
+                let _ = c.remote_link_remove(&name).await;
+            }
+            return Err(e);
+        }
+    };
     rep.step(
         "pair",
         "done",
@@ -850,17 +1027,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
     }
 
     // 6. Record.
-    let rec = Remote {
-        name: name.clone(),
-        ssh_host: host.clone(),
-        ssh_config: c.ssh_config.clone(),
-        remote_user: user,
-        bin_dir: p.bin_dir.clone(),
-        forward_dir: a.forward_dir.clone(),
-        version: installed_version.clone(),
-        relay_id: pr.relay_id.clone(),
-        added_at: store.get(&name).map_or_else(Utc::now, |r| r.added_at),
-    };
+    rec.relay_id.clone_from(&pr.relay_id);
     store.upsert(rec);
     store.save(&ctx.paths.state_dir).map_err(err)?;
     rep.step("record", "done", &format!("recorded {name}"), None);
@@ -869,6 +1036,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         &rep,
         &json!({
             "status": "ok", "name": name, "host": host, "remote_user": p.user,
+            "link": if stdio { "stdio" } else { "forward" },
             "version": installed_version, "relay_id": pr.relay_id, "trust": pr.trust,
             "already_paired": pr.already, "desktop": pr.desktop,
         }),
@@ -883,6 +1051,12 @@ fn finish_add(ctx: &Ctx, rep: &Report, base: &Value) -> Res<u8> {
     }
     if rep.dry {
         println!("dry run: nothing was changed");
+    } else if base["link"] == "stdio" {
+        println!(
+            "remote {} is set up. sesad on this computer holds the link; run agents on {}.",
+            base["name"].as_str().unwrap_or(""),
+            base["host"].as_str().unwrap_or("")
+        );
     } else {
         println!(
             "remote {} is set up. Open the forward with `ssh {}` (RemoteForward comes from the managed ssh config), then run agents there.",
@@ -927,6 +1101,11 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
     let daemon = relay_state(ctx).await;
     let relays = daemon.reports();
     let inst = installable();
+    let links = if store.remotes.iter().any(|r| r.link.is_some()) {
+        link_states(ctx).await
+    } else {
+        Vec::new()
+    };
     let own = sesa_core::version::current();
     let local = inst.clone().unwrap_or(own);
     let rows: Vec<Value> = store
@@ -945,6 +1124,9 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
                 "connected": rep.map(|x| x.connected),
                 "open_connections": rep.map(|x| x.open_connections),
                 "last_seen": rep.and_then(|x| x.last_seen),
+                "link": r.link,
+                "link_state": links.iter().find(|l| l.name == r.name).map(|l| &l.state),
+                "link_error": links.iter().find(|l| l.name == r.name).and_then(|l| l.last_error.as_ref()),
             })
         })
         .collect();
@@ -972,6 +1154,9 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
         "NAME", "HOST", "USER", "VERSION", "TRUST", "FORWARD"
     );
     for r in &rows {
+        if let Some(e) = r["link_error"].as_str() {
+            eprintln!("sesa: link of {}: {e}", r["name"].as_str().unwrap_or(""));
+        }
         let s = |k: &str| r[k].as_str().unwrap_or("-").to_owned();
         println!(
             "{:<16} {:<22} {:<10} {:<24} {:<9} {:<10} {}",
@@ -992,10 +1177,12 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
                 Some(false) => "unpaired".into(),
                 None => "?".into(),
             },
-            match r["connected"].as_bool() {
-                Some(true) => "live",
-                Some(false) => "down",
-                None => "?",
+            match (r["link_state"].as_str(), r["connected"].as_bool()) {
+                (Some(s), _) if s != "up" => s,
+                (_, Some(true)) => "live",
+                (Some(_), _) => "up",
+                (None, Some(false)) => "down",
+                (None, None) => "?",
             },
             r["last_seen"].as_str().unwrap_or("-")
         );
@@ -1019,6 +1206,13 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
     for r in recs {
         let t = transport(ctx, &r.ssh_host, r.ssh_config.as_deref());
         let mut v = json!({"name": r.name, "ssh_host": r.ssh_host, "local_version": inst});
+        if r.link.is_some() {
+            let l = link_states(ctx)
+                .await
+                .into_iter()
+                .find(|l| l.name == r.name);
+            v["link"] = json!(l);
+        }
         match t.script(&status_script(&r.bin_dir)) {
             Ok(o) if o.code != 255 => {
                 let st: Value = serde_json::from_str(o.stdout.trim()).unwrap_or(Value::Null);
@@ -1067,9 +1261,20 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
                 inst,
                 v["relation"].as_str().unwrap_or("?"),
                 if v["forward_live"] == true {
-                    "live"
+                    "live".to_owned()
+                } else if let Some(l) = v.get("link") {
+                    format!(
+                        "not open (link of sesad: {}{})",
+                        l["state"]
+                            .as_str()
+                            .unwrap_or("unknown, is the daemon running?"),
+                        l["last_error"]
+                            .as_str()
+                            .map(|e| format!(": {e}"))
+                            .unwrap_or_default()
+                    )
                 } else {
-                    "not open (no ssh session with the forward)"
+                    "not open (no ssh session with the forward)".to_owned()
                 },
                 if v["paired"] == true {
                     "paired"
@@ -1173,6 +1378,22 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
         }
         probe::install(&t, &p.bin_dir, &src).map_err(|e| err(format!("{n}: {e}")))?;
         let _ = t.script(probe::RESTART_RELAY);
+        if r.link.is_some() {
+            // the running `link-stdio` is the old binary: connect again
+            let fwd = r.forward_dir.replace("%r", &r.remote_user);
+            let restarted = match link_approver(ctx).await {
+                Ok(c) => open_link(ctx, &c, &r, &fwd).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = restarted {
+                rep.step(
+                    "link",
+                    "warning",
+                    &format!("{n}: the link was not restarted: {}", e.msg),
+                    None,
+                );
+            }
+        }
         let mut upd = r.clone();
         upd.version = Some(src.version.clone());
         store.upsert(upd);
@@ -1205,8 +1426,21 @@ pub async fn remove(ctx: &Ctx, a: RemoteRemoveArgs) -> Res<u8> {
     let mut rep = Report::new(ctx, c.dry_run);
     let sf = ssh_files(c.ssh_config.as_deref().or(r.ssh_config.as_deref()))?;
 
+    // The stdio link the daemon holds.
+    if r.link.is_some() {
+        if !c.dry_run {
+            match link_approver(ctx).await {
+                Ok(cl) => {
+                    let _ = cl.remote_link_remove(&r.name).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        rep.step("link", "done", "ended the link of sesad to the host", None);
+    }
+
     // Managed ssh config block. The multiplexing master (and its forward) is closed first.
-    if !c.dry_run {
+    if !c.dry_run && !cfg!(windows) {
         transport(ctx, &r.ssh_host, r.ssh_config.as_deref()).close_master();
     }
     match read_opt(&sf.managed)? {
@@ -1494,6 +1728,7 @@ mod tests {
         assert!(parse_pair(broken).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_write_keeps_mode_and_backs_up() {
         use std::os::unix::fs::PermissionsExt;

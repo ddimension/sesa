@@ -32,5 +32,6 @@ fi
 # Size bounds used by scripts/clean.sh (cargo sweep --maxsize).
 export SESA_TARGET_MAX_SIZE="${SESA_TARGET_MAX_SIZE:-30G}"
 export SESA_GUI_TARGET_MAX_SIZE="${SESA_GUI_TARGET_MAX_SIZE:-15G}"
+export SESA_WIN_TARGET_MAX_SIZE="${SESA_WIN_TARGET_MAX_SIZE:-15G}" # Windows cross-check (scripts/check-windows.sh)
 
 mkdir -p "$CARGO_TARGET_DIR" "$SCCACHE_DIR" "$SESA_PNPM_STORE"

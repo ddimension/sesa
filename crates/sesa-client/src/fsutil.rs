@@ -1,14 +1,30 @@
 //! Small file helpers.
 
+/// Why the secret file `path` (token, key) must not be used: `None` if only the current user
+/// can access it (Unix: no group/other bits; Windows: owner-only DACL).
+#[cfg(windows)]
+pub(crate) fn private_file_problem(path: &std::path::Path) -> Option<String> {
+    match sesa_platform::fs::check_private(path) {
+        Ok(()) => None,
+        Err(e) => Some(e.to_string()),
+    }
+}
+
 /// Atomically writes `data` to `path` with mode 0600 (tmp file in the same directory + rename).
+/// Windows: with an owner-only DACL.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
         && !dir.exists()
     {
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(dir)?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        #[cfg(windows)]
+        sesa_platform::fs::create_private_dir_all(dir)?;
     }
     let name = path
         .file_name()
@@ -16,11 +32,7 @@ pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()>
     let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = sesa_platform::fs::create_private_file(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -34,7 +46,7 @@ pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()>
 /// The path a write should go to: a symlink is followed (also a dangling one), so the link
 /// itself stays in place instead of being replaced by a regular file.
 fn resolve_link(path: &std::path::Path) -> std::path::PathBuf {
-    if let Ok(c) = std::fs::canonicalize(path) {
+    if let Ok(c) = sesa_platform::fs::canonicalize(path) {
         return c;
     }
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
@@ -48,6 +60,7 @@ fn resolve_link(path: &std::path::Path) -> std::path::PathBuf {
 /// Like [`write_private`], but an existing file keeps its permission bits (a new file gets
 /// 0600). For files the user may have loosened on purpose, e.g. `config.toml`. A symlink at
 /// `path` is written through (the link is kept).
+#[cfg(unix)]
 pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let path = resolve_link(path);
@@ -59,6 +72,12 @@ pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<(
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m))?;
     }
     Ok(())
+}
+
+/// Windows has no mode bits to keep: the new file is private like [`write_private`].
+#[cfg(windows)]
+pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    write_private(&resolve_link(path), data)
 }
 
 /// Longest link chain [`resolve_fully`] follows.
@@ -80,7 +99,7 @@ fn resolve_fully(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> 
     let mut out = std::path::PathBuf::new();
     let mut hops = 0;
     while let Some(c) = todo.pop() {
-        if c == "/" {
+        if cfg!(unix) && c == "/" {
             out = std::path::PathBuf::from("/");
         } else if c == "." {
         } else if c == ".." {
@@ -169,11 +188,13 @@ pub fn write_shared_within(
 /// through.
 pub fn write_shared(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let path = resolve_link(path);
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
+    #[cfg(unix)]
     let mode = std::fs::metadata(&path)
         .ok()
         .map(|m| m.permissions().mode() & 0o7777);
@@ -183,12 +204,13 @@ pub fn write_shared(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
     let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o666)
-            .open(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o666);
+        let mut f = options.open(&tmp)?;
         f.write_all(data)?;
+        #[cfg(unix)]
         if let Some(m) = mode {
             f.set_permissions(std::fs::Permissions::from_mode(m))?;
         }
@@ -201,7 +223,8 @@ pub fn write_shared(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
     res
 }
 
-#[cfg(test)]
+// Unix only: symlinks and mode bits.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -264,7 +287,7 @@ mod tests {
     #[test]
     fn link_chains_dir_symlinks_and_relative_roots_are_resolved() {
         let t = tempfile::tempdir().unwrap();
-        let t = std::fs::canonicalize(t.path()).unwrap();
+        let t = sesa_platform::fs::canonicalize(t.path()).unwrap();
         let root = t.join("proj");
         let outside = t.join("outside");
         std::fs::create_dir_all(root.join("sub")).unwrap();
@@ -305,7 +328,7 @@ mod tests {
     fn relative_dangling_link_with_root_dot_is_followed() {
         // the only test that changes the working directory of this test binary
         let t = tempfile::tempdir().unwrap();
-        let t = std::fs::canonicalize(t.path()).unwrap();
+        let t = sesa_platform::fs::canonicalize(t.path()).unwrap();
         std::os::unix::fs::symlink("AGENTS.md", t.join("CLAUDE.md")).unwrap();
         let old = std::env::current_dir().unwrap();
         std::env::set_current_dir(&t).unwrap();

@@ -9,7 +9,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use tokio::net::{TcpListener, UnixStream};
+use sesa_ipc::transport::LocalStream;
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 /// A running bridge; dropping it (or `close`) stops the listener and ends all open connections.
@@ -27,7 +28,7 @@ impl Bridge {
         Ok(Bridge { addr, task })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -63,7 +64,7 @@ async fn accept_loop(listener: TcpListener, upstream: PathBuf) {
                 }
                 let up = upstream.clone();
                 conns.spawn(async move {
-                    let Ok(mut unix) = UnixStream::connect(&up).await else { return };
+                    let Ok(mut unix) = LocalStream::connect(&up).await else { return };
                     let mut tcp = tcp;
                     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut unix).await;
                 });
@@ -73,7 +74,8 @@ async fn accept_loop(listener: TcpListener, upstream: PathBuf) {
     }
 }
 
-#[cfg(test)]
+// Unix only: the upstream stand-in is a Unix socket.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -796,10 +796,12 @@ impl Inner {
             return err(ErrorCode::Unauthorized, "agent no longer registered");
         };
         let now = self.clock.now();
-        let in_project = agent
-            .project
-            .as_ref()
-            .is_none_or(|p| caller.cwd.as_ref().is_some_and(|c| c.starts_with(p)));
+        let in_project = agent.project.as_ref().is_none_or(|p| {
+            caller
+                .cwd
+                .as_ref()
+                .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
+        });
         // A first contact with an ssh host is never covered by a grant (ADR 0038, X2).
         let first_contact = self.ssh.first_contact_pending(agent_id, Some(&a.command));
         if !first_contact

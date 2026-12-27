@@ -7,6 +7,7 @@ pub mod core;
 pub mod hints;
 pub mod hubs;
 pub mod logic;
+pub mod os;
 pub mod pages;
 pub mod remotes;
 pub mod source;
@@ -35,6 +36,9 @@ pub fn parse_args(args: &[String]) -> Result<bool, (String, u8)> {
                 ));
             }
             "--background" => background = true,
+            // Restart of the GUI on Windows (`hints::restart_command`): handled in `main`.
+            #[cfg(windows)]
+            w if w.starts_with("--wait-pid=") => {}
             other => return Err((format!("sesa-gui: unknown option `{other}`"), 2)),
         }
     }

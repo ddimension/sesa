@@ -41,3 +41,6 @@ bitwarden-generators.workspace = true
 tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
 tempfile = "3.27.0"
 regex = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+sesa-platform = { path = "../sesa-platform" }

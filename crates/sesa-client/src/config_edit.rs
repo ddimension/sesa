@@ -812,29 +812,30 @@ fn check_id(id: &str) -> Res<()> {
     }
 }
 
-/// Asks a running daemon to reload its configuration (SIGHUP). The pid comes from the peer
-/// credentials of a pairing-role connection, which needs no credentials. Returns a
+/// Asks a running daemon to reload its configuration (`ReloadConfig`, or `SIGHUP` for an
+/// older daemon). It connects with the pairing role, which needs no credentials. Returns a
 /// human-readable note.
 pub async fn reload_daemon(socket: &Path) -> String {
     use crate::Client;
+    use crate::client::Reload;
     use sesa_ipc::proto::ClientKind;
-    match Client::connect_pairing(socket, "sesa-config-reload", ClientKind::Cli).await {
-        Ok(c) => match c.reload_daemon() {
-            Ok(()) => format!(
-                "sent SIGHUP to sesad (pid {}); it reloads the configuration",
-                c.daemon_pid().unwrap_or(0)
-            ),
-            Err(e) => {
-                format!("could not signal sesad: {e}; reload it manually (`pkill -HUP sesad`)")
-            }
-        },
-        Err(_) => "sesad is not running; the change applies when it starts".into(),
+    let Ok(c) = Client::connect_pairing(socket, "sesa-config-reload", ClientKind::Cli).await else {
+        return "sesad is not running; the change applies when it starts".into();
+    };
+    let pid = c.daemon_pid().unwrap_or(0);
+    match c.reload_daemon().await {
+        Ok(Reload::Done) => format!("sesad (pid {pid}) reloaded the configuration"),
+        Ok(Reload::Signalled) => {
+            format!("sent SIGHUP to sesad (pid {pid}); it reloads the configuration")
+        }
+        Err(e) => format!("sesad did not reload the configuration: {e}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     const SAMPLE: &str = "# my vaults\n[[instance]]\nid = \"home\" # main\nurl = \"https://vw.example\"\n\n[policy]\n# be strict\nallow_unlimited = false\n";
@@ -922,6 +923,8 @@ mod tests {
         assert!(cf.config().unwrap().hub_desktop());
     }
 
+    // Unix only: mode bits.
+    #[cfg(unix)]
     #[test]
     fn preserves_comments_and_mode() {
         let (_d, mut c) = file(SAMPLE);
@@ -999,8 +1002,12 @@ mod tests {
         c.save().unwrap();
         assert!(d.path().join("new/config.toml").exists());
         // a new file is private
-        let mode = std::fs::metadata(&c.path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        sesa_platform::fs::check_private(&c.path).unwrap();
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&c.path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     // ---- generic settings editor ----
@@ -1221,7 +1228,14 @@ mod tests {
         let sch = schema::schema();
         for spec in &sch.settings {
             let (_d, mut c) = file(BASE);
-            let example = schema::example_value(spec);
+            let mut example = schema::example_value(spec);
+            // the examples of path settings are Unix paths, which are not absolute on Windows
+            if cfg!(windows)
+                && matches!(spec.kind, SettingKind::Path)
+                && let Some(p) = example.as_str()
+            {
+                example = json!(format!("C:{p}"));
+            }
             // enabling the model review needs a model (validated together)
             let needs_model = spec.key == "review.llm.enabled";
             let mut changes = vec![set(&spec.key, example.clone())];

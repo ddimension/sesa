@@ -8,11 +8,11 @@ Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `S
 
 - `sccache` -> `RUSTC_WRAPPER=sccache`, `SCCACHE_CACHE_SIZE` (default `10G`).
 - `mold` -> `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"` (host target only; opt out with `SESA_NO_MOLD=1`; an already set variable is kept).
-- `SESA_TARGET_MAX_SIZE` (default `30G`), `SESA_GUI_TARGET_MAX_SIZE` (default `15G`): size bounds for `scripts/clean.sh`.
+- `SESA_TARGET_MAX_SIZE` (default `30G`), `SESA_GUI_TARGET_MAX_SIZE` (default `15G`), `SESA_WIN_TARGET_MAX_SIZE` (default `15G`, `cache/target-win`): size bounds for `scripts/clean.sh`.
 
 ## Build tools (`scripts/tools.sh [--check] [--force]`)
 
-Idempotent installer with pinned versions into `$SESA_RELEASE_ROOT/cache/tools` (nothing in `~/.cargo`, `~/bin` or system-wide). `--check` only reports installed vs. pinned versions (exit 1 if something is missing), `--force` reinstalls. Binary downloads are verified against SHA-256 (the release's `.sha256` file for sccache and nextest; mold publishes none, so the digest from the GitHub release metadata is pinned in the script). Linux x86_64 only.
+Idempotent installer with pinned versions into `$SESA_RELEASE_ROOT/cache/tools` (nothing in `~/.cargo`, `~/bin` or system-wide). `--check` only reports installed vs. pinned versions (exit 1 if something is missing), `--force` reinstalls. Binary downloads are verified against SHA-256 (the release's `.sha256` file for sccache and nextest; mold publishes none, so the digest from the GitHub release metadata is pinned in the script; zig's digest is pinned from `https://ziglang.org/download/index.json`; cargo-zigbuild uses the release's `.sha256` file). Linux x86_64 only.
 
 | Tool | Version | Purpose |
 |---|---|---|
@@ -20,6 +20,23 @@ Idempotent installer with pinned versions into `$SESA_RELEASE_ROOT/cache/tools` 
 | `mold` | 3.0.0 | fast linker (`ld.mold` symlink for `gcc -fuse-ld=mold`) |
 | `cargo-nextest` | 0.9.152 | parallel test runner |
 | `cargo-sweep` | 0.8.0 | age/size based cleanup of the target directories (built from crates.io, `cargo install --locked --root`) |
+| `zig` | 0.17.1 | C compiler, linker and resource compiler for the Windows cross-check (the whole tree in `cache/tools`, `bin/zig` links to it) |
+| `cargo-zigbuild` | 0.25.1 | runs `cargo check/clippy/test` with zig as the C toolchain for the target |
+
+## Windows cross-check (`scripts/check-windows.sh`)
+
+Verifies Windows code from Linux without a Windows machine, with the target `x86_64-pc-windows-gnu`. It is a development aid only: the Windows release is built in CI on `windows-latest` with MSVC, so it does not replace a test there or on Windows 11.
+
+Once: `rustup target add x86_64-pc-windows-gnu` and `scripts/tools.sh`; `--test` also needs `wine` (tried with wine 10).
+
+| Call | Effect |
+|---|---|
+| `scripts/check-windows.sh` | `cargo check --workspace --all-targets --keep-going` |
+| `scripts/check-windows.sh --clippy` | clippy with `-D warnings` for the target |
+| `scripts/check-windows.sh --test [filter]` | builds the test binaries and runs them under wine (private prefix `cache/wine`, or `$SESA_WINEPREFIX` for parallel runs) |
+| `scripts/check-windows.sh --gui [--clippy]` | the same for `crates/sesa-gui` (no GTK and no container needed) |
+
+Arguments after `--` go to cargo (`-- -p sesa-core` narrows the run). Output lives in `cache/target-win`, zig's caches in `cache/zig` (`scripts/clean.sh` bounds the first to `SESA_WIN_TARGET_MAX_SIZE` and drops the second above 5 GiB). `--gui` substitutes placeholders for a missing `ui/dist` and a missing `icons/icon.ico` (via `TAURI_CONFIG`) and compiles resources with `zig rc`. Wine is not Windows: named pipes, ACLs, ConPTY and WebView2 behaviour still need a real Windows run.
 
 Design decisions:
 
@@ -129,6 +146,7 @@ sesad --version | -h | --help
 - Auto-lock (Linux, `[lock]` in `config.toml`): `on_screen_lock = true` (logind `Lock`/`LockedHint`, GNOME/freedesktop/KDE screen saver `ActiveChanged(true)`), `on_sleep = true` (`PrepareForSleep(true)`), `idle_lock_secs = 0` (`0` = off; lock after that many seconds without an access). The daemon locks all accounts (backends zeroize their keys), audits `locked` with the cause and pushes `lock_state_changed`. Grants stay valid; unlock again with `sesa login`. Without D-Bus (headless, no session bus) the daemon logs one warning and continues without screen-lock/sleep locking; the idle lock still works. Changes apply on `SIGHUP`.
 - Agent keys: `sesa pair` stores Ed25519 agent keys in `$XDG_CONFIG_HOME/sesa/agents/<name>.key` (directory 0700, files 0600; back up or delete like any private key; deleting the file makes the agent unusable until re-paired, `sesa agents remove` revokes it server side).
 - Signals: `SIGTERM`/`SIGINT` lock all accounts, remove the socket and exit; `SIGHUP` reloads `config.toml`.
+- Reload and stop without signals: the IPC requests `reload_config` and `shutdown` do the same on every platform and answer with the result (an invalid file is reported to the caller). They are taken from processes of the daemon's user on this machine only (not through a relay or a remote approver, not from a container). Clients use them first and fall back to the signals for an older daemon.
 
 State directory (mode 0700):
 
@@ -197,7 +215,7 @@ GUI on demand: when an approval request becomes pending (access, pairing, multi,
 
 Version check: the daemon reports its build version (`0.0.1`, or `0.0.1+<git id>` when built with `scripts/build.sh`, which sets `SESA_BUILD_ID`) in the handshake. Clients compare it with their own; `sesa` prints `sesa: warning: sesad X is running, installed is Y - restart it with `sesa daemon restart``, `sesa mcp` logs the same to stderr only (never to the agent), the GUI shows the banner. `SESA_TEST_VERSION` overrides the reported/own version for tests only.
 
-Restarting (`sesa daemon restart`) sends `SIGTERM` (graceful: all accounts are locked, the socket is removed), waits up to 10 s, then spawns the installed `sesad`. Accounts must be unlocked again afterwards.
+Restarting (`sesa daemon restart`) sends the `shutdown` request, or `SIGTERM` to an older daemon (graceful: all accounts are locked, the socket is removed), waits up to 10 s, then spawns the installed `sesad`. Accounts must be unlocked again afterwards.
 
 ### Diagnosis (`sesa doctor`, U1)
 
@@ -215,6 +233,43 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad
 The unit needs `sesad` in `~/bin` (see `scripts/install.sh`). systemd is optional since P2.8: with the unit running, the socket answers and clients never autostart a second daemon (set `autostart_daemon = false` if you want a failing unit to be visible instead of being replaced by an autostarted one). A daemon started by the unit has no display, so the GUI on demand does not apply to it.
 
 **No `PrivateTmp`/`ProtectSystem`/`ProtectHome`/`ReadWritePaths` in the user unit (since 0.2.7):** a user instance implements them with a private user namespace, and sesad then cannot read `/proc/<pid>/fd/*` and `/proc/<pid>/exe` of its clients (permission denied). The CLI presence check then failed with "a presence check needs stdin and stdout on the terminal" and the GUI trust check classified `sesa-gui` as a CLI. The unit keeps `NoNewPrivileges=yes` and `LimitCORE=0` (neither creates a namespace); sesad's own hardening (no core dumps, non-dumpable, `mlock`) still applies. The same holds for `sesad-hub.user.service`. If sesad does see a refused `/proc/<pid>` entry (EACCES/EPERM) it now says so: "sesad cannot inspect the calling process (/proc/<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)" (also in the log). The system unit `sesad-hub.service` uses a mount namespace only; `/proc` stays visible and the presence check works for local clients of the same user.
+
+### sesad on Windows ([ADR 0040](adr/0040-windows-11-support.md))
+
+`sesad.exe` runs as a process of the logged-on user, not as a service. The options are the same as above, plus:
+
+- `--install-autostart` / `--remove-autostart`: register or remove the scheduled task `\sesa\sesad-<user SID>` for the current user (no administrator rights): at logon, with the user's own token (not elevated), hidden, restarted three times at one minute intervals after a failure, no time limit. It starts `sesad.exe --foreground --no-console` from the path of the program that registered it, so run it again after moving the installation. It uses `schtasks.exe` from the system directory. `sesa daemon install|uninstall` calls these options; an installer runs them as the installing user.
+- `--no-console`: leave the console and write the log to `<state dir>\sesad.log` (rotated at 10 MiB). Used by the logon task.
+
+Endpoints are named pipes derived from the socket paths; `sesa status`, `ssh-agent env` and the Vault API report the pipe name (`\\.\pipe\sesa-...`), which `ssh` accepts as `IdentityAgent`. The `vault` CLI cannot use a named pipe: enable the loopback TCP listener, or use `sesa run --vault`.
+
+Differences to Linux:
+
+- Reload and stop: `sesa daemon restart` and the GUI use the IPC requests; Ctrl+C, closing the console, logoff and system shutdown lock all accounts and end the daemon.
+- Auto-lock: screen lock and logoff (session notifications) and suspend (power notifications) lock as `[lock]` says.
+- GUI on demand: `sesa-gui.exe` next to `sesad.exe`, when the daemon runs in an interactive session.
+- CLI approver (`sesa approve`): needs a console with console standard input and output in the daemon's session or the active console session, and a sesad without a console of its own (logon task, autostart). With `sesad` started in a terminal only that terminal counts. An approver run as administrator cannot be inspected.
+- Quick unlock: `method = "pin"` or `"hello"` (Windows Hello, verified by the daemon; needs Hello set up under Settings > Accounts > Sign-in options; not available in Remote Desktop sessions). polkit and fingerprint (`fprint`) are refused; a fingerprint reader works through Hello. A prompt that was not asked for from the GUI may open behind other windows (it flashes in the taskbar).
+- Containers are not detected (callers in WSL or Docker Desktop do not reach the pipes).
+- Not available (run the hub or relay on Linux): `--hub`, `--relay`, `[hub]` (ignored with an error in the log), hub tunnels and the approver socket; a Windows desktop attaches to Linux hubs and sets up `sesa remote` hosts over `sesa link-stdio`.
+
+### Install, upgrade and remove on Windows
+
+The MSI `sesa_X.Y.Z_x64.msi` of a release ([build](release.md#windows-msi)) is a per-machine, unsigned package (SmartScreen and UAC warn). Silent use: `msiexec /i sesa_X.Y.Z_x64.msi /qn /l*v install.log`, `msiexec /x sesa_X.Y.Z_x64.msi /qn`.
+
+| What | Where |
+|---|---|
+| Programs: `sesa-gui.exe`, `sesad.exe`, `sesa.exe`, `sesa-askpass.exe`, `git-credential-sesa.exe`, `docker-credential-sesa.exe`, `LICENSE.txt` | `%ProgramFiles%\sesa` (fixed: not selectable, users cannot write to it) |
+| Static Linux `sesa`, `sesad`, `SHA256SUMS` for `sesa remote add` | `%ProgramFiles%\sesa\remote\linux-x86_64-musl` |
+| `PATH` | the program folder, system-wide (open a new terminal) |
+| Start menu | `sesa` (AppUserModelID `org.sesa.gui`, needed for toasts); the installer also puts a shortcut on the desktop |
+| Logon task of `sesad` | `\sesa\sesad-<user SID>` in Task Scheduler, for the user who runs the installer |
+| Configuration | `%APPDATA%\sesa` |
+| State, database, log (`sesad.log`), temporary secret files (`tmp`) | `%LOCALAPPDATA%\sesa` |
+
+- **Autostart.** The installer runs `sesad.exe --install-autostart` as the installing user (never as SYSTEM: an installation by a deployment service registers no task). Other users of the machine, or a user whose task is missing, run `sesa daemon install` once. The GUI's own autostart is the switch in its settings.
+- **Upgrade.** Run the newer MSI. It ends all running sesa programs of all users (accounts lock, MCP servers of running agents stop), replaces the files and registers the logon task again. `sesad` starts again with the next client or logon; restart agent sessions that used the MCP server. Downgrades are refused.
+- **Uninstall** (Settings > Apps). It ends the running programs and removes the files, the `PATH` entry, the shortcuts and, for the user who uninstalls, the logon task and the GUI's `Run` entry. Other users remove theirs before (`sesa daemon uninstall`). Configuration and state stay; delete `%APPDATA%\sesa` and `%LOCALAPPDATA%\sesa` to remove them.
 
 ## ssh-agent (P2.10)
 
@@ -264,7 +319,7 @@ url_to_agent = false    # default false: the URL goes only to the approver
 
 ## Quick unlock, device login, keyring (P2.9)
 
-- **Quick unlock** (`[quick_unlock]` in `config.toml`, `sesa quick-unlock enable|disable|status`, GUI Settings): `enabled`, `method = pin|polkit|fprint`, `lifetime_secs` (default 86400, counted from the last full unlock), `max_pin_attempts` (default 5). Runtime changes are stored in `<state dir>/quick-unlock.json` (0600; settings only, never keys) and layered over the config. PIN: 4 to 64 characters, Argon2id (m = 64 MiB, t = 3, p = 1, 16-byte random salt), key seals the user key with XChaCha20-Poly1305 (AAD = account id); a derivation takes about 0.2 s. Keys live in mlock'ed memory and are zeroized on drop. A new PIN is needed after a wipe or daemon restart (status: `needs a PIN`, set while unlocked).
+- **Quick unlock** (`[quick_unlock]` in `config.toml`, `sesa quick-unlock enable|disable|status`, GUI Settings): `enabled`, `method = pin|polkit|fprint|hello` (`hello`: Windows only), `lifetime_secs` (default 86400, counted from the last full unlock), `max_pin_attempts` (default 5). Runtime changes are stored in `<state dir>/quick-unlock.json` (0600; settings only, never keys) and layered over the config. PIN: 4 to 64 characters, Argon2id (m = 64 MiB, t = 3, p = 1, 16-byte random salt), key seals the user key with XChaCha20-Poly1305 (AAD = account id); a derivation takes about 0.2 s. Keys live in mlock'ed memory and are zeroized on drop. A new PIN is needed after a wipe or daemon restart (status: `needs a PIN`, set while unlocked).
 - **polkit:** `pkcheck --action-id org.sesa.quick-unlock --process <pid>,<start-time>,<uid> --allow-user-interaction`. The subject is the calling process (the CLI or GUI behind the local connection, from `SO_PEERCRED`; start time from `/proc/<pid>/stat` field 22, refused if unreadable), not the daemon: as a systemd user service (`systemctl --user enable --now sesad.service`, linger) the daemon is in no active logind session and polkit would refuse at once (`allow_inactive = no`). Only a request without a local peer falls back to the daemon pid; remote approvers never reach polkit. A password prompt needs an authentication agent for the caller's session: on a desktop terminal the desktop agent answers; over ssh or without a desktop session the CLI starts `pkttyagent --process <own pid> --fallback --notify-fd 1` (package `polkitd`/`pkexec`; waits up to 5 s for it, stops it afterwards; override `SESA_PKTTYAGENT`) and the prompt appears in the terminal. Without any agent the error says so (`polkit could not ask for your password ...`) and the CLI does not retry; use the master password (`sesa login <account>`, `--method password`). A missing policy reads `the polkit policy org.sesa.quick-unlock is not installed`. Ship-only policy file: `assets/polkit/org.sesa.quick-unlock.policy`; the `sesa` Debian package installs it; otherwise install it yourself with `sudo install -m 0644 assets/polkit/org.sesa.quick-unlock.policy /usr/share/polkit-1/actions/` (sesa never does). **fprint:** `fprintd-verify` (fingerprints must be enrolled). Overrides: `SESA_PKCHECK`, `SESA_FPRINTD_VERIFY` (binary names/paths). The shipped policy asks for the user's own password (`auth_self`) in active, inactive and remote (ssh) sessions alike.
 - **Login with device:** `unlock = ["password", "device"]` per account, `device_login_timeout_secs` (default 300) globally.
 - **Keyring:** the remember token is stored in the Secret Service (service `sesa`, key `remember-token:<instance>:<account>`). Without a keyring (headless) it falls back to `devices/<account>.json` with a log warning; an existing file token is migrated and the file copy removed after a successful write. `SESA_KEYRING=off` forces the file (used by the e2e script).
@@ -272,7 +327,7 @@ url_to_agent = false    # default false: the URL goes only to the approver
 
 ## Approver presence, headless servers and test mode (S1a)
 
-The CLI approver (`sesa decide`, `approve`, `grants`, `agents`, `login`, `status`, ...) needs a presence check on a terminal, the sesa GUI does not ([ADR 0023](adr/0023-approver-presence.md)). Settings in `[approver]` (see `docs/examples/config.toml`): `cli` (default true), `cli_presence` (`required` default, `off` = test mode), `cli_session` (default `10m`, `1m`..`8h`), `cli_session_idle` (default `5m`), `methods` (default `pin, password, polkit, fprint`), `gui_path` (default `sesa-gui` next to `sesad`), `gui_allow_ld_env`.
+The CLI approver (`sesa decide`, `approve`, `grants`, `agents`, `login`, `status`, ...) needs a presence check on a terminal, the sesa GUI does not ([ADR 0023](adr/0023-approver-presence.md)). Settings in `[approver]` (see `docs/examples/config.toml`): `cli` (default true), `cli_presence` (`required` default, `off` = test mode), `cli_session` (default `10m`, `1m`..`8h`), `cli_session_idle` (default `5m`), `methods` (default `pin, password, polkit, fprint`), `gui_path` (default `sesa-gui` next to `sesad`), `gui_allow_ld_env`, `hello_confirm` (Windows only: a Windows Hello check by `sesad` before every allowing decision, for the GUI and the CLI approver alike; if Hello stops working, edit `config.toml` and restart with `sesad --accept-config`; [ADR 0040](adr/0040-windows-11-support.md) point 12).
 
 - **Pitfall (GUI treated as CLI approver):** the daemon trusts the GUI only if `sesa-gui` lies in the same directory as the running `sesad` (`gui_path` default). If `sesad` is started through a symlink whose target directory has no `sesa-gui` (e.g. `~/bin/sesad` -> `~/.local/bin/sesad`), the GUI counts as a CLI approver and approvals fail with `PresenceRequired`. Fix: start `/usr/bin/sesad` (Debian package, next to `/usr/bin/sesa-gui`) or set `[approver] gui_path`.
 - **Desktop:** use the GUI; the CLI asks for the PIN or the master password once per terminal and period. `cli = false` makes the GUI the only approver.

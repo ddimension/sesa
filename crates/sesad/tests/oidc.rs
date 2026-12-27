@@ -2,6 +2,8 @@
 //! test time with generated keys (RS256 and ES256), workload pairing, claim-bound grants, the
 //! Vault API jwt login, the relay path, always-confirm and the guarded configuration.
 //! Mock backend, dummy data only.
+// Some tests are Unix only (relay side, shell scripts, file modes).
+#![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
 mod common;
 
@@ -23,10 +25,12 @@ use sesa_core::model::{AuditKind, Bindings, RelayInfo, RelayTrust};
 use sesa_core::oidc::ClaimConstraint;
 use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::*;
+use sesa_ipc::transport::LocalStream;
 use sesad::accounts::MockFactory;
+#[cfg(unix)]
 use sesad::relay::{Relay, RelayOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, UnixStream};
+use tokio::net::TcpListener;
 
 const PW: &str = "dummy-oidc-pass-1";
 const AUD: &str = "sesa-test";
@@ -754,7 +758,7 @@ async fn adding_an_issuer_is_a_guarded_config_change() {
 
 // ----------------------------------------------------------------------------- vault api
 
-struct Http(UnixStream);
+struct Http(LocalStream);
 
 impl Http {
     async fn req(
@@ -807,7 +811,7 @@ impl Http {
 
 async fn unix(path: &std::path::Path) -> Http {
     for _ in 0..100 {
-        if let Ok(s) = UnixStream::connect(path).await {
+        if let Ok(s) = LocalStream::connect(path).await {
             return Http(s);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -898,6 +902,7 @@ async fn vault_jwt_login_returns_a_token_bound_to_the_workload() {
 
 // ----------------------------------------------------------------------------------- relay
 
+#[cfg(unix)]
 /// A relay paired with the desktop as `shared` (a runner host). `configure` adjusts the options
 /// before it starts.
 async fn shared_relay(
@@ -980,6 +985,7 @@ async fn shared_relay(
     (relay, agent_id)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
     let stub = Stub::start().await;
@@ -1022,6 +1028,7 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
 
 // ------------------------------------------------------------------- jobs sockets (ADR 0030)
 
+#[cfg(unix)]
 #[tokio::test]
 async fn jobs_sockets_serve_oidc_job_tokens_only() {
     use std::os::unix::fs::PermissionsExt;
@@ -1128,7 +1135,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
     };
     for (listener, want_refused) in [(Some("jobs"), true), (None, false)] {
         rh.route.as_mut().unwrap().listener = listener.map(str::to_owned);
-        let s = UnixStream::connect(h.daemon.socket_path()).await.unwrap();
+        let s = LocalStream::connect(h.daemon.socket_path()).await.unwrap();
         let (mut rd, mut wr) = s.into_split();
         write_frame(
             &mut wr,
@@ -1186,6 +1193,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn jobs_socket_needs_its_own_directory() {
     let dir = tempfile::tempdir().unwrap();

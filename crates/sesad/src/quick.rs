@@ -90,17 +90,13 @@ pub struct LockedKey {
 impl LockedKey {
     fn zeroed() -> Self {
         let bytes = Box::new([0u8; 32]);
-        // SAFETY: the pointer/len describe the live heap allocation owned by `bytes`.
-        let rc = unsafe { libc::mlock(bytes.as_ptr().cast(), bytes.len()) };
-        if rc != 0 {
-            tracing::debug!(
-                "mlock of a quick-unlock key failed: {}",
-                std::io::Error::last_os_error()
-            );
+        let res = sesa_platform::mem::lock(&bytes[..]);
+        if let Err(e) = &res {
+            tracing::debug!("locking the memory of a quick-unlock key failed: {e}");
         }
         Self {
             bytes,
-            locked: rc == 0,
+            locked: res.is_ok(),
         }
     }
 
@@ -115,8 +111,7 @@ impl Drop for LockedKey {
     fn drop(&mut self) {
         self.bytes.zeroize();
         if self.locked {
-            // SAFETY: same allocation as in `zeroed`.
-            unsafe { libc::munlock(self.bytes.as_ptr().cast(), self.bytes.len()) };
+            sesa_platform::mem::unlock(&self.bytes[..]);
         }
     }
 }
@@ -183,6 +178,7 @@ pub trait QuickAuth: Send + Sync {
 }
 
 /// Start time (stat field 22) of a process from the text of its `/proc/<pid>/stat`.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
     sesa_ipc::peer::parse_stat(stat)
         .ok()
@@ -192,6 +188,7 @@ pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
 /// The `--process` argument of `pkcheck`: `pid,start-time,uid` (race-free against pid reuse).
 /// `read_stat` returns the content of `/proc/<pid>/stat`. `None` if the start time cannot be
 /// read: the caller refuses then instead of falling back to the bare pid.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn polkit_subject(
     peer: PeerRef,
     read_stat: impl Fn(u32) -> Option<String>,
@@ -204,6 +201,7 @@ pub(crate) fn polkit_subject(
 }
 
 /// Maps the outcome of `pkcheck` (exit code and its output) to a result.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFail> {
     const NO_AGENT: &str = "polkit could not ask for your password (no authentication agent for \
         this session); run the command on a desktop terminal, install pkttyagent (polkitd / \
@@ -240,7 +238,35 @@ pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFai
     }
 }
 
+/// Result of a Windows Hello verification (`UserConsentVerificationResult`), by its number so
+/// that the mapping is testable on every platform.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn map_hello_result(code: i32) -> Result<(), AuthFail> {
+    match code {
+        0 => Ok(()), // Verified
+        1 => Err(AuthFail::Unavailable(
+            "no Windows Hello device found".into(),
+        )),
+        2 => Err(AuthFail::Unavailable(
+            "Windows Hello is not set up for this user (Settings > Accounts > Sign-in options)"
+                .into(),
+        )),
+        3 => Err(AuthFail::Unavailable(
+            "Windows Hello is disabled by policy".into(),
+        )),
+        4 => Err(AuthFail::Unavailable(
+            "the Windows Hello device is busy; try again".into(),
+        )),
+        5 => Err(AuthFail::Denied("too many failed attempts".into())),
+        6 => Err(AuthFail::Denied("authentication dismissed".into())),
+        c => Err(AuthFail::Unavailable(format!(
+            "Windows Hello failed (result {c})"
+        ))),
+    }
+}
+
 /// First output line without control characters, at most 200 characters (for messages).
+#[cfg_attr(windows, allow(dead_code))]
 fn first_line(s: &str) -> String {
     s.lines()
         .find(|l| !l.trim().is_empty())
@@ -253,13 +279,18 @@ fn first_line(s: &str) -> String {
 
 /// `pkcheck` (polkit) and `fprintd-verify` (fprintd). Programs can be overridden with
 /// `SESA_PKCHECK` / `SESA_FPRINTD_VERIFY` (tests, unusual installs).
+///
+/// Windows has Windows Hello instead, asked by the daemon itself (`quick_hello`); polkit and
+/// fprintd are refused there, so that no program of that name in `PATH` can stand in for them.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemAuth;
 
+#[cfg_attr(windows, allow(dead_code))]
 fn program(env: &str, default: &str) -> String {
     std::env::var(env).unwrap_or_else(|_| default.to_owned())
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn in_path(prog: &str) -> bool {
     if prog.contains('/') {
         return Path::new(prog).exists();
@@ -271,8 +302,16 @@ fn in_path(prog: &str) -> bool {
 #[async_trait]
 impl QuickAuth for SystemAuth {
     fn check_available(&self, method: QuickMethod) -> Result<(), String> {
+        #[cfg(windows)]
+        return match method {
+            QuickMethod::Pin => Ok(()),
+            QuickMethod::Hello => crate::quick_hello::check_available(),
+            m => Err(not_on_windows(m)),
+        };
+        #[cfg(not(windows))]
         match method {
             QuickMethod::Pin => Ok(()),
+            QuickMethod::Hello => Err(HELLO_ELSEWHERE.into()),
             QuickMethod::Polkit => {
                 let p = program("SESA_PKCHECK", "pkcheck");
                 if in_path(&p) {
@@ -295,63 +334,92 @@ impl QuickAuth for SystemAuth {
     async fn authenticate(
         &self,
         method: QuickMethod,
-        _account: &AccountId,
+        account: &AccountId,
         peer: Option<PeerRef>,
     ) -> Result<(), AuthFail> {
-        let mut cmd = match method {
-            QuickMethod::Pin => return Err(AuthFail::Unavailable("not a keyless method".into())),
-            QuickMethod::Polkit => {
-                // The subject is the requesting client; the daemon itself only if there is no
-                // local peer (it is in no logind session as a systemd user service).
-                let subject = match peer {
-                    Some(p) => polkit_subject(p, |pid| {
-                        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
-                    })
-                    .ok_or_else(|| {
-                        AuthFail::Unavailable(
-                            "cannot read the start time of the requesting process".into(),
-                        )
-                    })?,
-                    None => std::process::id().to_string(),
-                };
-                let mut c = tokio::process::Command::new(program("SESA_PKCHECK", "pkcheck"));
-                c.args([
-                    "--action-id",
-                    POLKIT_ACTION,
-                    "--process",
-                    &subject,
-                    "--allow-user-interaction",
-                ]);
-                c
-            }
-            QuickMethod::Fprint => {
-                tokio::process::Command::new(program("SESA_FPRINTD_VERIFY", "fprintd-verify"))
-            }
-        };
-        // Output is captured for the error message only (pkcheck prints no secrets).
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let child = cmd.spawn().map_err(|e| {
-            AuthFail::Unavailable(format!("cannot run the authentication helper: {e}"))
-        })?;
-        match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
-            .await
+        // Windows: only Windows Hello; nothing of the caller takes part in the verification.
+        #[cfg(windows)]
         {
-            Ok(Ok(o)) if o.status.success() => Ok(()),
-            Ok(Ok(o)) if method == QuickMethod::Polkit => {
-                let text = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&o.stderr),
-                    String::from_utf8_lossy(&o.stdout)
-                );
-                map_pkcheck(o.status.code(), &text)
+            let _ = peer;
+            match method {
+                QuickMethod::Hello => crate::quick_hello::verify(account).await,
+                m => Err(AuthFail::Unavailable(not_on_windows(m))),
             }
-            Ok(Ok(_)) => Err(AuthFail::Denied("authentication failed".into())),
-            Ok(Err(e)) => Err(AuthFail::Unavailable(e.to_string())),
-            Err(_) => Err(AuthFail::Denied("authentication timed out".into())),
         }
+        #[cfg(not(windows))]
+        {
+            let _ = account;
+            unix_authenticate(method, peer).await
+        }
+    }
+}
+
+#[cfg(windows)]
+fn not_on_windows(method: QuickMethod) -> String {
+    format!(
+        "`{}` is not available on Windows; use `hello` or `pin`",
+        method.as_str()
+    )
+}
+
+#[cfg(not(windows))]
+const HELLO_ELSEWHERE: &str = "Windows Hello is only available on Windows";
+
+/// polkit / fprintd verification through their command line helpers.
+#[cfg(not(windows))]
+async fn unix_authenticate(method: QuickMethod, peer: Option<PeerRef>) -> Result<(), AuthFail> {
+    let mut cmd = match method {
+        QuickMethod::Pin => return Err(AuthFail::Unavailable("not a keyless method".into())),
+        QuickMethod::Hello => return Err(AuthFail::Unavailable(HELLO_ELSEWHERE.into())),
+        QuickMethod::Polkit => {
+            // The subject is the requesting client; the daemon itself only if there is no
+            // local peer (it is in no logind session as a systemd user service).
+            let subject = match peer {
+                Some(p) => polkit_subject(p, |pid| {
+                    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+                })
+                .ok_or_else(|| {
+                    AuthFail::Unavailable(
+                        "cannot read the start time of the requesting process".into(),
+                    )
+                })?,
+                None => std::process::id().to_string(),
+            };
+            let mut c = tokio::process::Command::new(program("SESA_PKCHECK", "pkcheck"));
+            c.args([
+                "--action-id",
+                POLKIT_ACTION,
+                "--process",
+                &subject,
+                "--allow-user-interaction",
+            ]);
+            c
+        }
+        QuickMethod::Fprint => {
+            tokio::process::Command::new(program("SESA_FPRINTD_VERIFY", "fprintd-verify"))
+        }
+    };
+    // Output is captured for the error message only (pkcheck prints no secrets).
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .map_err(|e| AuthFail::Unavailable(format!("cannot run the authentication helper: {e}")))?;
+    match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await {
+        Ok(Ok(o)) if o.status.success() => Ok(()),
+        Ok(Ok(o)) if method == QuickMethod::Polkit => {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stderr),
+                String::from_utf8_lossy(&o.stdout)
+            );
+            map_pkcheck(o.status.code(), &text)
+        }
+        Ok(Ok(_)) => Err(AuthFail::Denied("authentication failed".into())),
+        Ok(Err(e)) => Err(AuthFail::Unavailable(e.to_string())),
+        Err(_) => Err(AuthFail::Denied("authentication timed out".into())),
     }
 }
 
@@ -416,16 +484,14 @@ impl QuickState {
 
     fn save(&self, d: &Data) {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let Ok(bytes) = serde_json::to_vec_pretty(&d.settings) else {
             return;
         };
         let tmp = self.path.with_extension("json.tmp");
-        let res = std::fs::OpenOptions::new()
+        let res = crate::os::private_options()
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
             .open(&tmp)
             .and_then(|mut f| f.write_all(&bytes))
             .and_then(|()| std::fs::rename(&tmp, &self.path));
@@ -894,6 +960,39 @@ mod tests {
 }
 
 #[cfg(test)]
+mod hello_tests {
+    use super::*;
+
+    #[test]
+    fn only_verified_releases_the_key() {
+        assert_eq!(map_hello_result(0), Ok(()));
+        assert!(matches!(map_hello_result(5), Err(AuthFail::Denied(_))));
+        assert!(matches!(map_hello_result(6), Err(AuthFail::Denied(_))));
+        for c in [1, 2, 3, 4, 7, -1] {
+            assert!(
+                matches!(map_hello_result(c), Err(AuthFail::Unavailable(_))),
+                "{c}"
+            );
+        }
+    }
+
+    /// polkit / fprintd must not be answered by whatever `pkcheck.exe` is in `PATH`.
+    #[cfg(windows)]
+    #[test]
+    fn unix_mechanisms_are_refused_on_windows() {
+        for m in [QuickMethod::Polkit, QuickMethod::Fprint] {
+            assert!(SystemAuth.check_available(m).is_err(), "{m:?}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn hello_is_windows_only() {
+        assert!(SystemAuth.check_available(QuickMethod::Hello).is_err());
+    }
+}
+
+#[cfg(test)]
 mod polkit_tests {
     use super::*;
 
@@ -968,6 +1067,8 @@ mod polkit_tests {
         ));
     }
 
+    // Unix only: a shell script stands in for pkcheck.
+    #[cfg(unix)]
     /// End to end with `SESA_PKCHECK` pointing at a script that records its arguments.
     #[tokio::test]
     async fn pkcheck_gets_the_peer_as_subject() {

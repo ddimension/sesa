@@ -4,6 +4,9 @@
 //! The test process itself is the "GUI": the daemon is configured with `gui_path` = this test
 //! binary, so the test can set up state (PIN, ...) the way the GUI would.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};

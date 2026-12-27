@@ -262,5 +262,11 @@ Run `sesa doctor --all-hubs` first on the laptop and `sesa doctor` on the office
 | the GUI shows "A new version of sesa-gui is installed" | the installed GUI was replaced while the window kept running: **Restart** in that banner (a new process starts once the old one has exited) |
 | the GUI shows "<hub> is locked" | the office PC was locked or restarted: Status, section "Hub <name>", **Unlock all** (one account after the other, same dialog as **Unlock**; nothing is unlocked automatically) |
 
+### Windows desktops and `[ssh_forward] link = "stdio"`
+
+The OpenSSH of Windows cannot forward Unix sockets ([ADR 0040](../adr/0040-windows-11-support.md), point 9). There `sesad` runs `ssh sesa-hub-NAME -- sesa link-stdio --mode connect <approver socket>` and carries the approver connection over its stdin and stdout. Setup is the same as above (`sesa hub attach`, then enroll on the hub). The hub needs a sesa version with `link-stdio`; with an older one the link status says `update sesa on <host>`. The hub side, its tunnels to gateways and relays do not change.
+
+Linux desktops keep `ssh -L`; `[ssh_forward] link = "stdio"` selects the same way as on Windows (a guarded setting). A forward that you manage yourself is not available with `stdio`: give an ssh destination. On Windows the link runs only the OpenSSH of Windows (`System32\OpenSSH`), never an `ssh.exe` found in `PATH`.
+
 ## CI jobs with OIDC tokens (H2)
 Jobs on a gateway can authenticate with their GitLab `id_tokens` instead of a stored credential: configure `[[oidc.issuer]]` on the **hub** (it validates the token and needs outbound HTTPS to the issuer for the JWKS; the gateway needs no configuration). Workload pairings and access requests arrive as ordinary approvals of the gateway's tunnel (remote approvers see the claims); workload agents are accepted on `shared` gateways, with grants limited by `[oidc] max_grant`. Runner hosts (docker executor) give their job containers dedicated jobs sockets that accept OIDC identities only; setup: [gitlab-runner.md](gitlab-runner.md) ([ADR 0030](../adr/0030-gitlab-runner-gateways.md)). See [gitlab-ci.md](gitlab-ci.md) and [ADR 0029](../adr/0029-oidc-workload-identity.md).

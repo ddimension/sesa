@@ -133,6 +133,9 @@ pub fn render(r: &StatusReport) -> String {
              this user can approve (test mode)"
         );
     }
+    if let Some(w) = &a.hello_warning {
+        let _ = writeln!(o, "  WARNING      {w}");
+    }
     let g = &r.config;
     if g.pending > 0 {
         let _ = writeln!(

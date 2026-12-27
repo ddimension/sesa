@@ -1620,6 +1620,7 @@ fn remote_approver_wire_forms() {
     roundtrip(&Request::SelfCheck);
     roundtrip(&Response::SelfCheck {
         info: Box::new(SelfCheckInfo {
+            hello_warning: None,
             grant_problems: Vec::new(),
             version: "0.2.8".into(),
             pid: 4,
@@ -1913,4 +1914,16 @@ fn hello_features_are_additive_and_gate_approval_updated() {
     assert!(upd.wanted_by(&client_features()) && hub.wanted_by(&client_features()));
     assert!(!upd.wanted_by(&[]) && !hub.wanted_by(&[]));
     assert!(Event::InboxChanged.wanted_by(&[]));
+}
+
+#[test]
+fn reload_and_shutdown_are_owner_control_only() {
+    for r in [Request::ReloadConfig, Request::Shutdown] {
+        roundtrip(&r);
+        assert!(r.is_approver_only(), "no agent may send it");
+        assert!(r.is_local_control());
+        assert!(!r.remote_approver_allowed(), "local to the daemon's host");
+        assert!(!r.needs_unlock_right());
+    }
+    assert!(!Request::SelfCheck.is_local_control());
 }

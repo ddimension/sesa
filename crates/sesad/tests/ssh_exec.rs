@@ -1,6 +1,8 @@
 //! `ssh_exec` support in the daemon (ADR 0038, X1): announced executions, the approver line,
 //! the one-shot ssh-agent socket (lists one key, signs only after the approval of exactly the
 //! announced command, ends with the connection) and the audit record. Throwaway keys.
+// Unix only: a shell script stands in for `ssh-keyscan` (Windows uses the System32 program).
+#![cfg(unix)]
 
 mod common;
 

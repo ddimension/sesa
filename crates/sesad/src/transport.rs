@@ -1,6 +1,5 @@
 //! Unix-socket transport: bind, accept, peer identification, handshake, per-connection tasks.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +19,7 @@ use sesa_ipc::proto::{
     Role, ServerHello, ServerMessage, auth_message, read_frame, read_frame_lenient, relay_message,
     write_frame,
 };
-use tokio::net::{UnixListener, UnixStream};
+use sesa_ipc::transport::{LocalListener, LocalReadHalf, LocalStream, LocalWriteHalf};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -34,6 +33,9 @@ pub enum SockKind {
     Main,
     /// The hub's approver socket (ADR 0028): only remote approvers, group access.
     Approver,
+    /// A channel of a stdio link (ADR 0040 point 9): a connection to the daemon socket that the
+    /// daemon's own ssh child forwards. Treated exactly like a connection of a forwarding ssh.
+    Link,
 }
 
 /// Per-connection state handed to the request handler.
@@ -65,7 +67,9 @@ impl Conn {
 }
 
 /// Creates the socket (dir 0700, socket 0600). A stale socket is removed only if nobody answers.
-pub async fn bind(path: &Path) -> Result<UnixListener> {
+#[cfg(unix)]
+pub async fn bind(path: &Path) -> Result<LocalListener> {
+    use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = path.parent() {
         if !dir.exists() {
             std::fs::create_dir_all(dir)?;
@@ -77,7 +81,7 @@ pub async fn bind(path: &Path) -> Result<UnixListener> {
         }
     }
     if path.exists() {
-        if UnixStream::connect(path).await.is_ok() {
+        if LocalStream::connect(path).await.is_ok() {
             return Err(Error::Other(format!(
                 "a daemon already answers on {}",
                 path.display()
@@ -85,18 +89,53 @@ pub async fn bind(path: &Path) -> Result<UnixListener> {
         }
         std::fs::remove_file(path)?;
     }
-    let l = UnixListener::bind(path)?;
+    let l = LocalListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(l)
 }
 
-pub async fn serve(inner: Arc<Inner>, listener: UnixListener, shutdown: watch::Receiver<bool>) {
+/// Creates the named pipe of `path` (access for the current user and SYSTEM only; there are no
+/// stale pipes). The directory of the path is created as well, private: files that go with the
+/// socket (`known_hosts` of a run) live there.
+#[cfg(windows)]
+pub async fn bind(path: &Path) -> Result<LocalListener> {
+    let is_pipe_name = path.starts_with(r"\\.\pipe");
+    if !is_pipe_name
+        && let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        sesa_platform::fs::create_private_dir_all(dir)?;
+    }
+    // The listener refuses a second first instance; asking first covers systems that do not
+    // enforce it (wine). A listener that was just stopped keeps its pipe until its task is
+    // dropped, so ask again for a moment before giving up.
+    let mut tries = 0;
+    while LocalStream::connect(path).await.is_ok() {
+        tries += 1;
+        if tries > 25 {
+            return Err(Error::Other(format!(
+                "a daemon already answers on {}",
+                path.display()
+            )));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    LocalListener::bind(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            Error::Other(format!("a daemon already answers on {}", path.display()))
+        } else {
+            e.into()
+        }
+    })
+}
+
+pub async fn serve(inner: Arc<Inner>, listener: LocalListener, shutdown: watch::Receiver<bool>) {
     serve_kind(inner, listener, shutdown, SockKind::Main).await;
 }
 
 pub async fn serve_kind(
     inner: Arc<Inner>,
-    listener: UnixListener,
+    listener: LocalListener,
     mut shutdown: watch::Receiver<bool>,
     kind: SockKind,
 ) {
@@ -104,9 +143,9 @@ pub async fn serve_kind(
         tokio::select! {
             _ = shutdown.changed() => break,
             acc = listener.accept() => match acc {
-                Ok((stream, _)) => {
+                Ok(stream) => {
                     // Identify the peer immediately after accept (before any data is read).
-                    match PeerCred::from_socket(&stream) {
+                    match stream.peer_cred() {
                         Ok(peer) => { tokio::spawn(connection(inner.clone(), stream, peer, kind)); }
                         Err(e) => tracing::warn!("peer identification failed: {e}"),
                     }
@@ -272,8 +311,8 @@ async fn ed25519_handshake(
     inner: &Inner,
     agent_id: AgentId,
     socket_inode: u64,
-    rd: &mut tokio::net::unix::OwnedReadHalf,
-    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    rd: &mut LocalReadHalf,
+    wr: &mut LocalWriteHalf,
 ) -> std::result::Result<Role, (ErrorCode, String)> {
     let unauthorized = || (ErrorCode::Unauthorized, "authentication failed".to_owned());
     let mut challenge = [0u8; CHALLENGE_LEN];
@@ -304,8 +343,8 @@ async fn relay_handshake(
     inner: &Inner,
     relay_id: AgentId,
     hello: &RelayHello,
-    rd: &mut tokio::net::unix::OwnedReadHalf,
-    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    rd: &mut LocalReadHalf,
+    wr: &mut LocalWriteHalf,
 ) -> std::result::Result<(), (ErrorCode, String)> {
     let unauthorized = || (ErrorCode::Unauthorized, "authentication failed".to_owned());
     hello.validate().map_err(|m| (ErrorCode::BadRequest, m))?;
@@ -399,10 +438,15 @@ async fn bypass_rejected(inner: &Inner, caller: &CallerContext, reason: &str) {
     inner.audit.record(ev);
 }
 
-async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind: SockKind) {
+pub(crate) async fn connection(
+    inner: Arc<Inner>,
+    stream: LocalStream,
+    peer: PeerCred,
+    kind: SockKind,
+) {
     // The approver socket is protected by its file mode (group); the peers are the sshd
     // processes of the admins, so the uid rule of the daemon socket does not apply there.
-    if kind == SockKind::Main && !hardening::uid_allowed(peer.uid, inner.own_uid) {
+    if kind == SockKind::Main && !hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "daemon socket");
         return;
     }
@@ -428,8 +472,9 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
     }
     // Connections forwarded by an ssh client must come through a paired relay (ADR 0016): the
     // peer would otherwise look like a local caller.
-    let mut via_ssh = kind == SockKind::Main
-        && is_ssh_peer(&inner.cfg().ssh_forward.ssh_clients, caller.exe.as_deref());
+    let mut via_ssh = kind == SockKind::Link
+        || (kind == SockKind::Main
+            && is_ssh_peer(&inner.cfg().ssh_forward.ssh_clients, caller.exe.as_deref()));
     // Exception: the one-time relay pairing (restricted to `pair_start` with relay info below).
     if via_ssh
         && !matches!(
@@ -581,7 +626,9 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
         }
-        let Ok(stream) = rd.reunite(wr) else { return };
+        let Some(stream) = LocalStream::reunite(rd, wr) else {
+            return;
+        };
         crate::sshagent::serve_relayed(inner, stream, caller, relay_chain).await;
         return;
     }
@@ -617,7 +664,9 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream, peer: PeerCred, kind:
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
         }
-        let Ok(stream) = rd.reunite(wr) else { return };
+        let Some(stream) = LocalStream::reunite(rd, wr) else {
+            return;
+        };
         crate::vault_api::serve_relayed(inner, stream, caller).await;
         return;
     }
@@ -944,10 +993,15 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::SearchItems { .. }
         ),
         Role::Helper => matches!(req, Request::HelperCredential { .. }),
-        Role::Pairing => matches!(
-            req,
-            Request::PairStart { .. } | Request::PairWait { .. } | Request::DesktopInfo
-        ),
+        // Reload and stop: what a process of this user could do with signals (checked further
+        // in the handler: local, not from a container).
+        Role::Pairing => {
+            req.is_local_control()
+                || matches!(
+                    req,
+                    Request::PairStart { .. } | Request::PairWait { .. } | Request::DesktopInfo
+                )
+        }
         // A relay connection only carries the handshake; requests come from the forwarded role.
         Role::Relay { .. } | Role::SshAgent | Role::VaultApi => false,
     }

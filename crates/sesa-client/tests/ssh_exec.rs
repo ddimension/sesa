@@ -4,6 +4,8 @@
 //! the host keys listed in `$STUB_DIR/scan-keys`. Proves the approval/command binding, argv,
 //! secret delivery over stdin (never argv or environment), the one-shot agent socket lifecycle
 //! and the host inventory (first contact, managed known_hosts, changed keys, facts).
+// Unix only: needs a running `sesad`, Unix sockets and `/bin` programs.
+#![cfg(unix)]
 #![allow(unsafe_code)]
 
 use std::path::PathBuf;

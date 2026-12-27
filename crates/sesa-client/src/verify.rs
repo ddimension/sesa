@@ -288,6 +288,7 @@ pub enum CommandCandidate {
 /// Runs `command` like a capture-only run (ADR 0009 / P2.7c): the daemon asks the user to
 /// approve the command itself (or an `exec` grant covers it), then stdout is the candidate.
 /// Nothing is injected into the command and stderr is dropped.
+#[allow(clippy::too_many_arguments)]
 pub async fn from_command(
     client: &Client,
     command: &ExecCommand,
@@ -296,6 +297,7 @@ pub async fn from_command(
     extract: &Extract,
     attachment: bool,
     wait: bool,
+    shell: Result<crate::shell::Shell, String>,
 ) -> Result<CommandCandidate, String> {
     if attachment {
         check_attachment_extract(extract)?;
@@ -333,11 +335,7 @@ pub async fn from_command(
             c
         }
         ExecCommand::Argv(_) => return Err("empty command".into()),
-        ExecCommand::Shell(s) => {
-            let mut c = tokio::process::Command::new("sh");
-            c.arg("-c").arg(s);
-            c
-        }
+        ExecCommand::Shell(s) => shell?.command(s),
     };
     if let Some(d) = &cwd {
         cmd.current_dir(d);
@@ -347,12 +345,10 @@ pub async fn from_command(
         .env_remove(crate::ENV_TOKEN_FILE)
         .env_remove(crate::ENV_AGENT)
         .kill_on_drop(true)
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd
-        .spawn()
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
         .map_err(|e| format!("cannot start the command: {}", e.kind()))?;
     let mut out = child.stdout.take().ok_or("no stdout")?;
     let read = async {

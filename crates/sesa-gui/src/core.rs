@@ -173,12 +173,20 @@ impl Core {
 
     /// The live connection, or an error message for the UI.
     pub fn client(&self) -> Result<Client, String> {
-        self.client
+        let client = self
+            .client
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .filter(|c| !c.is_closed())
-            .ok_or_else(|| "sesad is not running or not reachable".to_owned())
+            .ok_or_else(|| "sesad is not running or not reachable".to_owned())?;
+        // A request may make the daemon ask for Windows Hello (`[approver] hello_confirm`);
+        // let that dialog come to the front.
+        #[cfg(windows)]
+        if let Some(pid) = client.daemon_pid() {
+            crate::os::allow_foreground(pid);
+        }
+        Ok(client)
     }
 
     fn set_conn(&self, st: ConnState) {

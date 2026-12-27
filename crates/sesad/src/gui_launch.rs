@@ -39,34 +39,50 @@ impl ProcessLauncher {
     }
 }
 
+/// File name of the GUI (`sesa-gui`, `sesa-gui.exe`).
+pub(crate) fn gui_name() -> String {
+    format!("sesa-gui{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// `sesa-gui` next to `current_exe`, else the first match in `path`.
 pub fn find_gui(current_exe: Option<PathBuf>, path: Option<&str>) -> Option<PathBuf> {
+    let name = gui_name();
     let next_to = current_exe
-        .and_then(|e| e.parent().map(|d| d.join("sesa-gui")))
+        .and_then(|e| e.parent().map(|d| d.join(&name)))
         .filter(|p| p.is_file());
     next_to.or_else(|| {
-        path?
-            .split(':')
-            .filter(|d| !d.is_empty())
-            .map(|d| PathBuf::from(d).join("sesa-gui"))
+        std::env::split_paths(path?)
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.join(&name))
             .find(|p| p.is_file())
     })
 }
 
 impl GuiLauncher for ProcessLauncher {
     fn launch(&self) -> std::io::Result<()> {
-        use std::os::unix::process::CommandExt;
         let exe = find_gui(
             std::env::current_exe().ok(),
             std::env::var("PATH").ok().as_deref(),
         )
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "sesa-gui not found"))?;
-        let child = Command::new(exe)
-            .stdin(Stdio::null())
+        let mut cmd = Command::new(exe);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()?;
+            .stderr(Stdio::null());
+        // not stopped by what stops the daemon
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{
+                CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+            };
+            std::os::windows::process::CommandExt::creation_flags(
+                &mut cmd,
+                CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
+            );
+        }
+        let child = sesa_platform::process::spawning(|| cmd.spawn())?;
         *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         Ok(())
     }
@@ -86,7 +102,14 @@ impl GuiLauncher for ProcessLauncher {
     }
 }
 
+/// Windows: the daemon runs in an interactive session (not the services session 0).
+#[cfg(windows)]
+pub fn graphical_session() -> bool {
+    crate::presence::own_session_id().is_some_and(|s| s != 0)
+}
+
 /// True if `WAYLAND_DISPLAY` or `DISPLAY` is set (non-empty) in the environment.
+#[cfg(not(windows))]
 pub fn graphical_session() -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
@@ -264,12 +287,12 @@ mod tests {
         let (a, b) = (d.join("a"), d.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("sesa-gui"), b"").unwrap();
-        std::fs::write(b.join("sesa-gui"), b"").unwrap();
+        std::fs::write(a.join(gui_name()), b"").unwrap();
+        std::fs::write(b.join(gui_name()), b"").unwrap();
         let found = find_gui(Some(a.join("sesad")), Some(&b.display().to_string()));
-        assert_eq!(found, Some(a.join("sesa-gui")));
+        assert_eq!(found, Some(a.join(gui_name())));
         let found = find_gui(Some(d.join("none/sesad")), Some(&b.display().to_string()));
-        assert_eq!(found, Some(b.join("sesa-gui")));
+        assert_eq!(found, Some(b.join(gui_name())));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

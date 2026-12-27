@@ -80,6 +80,7 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
             &extract,
             attachment,
             wait,
+            sesa_client::shell::from_config(&ctx.paths),
         )
         .await
         .map_err(|e| CliError::err(format!("--candidate-command: {e}")))?
@@ -157,7 +158,7 @@ fn project_root() -> Res<std::path::PathBuf> {
     project::detect_root(&RootInputs {
         explicit: env(project::ENV_PROJECT).map(std::path::PathBuf::from),
         own_cwd: std::env::current_dir().ok(),
-        home: env("HOME").map(std::path::PathBuf::from),
+        home: crate::ctx::home_dir_from(env),
         ..Default::default()
     })
     .map(|d| d.root)
@@ -172,7 +173,7 @@ fn relative_to_root(root: &std::path::Path, path: &std::path::Path) -> Option<St
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    let abs = std::fs::canonicalize(&abs).unwrap_or(abs);
+    let abs = sesa_platform::fs::canonicalize(&abs).unwrap_or(abs);
     let rel = abs.strip_prefix(root).ok()?;
     if rel
         .components()
@@ -189,12 +190,15 @@ mod tests {
 
     #[test]
     fn outside_paths_are_refused() {
-        let root = std::path::Path::new("/tmp/proj");
+        let t = tempfile::tempdir().unwrap();
+        let base = sesa_platform::fs::canonicalize(t.path()).unwrap();
+        let root = base.join("proj");
+        std::fs::create_dir_all(root.join("a")).unwrap();
         assert_eq!(
-            relative_to_root(root, std::path::Path::new("/tmp/proj/a/.env")).as_deref(),
-            Some("a/.env")
+            relative_to_root(&root, &root.join("a").join(".env")),
+            Some(std::path::Path::new("a").join(".env").display().to_string())
         );
-        assert!(relative_to_root(root, std::path::Path::new("/etc/passwd")).is_none());
-        assert!(relative_to_root(root, std::path::Path::new("/tmp/proj/../x")).is_none());
+        assert!(relative_to_root(&root, &base.join("passwd")).is_none());
+        assert!(relative_to_root(&root, &root.join("..").join("x")).is_none());
     }
 }

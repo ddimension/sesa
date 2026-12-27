@@ -190,6 +190,11 @@ pub enum Command {
     #[command(subcommand)]
     Relay(RelayCmd),
 
+    /// Carry a socket over stdin and stdout (run by a desktop's sesad over ssh, not by hand):
+    /// the Linux end of a link from a Windows desktop or with `[ssh_forward] link = "stdio"`
+    #[command(name = "link-stdio")]
+    LinkStdio(LinkStdioArgs),
+
     /// Set up and manage remote hosts (ssh relay): add, list, status, upgrade, remove
     #[command(subcommand)]
     Remote(RemoteCmd),
@@ -782,7 +787,7 @@ pub enum QuickUnlockCmd {
     /// Enable quick unlock for an unlocked account (PIN is prompted, or read with --pin-stdin)
     Enable {
         account: Option<String>,
-        /// pin, polkit or fprint (default: the configured method)
+        /// pin, polkit, fprint or hello (Windows) (default: the configured method)
         #[arg(long)]
         method: Option<String>,
         /// Maximum age since the last full unlock, e.g. 24h (default: the configured lifetime)
@@ -1357,6 +1362,11 @@ pub enum DaemonCmd {
     /// Make sesad re-read config.toml (SIGHUP). Changes that weaken guarded settings are held
     /// until confirmed (`sesa config pending`)
     Reload,
+    /// Windows: start sesad at every logon (a scheduled task of this user). On Linux use the
+    /// systemd user unit
+    Install,
+    /// Windows: remove the task of `sesa daemon install`
+    Uninstall,
 }
 
 #[derive(Args, Debug)]
@@ -1424,6 +1434,21 @@ pub enum ConfigCmd {
     /// Discard the held change (the file stays as it is; it is not announced again until it
     /// changes)
     Reject,
+}
+
+#[derive(Args, Debug)]
+pub struct LinkStdioArgs {
+    /// The Unix socket: created here (`listen`) or connected to (`connect`)
+    pub path: std::path::PathBuf,
+    /// `listen`: in place of `RemoteForward`; `connect`: in place of `LocalForward`
+    #[arg(long, value_enum, default_value_t = LinkMode::Listen)]
+    pub mode: LinkMode,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkMode {
+    Listen,
+    Connect,
 }
 
 #[derive(Subcommand, Debug)]

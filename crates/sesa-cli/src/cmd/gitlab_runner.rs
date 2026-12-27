@@ -495,6 +495,13 @@ async fn relay_report(ctx: &Ctx, plan: &Plan) {
 }
 
 pub async fn run(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<u8> {
+    // the jobs sockets and the runner configuration are those of a Linux runner host
+    if cfg!(windows) {
+        return Err(CliError::err(
+            "`sesa integrate gitlab-runner` configures a Linux runner host, not Windows",
+        )
+        .hint("run it on the runner host: ssh <host> sesa integrate gitlab-runner"));
+    }
     let plan = plan(ctx, a)?;
     let snippets = job_snippets(&plan, &a.audience, &a.issuer);
     if !a.print {
@@ -592,7 +599,13 @@ pub async fn run(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+#[cfg(windows)]
+fn write_config(path: &Path, text: &str) -> std::io::Result<()> {
+    sesa_client::fsutil::write_keep_mode(path, text.as_bytes())
+}
+
 /// Backup next to the file, then an atomic replace that keeps mode and owner.
+#[cfg(unix)]
 fn write_config(path: &Path, text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path)?;
@@ -745,6 +758,7 @@ check_interval = 0
         assert!(!s.contains("secrets:") && !s.contains("VAULT_SERVER_URL"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_keeps_mode_and_leaves_a_backup() {
         use std::os::unix::fs::PermissionsExt;

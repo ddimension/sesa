@@ -14,16 +14,14 @@ use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, AuditEvent, Bindings, Grant, OutputMode};
 use sesa_core::policy::GrantRejection;
 use sesa_core::secret::{GenSpec, SecretOrigin, SecretSource, SecretTarget};
-use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
     AccessPart, AccountPlacements, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind,
-    ClientProof, Event, GrantChanges, GrantHandle, GrantedPart, HelloReply, InboxEntry, ListedItem,
-    LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement, QuickUnlockOutcome,
-    Request, RequestEnvelope, Response, Role, SecretInfo, SecretStatus, SecretValue, SendDecision,
-    SendDeliver, SendInfo, ServerMessage, read_frame, write_frame,
+    ClientProof, ErrorCode, Event, GrantChanges, GrantHandle, GrantedPart, HelloReply, InboxEntry,
+    ListedItem, LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement,
+    QuickUnlockOutcome, Request, RequestEnvelope, Response, Role, SecretInfo, SecretStatus,
+    SecretValue, SendDecision, SendDeliver, SendInfo, ServerMessage, read_frame, write_frame,
 };
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
+use sesa_ipc::transport::LocalStream;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
@@ -31,6 +29,26 @@ use crate::agent_key::{AgentCreds, AgentKey};
 use crate::error::{Error, Result};
 
 type Pending = HashMap<u64, mpsc::UnboundedSender<Response>>;
+
+#[cfg(unix)]
+type ReadHalf = tokio::net::unix::OwnedReadHalf;
+#[cfg(unix)]
+type OwnedWriteHalf = tokio::net::unix::OwnedWriteHalf;
+#[cfg(windows)]
+type ReadHalf = tokio::io::ReadHalf<LocalStream>;
+#[cfg(windows)]
+type OwnedWriteHalf = tokio::io::WriteHalf<LocalStream>;
+
+fn split(stream: LocalStream) -> (ReadHalf, OwnedWriteHalf) {
+    #[cfg(unix)]
+    {
+        stream.into_unix().into_split()
+    }
+    #[cfg(windows)]
+    {
+        tokio::io::split(stream)
+    }
+}
 
 struct Shared {
     wr: tokio::sync::Mutex<OwnedWriteHalf>,
@@ -41,6 +59,8 @@ struct Shared {
     /// Attached hub whose daemon this client talks to (`--hub`, ADR 0028): requests are wrapped
     /// in [`Request::Hub`] and only the events of that hub are delivered (unwrapped).
     target: std::sync::OnceLock<String>,
+    /// The socket this client connected to (for the second connection of a stop).
+    socket: std::path::PathBuf,
 }
 
 impl Shared {
@@ -468,6 +488,18 @@ pub enum PairOutcome {
     },
 }
 
+/// How long a stop request may take.
+const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How [`Client::reload_daemon`] reached the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reload {
+    /// The daemon answered the request: the new configuration is in place.
+    Done,
+    /// An older daemon was sent `SIGHUP`.
+    Signalled,
+}
+
 /// Stream of login prompts of one `login_start`.
 pub struct LoginStream {
     client: Client,
@@ -506,23 +538,20 @@ impl Client {
         hello: ClientHello,
         key: Option<&AgentKey>,
     ) -> Result<Self> {
-        let stream = UnixStream::connect(socket)
+        let stream = LocalStream::connect(socket)
             .await
             .map_err(|source| Error::Connect {
                 path: socket.display().to_string(),
                 source,
             })?;
         // Credentials of the daemon (the peer of our socket): its pid is needed for reloads.
-        let daemon_pid = PeerCred::from_socket(&stream).ok().map(|c| c.pid);
-        let (mut rd, mut wr) = stream.into_split();
+        let daemon_pid = stream.peer_cred().ok().map(|c| c.pid);
+        let (mut rd, mut wr) = split(stream);
         write_frame(&mut wr, &hello).await?;
         let mut reply: HelloReply = read_frame(&mut rd).await?;
         if let HelloReply::Challenge { challenge, .. } = &reply {
             let key = key.ok_or_else(|| Error::Other("daemon asked for a signature".into()))?;
-            let inode = {
-                use std::os::unix::fs::MetadataExt;
-                std::fs::metadata(socket)?.ino()
-            };
+            let inode = sesa_ipc::transport::endpoint_id(socket)?;
             let signature = key.sign_challenge(challenge, inode)?;
             write_frame(&mut wr, &ClientProof { signature }).await?;
             reply = read_frame(&mut rd).await?;
@@ -549,6 +578,7 @@ impl Client {
             events,
             closed: AtomicBool::new(false),
             target: std::sync::OnceLock::new(),
+            socket: socket.to_owned(),
         });
         let s = shared.clone();
         tokio::spawn(async move {
@@ -736,23 +766,90 @@ impl Client {
         sesa_core::version::mismatch_warning(self.daemon_version(), &sesa_core::version::current())
     }
 
-    /// Asks the daemon to shut down gracefully (`SIGTERM`: locks all accounts, removes the
-    /// socket). The process may take a moment to exit; see [`crate::daemon::wait_gone`].
+    /// Asks the daemon to shut down gracefully (lock all accounts, remove the socket): the
+    /// [`Request::Shutdown`] request on a connection of its own. On Unix `SIGTERM` is the
+    /// fallback for a daemon that does not know the request or does not take it from us (an
+    /// older one, a relay). The process may take a moment to exit; see
+    /// [`crate::daemon::wait_gone`].
+    ///
+    /// Blocks until the daemon has answered; a daemon running inside the calling runtime cannot
+    /// answer.
     pub fn stop_daemon(&self) -> Result<()> {
-        let pid = self
-            .daemon_pid
-            .ok_or_else(|| Error::Other("daemon pid unknown".into()))?;
-        crate::sys::signal_process(pid, libc::SIGTERM)?;
-        Ok(())
+        let socket = self.shared.socket.clone();
+        // Its own thread and runtime: this function is synchronous and may be called from one.
+        let answer = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    rt.block_on(async {
+                        tokio::time::timeout(CONTROL_TIMEOUT, async {
+                            let c =
+                                Self::connect_pairing(&socket, "sesa-daemon-stop", ClientKind::Cli)
+                                    .await?;
+                            c.control(Request::Shutdown).await
+                        })
+                        .await
+                        .map_err(|_| Error::Other("sesad did not answer the stop request".into()))?
+                    })
+                })
+                .join()
+                .unwrap_or_else(|_| Err(Error::Other("the stop request failed".into())))
+        });
+        match answer {
+            Ok(true) => Ok(()),
+            #[cfg(unix)]
+            _ => {
+                // SIGTERM
+                crate::sys::signal_process(self.required_pid()?, 15)?;
+                Ok(())
+            }
+            #[cfg(windows)]
+            Ok(false) => Err(Error::Other(
+                "sesad does not take the stop request from this process".into(),
+            )),
+            #[cfg(windows)]
+            Err(e) => Err(e),
+        }
     }
 
-    /// Sends `SIGHUP` to the daemon (configuration reload).
-    pub fn reload_daemon(&self) -> Result<()> {
-        let pid = self
-            .daemon_pid
-            .ok_or_else(|| Error::Other("daemon pid unknown".into()))?;
-        crate::sys::reload_daemon(pid)?;
-        Ok(())
+    /// Asks the daemon to re-read its configuration ([`Request::ReloadConfig`]); on Unix
+    /// `SIGHUP` is the fallback for a daemon that does not know the request or does not take it
+    /// from this connection (an older one, a relay). `Ok` once a current daemon has reloaded.
+    pub async fn reload_daemon(&self) -> Result<Reload> {
+        if self.control(Request::ReloadConfig).await? {
+            return Ok(Reload::Done);
+        }
+        #[cfg(unix)]
+        {
+            crate::sys::reload_daemon(self.required_pid()?)?;
+            Ok(Reload::Signalled)
+        }
+        #[cfg(windows)]
+        Err(Error::Other(
+            "this sesad does not take the reload request; restart it (`sesa daemon restart`)"
+                .into(),
+        ))
+    }
+
+    /// Sends a control request. `Ok(false)`: the daemon does not know or does not allow it.
+    async fn control(&self, request: Request) -> Result<bool> {
+        match self.call(request).await {
+            Ok(Response::Ok) => Ok(true),
+            Ok(r) => Err(Error::Unexpected(r.type_name())),
+            Err(Error::Server {
+                code: ErrorCode::Unsupported | ErrorCode::Forbidden,
+                ..
+            }) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[cfg(unix)]
+    fn required_pid(&self) -> Result<u32> {
+        self.daemon_pid
+            .ok_or_else(|| Error::Other("daemon pid unknown".into()))
     }
 
     /// Makes this client (and all its clones) talk to the attached hub `hub` instead of the
@@ -788,6 +885,9 @@ impl Client {
                         | Request::SelfCheck
                         | Request::HubAttach { .. }
                         | Request::HubDetach { .. }
+                        | Request::RemoteLinkSet { .. }
+                        | Request::RemoteLinkRemove { .. }
+                        | Request::RemoteLinks
                 ) =>
             {
                 Request::Hub {
@@ -1559,6 +1659,45 @@ impl Client {
 
     pub async fn hub_detach(&self, name: &str) -> Result<()> {
         self.call_ok(Request::HubDetach {
+            name: name.to_owned(),
+        })
+        .await
+    }
+
+    /// The stdio links of the daemon to `sesa remote` hosts (ADR 0040 point 9).
+    pub async fn remote_links(&self) -> Result<Vec<sesa_ipc::proto::RemoteLinkInfo>> {
+        match self.call(Request::RemoteLinks).await? {
+            Response::RemoteLinks { links } => Ok(links),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Creates or restarts a stdio link; see [`Request::RemoteLinkSet`].
+    pub async fn remote_link_set(
+        &self,
+        name: &str,
+        host: &str,
+        ssh_config: Option<&std::path::Path>,
+        bin_dir: &str,
+        forward_dir: &str,
+    ) -> Result<sesa_ipc::proto::RemoteLinkInfo> {
+        match self
+            .call(Request::RemoteLinkSet {
+                name: name.to_owned(),
+                host: host.to_owned(),
+                ssh_config: ssh_config.map(|p| p.display().to_string()),
+                bin_dir: bin_dir.to_owned(),
+                forward_dir: forward_dir.to_owned(),
+            })
+            .await?
+        {
+            Response::RemoteLinks { mut links } if !links.is_empty() => Ok(links.remove(0)),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    pub async fn remote_link_remove(&self, name: &str) -> Result<()> {
+        self.call_ok(Request::RemoteLinkRemove {
             name: name.to_owned(),
         })
         .await

@@ -117,6 +117,7 @@ impl ContainerInfo {
     /// Host path of `p` (a path inside the container) through the bind mount with the longest
     /// matching destination. `None` if no mount covers it: the path exists only inside the
     /// container and must not be compared with host paths.
+    #[cfg(not(windows))]
     pub fn translate(&self, p: &Path) -> Option<PathBuf> {
         if !p.is_absolute() {
             return None;
@@ -139,6 +140,47 @@ impl ContainerInfo {
             return Some(m.source.clone());
         }
         Some(m.source.join(rest))
+    }
+
+    /// Container paths are Linux paths, whatever the host of this process is: they are compared
+    /// component by component on the text. The mount source is a path of the container host,
+    /// either a Linux path (reported by a relay) or a Windows path (Docker Desktop).
+    #[cfg(windows)]
+    pub fn translate(&self, p: &Path) -> Option<PathBuf> {
+        fn parts(p: &Path) -> Option<Vec<&str>> {
+            let s = p.to_str()?.strip_prefix('/')?;
+            Some(
+                s.split('/')
+                    .filter(|c| !c.is_empty() && *c != ".")
+                    .collect(),
+            )
+        }
+        let linux = |p: &Path| p.to_str().is_some_and(|s| s.starts_with('/'));
+        let path = parts(p)?;
+        let (m, depth) = self
+            .mounts
+            .iter()
+            .filter(|m| linux(&m.source) || m.source.is_absolute())
+            .filter_map(|m| {
+                let d = parts(&m.destination)?;
+                path.starts_with(&d).then_some((m, d.len()))
+            })
+            .max_by_key(|(_, depth)| *depth)?;
+        let rest = &path[depth..];
+        // `..` must not climb out of the mounted directory (nor may a Windows separator).
+        if rest.iter().any(|c| *c == ".." || c.contains('\\')) {
+            return None;
+        }
+        if rest.is_empty() {
+            return Some(m.source.clone());
+        }
+        if linux(&m.source) {
+            let src = m.source.to_str()?.trim_end_matches('/');
+            return Some(PathBuf::from(format!("{src}/{}", rest.join("/"))));
+        }
+        let mut out = m.source.clone();
+        out.extend(rest);
+        Some(out)
     }
 
     /// Short single-line text for approval prompts and audit (no mounts).

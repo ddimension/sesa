@@ -9,7 +9,7 @@ use sesa_ipc::proto::{
     ClientAuth, ClientHello, ClientKind, ClientProof, HelloReply, PROTOCOL_VERSION, RelayHello,
     RelayPeer, Role, read_frame, write_frame,
 };
-use tokio::net::UnixStream;
+use sesa_ipc::transport::LocalStream;
 
 use crate::agent_key::AgentKey;
 use crate::client::Client;
@@ -65,7 +65,7 @@ pub async fn probe(forward: &Path, key: &AgentKey, identity: (String, String, St
         route: None,
     };
     let step = async {
-        let mut s = UnixStream::connect(forward).await.ok()?;
+        let mut s = LocalStream::connect(forward).await.ok()?;
         write_frame(
             &mut s,
             &ClientHello {

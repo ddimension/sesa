@@ -4311,6 +4311,7 @@ dependencies = [
  "sesa-backend",
  "sesa-core",
  "sesa-ipc",
+ "sesa-platform",
  "sesa-pty",
  "sesa-render",
  "sha2 0.10.9",
@@ -4319,6 +4320,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.23.10+spec-1.0.0",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -4334,6 +4336,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "sesa-platform",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
@@ -4353,6 +4356,7 @@ dependencies = [
  "sesa-backend",
  "sesa-client",
  "sesa-core",
+ "sesa-platform",
  "sesad",
  "tauri",
  "tauri-build",
@@ -4361,6 +4365,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4375,12 +4380,22 @@ dependencies = [
  "serde_json",
  "sesa-backend",
  "sesa-core",
+ "sesa-platform",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "sesa-platform"
+version = "0.3.3"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4389,6 +4404,7 @@ version = "0.3.3"
 dependencies = [
  "libc",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4397,6 +4413,7 @@ version = "0.3.3"
 dependencies = [
  "libc",
  "rand 0.9.5",
+ "sesa-platform",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -4425,6 +4442,7 @@ dependencies = [
  "sesa-backend",
  "sesa-core",
  "sesa-ipc",
+ "sesa-platform",
  "sha1",
  "sha2 0.10.9",
  "signature 2.2.0",
@@ -4437,6 +4455,9 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "windows",
+ "windows-future",
+ "windows-sys 0.61.2",
  "zbus 5.19.0",
  "zeroize",
 ]

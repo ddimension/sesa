@@ -1,6 +1,8 @@
 //! Remote approvers on a hub (ADR 0028): a hub and desktop daemons in one process. The
 //! `ssh -L` of the real setup is a symlink from the desktop's local forward socket to the hub's
 //! approver socket (a connect follows it exactly like a forwarded socket).
+// Unix only: the hub side runs on Linux; desktop links come with `sesa link-stdio`.
+#![cfg(unix)]
 
 mod common;
 
@@ -1441,4 +1443,73 @@ async fn sso_login_of_a_remote_approver_is_relayed_and_a_local_one_is_not() {
         ),
         "{r:?}"
     );
+}
+
+/// The desktop verifies before it sends an allowing decision to a hub (`[approver]
+/// hello_confirm`, ADR 0040 point 12); denying needs nothing.
+#[tokio::test]
+async fn the_desktop_verifies_before_a_decision_goes_to_the_hub() {
+    use sesad::consent::{Consent, ConsentVerifier};
+
+    struct Cancel(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl ConsentVerifier for Cancel {
+        async fn verify(&self, message: &str) -> Consent {
+            self.0.lock().unwrap().push(message.to_owned());
+            Consent::Canceled("dismissed".into())
+        }
+    }
+
+    let hub = start_hub("", MockFactory::new().unlocked()).await;
+    let asked = std::sync::Arc::new(Cancel(std::sync::Mutex::default()));
+    let v = asked.clone();
+    let cfg = format!("{BASE_CONFIG}hello_confirm = true\n");
+    let h = H::start_opts(&cfg, MockFactory::new().unlocked(), None, move |o| {
+        tunables(o);
+        o.consent = Some(v);
+    })
+    .await;
+    let key = h.daemon.approver_key(true).await.unwrap();
+    let anna = Desk { h, key };
+    enroll(&hub, "", &[("anna", &anna, false)]).await;
+    let mut ca = anna.attach(&hub, "hub1", "anna").await;
+    anna.wait_state(&mut ca, "hub1", "attached").await;
+
+    pairing_requests(&hub, &["ci"]).await;
+    ca.event_where(|e| is_hub_event(e, |e| matches!(e, Event::NewApprovalRequest { .. })))
+        .await;
+    let hub_req = |request| Request::Hub {
+        hub: "hub1".into(),
+        request: Box::new(request),
+    };
+    let Response::Pending { requests } = ca.call(hub_req(Request::ListPending)).await else {
+        panic!("pending")
+    };
+    let decide = |approve| Request::Decide {
+        request_id: requests[0].id,
+        approve,
+        duration: GrantDuration::Once,
+        renew_secs: Some(3600),
+        mapping: None,
+        bindings: None,
+        note: None,
+        output_mode: None,
+        command_pattern: None,
+        extend_grant: None,
+        item: None,
+        groups: Vec::new(),
+        scope: None,
+        relay_trust: None,
+        confirm_each_use: false,
+        remote_trust: None,
+    };
+    let r = ca.call(hub_req(decide(true))).await;
+    assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
+    let messages = asked.0.lock().unwrap().clone();
+    assert!(
+        messages.len() == 1 && messages[0].contains("ci") && messages[0].contains("hub `hub1`"),
+        "{messages:?}"
+    );
+    assert_eq!(ca.call(hub_req(decide(false))).await, Response::Ok);
+    assert_eq!(asked.0.lock().unwrap().len(), 1, "deny asks nothing");
 }

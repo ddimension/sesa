@@ -19,6 +19,7 @@ sesa-core.workspace = true
 sesa-backend.workspace = true
 sesa-backend-sdk = { path = "../sesa-backend-sdk", optional = true }
 sesa-ipc = { path = "../sesa-ipc" }
+sesa-platform = { path = "../sesa-platform" }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,9 +33,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "syn
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
-libc = "0.2"
 ed25519-dalek = "3"
-zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures-util.workspace = true
 zeroize.workspace = true
 argon2.workspace = true
@@ -53,6 +52,35 @@ url.workspace = true
 # OIDC workload identity (ADR 0029): signature verification only (RustCrypto provider, no PEM,
 # no default features); the claim rules are in sesa-core.
 jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_ErrorReporting",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+# IAsyncOperation of the `windows` crate.
+windows-future = "0.3"
+# Windows Hello quick unlock (`quick_hello`): WinRT `UserConsentVerifier`.
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Security_Credentials_UI",
+  "Win32_Foundation",
+  "Win32_System_WinRT",
+] }
 
 [dev-dependencies]
 tempfile = "3"

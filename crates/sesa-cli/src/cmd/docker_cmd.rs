@@ -46,9 +46,13 @@ pub fn config_path(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Res<PathBuf> {
     let home = || {
-        env("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| CliError::err("cannot determine the home directory ($HOME is not set)"))
+        crate::ctx::home_dir_from(env).ok_or_else(|| {
+            CliError::err(if cfg!(windows) {
+                "cannot determine the home directory (USERPROFILE is not set)"
+            } else {
+                "cannot determine the home directory ($HOME is not set)"
+            })
+        })
     };
     if podman {
         let base = match env("XDG_CONFIG_HOME") {
@@ -689,6 +693,7 @@ async fn import(ctx: &Ctx, a: DockerImportArgs) -> Res<u8> {
 mod tests {
     use super::*;
     use secrecy::ExposeSecret;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn opts(regs: &[&str], all: bool, force: bool) -> SetupOpts {
@@ -770,6 +775,7 @@ mod tests {
         assert!(apply_setup(json!({"credHelpers": 1}), &opts(&["a.io"], false, false)).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn execute_creates_file_backup_and_mode() {
         let dir = tempfile::tempdir().unwrap();
@@ -811,6 +817,7 @@ mod tests {
         assert!(names.contains(&"config.json".into()) && names.contains(&"config.json.bak".into()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn paths() {
         let env = |m: &'static [(&'static str, &'static str)]| {

@@ -351,11 +351,15 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
                 .starts_with("grants-backup-")
         })
         .expect("backup file");
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        backup.metadata().unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    // Unix only: file modes and socket files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            backup.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let text = std::fs::read_to_string(backup.path()).unwrap();
     assert!(text.contains(&g1.to_string()));
     assert!(!text.contains(sesad::accounts::secrets::PASSWORD));

@@ -753,7 +753,7 @@ export interface CreateGrantInput {
   container?: ContainerBinding;
 }
 
-export type QuickMethod = 'pin' | 'polkit' | 'fprint';
+export type QuickMethod = 'pin' | 'polkit' | 'fprint' | 'hello';
 export type UnlockMethod = 'password' | 'device';
 
 /** Quick unlock state of an account (ADR 0010); never contains key material. */
@@ -1387,6 +1387,8 @@ export interface StatusReport {
   approver?: {
     cli_enabled: boolean;
     presence_off: boolean;
+    /** Windows: approvals are not confirmed with Windows Hello, or cannot be given. */
+    hello_warning?: string;
     sessions: { method: string; tty: string; pid: number; opened_at: string; expires_at: string; idle_expires_at: string }[];
   };
 }

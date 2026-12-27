@@ -1,5 +1,7 @@
 //! Status report (`Request::StatusReport`): counters from the audit log, agents, relays,
 //! accounts and endpoints. Mock backend, dummy data only.
+// Some tests are Unix only (relay side, shell scripts, file modes).
+#![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
 mod common;
 
@@ -17,6 +19,7 @@ use sesa_core::ids::{AccountId, AgentId};
 use sesa_core::model::{RelayInfo, RelayTrust};
 use sesa_ipc::proto::*;
 use sesad::accounts::MockFactory;
+#[cfg(unix)]
 use sesad::relay::{Relay, RelayOptions};
 
 const ITEM: &str = "vw://home/alice/personal/status-demo";
@@ -55,7 +58,11 @@ async fn report_has_daemon_accounts_endpoints() {
     assert!(!r.daemon.version.is_empty());
     assert_eq!(r.daemon.protocol_version, PROTOCOL_VERSION);
     assert_eq!(r.daemon.pid, std::process::id());
+    // Windows reports the pipe name, which is what clients and `ssh` can open.
+    #[cfg(unix)]
     assert!(r.daemon.socket.ends_with(".sock"));
+    #[cfg(windows)]
+    assert!(r.daemon.socket.starts_with(r"\\.\pipe\"));
     assert!(!r.daemon.desktop_id.is_empty());
     assert_eq!(r.accounts.len(), 1);
     let a = &r.accounts[0];
@@ -160,12 +167,14 @@ fn agent_id_of(h: &H) -> AgentId {
 
 // ---- relays ----
 
+#[cfg(unix)]
 struct Remote {
     _relay: Relay,
     dir: tempfile::TempDir,
     key: SigningKey,
 }
 
+#[cfg(unix)]
 impl Remote {
     fn socket(&self) -> PathBuf {
         self.dir.path().join("run/sesad.sock")
@@ -179,6 +188,7 @@ impl Remote {
     }
 }
 
+#[cfg(unix)]
 async fn start_relay(upstream: &Path) -> Remote {
     let dir = tempfile::tempdir().unwrap();
     let key = SigningKey::from_bytes(&[9u8; 32]);
@@ -199,6 +209,7 @@ async fn start_relay(upstream: &Path) -> Remote {
     }
 }
 
+#[cfg(unix)]
 async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust>) -> AgentId {
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
@@ -253,6 +264,7 @@ async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust
     agent_id
 }
 
+#[cfg(unix)]
 /// Pairs a bearer agent through the relay and returns its open connection.
 async fn remote_agent(h: &H, ap: &mut Client, r: &Remote) -> Client {
     let (mut p, _) = Client::connect(
@@ -293,6 +305,7 @@ async fn remote_agent(h: &H, ap: &mut Client, r: &Remote) -> Client {
     c
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn relay_connections_are_counted() {
     let h = harness().await;
@@ -331,6 +344,7 @@ async fn relay_connections_are_counted() {
     assert_eq!(open, 0, "connection count must drop after the close");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn legacy_trust_is_labelled() {
     let h = harness().await;

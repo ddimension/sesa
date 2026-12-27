@@ -204,6 +204,8 @@ SESA_AGENT=my-agent sesa run --item db-prod --map DB_PASS=password --reason "mig
 
 ### Claude Code, Codex and others
 
+Windows: see [Claude Code on Windows](integration/claude-code.md#windows-claude-code-native); the ssh tools use the OpenSSH Client of Windows ([requirements](integration/ssh-agent.md#the-ssh-tools-on-windows)).
+
 | Agent | Guide | Registration |
 |---|---|---|
 | Claude Code | [claude-code.md](integration/claude-code.md) | `claude mcp add --scope user sesa -- sesa mcp --agent auto` |

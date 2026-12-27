@@ -57,7 +57,9 @@ pub fn output(reason: &str) -> String {
 pub fn decide(input: &str) -> Result<Decision, String> {
     let v: serde_json::Value =
         serde_json::from_str(input).map_err(|_| "the hook input is not JSON".to_owned())?;
-    if v.get("tool_name").and_then(|t| t.as_str()) != Some("Bash") {
+    let tool = v.get("tool_name").and_then(|t| t.as_str());
+    // Claude Code on Windows also has a PowerShell tool
+    if tool != Some("Bash") && !(cfg!(windows) && tool == Some("PowerShell")) {
         return Ok(Decision::Allow);
     }
     let Some(command) = v
@@ -84,6 +86,9 @@ pub fn check_command(command: &str) -> Decision {
 }
 
 fn reason(program: &str) -> String {
+    if program == sesa_client::ssh_exec::ENCODED_COMMAND {
+        return "`powershell -EncodedCommand` (`-e`, `-enc`) must not be run in the Bash tool: the command cannot be checked. Pass it as plain text.".to_owned();
+    }
     if program == "ssh-su" {
         return "`ssh` with a remote `su` or `sudo` must not be run in the Bash tool, and a command that must run as another user must not be built by hand. \
 Use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`): the user approves the su user and the command, the su password comes from the vault and you never handle it. sudo is not supported.".to_owned();

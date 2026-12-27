@@ -1,0 +1,25 @@
+{
+  "productName": "sesa",
+  "mainBinaryName": "sesa-gui",
+  "bundle": {
+    "active": true,
+    "targets": ["msi"],
+    "publisher": "sesa",
+    "category": "Utility",
+    "shortDescription": "Approval-based access for AI agents to Vaultwarden items",
+    "license": "GPL-3.0-or-later",
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "wix": {
+        "upgradeCode": "6f0c1c5e-2b7a-4d0e-9a43-7d2f8c5b91e4",
+        "language": "en-US",
+        "fragmentPaths": ["wix/sesa.wxs"],
+        "componentGroupRefs": ["SesaPrograms"]
+      }
+    }
+  }
+}

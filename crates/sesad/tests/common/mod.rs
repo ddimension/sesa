@@ -11,10 +11,9 @@ use sesa_core::duration::GrantDuration;
 use sesa_core::ids::RequestId;
 use sesa_core::model::AccessMode;
 use sesa_ipc::proto::*;
+use sesa_ipc::transport::{LocalStream, LocalWriteHalf};
 use sesad::accounts::MockFactory;
 use sesad::{Daemon, DaemonOptions, TestClock};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 
 pub const BASE_CONFIG: &str = r#"
@@ -213,7 +212,7 @@ impl H {
 pub type Prover<'a> = &'a dyn Fn(&[u8]) -> String;
 
 pub struct Client {
-    wr: OwnedWriteHalf,
+    wr: LocalWriteHalf,
     resp: mpsc::UnboundedReceiver<ResponseEnvelope>,
     ev: mpsc::UnboundedReceiver<Event>,
     stash: VecDeque<ResponseEnvelope>,
@@ -285,7 +284,7 @@ impl Client {
         hints: Option<ClientHints>,
         features: Vec<String>,
     ) -> (Self, HelloReply) {
-        let s = UnixStream::connect(sock).await.unwrap();
+        let s = LocalStream::connect(sock).await.unwrap();
         let (mut rd, mut wr) = s.into_split();
         write_frame(
             &mut wr,

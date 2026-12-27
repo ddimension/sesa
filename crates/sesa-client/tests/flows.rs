@@ -1,4 +1,6 @@
 //! Integration tests against an in-process `sesad` with the mock backend.
+// Unix only: needs a running `sesad`, Unix sockets and `/bin` programs.
+#![cfg(unix)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -287,17 +289,13 @@ async fn login_prompt_stream() {
 }
 
 #[tokio::test]
-async fn daemon_pid_and_reload_signal() {
+async fn daemon_pid_and_reload_request() {
     let h = H::start(MockFactory::new().unlocked()).await;
     let approver = h.approver().await;
     assert_eq!(approver.daemon_pid(), Some(std::process::id()));
-    // The in-process daemon is this process: catch SIGHUP instead of dying from it.
-    let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).unwrap();
-    approver.reload_daemon().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), hup.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    // The daemon answers the request; no signal is sent.
+    let r = approver.reload_daemon().await.unwrap();
+    assert_eq!(r, sesa_client::Reload::Done);
     drop(h.dir);
 }
 

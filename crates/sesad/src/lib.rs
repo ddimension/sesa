@@ -12,11 +12,14 @@ pub mod activity;
 pub mod approver;
 pub mod attribution;
 pub mod audit;
+pub mod autostart;
 pub mod broker;
 pub mod clock;
 pub mod config_guard;
 mod confirm;
+pub mod consent;
 pub mod container;
+mod control;
 pub mod desktop;
 pub mod error;
 pub mod grantkeys;
@@ -32,8 +35,12 @@ pub mod login;
 pub mod multi;
 mod notify;
 pub mod oidc;
+mod os;
 pub mod presence;
 pub mod quick;
+#[cfg(windows)]
+mod quick_hello;
+#[cfg(unix)]
 pub mod relay;
 mod relay_trust;
 pub mod remote_approver;
@@ -47,6 +54,7 @@ pub mod session_watch;
 pub mod sshagent;
 pub mod stats;
 pub mod status;
+mod stdiolink;
 pub mod store;
 pub mod sweeper;
 pub mod transport;
@@ -114,7 +122,7 @@ pub struct DaemonOptions {
     /// How long a login prompt waits for the approver's input.
     pub login_timeout: Duration,
     /// Source of screen-lock / suspend events; `None` disables the session watcher
-    /// (default: D-Bus on Linux).
+    /// (default: D-Bus on Linux, session notifications on Windows).
     pub session_source: Option<Arc<dyn session_watch::EventSource>>,
     /// Version reported in the handshake (default [`sesa_core::version::current`]).
     pub version: String,
@@ -125,6 +133,9 @@ pub struct DaemonOptions {
     pub gui_graphical: Arc<dyn Fn() -> bool + Send + Sync>,
     /// polkit / fingerprint authentication for quick unlock (default: `pkcheck`, `fprintd-verify`).
     pub quick_auth: Arc<dyn quick::QuickAuth>,
+    /// Verification of approvals (`[approver] hello_confirm`): Windows Hello on Windows, `None`
+    /// elsewhere (the setting is ignored then). Tests inject a fake.
+    pub consent: Option<Arc<dyn consent::ConsentVerifier>>,
     /// Argon2id parameters of the quick unlock PIN key (tests use `KdfParams::light()`).
     pub quick_kdf: quick::KdfParams,
     /// `sesad --accept-config`: accept the configuration file at start without the guard
@@ -159,11 +170,12 @@ impl DaemonOptions {
             factory,
             pairing_min_interval: Duration::from_secs(2),
             login_timeout: Duration::from_secs(120),
-            session_source: Some(Arc::new(session_watch::DbusSource)),
+            session_source: Some(session_watch::system_source()),
             version: sesa_core::version::current(),
             gui_launcher: None,
             gui_graphical: Arc::new(gui_launch::graphical_session),
             quick_auth: Arc::new(quick::SystemAuth),
+            consent: consent::system_verifier(),
             quick_kdf: quick::KdfParams::default(),
             accept_config: false,
             hub_mode: false,
@@ -200,6 +212,10 @@ pub struct Inner {
     pub(crate) op_lock: tokio::sync::Mutex<()>,
     pub(crate) login_sessions: Mutex<HashMap<Uuid, login::Session>>,
     pub(crate) quick: quick::QuickState,
+    /// Verification of approvals; see [`consent`].
+    pub(crate) consent: Option<Arc<dyn consent::ConsentVerifier>>,
+    /// One verification dialog at a time.
+    pub(crate) consent_lock: tokio::sync::Mutex<()>,
     /// CLI approver sessions (ADR 0023).
     pub(crate) presence: presence::PresenceState,
     /// Accepted values of the guarded settings and the held change (ADR 0024).
@@ -237,6 +253,8 @@ pub struct Inner {
     pub(crate) started_at: chrono::DateTime<chrono::Utc>,
     /// Open connections and last requests per agent / relay.
     pub(crate) activity: activity::Activity,
+    /// A client asked the daemon to end (`Request::Shutdown`).
+    pub(crate) stop_requested: tokio::sync::Notify,
     /// Callers in local containers: detection and the inspect cache (ADR 0031).
     pub(crate) containers: container::Containers,
     /// Local model review of requests: concurrency limit (ADR 0037, R2).
@@ -283,6 +301,19 @@ impl Inner {
             tracing::warn!("{w}");
         }
         inner.announce_presence_mode();
+        if cfg.approver.hello_confirm == sesa_core::config::HelloConfirm::On
+            && inner.consent.is_none()
+        {
+            tracing::warn!(
+                "[approver] hello_confirm has no effect on this platform (Windows only)"
+            );
+        }
+        let me = inner.clone();
+        tokio::spawn(async move {
+            if let Some(warning) = me.hello_warning().await {
+                tracing::warn!("{warning}");
+            }
+        });
         if cfg.review.llm.enabled && cfg.review.llm.endpoint_is_cleartext_remote() {
             tracing::warn!(
                 "[review.llm] endpoint is plain http to a host that is not loopback: request metadata (reason, command, item names) crosses the network unencrypted; use https or a local endpoint"
@@ -333,6 +364,7 @@ impl Inner {
         inner.ssh_reconcile(&self.daemon_socket).await;
         inner.vault_reconcile(&self.daemon_socket).await;
         inner.hub_reconcile();
+        inner.hub_links_reconcile();
         // Accounts that are already unlocked (tests, a restarted backend) get their signing keys.
         inner.grant_keys_sync().await;
         report
@@ -360,9 +392,7 @@ pub struct Daemon {
 impl Daemon {
     /// Prepares the state directory, opens stores, builds the accounts and starts serving.
     pub async fn start(mut opts: DaemonOptions) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(&opts.state_dir)?;
-        std::fs::set_permissions(&opts.state_dir, std::fs::Permissions::from_mode(0o700))?;
+        os::ensure_private_dir(&opts.state_dir)?;
         // No grant database and no approver key yet: a brand new installation (ADR 0024).
         let first_start = !opts.state_dir.join("sesa.db").exists()
             && !approver::key_path(&opts.state_dir).exists();
@@ -397,21 +427,17 @@ impl Daemon {
             op_lock: tokio::sync::Mutex::new(()),
             login_sessions: Mutex::new(HashMap::new()),
             quick,
+            consent: opts.consent,
+            consent_lock: tokio::sync::Mutex::new(()),
             presence: presence::PresenceState::default(),
             guard: config_guard::GuardState::new(boot, opts.accept_config),
             pair_limiter: Mutex::new(HashMap::new()),
             verify_log: verify::VerifyLog::default(),
             lease_logged: Mutex::new(HashSet::new()),
-            hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
+            hostname: sesa_platform::user::host_name(),
             desktop_id,
             own_uid: hardening::own_uid(),
-            socket_inode: {
-                use std::os::unix::fs::MetadataExt;
-                std::fs::metadata(&opts.socket)?.ino()
-            },
+            socket_inode: sesa_ipc::transport::endpoint_id(&opts.socket)?,
             last_activity: Mutex::new(Instant::now()),
             version: opts.version,
             gui: gui_launch::GuiOnDemand::new(opts.gui_launcher, opts.gui_graphical),
@@ -427,6 +453,7 @@ impl Daemon {
             activity: activity::Activity::default(),
             containers: container::Containers::new(opts.container_proc_root),
             llm: review::llm::LlmState::default(),
+            stop_requested: tokio::sync::Notify::new(),
         });
         if let Some(p) = opts.su_client_exe.take() {
             let _ = inner.ssh.su_client.set(p);
@@ -468,6 +495,7 @@ impl Daemon {
         let hash = d.inner.start_hash(&opts.config);
         d.inner.startup_config(opts.config, hash).await;
         d.inner.hub_links_start();
+        d.inner.remote_links_start();
         Ok(d)
     }
 
@@ -562,6 +590,12 @@ impl Daemon {
     /// Runs one maintenance pass now (normally every 30 s).
     pub async fn sweep_now(&self) {
         self.inner.sweep().await;
+    }
+
+    /// Completes when a client has asked the daemon to end (`Request::Shutdown`); the owner of
+    /// the daemon then calls [`Daemon::shutdown`].
+    pub async fn shutdown_requested(&self) {
+        self.inner.stop_requested.notified().await;
     }
 
     /// Locks all accounts, stops serving and removes the socket.

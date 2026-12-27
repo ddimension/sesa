@@ -459,6 +459,8 @@ mod tests {
         );
     }
 
+    // Unix only: runs the command through a real `sh` and a fake `su`.
+    #[cfg(unix)]
     #[test]
     fn the_remote_command_quotes_every_layer() {
         let dir = std::env::temp_dir().join(format!("sesa-su-quote-{}", uuid::Uuid::new_v4()));

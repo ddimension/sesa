@@ -1,6 +1,7 @@
 //! The desktop's hub approver key lives in the vault (ADR 0028): created by `HubAttach` only
 //! with an unlocked vault, loaded while unlocked, dropped on lock, imported from the legacy
 //! file, and invisible to every agent-facing path.
+#![cfg_attr(windows, allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -59,6 +60,8 @@ async fn unlock(ap: &mut common::Client) {
     ));
 }
 
+// Unix only: attaching a hub is refused on Windows until `sesa link-stdio` exists.
+#[cfg(unix)]
 #[tokio::test]
 async fn attach_needs_an_unlocked_vault_and_stores_the_key_there() {
     let h = H::start(BASE_CONFIG, MockFactory::new()).await;

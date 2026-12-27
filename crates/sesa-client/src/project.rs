@@ -102,11 +102,12 @@ fn normalize_root_and_workdir(
     dir: &Path,
     home: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), RootError> {
-    let canon = std::fs::canonicalize(dir)
+    let canon = sesa_platform::fs::canonicalize(dir)
         .map_err(|_| RootError::Refused(dir.to_path_buf(), "directory does not exist"))?;
-    let home = home.and_then(|h| std::fs::canonicalize(h).ok());
+    let home = home.and_then(|h| sesa_platform::fs::canonicalize(h).ok());
     let refuse = |p: &Path| {
-        if p == Path::new("/") {
+        // Windows: every drive root (and share root) has no parent
+        if p == Path::new("/") || (cfg!(windows) && p.parent().is_none()) {
             Some("the file system root")
         } else if home.as_deref() == Some(p) {
             Some("the home directory")
@@ -150,9 +151,9 @@ pub fn main_worktree(root: &Path) -> Option<PathBuf> {
     }
     let text = std::fs::read_to_string(&dot_git).ok()?;
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let gitdir = std::fs::canonicalize(root.join(gitdir)).ok()?;
+    let gitdir = sesa_platform::fs::canonicalize(root.join(gitdir)).ok()?;
     let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    let common = sesa_platform::fs::canonicalize(gitdir.join(common.trim())).ok()?;
     if common.file_name()? != ".git" || !common.is_dir() {
         return None;
     }
@@ -164,8 +165,8 @@ pub fn main_worktree(root: &Path) -> Option<PathBuf> {
     }
     let back = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
     // the back-pointer may be relative (to the git dir), never to our working directory
-    let back = std::fs::canonicalize(gitdir.join(back.trim())).ok()?;
-    if back != std::fs::canonicalize(&dot_git).ok()? {
+    let back = sesa_platform::fs::canonicalize(gitdir.join(back.trim())).ok()?;
+    if back != sesa_platform::fs::canonicalize(&dot_git).ok()? {
         return None;
     }
     let main = common.parent()?.to_path_buf();
@@ -322,7 +323,6 @@ impl ProjectFile {
 
     /// Writes the file (mode 0644; creates `.sesa/`).
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let p = Self::path(root);
         std::fs::create_dir_all(p.parent().unwrap_or(root))?;
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -331,7 +331,11 @@ impl ProjectFile {
             &tmp,
             format!("# sesa project pairing (no secrets); do not commit\n{text}"),
         )?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &tmp,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o644),
+        )?;
         std::fs::rename(tmp, p)
     }
 
@@ -542,7 +546,7 @@ mod tests {
         let mk = |n: &str| {
             let p = t.path().join(n);
             std::fs::create_dir_all(&p).unwrap();
-            std::fs::canonicalize(p).unwrap()
+            sesa_platform::fs::canonicalize(p).unwrap()
         };
         let (a, b, c, d) = (mk("a"), mk("b"), mk("c"), mk("d"));
         let r = |i| detect_root(&i).unwrap();
@@ -567,9 +571,12 @@ mod tests {
         std::fs::create_dir(a.join(".git")).unwrap();
         std::fs::create_dir_all(a.join("src/deep")).unwrap();
         assert_eq!(normalize_root(&a.join("src/deep"), None).unwrap(), a);
-        // symlinks are canonicalized
-        std::os::unix::fs::symlink(&a, t.path().join("link")).unwrap();
-        assert_eq!(normalize_root(&t.path().join("link"), None).unwrap(), a);
+        // symlinks are canonicalized (creating one needs a privilege on Windows)
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&a, t.path().join("link")).unwrap();
+            assert_eq!(normalize_root(&t.path().join("link"), None).unwrap(), a);
+        }
     }
 
     #[test]
@@ -578,7 +585,7 @@ mod tests {
         let main = t.path().join("repo");
         std::fs::create_dir_all(main.join(".git/worktrees/bold-oak/")).unwrap();
         std::fs::create_dir_all(main.join(".git/modules/sub")).unwrap();
-        let main = std::fs::canonicalize(&main).unwrap();
+        let main = sesa_platform::fs::canonicalize(&main).unwrap();
         // a Claude Code worktree inside the repo, with a subdirectory
         let wt = main.join(".claude/worktrees/bold-oak");
         std::fs::create_dir_all(wt.join("src")).unwrap();
@@ -605,7 +612,9 @@ mod tests {
         .unwrap();
         assert_eq!((d.root, d.workdir), (main.clone(), wt.clone()));
         // a worktree outside the repository stays its own project (relative gitdir)
-        let other = std::fs::canonicalize(t.path()).unwrap().join("elsewhere");
+        let other = sesa_platform::fs::canonicalize(t.path())
+            .unwrap()
+            .join("elsewhere");
         std::fs::create_dir_all(main.join(".git/worktrees/w2")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(main.join(".git/worktrees/w2/commondir"), "../..").unwrap();
@@ -623,10 +632,14 @@ mod tests {
         std::fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
         assert_eq!(normalize_root(&sub, None).unwrap(), sub);
         // a worktree of a bare repository stays where it is
-        let bare = std::fs::canonicalize(t.path()).unwrap().join("bare.git");
+        let bare = sesa_platform::fs::canonicalize(t.path())
+            .unwrap()
+            .join("bare.git");
         std::fs::create_dir_all(bare.join("worktrees/w")).unwrap();
         std::fs::write(bare.join("worktrees/w/commondir"), "../..").unwrap();
-        let bw = std::fs::canonicalize(t.path()).unwrap().join("bw");
+        let bw = sesa_platform::fs::canonicalize(t.path())
+            .unwrap()
+            .join("bw");
         std::fs::create_dir_all(&bw).unwrap();
         std::fs::write(
             bw.join(".git"),
@@ -642,7 +655,7 @@ mod tests {
     #[test]
     fn spoofed_gitdir_is_not_a_linked_worktree() {
         let t = dirs();
-        let base = std::fs::canonicalize(t.path()).unwrap();
+        let base = sesa_platform::fs::canonicalize(t.path()).unwrap();
         let main = base.join("repo");
         std::fs::create_dir_all(main.join(".git/worktrees/real")).unwrap();
         let wt = main.join("wt");
@@ -677,7 +690,9 @@ mod tests {
     #[test]
     fn relative_back_pointer_is_resolved_against_the_git_dir() {
         let t = dirs();
-        let main = std::fs::canonicalize(t.path()).unwrap().join("repo");
+        let main = sesa_platform::fs::canonicalize(t.path())
+            .unwrap()
+            .join("repo");
         std::fs::create_dir_all(main.join(".git/worktrees/w")).unwrap();
         let wt = main.join(".claude/worktrees/w");
         std::fs::create_dir_all(&wt).unwrap();
@@ -698,7 +713,7 @@ mod tests {
     #[test]
     fn refused_main_tree_falls_back_to_the_worktree() {
         let t = dirs();
-        let home = std::fs::canonicalize(t.path()).unwrap();
+        let home = sesa_platform::fs::canonicalize(t.path()).unwrap();
         std::fs::create_dir_all(home.join(".git/worktrees/w")).unwrap();
         let wt = home.join("proj");
         std::fs::create_dir_all(&wt).unwrap();
@@ -720,7 +735,7 @@ mod tests {
     #[test]
     fn refuses_root_and_home() {
         let t = dirs();
-        let home = std::fs::canonicalize(t.path()).unwrap();
+        let home = sesa_platform::fs::canonicalize(t.path()).unwrap();
         assert!(matches!(
             normalize_root(Path::new("/"), None),
             Err(RootError::Refused(..))
@@ -774,6 +789,8 @@ mod tests {
         assert_ne!(path_hash4(r1), path_hash4(r2));
     }
 
+    // Unix only: needs `git`.
+    #[cfg(unix)]
     fn git_repo() -> tempfile::TempDir {
         let t = dirs();
         let ok = Command::new("git")
@@ -786,6 +803,8 @@ mod tests {
         t
     }
 
+    // Unix only: needs `git`.
+    #[cfg(unix)]
     #[test]
     fn gitignore_append_is_idempotent() {
         // no trailing newline
@@ -830,7 +849,6 @@ mod tests {
 
     #[test]
     fn project_file_roundtrip_and_dedupe() {
-        use std::os::unix::fs::PermissionsExt;
         let t = dirs();
         let now = Utc::now();
         let mut pf = ProjectFile {
@@ -852,11 +870,15 @@ mod tests {
         assert_eq!(pf.access.len(), 3);
         assert_eq!(pf.access[0].last_used, later);
         pf.save(t.path()).unwrap();
-        let p = ProjectFile::path(t.path());
-        assert_eq!(
-            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = ProjectFile::path(t.path());
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
         assert_eq!(ProjectFile::load(t.path()).unwrap(), pf);
     }
 

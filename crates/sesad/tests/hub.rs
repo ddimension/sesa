@@ -2,6 +2,8 @@
 //! `ssh` is replaced by `tests/support/fake-ssh`, which records its arguments and plays the part
 //! of `ssh -N -R <remote>:<hub socket>` (it listens on the remote path and copies connections to
 //! the hub socket from its own process, like the real client).
+// Unix only: the hub side runs on Linux (ADR 0040 point 9).
+#![cfg(unix)]
 
 mod common;
 

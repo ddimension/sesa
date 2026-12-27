@@ -52,6 +52,17 @@ macro_rules! serde_via_str {
 }
 pub(crate) use serde_via_str;
 
+/// Test data written with Unix paths (`key = "/..."`), made absolute for the host: Windows needs
+/// a drive letter.
+#[cfg(test)]
+pub(crate) fn host_toml(s: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        s.replace("= \"/", "= \"C:/").into()
+    } else {
+        s.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

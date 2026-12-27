@@ -17,7 +17,7 @@ use tauri::{AppHandle, State};
 use crate::core::{ConnState, Core};
 use crate::logic::{
     self, DecideInput, MapEntry, SendDecisionInput, build_send_decision, check_reprompt,
-    check_reprompt_all, check_ssh_decision, chosen_items, find_item, find_sesad, is_renewal,
+    check_reprompt_all, check_ssh_decision, chosen_items, find_item, is_renewal,
     is_use_confirmation,
 };
 use crate::source::Source;
@@ -793,18 +793,17 @@ pub fn start_sesad() -> Res<()> {
 }
 
 pub fn spawn_sesad() -> Res<()> {
-    use std::os::unix::process::CommandExt;
-    let exe = find_sesad(
-        std::env::var("HOME").ok().as_deref(),
-        std::env::var("PATH").ok().as_deref(),
-    )
-    .ok_or("sesad not found in ~/bin or PATH")?;
-    let mut child = Command::new(exe)
-        .arg("--foreground")
+    let exe = locate_sesad().ok_or("sesad not found next to sesa-gui, in ~/bin or in PATH")?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--foreground")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    #[cfg(windows)]
+    sesa_client::sys::detach_child(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot start sesad: {e}"))?;
     // Reap it if it exits while the GUI runs; it keeps running if the GUI quits.
@@ -812,6 +811,20 @@ pub fn spawn_sesad() -> Res<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// The `sesad` the GUI starts: on Linux `~/bin` then `PATH`; on Windows first the one installed
+/// next to the GUI (the MSI layout), so that nothing earlier in `PATH` is taken.
+pub(crate) fn locate_sesad() -> Option<std::path::PathBuf> {
+    let path = std::env::var("PATH").ok();
+    #[cfg(windows)]
+    {
+        sesa_client::daemon::find_sesad(None, std::env::current_exe().ok(), path.as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        crate::logic::find_sesad(std::env::var("HOME").ok().as_deref(), path.as_deref())
+    }
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 //! Test helper for `tests/pty.rs`: runs its arguments with `run_pty`, masking a dummy secret.
-//! Env: `PTY_RUNNER_TIMEOUT_MS`; the secret is `dummy-pty-secret-123` (set as `DB_PASS`).
+//! Env: `PTY_RUNNER_TIMEOUT_MS`, `PTY_RUNNER_CONSOLE` (Windows: open the console as standard
+//! handles first, which wine leaves empty); the secret is `dummy-pty-secret-123` (set as `DB_PASS`).
 
 use std::time::Duration;
 
@@ -7,6 +8,10 @@ const SECRET: &str = "dummy-pty-secret-123";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    #[cfg(windows)]
+    if std::env::var_os("PTY_RUNNER_CONSOLE").is_some() {
+        open_console();
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let timeout = std::env::var("PTY_RUNNER_TIMEOUT_MS")
         .ok()
@@ -14,6 +19,7 @@ async fn main() {
         .map(Duration::from_millis);
     let cmd = sesa_pty::PtyCommand {
         argv,
+        quote_args: false,
         env: vec![("DB_PASS".into(), SECRET.into())],
         env_remove: Vec::new(),
         cwd: None,
@@ -31,6 +37,29 @@ async fn main() {
         Err(e) => {
             eprintln!("ERROR {e:?}");
             std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_console() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    for (name, which) in [
+        ("CONIN$", STD_INPUT_HANDLE),
+        ("CONOUT$", STD_OUTPUT_HANDLE),
+        ("CONOUT$", STD_ERROR_HANDLE),
+    ] {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+            .expect("console");
+        // SAFETY: the handle stays open for the rest of the process.
+        unsafe {
+            SetStdHandle(which, f.into_raw_handle());
         }
     }
 }

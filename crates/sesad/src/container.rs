@@ -51,7 +51,7 @@ pub struct Details {
 /// Container detection and inspect cache of a daemon.
 pub struct Containers {
     /// Where `<pid>/cgroup` is read (`/proc`; a directory with fake entries in tests).
-    proc_root: PathBuf,
+    pub(crate) proc_root: PathBuf,
     cache: Mutex<HashMap<String, (Instant, Option<Details>)>>,
     uid_audited: Mutex<HashMap<String, Instant>>,
 }
@@ -323,14 +323,14 @@ pub fn parse_inspect(out: &[u8]) -> Option<Details> {
 /// Runs `<cli> inspect --type container --format ... <id>` with a timeout. `None` if the CLI is
 /// missing, fails, times out or prints something else.
 async fn inspect(cli: &Path, id: &str) -> Option<Details> {
-    let mut child = tokio::process::Command::new(cli)
-        .args(["inspect", "--type", "container", "--format", FORMAT, id])
+    let mut cmd = tokio::process::Command::new(cli);
+    crate::os::no_window(&mut cmd);
+    cmd.args(["inspect", "--type", "container", "--format", FORMAT, id])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+        .kill_on_drop(true);
+    let mut child = sesa_platform::process::spawning(|| cmd.spawn()).ok()?;
     let mut stdout = child.stdout.take()?;
     let run = async {
         let mut buf = Vec::new();
@@ -366,7 +366,9 @@ mod tests {
             d.devcontainer_folder.as_deref(),
             Some("/home/u/projects/shop")
         );
-        // bind mounts with absolute paths only
+        // bind mounts with absolute paths only (Linux paths: not absolute on Windows, where
+        // containers are not detected anyway)
+        #[cfg(unix)]
         assert_eq!(
             d.mounts,
             vec![ContainerMount {

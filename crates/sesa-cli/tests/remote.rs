@@ -5,6 +5,9 @@
 //! forward directory); nothing outside it is touched. The fake remote has a stub `pkill` first in
 //! its PATH, so the relay restart of an upgrade never signals a real process.
 
+// Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

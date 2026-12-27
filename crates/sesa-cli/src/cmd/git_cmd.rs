@@ -113,9 +113,10 @@ pub fn parse_regexp(out: &str) -> Vec<(String, String)> {
 fn is_sesa(value: &str) -> bool {
     let v = value.trim_start_matches('!');
     v == HELPER
-        || v.split_whitespace()
-            .next()
-            .is_some_and(|c| c.rsplit('/').next() == Some("git-credential-sesa"))
+        || v.split_whitespace().next().is_some_and(|c| {
+            let file = c.rsplit(['/', '\\']).next().unwrap_or(c);
+            file.strip_suffix(".exe").unwrap_or(file) == "git-credential-sesa"
+        })
 }
 
 #[derive(Debug, PartialEq, Eq)]

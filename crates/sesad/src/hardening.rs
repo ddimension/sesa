@@ -1,4 +1,22 @@
-//! Process hardening: no core dumps, not ptrace-able / dumpable by same-uid processes.
+//! Process hardening: no core dumps, not ptrace-able / dumpable by same-uid processes. The
+//! Windows counterpart (process and thread DACLs, no error reports, mitigation policies) is in
+//! `hardening_windows.rs`.
+
+use sesa_ipc::peer::PeerCred;
+
+#[cfg(windows)]
+#[path = "hardening_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{apply, early, protect_thread};
+
+/// Nothing has to happen before the first thread on Unix.
+#[cfg(not(windows))]
+pub fn early() {}
+
+/// Nothing to do per thread on Unix (the process flags cover all of them).
+#[cfg(not(windows))]
+pub fn protect_thread() {}
 
 /// Applies `PR_SET_DUMPABLE=0` and `RLIMIT_CORE=0`; logs a warning when not possible.
 #[cfg(target_os = "linux")]
@@ -26,16 +44,28 @@ pub fn apply() {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn apply() {
     tracing::warn!("process hardening is only implemented on Linux");
 }
 
-/// Effective uid of this process.
-#[allow(unsafe_code)]
+/// Effective uid of this process (Windows: a number derived from the user's SID).
 pub fn own_uid() -> u32 {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() }
+    sesa_platform::user::current_uid()
+}
+
+/// Whether the other end of a local connection is the user the daemon runs as (the uid on
+/// Unix, the SID on Windows).
+pub(crate) fn peer_allowed(peer: &PeerCred, own_uid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        uid_allowed(peer.uid, own_uid)
+    }
+    #[cfg(windows)]
+    {
+        let _ = own_uid;
+        peer.is_current_user()
+    }
 }
 
 /// Only peers with the daemon's own uid may connect.

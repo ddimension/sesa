@@ -1,6 +1,8 @@
 //! Callers in local containers (ADR 0031): detection through a fake `/proc`, details from a fake
 //! `docker` CLI (canned JSON, dummy data), path translation, container bindings, and the refusal
 //! of the approver role from a container. Mock backend, no real container runtime.
+// Unix only: a fake `/proc` and shell scripts as container CLIs.
+#![cfg(unix)]
 
 mod common;
 

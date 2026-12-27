@@ -23,6 +23,9 @@ pub struct Remote {
     #[serde(default)]
     pub relay_id: Option<String>,
     pub added_at: DateTime<Utc>,
+    /// `stdio`: the daemon holds the link (ADR 0040 point 9); `None`: `RemoteForward`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -89,6 +92,7 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn rec(name: &str) -> Remote {
         Remote {
             name: name.into(),
@@ -100,9 +104,11 @@ mod tests {
             version: Some("0.0.1+a".into()),
             relay_id: None,
             added_at: Utc::now(),
+            link: None,
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn roundtrip_upsert_remove() {
         let d = tempfile::tempdir().unwrap();

@@ -33,7 +33,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::core::Core;
-use crate::logic::{self, MapEntry, find_sesad};
+use crate::logic::{self, MapEntry};
 
 type Res<T> = Result<T, String>;
 type Ctx<'a> = State<'a, Arc<Core>>;
@@ -618,7 +618,15 @@ pub async fn quick_unlock(
     account: AccountId,
     pin: Option<String>,
 ) -> Res<QuickUnlockOutcome> {
-    core.client()?
+    let client = core.client()?;
+    // Windows Hello: the daemon shows the dialog; let it come to the front.
+    #[cfg(windows)]
+    if pin.is_none()
+        && let Some(pid) = client.daemon_pid()
+    {
+        crate::os::allow_foreground(pid);
+    }
+    client
         .quick_unlock(account, pin.map(SecretValue::new))
         .await
         .map_err(err)
@@ -651,24 +659,31 @@ pub async fn set_quick_unlock(
         .map_err(err)
 }
 
-/// Opens an http(s) URL in the system browser (`xdg-open` / `open`).
+/// Opens an http(s) URL in the system browser (`xdg-open` / `open`; Windows: the shell).
 pub fn open_url_best_effort(url: &str) -> bool {
     if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(['\n', '\0']) {
         return false;
     }
-    for prog in ["xdg-open", "open"] {
-        if std::process::Command::new(prog)
-            .arg(url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .is_ok()
-        {
-            return true;
-        }
+    #[cfg(windows)]
+    {
+        crate::os::shell_open(url)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        for prog in ["xdg-open", "open"] {
+            if std::process::Command::new(prog)
+                .arg(url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[tauri::command]
@@ -712,6 +727,7 @@ pub fn autostart_entry(exe: &str) -> String {
     )
 }
 
+#[cfg(not(windows))]
 fn autostart_file() -> Res<PathBuf> {
     autostart_path(
         std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
@@ -722,10 +738,26 @@ fn autostart_file() -> Res<PathBuf> {
 
 #[tauri::command]
 pub fn autostart_get() -> bool {
-    autostart_file().is_ok_and(|p| p.is_file())
+    #[cfg(windows)]
+    {
+        crate::os::autostart_enabled()
+    }
+    #[cfg(not(windows))]
+    {
+        autostart_file().is_ok_and(|p| p.is_file())
+    }
+}
+
+/// Creates or removes the autostart entry (Windows: the `HKCU` Run key). Only called when the
+/// user toggles it in the GUI.
+#[cfg(windows)]
+#[tauri::command]
+pub fn autostart_set(enabled: bool) -> Res<()> {
+    crate::os::set_autostart(enabled).map_err(err)
 }
 
 /// Creates or removes the autostart entry. Only called when the user toggles it in the GUI.
+#[cfg(not(windows))]
 #[tauri::command]
 pub fn autostart_set(enabled: bool) -> Res<()> {
     let path = autostart_file()?;
@@ -925,9 +957,12 @@ pub fn settings_export(core: Ctx, path: String, include_host_specific: bool) -> 
     if path.is_empty() {
         return Err("enter a file name".into());
     }
-    let path = match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(rest))
+    let rest = path.strip_prefix("~/");
+    #[cfg(windows)]
+    let rest = rest.or_else(|| path.strip_prefix("~\\"));
+    let path = match rest {
+        Some(rest) => crate::os::home_dir()
+            .map(|h| h.join(rest))
             .ok_or("HOME is not set")?,
         None => PathBuf::from(path),
     };
@@ -1047,14 +1082,8 @@ pub struct SettingsView {
 }
 
 fn sesad_version() -> Option<String> {
-    let exe = find_sesad(
-        std::env::var("HOME").ok().as_deref(),
-        std::env::var("PATH").ok().as_deref(),
-    )?;
-    let out = std::process::Command::new(exe)
-        .arg("--version")
-        .output()
-        .ok()?;
+    let exe = crate::commands::locate_sesad()?;
+    let out = crate::os::command(exe).arg("--version").output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (!s.is_empty()).then_some(s)
 }

@@ -559,11 +559,17 @@ async fn alice_password_read_write_watch() {
 }
 
 fn check_private(p: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // Windows: an owner-only DACL.
+    #[cfg(windows)]
+    sesa_platform::fs::check_private(p).unwrap();
 }
 
 /// Bob (no SSO, TOTP): prompt once, then the remember token skips TOTP; garbage token falls back.

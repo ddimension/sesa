@@ -309,12 +309,12 @@ pub struct Bindings {
 
 /// Binding path vs. caller exe: equal, or both directly inside the same `versions` directory.
 fn exe_matches(binding: &std::path::Path, exe: &std::path::Path) -> bool {
-    if binding == exe {
+    if sesa_platform::fs::path_eq(binding, exe) {
         return true;
     }
     match (binding.parent(), exe.parent()) {
         (Some(a), Some(b)) => {
-            a == b
+            sesa_platform::fs::path_eq(a, b)
                 && a.file_name().is_some_and(|n| n == "versions")
                 && binding.file_name().is_some()
                 && exe.file_name().is_some()
@@ -357,10 +357,11 @@ impl Bindings {
     /// True if every configured restriction is satisfied. A restriction whose caller
     /// attribute is unknown does not match.
     pub fn matches(&self, c: &CallerContext) -> bool {
-        let cwd_ok = self
-            .cwd_prefix
-            .as_ref()
-            .is_none_or(|p| c.cwd.as_ref().is_some_and(|cwd| cwd.starts_with(p)));
+        let cwd_ok = self.cwd_prefix.as_ref().is_none_or(|p| {
+            c.cwd
+                .as_ref()
+                .is_some_and(|cwd| sesa_platform::fs::path_starts_with(cwd, p))
+        });
         let exe_ok = self
             .anchor_exe
             .as_ref()
@@ -1172,6 +1173,9 @@ pub enum AuditKind {
     /// A remote approver sent a request that changes something or reads a sensitive list
     /// (detail: the request type; the approver is in [`AuditEvent::approver`]).
     RemoteApproverAction,
+    /// An allowing decision asked for Windows Hello (`[approver] hello_confirm`; detail:
+    /// `result=verified|cancelled|unavailable` and the request, never values).
+    HelloConfirm,
     /// Desktop: a hub was attached (detail: name, ssh destination, claimed approver name).
     HubAttached,
     /// Desktop: a hub was detached.
@@ -1183,6 +1187,13 @@ pub enum AuditKind {
     /// Desktop: the ssh process of a hub link ended or could not start (detail: hub, exit status
     /// and the last ssh stderr lines, bounded; never keys).
     HubLinkFailed,
+    /// Desktop: a stdio link to a `sesa remote` host was set up (detail: name, host).
+    RemoteLinkAdded,
+    /// Desktop: a stdio link to a `sesa remote` host was removed (detail: name).
+    RemoteLinkRemoved,
+    /// Desktop: the ssh process of a `sesa remote` stdio link ended or could not start (detail:
+    /// name and the last ssh stderr lines, bounded).
+    RemoteLinkFailed,
     /// Hub: a notification went out (detail: channels, count; never URLs with secrets).
     HubNotifySent,
     /// Hub: a notification could not be sent (detail: channel, error).

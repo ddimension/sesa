@@ -10,10 +10,12 @@
 //!
 //! The connection goes to a local Unix socket that an `ssh -L` (managed by the daemon from the
 //! `sesa-hub-<name>` block of `~/.ssh/config.d/sesa`) forwards to the hub's approver socket.
+//! With `[ssh_forward] link = "stdio"` (always on Windows, ADR 0040 point 9) the daemon instead
+//! runs `sesa link-stdio` on the hub and the connection is a channel of that link
+//! ([`crate::stdiolink`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,19 +28,22 @@ use ed25519_dalek::{Signer, SigningKey};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sesa_backend::BackendStatus;
+use sesa_core::config::LinkMode;
 use sesa_core::hub as core_hub;
 use sesa_core::model::AuditKind;
+use sesa_ipc::mux::Role as LinkRole;
 use sesa_ipc::proto::{
     ClientAuth, ClientHello, ClientKind, ClientProof, ErrorCode, Event, HelloReply, HubTargetInfo,
     LoginPromptKind, PROTOCOL_VERSION, Request, RequestEnvelope, Response, ResponseEnvelope,
     ServerMessage, approver_message, read_frame, write_frame,
 };
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
+use sesa_ipc::transport::{LocalStream, LocalWriteHalf};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
+use crate::stdiolink::{RemoteLink, StdioSsh};
 use crate::transport::Conn;
+
 use crate::{Inner, bad, err, internal};
 
 /// File of the attach records in the state directory.
@@ -70,14 +75,13 @@ struct Records {
     hubs: Vec<Attach>,
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::os::private_options()
         .create(true)
         .write(true)
         .truncate(true)
-        .mode(0o600)
         .open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -196,7 +200,7 @@ type PendingMap = Mutex<BTreeMap<u64, mpsc::UnboundedSender<Response>>>;
 
 /// The live connection to a hub.
 pub(crate) struct HubConn {
-    wr: tokio::sync::Mutex<OwnedWriteHalf>,
+    wr: tokio::sync::Mutex<LocalWriteHalf>,
     next: AtomicU64,
     pending: PendingMap,
     closed: AtomicBool,
@@ -260,6 +264,8 @@ impl HubConn {
 pub(crate) struct Link {
     pub rec: Attach,
     socket: PathBuf,
+    /// Carried over `sesa link-stdio` (else the ssh forward, or one the user manages).
+    stdio: bool,
     state: Mutex<LinkState>,
     conn: Mutex<Option<Arc<HubConn>>>,
     /// Id of the hub, pinned at the first accepted handshake (this process lifetime and file).
@@ -306,11 +312,33 @@ pub struct HubLinks {
     /// Serializes loading/creating/migrating the key.
     key_lock: tokio::sync::Mutex<()>,
     watch: Mutex<Option<JoinHandle<()>>>,
+    /// The stdio links to `sesa remote` hosts ([`crate::stdiolink`]).
+    remote: Mutex<BTreeMap<String, Arc<RemoteLink>>>,
 }
 
 impl HubLinks {
     fn m(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Link>>> {
         self.links.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rm(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<RemoteLink>>> {
+        self.remote.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn remote_insert(
+        &self,
+        name: &str,
+        link: Arc<RemoteLink>,
+    ) -> Option<Arc<RemoteLink>> {
+        self.rm().insert(name.to_owned(), link)
+    }
+
+    pub(crate) fn remote_remove(&self, name: &str) -> Option<Arc<RemoteLink>> {
+        self.rm().remove(name)
+    }
+
+    pub(crate) fn remote_all(&self) -> Vec<Arc<RemoteLink>> {
+        self.rm().values().cloned().collect()
     }
 
     fn reserved_add(&self, id: uuid::Uuid, accounts: &crate::AccountManager) {
@@ -334,6 +362,9 @@ impl HubLinks {
         self.clear_key();
         if let Some(t) = self.watch.lock().unwrap_or_else(|e| e.into_inner()).take() {
             t.abort();
+        }
+        for (_, l) in std::mem::take(&mut *self.rm()) {
+            l.stop();
         }
         for (_, l) in std::mem::take(&mut *self.m()) {
             if let Some(t) = l.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -575,11 +606,17 @@ impl Inner {
     }
 
     fn hub_link_spawn(self: &Arc<Self>, rec: Attach) {
+        let stdio = self.stdio_links() && rec.ssh.is_some();
+        if cfg!(windows) && !stdio {
+            tracing::warn!(hub = %rec.name, "a forward managed by the user is not available on Windows");
+            return;
+        }
         let socket = self.hub_local_socket(&rec.name);
         let link = Arc::new(Link {
             pinned: Mutex::new(rec.hub_id.clone()),
             rec,
             socket,
+            stdio,
             state: Mutex::new(LinkState::new()),
             conn: Mutex::new(None),
             retry: Notify::new(),
@@ -591,6 +628,25 @@ impl Inner {
             && let Some(t) = old.task.lock().unwrap_or_else(|e| e.into_inner()).take()
         {
             t.abort();
+        }
+    }
+
+    fn stdio_links(&self) -> bool {
+        self.cfg().ssh_forward.link.effective() == LinkMode::Stdio
+    }
+
+    /// After a configuration reload: links whose carrier changed start again.
+    pub(crate) fn hub_links_reconcile(self: &Arc<Self>) {
+        let stdio = self.stdio_links();
+        let changed: Vec<Attach> = self
+            .hublinks
+            .m()
+            .values()
+            .filter(|l| l.rec.ssh.is_some() && l.stdio != stdio)
+            .map(|l| l.rec.clone())
+            .collect();
+        for rec in changed {
+            self.hub_link_spawn(rec);
         }
     }
 
@@ -627,6 +683,12 @@ impl Inner {
         approver_name: Option<String>,
         remote_socket: Option<String>,
     ) -> Response {
+        if cfg!(windows) && ssh.is_none() {
+            return err(
+                ErrorCode::Unsupported,
+                "a forward managed by the user is not available on Windows: give an ssh destination",
+            );
+        }
         if !core_hub::valid_name(&name) {
             return bad("invalid hub name (1 to 32 letters, digits, `-`, `_`)");
         }
@@ -649,7 +711,13 @@ impl Inner {
         {
             return bad("the hub's approver socket must be an absolute path without blanks or `:`");
         }
-        if self.hub_local_socket(&name).as_os_str().len() > 100 {
+        let stdio = self.stdio_links() && ssh.is_some();
+        if stdio && !crate::stdiolink::safe_remote_arg(&remote_socket) {
+            return bad(
+                "the hub's approver socket may only contain letters, digits and / . _ - + @ %",
+            );
+        }
+        if !stdio && self.hub_local_socket(&name).as_os_str().len() > 100 {
             return bad("the local socket path would be too long for a Unix socket");
         }
         // The key lives in the vault: the vault must be unlocked to create or read it.
@@ -720,6 +788,32 @@ impl Inner {
         Response::Ok
     }
 
+    /// The pending requests of an attached hub (to name one in a verification dialog).
+    pub(crate) async fn hub_pending(
+        self: &Arc<Self>,
+        hub: &str,
+    ) -> Result<Vec<sesa_ipc::proto::PendingApproval>, Response> {
+        let unavailable = || {
+            err(
+                ErrorCode::Unavailable,
+                format!("hub `{hub}` is not connected"),
+            )
+        };
+        let hc = self
+            .hublinks
+            .get(hub)
+            .and_then(|l| l.live())
+            .ok_or_else(unavailable)?;
+        let mut stream = hc
+            .call_stream(Request::ListPending)
+            .await
+            .map_err(|m| err(ErrorCode::Unavailable, m))?;
+        match stream.next().await {
+            Some(Response::Pending { requests }) => Ok(requests),
+            _ => Err(unavailable()),
+        }
+    }
+
     /// `Request::Hub`: runs `request` on the hub with this desktop's key. Responses of a
     /// streaming request (`login_start`) are passed on as they arrive.
     pub(crate) async fn hub_proxy(
@@ -735,6 +829,9 @@ impl Inner {
                 | Request::HubTargets
                 | Request::HubAttach { .. }
                 | Request::HubDetach { .. }
+                | Request::RemoteLinkSet { .. }
+                | Request::RemoteLinkRemove { .. }
+                | Request::RemoteLinks
                 | Request::Subscribe
                 | Request::ApproverPresence
                 | Request::ApproverUnlock { .. }
@@ -923,7 +1020,7 @@ fn failure_text(status: Option<std::process::ExitStatus>, stderr: &str) -> Strin
 
 /// A clean exit of the supervised ssh without any output right after the start: usually a
 /// mux client of a master, or a `Match exec`/`ProxyCommand` that ended, not a real connection.
-fn quick_exit_text(
+pub(crate) fn quick_exit_text(
     status: Option<std::process::ExitStatus>,
     stderr: &str,
     lived: Duration,
@@ -940,6 +1037,31 @@ fn quick_exit_text(
 
 /// An ssh that ends cleanly within this time never held a connection.
 const QUICK_EXIT: Duration = Duration::from_secs(5);
+
+/// Keeps the last part of what an ssh process writes to stderr in `buf`.
+pub(crate) fn collect_stderr(
+    mut pipe: tokio::process::ChildStderr,
+    buf: Arc<Mutex<String>>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut b = [0u8; 1024];
+        while let Ok(n) = pipe.read(&mut b).await {
+            if n == 0 {
+                break;
+            }
+            let mut g = buf.lock().unwrap_or_else(|e| e.into_inner());
+            g.push_str(&String::from_utf8_lossy(&b[..n]));
+            if g.len() > 2 * STDERR_KEEP {
+                let cut = g.len() - STDERR_KEEP;
+                let at = (cut..g.len())
+                    .find(|i| g.is_char_boundary(*i))
+                    .unwrap_or(g.len());
+                g.drain(..at);
+            }
+        }
+    })
+}
 
 /// Hint for a forward whose hub socket does not exist: ssh only reports it per connection.
 fn forward_hint(stderr: &str) -> Option<&'static str> {
@@ -984,12 +1106,15 @@ impl Inner {
 }
 
 async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
+    if link.stdio {
+        return supervise_stdio(inner, link).await;
+    }
     let mut ssh: Option<SshProc> = None;
     let mut failures = 0u32;
     let t = inner.hub.tunables.clone();
     if let Some(dir) = link.socket.parent() {
         let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let _ = sesa_platform::fs::set_private(dir);
     }
     loop {
         // Keep the forward up (when sesa manages it).
@@ -1005,30 +1130,10 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                 }
                 let _ = std::fs::remove_file(&link.socket);
                 let mut cmd = ssh_command(&t.ssh_program, &ssh_alias(&link.rec.name));
-                match cmd.spawn() {
+                match sesa_platform::process::spawning(|| cmd.spawn()) {
                     Ok(mut child) => {
                         let err = Arc::new(Mutex::new(String::new()));
-                        let reader = child.stderr.take().map(|mut e| {
-                            let buf = err.clone();
-                            tokio::spawn(async move {
-                                use tokio::io::AsyncReadExt;
-                                let mut b = [0u8; 1024];
-                                while let Ok(n) = e.read(&mut b).await {
-                                    if n == 0 {
-                                        break;
-                                    }
-                                    let mut g = buf.lock().unwrap_or_else(|e| e.into_inner());
-                                    g.push_str(&String::from_utf8_lossy(&b[..n]));
-                                    if g.len() > 2 * STDERR_KEEP {
-                                        let cut = g.len() - STDERR_KEEP;
-                                        let at = (cut..g.len())
-                                            .find(|i| g.is_char_boundary(*i))
-                                            .unwrap_or(g.len());
-                                        g.drain(..at);
-                                    }
-                                }
-                            })
-                        });
+                        let reader = child.stderr.take().map(|e| collect_stderr(e, err.clone()));
                         ssh = Some(SshProc {
                             child,
                             err,
@@ -1045,7 +1150,7 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
         // Wait for the forward socket (ssh creates it when the connection is up).
         let mut stream = None;
         for _ in 0..40 {
-            match UnixStream::connect(&link.socket).await {
+            match LocalStream::connect(&link.socket).await {
                 Ok(s) => {
                     stream = Some(s);
                     break;
@@ -1077,45 +1182,139 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                 }))
             }
         };
-        *link.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let ended_after_attach = match outcome {
-            Ok(()) => {
-                // Attached for a while and the connection ended.
-                let mut s = link.st();
-                s.state = "ssh_down";
-                s.since = Utc::now();
-                s.locked = None;
-                true
+        let printed = ssh
+            .as_ref()
+            .map(|p| p.err.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let delay = after_session(
+            &inner,
+            &link,
+            outcome,
+            printed.as_deref(),
+            session_started.elapsed(),
+            &mut failures,
+        );
+        wait_retry(&link, delay, &mut failures).await;
+    }
+}
+
+/// Records how a session ended and returns how long to wait before the next one.
+fn after_session(
+    inner: &Arc<Inner>,
+    link: &Arc<Link>,
+    outcome: Result<(), (&'static str, String)>,
+    ssh_printed: Option<&str>,
+    lasted: Duration,
+    failures: &mut u32,
+) -> Duration {
+    let t = &inner.hub.tunables;
+    *link.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let ended_after_attach = match outcome {
+        Ok(()) => {
+            // Attached for a while and the connection ended.
+            let mut s = link.st();
+            s.state = "ssh_down";
+            s.since = Utc::now();
+            s.locked = None;
+            true
+        }
+        Err((state, mut msg)) => {
+            if let Some(h) = ssh_printed.and_then(forward_hint) {
+                msg = format!("{msg} ({h})");
             }
-            Err((state, mut msg)) => {
-                if let Some(h) = ssh
-                    .as_ref()
-                    .and_then(|p| forward_hint(&p.err.lock().unwrap_or_else(|e| e.into_inner())))
-                {
-                    msg = format!("{msg} ({h})");
+            let mut s = link.st();
+            s.state = state;
+            s.since = Utc::now();
+            s.last_error = Some(msg);
+            s.locked = None;
+            false
+        }
+    };
+    inner.emit_hub_state(link);
+    *failures = next_failures(*failures, ended_after_attach, lasted);
+    let state = link.st().state;
+    let mut delay = core_hub::backoff_delay((*failures).min(10), t.backoff_min, t.backoff_max, 0.0)
+        .min(RETRY_MAX);
+    if state == "not_enrolled" || state == "refused" {
+        delay = delay.max(Duration::from_secs(5)).min(RETRY_MAX);
+        delay = delay.min(t.backoff_max.max(Duration::from_millis(200)));
+    }
+    delay
+}
+
+async fn wait_retry(link: &Link, delay: Duration, failures: &mut u32) {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => {}
+        () = link.retry.notified() => { *failures = 0; }
+    }
+}
+
+/// The supervision of a link over `sesa link-stdio`: one ssh process, one channel per session.
+async fn supervise_stdio(inner: Arc<Inner>, link: Arc<Link>) {
+    let t = inner.hub.tunables.clone();
+    let remote = vec![
+        "sesa".to_owned(),
+        "link-stdio".to_owned(),
+        "--mode".to_owned(),
+        "connect".to_owned(),
+        link.rec.remote_socket.clone(),
+    ];
+    let mut ssh: Option<StdioSsh> = None;
+    let mut failures = 0u32;
+    loop {
+        if ssh.as_ref().is_some_and(|p| !p.link.is_alive())
+            && let Some(p) = ssh.take()
+        {
+            let msg = p.reap().await;
+            inner.link_failed(&link, &msg);
+        }
+        let mut problem = None;
+        if ssh.is_none() {
+            let alias = ssh_alias(&link.rec.name);
+            match crate::stdiolink::start(
+                &t.ssh_program,
+                None,
+                &alias,
+                &remote,
+                LinkRole::Connect,
+                |_| None,
+            )
+            .await
+            {
+                Ok(p) => ssh = Some(p),
+                Err(e) => {
+                    inner.link_failed(&link, &e.message);
+                    problem = Some(e.message);
                 }
-                let mut s = link.st();
-                s.state = state;
-                s.since = Utc::now();
-                s.last_error = Some(msg);
-                s.locked = None;
-                false
             }
+        }
+        let session_started = std::time::Instant::now();
+        let outcome = match &ssh {
+            Some(p) => match sesa_ipc::transport::pair().await {
+                Ok((near, far)) => {
+                    if p.link.open(far).await {
+                        session(&inner, &link, near).await
+                    } else {
+                        Err(("ssh_down", "the link to the hub is gone".to_owned()))
+                    }
+                }
+                Err(e) => Err(("ssh_down", format!("cannot open a local stream: {e}"))),
+            },
+            None => Err(("ssh_down", problem.unwrap_or_default())),
         };
-        inner.emit_hub_state(&link);
-        failures = next_failures(failures, ended_after_attach, session_started.elapsed());
-        let state = link.st().state;
-        let mut delay =
-            core_hub::backoff_delay(failures.min(10), t.backoff_min, t.backoff_max, 0.0)
-                .min(RETRY_MAX);
-        if state == "not_enrolled" || state == "refused" {
-            delay = delay.max(Duration::from_secs(5)).min(RETRY_MAX);
-            delay = delay.min(t.backoff_max.max(Duration::from_millis(200)));
+        // the reason `sesa link-stdio` printed may arrive just after its channel closed
+        if outcome.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::select! {
-            () = tokio::time::sleep(delay) => {}
-            () = link.retry.notified() => { failures = 0; }
-        }
+        let printed = ssh.as_ref().map(StdioSsh::stderr);
+        let delay = after_session(
+            &inner,
+            &link,
+            outcome,
+            printed.as_deref(),
+            session_started.elapsed(),
+            &mut failures,
+        );
+        wait_retry(&link, delay, &mut failures).await;
     }
 }
 
@@ -1123,7 +1322,7 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
 async fn session(
     inner: &Arc<Inner>,
     link: &Arc<Link>,
-    stream: UnixStream,
+    stream: LocalStream,
 ) -> Result<(), (&'static str, String)> {
     let key = inner.approver_key(false).await.map_err(|e| match e {
         KeyErr::Locked(_) => ("vault_locked", e.text()),
@@ -1334,7 +1533,6 @@ impl Inner {
 #[cfg(test)]
 mod link_tests {
     use super::*;
-    use std::os::unix::process::ExitStatusExt;
 
     #[test]
     fn the_supervised_ssh_never_uses_a_mux_master() {
@@ -1348,8 +1546,11 @@ mod link_tests {
         assert!(args.windows(2).any(|w| w == ["-o", "ControlMaster=no"]));
     }
 
+    // Unix only: builds exit statuses from raw wait status words.
+    #[cfg(unix)]
     #[test]
     fn a_silent_immediate_clean_exit_gets_an_explanation() {
+        use std::os::unix::process::ExitStatusExt;
         let ok = std::process::ExitStatus::from_raw(0);
         let t = quick_exit_text(Some(ok), "", Duration::from_millis(100));
         assert!(t.contains("ended immediately without an error"), "{t}");

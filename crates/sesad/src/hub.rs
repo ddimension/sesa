@@ -159,13 +159,11 @@ fn clean_line(text: &str) -> Option<String> {
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::os::private_options()
         .create(true)
         .write(true)
         .truncate(true)
-        .mode(0o600)
         .open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -274,6 +272,13 @@ impl Inner {
         };
         let mut tunnels = lock(&hub.tunnels);
         if want.is_empty() && tunnels.is_empty() {
+            return;
+        }
+        if cfg!(windows) {
+            // ssh cannot forward to a named pipe (ADR 0040 point 9) and the hub side is Linux.
+            tracing::error!(
+                "hub mode: outbound tunnels are not available on Windows (run the hub on Linux)"
+            );
             return;
         }
         let mut forget = Vec::new();
@@ -421,9 +426,8 @@ impl Inner {
 
 /// Creates `<state>/hub` (0700) and writes the managed ssh configuration.
 fn prepare_dir(paths: &HubPaths) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(&paths.dir)?;
-    std::fs::set_permissions(&paths.dir, std::fs::Permissions::from_mode(0o700))?;
+    sesa_platform::fs::set_private(&paths.dir)?;
     let want = core_hub::ssh_config_text();
     if std::fs::read_to_string(paths.ssh_config()).ok().as_deref() != Some(want.as_str()) {
         write_private(&paths.ssh_config(), want.as_bytes())?;
