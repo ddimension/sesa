@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- CI: `scripts/build-static.sh` retries the image build (the base image mirror fails now and then).
+- Docs: step-by-step installation guides from zero including Claude Code for [Linux](docs/install-linux.md) and [Windows 11](docs/install-windows.md), linked from the README.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

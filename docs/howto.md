@@ -50,6 +50,8 @@ Roles: the **approver** is you (GUI, or `sesa approve` and friends after a prese
 
 ## 2. Install
 
+Step-by-step guides from zero, including Claude Code: [Linux](install-linux.md), [Windows 11](install-windows.md).
+
 ### From a GitHub release
 
 A tag `vX.Y.Z` publishes a prerelease with these assets (details: [release.md](release.md)):

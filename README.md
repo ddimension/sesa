@@ -4,6 +4,8 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 **New here? Read the [user guide](docs/howto.md)**: install, connect Vaultwarden, pair an agent and use every function step by step.
 
+**Install from zero, step by step (including Claude Code):** [Linux (Debian, Ubuntu, EL10)](docs/install-linux.md) · [Windows 11](docs/install-windows.md)
+
 ## Status
 
 Daemon with real Vaultwarden backend (SDK, SSO and password login), CLI, MCP server and the desktop GUI (`docs/gui.md`: tray, approvals, grants, agents, item picker, servers/accounts with login dialog, settings, hubs). Grants are stored signed in the daemon's local database ([ADR 0039](docs/adr/0039-signed-local-grant-store.md)); agents can run commands, ssh commands (`ssh_exec`, `ssh_su_exec`, key or password logins), file transfers (`ssh_copy`). Current state and open work: [docs/roadmap.md](docs/roadmap.md); concept and architecture: `docs/concept.md`, `docs/architecture.md`.
@@ -64,7 +66,7 @@ systemctl --user enable --now sesad
 - the static Linux `sesa`/`sesad` that `sesa remote add` copies to hosts,
 - the folder on the system `PATH`, the WebView2 runtime if it is missing (downloaded by Microsoft's bootstrapper), and a scheduled task that starts `sesad` when you log on.
 
-First steps: open a new terminal (for the new `PATH`), start **sesa** from the Start menu (it starts `sesad` if needed), add your server and account there, then connect your agent with `sesa integrate claude-code`. Install [Git for Windows](https://git-scm.com/download/win) as well: agents write POSIX shell syntax, and `run_with_secrets` uses Git Bash when it is present (`[exec] shell`, [ADR 0040](docs/adr/0040-windows-11-support.md)). The ssh tools need the Windows feature "OpenSSH Client". Details: [docs/operations.md](docs/operations.md#install-upgrade-and-remove-on-windows). Windows support has not yet been tried on a real Windows 11 machine: [manual test plan](docs/windows-testing.md).
+First steps: open a new terminal (for the new `PATH`), start **sesa** from the Start menu (it starts `sesad` if needed), add your server and account there, then connect your agent with `sesa integrate claude-code`. Install [Git for Windows](https://git-scm.com/download/win) as well: agents write POSIX shell syntax, and `run_with_secrets` uses Git Bash when it is present (`[exec] shell`, [ADR 0040](docs/adr/0040-windows-11-support.md)). The ssh tools need the Windows feature "OpenSSH Client". Details: [docs/operations.md](docs/operations.md#install-upgrade-and-remove-on-windows). Step-by-step guide: [docs/install-windows.md](docs/install-windows.md); further checks: [manual test plan](docs/windows-testing.md).
 
 For manual cargo calls: `source scripts/env.sh` (sets `CARGO_TARGET_DIR`, enables sccache/mold if installed). `scripts/tools.sh` installs these optional build tools into the cache folder, `scripts/test.sh` runs the tests (nextest if available). There is no `target/` in the project folder.
 
