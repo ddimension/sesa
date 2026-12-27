@@ -174,8 +174,19 @@ pub fn main_worktree(root: &Path) -> Option<PathBuf> {
     (main.join(".git") == common && main != root && root.starts_with(&main)).then_some(main)
 }
 
-/// `file:///a/b%20c` to `/a/b c` (local paths only).
+/// `file:///a/b%20c` to `/a/b c` (local paths only). Windows: `file:///C:/a/b` (also
+/// `file:///c%3A/a/b`) to `C:\a\b`; a URL with a host (`file://server/share`, a network share)
+/// is never a project root.
 pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let path = file_url_decode(url)?;
+    #[cfg(windows)]
+    return windows_drive_path(&path).map(PathBuf::from);
+    #[cfg(not(windows))]
+    Some(PathBuf::from(path))
+}
+
+/// The decoded path of a `file://` URL with an absolute `/...` path (no host).
+fn file_url_decode(url: &str) -> Option<String> {
     let rest = url.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     if !rest.starts_with('/') {
@@ -198,7 +209,26 @@ pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
             i += 1;
         }
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    String::from_utf8(out).ok()
+}
+
+/// `/C:/a/b` (the path of a Windows `file:` URL) to `C:\a\b`; `None` unless it starts with a
+/// drive letter and a colon.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_drive_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('/')?;
+    let b = rest.as_bytes();
+    if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+        return None;
+    }
+    if b.len() > 2 && b[2] != b'/' {
+        return None;
+    }
+    let mut out = rest.replace('/', "\\");
+    if out.len() == 2 {
+        out.push('\\');
+    }
+    Some(out)
 }
 
 /// Agent type and cwd of the anchor process of this process.
@@ -753,6 +783,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn file_urls() {
         assert_eq!(
             file_url_to_path("file:///home/u/my%20proj"),
@@ -760,6 +791,25 @@ mod tests {
         );
         assert_eq!(file_url_to_path("https://x/y"), None);
         assert_eq!(file_url_to_path("file://host/x"), None);
+    }
+
+    #[test]
+    fn windows_file_url_paths() {
+        let p = |u: &str| file_url_decode(u).and_then(|d| windows_drive_path(&d));
+        assert_eq!(
+            p("file:///C:/Users/me/my%20proj").as_deref(),
+            Some("C:\\Users\\me\\my proj")
+        );
+        assert_eq!(p("file:///c%3A/work").as_deref(), Some("c:\\work"));
+        assert_eq!(p("file:///D:").as_deref(), Some("D:\\"));
+        assert_eq!(p("file:///home/u"), None);
+        assert_eq!(p("file:///C:x"), None);
+        assert_eq!(p("file://server/share/x"), None);
+        #[cfg(windows)]
+        assert_eq!(
+            file_url_to_path("file:///C:/Users/me"),
+            Some(PathBuf::from("C:\\Users\\me"))
+        );
     }
 
     #[test]
