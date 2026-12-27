@@ -4,16 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-- Windows: MCP roots `file:///C:/...` (Claude Code) are read as `C:\...`; per-project pairing (`--agent auto`) failed with the path `/C:/...`.
-- Windows: `sesa pair` and other waiting messages (CLI and MCP) point to the sesa GUI instead of the disabled CLI approver, messages say "readable by you only" instead of "mode 0600", and `--help` shows the Windows default paths and file delivery.
-- Windows: `sesa doctor` shows the version of `sesa-gui.exe` (read from its version resource, without starting it) instead of "unknown version", and checks the logon task of `sesad` (`autostart.task`) and the trust in `sesa-gui.exe` (`gui.binary`) instead of "not checked on Windows yet"; the Linux-only checks (polkit) and systemd hints are no longer printed there.
-
-### Changed
-- Docs: Windows notes across the user documentation.
-- Windows: `[approver] cli` defaults to `false`, only the GUI approves and unlocks (the CLI approver is weaker there). Enable it with `sesa config set approver.cli true` and confirm in the GUI. Linux is unchanged.
+## [0.4.0] - 2026-12-27
 
 ### Added
+- **Windows 11 support** ([ADR 0040](docs/adr/0040-windows-11-support.md)): `sesad`, the GUI, the CLI, the MCP server and the ssh tools run natively on Windows 11 (MSI installer, named pipes, logon task, Windows Hello confirmation, ConPTY); Windows desktops attach Linux hubs and remote hosts through `sesa link-stdio` (hub and remote hosts need this version).
 - GUI: the Remote hosts section shows the state of the stdio link (`link up`, `connecting`, `link down`, `update needed`) with the error or the "update sesa on <host>" hint.
 - Manual test plan for a real Windows 11 machine ([docs/windows-testing.md](docs/windows-testing.md)); releases carry separate CycloneDX SBOMs for the Windows programs (`*-x86_64-pc-windows-msvc.cdx.json`).
 - Windows hardening after the security review (ADR 0040): threads and the token of `sesad` (and the threads of the GUI) are closed to other programs of the user; the approver GUI is recognized by its native image path; clients verify that the server of a pipe is a sesa program; pipe names carry a random per-user secret; `sesad` loads only Microsoft-signed DLLs; the session watch ignores foreign close messages and restarts. On Linux a stop request without the approver secret is only taken from a process of the daemon's own pid namespace and cgroup (`sesa daemon stop` falls back to `SIGTERM` as before).
@@ -34,6 +28,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The ssh tools on Windows ([ADR 0038](docs/adr/0038-ssh-tools-for-agents.md), "Windows"): `ssh_exec`, `ssh_su_exec`, `ssh_copy`, jump hosts, agent forwarding and password logins with the OpenSSH Client of Windows (8.6+, `scp` 8.7+). The `run_with_secrets` refusal and the Claude Code hook also catch `ssh.exe`, full paths and `cmd /c` / `powershell -Command` forms.
 - `sesa-pty` on Windows: ConPTY backend with the command in a kill-on-close Job Object, console in raw VT mode, size changes forwarded ([ADR 0040](docs/adr/0040-windows-11-support.md)).
 
+### Changed
+- Docs: Windows notes across the user documentation.
+- Windows: `[approver] cli` defaults to `false`, only the GUI approves and unlocks (the CLI approver is weaker there). Enable it with `sesa config set approver.cli true` and confirm in the GUI. Linux is unchanged.
+
 ### Security
 - `sesa remote` links held by `sesad` (stdio): a new or changed link needs a presence check (or Windows Hello), only the user's own ssh configuration may be named, and nothing runs while `[ssh_forward] link` is `forward`; the links appear in `sesa status` and `sesa doctor`.
 - Windows: hub and remote links run only the verified OpenSSH of Windows, never an `ssh.exe` from `PATH` or `%SystemRoot%`; `sesa remote` no longer looks for binaries in `\vol` or `\usr` directories that other users could create.
@@ -41,6 +39,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI and release workflows pin actions by commit and the Tauri CLI through a lockfile.
 
 ### Fixed
+- Windows: MCP roots `file:///C:/...` (Claude Code) are read as `C:\...`; per-project pairing (`--agent auto`) failed with the path `/C:/...`.
+- Windows: `sesa pair` and other waiting messages (CLI and MCP) point to the sesa GUI instead of the disabled CLI approver, messages say "readable by you only" instead of "mode 0600", and `--help` shows the Windows default paths and file delivery.
+- Windows: `sesa doctor` shows the version of `sesa-gui.exe` (read from its version resource, without starting it) instead of "unknown version", and checks the logon task of `sesad` (`autostart.task`) and the trust in `sesa-gui.exe` (`gui.binary`) instead of "not checked on Windows yet"; the Linux-only checks (polkit) and systemd hints are no longer printed there.
 - `ssh_exec` password logins after a package update: a long-running `sesa mcp` linked `sesa-askpass` to the replaced executable (`/usr/bin/sesa (deleted)`), so ssh failed with "Permission denied". The newly installed `sesa` is used now; if there is none, the call fails before ssh starts and says to restart the agent's MCP server.
 - A failed first login is no longer remembered: the inventory entry of a new host names no login until a run whose login succeeded (ssh exit code other than 255; below 128; `ssh_copy` only 0; `sshpass` not 5 to 7). Also with a "success/failure only" approval. Entries that already remember a wrong login stay until `sesa hosts forget <host>`.
 - A login item that exists for another user than the named `user` is mentioned (without its user name) to the approver and in the "no login" error; a failed `ssh_exec` with `user` tells the agent to try without it.
