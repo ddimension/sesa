@@ -302,6 +302,11 @@ pub struct ServerHello {
     /// defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_exec: Option<SshExecSettings>,
+    /// `[exec] shell` as the daemon accepted it (ADR 0040), sent to CLI and MCP clients on this
+    /// machine. Its presence also says that the daemon knows [`Request::ExecShell`]. Absent
+    /// from older daemons (clients then use `auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_shell: Option<String>,
 }
 
 /// Where `sesa hosts probe` connects (answer of `host_probe_open`).
@@ -2957,6 +2962,9 @@ pub enum Request {
     /// Desktop daemon: the links of [`Request::RemoteLinkSet`] and their states. Answered with
     /// [`Response::RemoteLinks`].
     RemoteLinks,
+    /// The current accepted `[exec] shell`, for clients on long-lived connections (ADR 0040).
+    /// Only sent to daemons whose hello carried [`ServerHello::exec_shell`].
+    ExecShell,
 }
 
 impl Request {
@@ -3050,6 +3058,7 @@ impl Request {
             Self::RemoteLinkSet { .. } => "remote_link_set",
             Self::RemoteLinkRemove { .. } => "remote_link_remove",
             Self::RemoteLinks => "remote_links",
+            Self::ExecShell => "exec_shell",
         }
     }
 
@@ -3080,6 +3089,7 @@ impl Request {
                 | Self::PairStart { .. }
                 | Self::PairWait { .. }
                 | Self::DesktopInfo
+                | Self::ExecShell
         )
     }
 }
@@ -3414,6 +3424,10 @@ pub enum Response {
     RemoteLinks {
         links: Vec<RemoteLinkInfo>,
     },
+    /// Answer of [`Request::ExecShell`].
+    ExecShell {
+        shell: String,
+    },
     /// Answer of [`Request::HubTargets`] (ADR 0028).
     HubTargets {
         /// Public half of this desktop's approver key (`ssh-ed25519 ...`), `None` before the
@@ -3649,6 +3663,7 @@ impl Response {
             Self::GrantsAdopted { .. } => "grants_adopted",
             Self::GrantsPurged { .. } => "grants_purged",
             Self::RemoteLinks { .. } => "remote_links",
+            Self::ExecShell { .. } => "exec_shell",
             Self::HubTargets { .. } => "hub_targets",
             Self::SelfCheck { .. } => "self_check",
             Self::HubAttached { .. } => "hub_attached",

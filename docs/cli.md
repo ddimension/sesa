@@ -26,7 +26,7 @@
 | `hub` (status, key, gateway, tunnel, approver, setup) | error: the hub runs on Linux. `hub targets`, `hub attach` and `hub detach` work (the link runs over `sesa link-stdio`, ssh destination required) |
 | `remote` | works; `sesad` holds the link to the host over `sesa link-stdio` instead of a `RemoteForward` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)) |
 | `link-stdio` | error: it runs on the Linux host |
-| `ssh`, `scp` | not supported yet |
+| `ssh`, `scp` | work with the OpenSSH Client of Windows ([requirements](integration/ssh-agent.md#the-ssh-tools-on-windows)) |
 | `daemon install` / `uninstall` | register or remove the task that starts `sesad` at logon (`sesad --install-autostart` / `--remove-autostart`); Windows only |
 | `run --vault` | always bridges `127.0.0.1` to the daemon (tools cannot open the pipe), as `--vault-tcp` does |
 | `ssh-agent env` | prints `$env:SSH_AUTH_SOCK = '\\.\pipe\...'` for PowerShell |
@@ -45,7 +45,7 @@
 | `cmd` | `System32\cmd.exe /d /s /c` |
 | absolute path | that program; its file name selects the syntax (`pwsh`, `powershell`, `cmd`, else bash-like `-c`) |
 
-Named shells are only used from locations that administrators own, so a Git installed for one user only (below `%LOCALAPPDATA%`) needs the full path. A path is a guarded setting: it is used after you confirm it (`sesa config accept` or the GUI), because the shell receives the secrets. `{{file:NAME}}` is quoted for the shell in use. For Git Bash, sesa lists the injected variables in `MSYS2_ENV_CONV_EXCL` so that values starting with `/` are not rewritten as paths. `sesa run -- CMD ARGS` uses no shell.
+Named shells are only used from locations that administrators own, so a Git installed for one user only (below `%LOCALAPPDATA%`) needs the full path. A path is a guarded setting, because the shell receives the secrets. `sesa mcp` and `sesa verify` take the value from the daemon, never from `config.toml` themselves: a change counts once the daemon has loaded it and, where it is held, you have confirmed it (`sesa config accept` or the GUI); until then the previous value stays in use. A daemon that does not send the value (older version) means `auto`. `{{file:NAME}}` is quoted for the shell in use. For Git Bash, sesa lists the injected variables in `MSYS2_ENV_CONV_EXCL` so that values starting with `/` are not rewritten as paths. `sesa run -- CMD ARGS` uses no shell.
 
 ## Exit codes
 

@@ -21,6 +21,34 @@ export function forwardLabel(r: Pick<RemoteView, 'connected' | 'paired'>): { tex
   return r.connected ? { text: 'live', cls: 'ok' } : { text: 'no ssh session', cls: '' };
 }
 
+/** Badge of a stdio link; null for a remote that uses the ssh forward. */
+export function linkLabel(r: Pick<RemoteView, 'link' | 'link_state'>): { text: string; cls: string } | null {
+  if (r.link !== 'stdio') return null;
+  switch (r.link_state) {
+    case 'up':
+      return { text: 'link up', cls: 'ok' };
+    case 'connecting':
+      return { text: 'connecting', cls: 'warn' };
+    case 'ssh_down':
+      return { text: 'link down', cls: 'bad' };
+    case 'update_needed':
+      return { text: 'update needed', cls: 'bad' };
+    default:
+      return { text: 'no link', cls: 'warn' };
+  }
+}
+
+/** What to tell the user below a remote whose link is not up; null when there is nothing to say. */
+export function linkHint(r: Pick<RemoteView, 'link' | 'link_state' | 'link_error' | 'ssh_host'>): string | null {
+  if (r.link !== 'stdio' || r.link_state === 'up') return null;
+  if (r.link_state === 'update_needed') {
+    const update = `update sesa on ${r.ssh_host}`;
+    const e = r.link_error;
+    return e ? (e.includes(update) ? e : `${update}: ${e}`) : update;
+  }
+  return r.link_error ?? null;
+}
+
 export function pairingLabel(
   r: Pick<RemoteView, 'paired' | 'trust'>,
   daemon: boolean,

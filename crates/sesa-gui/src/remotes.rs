@@ -77,6 +77,38 @@ pub fn add_args<'a>(
     Ok(v)
 }
 
+/// `link_request` of a `remote add --dry-run` result: the stdio link (ADR 0040 point 9) the
+/// daemon has to keep. Absent with `[ssh_forward] link = "forward"`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LinkRequest {
+    pub name: String,
+    pub host: String,
+    pub ssh_config: Option<PathBuf>,
+    pub bin_dir: String,
+    pub forward_dir: String,
+}
+
+pub fn link_request(plan: &Value) -> Result<Option<LinkRequest>, String> {
+    plan.get("link_request")
+        .map(|v| {
+            serde_json::from_value(v.clone())
+                .map_err(|e| format!("unexpected output of sesa remote: {e}"))
+        })
+        .transpose()
+}
+
+/// Whether the configuration asks for stdio links (always on Windows). An unreadable
+/// configuration counts as the default.
+pub fn stdio_links(config: &Path) -> bool {
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|t| sesa_core::config::Config::from_toml_str(&t).ok())
+        .map(|c| c.ssh_forward.link)
+        .unwrap_or_default()
+        .effective()
+        == sesa_core::config::LinkMode::Stdio
+}
+
 /// Fills the relay state of `sesa remote list --json` output from the daemon's relay reports.
 ///
 /// The CLI child has no terminal and therefore no approver presence (ADR 0023), so it cannot
@@ -221,6 +253,31 @@ mod tests {
         assert!(add_args("me@host", None, &[]).is_err());
         assert!(add_args("host", Some("a b"), &[]).is_err());
         assert!(add_args("", None, &[]).is_err());
+    }
+
+    #[test]
+    fn reads_the_link_request_of_a_plan() {
+        let plan = serde_json::json!({"dry_run": true, "link_request": {
+            "name": "b", "host": "build", "ssh_config": null,
+            "bin_dir": "/home/u/.local/bin", "forward_dir": "/tmp/sesa-u",
+        }});
+        let l = link_request(&plan).unwrap().unwrap();
+        assert_eq!((l.name.as_str(), l.host.as_str()), ("b", "build"));
+        assert_eq!(l.ssh_config, None);
+        assert_eq!(
+            link_request(&serde_json::json!({"dry_run": true})).unwrap(),
+            None
+        );
+        assert!(link_request(&serde_json::json!({"link_request": {}})).is_err());
+    }
+
+    #[test]
+    fn stdio_links_follow_the_configuration() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        assert_eq!(stdio_links(&p), cfg!(windows));
+        std::fs::write(&p, "[ssh_forward]\nlink = \"stdio\"\n").unwrap();
+        assert!(stdio_links(&p));
     }
 
     #[test]

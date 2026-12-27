@@ -269,6 +269,7 @@ pub struct Client {
     daemon_version: Option<String>,
     mcp_exec: Option<sesa_ipc::proto::McpExecLimits>,
     ssh_exec: sesa_ipc::proto::SshExecSettings,
+    exec_shell: Option<String>,
 }
 
 /// Responses of one request. Most requests have exactly one; `login_start` streams several.
@@ -556,12 +557,13 @@ impl Client {
             write_frame(&mut wr, &ClientProof { signature }).await?;
             reply = read_frame(&mut rd).await?;
         }
-        let (role, daemon_version, mcp_exec, ssh_exec) = match reply {
+        let (role, daemon_version, mcp_exec, ssh_exec, exec_shell) = match reply {
             HelloReply::Accepted(h) => (
                 h.role,
                 h.daemon_version,
                 h.mcp_exec,
                 h.ssh_exec.unwrap_or_default(),
+                h.exec_shell,
             ),
             HelloReply::Rejected { code, message } => {
                 return Err(Error::Rejected { code, message });
@@ -610,6 +612,7 @@ impl Client {
             daemon_version,
             mcp_exec,
             ssh_exec,
+            exec_shell,
         })
     }
 
@@ -757,6 +760,22 @@ impl Client {
         self.ssh_exec
     }
 
+    /// `[exec] shell` the daemon accepted when this connection was made (`None`: older daemon,
+    /// or a client that runs no commands).
+    pub fn exec_shell_at_connect(&self) -> Option<&str> {
+        self.exec_shell.as_deref()
+    }
+
+    /// The accepted `[exec] shell` as of now (`None`: older daemon, use `auto`).
+    pub async fn exec_shell(&self) -> Option<String> {
+        // only a daemon that sent the value knows the request
+        let at_connect = self.exec_shell.clone()?;
+        match self.call(Request::ExecShell).await {
+            Ok(Response::ExecShell { shell }) => Some(shell),
+            _ => Some(at_connect),
+        }
+    }
+
     pub fn daemon_version(&self) -> Option<&str> {
         self.daemon_version.as_deref()
     }
@@ -872,6 +891,16 @@ impl Client {
 
     /// Sends a request and returns the stream of its responses.
     pub async fn call_stream(&self, body: Request) -> Result<ResponseStream> {
+        // Windows: an approver request can make the daemon ask for Windows Hello
+        // (`[approver] hello_confirm`, quick unlock, remote links). Its dialog may only come to
+        // the front if the foreground process (the terminal or the GUI) allows it.
+        #[cfg(windows)]
+        if matches!(self.role, Role::Approver)
+            && let Some(pid) = self.daemon_pid
+        {
+            // SAFETY: plain call; it fails harmlessly when this process is not in front.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
+        }
         let body = match self.shared.target.get() {
             Some(hub)
                 if !matches!(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cleanMultiline } from './format';
 import type { RemoteAddOutcome } from './types';
-import { forwardLabel, pairingLabel, recordedRelayIds, resultSummary, touchesSshConfig, validHost, validName, warnings } from './remotes';
+import { forwardLabel, linkHint, linkLabel, pairingLabel, recordedRelayIds, resultSummary, touchesSshConfig, validHost, validName, warnings } from './remotes';
 
 const outcome = (ids: string[]): RemoteAddOutcome => ({
   name: 'build',
@@ -32,6 +32,20 @@ describe('remote helpers', () => {
     expect(pairingLabel({ paired: null, trust: null }, true, 'presence_required')).toEqual({ text: 'unknown \u2013 presence needed', cls: 'warn' });
     expect(pairingLabel({ paired: false, trust: null }, false, 'not_running').text).toBe('daemon not running');
     expect(pairingLabel({ paired: true, trust: 'shared' }, true, 'running').text).toBe('shared');
+  });
+
+  it('labels stdio links and hints at what to do', () => {
+    const r = { link: 'stdio', ssh_host: 'build', link_error: null };
+    expect(linkLabel({ link: null, link_state: null })).toBeNull();
+    expect(linkLabel({ ...r, link_state: 'up' })).toEqual({ text: 'link up', cls: 'ok' });
+    expect(linkLabel({ ...r, link_state: 'ssh_down' })?.cls).toBe('bad');
+    expect(linkLabel({ ...r, link_state: null })?.text).toBe('no link');
+    expect(linkHint({ ...r, link_state: 'up', link_error: 'old' })).toBeNull();
+    expect(linkHint({ ...r, link_state: 'ssh_down', link_error: 'ssh: timed out' })).toBe('ssh: timed out');
+    expect(linkHint({ ...r, link_state: 'update_needed' })).toBe('update sesa on build');
+    expect(linkHint({ ...r, link_state: 'update_needed', link_error: 'update sesa on build: too old' })).toBe('update sesa on build: too old');
+    expect(linkHint({ ...r, link_state: 'update_needed', link_error: 'protocol 1' })).toBe('update sesa on build: protocol 1');
+    expect(linkHint({ ...r, link: null, link_state: null })).toBeNull();
   });
 
   it('detects the ssh config change and warnings', () => {

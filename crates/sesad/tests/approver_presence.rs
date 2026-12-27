@@ -287,3 +287,41 @@ async fn invalid_approver_config_is_rejected() {
         sesa_core::config::Config::from_toml_str(&cfg(good)).unwrap();
     }
 }
+
+/// The GUI approver may set up a stdio link without a presence session (`sesa remote add` from
+/// the GUI, ADR 0040 point 9); a CLI approver without a session may not.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_link_needs_the_gui_or_a_session() {
+    let me = std::env::current_exe().unwrap();
+    let set = || Request::RemoteLinkSet {
+        name: "build".into(),
+        host: "build".into(),
+        ssh_config: None,
+        bin_dir: "/home/u/.local/bin".into(),
+        forward_dir: "/tmp/sesa-u".into(),
+    };
+    for (gui, ok) in [
+        (me.display().to_string(), true),
+        ("/nonexistent".into(), false),
+    ] {
+        let config = format!(
+            "{}\n[ssh_forward]\nlink = \"stdio\"\n",
+            cfg(&format!("gui_path = '{gui}'\ngui_allow_ld_env = true"))
+        );
+        let h = H::start_opts(&config, MockFactory::new().unlocked(), None, |o| {
+            o.hub.ssh_program = "/bin/false".into();
+        })
+        .await;
+        let mut ap = raw_approver(&h).await;
+        let r = ap.call(set()).await;
+        if ok {
+            assert!(matches!(r, Response::RemoteLinks { .. }), "{r:?}");
+            // the same link again, as `sesa remote add` asks for it afterwards
+            let r = ap.call(set()).await;
+            assert!(matches!(r, Response::RemoteLinks { .. }), "{r:?}");
+        } else {
+            assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
+        }
+    }
+}

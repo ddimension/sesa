@@ -1007,6 +1007,7 @@ fn handshake_roundtrips() {
             relay_trust_legacy: false,
             mcp_exec: None,
             ssh_exec: None,
+            exec_shell: None,
         }));
     }
     roundtrip(&HelloReply::Rejected {

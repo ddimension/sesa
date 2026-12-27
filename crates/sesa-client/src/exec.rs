@@ -134,7 +134,7 @@ pub struct ExecSpec {
     /// More variables to remove from the child environment (the variable that holds the OIDC
     /// token of a CI job, `--oidc-token-env`).
     pub env_remove_extra: Vec<String>,
-    /// The shell of [`ExecCommand::Shell`] (see [`crate::shell::from_config`]); `None`: the
+    /// The shell of [`ExecCommand::Shell`] (see [`crate::shell::from_daemon`]); `None`: the
     /// platform default.
     pub shell: Option<Result<Shell, String>>,
     /// Kill the command (process group) after this long.
@@ -458,7 +458,14 @@ fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
 
 /// Requests access (waiting for approval if `spec.wait`), runs the command with the values in
 /// its environment and returns the outcome limited to what the grant's output mode allows.
-pub async fn run_with_secrets(client: &Client, spec: ExecSpec) -> Result<ExecResult, ExecError> {
+pub async fn run_with_secrets(
+    client: &Client,
+    mut spec: ExecSpec,
+) -> Result<ExecResult, ExecError> {
+    // the shell of a command string is the daemon's accepted `[exec] shell`
+    if spec.shell.is_none() && matches!(spec.command, ExecCommand::Shell(_)) {
+        spec.shell = Some(shell::from_daemon(client).await);
+    }
     preflight(&spec)?;
     if spec.is_capture_only() {
         return run_capture_only(client, spec).await;
@@ -2224,7 +2231,7 @@ mod job_tests {
     #[tokio::test]
     async fn a_shell_string_runs_in_cmd_with_its_quotes() {
         let mut sp = spec(r#"echo "a b"& exit /b 3"#, None);
-        sp.shell = Some(shell::resolve("cmd", None));
+        sp.shell = Some(shell::accepted_shell(Some("cmd")));
         let o = run(sp).await;
         assert_eq!(o.exit_code, 3, "{o:?}");
         assert!(o.stdout.contains(r#""a b""#), "{}", o.stdout);
@@ -2234,7 +2241,7 @@ mod job_tests {
     async fn a_timeout_ends_the_whole_job() {
         let start = std::time::Instant::now();
         let mut sp = spec("ping -n 60 127.0.0.1", Some(Duration::from_secs(1)));
-        sp.shell = Some(shell::resolve("cmd", None));
+        sp.shell = Some(shell::accepted_shell(Some("cmd")));
         let o = run(sp).await;
         assert!(o.timed_out, "{o:?}");
         assert!(start.elapsed() < Duration::from_secs(20));

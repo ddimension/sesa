@@ -1082,7 +1082,7 @@ function remoteViews(): RemoteView[] {
   const ago = (s: number) => new Date(now - s * 1000).toISOString();
   return [
     { name: 'build', ssh_host: REMOTE_HOST, remote_user: 'ci', bin_dir: '/home/ci/.local/bin', forward_dir: '/tmp/sesa-%r', version: '0.0.1+aaaaaaa', relay_id: 'relay-1', added_at: ago(9 * 86400), upgrade_available: true, paired: true, trust: 'shared', connected: true, open_connections: 3, last_seen: ago(12) },
-    { name: 'dev-box-with-a-very-long-name', ssh_host: 'dev-box-with-a-very-long-host-name.internal.example.invalid', remote_user: 'someone-with-a-long-user-name', bin_dir: '/opt/tools/bin', forward_dir: '/tmp/sesa-%r', version: '0.0.1+cc3e4a2', relay_id: 'relay-2', added_at: ago(40 * 86400), upgrade_available: false, paired: true, trust: 'personal', connected: false, open_connections: 0, last_seen: ago(5 * 3600) },
+    { name: 'dev-box-with-a-very-long-name', ssh_host: 'dev-box-with-a-very-long-host-name.internal.example.invalid', remote_user: 'someone-with-a-long-user-name', bin_dir: '/opt/tools/bin', forward_dir: '/tmp/sesa-%r', version: '0.0.1+cc3e4a2', relay_id: 'relay-2', added_at: ago(40 * 86400), upgrade_available: false, paired: true, trust: 'personal', connected: false, open_connections: 0, last_seen: ago(5 * 3600), link: 'stdio', link_state: 'update_needed', link_error: 'update sesa on dev-box: its version has no `sesa link-stdio`' },
     { name: 'revoked', ssh_host: 'old-server', remote_user: 'root', bin_dir: '/root/.local/bin', forward_dir: '/tmp/sesa-%r', version: null, relay_id: 'relay-9', added_at: ago(100 * 86400), upgrade_available: false, paired: false, trust: null, connected: null, open_connections: null, last_seen: null },
   ];
 }

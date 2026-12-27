@@ -1309,12 +1309,21 @@ impl State {
         .map_err(|e| ToolOut::err(format!("cannot locate the sesa configuration: {e}")))
     }
 
-    /// The shell of command strings on this machine (`[exec] shell`).
+    /// The shell of command strings as the tool descriptions name it: the value the daemon
+    /// reported for the current connection (`auto` before the first one). Runs ask the daemon.
     pub(crate) fn shell(&self) -> Result<Shell, String> {
-        match self.paths() {
-            Ok(p) => shell::from_config(&p),
-            Err(_) => shell::default_shell(),
-        }
+        let client = self.client.try_lock().ok();
+        shell::accepted_shell(
+            client
+                .as_ref()
+                .and_then(|g| g.as_ref())
+                .and_then(Client::exec_shell_at_connect),
+        )
+    }
+
+    /// Connects (briefly) so that [`State::shell`] knows the daemon's value.
+    pub(crate) async fn connect_for_shell(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.client()).await;
     }
 
     /// Connected client; reconnects if the connection dropped.
@@ -1933,9 +1942,8 @@ impl State {
                 Some(c) => Some(PathBuf::from(c)),
                 None => self.file_root().await.ok(),
             };
-            let shell = self.shell();
             match sesa_client::verify::from_command(
-                &c, &command, cwd, &a.reason, &extract, attachment, wait, shell,
+                &c, &command, cwd, &a.reason, &extract, attachment, wait,
             )
             .await
             {
@@ -2355,7 +2363,6 @@ impl State {
             })
             .collect();
         spec.cwd = cwd;
-        spec.shell = Some(self.shell());
         spec.capture = true;
         spec.capture_secrets = captures;
         spec.timeout = Some(Duration::from_secs(timeout_secs));
@@ -3124,7 +3131,7 @@ mod windows_note_tests {
 
     #[test]
     fn the_windows_notes_name_the_shell_and_disable_no_tool() {
-        let shell = sesa_client::shell::resolve("auto", None);
+        let shell = sesa_client::shell::default_shell();
         let note = windows_shell_note(&shell);
         assert!(
             note.starts_with("command strings of run_with_secrets "),

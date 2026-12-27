@@ -814,11 +814,17 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             ),
             None,
         );
-        return finish_add(
-            ctx,
-            &rep,
-            &json!({"dry_run": true, "name": name, "host": host}),
-        );
+        let mut plan = json!({"dry_run": true, "name": name, "host": host});
+        if stdio {
+            // What the daemon will be asked to keep. The GUI sends this itself as the approver:
+            // this command, run by the GUI, has no presence session (ADR 0023).
+            plan["link_request"] = json!({
+                "name": name, "host": host,
+                "ssh_config": c.ssh_config.as_ref().map(|p| p.display().to_string()),
+                "bin_dir": p.bin_dir, "forward_dir": fwd_resolved,
+            });
+        }
+        return finish_add(ctx, &rep, &plan);
     }
 
     // ---- execute

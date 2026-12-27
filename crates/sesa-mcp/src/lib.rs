@@ -160,8 +160,12 @@ where
 }
 
 /// The instructions of this machine: Windows adds one sentence about the shell.
-fn instructions(state: &tools::State) -> String {
+async fn instructions(state: &tools::State) -> String {
     if cfg!(windows) {
+        // not for `--agent auto`: the project is only known after the client sent its roots
+        if !state.is_auto() {
+            state.connect_for_shell().await;
+        }
         format!(
             "{INSTRUCTIONS}\nThis machine runs Windows: {}",
             tools::windows_shell_note(&state.shell())
@@ -235,7 +239,7 @@ async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
                 "protocolVersion": ver,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "sesa", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": instructions(state),
+                "instructions": instructions(state).await,
             })
         }
         "ping" => json!({}),

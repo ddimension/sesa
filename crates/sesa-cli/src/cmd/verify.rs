@@ -80,7 +80,6 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
             &extract,
             attachment,
             wait,
-            sesa_client::shell::from_config(&ctx.paths),
         )
         .await
         .map_err(|e| CliError::err(format!("--candidate-command: {e}")))?

@@ -249,9 +249,11 @@ Differences to Linux:
 - Auto-lock: screen lock and logoff (session notifications) and suspend (power notifications) lock as `[lock]` says.
 - GUI on demand: `sesa-gui.exe` next to `sesad.exe`, when the daemon runs in an interactive session.
 - CLI approver (`sesa approve`): needs a console with console standard input and output in the daemon's session or the active console session, and a sesad without a console of its own (logon task, autostart). With `sesad` started in a terminal only that terminal counts. An approver run as administrator cannot be inspected.
-- Quick unlock: `method = "pin"` or `"hello"` (Windows Hello, verified by the daemon; needs Hello set up under Settings > Accounts > Sign-in options; not available in Remote Desktop sessions). polkit and fingerprint (`fprint`) are refused; a fingerprint reader works through Hello. A prompt that was not asked for from the GUI may open behind other windows (it flashes in the taskbar).
+- Quick unlock: `method = "pin"` or `"hello"` (Windows Hello, verified by the daemon; needs Hello set up under Settings > Accounts > Sign-in options; not available in Remote Desktop sessions). polkit and fingerprint (`fprint`) are refused; a fingerprint reader works through Hello. The GUI and the CLI approver let the daemon bring its prompt to the front; a prompt nobody in the foreground asked for may still open behind other windows (it flashes in the taskbar).
 - Containers are not detected (callers in WSL or Docker Desktop do not reach the pipes).
 - Not available (run the hub or relay on Linux): `--hub`, `--relay`, `[hub]` (ignored with an error in the log), hub tunnels and the approver socket; a Windows desktop attaches to Linux hubs and sets up `sesa remote` hosts over `sesa link-stdio`.
+
+Manual tests on a real machine: [windows-testing.md](windows-testing.md).
 
 ### Install, upgrade and remove on Windows
 

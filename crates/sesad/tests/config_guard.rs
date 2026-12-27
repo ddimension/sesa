@@ -509,3 +509,56 @@ async fn mcp_exec_limits_come_with_the_hello_and_follow_the_guard() {
         })
     );
 }
+
+/// The accepted `[exec] shell` reaches CLI and MCP clients with the hello and by request (the
+/// client uses nothing else, ADR 0040); a new path is not delivered while it is held.
+#[tokio::test]
+async fn exec_shell_comes_from_the_daemon_and_follows_the_guard() {
+    let base = |shell: &str| format!("{BASE_CONFIG}\n[exec]\nshell = '{shell}'\n");
+    let h = H::start(&base("auto"), MockFactory::new().unlocked()).await;
+    let mut ap = h.approver().await;
+    let (mut agent, token) = h.pair(&mut ap, "Claude").await;
+    let hello = |kind: ClientKind| {
+        let sock = h.daemon.socket_path().to_path_buf();
+        let token = token.clone();
+        async move {
+            let auth = ClientAuth::AgentToken {
+                token: SecretValue::new(token),
+            };
+            let (_, reply) = Client::connect_kind(&sock, kind, auth).await;
+            let HelloReply::Accepted(h) = reply else {
+                panic!("{reply:?}")
+            };
+            h.exec_shell
+        }
+    };
+    assert_eq!(hello(ClientKind::Mcp).await.as_deref(), Some("auto"));
+    assert_eq!(hello(ClientKind::Cli).await.as_deref(), Some("auto"));
+    assert_eq!(hello(ClientKind::Gui).await, None);
+
+    let custom = if cfg!(windows) {
+        r"C:\tools\bash.exe"
+    } else {
+        "/opt/tools/bash"
+    };
+    std::fs::write(&h.config_path, base(custom)).unwrap();
+    let rep = h.daemon.reload_config().await.unwrap();
+    assert_eq!(rep.held, vec!["exec.shell"]);
+    assert_eq!(hello(ClientKind::Mcp).await.as_deref(), Some("auto"));
+    assert_eq!(
+        agent.call(Request::ExecShell).await,
+        Response::ExecShell {
+            shell: "auto".into()
+        }
+    );
+
+    // confirmed: a connection made before sees it by request
+    h.reload_accepting().await;
+    assert_eq!(hello(ClientKind::Cli).await.as_deref(), Some(custom));
+    assert_eq!(
+        agent.call(Request::ExecShell).await,
+        Response::ExecShell {
+            shell: custom.into()
+        }
+    );
+}

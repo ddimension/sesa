@@ -297,7 +297,6 @@ pub async fn from_command(
     extract: &Extract,
     attachment: bool,
     wait: bool,
-    shell: Result<crate::shell::Shell, String>,
 ) -> Result<CommandCandidate, String> {
     if attachment {
         check_attachment_extract(extract)?;
@@ -335,7 +334,7 @@ pub async fn from_command(
             c
         }
         ExecCommand::Argv(_) => return Err("empty command".into()),
-        ExecCommand::Shell(s) => shell?.command(s),
+        ExecCommand::Shell(s) => crate::shell::from_daemon(client).await?.command(s),
     };
     if let Some(d) = &cwd {
         cmd.current_dir(d);

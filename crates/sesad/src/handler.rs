@@ -600,6 +600,14 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         }
         Request::RemoteLinkRemove { name } => inner.remote_link_remove(name).await,
         Request::RemoteLinks => inner.remote_links(),
+        // the effective configuration: a shell the guard holds is not in it (ADR 0024)
+        Request::ExecShell => Response::ExecShell {
+            shell: if conn.caller.relay.is_none() {
+                inner.cfg().exec.shell.clone()
+            } else {
+                "auto".to_owned()
+            },
+        },
         Request::HubTunnelRestart { name } => {
             if inner.hub.restart(&name) {
                 Response::Ok

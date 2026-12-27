@@ -2,7 +2,7 @@
   import { resizableColumns } from '../lib/columns';
   import type { Api } from '../lib/api';
   import { clean, ts } from '../lib/format';
-  import { forwardLabel, lastSeenLabel, pairingLabel, versionLabel } from '../lib/remotes';
+  import { forwardLabel, lastSeenLabel, linkHint, linkLabel, pairingLabel, versionLabel } from '../lib/remotes';
   import type { RemotesList, RemoteView } from '../lib/types';
   import AddRemoteDialog from './AddRemoteDialog.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -92,11 +92,20 @@
         {#each data.remotes as r (r.name)}
           {@const pl = pairingLabel(r, data.daemon, data.daemon_state)}
           {@const fl = forwardLabel(r)}
+          {@const ll = linkLabel(r)}
+          {@const hint = linkHint(r)}
           <tr>
             <td class="cut" title="{clean(r.remote_user)}@{clean(r.ssh_host)} (added {ts(r.added_at)})"><b>{clean(r.name)}</b>{#if r.name !== r.ssh_host}<span class="muted"> {clean(r.ssh_host)}</span>{/if}</td>
             <td class="wrap" title="Installed: {versionLabel(r)}; installable: {data.installable_version ?? 'none found'}">{clean(versionLabel(r))}{#if r.upgrade_available} <span class="pill warn">upgrade available</span>{/if}</td>
             <td class="cut"><span class="pill {pl.cls}">{pl.text}</span></td>
-            <td class="cut"><span class="pill {fl.cls}" title="The forward exists while an ssh session to the host is open">{fl.text}</span></td>
+            <td class={ll ? 'wrap' : 'cut'}>
+              {#if ll}
+                <span class="pill {ll.cls}" title="sesad on this computer holds an ssh link to the host">{ll.text}</span>
+                {#if hint}<div class="muted hint">{clean(hint)}</div>{/if}
+              {:else}
+                <span class="pill {fl.cls}" title="The forward exists while an ssh session to the host is open">{fl.text}</span>
+              {/if}
+            </td>
             <td class="cut" title={r.last_seen ? ts(r.last_seen) : ''}>{lastSeenLabel(r, now)}</td>
             <td>
               <button class="small" disabled={busy !== null || !r.upgrade_available} onclick={() => upgrade(r)} title={r.upgrade_available ? 'Copy the newer static binaries and restart the relay' : 'Already current'}>{busy === r.name ? 'Working…' : 'Upgrade'}</button>
@@ -127,6 +136,7 @@
 {/if}
 <style>
   td.wrap { overflow-wrap: anywhere; }
+  .hint { font-size: .8rem; }
   .head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .4rem; }
   .head h2 { margin: 0; }
 </style>

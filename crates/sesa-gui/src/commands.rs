@@ -988,8 +988,52 @@ pub async fn remote_add(
     host: String,
     name: Option<String>,
 ) -> Res<serde_json::Value> {
-    let a = crate::remotes::add_args(&host, name.as_deref(), &["--yes"])?;
-    sesa_remote(&core, a.into_iter().map(str::to_owned).collect()).await
+    let args = |flag: &'static str| -> Res<Vec<String>> {
+        let a = crate::remotes::add_args(&host, name.as_deref(), &[flag])?;
+        Ok(a.into_iter().map(str::to_owned).collect())
+    };
+    let new_link = if crate::remotes::stdio_links(&core.paths.config_file) {
+        set_up_link(&core, args("--dry-run")?).await?
+    } else {
+        None
+    };
+    let res = sesa_remote(&core, args("--yes")?).await;
+    if res.is_err()
+        && let Some(name) = new_link
+        && let Ok(c) = core.client()
+    {
+        // no half set-up link; the error of the run is what the user needs
+        let _ = c.remote_link_remove(&name).await;
+    }
+    res
+}
+
+/// A new stdio link needs presence, which the `sesa` child does not have: the GUI asks the daemon
+/// for it as the approver, then the child finds the identical link (which needs nothing). The
+/// link starts to work once the child has installed sesa on the host. Returns the name of a link
+/// this call added.
+async fn set_up_link(core: &Core, dry_run: Vec<String>) -> Res<Option<String>> {
+    let plan = sesa_remote(core, dry_run).await?;
+    let Some(l) = crate::remotes::link_request(&plan)? else {
+        return Ok(None);
+    };
+    let c = core.client()?;
+    let existed = c
+        .remote_links()
+        .await
+        .map_err(err)?
+        .iter()
+        .any(|x| x.name == l.name);
+    c.remote_link_set(
+        &l.name,
+        &l.host,
+        l.ssh_config.as_deref(),
+        &l.bin_dir,
+        &l.forward_dir,
+    )
+    .await
+    .map_err(err)?;
+    Ok((!existed).then_some(l.name))
 }
 
 #[tauri::command]

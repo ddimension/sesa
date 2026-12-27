@@ -6,16 +6,16 @@
 //!
 //! * named shells are only taken from locations that the user cannot write (`Program Files`,
 //!   `System32`; administrator owned),
-//! * a configured path is only used once the daemon accepted it (the guard of ADR 0024 holds a
-//!   new path until the user confirms it; the client reads the accepted value from the guard's
-//!   snapshot in the state directory).
+//! * the setting comes from the daemon only (the value its guard of ADR 0024 accepted, sent with
+//!   the hello and by `Request::ExecShell`). The client reads neither its own configuration nor
+//!   the guard's snapshot: both are files the calling process can write. Older daemons send
+//!   nothing and get `auto`.
 
 use std::path::{Path, PathBuf};
 
 use sesa_core::config::ExecConfig;
-use sesa_core::config_guard::{GuardedSettings, SNAPSHOT_FILE};
 
-use crate::paths::Resolved;
+use crate::client::Client;
 
 /// Syntax family of a shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,12 +233,9 @@ impl WindowsProbe<'_> {
     }
 }
 
-/// The Windows choice for the setting. `accepted` is the value the daemon's guard accepted.
-pub fn resolve_windows(
-    setting: &str,
-    accepted: Option<&str>,
-    probe: &WindowsProbe<'_>,
-) -> Result<Shell, String> {
+/// The Windows choice for the setting. A path is taken as it is: `setting` must be the value the
+/// daemon accepted.
+pub fn resolve_windows(setting: &str, probe: &WindowsProbe<'_>) -> Result<Shell, String> {
     if setting == "auto" {
         return probe
             .named("bash")
@@ -247,11 +244,6 @@ pub fn resolve_windows(
     }
     if !ExecConfig::is_shell_path(setting) {
         return probe.named(setting);
-    }
-    if accepted != Some(setting) {
-        return Err(format!(
-            "[exec] shell = \"{setting}\" is not confirmed yet: confirm the change in the sesa GUI or with `sesa config accept`"
-        ));
     }
     let file = setting.rsplit(['/', '\\']).next().unwrap_or(setting);
     let lower = file.to_ascii_lowercase();
@@ -269,7 +261,7 @@ pub fn resolve_windows(
 
 /// Resolves `setting` on this machine. Unix ignores it.
 #[cfg(unix)]
-pub fn resolve(_setting: &str, _accepted: Option<&str>) -> Result<Shell, String> {
+fn resolve(_setting: &str) -> Result<Shell, String> {
     Ok(Shell {
         kind: ShellKind::Sh,
         program: PathBuf::from("sh"),
@@ -278,7 +270,7 @@ pub fn resolve(_setting: &str, _accepted: Option<&str>) -> Result<Shell, String>
 
 /// Resolves `setting` on this machine.
 #[cfg(windows)]
-pub fn resolve(setting: &str, accepted: Option<&str>) -> Result<Shell, String> {
+fn resolve(setting: &str) -> Result<Shell, String> {
     use sesa_platform::windows::{
         check_admin_owned, machine_registry_string, program_files_directories, system_directory,
     };
@@ -297,7 +289,6 @@ pub fn resolve(setting: &str, accepted: Option<&str>) -> Result<Shell, String> {
     };
     resolve_windows(
         setting,
-        accepted,
         &WindowsProbe {
             git_dirs,
             program_files,
@@ -309,19 +300,20 @@ pub fn resolve(setting: &str, accepted: Option<&str>) -> Result<Shell, String> {
 
 /// The shell without a configuration (`auto`).
 pub fn default_shell() -> Result<Shell, String> {
-    resolve("auto", None)
+    resolve("auto")
 }
 
-/// The shell of the client's configuration.
-pub fn from_config(r: &Resolved) -> Result<Shell, String> {
-    let setting = r.config.as_ref().map_or("auto", |c| c.exec.shell.as_str());
-    let accepted = ExecConfig::is_shell_path(setting)
-        .then(|| {
-            let text = std::fs::read_to_string(r.state_dir.join(SNAPSHOT_FILE)).ok()?;
-            Some(GuardedSettings::from_toml(&text).ok()?.exec.shell)
-        })
-        .flatten();
-    resolve(setting, accepted.as_deref())
+/// The shell for the setting a daemon reported (`None`: older daemon or not connected, `auto`).
+pub fn accepted_shell(daemon_value: Option<&str>) -> Result<Shell, String> {
+    resolve(daemon_value.unwrap_or("auto"))
+}
+
+/// The shell the daemon of `client` accepted. Unix always uses `sh` and does not ask.
+pub async fn from_daemon(client: &Client) -> Result<Shell, String> {
+    if cfg!(unix) {
+        return default_shell();
+    }
+    accepted_shell(client.exec_shell().await.as_deref())
 }
 
 #[cfg(test)]
@@ -349,39 +341,38 @@ mod tests {
     #[test]
     fn auto_prefers_git_bash_then_pwsh_then_cmd() {
         let all = having(&["/pf/Git/bin/bash.exe", "/pf/PowerShell/7/pwsh.exe"]);
-        let s = resolve_windows("auto", None, &probe(&all)).unwrap();
+        let s = resolve_windows("auto", &probe(&all)).unwrap();
         assert_eq!(s.kind, ShellKind::Bash);
         assert_eq!(s.program, Path::new("/pf/Git/bin/bash.exe"));
         let ps = having(&["/pf/PowerShell/7/pwsh.exe"]);
         assert_eq!(
-            resolve_windows("auto", None, &probe(&ps)).unwrap().kind,
+            resolve_windows("auto", &probe(&ps)).unwrap().kind,
             ShellKind::Pwsh
         );
         let none = having(&[]);
-        let s = resolve_windows("auto", None, &probe(&none)).unwrap();
+        let s = resolve_windows("auto", &probe(&none)).unwrap();
         assert_eq!(s.program, Path::new("/sys32/cmd.exe"));
     }
 
     #[test]
     fn a_named_shell_that_is_not_trusted_is_an_error() {
         let writable = |_: &Path| Err("writable by the user".to_owned());
-        let e = resolve_windows("bash", None, &probe(&writable)).unwrap_err();
+        let e = resolve_windows("bash", &probe(&writable)).unwrap_err();
         assert!(e.contains("writable by the user"), "{e}");
-        assert!(resolve_windows("pwsh", None, &probe(&writable)).is_err());
-        assert!(resolve_windows("cmd", None, &probe(&writable)).is_ok());
+        assert!(resolve_windows("pwsh", &probe(&writable)).is_err());
+        assert!(resolve_windows("cmd", &probe(&writable)).is_ok());
     }
 
     #[test]
-    fn a_path_needs_the_daemons_acceptance() {
+    fn a_path_of_the_daemon_is_taken_as_it_is() {
         let none = having(&[]);
         let p = r"C:\Users\u\AppData\Local\Programs\Git\bin\bash.exe";
-        assert!(resolve_windows(p, None, &probe(&none)).is_err());
-        assert!(resolve_windows(p, Some("auto"), &probe(&none)).is_err());
-        let s = resolve_windows(p, Some(p), &probe(&none)).unwrap();
+        let s = resolve_windows(p, &probe(&none)).unwrap();
         assert_eq!(s.kind, ShellKind::Bash);
+        assert_eq!(s.program, Path::new(p));
         let p = r"D:\ps\PWSH.EXE";
         assert_eq!(
-            resolve_windows(p, Some(p), &probe(&none)).unwrap().kind,
+            resolve_windows(p, &probe(&none)).unwrap().kind,
             ShellKind::Pwsh
         );
     }

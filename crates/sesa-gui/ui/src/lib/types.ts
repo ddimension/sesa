@@ -1412,7 +1412,15 @@ export interface RemoteView {
   connected: boolean | null;
   open_connections: number | null;
   last_seen: string | null;
+  /** `stdio`: the daemon holds the link to the host; absent/null: ssh `RemoteForward`. */
+  link?: string | null;
+  /** Null when the daemon did not answer or does not know the link. */
+  link_state?: LinkState | null;
+  link_error?: string | null;
 }
+
+/** State of a stdio link of the daemon. */
+export type LinkState = 'connecting' | 'up' | 'ssh_down' | 'update_needed';
 
 /** State of the daemon as seen by `sesa remote list`. */
 export type DaemonState = 'running' | 'not_running' | 'presence_required';

@@ -548,6 +548,7 @@ pub(crate) async fn connection(
             relay_trust_legacy: trust.is_none(),
             mcp_exec: None,
             ssh_exec: None,
+            exec_shell: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -622,6 +623,7 @@ pub(crate) async fn connection(
             relay_trust_legacy: false,
             mcp_exec: None,
             ssh_exec: None,
+            exec_shell: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -660,6 +662,7 @@ pub(crate) async fn connection(
             relay_trust_legacy: false,
             mcp_exec: None,
             ssh_exec: None,
+            exec_shell: None,
         });
         if write_frame(&mut wr, &ok).await.is_err() {
             return;
@@ -780,6 +783,13 @@ pub(crate) async fn connection(
                 refuse_in_run: c.ssh_exec.refuse_in_run,
             }
         }),
+        // only for clients that run commands on this machine
+        exec_shell: (caller.relay.is_none()
+            && matches!(
+                hello.client,
+                sesa_ipc::proto::ClientKind::Cli | sesa_ipc::proto::ClientKind::Mcp
+            ))
+        .then(|| inner.cfg().exec.shell.clone()),
     });
     if write_frame(&mut wr, &reply).await.is_err() {
         return;
@@ -991,6 +1001,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::VerifySecret { .. }
                 | Request::ListSecrets
                 | Request::SearchItems { .. }
+                | Request::ExecShell
         ),
         Role::Helper => matches!(req, Request::HelperCredential { .. }),
         // Reload and stop: what a process of this user could do with signals (checked further

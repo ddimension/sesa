@@ -337,18 +337,25 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-cyclonedx
         run: cargo install --locked cargo-cyclonedx --version 0.5.10
-      # One bill of materials per shipped program: the CLI, the daemon (both in the main workspace) and the GUI
-      # (its own workspace). Each lists the dependencies from Cargo.lock.
+      # One bill of materials per shipped program and platform: the CLI, the daemon (both in the main workspace)
+      # and the GUI (its own workspace). Each lists the dependencies from Cargo.lock for one target:
+      # cargo-cyclonedx filters by the host target unless told otherwise, which would leave out the Windows-only
+      # crates of the MSI. It only reads cargo metadata, so no Windows toolchain is needed here.
       - name: Generate
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           mkdir -p dist
-          cargo cyclonedx --format json --override-filename sbom
-          (cd crates/sesa-gui && cargo cyclonedx --format json --override-filename sbom)
-          cp crates/sesa-cli/sbom.json "dist/sesa-$VERSION.cdx.json"
-          cp crates/sesad/sbom.json "dist/sesad-$VERSION.cdx.json"
-          cp crates/sesa-gui/sbom.json "dist/sesa-gui-$VERSION.cdx.json"
+          # generate <target> <asset name suffix>
+          generate() {
+            cargo cyclonedx --format json --target "$1" --override-filename sbom
+            (cd crates/sesa-gui && cargo cyclonedx --format json --target "$1" --override-filename sbom)
+            cp crates/sesa-cli/sbom.json "dist/sesa-$VERSION$2.cdx.json"
+            cp crates/sesad/sbom.json "dist/sesad-$VERSION$2.cdx.json"
+            cp crates/sesa-gui/sbom.json "dist/sesa-gui-$VERSION$2.cdx.json"
+          }
+          generate x86_64-unknown-linux-gnu ""
+          generate x86_64-pc-windows-msvc -x86_64-pc-windows-msvc
           ls -l dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

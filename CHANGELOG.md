@@ -5,6 +5,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- GUI: the Remote hosts section shows the state of the stdio link (`link up`, `connecting`, `link down`, `update needed`) with the error or the "update sesa on <host>" hint.
+- Manual test plan for a real Windows 11 machine ([docs/windows-testing.md](docs/windows-testing.md)); releases carry separate CycloneDX SBOMs for the Windows programs (`*-x86_64-pc-windows-msvc.cdx.json`).
 - Windows hardening after the security review (ADR 0040): threads and the token of `sesad` (and the threads of the GUI) are closed to other programs of the user; the approver GUI is recognized by its native image path; clients verify that the server of a pipe is a sesa program; pipe names carry a random per-user secret; `sesad` loads only Microsoft-signed DLLs; the session watch ignores foreign close messages and restarts. On Linux a stop request without the approver secret is only taken from a process of the daemon's own pid namespace and cgroup (`sesa daemon stop` falls back to `SIGTERM` as before).
 - Windows: `[approver] hello_confirm` (`"auto"` by default: whenever Windows Hello is set up; `true`, `false`; lowering is guarded). `sesad` asks for Windows Hello before any decision that grants or widens access takes effect, in the GUI, the CLI approver and for decisions sent to a hub; denying never asks. Audit event `hello_confirm`; `sesa doctor`, `sesa status` and the GUI warn when approvals are not confirmed. No effect on other platforms ([ADR 0040](docs/adr/0040-windows-11-support.md), point 12).
 - Windows 11 installer ([ADR 0040](docs/adr/0040-windows-11-support.md), [docs/operations.md](docs/operations.md#install-upgrade-and-remove-on-windows)): releases carry `sesa_X.Y.Z_x64.msi` (unsigned) and a zip of the Windows programs. It installs into `%ProgramFiles%\sesa` with the CLI, daemon, GUI, helpers and the static Linux binaries for `sesa remote`, adds the folder to `PATH`, registers the logon task of `sesad` for the installing user and removes all of it on uninstall. CI builds, tests and lints for Windows and installs and removes the MSI.
@@ -29,6 +31,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI and release workflows pin actions by commit and the Tauri CLI through a lockfile.
 
 ### Fixed
+- GUI: adding a remote with `[ssh_forward] link = "stdio"` works on Linux; the GUI sets up the link as approver (the `sesa` child has no presence session). `sesa remote add --dry-run --json` reports it as `link_request`.
+- Windows: the custom `[exec] shell` path is taken from the daemon (hello and `exec_shell` request) instead of the accepted-settings file in the state directory, which the calling process can write. Older daemons mean `auto`.
+- Windows: a Windows Hello prompt triggered by the CLI approver can come to the front.
 - Stdio links: a client that half-closes its connection still receives the answer.
 - `sesa remote add` run again for a working host no longer deletes its link when the new attempt fails.
 - Masking: values with line breaks (PEM keys) are also found with CRLF line endings (Linux `--pty` translates LF to CRLF, so they were shown there) and with the breaks removed.
