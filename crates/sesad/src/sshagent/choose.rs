@@ -258,6 +258,20 @@ impl Inner {
     /// item (`ssh://` URI) would match the label the agent typed (an ssh-config alias): logins
     /// are keyed on the resolved host name, never on the label.
     async fn alias_hint(&self, d: &Dest<'_>, idents: &[(super::Identity, bool)]) -> Option<String> {
+        // a login item of another user than the one asked for (its name is not disclosed)
+        if d.delivery.is_some()
+            && d.announced.user.is_some()
+            && !self
+                .login_candidates_for(&d.names, d.port, None, None)
+                .await
+                .is_empty()
+            && self.login_candidates(d).await.is_empty()
+        {
+            return Some(
+                "a login item for this host exists for another user; omit `user` to use it"
+                    .to_owned(),
+            );
+        }
         let label = d.announced.host.to_ascii_lowercase();
         if label == d.hostname.to_ascii_lowercase() {
             return None;

@@ -850,7 +850,7 @@ fn suggest_remote_removal(ctx: &Ctx, a: &HubAttachArgs, ssh_prog: &std::ffi::OsS
             .default(false)
             .interact()?;
         if yes {
-            let exe = std::env::current_exe().unwrap_or_else(|_| "sesa".into());
+            let exe = sesa_platform::process::self_exe().unwrap_or_else(|_| "sesa".into());
             let _ = std::process::Command::new(exe)
                 .args(["remote", "remove", &r.name])
                 .status();

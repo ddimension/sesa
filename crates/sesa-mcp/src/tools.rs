@@ -297,7 +297,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                 "properties": {
                     "host": {"type": "string", "description": "Destination: host name or alias as in the user's ssh config (optionally user@host). Must not start with `-`."},
                     "command": {"type": "string", "description": "The command to run on the remote host (interpreted by the remote login shell; with secrets: by `sh -c`). Pass the exact command; the approval may be bound to it."},
-                    "user": {"type": "string", "description": "Remote user (default: from the ssh config)."},
+                    "user": {"type": "string", "description": "Remote user (default: from the ssh config, or the password login item's user). A vault password login is only used if its user name equals this, so omit it unless the task needs a specific user."},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
                     "key": {"type": "string", "description": "SSH-key item of the vault (name, UUID or vw:// reference) to authenticate with. Usually omit it: sesa then chooses the key or password login for the host (see the tool description)."},
                     "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions) to reach the destination through, outermost first, each `[user@]host[:port]` or an alias of the user's ssh config (like `ssh -J`). sesa builds and hardens the route itself and logs in to every hop with its own vault key, password or the user's agent; the approval names every hop and its host key. Usually omit it: a ProxyJump in the user's ssh config and the route remembered in the host inventory (list_hosts `via`) apply automatically. Hop names may only contain letters, digits, `.`, `_`, `-` (and `+` in the user)."},
@@ -365,7 +365,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "local_path": {"type": "string", "description": "Path on this machine, inside the project directory (relative: to your working directory). Upload: the existing file or directory to send. Download: the target file name, or an existing directory (the file lands inside it under its remote name); its directory must exist."},
                     "remote_path": {"type": "string", "description": "Literal path on the remote host (absolute, or relative to the login directory). No globs, no spaces."},
                     "recursive": {"type": "boolean", "description": "Copy a directory tree (default false). Needed for directories; the local tree must contain no symlinks."},
-                    "user": {"type": "string", "description": "Remote user (default: from the ssh config)."},
+                    "user": {"type": "string", "description": "Remote user (default: from the ssh config, or the password login item's user). A vault password login is only used if its user name equals this, so omit it unless the task needs a specific user."},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
                     "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
                     "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions) to reach the destination through, outermost first, each `[user@]host[:port]` or an alias of the user's ssh config (like `ssh -J`). sesa builds and hardens the route itself and logs in to every hop with its own vault key, password or the user's agent; the approval names every hop and its host key. Usually omit it: a ProxyJump in the user's ssh config and the route remembered in the host inventory (list_hosts `via`) apply automatically. Hop names may only contain letters, digits, `.`, `_`, `-` (and `+` in the user)."},
@@ -537,6 +537,9 @@ struct RunArgs {
     file_mapping: Option<String>,
     file_mode: Option<String>,
 }
+
+/// Appended to a failed login of `ssh_exec` / `ssh_su_exec` when the agent named the user.
+const USER_LOGIN_NOTE: &str = "Login failed and you named the remote user: a vault password login is only used when its user name matches. If you do not need that user, omit `user` and retry.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2372,6 +2375,9 @@ impl State {
         spec.capture_secrets = captures;
         spec.timeout = Some(Duration::from_secs(timeout_secs));
         spec.max_output = DEFAULT_MAX_OUTPUT;
+        let user_named = ssh
+            .as_ref()
+            .is_some_and(|(t, _)| t.user.is_some() || t.host.contains('@'));
         let res = match ssh {
             Some((t, None)) => sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command).await,
             Some((t, Some(su_user))) => {
@@ -2385,6 +2391,11 @@ impl State {
                     self.record_use(&c, g.grant_id).await;
                 }
                 let mut out = ran_result(&o);
+                if user_named && o.exit_code == 255 && o.stderr.contains("Permission denied") {
+                    out.text.push('\n');
+                    out.text.push_str(USER_LOGIN_NOTE);
+                    out.data["login_note"] = json!(USER_LOGIN_NOTE);
+                }
                 if let Some(n) = &timeout_note {
                     out.text.push('\n');
                     out.text.push_str(n);

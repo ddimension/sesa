@@ -212,6 +212,10 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 
 Your `%USERPROFILE%\.ssh\config` applies as on Linux (`ssh -G`). Differences: password logins never use `sshpass`; a one-letter host needs a user in `ssh_copy` (`user@x`); with `forward_agent` the output may contain "Cannot forward agent socket path" (harmless for a pipe).
 
+### Windows as the remote host
+
+Plain commands work against the OpenSSH server of Windows. Secrets and `files` for the remote command need a POSIX `sh` with `base64 -d` and `mktemp -d` as the login shell: sesa sends a multi-line `sh -c` wrapper, and `cmd.exe` (the default `DefaultShell` of Windows OpenSSH) cuts it at the first line break (`syntax error: unexpected end of file`). Set the server's login shell to Git Bash on such hosts (`HKLM\SOFTWARE\OpenSSH`, value `DefaultShell` = `C:\Program Files\Git\bin\bash.exe`); commands then run in bash, call `powershell -Command '...'` explicitly where needed. A Windows login item's user name is the account name as Windows shows it (for example `Administrator`); an agent that passes another `user` finds no login.
+
 ### Windows manual checklist
 
 The automated tests cannot run OpenSSH under wine. On a Windows 11 machine with a Linux test server (dummy accounts and passwords only):

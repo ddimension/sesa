@@ -561,8 +561,9 @@ impl Inner {
         }
     }
 
-    /// Creates the inventory entry of an approved first contact.
-    pub(crate) async fn hosts_add_approved(&self, ctx: &HostCtx, agent: AgentId, key: KeyLink) {
+    /// Creates the inventory entry of an approved first contact. It names no login yet: that is
+    /// learned from the first run whose login succeeded ([`Self::hosts_touch`]).
+    pub(crate) async fn hosts_add_approved(&self, ctx: &HostCtx, agent: AgentId) {
         let _w = self.hosts.write.lock().await;
         // Another approved execution may have created it meanwhile.
         if let Ok(all) = self.hosts_load().await
@@ -585,7 +586,7 @@ impl Inner {
             user: ctx.user.clone(),
             keys: ctx.keys.clone(),
             via: ctx.via.clone(),
-            key,
+            key: KeyLink::default(),
             password: PwLink::default(),
             first_seen: Some(seen.clone()),
             last_seen: Some(seen),
@@ -606,12 +607,11 @@ impl Inner {
                     .unwrap_or_else(|e| e.into_inner())
                     .insert((r.account.clone(), r.item_id), Instant::now());
                 ev.detail = Some(format!(
-                    "host={} hostname={} port={} keys={} key={}",
+                    "host={} hostname={} port={} keys={}",
                     one_line(&r.name),
                     r.hostname,
                     r.port,
-                    fp_list(&r.keys),
-                    key_label(&r.key)
+                    fp_list(&r.keys)
                 ));
             }
             Err(e) => {
@@ -842,14 +842,6 @@ fn fp_list(keys: &[HostKey]) -> String {
         .map(|k| format!("{}:{}", k.key_type, k.fingerprint()))
         .collect::<Vec<_>>()
         .join(",")
-}
-
-fn key_label(k: &KeyLink) -> String {
-    if k.local_agent {
-        "local-agent".to_owned()
-    } else {
-        k.fingerprint.clone().unwrap_or_else(|| "-".to_owned())
-    }
 }
 
 fn response_text(r: &Response) -> String {

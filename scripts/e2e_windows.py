@@ -400,6 +400,10 @@ def mcp_call(env, grant, command, expect):
         r = m.run_with_secrets(grant, command)
         text = json.dumps(r)
         ok = "result" in r and not r["result"].get("isError") and expect in text and PASSWORD not in text
+        if not ok:  # what the server and the daemon said meanwhile
+            log = (env.work / "sesad.log").read_text(errors="replace").splitlines()[-15:]
+            stderr = b"".join(m.err).decode("utf-8", "replace")
+            text += f"\nmcp stderr: {stderr}\nsesad log:\n" + "\n".join(log)
         return ok, text
     finally:
         m.close()

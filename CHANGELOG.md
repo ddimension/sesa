@@ -36,6 +36,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI and release workflows pin actions by commit and the Tauri CLI through a lockfile.
 
 ### Fixed
+- `ssh_exec` password logins after a package update: a long-running `sesa mcp` linked `sesa-askpass` to the replaced executable (`/usr/bin/sesa (deleted)`), so ssh failed with "Permission denied". The newly installed `sesa` is used now; if there is none, the call fails before ssh starts and says to restart the agent's MCP server.
+- A failed first login is no longer remembered: the inventory entry of a new host names no login until a run whose login succeeded (ssh exit code other than 255; below 128; `ssh_copy` only 0; `sshpass` not 5 to 7). Also with a "success/failure only" approval. Entries that already remember a wrong login stay until `sesa hosts forget <host>`.
+- A login item that exists for another user than the named `user` is mentioned (without its user name) to the approver and in the "no login" error; a failed `ssh_exec` with `user` tells the agent to try without it.
+- Windows: `run_with_secrets` and the other commands run by `sesa mcp` no longer hang until the next request of the client arrives.
 - Windows, elevated administrators: files owned by the Administrators group (token and API key files) are accepted by an elevated process, restricted files are taken over by the user; restricting the threads no longer fails as a whole when one thread cannot be restricted and can be repeated; a daemon that is stopped closes its open connections, so that it can be started again at once.
 - GUI: "Attach hub", "Detach" and "Remove remote" work without a CLI presence session. The `sesa` program started by the GUI has none, so the daemon refused (`presence_required`) and a removed remote host stayed paired. The GUI now sends these approver requests itself, on every platform.
 - Windows: the two-factor "remember device" token is kept in the Credential Manager. It was held in memory only, so every restart of `sesad` asked for the second factor again.

@@ -1207,10 +1207,11 @@ async fn a_vault_key_is_tried_before_the_password_and_both_are_named() {
         r.iter()
             .any(|w| w == "PreferredAuthentications=publickey,keyboard-interactive,password")
     );
-    // ssh never asked for a password in the stub's key path? it does (stub asks whenever the
-    // option is present); what matters: the key link is remembered, not the password
+    // the stub asks for the password whenever the option is present, so the key did not
+    // authenticate: the password is what gets remembered
     let hosts = approver.hosts_list(None).await.unwrap();
-    assert_eq!(hosts[0].key_item.as_deref(), Some("web key"));
+    assert_eq!(hosts[0].password_item.as_deref(), Some("web1 root"));
+    assert_eq!(hosts[0].key_item, None);
 }
 
 #[tokio::test]
@@ -1498,6 +1499,12 @@ async fn a_code_prompt_without_totp_fails_with_a_clear_message() {
     };
     assert_eq!(o.exit_code, 255);
     assert!(o.stderr.contains("no TOTP"), "{}", o.stderr);
+    // the failed login is not remembered
+    let hosts = approver.hosts_list(None).await.unwrap();
+    assert_eq!(
+        (&hosts[0].password_item, &hosts[0].key_item),
+        (&None, &None)
+    );
 }
 
 #[tokio::test]
@@ -1931,6 +1938,62 @@ async fn without_any_vault_login_the_local_agent_is_used() {
             .unwrap(),
         ExecResult::Pending { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_failed_first_login_leaves_the_login_unset() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-fail").await;
+    // the stub runs the remote command locally: `exit 255` is what ssh reports when the login
+    // fails
+    for (cmd, code, learned) in [("exit 255", 255, false), ("exit 3", 3, true)] {
+        let t = spawn_exec(&agent, SshOptions::default(), spec_plain(), cmd).await;
+        approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+        let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+            panic!()
+        };
+        assert_eq!(o.exit_code, code);
+        let hosts = approver.hosts_list(None).await.unwrap();
+        assert_eq!(hosts[0].local_agent, learned, "{cmd}");
+    }
+}
+
+#[tokio::test]
+async fn a_login_item_of_another_user_is_mentioned_without_its_user_name() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(
+        &f,
+        "web1 admin",
+        "secretadmin",
+        PW1,
+        "ssh://web1.example.org",
+    );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-other-user").await;
+    let mut to = target("web1", None);
+    to.user = Some("root".into());
+    let t = tokio::spawn({
+        let agent = agent.clone();
+        async move { ssh_exec(&agent, spec_plain(), to, "echo hi".into()).await }
+    });
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::CaptureCommand { context, .. } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
+    let c = context.as_deref().unwrap();
+    assert!(
+        c.contains("exists for another user") && !c.contains("secretadmin"),
+        "{c}"
+    );
+    t.await.unwrap().unwrap();
 }
 
 // ---------------------------------------------------------------- transfers and files (X4)

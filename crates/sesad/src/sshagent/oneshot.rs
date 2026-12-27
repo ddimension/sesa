@@ -207,7 +207,7 @@ struct Entry {
 /// Approved first contacts whose inventory entries still have to be written.
 pub(crate) struct Creation {
     agent: AgentId,
-    items: Vec<(HostCtx, KeyLink)>,
+    items: Vec<HostCtx>,
 }
 
 impl Entry {
@@ -508,17 +508,16 @@ impl SshState {
             .filter(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())
         {
             e.approved_at = Some(Instant::now());
-            let link = e.key_link();
             if let Some(h) = e.host.as_mut()
                 && h.first_contact
                 && !h.created
                 && !h.discover
                 && !items
                     .iter()
-                    .any(|(c, _): &(HostCtx, KeyLink)| c.hostname == h.hostname && c.port == h.port)
+                    .any(|c: &HostCtx| c.hostname == h.hostname && c.port == h.port)
             {
                 h.created = true;
-                items.push((h.clone(), link));
+                items.push(h.clone());
             }
         }
         (!items.is_empty()).then_some(Creation { agent, items })
@@ -2020,8 +2019,8 @@ impl Inner {
     /// observed, before the client runs ssh).
     pub(crate) async fn ssh_exec_created(&self, c: Option<Creation>) {
         if let Some(c) = c {
-            for (ctx, key) in c.items {
-                self.hosts_add_approved(&ctx, c.agent, key).await;
+            for ctx in c.items {
+                self.hosts_add_approved(&ctx, c.agent).await;
             }
         }
     }
@@ -2154,6 +2153,8 @@ impl Inner {
                         key,
                         e.host.clone().map(|h| (h, e.login_update())),
                         e.su.as_ref().map(|s| (s.user.clone(), s.served)),
+                        // a password without an askpass socket goes through sshpass
+                        e.password.is_some() && e.askpass_task.is_none(),
                     )
                 })
         });
@@ -2213,10 +2214,10 @@ impl Inner {
             one_line(v_key),
         ));
         self.audit.record(ev);
-        // A verified run that reached the host (ssh itself reports failures with 255)
-        // refreshes the inventory entry: last seen and the key that worked.
-        if exit_code != 255
-            && let Some((_, _, _, _, _, Some((h, upd)), _)) = verified
+        // A verified run whose login succeeded refreshes the inventory entry: last seen and
+        // the login that worked. A failed login is never remembered.
+        if let Some((_, _, _, _, _, Some((h, upd)), _, sshpass)) = verified
+            && login_succeeded(exit_code, copy, sshpass)
         {
             self.hosts_touch(&h, agent_id, upd).await;
             // the jump hosts of the route were reached too (J1)
@@ -2265,6 +2266,18 @@ impl Inner {
         drop(st);
         self.audit.record(ev);
     }
+}
+
+/// Whether the exit code of the client's ssh proves that the login worked. `ssh` itself reports
+/// every failure to connect or authenticate as 255; every other code below 128 came from the
+/// remote command, so the login succeeded. 128 and above (a killed or timed out run) may have
+/// ended before the authentication. `scp` does not keep these apart: only 0 counts. `sshpass`
+/// reports a rejected password as 5 and an unknown or changed host key as 6 and 7.
+fn login_succeeded(exit_code: i32, copy: bool, sshpass: bool) -> bool {
+    if copy {
+        return exit_code == 0;
+    }
+    (0..128).contains(&exit_code) && !(sshpass && (5..=7).contains(&exit_code))
 }
 
 async fn serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {

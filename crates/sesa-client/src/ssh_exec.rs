@@ -2331,7 +2331,8 @@ pub(crate) async fn run_remote(
                 dest.port,
                 agent.user.clone().or(dest.user),
                 key_label,
-                o.exit_code,
+                // the daemon learns the login from it: never the 0/1 of `OutputMode::None`
+                o.unmasked_exit_code,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 bytes,
                 note,
@@ -2767,7 +2768,7 @@ async fn run_announced(
         && copy.is_none()
         && sshpass_id.is_none()
         && let Ok(ExecResult::Ran(o)) = &result
-        && o.exit_code != 255
+        && o.unmasked_exit_code != 255
     {
         let (output, error) = probe_output(&prefix, &env).await;
         let _ = client.host_facts(agent.id.clone(), output, error).await;
@@ -2800,7 +2801,8 @@ fn askpass_program(dir: &PrivDir, opts: &SshOptions) -> Result<PathBuf, ExecErro
         if std::fs::symlink_metadata(&link).is_ok() {
             return Ok(link);
         }
-        let exe = std::env::current_exe()?;
+        let exe =
+            sesa_platform::process::self_exe().map_err(|e| ExecError::Usage(e.to_string()))?;
         std::os::unix::fs::symlink(exe, &link)?;
         Ok(link)
     }

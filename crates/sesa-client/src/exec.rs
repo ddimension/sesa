@@ -278,6 +278,9 @@ pub struct ExecOutcome {
     pub warnings: Vec<String>,
     /// Exit code (`128+n` after a signal). With [`OutputMode::None`] only 0 or 1.
     pub exit_code: i32,
+    /// The exit code as the process reported it, also with [`OutputMode::None`]: for sesa's own
+    /// decisions (`ssh_exec`), never shown to the agent.
+    pub unmasked_exit_code: i32,
     /// Masked output (capture mode and [`OutputMode::Masked`] only; otherwise empty).
     pub stdout: String,
     pub stderr: String,
@@ -1152,6 +1155,7 @@ async fn execute(
         item_name: None,
         warnings: Vec::new(),
         exit_code,
+        unmasked_exit_code: raw,
         stdout: text(0),
         stderr: text(1),
         truncated,
@@ -1275,6 +1279,7 @@ async fn execute_su(
         } else {
             raw
         },
+        unmasked_exit_code: raw,
         stdout: text(0),
         stderr: text(1),
         truncated,
@@ -1451,6 +1456,7 @@ async fn execute_capturing(
         item_name: None,
         warnings: Vec::new(),
         exit_code,
+        unmasked_exit_code: raw_code,
         stdout,
         stderr,
         truncated: t1 || t2,
@@ -1559,6 +1565,7 @@ async fn execute_pty(
         item_name: None,
         warnings: Vec::new(),
         exit_code: out.exit_code,
+        unmasked_exit_code: out.exit_code,
         stdout: String::new(),
         stderr: String::new(),
         truncated: false,
@@ -1796,6 +1803,7 @@ fn interrupted_outcome(grant_id: GrantId, mode: OutputMode, sig: i32) -> ExecOut
         item_name: None,
         warnings: Vec::new(),
         exit_code: 128 + sig,
+        unmasked_exit_code: 128 + sig,
         stdout: String::new(),
         stderr: String::new(),
         truncated: false,
@@ -1827,7 +1835,10 @@ async fn wait_child(
         }
     };
     tokio::pin!(timeout);
-    let tty_stdin = std::io::stdin().is_terminal();
+    // Unix only, and only asked there: on Windows `is_terminal` queries the handle, and a query on
+    // a pipe waits for a read that is pending on it (`sesa mcp` reads its requests from stdin), so
+    // the run would hang until the next request arrives. wine does not show this.
+    let tty_stdin = cfg!(unix) && std::io::stdin().is_terminal();
     // `ssh_su_exec` runs ssh in its own process group: a terminal's Ctrl-C never reaches it,
     // so INT/TERM/HUP are always forwarded to that group (the cleanup still runs afterwards).
     let own_group = spec.ssh.as_ref().is_some_and(|p| p.su.is_some());

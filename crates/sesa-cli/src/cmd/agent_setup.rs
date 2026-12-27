@@ -455,7 +455,7 @@ fn is_runnable(m: &std::fs::Metadata) -> bool {
 /// absolute path.
 fn hook_binary(user_level: bool, remove: bool) -> Res<PathBuf> {
     let exe = || {
-        std::env::current_exe()
+        sesa_platform::process::self_exe()
             .map_err(|e| CliError::err(format!("cannot find the sesa binary: {e}")))
     };
     let dir = if user_level {
