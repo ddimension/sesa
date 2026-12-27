@@ -26,13 +26,16 @@ See [Interfaces](design/interfaces.md) for the binding trait, protocol and gramm
 
 | Crate | Status | Purpose |
 |---|---|---|
-| `sesa-core` | implemented (P1.1) | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine |
-| `sesa-backend` | trait + mock (P1.1) | Trait `VaultBackend`, mock (feature `mock`), implementations as feature crates |
-| `sesa-ipc` | peer module (Linux), `proto` (P1.1) | Protocol (length-prefixed JSON, decided), UDS/named pipe, peer credentials, process tree |
-| `sesad` | implemented (P1.3, mock backend) | Daemon: account management, approval broker, token/grant store (SQLite, hashes/metadata only), audit, GrantMirror, optional ssh-agent socket (`sshagent`, P2.10) |
-| `sesa-cli` | skeleton | Binary `sesa`: `login`, `unlock`, `lock`, `status`, `agents`, `grants`, `approve`/`deny`, `run`, `mcp`, `log` (planned) |
-| `sesa-mcp` | implemented (P1.5) | stdio MCP server (`sesa mcp`), no values in MCP messages |
-| `sesa-gui` | foundation (P2.1) | Tauri v2: tray, notifications, approval window, dashboard skeleton; own workspace, built in a container |
+| `sesa-core` | implemented | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine, configuration (schema, guarded settings), hub and OIDC types |
+| `sesa-backend` | implemented | Trait `VaultBackend`, mock (feature `mock`) |
+| `sesa-backend-sdk` | implemented | `VaultBackend` on `bitwarden/sdk-internal` and own HTTP (password, TOTP, SSO login, sync, websocket) |
+| `sesa-ipc` | implemented | Protocol (length-prefixed JSON), Unix sockets, peer credentials, process tree, socket forwarding, secure memory |
+| `sesad` | implemented | Daemon: accounts, approval broker, signed grant store (`sesa.db`, ADR 0039), audit, GrantMirror, ssh-agent, relay, hub and remote approvers, Vault API, review |
+| `sesa-client` | implemented | Async client library: connection, typed requests, events, output masker, ssh tools, SSO relay, hub attach, config editing |
+| `sesa-cli` | implemented | Binary `sesa`: all commands in [cli.md](cli.md) |
+| `sesa-mcp` | implemented | stdio MCP server (`sesa mcp`), no values in MCP messages |
+| `sesa-pty`, `sesa-render` | implemented | pseudo terminal for `--pty`; template rendering for `--render` and `files` |
+| `sesa-gui` | implemented | Tauri v2: tray, notifications, approval window, dashboard (own workspace, built in a container) |
 | `sesa-web` | planned | Web UI served by the daemon on 127.0.0.1 with a one-time token and host/origin checks |
 
 ## GUI (`sesa-gui`, P2.1)

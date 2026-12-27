@@ -1052,7 +1052,19 @@ impl Inner {
         min_rev: u64,
         widest: Option<chrono::DateTime<chrono::Utc>>,
     ) {
-        let signer = self.store.signer_account(account);
+        let signer = self.store.signer_of_grant(account, id);
+        self.queue_revocation_for(&signer, id, min_rev, widest);
+    }
+
+    /// Like `queue_revocation_entry` for a known signer account (the row may be gone).
+    pub(crate) fn queue_revocation_for(
+        &self,
+        signer: &str,
+        id: &str,
+        min_rev: u64,
+        widest: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        let signer = signer.to_owned();
         let prune = widest
             .unwrap_or_else(|| {
                 self.clock.now() + chrono::Duration::days(REVOKED_KEEP_UNLIMITED_DAYS)

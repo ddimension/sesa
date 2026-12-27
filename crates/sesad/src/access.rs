@@ -820,7 +820,7 @@ impl Inner {
                 g.uses += 1;
                 g.last_access_at = Some(now);
                 if let Err(e) = self.store.put_grant(&g) {
-                    return internal(&e);
+                    return crate::store_err(&e);
                 }
                 let mut ev = self.ev(AuditKind::AccessAllowed);
                 ev.agent_id = Some(agent_id);
@@ -1689,7 +1689,7 @@ impl Inner {
             .put_agent(&agent)
             .and_then(|()| self.store.put_grant(&grant))
         {
-            return internal(&e);
+            return crate::store_err(&e);
         }
         self.lease_logged
             .lock()
@@ -1785,6 +1785,7 @@ impl Inner {
     /// served) is deleted and its id remembered; a row of a locked account says so.
     pub fn revoke_unverifiable(&self, id: GrantId) -> Response {
         use crate::store::RowState;
+        let signer = self.store.signer_of_row(&id.to_string());
         match self.store.row_state(id) {
             Ok(RowState::Locked) => err(
                 ErrorCode::Locked,
@@ -1794,7 +1795,10 @@ impl Inner {
                 Ok(Some(g)) => {
                     // The tombstone is in memory only: an explicit revoke also goes on the
                     // revocation list so the row stays rejected after a restart.
-                    self.queue_revocation_entry(&g.account, &g.id, u64::MAX, None);
+                    match &signer {
+                        Some(sg) => self.queue_revocation_for(sg, &g.id, u64::MAX, None),
+                        None => self.queue_revocation_entry(&g.account, &g.id, u64::MAX, None),
+                    }
                     let mut ev = self.ev(AuditKind::GrantRevoked);
                     ev.grant_id = Some(id);
                     ev.detail = Some(format!(
@@ -2009,7 +2013,7 @@ impl Inner {
         // Every approver change starts a new generation (ADR 0039); uses do not.
         g.rev += 1;
         if let Err(e) = self.store.put_grant(&g) {
-            return internal(&e);
+            return crate::store_err(&e);
         }
         // A narrowing (shorter validity, tighter binding, fewer fields) must survive a replay
         // of the old row across a restart: the new generation becomes the minimum on the

@@ -4,6 +4,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
+### Fixed
+- Remembering an item-less (`exec`) grant, e.g. an ssh command approval for 7 days, failed with "internal error" when the account with the smallest id was locked. The signer is now chosen at write time among the unlocked accounts (current signer of the row, then the default account, then the smallest id), revocation entries go to the signer of the row, and with no unlocked account the error is a clear `locked` message instead of an internal error ([ADR 0039](docs/adr/0039-signed-local-grant-store.md)).
+
+### Changed
+- Docs: full audit against the code. The hub guide no longer says SSO hub accounts need `ssh -L 8065:...` or cannot be used on a headless hub: they unlock from a desktop approver (GUI Unlock or `sesa --hub NAME unlock ACCOUNT`) through the relayed redirect (0.2.7+); only adding the account and `sesa config accept` need the hub terminal.
+- Docs: the architecture crate table, the README status and directory layout, the MCP tool lists (howto, interfaces, README), the GUI sidebar list (Hosts) and the concept document (API key, ssh-agent over the relay, remote approvers) are up to date; the nonexistent commands `sesa agents add`, `sesa access` and `sesa grants create` are gone, and 14 broken anchors or links are fixed.
+
 ## [0.3.0] - 2026-12-26
 
 ### Security

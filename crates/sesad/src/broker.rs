@@ -1830,7 +1830,7 @@ impl Inner {
             };
             self.store
                 .put_grant(&grant)
-                .map_err(|e| crate::internal(&e))?;
+                .map_err(|e| crate::store_err(&e))?;
             let mut ev = self.ev(AuditKind::ApprovalGranted);
             ev.agent_id = Some(agent_id);
             ev.grant_id = Some(grant.id);
@@ -2127,7 +2127,7 @@ impl Inner {
             };
             self.store
                 .put_grant(&grant)
-                .map_err(|e| crate::internal(&e))?;
+                .map_err(|e| crate::store_err(&e))?;
             if extended && let Some(w) = extend_before {
                 // An extension bumped the generation and may have changed anything (expiry,
                 // output mode, pattern, bindings, confirm flag): an older row with the looser

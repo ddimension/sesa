@@ -257,7 +257,7 @@ Pairing a gateway: `sesa relay pair` on the gateway, `sesa approve` / `sesa deci
 | `hub.<name>.ssh` | `ssh -G` of the managed block `sesa-hub-<name>` against the stored destination and the approver socket the daemon expects |
 | `hub.<name>.version` | the hub's version (it reports it in the handshake, 0.2.8+) against this daemon; releases that differ warn (the SSO relay needs 0.2.7+ on both) |
 
-With the global `--hub NAME` (or `--target`) only that hub is checked. Checks that need the daemon do not need an approver session (no presence prompt). Walk-through of the findings: [integration/hub.md](integration/hub.md#troubleshooting-the-officelaptop-setup).
+With the global `--hub NAME` (or `--target`) only that hub is checked. Checks that need the daemon do not need an approver session (no presence prompt). Walk-through of the findings: [integration/hub.md](integration/hub.md#office-pc-with-remote-approval-from-the-laptop-adr-0036).
 
 ## Field picker and profiles
 
@@ -322,7 +322,7 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 
 #### Items by URI, cards and identities (P2.10b, [ADR 0013](adr/0013-uri-matching.md))
 
-`--item uri:<url-or-host>` (also `sesa access`, `--item` inside multi-part calls, MCP `item`) names an item by the login URI stored in it. A missing scheme means `https`; `host`, `host:port` and full URLs work. The daemon searches the items of all unlocked accounts and uses each stored URI's Bitwarden match type (default Domain: same registrable domain, subdomains and ports ignored; Host, Starts with, Exact, Regular expression, Never as set in the vault; the account-wide "default URI match detection" setting is not read).
+`--item uri:<url-or-host>` (also `--item` inside multi-part calls, MCP `item`) names an item by the login URI stored in it. A missing scheme means `https`; `host`, `host:port` and full URLs work. The daemon searches the items of all unlocked accounts and uses each stored URI's Bitwarden match type (default Domain: same registrable domain, subdomains and ports ignored; Host, Starts with, Exact, Regular expression, Never as set in the vault; the account-wide "default URI match detection" setting is not read).
 
 - **One match:** the request continues as an ordinary request for that item; a resulting grant binds to the item, not to the URI.
 - **Several matches:** the request becomes a pick request. `sesa approve` shows `URI <uri>: N matching items; you pick one of them` and offers only those candidates; naming another item is refused. The mapping must be given as `NAME=selector`.

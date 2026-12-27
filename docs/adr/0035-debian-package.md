@@ -1,6 +1,6 @@
 # ADR 0035: Debian package
 
-Status: accepted (unreleased, package D1); builds on [ADR 0021](0021-remote-comfort.md) (static build) and [ADR 0023](0023-approver-presence.md) (GUI recognition)
+Status: accepted (unreleased, package D1); builds on [ADR 0021](0021-static-server-build-and-remote-comfort.md) (static build) and [ADR 0023](0023-approver-presence.md) (GUI recognition)
 
 ## Context
 The GUI deb installs `/usr/bin/sesa-gui` only. The daemon trusts the GUI only if `sesa-gui` lies in the same directory as the running `sesad` (`[approver] gui_path`), and quick unlock by polkit needs a policy file that was installed by hand with `sudo install`. Without a package, a desktop needs several manual steps and a wrong symlink makes the GUI a CLI approver (`PresenceRequired`).

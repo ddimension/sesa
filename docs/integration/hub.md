@@ -17,7 +17,7 @@ Status: H1a tunnels, pairing, status, audit; H1b ([below](#remote-approvers-h1b)
 ## Setup
 
 ### 1. Vaultwarden service account
-Create a separate Vaultwarden user for the hub (not your own account). Make it a member of **only** the organization collections the jobs need. Everything this account can read is exposed if the hub is compromised. A master password you can type at the hub terminal (no SSO on a headless host unless the device flow of [ADR 0010](../adr/0010-quick-unlock-and-device-login.md) fits your setup).
+Create a separate Vaultwarden user for the hub (not your own account). Make it a member of **only** the organization collections the jobs need. Everything this account can read is exposed if the hub is compromised. Either a master password (typed at the hub terminal or later by a remote approver) or SSO: an SSO account is unlocked from a desktop approver, which catches the browser redirect and relays it to the hub (see "SSO accounts" below). Only adding the account and `sesa config accept` need the hub terminal (guarded configuration, [ADR 0024](../adr/0024-guarded-configuration-changes.md)).
 
 ### 2. System user and state
 ```bash
@@ -59,7 +59,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now sesad-hub
 ```
 Use the CLI as that user: `sudo -u sesa-hub -H env XDG_RUNTIME_DIR=/run/sesa-hub sesa status`, or open a shell with `sudo -u sesa-hub -H bash` and `export XDG_RUNTIME_DIR=/run/sesa-hub`. The user unit (`systemctl --user enable --now sesad-hub`, `loginctl enable-linger`) needs none of this.
 
-The hub **starts locked**. Unlock it in that shell: `sesa login ci` (master password, 2FA if any). It locks again at shutdown, on `sesa lock` and by the idle lock settings. After a reboot someone must unlock it (remote unlock: H1b).
+The hub **starts locked**. Unlock it in that shell: `sesa login ci` (master password, 2FA if any; for an `auth = "sso"` account unlock from a desktop approver instead, see [SSO accounts](#unified-gui-view-a1b): a browser login in the hub shell would need an `ssh -L` for its redirect). It locks again at shutdown, on `sesa lock` and by the idle lock settings. After a reboot someone must unlock it (remote unlock: H1b).
 
 ### 4. The hub's ssh key and the gateways
 ```bash
@@ -144,7 +144,7 @@ Note: after a tunnel ends (removal, kill) sshd on the gateway may leave the stal
 |---|---|
 | Tunnel stays `backoff` | `sesa hub status` last error; run `sesa hub gateway test <name>`; check the gateway's sshd log |
 | `up`, but the relay says "no upstream" | the forward directory differs (`[relay] forward_dir` vs `--forward-dir`), or the relay has several forwards: `sesa relay status` on the gateway |
-| Requests fail with "locked" | the hub is locked (after a restart): `sesa unlock` on the hub |
+| Requests fail with "locked" | the hub is locked (after a restart): `sesa unlock` on the hub, or from a desktop approver (`sesa --hub NAME unlock ACCOUNT`, GUI Unlock; also for SSO accounts) |
 | Pairing request never appears | the tunnel is not up, or the relay pairs with another desktop's forward (`--forward`) |
 | `sesa hub targets` shows `ssh_down` (desktop link) | the ERROR column and the GUI target page (Last error) show the ssh exit status and its last stderr lines (`sesa hub targets --json` has the full text, `sesa log` the `hub_link_failed` entries). Typical: `Permission denied (publickey)` (key/`--ssh-option IdentityFile=`), `Connection refused` (host/port), `Warning: remote port forwarding failed` / `channel open failed` (wrong `--socket-path`, or the ssh user is not in `approver_group`; the hub's sshd must permit local forwarding: `AllowTcpForwarding local` (or `yes`) AND `AllowStreamLocalForwarding local`/`yes`; `AllowTcpForwarding no` also denies Unix-socket forwards, the sshd log says "Received request to connect to path ..., but the request was denied" and the desktop shows `Connection reset by peer`). Test by hand: `ssh -v sesa-hub-<name>` (the block has `ControlMaster auto` for this; the daemon's own ssh runs with `ControlMaster=no` and reuses such a master only through `ControlPath`) |
 | Link flaps (`remote_approver_connected` in the hub audit every second or so), GUI says "ssh down" | the hub runs an older sesad than the desktop: see [Mixed versions](#mixed-versions) |
@@ -198,7 +198,7 @@ Unknown or revoked keys are refused and audited (`remote_approver_refused`). Rem
 - `sesa --hub office pending | approve | decide <id> --approve | unlock alice | lock | status | grants | agents | log | config pending|accept`.
 - GUI: **the laptop's GUI shows the hub next to this computer** on every page (Approvals, Status, Grants, Agents, Activity, Inbox, Items, Settings read-only), see [Unified GUI view](#unified-gui-view-a1b); the page "Hubs" manages the attachment (Attach hub, state, Detach). Hub approvals appear in the Approvals list with the pill `office`, open the full approval dialog, raise a notification and count in the tray.
 - The presence rules of your desktop apply (GUI trusted, CLI needs `sesa approver unlock`); the hub trusts the desktop that holds the key.
-- Remote unlock (`can_unlock` only): the master password and TOTP travel over the ssh-protected connection and are never logged; the audit names the approver (`approver=<name>` on the unlock event). SSO accounts need the browser callback on the hub's `localhost:8065`: use `auth = password` (+ TOTP) or API key + master password for hub accounts, or forward the port while logging in (`ssh -L 8065:localhost:8065 admin@hub`). Quick unlock is not offered for a hub.
+- Remote unlock (`can_unlock` only): the master password and TOTP travel over the ssh-protected connection and are never logged; the audit names the approver (`approver=<name>` on the unlock event). SSO accounts work too: the browser opens on the desktop and the redirect is relayed to the hub, no `ssh -L` needed (see *SSO accounts* below). Quick unlock is not offered for a hub.
 
 ### 5. Notifications
 ```toml

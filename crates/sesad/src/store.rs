@@ -73,6 +73,7 @@ pub struct Store {
     reported: Mutex<HashSet<String>>,
     /// Account whose key signs the item-less (`exec`) grants: the first configured account.
     exec_account: Mutex<String>,
+    default_account: Mutex<String>,
     /// Configured accounts (empty = not known yet): a row signed by another account reports
     /// "signer account removed".
     known_accounts: Mutex<HashSet<String>>,
@@ -279,6 +280,7 @@ impl Store {
             keys: RwLock::new(KeyRing::default()),
             reported: Mutex::new(Default::default()),
             exec_account: Mutex::new(String::new()),
+            default_account: Mutex::new(String::new()),
             known_accounts: Mutex::new(Default::default()),
             seen: Mutex::new(Default::default()),
             tombstones: Mutex::new(Default::default()),
@@ -297,6 +299,15 @@ impl Store {
         *self.exec_account.lock().unwrap_or_else(|e| e.into_inner()) = account.to_owned();
     }
 
+    /// Sets the configured default account (called on config load, empty = none): the
+    /// preferred signer of new item-less grants.
+    pub fn set_default_account(&self, account: &str) {
+        *self
+            .default_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = account.to_owned();
+    }
+
     /// Sets the configured accounts (called on config load): rows signed by another account
     /// are reported as "signer account removed".
     pub fn set_known_accounts<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) {
@@ -306,9 +317,81 @@ impl Store {
             .unwrap_or_else(|e| e.into_inner()) = accounts.into_iter().map(str::to_owned).collect();
     }
 
-    /// The account whose key signs rows of `account` (public form of `key_account`).
+    /// The account whose key signs rows of `account` (public form of `key_account`). For
+    /// item-less grants this is only the legacy signer; see `signer_of_grant`.
     pub fn signer_account(&self, account: &str) -> String {
         self.key_account(account)
+    }
+
+    /// The account whose key signed the stored row of grant `id` (`account` is the row's
+    /// account column). Item-less rows are signed by whichever account was unlocked when
+    /// they were written; a missing row falls back to `signer_account`.
+    pub fn signer_of_grant(&self, account: &str, id: &str) -> String {
+        if account != EXEC_ACCOUNT {
+            return account.to_owned();
+        }
+        let sig: Option<Option<String>> = self
+            .c()
+            .query_row(
+                "SELECT sig_account FROM grants WHERE id = ?1 AND account = 'exec'",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        sig.flatten().unwrap_or_else(|| self.exec_acct())
+    }
+
+    /// The signer of a row by id alone (any account column), see `signer_of_grant`.
+    pub fn signer_of_row(&self, id: &str) -> Option<String> {
+        let (account, sig): (String, Option<String>) = self
+            .c()
+            .query_row(
+                "SELECT account, sig_account FROM grants WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        Some(sig.unwrap_or_else(|| self.key_account(&account)))
+    }
+
+    /// Picks the signer of an item-less grant at write time among the accounts whose keys are
+    /// loaded: the row's current signer (rows do not hop between accounts), the configured
+    /// default account, the smallest account id.
+    fn exec_signer(&self, current: Option<String>) -> Result<String> {
+        if let Some(c) = current
+            && self.has_keys(&c)
+        {
+            return Ok(c);
+        }
+        let default = self
+            .default_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !default.is_empty() && self.has_keys(&default) {
+            return Ok(default);
+        }
+        let mut known: Vec<String> = self
+            .known_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        known.sort();
+        known
+            .into_iter()
+            .find(|a| self.has_keys(a))
+            .ok_or_else(|| {
+                Error::Locked(
+                    "no unlocked account can sign this item-less grant: unlock an account, or approve once without remembering"
+                        .into(),
+                )
+            })
     }
 
     fn exec_acct(&self) -> String {
@@ -581,12 +664,26 @@ impl Store {
     /// Inserts or replaces a grant and signs it with the current key of its account.
     pub fn put_grant(&self, g: &Grant) -> Result<()> {
         let account = g.item.item_ref.account.as_str();
-        let sig = self.key_account(account);
-        let key = self.current_key(&sig)?;
         let (id, agent) = (g.id.to_string(), g.agent_id.to_string());
         let (item_id, status) = (item_column(g), g.status.to_string());
         let data = serde_json::to_string(g)?;
         let c = self.c();
+        let sig = if account == EXEC_ACCOUNT {
+            // Item-less grants belong to no account: the signer is chosen among the unlocked
+            // ones (ADR 0039). A legacy row without `sig_account` counts as signed by the
+            // smallest account id.
+            let current: Option<Option<String>> = c
+                .query_row(
+                    "SELECT sig_account FROM grants WHERE id = ?1 AND account = 'exec'",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            self.exec_signer(current.map(|s| s.unwrap_or_else(|| self.exec_acct())))?
+        } else {
+            account.to_owned()
+        };
+        let key = self.current_key(&sig)?;
         let digests = read_digests(&c)?;
         let mac = grantsig::sign(
             &key,

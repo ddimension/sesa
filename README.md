@@ -6,7 +6,7 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 ## Status
 
-Phase 1 complete (daemon with real Vaultwarden backend, CLI, MCP server); desktop GUI (P2.1/P2.2, `docs/gui.md`): tray, approvals, grants, agents, item field picker, servers/accounts with login dialog, settings; click-through on a desktop session pending. For details on the phases see the plan in `docs/concept.md` and `docs/architecture.md`.
+Daemon with real Vaultwarden backend (SDK, SSO and password login), CLI, MCP server and the desktop GUI (`docs/gui.md`: tray, approvals, grants, agents, item picker, servers/accounts with login dialog, settings, hubs). Grants are stored signed in the daemon's local database ([ADR 0039](docs/adr/0039-signed-local-grant-store.md)); agents can run commands, ssh commands (`ssh_exec`, `ssh_su_exec`, key or password logins), file transfers (`ssh_copy`). Current state and open work: [docs/roadmap.md](docs/roadmap.md); concept and architecture: `docs/concept.md`, `docs/architecture.md`.
 
 Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md). The creating agent's automatic grant is bound to its caller and can be kept, limited or revoked when placing (`[inbox] auto_grant`, [ADR 0032](docs/adr/0032-adjustable-inbox-auto-grant.md)).
 
@@ -20,7 +20,7 @@ SSH keys stored in Vaultwarden can be used through an optional ssh-agent served 
 
 An agent can check whether a deployed value still matches the vault without seeing it (`sesa verify`, MCP `verify_secret`: only match / no match, [ADR 0019](docs/adr/0019-verify-and-secret-ids.md)); items carry a stable `secret_id` the agent can remember, and an item that is not found makes the user pick it.
 
-The approval also shows advisory findings from deterministic local rules (a command that uploads data, dumps the environment, contacts a host that is not one of the item's hosts, re-encodes or writes output, missing reason); they never decide anything and can be switched off with `[review] rules = false` (guarded); an optional local language model (`[review.llm]`, for example Ollama, off by default, metadata only, advisory, optional auto-deny of `high` findings) can add its own findings, see [ADR 0037](docs/adr/0037-request-review.md).
+The approval also shows advisory findings from deterministic local rules (a command that uploads data, dumps the environment, contacts a host that is not one of the item's hosts, re-encodes or writes output, missing reason); they never decide anything and can be switched off with `[review] rules = false` (guarded); an optional language model behind an OpenAI-compatible endpoint (`[review.llm]`, default endpoint local Ollama, any proxy works, off by default, metadata only, advisory, optional auto-deny of `high` findings and an on-demand deep review) can add its own findings, see [ADR 0037](docs/adr/0037-request-review.md).
 
 An agent can share a granted secret with a third party through a Bitwarden Send (`sesa share`, MCP `share_via_send`): off by default (`[send] allowed`), always a fresh approval, the value never passes the agent, see [ADR 0015](docs/adr/0015-share-via-send.md).
 
@@ -90,16 +90,19 @@ All commands: [docs/cli.md](docs/cli.md).
 |---|---|
 | `crates/sesa-core` | Domain types, constants |
 | `crates/sesa-backend` | Trait `VaultBackend`, `BackendError` |
-| `crates/sesa-ipc` | IPC (empty) |
+| `crates/sesa-backend-sdk` | `VaultBackend` on `bitwarden/sdk-internal` (login incl. SSO, sync, crypto) |
+| `crates/sesa-ipc` | IPC protocol, peer identification, forwarding, secure memory |
+| `crates/sesa-pty`, `crates/sesa-render` | pseudo terminal for `--pty`, template rendering for `--render`/`files` |
+| `crates/sesa-gui` | Tauri v2 desktop GUI (`sesa-gui`, Svelte UI in `ui/`) |
 | `crates/sesad` | Daemon (binary `sesad`) |
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
-| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): list_access, list_items, request_access, run_with_secrets, ssh_exec, ssh_su_exec, ssh_copy, list_hosts |
+| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): pair_project, list_access, list_items, request_access, run_with_secrets, create_secret, verify_secret, share_via_send, ssh_exec, ssh_su_exec, ssh_copy, list_hosts |
 | `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |
 
-A **hub** (`sesad --hub`) is a headless daemon on a server with an unlocked vault (best a dedicated Vaultwarden service account) that serves CI runner hosts ("gateways") **without any inbound port**: it opens outbound `ssh -R` tunnels to the gateways, whose unchanged `sesad --relay` pairs with it; jobs there use `sesa run` or the Vault API, approval and audit stay on the hub. Admins approve and unlock from their desktops (GUI "Hubs" page, `sesa --hub <name> ...`) through `ssh -L` to the hub's approver socket, with several approvers and ntfy/webhook notifications (`sesa hub attach`, `sesa hub approver add`, [ADR 0028](docs/adr/0028-remote-approvers-for-the-hub.md)). An office PC can stay a full desktop and be approved from a laptop with `[hub] desktop = true` ([ADR 0036](docs/adr/0036-remote-approvers-on-a-desktop.md)). See [hub guide](docs/integration/hub.md) and [ADR 0027](docs/adr/0027-hub-mode-outbound-tunnels.md) (`sesa hub status|key|gateway ...`).
+A **hub** (`sesad --hub`) is a headless daemon on a server with an unlocked vault (best a dedicated Vaultwarden service account) that serves CI runner hosts ("gateways") **without any inbound port**: it opens outbound `ssh -R` tunnels to the gateways, whose unchanged `sesad --relay` pairs with it; jobs there use `sesa run` or the Vault API, approval and audit stay on the hub. Admins approve and unlock from their desktops (GUI "Hubs" page, `sesa --hub <name> ...`) through `ssh -L` to the hub's approver socket (unlocking an SSO account works from the desktop too: the browser redirect is relayed over the approver connection, no extra tunnel), with several approvers and ntfy/webhook notifications (`sesa hub attach`, `sesa hub approver add`, [ADR 0028](docs/adr/0028-remote-approvers-for-the-hub.md)). An office PC can stay a full desktop and be approved from a laptop with `[hub] desktop = true` ([ADR 0036](docs/adr/0036-remote-approvers-on-a-desktop.md)). See [hub guide](docs/integration/hub.md) and [ADR 0027](docs/adr/0027-hub-mode-outbound-tunnels.md) (`sesa hub status|key|gateway ...`).
 
 Agents on a remote host (build server, dev VM over SSH) can use the vault on your laptop through `sesad --relay` and an SSH-forwarded socket: approval and secrets stay on the laptop, the approval shows `remote: <host>`, see [remote guide](docs/integration/remote-ssh.md) and [ADR 0016](docs/adr/0016-ssh-relay.md). Set up a remote host with one command: `sesa remote add <ssh-host>` (static server binaries, relay config, managed ssh config, pairing; also in the GUI Status page, [ADR 0021](docs/adr/0021-static-server-build-and-remote-comfort.md)). Several admins can share one remote account (one forward and key per desktop, trust levels `shared`/`personal`, [ADR 0018](docs/adr/0018-multi-desktop-relay-and-trust.md); a single remote agent can be trusted on its own with `sesa agents set <agent> --remote-trust personal`, [ADR 0033](docs/adr/0033-per-agent-remote-trust.md)). The relay can also serve an ssh-agent socket (`[relay] ssh_agent = true`, `sesa remote add --ssh-agent`) so that `ssh` and `git` signing on the remote host use vault keys with per-use approval on the desktop, without `ssh -A`.
 
@@ -111,7 +114,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 
 ## Releases and CI
 
-GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Current version: 0.2.0, downloads on the [releases page](https://github.com/ddimension/sesa/releases).
+GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Downloads on the [releases page](https://github.com/ddimension/sesa/releases).
 
 ## Documentation
 

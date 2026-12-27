@@ -1742,3 +1742,161 @@ async fn a_finished_cleanup_is_not_rerun_when_only_the_marker_is_missing() {
     );
     assert!(served(&agent.access(LOGIN, MAP, false).await));
 }
+
+// --- item-less (exec) grants: the signer is chosen among the unlocked accounts ---
+
+/// Accounts `alice` (smallest id, not the default) and `bob` (default).
+async fn two_accounts() -> (H, Client, Client) {
+    let cfg = BASE_CONFIG.replace("default = true\n", "").to_owned()
+        + "\n[[account]]\nid = \"bob\"\ninstance = \"home\"\nemail = \"b@x\"\nauth = \"password\"\ndefault = true\n";
+    let h = H::start(&cfg, MockFactory::new().unlocked()).await;
+    let mut ap = h.approver().await;
+    let (agent, _) = h.pair(&mut ap, "Claude").await;
+    (h, ap, agent)
+}
+
+const EXEC_CMD: &str = "tr -d '\\n' < secrets/ha_token";
+
+/// Asks for a command capture and approves it with the remembered pattern.
+async fn remember_exec(agent: &mut Client, ap: &mut Client) -> Response {
+    let Response::AccessPending { request_id } = agent
+        .call(Request::CaptureCommand {
+            command: EXEC_CMD.into(),
+            cwd: Some("/tmp/project".into()),
+            captures: vec!["ha token".into()],
+            reason: "import the token".into(),
+            wait: false,
+        })
+        .await
+    else {
+        panic!()
+    };
+    ap.call(Request::Decide {
+        request_id,
+        approve: true,
+        duration: GrantDuration::For(3600),
+        renew_secs: None,
+        mapping: None,
+        bindings: None,
+        note: None,
+        output_mode: None,
+        command_pattern: Some("tr -d * < secrets/*".into()),
+        extend_grant: None,
+        item: None,
+        groups: Default::default(),
+        scope: None,
+        relay_trust: None,
+        confirm_each_use: false,
+        remote_trust: None,
+    })
+    .await
+}
+
+fn exec_signer(h: &H) -> String {
+    db(h)
+        .query_row(
+            "SELECT sig_account FROM grants WHERE account = 'exec'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The revocation list of an account as written to its key item (empty if none yet).
+async fn revoked_list(h: &H, account: &str) -> Option<String> {
+    let b = h.factory.backend(&AccountId::from(account)).unwrap();
+    for _ in 0..50 {
+        if let Some(v) = key_item_opt(&b).and_then(|i| b.custom_value(i, "grant_revoked_1"))
+            && !v.is_empty()
+        {
+            return Some(v);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    None
+}
+
+fn key_item_opt(b: &MockBackend) -> Option<Uuid> {
+    b.item_ids()
+        .into_iter()
+        .find(|i| b.item_name(*i).as_deref() == Some(KEY_ITEM))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_grant_is_signed_by_the_default_account_when_the_smallest_is_locked() {
+    let (h, mut ap, mut agent) = two_accounts().await;
+    h.daemon.drop_grant_keys("alice");
+    assert_eq!(remember_exec(&mut agent, &mut ap).await, Response::Ok);
+    assert_eq!(exec_signer(&h), "bob");
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
+        panic!()
+    };
+    assert_eq!(grants.len(), 1);
+    assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
+    assert!(h.daemon.store().invalid_grants().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_row_keeps_its_signer_while_that_key_is_loaded() {
+    let (h, mut ap, mut agent) = two_accounts().await;
+    // only alice is unlocked: she signs although bob is the default
+    h.daemon.drop_grant_keys("bob");
+    assert_eq!(remember_exec(&mut agent, &mut ap).await, Response::Ok);
+    assert_eq!(exec_signer(&h), "alice");
+    // bob is back; a use rewrites the row: alice stays the signer
+    h.daemon.open_grant_keys("bob").await;
+    assert!(h.daemon.store().has_keys("bob"));
+    let r = agent
+        .call(Request::CaptureCommand {
+            command: "tr -d '\\n' < secrets/other".into(),
+            cwd: Some("/tmp/project".into()),
+            captures: vec!["ha token".into()],
+            reason: "again".into(),
+            wait: true,
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
+    assert_eq!(exec_signer(&h), "alice");
+    assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_grant_without_an_unlocked_account_is_a_clear_error() {
+    let (h, mut ap, mut agent) = two_accounts().await;
+    h.daemon.drop_grant_keys("alice");
+    h.daemon.drop_grant_keys("bob");
+    let r = remember_exec(&mut agent, &mut ap).await;
+    let Response::Error { code, message } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(code, ErrorCode::Locked);
+    assert!(message.contains("no unlocked account"), "{message}");
+    assert_eq!(
+        db(&h)
+            .query_row("SELECT COUNT(*) FROM grants", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_an_exec_row_queues_the_entry_for_its_signer() {
+    let (h, mut ap, mut agent) = two_accounts().await;
+    h.daemon.drop_grant_keys("alice");
+    assert_eq!(remember_exec(&mut agent, &mut ap).await, Response::Ok);
+    assert_eq!(exec_signer(&h), "bob");
+    let gid = h.daemon.store().active_grants().unwrap()[0].id;
+    assert_eq!(
+        ap.call(Request::Revoke { grant_id: gid }).await,
+        Response::Ok
+    );
+    let list = revoked_list(&h, "bob").await.expect("entry in bob's list");
+    assert!(list.contains(&gid.to_string().replace('-', "")), "{list}");
+    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    let alice = h.factory.backend(&alice()).unwrap();
+    assert!(
+        key_item_opt(&alice)
+            .and_then(|i| alice.custom_value(i, "grant_revoked_1"))
+            .is_none_or(|v| v.is_empty())
+    );
+}

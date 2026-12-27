@@ -195,4 +195,4 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 - SSHSIG signatures (git commit signing, `ssh-keygen -Y sign`) are not host bound; the namespace is shown. A grant without a pattern covers them.
 - `ssh.private_key` or `*` grants also cover signing. `ssh.sign` never returns key material and cannot be requested through `sesa run`, `request_access` or `access` ("ssh.sign is only used through the ssh-agent socket").
 - Remote hosts: use the relay's ssh-agent socket (next section, [ADR 0022](../adr/0022-ssh-agent-through-the-relay.md)) instead of `ssh -A`.
-- See also [agent-rules.md](agent-rules.md#ssh) for what AI agents may do.
+- See also [agent-rules.md](agent-rules.md#ssh-through-the-sesa-ssh-agent-p210) for what AI agents may do.

@@ -14,7 +14,7 @@
 
 | Term | Meaning |
 |---|---|
-| Agent | Registered caller: `uuid`, `display_name`, optional bindings (executable/signature, cwd or Git root, host). Registered on first contact with an approval prompt, or in advance with `sesa agents add`. |
+| Agent | Registered caller: `uuid`, `display_name`, optional bindings (executable/signature, cwd or Git root, host). Registered on first contact with an approval prompt, or by `sesa pair` (approved by the user). |
 | Token | 256 random bits; only the hash is stored. Passed via environment variable, file or fd, never via argv. |
 | Lease | Validity of the token with the agent's renewal interval (default 1 h, up to 30 days). |
 | Grant | Approval (agent, ItemRef, FieldSelector/mapping, reason, duration, bindings). Duration: once / 15 min / 1 h / 8 h / 1 d / 7 d / 30 d / unlimited. |
@@ -70,7 +70,7 @@ Agents can create credentials without seeing them (ADR [0009](adr/0009-agent-cre
 
 Every such secret field gets a `secret_id` (UUID v7, custom field `sesa_secret_id` on the item) and the creating agent an automatic unlimited masked grant that follows the secret. The agent can use it immediately (`secret:<secret_id>` anywhere an item and field can be given, or the `grant_id`) and remembers only the two ids. Status: `inbox` or `placed`.
 
-An approver places an entry (`sesa inbox place`): account, vault (personal or organization), collections, folder and final name/fields for a new item (moving to an organization re-encrypts with the org key); for an existing target the value is written into the field (old password goes to the password history). Discarding deletes the inbox cipher permanently and revokes its grants. A value passed by the agent itself is allowed but flagged `agent-supplied (seen by model)`. Format: [grant-field-format.md](grant-field-format.md#secret-field-sesa_secret_id).
+An approver places an entry (`sesa inbox place`): account, vault (personal or organization), collections, folder and final name/fields for a new item (moving to an organization re-encrypts with the org key); for an existing target the value is written into the field (old password goes to the password history). Discarding deletes the inbox cipher permanently and revokes its grants. A value passed by the agent itself is allowed but flagged `agent-supplied (seen by model)`. Format: [grant-field-format.md](grant-field-format.md#secret-field-sesa_secret_id-p27a).
 
 ## ssh-agent (P2.10, ADR 0012)
 
@@ -126,14 +126,14 @@ SSO is **optional per instance**. Mixed instances are supported:
 |---|---|---|
 | with SSO (`sso=true`) | OIDC in the browser (authorization code + PKCE, `client_id=cli`) | Master password |
 | without SSO (`sso=false`) | Email + master password, then 2FA if enabled. **TOTP (authenticator) is the supported method with first priority in phase 1** (verified in Spike A, P0.6); email, YubiKey OTP, WebAuthn and Duo later on demand | Master password (from the same step) |
-| any, headless | Personal API key (`client_credentials`) | Master password |
+| any, headless | Personal API key (`client_credentials`); in the configuration schema, **not implemented** by the backend yet (see [Vaultwarden backends](vaultwarden-backends.md)) | Master password |
 
 The login method is configurable per account (`auth=sso|password|api_key`); the default derives from the instance. The 2FA "remember device" token (`two_factor_remember`) is stored securely per account so that a 2FA code is not needed at every start (policy configurable). Verified with Vaultwarden 1.37.5 (P0.6): the first TOTP login with `two_factor_remember=1` returns `TwoFactorToken` in the token response; later logins use `two_factor_provider=5` + `two_factor_token=<TwoFactorToken>`. The token is bound to the device identifier (a different `device_identifier` is rejected) and is not renewed on use, so the daemon must keep a stable per-account device id. A TOTP code can be used only once per 30 s step (replay protection).
 
 ## Remote and headless
 
-- **Remote via SSH (implemented, P3.1, [ADR 0016](adr/0016-ssh-relay.md)):** `sesad --relay` without a vault on the server, forwarded via socket forward (`ssh -R`) to the daemon on the laptop. Approval and secrets stay there. The approval window shows "remote: host" and marks the process data as reported by the relay (unverified). Grants and agents from a remote request are bound to the relay host. Guide: [integration/remote-ssh.md](integration/remote-ssh.md). Forwarding the ssh-agent through the relay is a later package.
-- **Headless/CI:** `sesad --hub` on a server with a vault; unlocking and approval via web UI or a connected approver. Long-lived grants with renewal up to 30 days for CI.
+- **Remote via SSH (implemented, P3.1, [ADR 0016](adr/0016-ssh-relay.md)):** `sesad --relay` without a vault on the server, forwarded via socket forward (`ssh -R`) to the daemon on the laptop. Approval and secrets stay there. The approval window shows "remote: host" and marks the process data as reported by the relay (unverified). Grants and agents from a remote request are bound to the relay host. Guide: [integration/remote-ssh.md](integration/remote-ssh.md). The relay can also serve an ssh-agent socket (`[relay] ssh_agent = true`, [ssh-agent through the relay](integration/remote-ssh.md#ssh-agent-through-the-relay)).
+- **Headless/CI:** `sesad --hub` on a server with a vault; unlocking and approval by remote approvers from desktops (GUI or `sesa --hub NAME ...`, [hub guide](integration/hub.md); a web UI is not built). SSO accounts unlock from the desktop too: it catches the browser redirect and relays it to the hub. Long-lived grants with renewal up to 30 days for CI.
 
 ## Non-goals
 

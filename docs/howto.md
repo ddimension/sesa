@@ -343,6 +343,10 @@ Prints `match` (exit 0) or `no_match` (exit 7); the value is never shown. See [A
 | `create_secret` | asks sesa to GENERATE a new secret (password, passphrase, hex, base64, uuid, with presets such as `strong_shell_safe`), or to import a file with `value_file`, or to store an attachment; the entry lands in your inbox |
 | `verify_secret` | answers `match` or `no_match` for a candidate file, command or literal against a stored field |
 | `share_via_send` | shares a granted secret with a third party through a Bitwarden Send link; off by default, every call needs a fresh approval |
+| `ssh_exec` | runs one command on a remote host through ssh with a vault key or password login; you approve `ssh <host> <command>` |
+| `ssh_su_exec` | like `ssh_exec`, but the command runs as another user through `su` (the su password comes from the vault) |
+| `ssh_copy` | uploads or downloads a file or directory through scp; local paths stay inside the project |
+| `list_hosts` | the hosts `ssh_exec` knows (facts, remembered key); no secrets |
 
 Arguments and examples: [generic.md](integration/generic.md#mcp-server-sesa-mcp).
 

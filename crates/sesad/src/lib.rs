@@ -86,6 +86,15 @@ pub(crate) fn bad(message: impl Into<String>) -> Response {
     err(ErrorCode::BadRequest, message)
 }
 
+/// Maps a store error to a response: a missing unlocked account is reported as such, anything
+/// else is an internal error.
+pub(crate) fn store_err(e: &Error) -> Response {
+    match e {
+        Error::Locked(m) => err(ErrorCode::Locked, m.clone()),
+        e => internal(e),
+    }
+}
+
 pub(crate) fn internal(e: &dyn std::fmt::Display) -> Response {
     tracing::error!("internal error: {e}");
     err(ErrorCode::Internal, "internal error")
@@ -287,6 +296,11 @@ impl Inner {
                 .iter()
                 .map(|a| a.id.as_str())
                 .min()
+                .unwrap_or_default(),
+        );
+        inner.store.set_default_account(
+            cfg.default_account()
+                .map(|a| a.id.as_str())
                 .unwrap_or_default(),
         );
         let rec = inner

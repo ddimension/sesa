@@ -141,4 +141,4 @@ Kind `credential_helper`: helper, op, target host, outcome (`found`, `not_found`
 - Inbox entries from `store` and `docker import` are agent-created secrets: not usable before an approver places them ([ADR 0009](../adr/0009-agent-created-secrets-and-inbox.md)).
 - `erase` never deletes anything in the vault.
 - The `store` dedupe compares in-memory hashes of what was served (kept for a limited time). A re-store of served credentials creates no inbox entry; because only recently served values are compared, it is not an oracle for vault content.
-- Helpers are local only (no ssh relay). See also [agent-rules.md](agent-rules.md#credential-helpers).
+- Helpers are local only (no ssh relay). See also [agent-rules.md](agent-rules.md#docker-and-git-credential-helpers-c2).
