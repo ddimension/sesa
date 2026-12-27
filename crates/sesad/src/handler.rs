@@ -180,6 +180,9 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             wait,
             local_agent,
             delivery,
+            route,
+            via_proxy_command,
+            forward_agent,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -199,9 +202,18 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         wait,
                         local_agent,
                         delivery,
+                        route,
+                        via_proxy_command,
+                        forward_agent,
                     },
                 )
                 .await
+        }
+        Request::SshExecLearn { id, keys } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            inner.ssh_exec_learn(agent_id, &id, &keys)
         }
         Request::SshExecPassword { id, su } => {
             let Role::Agent { agent_id } = conn.role else {

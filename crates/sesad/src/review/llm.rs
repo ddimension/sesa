@@ -62,7 +62,7 @@ details of an ssh target). \"rule_findings\" lists codes that deterministic rule
 not repeat them unless you add something new. You never see secret values.
 
 How sesa delivers secrets: the requested fields are injected as the listed environment variables into \
-the command (exec mode), or, for a command `ssh [-i SHA256:<fp>] [--password <login item>] [-p P] \
+the command (exec mode), or, for a command `ssh [-i SHA256:<fp>] [--password <login item>] [-J <jump hosts>] [-p P] \
 [user@]host <cmd>` or `scp-up|scp-down ... host:<remote> <local>`, used by sesa itself for the ssh login \
 (key, or password through askpass) without the agent seeing them; the part after the host runs on that \
 remote host. A secret used only for the login is expected, not a mismatch. \"output_mode\" in the \

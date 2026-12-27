@@ -4,7 +4,7 @@ export type PatternChoice = 'any' | 'exact' | 'host' | 'first' | 'custom' | 'kee
 
 /**
  * "This host" pattern of an ssh/scp approval command (mirror of `ssh_host_pattern` in
- * sesa-core): everything up to and including the host token (markers `-i`, `--password`, `-p`
+ * sesa-core): everything up to and including the host token (markers `-A`, `-i`, `--password`, `-J`, `-p`
  * and `user@` kept; for `ssh-su` also `--su USER [--su-password ID]`), then ` *` (ssh, ssh-su) or
  * `*` after `host:` (scp-up / scp-down). `undefined` for other commands, malformed strings or
  * glob characters in the kept part.
@@ -23,7 +23,11 @@ export function sshHostPattern(command: string | null | undefined): string | und
   for (;;) {
     const t = toks[i++];
     if (t === undefined) return undefined;
-    if (t === '-i' || t === '--password' || t === '-p') {
+    if (t === '-A' && !scp) {
+      kept.push(t);
+      continue;
+    }
+    if (t === '-i' || t === '--password' || t === '-J' || t === '-p') {
       const v = toks[i++];
       if (v === undefined) return undefined;
       kept.push(t, v);
@@ -173,6 +177,15 @@ export function isSshCommandString(command: string | null | undefined): boolean 
   return c.startsWith('ssh ') || c.startsWith('ssh-su ') || c.startsWith('scp-up ') || c.startsWith('scp-down ');
 }
 
+/** Text of a host key discovery's approval string in place of a remote command (J1); mirror of `DISCOVER_COMMAND` in sesa-core. */
+export const DISCOVER_COMMAND = '# sesa: learn the host key only, nothing is run on the host';
+
+/** True for the approval string of a host key discovery: no grant covers it and it cannot be remembered. */
+export function isDiscoveryCommand(command: string | null | undefined): boolean {
+  const c = command ?? '';
+  return isSshCommandString(c) && c.trimEnd().endsWith(DISCOVER_COMMAND);
+}
+
 interface SshParts {
   verb: string;
   markers: [string, string][];
@@ -210,7 +223,13 @@ function parseSshParts(s: string): SshParts | undefined {
     const tr = splitOnce(rest, ' ');
     const tok = tr ? tr[0] : rest;
     const after = tr ? tr[1] : '';
-    if (tok === '-i' || tok === '--password' || tok === '-p') {
+    // `-A`: agent forwarding (F1), a marker without a value
+    if (tok === '-A' && !scp) {
+      markers.push([tok, '']);
+      rest = after;
+      continue;
+    }
+    if (tok === '-i' || tok === '--password' || tok === '-J' || tok === '-p') {
       const vv = splitOnce(after, ' ');
       if (!vv) return undefined;
       markers.push([tok, vv[0]]);
@@ -238,6 +257,28 @@ function parseSshParts(s: string): SshParts | undefined {
     }
     return { verb, markers, dest: tok, rest: tail, scp, su };
   }
+}
+
+/**
+ * The route of an ssh / scp approval string with `-J` (ADR 0038, J1): the jump hosts in order
+ * and the destination, without the daemon's `~i=` / `~pw=` decorations; `undefined` without a
+ * route. Display only.
+ */
+export function sshRoute(command: string | null | undefined): { hops: string[]; dest: string } | undefined {
+  const c = (command ?? '').trim();
+  const p = parseSshParts(c);
+  if (!p) return undefined;
+  const j = p.markers.find(([m]) => m === '-J');
+  if (!j) return undefined;
+  const hops = j[1].split(',').map((h) => h.split('~')[0]);
+  const dest = p.dest;
+  return { hops, dest };
+}
+
+/** True when an ssh / ssh-su approval string forwards the agent (`-A` marker, ADR 0038, F1). */
+export function sshForwardsAgent(command: string | null | undefined): boolean {
+  const p = parseSshParts((command ?? '').trim());
+  return !!p && !p.scp && p.markers.some(([m]) => m === '-A');
 }
 
 /** What an `ssh-su` approval string asks for (display only); `undefined` for other strings. */
@@ -273,13 +314,38 @@ function destinationMatch(pattern: string, dest: string): boolean {
 }
 
 /**
+ * Route of a `-J` marker matched hop by hop (mirror of `jump_match` in sesa-core): the same number
+ * of hops; of every hop the host part (before the first `~`) is a glob that never crosses a `~`
+ * or `,`, and the `~...` decoration (the hop's login) must be exactly equal.
+ */
+export function jumpMatch(pattern: string, value: string): boolean {
+  const ph = pattern.split(',');
+  const vh = value.split(',');
+  if (ph.length !== vh.length) return false;
+  const split = (h: string): [string, string] => {
+    const i = h.indexOf('~');
+    return i < 0 ? [h, ''] : [h.slice(0, i), h.slice(i)];
+  };
+  return ph.every((p, i) => {
+    const [phost, pdeco] = split(p);
+    const [vhost, vdeco] = split(vh[i]);
+    return pdeco === vdeco && globMatch(phost, vhost);
+  });
+}
+
+function markerValueMatch(marker: string, pattern: string, value: string): boolean {
+  return marker === '-J' ? jumpMatch(pattern, value) : globMatch(pattern, value);
+}
+
+/**
  * Command pattern match as the daemon does it (mirror of `command_pattern_match` in sesa-core):
  * ssh/scp approval strings are matched token-aware, everything else is a plain glob.
  */
 export function commandPatternMatch(pattern: string, command: string): boolean {
   if (!isSshCommandString(command)) return globMatch(pattern, command);
-  if (pattern === 'ssh *' && command.startsWith('ssh ')) return true;
-  if (pattern === 'ssh-su *' && command.startsWith('ssh-su ')) return true;
+  // (not for a string that forwards the agent, F1: that needs a pattern with `-A`)
+  if (pattern === 'ssh *' && command.startsWith('ssh ') && !sshForwardsAgent(command)) return true;
+  if (pattern === 'ssh-su *' && command.startsWith('ssh-su ') && !sshForwardsAgent(command)) return true;
   if (pattern === 'scp-up *' && command.startsWith('scp-up ')) return true;
   if (pattern === 'scp-down *' && command.startsWith('scp-down ')) return true;
   const pp = parseSshParts(pattern);
@@ -287,7 +353,7 @@ export function commandPatternMatch(pattern: string, command: string): boolean {
   if (!pp || !cp) return false;
   if (pp.verb !== cp.verb || pp.scp !== cp.scp || pp.markers.length !== cp.markers.length) return false;
   for (let i = 0; i < pp.markers.length; i++) {
-    if (pp.markers[i][0] !== cp.markers[i][0] || !globMatch(pp.markers[i][1], cp.markers[i][1])) return false;
+    if (pp.markers[i][0] !== cp.markers[i][0] || !markerValueMatch(pp.markers[i][0], pp.markers[i][1], cp.markers[i][1])) return false;
   }
   if (cp.dest === '' || !destinationMatch(pp.dest, cp.dest)) return false;
   if (pp.su.length !== cp.su.length) return false;

@@ -1197,6 +1197,23 @@
       "host_specific": false
     },
     {
+      "key": "ssh_exec.forward_agent_hosts",
+      "section": "ssh_exec",
+      "kind": {
+        "type": "string_list"
+      },
+      "default": [],
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "Host globs (resolved destination name) that may receive forward_agent. Empty: every host may; each signature on the forwarded agent is approved separately anyway.",
+      "guarded": true,
+      "guard_key": "ssh_exec.forward_agent_hosts",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
       "key": "vault_api.enabled",
       "section": "vault_api",
       "kind": {

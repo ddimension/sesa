@@ -53,6 +53,9 @@ pub struct HostInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     pub host_keys: Vec<HostKeyInfo>,
+    /// The jump hosts this host is reached through (`-J` list, outermost first), J1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// The remembered key was the caller's own ssh-agent (no vault key).
     #[serde(default)]
     pub local_agent: bool,
@@ -76,6 +79,9 @@ pub struct HostInfo {
     pub first_seen: Option<HostSeen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<HostSeen>,
+    /// The last successful run that forwarded the agent to this host (ADR 0038, F1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_agent_used: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<HostFacts>,
     /// Why collecting the facts failed (the last attempt).
@@ -94,6 +100,10 @@ pub struct RekeyPreview {
     pub old: Vec<HostKeyInfo>,
     pub new: Vec<HostKeyInfo>,
 }
+
+/// The text of a host key discovery's approved string in place of a remote command (J1): the
+/// discovery connects as far as the key exchange and never authenticates, so it is never run.
+pub const DISCOVER_COMMAND: &str = sesa_core::model::DISCOVER_COMMAND;
 
 /// The fixed read-only command sesa runs itself to collect the system facts (never agent
 /// text): `uname -srm`, `/etc/os-release`, `hostname`, separated by `---` lines. Plain POSIX

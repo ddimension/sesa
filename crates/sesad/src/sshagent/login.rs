@@ -108,7 +108,7 @@ pub fn login_uri_matches(uri: &str, names: &[String], port: u16) -> bool {
 /// The kind of an announced string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
-    /// `ssh [-p PORT] [user@]host command`
+    /// `ssh [-J HOPS] [-p PORT] [user@]host command`
     Ssh,
     /// `scp-up [-p PORT] [user@]host:remote local`
     ScpUp,
@@ -160,6 +160,72 @@ pub struct Announced {
     pub rest: String,
     /// `ssh-su`: the user the command runs as (`--su USER`).
     pub su_user: Option<String>,
+    /// The jump hosts of the route (`-J a,b`, J1), as the client announced them.
+    pub jump: Vec<String>,
+}
+
+/// Most jump hosts of a route.
+pub const MAX_HOPS: usize = 3;
+
+/// Splits a hop token `[user@]host[:port]` (`[user@][addr]:port` for IPv6) into user, host and
+/// port; `None` unless every part has the narrow charset the client enforces (no whitespace,
+/// quotes, commas, `~`, `%`, leading `-`).
+pub fn split_hop(tok: &str) -> Option<(Option<String>, String, Option<u16>)> {
+    let ok = |s: &str, extra: &[char]| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') || extra.contains(&c)
+            })
+    };
+    let (user, rest) = match tok.rsplit_once('@') {
+        Some((u, h)) => {
+            if u.contains('@') || !ok(u, &['+']) {
+                return None;
+            }
+            (Some(u.to_owned()), h)
+        }
+        None => (None, tok),
+    };
+    let (host, port) = if let Some(r) = rest.strip_prefix('[') {
+        let (addr, tail) = r.split_once(']')?;
+        if addr.is_empty()
+            || !addr
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        {
+            return None;
+        }
+        let port = match tail {
+            "" => None,
+            t => Some(t.strip_prefix(':')?),
+        };
+        (addr.to_owned(), port)
+    } else {
+        match rest.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h.to_owned(), Some(p)),
+            Some(_) => return None,
+            None => (rest.to_owned(), None),
+        }
+    };
+    if !ok(&host, &[':']) {
+        return None;
+    }
+    let port = match port {
+        None => None,
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(p.parse::<u16>().ok().filter(|n| *n != 0)?)
+        }
+        Some(_) => return None,
+    };
+    Some((user, host, port))
+}
+
+/// Parses the value of `-J`: 1 to [`MAX_HOPS`] comma-separated hop tokens.
+pub fn parse_jump(list: &str) -> Option<Vec<String>> {
+    let toks: Vec<String> = list.split(',').map(str::to_owned).collect();
+    (!toks.is_empty() && toks.len() <= MAX_HOPS && toks.iter().all(|t| split_hop(t).is_some()))
+        .then_some(toks)
 }
 
 /// Parses an announced string for the host `name`; `None` when it has another shape (an option
@@ -167,6 +233,13 @@ pub struct Announced {
 pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
     let verb = Verb::of(command)?;
     let body = command.strip_prefix(verb.word())?.strip_prefix(' ')?;
+    let (jump, body) = match body.strip_prefix("-J ") {
+        Some(r) => {
+            let (list, rest) = r.split_once(' ')?;
+            (parse_jump(list)?, rest)
+        }
+        None => (Vec::new(), body),
+    };
     let (port, body) = match body.strip_prefix("-p ") {
         Some(r) => {
             let (p, rest) = r.split_once(' ')?;
@@ -206,11 +279,12 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
         host: host.to_owned(),
         rest: rest.to_owned(),
         su_user,
+        jump,
     })
 }
 
 /// The approved string with the daemon's login markers:
-/// `ssh [-i FINGERPRINT] [--password ITEM-ID] [-p PORT] [user@]host command` (transfers:
+/// `ssh [-A] [-i FINGERPRINT] [--password ITEM-ID] [-p PORT] [user@]host command` (transfers:
 /// `scp-up|scp-down` and `host:remote local`).
 /// `user` overrides the announced user (taken from the password item).
 pub fn build_command(
@@ -231,8 +305,53 @@ pub fn build_command_su(
     user: Option<&str>,
     su_password_item: Option<Uuid>,
 ) -> String {
+    build_command_route(
+        a,
+        key_fingerprint,
+        password_item,
+        user,
+        su_password_item,
+        &[],
+    )
+}
+
+/// [`build_command_su`] with the daemon's decorated route (J1): `-J hop,hop` after the login
+/// markers, each hop `token[~i=FINGERPRINT|~pw=ITEM-ID]` (the login the daemon chose for it).
+pub fn build_command_route(
+    a: &Announced,
+    key_fingerprint: Option<&str>,
+    password_item: Option<Uuid>,
+    user: Option<&str>,
+    su_password_item: Option<Uuid>,
+    hops: &[String],
+) -> String {
+    build_command_fwd(
+        a,
+        key_fingerprint,
+        password_item,
+        user,
+        su_password_item,
+        hops,
+        false,
+    )
+}
+
+/// [`build_command_route`] with the agent forwarding marker (F1): `-A` right after the verb,
+/// inserted by the daemon only (an announced `-A` is rejected by [`parse_announced`]).
+pub fn build_command_fwd(
+    a: &Announced,
+    key_fingerprint: Option<&str>,
+    password_item: Option<Uuid>,
+    user: Option<&str>,
+    su_password_item: Option<Uuid>,
+    hops: &[String],
+    forward_agent: bool,
+) -> String {
     let mut s = String::from(a.verb.word());
     s.push(' ');
+    if forward_agent && matches!(a.verb, Verb::Ssh | Verb::SshSu) {
+        s.push_str("-A ");
+    }
     if let Some(fp) = key_fingerprint {
         s.push_str("-i ");
         s.push_str(fp);
@@ -241,6 +360,11 @@ pub fn build_command_su(
     if let Some(id) = password_item {
         s.push_str("--password ");
         s.push_str(&id.to_string());
+        s.push(' ');
+    }
+    if !hops.is_empty() {
+        s.push_str("-J ");
+        s.push_str(&hops.join(","));
         s.push(' ');
     }
     if let Some(p) = &a.port {
@@ -539,6 +663,90 @@ mod tests {
         assert_eq!(p.rest, "--su root id");
         assert_eq!(Verb::of("ssh-su web1 --su root id"), Some(Verb::SshSu));
         assert_eq!(Verb::of("ssh web1 id"), Some(Verb::Ssh));
+    }
+
+    #[test]
+    fn routes_are_parsed_strictly_and_decorated_by_the_daemon() {
+        let a = parse_announced("ssh -J bastion,ops@inner:2200 -p 22 web1 uptime", "web1").unwrap();
+        assert_eq!(
+            a.jump,
+            vec!["bastion".to_owned(), "ops@inner:2200".to_owned()]
+        );
+        assert_eq!(a.port.as_deref(), Some("22"));
+        assert_eq!(a.rest, "uptime");
+        let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
+        let hops = vec![
+            "bastion~i=SHA256:abc".to_owned(),
+            format!("ops@inner:2200~pw={id}"),
+        ];
+        assert_eq!(
+            build_command_route(&a, Some("SHA256:xyz"), None, None, None, &hops),
+            format!(
+                "ssh -i SHA256:xyz -J bastion~i=SHA256:abc,ops@inner:2200~pw={id} -p 22 web1 uptime"
+            )
+        );
+        // transfers and su carry the route too
+        let t = parse_announced("scp-up -J bastion db1:/tmp/y ./y", "db1").unwrap();
+        assert_eq!(
+            build_command_route(&t, None, None, None, None, &["bastion".to_owned()]),
+            "scp-up -J bastion db1:/tmp/y ./y"
+        );
+        let su = parse_announced("ssh-su -J b web1 --su root id", "web1").unwrap();
+        assert_eq!(su.jump, vec!["b".to_owned()]);
+        // an agent can claim no login marker on a hop, no option, no fourth hop, no odd name
+        for bad in [
+            "ssh -J bastion~i=SHA256:abc web1 uptime",
+            "ssh -J bastion~pw=6f2b0d9c-0000-4000-8000-000000000000 web1 uptime",
+            "ssh -J a,b,c,d web1 uptime",
+            "ssh -J -oProxyCommand=x web1 uptime",
+            "ssh -J a,,b web1 uptime",
+            "ssh -J a;b web1 uptime",
+            "ssh -J a'b web1 uptime",
+            "ssh -J a%h web1 uptime",
+            "ssh -J bastion",
+            "ssh -J  web1 uptime",
+            "ssh -p 22 -J bastion web1 uptime",
+        ] {
+            assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
+        }
+        assert_eq!(parse_jump("a,[::1]:22,u@h").map(|v| v.len()), Some(3));
+        assert_eq!(
+            split_hop("u@[fe80::1]:22"),
+            Some((Some("u".into()), "fe80::1".into(), Some(22)))
+        );
+        assert_eq!(split_hop("h:0"), None);
+    }
+
+    #[test]
+    fn the_forwarding_marker_is_the_daemons_alone() {
+        let a = parse_announced("ssh -p 2222 web1 uptime", "web1").unwrap();
+        let fwd = |a: &Announced, fp: Option<&str>, hops: &[String]| {
+            build_command_fwd(a, fp, None, None, None, hops, true)
+        };
+        assert_eq!(fwd(&a, None, &[]), "ssh -A -p 2222 web1 uptime");
+        assert_eq!(
+            fwd(&a, Some("SHA256:abc"), &["b~i=SHA256:x".to_owned()]),
+            "ssh -A -i SHA256:abc -J b~i=SHA256:x -p 2222 web1 uptime"
+        );
+        let su = parse_announced("ssh-su web1 --su root id", "web1").unwrap();
+        assert_eq!(fwd(&su, None, &[]), "ssh-su -A web1 --su root id");
+        // transfers never carry it
+        let up = parse_announced("scp-up db1:/a ./b", "db1").unwrap();
+        assert_eq!(fwd(&up, None, &[]), "scp-up db1:/a ./b");
+        // an agent cannot claim it, and cannot hide it either (the flag decides)
+        for bad in [
+            "ssh -A web1 uptime",
+            "ssh -A -p 22 web1 uptime",
+            "ssh-su -A web1 --su root id",
+            "ssh -J b -A web1 uptime",
+        ] {
+            assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
+        }
+        // omitted: the plain string never carries the marker
+        assert_eq!(
+            build_command(&a, None, None, None),
+            "ssh -p 2222 web1 uptime"
+        );
     }
 
     #[test]

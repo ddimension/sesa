@@ -314,6 +314,59 @@ pub struct ProbeTarget {
     pub user: Option<String>,
 }
 
+/// A jump host of an `ssh_exec` route as the client resolved it with `ssh -G` (ADR 0038, J1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteHop {
+    /// The hop as it stands in the `-J` list of the command string (`[user@]host[:port]`).
+    pub name: String,
+    /// The resolved `HostName` (what ssh connects to) and port.
+    pub hostname: String,
+    pub port: u16,
+    /// The remote user (`user@` of the token, else `ssh -G`'s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+/// One jump host of an announced route with its own login (ADR 0038, J1): the same fields as the
+/// destination's `ssh_exec_agent`, per hop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshExecHop {
+    /// Execution id of the hop (its sockets belong to it; `ssh_exec_password` for sshpass is
+    /// not offered for hops).
+    pub id: String,
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_hosts: Option<PathBuf>,
+    #[serde(default)]
+    pub first_contact: bool,
+    #[serde(default = "yes")]
+    pub local_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub askpass_socket: Option<PathBuf>,
+}
+
+/// The host whose key a discovery run learns (ADR 0038, J1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshExecDiscover {
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+}
+
 /// How a client hands a vault password to `ssh` (ADR 0038, X3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1317,6 +1370,18 @@ pub struct SshSignInfo {
     /// The agent connection was forwarded (`ssh -A`) according to `session-bind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwarded: Option<bool>,
+    /// The signature is requested on the forward socket of an `ssh_exec` with `forward_agent`
+    /// (ADR 0038, F1): the destination host the agent was forwarded to. The request then has
+    /// its own command string (`ssh-sign-fwd <via> <host> <hostkey>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded_via: Option<String>,
+    /// `forwarded_via` is verified: the destination's host key was checked by sesad through the
+    /// session-bind of the execution's own login. Otherwise the name is reported by the client.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwarded_via_verified: bool,
+    /// The route to that destination as text (`bastion -> web1`), for the approver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded_route: Option<String>,
     /// The request came through a relay (ADR 0022): host name of the relay host. Not the same
     /// as `forwarded`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2332,6 +2397,26 @@ pub enum Request {
         /// logins, older clients).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delivery: Option<PasswordDelivery>,
+        /// The jump hosts of the route (J1), outermost first, as the client resolved them with
+        /// `ssh -G`; one per `-J` token of `command`. Empty: the destination is reached directly.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        route: Vec<RouteHop>,
+        /// The destination goes through a `ProxyCommand` of the user's ssh configuration that sesa
+        /// does not harden (approval text only).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        via_proxy_command: bool,
+        /// Forward the agent's own ssh-agent identity to the destination (ADR 0038, F1): the
+        /// daemon opens a dedicated forward socket (`SshExecAgent::forward_socket`) and puts
+        /// the `-A` marker into the string to approve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forward_agent: bool,
+    },
+    /// The host keys an approved discovery run (`SshExecAgent::discover`) saw (J1): known_hosts
+    /// lines. The daemon keeps them for the next announcement of the same agent as the scanned
+    /// keys of a first contact. Answered with `ok`.
+    SshExecLearn {
+        id: String,
+        keys: Vec<String>,
     },
     /// The vault password of an approved `ssh_exec` execution, once, for clients that deliver
     /// it with `sshpass -e` (`PasswordDelivery::Sshpass`). Only after the command was approved,
@@ -2839,6 +2924,7 @@ impl Request {
             Self::CaptureCommand { .. } => "capture_command",
             Self::SshExecAgentOpen { .. } => "ssh_exec_agent_open",
             Self::SshExecAgentClose { .. } => "ssh_exec_agent_close",
+            Self::SshExecLearn { .. } => "ssh_exec_learn",
             Self::SshExecDone { .. } => "ssh_exec_done",
             Self::SshExecPassword { .. } => "ssh_exec_password",
             Self::HostFacts { .. } => "host_facts",
@@ -2925,6 +3011,7 @@ impl Request {
                 | Self::CaptureCommand { .. }
                 | Self::SshExecAgentOpen { .. }
                 | Self::SshExecAgentClose { .. }
+                | Self::SshExecLearn { .. }
                 | Self::SshExecDone { .. }
                 | Self::SshExecPassword { .. }
                 | Self::HostFacts { .. }
@@ -3078,6 +3165,7 @@ pub struct RequestEnvelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // `SshExecAgent` carries the route (J1); responses are short-lived
 pub enum Response {
     /// Generic acknowledgement (Lock, RemoveAgent, Revoke, Subscribe, ...).
     Ok,
@@ -3380,6 +3468,23 @@ pub enum Response {
         /// names it. `None`: su must not ask for a password.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         su_password_item: Option<String>,
+        /// The jump hosts of the route (J1) with their own login, one-shot sockets and managed
+        /// known_hosts files, outermost first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hops: Vec<SshExecHop>,
+        /// This is not the announced command but a host key discovery (J1): the host's key is
+        /// unknown and cannot be scanned from the daemon, so the client first connects through the
+        /// (known) hops up to the key exchange only. `command` is the string to approve.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discover: Option<SshExecDiscover>,
+        /// The inventory remembers that this destination is reached through a route; the client
+        /// repeats the announcement with it (J1). Nothing else of the answer is valid then.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        route_hint: Vec<String>,
+        /// Agent forwarding (F1): the dedicated forward socket of this execution. The client
+        /// passes it as `-o ForwardAgent=<path>` to the destination's ssh only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forward_socket: Option<PathBuf>,
     },
     /// Answer of `ssh_exec_password`.
     SshExecPassword {
@@ -3602,6 +3707,7 @@ impl Event {
 /// Everything the server writes after the handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // wraps `Response`
 pub enum ServerMessage {
     Response(ResponseEnvelope),
     Event(Event),

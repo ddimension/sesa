@@ -1763,6 +1763,13 @@ impl Inner {
                 "the requesting agent no longer exists",
             ));
         };
+        // A host key discovery (J1) learns one key and runs nothing: it is approved once, never
+        // remembered.
+        if duration != GrantDuration::Once && sesa_core::model::is_discovery_command(command) {
+            return Err(bad(
+                "a host key discovery can only be approved once (it is never remembered)",
+            ));
+        }
         let remember = duration != GrantDuration::Once;
         let mut pattern = None;
         if remember {
@@ -1880,6 +1887,29 @@ impl Inner {
                 && !sesa_core::model::command_pattern_match(p, &info.command)
             {
                 return Err(bad("the host pattern does not match this request"));
+            }
+            // A signature on a forwarded agent (ADR 0038, F1) without a verified onward host key
+            // (no session-bind) can only be approved once: nothing but the client-reported
+            // destination name would bind a remembered grant.
+            if info.forwarded_via.is_some()
+                && info.host_key.is_none()
+                && !matches!(duration, GrantDuration::Once)
+            {
+                return Err(bad(
+                    "a forwarded signature request without a verified onward host key can only be approved once",
+                ));
+            }
+            // With a host key a remembered grant is bound to the forwarding destination and that
+            // key, never "any use": a grant without a pattern would not serve it anyway.
+            if command_pattern.is_none()
+                && !matches!(duration, GrantDuration::Once)
+                && let Some(via) = &info.forwarded_via
+            {
+                command_pattern = Some(format!(
+                    "{} {via} * {}",
+                    sesa_core::model::FORWARDED_SIGN_VERB,
+                    info.host_key.as_deref().unwrap_or("*")
+                ));
             }
             // The host name is only reported by a relay (ADR 0022): a remembered grant without an
             // explicit pattern is bound to the verified host KEY, never to the unverified name.

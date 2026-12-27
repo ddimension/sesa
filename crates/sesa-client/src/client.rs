@@ -110,6 +110,14 @@ pub struct SshExecAgent {
     pub su_user: Option<String>,
     /// `ssh-su`: name of the vault login whose password goes into su's prompt.
     pub su_password_item: Option<String>,
+    /// The jump hosts of the route with their own login (J1), outermost first.
+    pub hops: Vec<sesa_ipc::proto::SshExecHop>,
+    /// A host key discovery instead of the announced command (J1).
+    pub discover: Option<sesa_ipc::proto::SshExecDiscover>,
+    /// The inventory remembers a route for this destination (J1): announce again with it.
+    pub route_hint: Vec<String>,
+    /// The forward socket of an execution with `forward_agent` (F1).
+    pub forward_socket: Option<std::path::PathBuf>,
 }
 
 /// Answer of [`Client::ssh_exec_open`].
@@ -139,6 +147,12 @@ pub struct SshExecOpenParams {
     pub wait: bool,
     pub local_agent: bool,
     pub delivery: Option<sesa_ipc::proto::PasswordDelivery>,
+    /// The resolved jump hosts (J1), outermost first.
+    pub route: Vec<sesa_ipc::proto::RouteHop>,
+    /// The destination goes through a `ProxyCommand` of the ssh configuration.
+    pub via_proxy_command: bool,
+    /// Forward the agent's own ssh-agent identity to the destination (F1).
+    pub forward_agent: bool,
 }
 
 /// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
@@ -992,6 +1006,9 @@ impl Client {
                 wait: p.wait,
                 local_agent: p.local_agent,
                 delivery: p.delivery,
+                route: p.route,
+                via_proxy_command: p.via_proxy_command,
+                forward_agent: p.forward_agent,
             })
             .await?;
         Ok(match r {
@@ -1040,6 +1057,10 @@ impl Client {
                 askpass_socket,
                 su_user,
                 su_password_item,
+                hops,
+                discover,
+                route_hint,
+                forward_socket,
             } => Ok(SshExecAgent {
                 id,
                 socket,
@@ -1057,9 +1078,18 @@ impl Client {
                 askpass_socket,
                 su_user,
                 su_password_item,
+                hops,
+                discover,
+                route_hint,
+                forward_socket,
             }),
             r => Err(Error::Unexpected(r.type_name())),
         }
+    }
+
+    /// Reports the host keys an approved discovery run saw (J1): known_hosts lines.
+    pub async fn ssh_exec_learn(&self, id: String, keys: Vec<String>) -> Result<()> {
+        self.call_ok(Request::SshExecLearn { id, keys }).await
     }
 
     /// Reports the system facts (raw probe output, or why it failed) of the host of an

@@ -26,8 +26,32 @@ export function defaultLimit(info: Pick<SshSignInfo, 'host' | 'host_key'> & { ho
   return a.includes('host') && !info.host_reported ? 'host' : 'any';
 }
 
-/** Command pattern to send for a choice (`undefined` = any host). */
-export function sshPattern(limit: SshLimit, info: Pick<SshSignInfo, 'host' | 'host_key'>): string | undefined {
+/** A signature on a forwarded agent (F1) without a verified onward host key (no session-bind) can
+ * only be approved once: nothing but the client-reported destination name would bind a remembered
+ * approval. The daemon refuses a remembered one. */
+export function signOnceOnly(info: Pick<SshSignInfo, 'host_key'> & { forwarded_via?: string | null }): boolean {
+  return !!info.forwarded_via && !info.host_key;
+}
+
+/** How the destination of a forwarded signature is labelled: verified only when sesad checked the
+ * destination's host key through the session-bind of the execution's own login. */
+export function forwardedViaText(info: { forwarded_via?: string | null; forwarded_via_verified?: boolean }): string {
+  const via = clean(info.forwarded_via);
+  return info.forwarded_via_verified ? via : `${via} (reported by the client, not verified)`;
+}
+
+/** Command pattern to send for a choice (`undefined` = any host). A signature on a forwarded agent
+ * (F1) is always bound to the forwarding destination: `ssh-sign-fwd <via> <host> <hostkey>`. */
+export function sshPattern(
+  limit: SshLimit,
+  info: Pick<SshSignInfo, 'host' | 'host_key'> & { forwarded_via?: string | null },
+): string | undefined {
+  if (literal(info.forwarded_via)) {
+    const via = info.forwarded_via;
+    if (limit === 'host' && literal(info.host)) return `ssh-sign-fwd ${via} ${info.host} *`;
+    if (limit === 'hostkey' && literal(info.host_key)) return `ssh-sign-fwd ${via} * ${info.host_key}`;
+    return `ssh-sign-fwd ${via} * *`;
+  }
   if (limit === 'host' && literal(info.host)) return `ssh-sign ${info.host} *`;
   if (limit === 'hostkey' && literal(info.host_key)) return `ssh-sign * ${info.host_key}`;
   return undefined;

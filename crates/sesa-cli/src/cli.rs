@@ -1953,6 +1953,21 @@ pub struct SshArgs {
     /// else your own ssh-agent (`[ssh_exec] local_agent`)
     #[arg(long, value_name = "ITEM")]
     pub key: Option<String>,
+    /// Jump host to reach the destination through (like `ssh -J`): `[user@]host[:port]` or an
+    /// alias of your ssh config; repeatable (at most 3, outermost first, ADR 0038 J1). sesa
+    /// builds and hardens the route itself; every hop logs in with its own vault key, password
+    /// or your agent and is pinned in the host inventory. Default: a `ProxyJump` of your ssh
+    /// config, or the route the inventory remembers for the host
+    #[arg(long, short = 'J', value_name = "HOST")]
+    pub jump: Vec<String>,
+    /// Forward sesa's agent identity to the destination (ADR 0038, F1; like `ssh -A`, but only
+    /// to the destination, never to jump hosts, and never your own SSH_AUTH_SOCK): the remote
+    /// command can use the vault SSH keys in this agent's search scope, and EVERY signature it
+    /// asks for is approved separately (shown as forwarded via the host). Use it only when the
+    /// remote command itself has to ssh or git onward. Needs OpenSSH 8.2+ locally;
+    /// `[ssh_exec] forward_agent_hosts` may restrict the hosts
+    #[arg(long)]
+    pub forward_agent: bool,
     /// Run the command as this user on the remote host through `su - USER -c ...` (ADR 0038,
     /// S1): the approval names the su user, its password comes from a vault login item for the
     /// host (URI `ssh://host`, user name USER) and is typed into su's prompt; no sudo. Secrets
@@ -1996,6 +2011,13 @@ pub struct ScpArgs {
     /// SSH-key item of the vault to authenticate with (as for `sesa ssh`)
     #[arg(long, value_name = "ITEM")]
     pub key: Option<String>,
+    /// Jump host to reach the destination through (like `ssh -J`): `[user@]host[:port]` or an
+    /// alias of your ssh config; repeatable (at most 3, outermost first, ADR 0038 J1). sesa
+    /// builds and hardens the route itself; every hop logs in with its own vault key, password
+    /// or your agent and is pinned in the host inventory. Default: a `ProxyJump` of your ssh
+    /// config, or the route the inventory remembers for the host
+    #[arg(long, short = 'J', value_name = "HOST")]
+    pub jump: Vec<String>,
     /// Copy a directory recursively (no symlinks inside; local side inside the project)
     #[arg(long, short = 'r')]
     pub recursive: bool,

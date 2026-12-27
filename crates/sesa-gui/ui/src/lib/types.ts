@@ -260,6 +260,12 @@ export interface SshSignInfo {
   host?: string | null;
   host_key?: string | null;
   forwarded?: boolean | null;
+  /** Signature on the forward socket of an ssh_exec with `forward_agent` (F1): the destination host the agent was forwarded to. */
+  forwarded_via?: string | null;
+  /** `forwarded_via` was verified by sesad (the destination's host key through the session-bind of the execution's own login); otherwise the name is reported by the client. */
+  forwarded_via_verified?: boolean;
+  /** The route to that destination as text (`bastion -> web1`). */
+  forwarded_route?: string | null;
   /** Relay host when the request came through a relay (ADR 0022); not the same as `forwarded`. */
   remote?: string | null;
   /** `host` comes from the remote ssh command line reported by the relay (unverified). */

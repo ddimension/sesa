@@ -1029,3 +1029,471 @@ async fn real_openssh_stage_connection_removes_the_directory_when_the_client_die
         assert!(gone, "{how}: {dir} is still there");
     }
 }
+
+// ---------------------------------------------------------------- jump hosts (J1)
+
+/// Spawns `ssh_exec_with` and approves the next `n` requests once each; returns them and the run.
+async fn run_jump(
+    agent: &Client,
+    approver: &Client,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    target: SshTarget,
+    cmd: &str,
+    opts: SshOptions,
+    n: usize,
+) -> (
+    Vec<sesa_client::proto::PendingApproval>,
+    sesa_client::exec::ExecOutcome,
+) {
+    let (a, c) = (agent.clone(), cmd.to_owned());
+    let mut t = tokio::spawn(async move { ssh_exec_with(&a, plain(), target, c, opts).await });
+    let mut ps = Vec::new();
+    for _ in 0..n {
+        tokio::select! {
+            p = approve_next(approver, events, GrantDuration::Once, None) => ps.push(p),
+            r = &mut t => panic!("ended before the approval: {:?}", r.unwrap()),
+        }
+    }
+    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(90), t)
+        .await
+        .expect("ssh finished")
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{e}"))
+    else {
+        panic!("not run")
+    };
+    (ps, *o)
+}
+
+fn context_text(p: &sesa_client::proto::PendingApproval) -> (String, String) {
+    match &p.kind {
+        PendingKind::Access {
+            command, context, ..
+        } => (
+            command.clone().unwrap_or_default(),
+            context.clone().unwrap_or_default(),
+        ),
+        PendingKind::CaptureCommand {
+            command, context, ..
+        } => (command.clone(), context.clone().unwrap_or_default()),
+        k => panic!("{k:?}"),
+    }
+}
+
+/// A bastion (reachable from here) and a target on an internal network that only the bastion
+/// reaches (`jtarget` does not even resolve here): key login through the jump with the target's
+/// host key learned through the route (discovery), the route remembered in the inventory, a
+/// password login behind the jump, a hop with a password of its own (its own askpass socket),
+/// and a `ProxyJump` of the ssh configuration.
+#[tokio::test]
+#[ignore = "needs the bastion and target containers of scripts/test-ssh-real.sh (SESA_REAL_JUMP_*)"]
+async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
+    let bastion = std::env::var("SESA_REAL_JUMP_BASTION").expect("SESA_REAL_JUMP_BASTION");
+    let target_host = std::env::var("SESA_REAL_JUMP_TARGET").expect("SESA_REAL_JUMP_TARGET");
+    let auth_b = std::env::var("SESA_REAL_JUMP_AUTH_BASTION").expect("auth bastion");
+    let auth_t = std::env::var("SESA_REAL_JUMP_AUTH_TARGET").expect("auth target");
+    let user = std::env::var("SESA_REAL_PW_USER").expect("SESA_REAL_PW_USER");
+    let password = std::env::var("SESA_REAL_PW").expect("SESA_REAL_PW");
+    let helper = std::env::var("SESA_REAL_ASKPASS").expect("SESA_REAL_ASKPASS");
+    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let pubkey = key.public_key().to_openssh().unwrap() + "\n";
+    std::fs::write(&auth_b, &pubkey).unwrap();
+    std::fs::write(&auth_t, &pubkey).unwrap();
+    let fp = key
+        .public_key()
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string();
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(factory.clone()).await;
+    let backend = factory.backend(&AccountId::new("alice")).expect("backend");
+    // the key serves both hosts, for root only
+    backend.add_item(
+        MockItem::ssh_key(
+            "jump key",
+            &key.to_openssh(LineEnding::LF).unwrap(),
+            &key.public_key().to_openssh().unwrap(),
+        )
+        .with_custom("ssh_hosts", &format!("{bastion},{target_host}"), false)
+        .with_custom("ssh_user", "root", false),
+    );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "real-jump").await;
+    let opts = || SshOptions {
+        askpass_program: Some(helper.clone().into()),
+        delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
+    };
+    let jt = |host: &str, user: Option<&str>, jump: &[&str]| SshTarget {
+        host: host.into(),
+        user: user.map(str::to_owned),
+        jump: jump.iter().map(|s| (*s).to_owned()).collect(),
+        ..Default::default()
+    };
+    // 1. key login through the bastion; the target's key is learned through the route
+    let (ps, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        jt(&target_host, None, &[&bastion]),
+        "echo \"remote=$(hostname) user=$(id -un)\"",
+        opts(),
+        2,
+    )
+    .await;
+    let (c1, x1) = context_text(&ps[0]);
+    assert!(
+        c1.starts_with(&format!(
+            "ssh -i {fp} -J {bastion}~i={fp} {target_host} # sesa"
+        )) || c1.starts_with(&format!("ssh -J {bastion}~i={fp} {target_host} # sesa")),
+        "{c1}"
+    );
+    assert!(x1.contains("host key discovery"), "{x1}");
+    assert!(
+        x1.contains(&format!("jump host 1 ({bastion}): key: jump key ({fp})")),
+        "{x1}"
+    );
+    assert!(
+        x1.contains(&format!("jump host 1 host key: new host {bastion}")),
+        "{x1}"
+    );
+    let (c2, x2) = context_text(&ps[1]);
+    assert_eq!(
+        c2,
+        format!(
+            "ssh -i {fp} -J {bastion}~i={fp} {target_host} echo \"remote=$(hostname) user=$(id -un)\""
+        )
+    );
+    assert!(
+        x2.contains(&format!("route: {bastion} \u{2192} {target_host}"))
+            && x2.contains(&format!("new host {target_host}"))
+            && x2.contains("reported by the client through the route"),
+        "{x2}"
+    );
+    assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        format!("remote={target_host} user=root"),
+        "{:?}",
+        o.stderr
+    );
+    // both hosts are pinned; the target remembers its route
+    let hosts = approver.hosts_list(None).await.unwrap();
+    let by = |n: &str| hosts.iter().find(|x| x.name == n).unwrap().clone();
+    assert!(by(&bastion).via.is_none());
+    assert_eq!(by(&target_host).via.as_deref(), Some(bastion.as_str()));
+    assert!(
+        by(&target_host).host_keys[0]
+            .fingerprint
+            .starts_with("SHA256:")
+    );
+    // the key signed for the bastion and for the target (and in the discovery for the bastion)
+    let signed = h
+        .daemon
+        .audit_tail(1000)
+        .into_iter()
+        .filter(|e| {
+            e.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("outcome=signed") && d.contains(&fp))
+        })
+        .count();
+    assert!(signed >= 3, "signatures: {signed}");
+    // 2. no `jump`: the inventory's route applies and the approval names it
+    let (ps, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        jt(&target_host, None, &[]),
+        "echo again-$(hostname)",
+        opts(),
+        1,
+    )
+    .await;
+    assert!(
+        context_text(&ps[0])
+            .0
+            .contains(&format!(" -J {bastion}~i={fp} ")),
+        "{:?}",
+        context_text(&ps[0])
+    );
+    assert_eq!(
+        o.stdout.trim(),
+        format!("again-{target_host}"),
+        "{:?}",
+        o.stderr
+    );
+    // 3. a password login behind the jump (the bastion by key, the target by askpass)
+    backend.add_item(
+        MockItem::login("target pw login", &user, &password)
+            .with_uri(&format!("ssh://{target_host}"), None),
+    );
+    let (ps, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        jt(&target_host, Some(&user), &[&bastion]),
+        "echo \"pw-remote=$(id -un)\"",
+        opts(),
+        1,
+    )
+    .await;
+    let (c, x) = context_text(&ps[0]);
+    assert!(c.contains("--password "), "{c}");
+    assert!(x.contains("password: target pw login"), "{x}");
+    assert_eq!(
+        o.stdout.trim(),
+        format!("pw-remote={user}"),
+        "{:?}",
+        o.stderr
+    );
+    assert!(!o.stdout.contains(&password) && !o.stderr.contains(&password));
+    // 4. a hop with a password of its own: its inner ssh asks ITS askpass socket
+    backend.add_item(
+        MockItem::login("bastion pw login", &user, &password)
+            .with_uri(&format!("ssh://{bastion}"), None),
+    );
+    let hop = format!("{user}@{bastion}");
+    let (ps, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        jt(&target_host, Some("root"), &[&hop]),
+        "echo \"hop-pw-remote=$(id -un)@$(hostname)\"",
+        opts(),
+        1,
+    )
+    .await;
+    let (c, x) = context_text(&ps[0]);
+    assert!(c.contains(&format!("-J {user}@{bastion}~")), "{c}");
+    assert!(
+        x.contains(&format!("jump host 1 ({hop}): password: bastion pw login")),
+        "{x}"
+    );
+    assert_eq!(
+        o.stdout.trim(),
+        format!("hop-pw-remote=root@{target_host}"),
+        "{:?}",
+        o.stderr
+    );
+    let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
+    assert!(!audit.contains(&password));
+    // 5. a ProxyJump of the ssh configuration becomes the same hardened, approved route
+    let (ps, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        jt("jviacfg", None, &[]),
+        "echo \"cfg=$(hostname)\"",
+        opts(),
+        1,
+    )
+    .await;
+    let (c, x) = context_text(&ps[0]);
+    // (the destination's login is whichever item matches `jtarget` now: key or password)
+    assert!(c.contains(&format!(" -J {bastion}~i={fp} ")), "{c}");
+    assert!(c.contains("jviacfg echo"), "{c}");
+    assert!(x.contains("resolves to"), "{x}");
+    assert_eq!(
+        o.stdout.trim(),
+        format!("cfg={target_host}"),
+        "{:?}",
+        o.stderr
+    );
+}
+
+/// Waits for the next signature request (an approval with `ssh` info) and decides it.
+async fn decide_next_signature(
+    approver: &Client,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    approve: bool,
+) -> Box<sesa_client::proto::SshSignInfo> {
+    let pending = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Event::NewApprovalRequest { pending } = events.recv().await.unwrap()
+                && matches!(&pending.kind, PendingKind::Access { ssh: Some(_), .. })
+            {
+                break pending;
+            }
+        }
+    })
+    .await
+    .expect("a signature request");
+    let PendingKind::Access {
+        ssh: Some(info), ..
+    } = &pending.kind
+    else {
+        unreachable!()
+    };
+    let info = info.clone();
+    let mut d = DecideParams::deny(pending.id);
+    d.approve = approve;
+    d.duration = GrantDuration::Once;
+    d.renew_secs = Some(3600);
+    approver.decide(d).await.unwrap();
+    info
+}
+
+/// Agent forwarding (ADR 0038, F1) against a real sshd: the destination (the bastion
+/// container) gets the daemon's forward socket as its `SSH_AUTH_SOCK`. `ssh-add -L` there lists
+/// exactly the in-scope vault key; an onward `ssh` from there to the target (reachable from the
+/// bastion only) asks for a signature, which is its own approval marked as forwarded; a denied
+/// signature fails the onward login; without `forward_agent` the remote has no agent at all.
+#[tokio::test]
+#[ignore = "needs the bastion and target containers of scripts/test-ssh-real.sh (SESA_REAL_JUMP_*)"]
+async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_approved() {
+    let bastion = std::env::var("SESA_REAL_JUMP_BASTION").expect("SESA_REAL_JUMP_BASTION");
+    let target_host = std::env::var("SESA_REAL_JUMP_TARGET").expect("SESA_REAL_JUMP_TARGET");
+    let auth_b = std::env::var("SESA_REAL_JUMP_AUTH_BASTION").expect("auth bastion");
+    let auth_t = std::env::var("SESA_REAL_JUMP_AUTH_TARGET").expect("auth target");
+    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let pubkey = key.public_key().to_openssh().unwrap();
+    std::fs::write(&auth_b, format!("{pubkey}\n")).unwrap();
+    std::fs::write(&auth_t, format!("{pubkey}\n")).unwrap();
+    let blob_b64 = pubkey.split(' ').nth(1).unwrap().to_owned();
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(factory.clone()).await;
+    factory
+        .backend(&AccountId::new("alice"))
+        .expect("backend")
+        .add_item(
+            MockItem::ssh_key("fwd key", &key.to_openssh(LineEnding::LF).unwrap(), &pubkey)
+                .with_custom("ssh_hosts", &bastion, false)
+                .with_custom("ssh_user", "root", false),
+        );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "real-fwd").await;
+    // the forwarded agent lists the keys of the agent's search scope
+    let agents = approver.list_agents().await.unwrap();
+    approver
+        .set_agent_scope(
+            agents[0].id,
+            Some(vec![sesa_core::scope::ScopeEntry::new(
+                sesa_core::scope::ScopeTarget::Account {
+                    account: AccountId::new("alice"),
+                },
+            )]),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let fwd = |host: &str| SshTarget {
+        host: host.into(),
+        user: Some("root".into()),
+        forward_agent: true,
+        ..Default::default()
+    };
+    // 1. ssh-add -L on the bastion shows the in-scope key (first contact: one approval)
+    let (ps, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        fwd(&bastion),
+        "ssh-add -L",
+        SshOptions::default(),
+        1,
+    )
+    .await;
+    let (c, x) = context_text(&ps[0]);
+    assert!(c.starts_with("ssh -A -i "), "{c}");
+    assert!(
+        x.contains("agent forwarding: sesa agent (each signature needs approval)"),
+        "{x}"
+    );
+    assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(&blob_b64),
+        "{:?} {:?}",
+        o.stdout,
+        o.stderr
+    );
+    assert_eq!(o.stdout.lines().count(), 1, "{:?}", o.stdout);
+    // 2. an onward login from the bastion to the target signs through the forwarded agent: the
+    // signature is a second approval, marked as forwarded, with the target's host key
+    let onward = format!(
+        "ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 root@{target_host} 'echo onward-$(hostname)'"
+    );
+    let (a, c2, f) = (agent.clone(), onward.clone(), fwd(&bastion));
+    let t =
+        tokio::spawn(async move { ssh_exec_with(&a, plain(), f, c2, SshOptions::default()).await });
+    // the ssh_exec approval (a known host now)
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    assert!(context_text(&p).0.starts_with("ssh -A -i "));
+    let info = decide_next_signature(&approver, &mut events, true).await;
+    assert_eq!(info.forwarded_via.as_deref(), Some(bastion.as_str()));
+    // the vault key login of this run carried a session-bind: the destination is verified
+    assert!(info.forwarded_via_verified, "{info:?}");
+    assert_eq!(info.forwarded, Some(true));
+    assert_eq!(info.key_name, "fwd key");
+    assert!(info.host_key.is_some(), "{info:?}");
+    assert!(
+        info.command
+            .starts_with(&format!("ssh-sign-fwd {bastion} ")),
+        "{}",
+        info.command
+    );
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!("not run")
+    };
+    assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        format!("onward-{target_host}"),
+        "{:?}",
+        o.stderr
+    );
+    // 3. a denied signature fails the onward login
+    let (a, c3, f) = (agent.clone(), onward.clone(), fwd(&bastion));
+    let t =
+        tokio::spawn(async move { ssh_exec_with(&a, plain(), f, c3, SshOptions::default()).await });
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    decide_next_signature(&approver, &mut events, false).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
+        panic!("not run")
+    };
+    assert_ne!(o.exit_code, 0, "{:?}", o.stdout);
+    assert!(!o.stdout.contains("onward-"), "{:?}", o.stdout);
+    // 4. without forward_agent the remote has no agent at all
+    let (_, o) = run_jump(
+        &agent,
+        &approver,
+        &mut events,
+        SshTarget {
+            host: bastion.clone(),
+            user: Some("root".into()),
+            ..Default::default()
+        },
+        "ssh-add -L",
+        SshOptions::default(),
+        1,
+    )
+    .await;
+    assert_ne!(o.exit_code, 0, "{:?}", o.stdout);
+    assert!(!o.stdout.contains(&blob_b64));
+    // the audit trail names the forwarded signatures, the sockets and the marker
+    let audit = h.daemon.audit_tail(1000);
+    assert!(audit.iter().any(|e| e.detail.as_deref().is_some_and(|d| {
+        d.contains("outcome=signed") && d.contains(&format!("forwarded=true via={bastion}"))
+    })));
+    assert!(audit.iter().any(|e| {
+        e.detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("event=forward_open"))
+    }));
+    assert!(audit.iter().any(|e| {
+        e.detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("event=forward_close"))
+    }));
+    // the inventory remembers the forwarding
+    let hosts = approver.hosts_list(None).await.unwrap();
+    assert!(
+        hosts
+            .iter()
+            .find(|x| x.name == bastion)
+            .unwrap()
+            .forward_agent_used
+            .is_some()
+    );
+}

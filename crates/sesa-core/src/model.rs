@@ -648,6 +648,37 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|c| *c == '*')
 }
 
+/// Verb of the command string of a signature request on a FORWARDED agent (ADR 0038, F1):
+/// `ssh-sign-fwd <via> <host> <hostkey>`. Distinct from the local `ssh-sign <host> <hostkey>`
+/// so that no grant or pattern for local ssh covers it (and the reverse).
+pub const FORWARDED_SIGN_VERB: &str = "ssh-sign-fwd";
+
+/// The text of a host key discovery's approved string in place of a remote command (J1): the
+/// discovery connects as far as the key exchange and never authenticates on the destination, so
+/// nothing is run there.
+pub const DISCOVER_COMMAND: &str = "# sesa: learn the host key only, nothing is run on the host";
+
+/// True for the approval string of a host key discovery (J1). No grant ever covers it: it is
+/// always an explicit prompt, and an approval of it cannot be remembered.
+pub fn is_discovery_command(command: &str) -> bool {
+    is_ssh_command_string(command) && command.trim_end().ends_with(DISCOVER_COMMAND)
+}
+
+/// True for the command string of a signature request on a forwarded agent.
+pub fn is_forwarded_sign_command(command: &str) -> bool {
+    command
+        .strip_prefix(FORWARDED_SIGN_VERB)
+        .is_some_and(|r| r.starts_with(' '))
+}
+
+/// True when the ssh/ssh-su approval string `command` carries the `-A` marker (agent forwarding
+/// through sesa's own forward socket, F1).
+pub fn ssh_command_forwards_agent(command: &str) -> bool {
+    is_ssh_command_string(command)
+        && parse_ssh_parts(command.trim())
+            .is_some_and(|p| p.markers.iter().any(|(m, _)| *m == "-A"))
+}
+
 /// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `scp-up `,
 /// `scp-down `).
 pub fn is_ssh_command_string(command: &str) -> bool {
@@ -682,7 +713,13 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
     let mut markers = Vec::new();
     loop {
         let (tok, after) = rest.split_once(' ').unwrap_or((rest, ""));
-        if matches!(tok, "-i" | "--password" | "-p") {
+        // `-A`: agent forwarding (F1), a marker without a value
+        if tok == "-A" && !scp {
+            markers.push((tok, ""));
+            rest = after;
+            continue;
+        }
+        if matches!(tok, "-i" | "--password" | "-J" | "-p") {
             let (val, after2) = after.split_once(' ')?;
             markers.push((tok, val));
             rest = after2;
@@ -742,7 +779,7 @@ fn take_marker(s: &str) -> Option<(&str, &str, &str)> {
 
 /// Matches a command pattern against a command. Commands that are ssh/scp approval strings
 /// (`ssh ...`, `ssh-su ...`, `scp-up ...`, `scp-down ...`) are matched token-aware (ADR 0038): the verb, the
-/// login markers (`-i`, `--password`, `-p`) and the destination are matched token by token
+/// login markers (`-A` agent forwarding, `-i`, `--password`, `-J`, `-p`) and the destination are matched token by token
 /// (`*` never crosses a space, markers must match exactly, a pattern without markers does not
 /// cover a command with markers; the lone `ssh *`, `scp-up *`, `scp-down *` match everything); only the remote
 /// command / path part is a plain glob. Other commands use [`glob_match`].
@@ -751,10 +788,14 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
         return glob_match(pattern, command);
     }
     // `ssh *`: any ssh command, explicitly.
-    if pattern == "ssh *" && command.starts_with("ssh ") {
+    // (not for a string that forwards the agent, F1: that needs a pattern with `-A`)
+    if pattern == "ssh *" && command.starts_with("ssh ") && !ssh_command_forwards_agent(command) {
         return true;
     }
-    if pattern == "ssh-su *" && command.starts_with("ssh-su ") {
+    if pattern == "ssh-su *"
+        && command.starts_with("ssh-su ")
+        && !ssh_command_forwards_agent(command)
+    {
         return true;
     }
     if pattern == "scp-up *" && command.starts_with("scp-up ") {
@@ -770,7 +811,7 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
         return false;
     }
     for ((pm, pv), (cm, cv)) in pp.markers.iter().zip(&cp.markers) {
-        if pm != cm || !glob_match(pv, cv) {
+        if pm != cm || !marker_value_match(pm, pv, cv) {
             return false;
         }
     }
@@ -790,6 +831,38 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
         return cp.rest.is_empty();
     }
     glob_match(pp.rest, cp.rest)
+}
+
+/// Matches the value of a login marker: the route of `-J` hop by hop ([`jump_match`]), every
+/// other marker as a plain glob.
+fn marker_value_match(marker: &str, pattern: &str, value: &str) -> bool {
+    if marker == "-J" {
+        jump_match(pattern, value)
+    } else {
+        glob_match(pattern, value)
+    }
+}
+
+/// Matches the route of a `-J` marker (`hop[~i=FP|~pw=ID],hop...`, ADR 0038, J1) hop by hop:
+/// the same number of hops; of every hop the host part (before the first `~`, `[user@]host[:port]`)
+/// is a glob whose `*` never crosses a `~` or `,` (the hops are split first), and the `~...`
+/// decoration (the hop's login) must be exactly equal. So `bastion*` covers `bastion2~i=FP` only
+/// when the decoration is spelled out, never an extra hop or another login of a hop.
+fn jump_match(pattern: &str, value: &str) -> bool {
+    let (ph, vh): (Vec<&str>, Vec<&str>) =
+        (pattern.split(',').collect(), value.split(',').collect());
+    if ph.len() != vh.len() {
+        return false;
+    }
+    ph.iter().zip(&vh).all(|(p, v)| {
+        let split = |h: &'_ str| match h.find('~') {
+            Some(i) => (h[..i].to_owned(), h[i..].to_owned()),
+            None => (h.to_owned(), String::new()),
+        };
+        let (phost, pdeco) = split(p);
+        let (vhost, vdeco) = split(v);
+        pdeco == vdeco && glob_match(&phost, &vhost)
+    })
 }
 
 /// What an `ssh-su` approval string asks for (for approval displays).
@@ -874,7 +947,7 @@ pub fn ssh_pattern_reaches_account(pattern: &str, command: &str) -> bool {
 }
 
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
-/// and including the host token (login markers `-i`, `--password`, `-p`, `user@` kept; for
+/// and including the host token (login markers `-A` (agent forwarding), `-i`, `--password`, `-J` (the route), `-p`, `user@` kept; for
 /// `ssh-su` also `--su USER [--su-password ID]`), then ` *` for `ssh` / `ssh-su` or `*` after
 /// `host:` for `scp-up` / `scp-down`.
 /// `None` for other commands, malformed strings, or when a glob character (`*`, `?`) is in the
@@ -893,7 +966,8 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
     loop {
         let t = toks.next()?;
         match t {
-            "-i" | "--password" | "-p" => {
+            "-A" if !scp => kept.push(t.to_owned()),
+            "-i" | "--password" | "-J" | "-p" => {
                 kept.push(t.to_owned());
                 kept.push(toks.next()?.to_owned());
             }
@@ -1358,6 +1432,98 @@ mod tests {
         assert!(g.usable_by(&shared));
         g.once = false;
         assert!(g.usable_by(&via_relay("build-1", None, None)));
+    }
+
+    #[test]
+    fn a_route_binds_the_approval_to_its_jump_hosts() {
+        let route = "bastion~i=SHA256:abc,ops@inner:2200~pw=0b0e7c64-0000-4000-8000-000000000001";
+        let cmd = format!("ssh -i SHA256:x -J {route} -p 22 web1 uptime");
+        let host = ssh_host_pattern(&cmd).unwrap();
+        assert_eq!(host, format!("ssh -i SHA256:x -J {route} -p 22 web1 *"));
+        assert!(command_pattern_match(&host, &cmd));
+        // the same host through another route (or none) is not covered, and vice versa
+        let other = "ssh -i SHA256:x -J evil -p 22 web1 uptime";
+        assert!(!command_pattern_match(&host, other));
+        assert!(!command_pattern_match(
+            &host,
+            "ssh -i SHA256:x -p 22 web1 uptime"
+        ));
+        assert!(!command_pattern_match("ssh -i SHA256:x -p 22 web1 *", &cmd));
+        // a glob in the route of a pattern matches hop by hop: it never crosses a hop (`,`)
+        assert!(!command_pattern_match(
+            "ssh -J bastion web1 *",
+            "ssh -J bastion~i=SHA256:abc,evil web1 id"
+        ));
+        assert!(!command_pattern_match(
+            "ssh -J bastion* web1 *",
+            "ssh -J bastion,evil web1 id"
+        ));
+        assert!(!command_pattern_match(
+            "ssh -J bastion* web1 *",
+            "ssh -J bastion1,evil,x web1 id"
+        ));
+        // ... nor the decoration of a hop (`~`): its login must be spelled out exactly
+        assert!(!command_pattern_match(
+            "ssh -J bastion* web1 *",
+            "ssh -J bastion~i=SHA256:abc web1 id"
+        ));
+        assert!(!command_pattern_match(
+            "ssh -J bastion~i=SHA256:abc web1 *",
+            "ssh -J bastion~i=SHA256:other web1 id"
+        ));
+        assert!(!command_pattern_match(
+            "ssh -J bastion~i=* web1 *",
+            "ssh -J bastion~i=SHA256:abc web1 id"
+        ));
+        assert!(command_pattern_match(
+            "ssh -J bastion* web1 *",
+            "ssh -J bastion2 web1 id"
+        ));
+        assert!(command_pattern_match(
+            "ssh -J bastion*~i=SHA256:abc,ops@inner:2200 web1 *",
+            "ssh -J bastion2~i=SHA256:abc,ops@inner:2200 web1 id"
+        ));
+        // hop counts must agree
+        assert!(!command_pattern_match(
+            "ssh -J b1,b2 web1 *",
+            "ssh -J b1 web1 id"
+        ));
+    }
+
+    #[test]
+    fn the_forwarding_marker_binds_grants_both_ways() {
+        let m = command_pattern_match;
+        let fwd = "ssh -A -i SHA256:A web1 git pull";
+        let plain = "ssh -i SHA256:A web1 git pull";
+        let fwd_pat = ssh_host_pattern(fwd).unwrap();
+        let plain_pat = ssh_host_pattern(plain).unwrap();
+        assert_eq!(fwd_pat, "ssh -A -i SHA256:A web1 *");
+        assert!(m(&fwd_pat, fwd));
+        assert!(!m(&fwd_pat, plain));
+        assert!(!m(&plain_pat, fwd));
+        assert!(m(&plain_pat, plain));
+        // the lone `ssh *` does not cover forwarding; a pattern naming it does
+        assert!(m("ssh *", plain));
+        assert!(!m("ssh *", fwd));
+        assert!(!m("ssh-su *", "ssh-su -A web1 --su root id"));
+        assert!(ssh_command_forwards_agent(fwd));
+        assert!(ssh_command_forwards_agent("ssh-su -A web1 --su root id"));
+        assert!(!ssh_command_forwards_agent(plain));
+        // a marker inside the remote command does not count
+        assert!(!ssh_command_forwards_agent("ssh web1 -A id"));
+        assert!(!ssh_command_forwards_agent("scp-up -A web1:/a /b"));
+        // forwarded signature strings
+        assert!(is_forwarded_sign_command("ssh-sign-fwd web1 host SHA256:k"));
+        assert!(!is_forwarded_sign_command("ssh-sign host SHA256:k"));
+        assert!(!m("ssh-sign * *", "ssh-sign-fwd web1 host SHA256:k"));
+        assert!(m(
+            "ssh-sign-fwd web1 * *",
+            "ssh-sign-fwd web1 host SHA256:k"
+        ));
+        assert!(!m(
+            "ssh-sign-fwd web1 * *",
+            "ssh-sign-fwd web2 host SHA256:k"
+        ));
     }
 
     #[test]

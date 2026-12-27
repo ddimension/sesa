@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshHostPattern, sshSuInfo } from './pattern';
+import { isDiscoveryCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSuInfo } from './pattern';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -205,5 +205,57 @@ describe('patternBlocked', () => {
     });
     expect(sshSuInfo('ssh web1 --su root id')).toBeUndefined();
     expect(sshSuInfo('ssh-su web1 id')).toBeUndefined();
+  });
+});
+
+describe('ssh routes', () => {
+  it('shows the jump hosts without the daemon decorations', () => {
+    expect(sshRoute('ssh -i SHA256:abc -J bastion~i=SHA256:abc,ops@inner:2200~pw=0b0e7c64-0000-4000-8000-000000000001 web1 uptime')).toEqual({
+      hops: ['bastion', 'ops@inner:2200'],
+      dest: 'web1',
+    });
+    expect(sshRoute('scp-up -J bastion db1:/tmp/y ./y')).toEqual({ hops: ['bastion'], dest: 'db1' });
+    expect(sshRoute('ssh web1 uptime')).toBeUndefined();
+    expect(sshRoute('ls -J x')).toBeUndefined();
+    expect(sshRoute(null)).toBeUndefined();
+  });
+  it('binds a pattern to the same route', () => {
+    expect(commandPatternMatch('ssh -J bastion web1 *', 'ssh -J bastion web1 uptime')).toBe(true);
+    expect(commandPatternMatch('ssh -J bastion web1 *', 'ssh web1 uptime')).toBe(false);
+    expect(commandPatternMatch('ssh -J bastion web1 *', 'ssh -J other web1 uptime')).toBe(false);
+  });
+  it('matches a route hop by hop: a glob crosses neither a hop nor a decoration', () => {
+    const m = commandPatternMatch;
+    expect(m('ssh -J bastion* web1 *', 'ssh -J bastion2 web1 id')).toBe(true);
+    expect(m('ssh -J bastion* web1 *', 'ssh -J bastion,evil web1 id')).toBe(false);
+    expect(m('ssh -J bastion web1 *', 'ssh -J bastion~i=SHA256:abc,evil web1 id')).toBe(false);
+    expect(m('ssh -J bastion* web1 *', 'ssh -J bastion~i=SHA256:abc web1 id')).toBe(false);
+    expect(m('ssh -J bastion~i=* web1 *', 'ssh -J bastion~i=SHA256:abc web1 id')).toBe(false);
+    expect(m('ssh -J bastion~i=SHA256:abc web1 *', 'ssh -J bastion~i=SHA256:other web1 id')).toBe(false);
+    expect(m('ssh -J bastion*~i=SHA256:abc,ops@inner:2200 web1 *', 'ssh -J bastion2~i=SHA256:abc,ops@inner:2200 web1 id')).toBe(true);
+    expect(m('ssh -J b1,b2 web1 *', 'ssh -J b1 web1 id')).toBe(false);
+  });
+  it('recognizes the host key discovery string', () => {
+    const d = 'ssh -J bastion web1 # sesa: learn the host key only, nothing is run on the host';
+    expect(isDiscoveryCommand(d)).toBe(true);
+    expect(isDiscoveryCommand('ssh -J bastion web1 uptime')).toBe(false);
+    expect(isDiscoveryCommand(null)).toBe(false);
+  });
+});
+
+describe('agent forwarding marker (F1)', () => {
+  it('is kept by the host pattern and binds both ways', () => {
+    const fwd = 'ssh -A -i SHA256:A web1 git pull';
+    const plain = 'ssh -i SHA256:A web1 git pull';
+    expect(sshHostPattern(fwd)).toBe('ssh -A -i SHA256:A web1 *');
+    expect(commandPatternMatch(sshHostPattern(fwd)!, fwd)).toBe(true);
+    expect(commandPatternMatch(sshHostPattern(fwd)!, plain)).toBe(false);
+    expect(commandPatternMatch(sshHostPattern(plain)!, fwd)).toBe(false);
+    expect(commandPatternMatch('ssh *', plain)).toBe(true);
+    expect(commandPatternMatch('ssh *', fwd)).toBe(false);
+    expect(sshForwardsAgent(fwd)).toBe(true);
+    expect(sshForwardsAgent(plain)).toBe(false);
+    expect(sshForwardsAgent('ssh web1 -A id')).toBe(false);
+    expect(sshForwardsAgent('ssh-su -A web1 --su root id')).toBe(true);
   });
 });

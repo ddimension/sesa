@@ -11,6 +11,11 @@
 //!   the requesting client process,
 //! - removes the socket when the client closes it, disconnects, or after [`LIFETIME`].
 //!
+//! With `forward_agent` (F1) a second socket per execution is served: the forward socket, which
+//! the destination's ssh passes on to the remote host (`ForwardAgent=<path>`). It lists the keys
+//! of the agent's search scope and every signature on it is an ordinary `ssh.sign` access
+//! request (approval, grants) marked as forwarded; the approval of the command never covers it.
+//!
 //! The private key never leaves the daemon. Signing needs no second prompt: the approval of the
 //! command covers it. The session-bind host-key check of ADR 0012 applies: when ssh binds the
 //! session to the destination host key, that key must be known for the resolved host name.
@@ -52,6 +57,9 @@ const MAX_OPEN_PER_AGENT: usize = 8;
 const MAX_PENDING: usize = 256;
 /// Longest accepted command string.
 const MAX_COMMAND: usize = 8192;
+/// Signature requests per execution on its forward socket (each one is approved on its own;
+/// this only bounds a remote host that keeps asking).
+const MAX_FORWARD_SIGNS: u32 = 64;
 
 pub(super) struct VaultKey {
     pub(super) backend: Arc<dyn VaultBackend>,
@@ -109,6 +117,32 @@ pub(crate) struct OpenArgs {
     pub wait: bool,
     pub local_agent: bool,
     pub delivery: Option<PasswordDelivery>,
+    /// The resolved jump hosts of the route (J1).
+    pub route: Vec<sesa_ipc::proto::RouteHop>,
+    /// The destination goes through a `ProxyCommand` of the ssh configuration.
+    pub via_proxy_command: bool,
+    /// Agent forwarding to the destination (F1).
+    pub forward_agent: bool,
+}
+
+/// The forward socket of an execution (F1).
+struct Fwd {
+    socket: PathBuf,
+    task: Option<JoinHandle<()>>,
+    /// Signature requests so far.
+    signs: u32,
+    /// The route to the destination as text, for the approver (`bastion -> web1`).
+    route: Option<String>,
+    /// The destination's host key was verified by sesa: a vault key login of this execution
+    /// carried a session-bind whose key the inventory holds for the destination.
+    dest_verified: bool,
+}
+
+/// What the end of a forward socket leaves for the audit trail.
+pub(super) struct FwdClosed {
+    agent: AgentId,
+    hostname: Option<String>,
+    signs: u32,
 }
 
 /// The login item whose password (and TOTP) ssh gets through askpass (ADR 0038, X3).
@@ -157,13 +191,23 @@ struct Entry {
     otp_served: u32,
     /// `ssh-su`: the user the command runs as and the login item of its password.
     su: Option<SuInfo>,
+    /// A jump host of the route of the execution `.0`, at position `.1` (J1). Hop entries share
+    /// the approved string of the execution: its approval arms them all.
+    hop_of: Option<(Uuid, usize)>,
+    /// The hop as announced (`[user@]host[:port]`), for the approval text.
+    hop_name: Option<String>,
+    /// A host key discovery (J1): the host whose key the approved run learns.
+    discover: Option<(String, u16)>,
+    /// Text for the approver about the route (the unhardened ProxyCommand of the ssh config).
+    route_note: Option<String>,
+    /// Agent forwarding (F1): the forward socket of this execution.
+    forward: Option<Fwd>,
 }
 
-/// An approved first contact whose inventory entry still has to be written.
+/// Approved first contacts whose inventory entries still have to be written.
 pub(crate) struct Creation {
-    ctx: HostCtx,
     agent: AgentId,
-    key: KeyLink,
+    items: Vec<(HostCtx, KeyLink)>,
 }
 
 impl Entry {
@@ -193,18 +237,24 @@ impl Entry {
     /// What a successful run teaches the inventory: the password when ssh asked for it (the
     /// key, if any, did not authenticate), otherwise the key.
     fn login_update(&self) -> LoginUpdate {
+        let forward = self.forward.is_some();
         if self.pw_served > 0 {
             LoginUpdate {
                 key: None,
                 password: self.pw_link(),
+                forward,
             }
         } else if self.key.is_some() || self.local_agent {
             LoginUpdate {
                 key: Some(self.key_link()),
                 password: None,
+                forward,
             }
         } else {
-            LoginUpdate::default()
+            LoginUpdate {
+                forward,
+                ..LoginUpdate::default()
+            }
         }
     }
 }
@@ -238,7 +288,19 @@ pub(super) struct ExecState {
 }
 
 impl ExecState {
-    fn close(&mut self, id: &Uuid) {
+    /// Ends an execution (and its hops): sockets, tasks, managed known_hosts. Returns what the
+    /// forward socket (F1) leaves for the audit trail.
+    fn close(&mut self, id: &Uuid) -> Option<FwdClosed> {
+        let hops: Vec<Uuid> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.hop_of.is_some_and(|(p, _)| p == *id))
+            .map(|(i, _)| *i)
+            .collect();
+        for h in hops {
+            self.close(&h);
+        }
+        let mut closed = None;
         if let Some(e) = self.entries.remove(id) {
             if let Some(t) = e.task {
                 t.abort();
@@ -249,10 +311,22 @@ impl ExecState {
             for f in [e.socket, e.askpass_socket].into_iter().flatten() {
                 let _ = std::fs::remove_file(f);
             }
+            if let Some(fw) = e.forward {
+                if let Some(t) = fw.task {
+                    t.abort();
+                }
+                let _ = std::fs::remove_file(&fw.socket);
+                closed = Some(FwdClosed {
+                    agent: e.agent_id,
+                    hostname: e.hostname.clone(),
+                    signs: fw.signs,
+                });
+            }
             if let Some(h) = e.host {
                 let _ = std::fs::remove_file(h.known_hosts);
             }
         }
+        closed
     }
 }
 
@@ -277,33 +351,70 @@ impl SshState {
             return None;
         }
         let st = self.exec();
-        let e = st
+        let (pid, e) = st.entries.iter().find(|(_, e)| {
+            e.agent_id == agent
+                && e.command == command
+                && e.approved_at.is_none()
+                && e.hop_of.is_none()
+        })?;
+        let mut lines: Vec<String> = Vec::new();
+        // The route (J1): every hop with its own login and host key, then the destination.
+        let mut hops: Vec<(usize, &Entry)> = st
             .entries
             .values()
-            .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())?;
-        let mut lines: Vec<String> = Vec::new();
-        match (&e.key, e.local_agent) {
-            (Some(k), _) => lines.push(format!(
-                "key: {} ({}) from the vault; signs only for this command",
-                clean(&k.name),
-                k.fingerprint
-            )),
-            (None, true) => lines.push(
-                "key: local ssh-agent (not from the vault); sesa does not approve the key use"
-                    .to_owned(),
-            ),
-            (None, false) => {}
-        }
-        if let Some(p) = &e.password {
-            let how = match e.delivery {
-                Some(PasswordDelivery::Sshpass) => {
-                    "handed to the client (sshpass), which passes it to ssh"
+            .filter(|h| h.hop_of.is_some_and(|(p, _)| p == *pid) && h.approved_at.is_none())
+            .map(|h| (h.hop_of.map_or(0, |(_, i)| i), h))
+            .collect();
+        hops.sort_by_key(|(i, _)| *i);
+        if !hops.is_empty() {
+            let mut names: Vec<String> = hops
+                .iter()
+                .map(|(_, h)| clean(h.hop_name.as_deref().unwrap_or("?")))
+                .collect();
+            names.push(if e.discover.is_some() {
+                format!(
+                    "{} (host key discovery)",
+                    clean(e.hostname.as_deref().unwrap_or("?"))
+                )
+            } else {
+                clean(e.hostname.as_deref().unwrap_or("?"))
+            });
+            lines.push(format!("route: {}", names.join(" \u{2192} ")));
+            for (i, h) in &hops {
+                let mut l = login_lines(
+                    h,
+                    &format!(
+                        "jump host {} ({}): ",
+                        i + 1,
+                        clean(h.hop_name.as_deref().unwrap_or("?"))
+                    ),
+                );
+                if let Some(line) = h.host.as_ref().and_then(|x| x.line.as_deref()) {
+                    l.push(format!(
+                        "jump host {} host key: {}",
+                        i + 1,
+                        line.chars().filter(|c| !c.is_control()).collect::<String>()
+                    ));
                 }
-                _ => "handed to ssh only (askpass)",
-            };
+                lines.extend(l);
+            }
+        }
+        if let Some(n) = &e.route_note {
+            lines.push(n.clone());
+        }
+        if e.discover.is_some() {
+            lines.push(
+                "this only learns the host key of the destination through the route: the jump hosts ARE logged in to (their logins above are armed), but nothing is authenticated or run on the destination, only its host key is read (the key exchange); the key is shown for your approval with the real command afterwards, and this approval is never remembered".to_owned(),
+            );
+        }
+        lines.extend(login_lines(e, ""));
+        if let Some(fw) = &e.forward {
             lines.push(format!(
-                "password: {} from the vault; {how}, only for this command",
-                clean(&p.name)
+                "agent forwarding: sesa agent (each signature needs approval){}; the remote host (and root on it) can ask the forwarded agent for signatures with the in-scope keys while the connection is open",
+                fw.route
+                    .as_deref()
+                    .map(|r| format!(", route {}", clean(r)))
+                    .unwrap_or_default()
             ));
         }
         if let Some(su) = &e.su {
@@ -347,10 +458,12 @@ impl SshState {
             return None;
         }
         let st = self.exec();
-        let e = st
-            .entries
-            .values()
-            .find(|e| e.agent_id == agent && e.command == command && e.approved_at.is_none())?;
+        let e = st.entries.values().find(|e| {
+            e.agent_id == agent
+                && e.command == command
+                && e.approved_at.is_none()
+                && e.hop_of.is_none()
+        })?;
         let login = if e.key.is_some() {
             "vault_key"
         } else if e.password.is_some() {
@@ -386,8 +499,9 @@ impl SshState {
 
     fn mark_approved(&self, agent: AgentId, command: &str) -> Option<Creation> {
         let mut st = self.exec();
-        // Two executions of one agent may share a string: all of them are armed (S10).
-        let mut creation = None;
+        // Two executions of one agent may share a string: all of them are armed (S10). The
+        // hops of a route share the string of their execution and are armed with it.
+        let mut items = Vec::new();
         for e in st
             .entries
             .values_mut()
@@ -398,17 +512,16 @@ impl SshState {
             if let Some(h) = e.host.as_mut()
                 && h.first_contact
                 && !h.created
-                && creation.is_none()
+                && !h.discover
+                && !items
+                    .iter()
+                    .any(|(c, _): &(HostCtx, KeyLink)| c.hostname == h.hostname && c.port == h.port)
             {
                 h.created = true;
-                creation = Some(Creation {
-                    ctx: h.clone(),
-                    agent,
-                    key: link,
-                });
+                items.push((h.clone(), link));
             }
         }
-        creation
+        (!items.is_empty()).then_some(Creation { agent, items })
     }
 
     /// Called with the answer to an `access` / `capture_command` of `agent`: a grant or an
@@ -573,6 +686,35 @@ impl SshState {
         Ok(p)
     }
 
+    /// A connection to the forward socket of `exec` may be served: the execution is open,
+    /// approved and has a forward socket (F1).
+    pub(super) fn forward_armed(&self, exec: &Uuid) -> Result<(), String> {
+        let st = self.exec();
+        match st.entries.get(exec) {
+            Some(e) if e.forward.is_some() && e.approved_at.is_some() && !e.probe => Ok(()),
+            Some(_) => Err("the command is not approved".to_owned()),
+            None => Err("closed".to_owned()),
+        }
+    }
+
+    /// [`Self::forward_armed`] for a signature request, which also counts against
+    /// [`MAX_FORWARD_SIGNS`].
+    pub(super) fn forward_gate(&self, exec: &Uuid) -> Result<(), String> {
+        let mut st = self.exec();
+        match st.entries.get_mut(exec) {
+            Some(e) if e.approved_at.is_some() && !e.probe => match e.forward.as_mut() {
+                Some(fw) if fw.signs < MAX_FORWARD_SIGNS => {
+                    fw.signs += 1;
+                    Ok(())
+                }
+                Some(_) => Err("too many signature requests on the forwarded agent".to_owned()),
+                None => Err("no forwarded agent".to_owned()),
+            },
+            Some(_) => Err("the command is not approved".to_owned()),
+            None => Err("closed".to_owned()),
+        }
+    }
+
     /// Stops every announced execution (daemon shutdown).
     pub fn stop_exec(&self) {
         let mut st = self.exec();
@@ -581,6 +723,147 @@ impl SshState {
             st.close(&id);
         }
     }
+}
+
+/// Files of a half-built execution (sockets, managed known_hosts) that are removed again
+/// unless the execution was installed.
+#[derive(Default)]
+struct Cleanup(Vec<PathBuf>);
+
+impl Cleanup {
+    fn add(&mut self, p: PathBuf) {
+        self.0.push(p);
+    }
+
+    fn disarm(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for f in &self.0 {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// The decision about one jump host before its entry is installed (J1).
+struct HopDec {
+    id: Uuid,
+    token: String,
+    hostname: String,
+    port: u16,
+    user: Option<String>,
+    key: Option<Arc<VaultKey>>,
+    password: Option<Arc<PwLogin>>,
+    local_agent: bool,
+    host: HostCtx,
+}
+
+impl HopDec {
+    /// The hop as it stands in the approved string: the token plus the login the daemon chose.
+    fn decorated(&self) -> String {
+        match (&self.key, &self.password) {
+            (Some(k), _) => format!("{}~i={}", self.token, k.fingerprint),
+            (None, Some(p)) => format!("{}~pw={}", self.token, p.item_id),
+            _ => self.token.clone(),
+        }
+    }
+}
+
+enum HopStep {
+    Ready(Box<HopDec>),
+    /// The hop's key is unknown and unscannable: discover it first.
+    Discover,
+}
+
+/// What `route_hop` needs besides the connection.
+struct RouteCtx<'a> {
+    dir: &'a std::path::Path,
+    route: &'a [sesa_ipc::proto::RouteHop],
+    index: usize,
+    delivery: Option<PasswordDelivery>,
+    local_ok: bool,
+    wait: bool,
+}
+
+/// The host a discovery learns the key of.
+struct DiscoverAt {
+    /// As announced (`[user@]host[:port]` for a hop, the label for the destination).
+    token: String,
+    /// The host part shown in the approved string.
+    label: String,
+    hostname: String,
+    port: u16,
+    user: Option<String>,
+    /// User and port as the announced command names them (for the approved string).
+    shown_user: Option<String>,
+    shown_port: Option<String>,
+}
+
+/// An `ssh_exec_agent` answer without a login (defaults for every optional part).
+fn empty_agent_response(id: String) -> Response {
+    Response::SshExecAgent {
+        id,
+        socket: None,
+        fingerprint: None,
+        key_name: None,
+        public_key: None,
+        command: None,
+        known_hosts: None,
+        first_contact: false,
+        facts_wanted: false,
+        probe: None,
+        local_agent: true,
+        user: None,
+        password_item: None,
+        askpass_socket: None,
+        su_user: None,
+        su_password_item: None,
+        hops: Vec::new(),
+        discover: None,
+        route_hint: Vec::new(),
+        forward_socket: None,
+    }
+}
+
+/// The inventory remembers a route for the destination: the client announces again with it.
+fn route_hint_response(tokens: Vec<String>) -> Response {
+    let mut r = empty_agent_response(String::new());
+    if let Response::SshExecAgent { route_hint, .. } = &mut r {
+        *route_hint = tokens;
+    }
+    r
+}
+
+/// The key and password lines of the approval text of one execution (or hop).
+fn login_lines(e: &Entry, prefix: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    match (&e.key, e.local_agent) {
+        (Some(k), _) => lines.push(format!(
+            "{prefix}key: {} ({}) from the vault; signs only for this command",
+            clean(&k.name),
+            k.fingerprint
+        )),
+        (None, true) => lines.push(format!(
+            "{prefix}key: local ssh-agent (not from the vault); sesa does not approve the key use"
+        )),
+        (None, false) => {}
+    }
+    if let Some(p) = &e.password {
+        let how = match e.delivery {
+            Some(PasswordDelivery::Sshpass) => {
+                "handed to the client (sshpass), which passes it to ssh"
+            }
+            _ => "handed to ssh only (askpass)",
+        };
+        lines.push(format!(
+            "{prefix}password: {} from the vault; {how}, only for this command",
+            clean(&p.name)
+        ));
+    }
+    lines
 }
 
 fn clean(s: &str) -> String {
@@ -606,6 +889,9 @@ impl Inner {
             wait,
             local_agent: caller_agent,
             delivery,
+            route,
+            via_proxy_command,
+            forward_agent,
         } = a;
         if conn.caller.remote || conn.caller.relay.is_some() {
             return err(
@@ -624,8 +910,119 @@ impl Inner {
             return bad("the announced host name contains control or invisible characters");
         }
         let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        // Agent forwarding (F1): `ssh` and `ssh-su` only, a plain destination name, and the
+        // optional allowlist `[ssh_exec] forward_agent_hosts`; refused before anything is announced
+        if forward_agent {
+            if !matches!(
+                login::Verb::of(&command),
+                Some(login::Verb::Ssh | login::Verb::SshSu)
+            ) {
+                return bad("forward_agent is only available for ssh_exec and ssh_su_exec");
+            }
+            let Some(h) = hostname.as_deref().filter(|h| {
+                !h.is_empty()
+                    && h.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+            }) else {
+                return bad(
+                    "forward_agent needs a destination with a plain resolved host name (letters, digits, `.`, `_`, `-`)",
+                );
+            };
+            let allow = self.cfg().ssh_exec.forward_agent_hosts.clone();
+            let h = h.to_ascii_lowercase();
+            if !allow.is_empty()
+                && !allow
+                    .iter()
+                    .any(|g| sesa_core::model::glob_match(&g.to_ascii_lowercase(), &h))
+            {
+                return err(
+                    ErrorCode::Forbidden,
+                    format!(
+                        "agent forwarding to {h} is not allowed by `[ssh_exec] forward_agent_hosts`; run the command without forward_agent, or ask the user to extend the list"
+                    ),
+                );
+            }
+        }
         let explicit = key.as_deref().map(str::trim).filter(|k| !k.is_empty());
         let local_ok = self.cfg().ssh_exec.local_agent && caller_agent;
+
+        // ---- the route (J1): the login and the host key of every jump host, before the
+        // destination's own
+        let id = Uuid::new_v4();
+        let dir = self
+            .daemon_socket
+            .parent()
+            .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+        let mut guard = Cleanup::default();
+        let mut hop_decs: Vec<HopDec> = Vec::new();
+        if let Some(n) = name
+            && let Some(ann) = login::parse_announced(&command, n)
+        {
+            if ann.jump.len() != route.len()
+                || ann.jump.iter().zip(&route).any(|(t, r)| *t != r.name)
+            {
+                return bad(
+                    "the announced route does not match the resolved jump hosts: update sesa on the client side",
+                );
+            }
+            // the inventory remembers a route for the destination: the client announces again
+            if route.is_empty()
+                && !via_proxy_command
+                && let Some(h) = hostname.as_deref()
+                && let Ok(all) = self.hosts_load().await
+                && let Some(rec) = Inner::find_dest(&all, h, port.unwrap_or(22))
+                && let Some(tokens) = rec.via.as_deref().and_then(login::parse_jump)
+            {
+                return route_hint_response(tokens);
+            }
+            for (i, rh) in route.iter().enumerate() {
+                match self
+                    .route_hop(
+                        conn,
+                        agent_id,
+                        &command,
+                        RouteCtx {
+                            dir: &dir,
+                            route: &route,
+                            index: i,
+                            delivery,
+                            local_ok,
+                            wait,
+                        },
+                        &mut guard,
+                    )
+                    .await
+                {
+                    Ok(HopStep::Ready(d)) => hop_decs.push(*d),
+                    Ok(HopStep::Discover) => {
+                        let (tu, th, tp) =
+                            login::split_hop(&rh.name).unwrap_or((None, rh.name.clone(), None));
+                        let target = DiscoverAt {
+                            token: rh.name.clone(),
+                            label: th,
+                            hostname: rh.hostname.clone(),
+                            port: rh.port,
+                            user: rh.user.clone(),
+                            shown_user: tu,
+                            shown_port: tp.map(|p| p.to_string()),
+                        };
+                        return self
+                            .open_discover(conn, agent_id, id, &dir, hop_decs, target, guard)
+                            .await;
+                    }
+                    Err(r) => return r,
+                }
+            }
+        }
+        let decorated: Vec<String> = hop_decs.iter().map(HopDec::decorated).collect();
+        let behind = (!hop_decs.is_empty()).then(|| crate::hosts::Behind {
+            agent: agent_id,
+            via: hop_decs
+                .iter()
+                .map(|d| d.token.clone())
+                .collect::<Vec<_>>()
+                .join(","),
+        });
 
         // ---- the login: explicit key, or the daemon's choice (names the host: X3 clients)
         let mut login_hint: Option<String> = None;
@@ -660,12 +1057,14 @@ impl Inner {
                         Ok(p) => p,
                         Err(r) => return r,
                     };
-                    let c = login::build_command_su(
+                    let c = login::build_command_fwd(
                         &ann,
                         Some(&v.fingerprint),
                         None,
                         None,
                         su_pw.as_ref().map(|p| p.item_id),
+                        &decorated,
+                        forward_agent,
                     );
                     (Some(v), None, false, c, ann.user.clone(), su_pw)
                 } else {
@@ -691,55 +1090,12 @@ impl Inner {
                         delivery,
                         local_ok,
                     };
-                    let mut rounds = 0;
-                    let choice = loop {
-                        match self.ssh_exec_choose(agent_id, &dest).await {
-                            Err(r) => return r,
-                            Ok(super::choose::Chosen::Done(c)) => break c,
-                            Ok(super::choose::Chosen::Pick(req)) => {
-                                rounds += 1;
-                                if rounds > 3 {
-                                    return err(
-                                        ErrorCode::Conflict,
-                                        "the login choice did not settle; try again",
-                                    );
-                                }
-                                let id = self
-                                    .ssh_exec_submit_pick(
-                                        agent_id,
-                                        &conn.caller,
-                                        &dest,
-                                        &command,
-                                        req,
-                                    )
-                                    .await;
-                                let Some(id) = id else {
-                                    return err(
-                                        ErrorCode::Unavailable,
-                                        "cannot ask the approver (the agent is no longer registered)",
-                                    );
-                                };
-                                if !wait {
-                                    return Response::AccessPending { request_id: id };
-                                }
-                                let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
-                                    return err(ErrorCode::NotFound, "unknown request");
-                                };
-                                match crate::broker::wait_outcome(rx).await {
-                                    crate::broker::Outcome::Approved { .. } => {}
-                                    crate::broker::Outcome::TimedOut => {
-                                        return Response::AccessDenied {
-                                            reason: "the login choice timed out".into(),
-                                        };
-                                    }
-                                    crate::broker::Outcome::Denied => {
-                                        return Response::AccessDenied {
-                                            reason: "the login choice was denied".into(),
-                                        };
-                                    }
-                                }
-                            }
-                        }
+                    let choice = match self
+                        .choose_login(conn, agent_id, &dest, &command, wait)
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(r) => return r,
                     };
                     let final_user = ann
                         .user
@@ -757,12 +1113,14 @@ impl Inner {
                         Ok(p) => p,
                         Err(r) => return r,
                     };
-                    let c = login::build_command_su(
+                    let c = login::build_command_fwd(
                         &ann,
                         choice.key.as_ref().map(|k| k.fingerprint.as_str()),
                         choice.password.as_ref().map(|p| p.item_id),
                         final_user.as_deref(),
                         su_pw.as_ref().map(|p| p.item_id),
+                        &decorated,
+                        forward_agent,
                     );
                     (
                         choice.key,
@@ -789,11 +1147,6 @@ impl Inner {
             );
         }
         let user = final_user.or(user);
-        let id = Uuid::new_v4();
-        let dir = self
-            .daemon_socket
-            .parent()
-            .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
         // Host inventory (X2): scan the host keys, decide first contact, write the managed
         // known_hosts file. Clients that do not name the host keep the X1 behaviour.
         let mut host = match name {
@@ -805,8 +1158,9 @@ impl Inner {
                     );
                 };
                 let kh = dir.join(format!("kh-{}", &id.simple().to_string()[..12]));
+                guard.add(kh.clone());
                 match self
-                    .hosts_prepare(n, h, port.unwrap_or(22), user.clone(), kh)
+                    .hosts_prepare(n, h, port.unwrap_or(22), user.clone(), kh, behind.as_ref())
                     .await
                 {
                     Ok(c) => Some(c),
@@ -814,55 +1168,73 @@ impl Inner {
                 }
             }
         };
+        // behind a route and unknown: the key is discovered through the route first (J1)
+        if host.as_ref().is_some_and(|h| h.discover)
+            && let Some(n) = name
+            && let Some(h) = hostname.as_deref()
+        {
+            let shown = login::parse_announced(&command, n);
+            let target = DiscoverAt {
+                token: n.to_owned(),
+                label: n.to_owned(),
+                hostname: h.to_owned(),
+                port: port.unwrap_or(22),
+                user: user.clone(),
+                shown_user: shown.as_ref().and_then(|a| a.user.clone()),
+                shown_port: shown.and_then(|a| a.port),
+            };
+            return self
+                .open_discover(conn, agent_id, id, &dir, hop_decs, target, guard)
+                .await;
+        }
         if let (Some(c), Some(h)) = (host.as_mut(), login_hint.take()) {
             c.line = Some(c.line.take().map_or(h.clone(), |l| format!("{l}; {h}")));
         }
-        let mut files: Vec<PathBuf> = Vec::new();
-        fn cleanup(files: &[PathBuf], h: &Option<HostCtx>) {
-            for f in files {
-                let _ = std::fs::remove_file(f);
-            }
-            if let Some(h) = h {
-                let _ = std::fs::remove_file(&h.known_hosts);
-            }
-        }
-        let short = &id.simple().to_string()[..12];
-        let mut socket = None;
-        let mut listener = None;
-        if vault.is_some() {
-            let path = dir.join(format!("x-{short}.sock"));
+        let (socket, listener, askpass_socket, askpass_listener) = match self
+            .exec_sockets(
+                &dir,
+                id,
+                vault.is_some(),
+                password.is_some() && delivery == Some(PasswordDelivery::Askpass),
+                &mut guard,
+            )
+            .await
+        {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        // the forward socket (F1): one more private socket, only for this execution
+        let mut forward_listener = None;
+        let mut forward_path = None;
+        if forward_agent {
+            let path = dir.join(format!("f-{}.sock", &id.simple().to_string()[..12]));
             match crate::transport::bind(&path).await {
                 Ok(l) => {
-                    files.push(path.clone());
-                    socket = Some(path);
-                    listener = Some(l);
+                    guard.add(path.clone());
+                    forward_path = Some(path);
+                    forward_listener = Some(l);
                 }
-                Err(e) => {
-                    cleanup(&files, &host);
-                    return internal(&e);
-                }
-            }
-        }
-        let mut askpass_socket = None;
-        let mut askpass_listener = None;
-        if password.is_some() && delivery == Some(PasswordDelivery::Askpass) {
-            let path = dir.join(format!("a-{short}.sock"));
-            match crate::transport::bind(&path).await {
-                Ok(l) => {
-                    files.push(path.clone());
-                    askpass_socket = Some(path);
-                    askpass_listener = Some(l);
-                }
-                Err(e) => {
-                    cleanup(&files, &host);
-                    return internal(&e);
-                }
+                Err(e) => return internal(&e),
             }
         }
         let (first_contact, facts_wanted, known_hosts) =
             host.as_ref().map_or((false, false, None), |h| {
                 (h.first_contact, h.facts_wanted, Some(h.known_hosts.clone()))
             });
+        // the hops are armed by the approval of this string, like the destination
+        let hops = match self
+            .install_hops(conn, agent_id, id, &command, &dir, hop_decs, &mut guard)
+            .await
+        {
+            Ok(h) => h,
+            Err(r) => return r,
+        };
+        let fwd_route = (forward_path.is_some() && !route.is_empty()).then(|| {
+            let mut names: Vec<String> = route.iter().map(|r| clean(&r.name)).collect();
+            names.push(clean(hostname.as_deref().unwrap_or("?")));
+            names.join(" -> ")
+        });
+        let hostname_for_audit = hostname.clone();
         let entry = Entry {
             agent_id,
             command: command.clone(),
@@ -889,10 +1261,45 @@ impl Inner {
                 password: su_pw.clone(),
                 served: false,
             }),
+            hop_of: None,
+            hop_name: None,
+            discover: None,
+            route_note: via_proxy_command.then(|| {
+                "route: through a ProxyCommand of the ssh configuration, which sesa does not harden or pin (the proxy is not verified by sesa; no password login)".to_owned()
+            }),
+            forward: forward_path.clone().map(|socket| Fwd {
+                socket,
+                task: None,
+                signs: 0,
+                route: fwd_route,
+                dest_verified: false,
+            }),
         };
-        if let Err(r) = self.exec_install(conn, id, entry, listener, askpass_listener) {
-            cleanup(&files, &host);
+        if let Err(r) = self.exec_install(
+            conn,
+            id,
+            entry,
+            listener,
+            askpass_listener,
+            forward_listener,
+        ) {
+            self.ssh.exec().close(&id);
             return r;
+        }
+        guard.disarm();
+        if forward_path.is_some() {
+            let mut ev = self.ev(AuditKind::SshExec);
+            ev.agent_id = Some(agent_id);
+            ev.detail = Some(format!(
+                "event=forward_open hostname={} port={} command={}",
+                hostname_for_audit.as_deref().unwrap_or("-"),
+                port.map_or("-".to_owned(), |p| p.to_string()),
+                command
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect::<String>()
+            ));
+            self.audit.record(ev);
         }
         Response::SshExecAgent {
             id: id.to_string(),
@@ -911,6 +1318,408 @@ impl Inner {
             askpass_socket,
             su_user,
             su_password_item: su_pw.as_ref().map(|p| p.name.clone()),
+            hops,
+            discover: None,
+            route_hint: Vec::new(),
+            forward_socket: forward_path,
+        }
+    }
+
+    /// Decides the login and the host key of one jump host (J1).
+    async fn route_hop(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        agent_id: AgentId,
+        command: &str,
+        c: RouteCtx<'_>,
+        guard: &mut Cleanup,
+    ) -> Result<HopStep, Response> {
+        let rh = &c.route[c.index];
+        let Some((tok_user, tok_host, _)) = login::split_hop(&rh.name) else {
+            return Err(bad("invalid jump host"));
+        };
+        if rh.hostname.chars().any(crate::hosts::is_hidden) {
+            return Err(bad("the resolved jump host name is not valid"));
+        }
+        let ann = login::Announced {
+            verb: login::Verb::Ssh,
+            port: None,
+            user: tok_user,
+            host: tok_host.clone(),
+            rest: "-W".to_owned(),
+            su_user: None,
+            jump: Vec::new(),
+        };
+        let record = self
+            .hosts_load()
+            .await
+            .ok()
+            .and_then(|all| Inner::find_dest(&all, &rh.hostname, rh.port).cloned());
+        let dest = super::choose::Dest {
+            names: login::dest_names(&rh.hostname, rh.port),
+            announced: &ann,
+            hostname: &rh.hostname,
+            port: rh.port,
+            user: ann.user.clone().or_else(|| rh.user.clone()),
+            record,
+            // a hop's password goes through askpass only: `sshpass` would put it into the
+            // inner ssh's command line
+            delivery: c.delivery.filter(|d| *d == PasswordDelivery::Askpass),
+            local_ok: c.local_ok,
+        };
+        let choice = self
+            .choose_login(conn, agent_id, &dest, command, c.wait)
+            .await?;
+        let final_user = ann
+            .user
+            .clone()
+            .or_else(|| choice.password.as_ref().and_then(|p| p.username.clone()))
+            .or_else(|| rh.user.clone());
+        if let Some(u) = final_user.as_deref()
+            && !login::valid_user(u)
+        {
+            return Err(bad(
+                "the user name of the login item of a jump host is not usable for ssh; fix the item or name the user in the jump host (`user@host`)",
+            ));
+        }
+        let hid = Uuid::new_v4();
+        let kh = c
+            .dir
+            .join(format!("kh-{}", &hid.simple().to_string()[..12]));
+        guard.add(kh.clone());
+        let behind = (c.index > 0).then(|| crate::hosts::Behind {
+            agent: agent_id,
+            via: c.route[..c.index]
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>()
+                .join(","),
+        });
+        let mut host = self
+            .hosts_prepare(
+                &tok_host,
+                &rh.hostname,
+                rh.port,
+                final_user.clone(),
+                kh,
+                behind.as_ref(),
+            )
+            .await?;
+        if host.discover {
+            return Ok(HopStep::Discover);
+        }
+        // the facts probe is for the destination
+        host.facts_wanted = false;
+        if let Some(h) = choice.hint.clone() {
+            host.line = Some(host.line.take().map_or(h.clone(), |l| format!("{l}; {h}")));
+        }
+        Ok(HopStep::Ready(Box::new(HopDec {
+            id: hid,
+            token: rh.name.clone(),
+            hostname: rh.hostname.clone(),
+            port: rh.port,
+            user: final_user,
+            key: choice.key,
+            password: choice.password,
+            local_agent: choice.local_agent,
+            host,
+        })))
+    }
+
+    /// The sockets of one execution: the one-shot ssh-agent of its vault key and the askpass
+    /// socket of its password login. Every path is registered with `guard`.
+    #[allow(clippy::type_complexity)]
+    async fn exec_sockets(
+        &self,
+        dir: &std::path::Path,
+        id: Uuid,
+        key: bool,
+        askpass: bool,
+        guard: &mut Cleanup,
+    ) -> Result<
+        (
+            Option<PathBuf>,
+            Option<UnixListener>,
+            Option<PathBuf>,
+            Option<UnixListener>,
+        ),
+        Response,
+    > {
+        let short = &id.simple().to_string()[..12];
+        let mut out = (None, None, None, None);
+        if key {
+            let path = dir.join(format!("x-{short}.sock"));
+            match crate::transport::bind(&path).await {
+                Ok(l) => {
+                    guard.add(path.clone());
+                    out.0 = Some(path);
+                    out.1 = Some(l);
+                }
+                Err(e) => return Err(internal(&e)),
+            }
+        }
+        if askpass {
+            let path = dir.join(format!("a-{short}.sock"));
+            match crate::transport::bind(&path).await {
+                Ok(l) => {
+                    guard.add(path.clone());
+                    out.2 = Some(path);
+                    out.3 = Some(l);
+                }
+                Err(e) => return Err(internal(&e)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Registers the entries of the jump hosts (J1): each with its own sockets, login and
+    /// known_hosts file, sharing the approved string of the execution `parent`.
+    #[allow(clippy::too_many_arguments)]
+    async fn install_hops(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        agent_id: AgentId,
+        parent: Uuid,
+        command: &str,
+        dir: &std::path::Path,
+        decs: Vec<HopDec>,
+        guard: &mut Cleanup,
+    ) -> Result<Vec<sesa_ipc::proto::SshExecHop>, Response> {
+        let mut out = Vec::new();
+        for (i, d) in decs.into_iter().enumerate() {
+            let askpass = d.password.is_some();
+            let (socket, listener, askpass_socket, askpass_listener) = match self
+                .exec_sockets(dir, d.id, d.key.is_some(), askpass, guard)
+                .await
+            {
+                Ok(x) => x,
+                Err(r) => {
+                    self.ssh.exec().close(&parent);
+                    return Err(r);
+                }
+            };
+            let entry = Entry {
+                agent_id,
+                command: command.to_owned(),
+                hostname: Some(d.hostname.clone()),
+                port: Some(d.port),
+                user: d.user.clone(),
+                key: d.key.clone(),
+                client_pid: conn.caller.pid,
+                approved_at: None,
+                signs: 0,
+                socket: socket.clone(),
+                task: None,
+                host: Some(d.host.clone()),
+                probe: false,
+                local_agent: d.local_agent,
+                password: d.password.clone(),
+                delivery: askpass.then_some(PasswordDelivery::Askpass),
+                askpass_socket: askpass_socket.clone(),
+                askpass_task: None,
+                pw_served: 0,
+                otp_served: 0,
+                su: None,
+                hop_of: Some((parent, i)),
+                hop_name: Some(d.token.clone()),
+                discover: None,
+                route_note: None,
+                forward: None,
+            };
+            if let Err(r) = self.exec_install(conn, d.id, entry, listener, askpass_listener, None) {
+                self.ssh.exec().close(&parent);
+                return Err(r);
+            }
+            out.push(sesa_ipc::proto::SshExecHop {
+                id: d.id.to_string(),
+                name: d.token.clone(),
+                hostname: d.hostname.clone(),
+                port: d.port,
+                user: d.user.clone(),
+                socket,
+                fingerprint: d.key.as_ref().map(|k| k.fingerprint.clone()),
+                key_name: d.key.as_ref().map(|k| k.name.clone()),
+                public_key: d.key.as_ref().map(|k| k.public_key.clone()),
+                known_hosts: Some(d.host.known_hosts.clone()),
+                first_contact: d.host.first_contact,
+                local_agent: d.local_agent,
+                password_item: d.password.as_ref().map(|p| p.name.clone()),
+                askpass_socket,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The host key of `at` is unknown and cannot be scanned from here: the client connects to
+    /// it through the hops before it (all known) as far as the key exchange (J1). This
+    /// registers that run as an execution of its own, approved as
+    /// `ssh -J <hops before> <host> # sesa: learn the host key only ...`.
+    #[allow(clippy::too_many_arguments)]
+    async fn open_discover(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        agent_id: AgentId,
+        id: Uuid,
+        dir: &std::path::Path,
+        hop_decs: Vec<HopDec>,
+        at: DiscoverAt,
+        mut guard: Cleanup,
+    ) -> Response {
+        let decorated: Vec<String> = hop_decs.iter().map(HopDec::decorated).collect();
+        let ann = login::Announced {
+            verb: login::Verb::Ssh,
+            port: at.shown_port.clone(),
+            user: at.shown_user.clone(),
+            host: at.label.clone(),
+            rest: sesa_ipc::proto::hosts::DISCOVER_COMMAND.to_owned(),
+            su_user: None,
+            jump: Vec::new(),
+        };
+        let command = login::build_command_route(&ann, None, None, None, None, &decorated);
+        let hops = match self
+            .install_hops(conn, agent_id, id, &command, dir, hop_decs, &mut guard)
+            .await
+        {
+            Ok(h) => h,
+            Err(r) => return r,
+        };
+        let entry = Entry {
+            agent_id,
+            command: command.clone(),
+            hostname: Some(at.hostname.clone()),
+            port: Some(at.port),
+            user: at.user.clone(),
+            key: None,
+            client_pid: conn.caller.pid,
+            approved_at: None,
+            signs: 0,
+            socket: None,
+            task: None,
+            host: None,
+            probe: false,
+            local_agent: false,
+            password: None,
+            delivery: None,
+            askpass_socket: None,
+            askpass_task: None,
+            pw_served: 0,
+            otp_served: 0,
+            su: None,
+            hop_of: None,
+            hop_name: None,
+            discover: Some((at.hostname.clone(), at.port)),
+            route_note: None,
+            forward: None,
+        };
+        if let Err(r) = self.exec_install(conn, id, entry, None, None, None) {
+            self.ssh.exec().close(&id);
+            return r;
+        }
+        guard.disarm();
+        let mut r = empty_agent_response(id.to_string());
+        if let Response::SshExecAgent {
+            command: c,
+            local_agent,
+            hops: h,
+            discover,
+            ..
+        } = &mut r
+        {
+            *c = Some(command);
+            *local_agent = false;
+            *h = hops;
+            *discover = Some(sesa_ipc::proto::SshExecDiscover {
+                name: at.token,
+                hostname: at.hostname,
+                port: at.port,
+            });
+        }
+        r
+    }
+
+    /// The approver's choice of the login of one destination or hop, or a pick request
+    /// (`PendingKind::PickItem`) that the agent repeats its call for.
+    async fn choose_login(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        agent_id: AgentId,
+        dest: &super::choose::Dest<'_>,
+        command: &str,
+        wait: bool,
+    ) -> Result<super::choose::Choice, Response> {
+        let mut rounds = 0;
+        loop {
+            match self.ssh_exec_choose(agent_id, dest).await {
+                Err(r) => return Err(r),
+                Ok(super::choose::Chosen::Done(c)) => return Ok(c),
+                Ok(super::choose::Chosen::Pick(req)) => {
+                    rounds += 1;
+                    if rounds > 3 {
+                        return Err(err(
+                            ErrorCode::Conflict,
+                            "the login choice did not settle; try again",
+                        ));
+                    }
+                    let id = self
+                        .ssh_exec_submit_pick(agent_id, &conn.caller, dest, command, req)
+                        .await;
+                    let Some(id) = id else {
+                        return Err(err(
+                            ErrorCode::Unavailable,
+                            "cannot ask the approver (the agent is no longer registered)",
+                        ));
+                    };
+                    if !wait {
+                        return Err(Response::AccessPending { request_id: id });
+                    }
+                    let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
+                        return Err(err(ErrorCode::NotFound, "unknown request"));
+                    };
+                    match crate::broker::wait_outcome(rx).await {
+                        crate::broker::Outcome::Approved { .. } => {}
+                        crate::broker::Outcome::TimedOut => {
+                            return Err(Response::AccessDenied {
+                                reason: "the login choice timed out".into(),
+                            });
+                        }
+                        crate::broker::Outcome::Denied => {
+                            return Err(Response::AccessDenied {
+                                reason: "the login choice was denied".into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `SshExecLearn`: the host keys an approved discovery run saw (J1).
+    pub(crate) fn ssh_exec_learn(&self, agent_id: AgentId, id: &str, keys: &[String]) -> Response {
+        let Ok(id) = id.parse::<Uuid>() else {
+            return bad("invalid id");
+        };
+        let target = {
+            let st = self.ssh.exec();
+            match st.entries.get(&id) {
+                Some(e) if e.agent_id == agent_id && e.approved_at.is_some() => e.discover.clone(),
+                _ => None,
+            }
+        };
+        let Some((hostname, port)) = target else {
+            return err(
+                ErrorCode::Forbidden,
+                "no approved host key discovery with this id",
+            );
+        };
+        let parsed = crate::hosts::scan::parse_keyscan(
+            &keys.iter().take(16).cloned().collect::<Vec<_>>().join("\n"),
+        );
+        if parsed.is_empty() {
+            return bad("no usable host key in the reported lines");
+        }
+        match self.hosts.learn(agent_id, &hostname, port, parsed) {
+            Ok(()) => Response::Ok,
+            Err(why) => err(ErrorCode::Conflict, why),
         }
     }
 
@@ -977,15 +1786,17 @@ impl Inner {
         entry: Entry,
         listener: Option<UnixListener>,
         askpass: Option<UnixListener>,
+        forward: Option<UnixListener>,
     ) -> Result<(), Response> {
         {
             let mut st = self.ssh.exec();
-            if st
-                .entries
-                .values()
-                .filter(|e| e.agent_id == entry.agent_id)
-                .count()
-                >= MAX_OPEN_PER_AGENT
+            if entry.hop_of.is_none()
+                && st
+                    .entries
+                    .values()
+                    .filter(|e| e.agent_id == entry.agent_id && e.hop_of.is_none())
+                    .count()
+                    >= MAX_OPEN_PER_AGENT
             {
                 return Err(err(
                     ErrorCode::RateLimited,
@@ -1006,6 +1817,18 @@ impl Inner {
                 e.askpass_task = Some(task);
             }
         }
+        if let Some(l) = forward {
+            let task = tokio::spawn(forward_serve(self.clone(), l, id));
+            if let Some(fw) = self
+                .ssh
+                .exec()
+                .entries
+                .get_mut(&id)
+                .and_then(|e| e.forward.as_mut())
+            {
+                fw.task = Some(task);
+            }
+        }
         // The execution ends with the connection that announced it, or after its lifetime.
         let me = self.clone();
         let out = conn.out.clone();
@@ -1014,7 +1837,7 @@ impl Inner {
                 () = out.closed() => {}
                 () = tokio::time::sleep(LIFETIME) => {}
             }
-            me.ssh.exec().close(&id);
+            me.ssh_exec_close_audited(&id);
         });
         Ok(())
     }
@@ -1054,7 +1877,14 @@ impl Inner {
             .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
         let kh = dir.join(format!("kh-{}", &id.simple().to_string()[..12]));
         let mut ctx = match self
-            .hosts_prepare(&rec.name, &rec.hostname, rec.port, rec.user.clone(), kh)
+            .hosts_prepare(
+                &rec.name,
+                &rec.hostname,
+                rec.port,
+                rec.user.clone(),
+                kh,
+                None,
+            )
             .await
         {
             Ok(c) => c,
@@ -1098,8 +1928,13 @@ impl Inner {
             pw_served: 0,
             otp_served: 0,
             su: None,
+            hop_of: None,
+            hop_name: None,
+            discover: None,
+            route_note: None,
+            forward: None,
         };
-        if let Err(r) = self.exec_install(conn, id, entry, listener, None) {
+        if let Err(r) = self.exec_install(conn, id, entry, listener, None, None) {
             if let Some(s) = &socket {
                 let _ = std::fs::remove_file(s);
             }
@@ -1128,6 +1963,10 @@ impl Inner {
             askpass_socket: None,
             su_user: None,
             su_password_item: None,
+            hops: Vec::new(),
+            discover: None,
+            route_hint: Vec::new(),
+            forward_socket: None,
         }
     }
 
@@ -1181,7 +2020,9 @@ impl Inner {
     /// observed, before the client runs ssh).
     pub(crate) async fn ssh_exec_created(&self, c: Option<Creation>) {
         if let Some(c) = c {
-            self.hosts_add_approved(&c.ctx, c.agent, c.key).await;
+            for (ctx, key) in c.items {
+                self.hosts_add_approved(&ctx, c.agent, key).await;
+            }
         }
     }
 
@@ -1239,11 +2080,31 @@ impl Inner {
         let Ok(id) = id.parse::<Uuid>() else {
             return bad("invalid id");
         };
-        let mut st = self.ssh.exec();
-        if st.entries.get(&id).is_some_and(|e| e.agent_id == agent_id) {
-            st.close(&id);
+        let own = self
+            .ssh
+            .exec()
+            .entries
+            .get(&id)
+            .is_some_and(|e| e.agent_id == agent_id);
+        if own {
+            self.ssh_exec_close_audited(&id);
         }
         Response::Ok
+    }
+
+    /// Closes an execution and records the end of its forward socket (F1) in the audit trail.
+    fn ssh_exec_close_audited(&self, id: &Uuid) {
+        let closed = self.ssh.exec().close(id);
+        if let Some(c) = closed {
+            let mut ev = self.ev(AuditKind::SshExec);
+            ev.agent_id = Some(c.agent);
+            ev.detail = Some(format!(
+                "event=forward_close hostname={} signatures={}",
+                c.hostname.as_deref().unwrap_or("-"),
+                c.signs
+            ));
+            self.audit.record(ev);
+        }
     }
 
     /// Audit record of the end of an `ssh_exec` run.
@@ -1358,6 +2219,25 @@ impl Inner {
             && let Some((_, _, _, _, _, Some((h, upd)), _)) = verified
         {
             self.hosts_touch(&h, agent_id, upd).await;
+            // the jump hosts of the route were reached too (J1)
+            let hops: Vec<(crate::hosts::HostCtx, LoginUpdate)> = id
+                .and_then(|i| i.parse::<Uuid>().ok())
+                .map(|pid| {
+                    let st = self.ssh.exec();
+                    st.entries
+                        .values()
+                        .filter(|e| {
+                            e.agent_id == agent_id
+                                && e.approved_at.is_some()
+                                && e.hop_of.is_some_and(|(p, _)| p == pid)
+                        })
+                        .filter_map(|e| e.host.clone().map(|h| (h, e.login_update())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (h, upd) in hops {
+                self.hosts_touch(&h, agent_id, upd).await;
+            }
         }
         Response::Ok
     }
@@ -1408,6 +2288,115 @@ struct Bind {
     session_id: Vec<u8>,
     host_key: Vec<u8>,
     host_key_fp: String,
+}
+
+/// Serves the forward socket of the execution `id` (F1).
+async fn forward_serve(inner: Arc<Inner>, listener: UnixListener, id: Uuid) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => match PeerCred::from_socket(&stream) {
+                Ok(peer) => {
+                    tokio::spawn(forward_connection(inner.clone(), stream, peer, id));
+                }
+                Err(e) => tracing::warn!("forward socket: peer identification failed: {e}"),
+            },
+            Err(e) => {
+                tracing::warn!("forward socket: accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Directories a forwarding `ssh` (or the `sshpass` in front of it) must run from.
+const FWD_TRUSTED_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
+
+/// `exe` is a program called `name` in a root-owned, not group/other-writable directory of
+/// `dirs` and is itself root-owned and not group/other-writable (the rule of the client's
+/// `trusted_program`).
+fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[&str]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let safe = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
+    if exe.file_name().and_then(|n| n.to_str()) != Some(name) {
+        return false;
+    }
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    dirs.iter().any(|d| std::path::Path::new(d) == dir)
+        && std::fs::metadata(dir).is_ok_and(|m| safe(&m))
+        && std::fs::metadata(exe).is_ok_and(|m| m.is_file() && safe(&m))
+}
+
+/// Who may connect to the forward socket: the destination's `ssh`, a DIRECT child of the
+/// announcing client (or of the `sshpass` the client runs for an `ssh-su` login) whose
+/// executable is a trusted `ssh`. A descendant further down (a shell or script the agent's
+/// command started) is refused. `chain[0]` is the peer.
+fn forward_peer_ok(chain: &[sesa_ipc::peer::ProcessInfo], client_pid: u32, dirs: &[&str]) -> bool {
+    let ssh_ok = |p: &sesa_ipc::peer::ProcessInfo| {
+        p.exe
+            .as_deref()
+            .is_some_and(|e| trusted_exe(e, "ssh", dirs))
+    };
+    let Some(peer) = chain.first() else {
+        return false;
+    };
+    // debug builds only: the tests connect from the announcing process itself
+    #[cfg(debug_assertions)]
+    if peer.pid == client_pid {
+        return true;
+    }
+    if !ssh_ok(peer) {
+        return false;
+    }
+    if peer.ppid == client_pid {
+        return true;
+    }
+    chain.get(1).is_some_and(|w| {
+        w.pid == peer.ppid
+            && w.ppid == client_pid
+            && w.exe
+                .as_deref()
+                .is_some_and(|e| trusted_exe(e, "sshpass", dirs))
+    })
+}
+
+/// One connection to the forward socket. ssh opens it for every forwarded channel, so the peer
+/// is the destination's ssh process: only a trusted `ssh` that is a direct child of the
+/// announcing client may connect ([`forward_peer_ok`]). What the remote host asks is served by
+/// the agent protocol of [`super`], with the identity of the execution's agent.
+async fn forward_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred, id: Uuid) {
+    if !crate::hardening::uid_allowed(peer.uid, inner.own_uid) {
+        inner.reject_other_uid(&peer, "forward socket");
+        return;
+    }
+    let (caller, chain) = crate::transport::caller_with_chain(&inner, &peer).await;
+    let ctx = {
+        let st = inner.ssh.exec();
+        st.entries.get(&id).and_then(|e| {
+            let fw = e.forward.as_ref()?;
+            Some((
+                e.client_pid,
+                super::FwdCtx {
+                    exec: id,
+                    agent: e.agent_id,
+                    via: e.hostname.clone().unwrap_or_default(),
+                    via_verified: fw.dest_verified,
+                    route: fw.route.clone(),
+                },
+            ))
+        })
+    };
+    let Some((client_pid, fwd)) = ctx else {
+        return;
+    };
+    if !forward_peer_ok(&chain, client_pid, FWD_TRUSTED_DIRS) {
+        tracing::warn!(
+            "forward socket: connection refused (not a trusted ssh started by the announcing client)"
+        );
+        return;
+    }
+    super::run_connection(&inner, &mut stream, caller, chain, Some(fwd)).await;
 }
 
 async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred, id: Uuid) {
@@ -1566,6 +2555,17 @@ async fn sign(
         if !known {
             inner.ssh_exec_audit(&id, "host_key_unknown", host_key_fp.as_deref());
             return Err("the host key is not known for the destination");
+        }
+        // The destination of a route is reached through its jump hosts, but the bind is the
+        // one of this login: its key was checked against the destination's inventory keys.
+        if let Some(fw) = inner
+            .ssh
+            .exec()
+            .entries
+            .get_mut(&id)
+            .and_then(|e| e.forward.as_mut())
+        {
+            fw.dest_verified = true;
         }
     }
     if key.backend.status().await != BackendStatus::Unlocked {
@@ -1924,4 +2924,96 @@ async fn askpass_connection(inner: Arc<Inner>, mut stream: UnixStream, peer: Pee
     };
     let _ = stream.write_all(&reply).await;
     let _ = stream.shutdown().await;
+}
+
+#[cfg(test)]
+mod forward_peer_tests {
+    use super::*;
+    use sesa_ipc::peer::ProcessInfo;
+    use std::path::PathBuf;
+
+    fn proc(pid: u32, ppid: u32, exe: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            ppid,
+            uid: 1000,
+            exe: Some(PathBuf::from(exe)),
+            cmdline: Vec::new(),
+            cwd: None,
+            start_time_ticks: 1,
+        }
+    }
+
+    const CLIENT: u32 = 4000;
+
+    #[test]
+    fn only_a_trusted_exe_by_name_and_directory_counts() {
+        let dirs = FWD_TRUSTED_DIRS;
+        assert!(trusted_exe(
+            std::path::Path::new("/usr/bin/env"),
+            "env",
+            dirs
+        ));
+        // wrong name, wrong directory
+        assert!(!trusted_exe(
+            std::path::Path::new("/usr/bin/env"),
+            "ssh",
+            dirs
+        ));
+        assert!(!trusted_exe(std::path::Path::new("/tmp/ssh"), "ssh", dirs));
+        assert!(!trusted_exe(
+            std::path::Path::new("/usr/bin/nonexistent-x"),
+            "nonexistent-x",
+            dirs
+        ));
+        // a directory of the user is no trusted directory, even with the right name
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("ssh");
+        std::fs::write(&f, "#!/bin/sh\n").unwrap();
+        assert!(!trusted_exe(&f, "ssh", dirs));
+    }
+
+    #[test]
+    fn the_forward_socket_takes_only_a_direct_child_that_is_a_trusted_ssh() {
+        if !std::path::Path::new("/usr/bin/ssh").exists() {
+            return;
+        }
+        let dirs = FWD_TRUSTED_DIRS;
+        // ssh directly below the client
+        let ssh = proc(4100, CLIENT, "/usr/bin/ssh");
+        assert!(forward_peer_ok(
+            &[ssh.clone(), proc(CLIENT, 1, "/usr/bin/sesa")],
+            CLIENT,
+            dirs
+        ));
+        // a script (any process) that is a descendant but not the direct child: refused
+        let sh = proc(4200, CLIENT, "/usr/bin/bash");
+        let deep = proc(4300, 4200, "/usr/bin/ssh");
+        assert!(!forward_peer_ok(
+            &[deep, sh.clone(), proc(CLIENT, 1, "/usr/bin/sesa")],
+            CLIENT,
+            dirs
+        ));
+        // a direct child that is not ssh
+        let other = proc(4400, CLIENT, "/usr/bin/python3");
+        assert!(!forward_peer_ok(&[other], CLIENT, dirs));
+        // an `ssh` in a directory of the user
+        let own = proc(4500, CLIENT, "/home/user/bin/ssh");
+        assert!(!forward_peer_ok(&[own], CLIENT, dirs));
+        // a process outside the client's tree
+        let foreign = proc(4600, 1, "/usr/bin/ssh");
+        assert!(!forward_peer_ok(&[foreign], CLIENT, dirs));
+        // ssh-su: the ssh below the client's sshpass is accepted, below another program not
+        let via_pass = [
+            proc(4700, 4650, "/usr/bin/ssh"),
+            proc(4650, CLIENT, "/usr/bin/sshpass"),
+        ];
+        assert!(forward_peer_ok(&via_pass, CLIENT, dirs));
+        let via_other = [
+            proc(4700, 4650, "/usr/bin/ssh"),
+            proc(4650, CLIENT, "/usr/bin/bash"),
+        ];
+        assert!(!forward_peer_ok(&via_other, CLIENT, dirs));
+        assert!(!forward_peer_ok(&[], CLIENT, dirs));
+    }
 }

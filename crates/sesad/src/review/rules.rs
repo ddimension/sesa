@@ -276,6 +276,17 @@ fn command_findings(command: &str, input: &ReviewInput<'_>) -> Vec<ReviewFinding
     if let Some(remote) = remote_part(command) {
         out.extend(remote_findings(&remote, input));
     }
+    // ADR 0038 (F1): agent forwarding hands the remote host a socket to sesa's agent
+    if sesa_core::model::ssh_command_forwards_agent(command) {
+        out.push(finding(
+            ReviewSeverity::Warn,
+            "agent_forwarding",
+            "The command forwards sesa's agent to the remote host: processes there (root included) \
+             can ask for signatures with the in-scope vault keys while the connection is open. \
+             Each signature is approved separately; check that the remote command needs to ssh or \
+             git onward.",
+        ));
+    }
     // ADR 0038 (S1): `ssh-su` runs the command as another user through su
     if let Some(su) = su_user_of(command) {
         let root = su == "root";
@@ -338,12 +349,16 @@ fn su_user_of(command: &str) -> Option<String> {
     (!user.is_empty()).then(|| user.to_owned())
 }
 
-/// The part after the verb and the login markers (`-i`, `--password`, `-p`).
+/// The part after the verb and the login markers (`-A`, `-i`, `--password`, `-J`, `-p`).
 fn ssh_body(command: &str, verb: crate::sshagent::login::Verb) -> Option<&str> {
     let mut body = command.strip_prefix(verb.word())?.trim_start();
     loop {
         let mut matched = false;
-        for opt in ["-i ", "--password ", "-p "] {
+        if let Some(r) = body.strip_prefix("-A ") {
+            body = r.trim_start();
+            continue;
+        }
+        for opt in ["-i ", "--password ", "-J ", "-p "] {
             if let Some(r) = body.strip_prefix(opt) {
                 body = r.split_once(' ').map_or("", |(_, rest)| rest).trim_start();
                 matched = true;
@@ -1345,6 +1360,34 @@ mod tests {
                 rcodes(&marked)
             );
         }
+    }
+
+    #[test]
+    fn agent_forwarding_is_a_warning_and_the_marker_is_skipped() {
+        let has = |c: &str| {
+            remote(c, &[])
+                .into_iter()
+                .find(|x| x.1 == "agent_forwarding")
+                .map(|x| x.0)
+        };
+        assert_eq!(has("ssh -A web1 git pull"), Some(ReviewSeverity::Warn));
+        assert_eq!(
+            has("ssh -A -i SHA256:abc -J b -p 22 u@web1 git pull"),
+            Some(ReviewSeverity::Warn)
+        );
+        assert_eq!(
+            has("ssh-su -A web1 --su root git pull"),
+            Some(ReviewSeverity::Warn)
+        );
+        assert_eq!(has("ssh web1 git pull"), None);
+        // a `-A` in the remote command is no marker
+        assert_eq!(has("ssh web1 ssh -A db1 id"), None);
+        // the marker does not hide the remote command from the other rules
+        assert!(
+            rcodes("ssh -A -i SHA256:abc web1 rm -rf /")
+                .iter()
+                .any(|x| x == "remote_destructive")
+        );
     }
 
     #[test]

@@ -965,6 +965,10 @@ pub(crate) fn apply_spawn_env(cmd: &mut tokio::process::Command, spec: &ExecSpec
         if let Some(pw) = &plan.sshpass {
             cmd.env("SSHPASS", pw.expose());
         }
+        // a ProxyCommand of sesa's route runs with this shell, not the caller's `$SHELL`
+        if let Some((k, v)) = crate::ssh_exec::route_shell_env(&plan.prefix) {
+            cmd.env(k, v);
+        }
     }
     if spec.env_clear_tokens {
         cmd.env_remove(ENV_TOKEN)
@@ -1427,6 +1431,13 @@ async fn execute_pty(
             .map(|(n, p)| (n, p.to_string_lossy().into_owned())),
     );
     env.push((ENV_RUN_DEPTH.to_owned(), "1".to_owned()));
+    if let Some((k, v)) = spec
+        .ssh
+        .as_ref()
+        .and_then(|p| crate::ssh_exec::route_shell_env(&p.prefix))
+    {
+        env.push((k.to_owned(), v.to_owned()));
+    }
     let env_remove = if spec.env_clear_tokens {
         let mut v = vec![
             ENV_TOKEN.to_owned(),

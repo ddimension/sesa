@@ -72,6 +72,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_exec.local_agent",
     "ssh_exec.refuse_in_run",
     "ssh_exec.inventory_account",
+    "ssh_exec.forward_agent_hosts",
     "vault_api.enabled",
     "vault_api.socket",
     "vault_api.tcp",
@@ -994,6 +995,17 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         show_opt,
     );
 
+    // the forward_agent allowlist: empty means every host, so emptying it or adding a glob the
+    // accepted list lacks is weaker
+    hold(
+        out,
+        "ssh_exec.forward_agent_hosts",
+        &a.ssh_exec.forward_agent_hosts,
+        &mut c.ssh_exec.forward_agent_hosts,
+        |a, r| !a.is_empty() && (r.is_empty() || cmp_gains(a, r)),
+        |v| show_list(v),
+    );
+
     // vault api: enabling it, adding a TCP listener or a longer token lifetime is weaker
     let va = &mut c.vault_api;
     hold(
@@ -1847,6 +1859,29 @@ mod tests {
         let a = acc("");
         let (e, w) = guard(&a, &cfg("[ssh_exec]\nlocal_agent = false\n"));
         assert!(w.is_empty() && !e.ssh_exec.local_agent);
+        // the forward_agent allowlist (empty = every host): widening or emptying it is held
+        let a = acc("[ssh_exec]\nforward_agent_hosts = [\"web*\"]\n");
+        let (e, w) = guard(
+            &a,
+            &cfg("[ssh_exec]\nforward_agent_hosts = [\"web*\", \"db1\"]\n"),
+        );
+        assert_eq!(keys(&w), ["ssh_exec.forward_agent_hosts"]);
+        assert_eq!(e.ssh_exec.forward_agent_hosts, ["web*"]);
+        let (e, w) = guard(&a, &cfg("[ssh_exec]\n"));
+        assert_eq!(keys(&w), ["ssh_exec.forward_agent_hosts"]);
+        assert_eq!(e.ssh_exec.forward_agent_hosts, ["web*"]);
+        // an entry the accepted list lacks is a gain even when it is narrower; removing one is not
+        let (_, w) = guard(&a, &cfg("[ssh_exec]\nforward_agent_hosts = [\"web1\"]\n"));
+        assert_eq!(keys(&w), ["ssh_exec.forward_agent_hosts"]);
+        let two = acc("[ssh_exec]\nforward_agent_hosts = [\"web*\", \"db1\"]\n");
+        let (e, w) = guard(&two, &cfg("[ssh_exec]\nforward_agent_hosts = [\"web*\"]\n"));
+        assert!(w.is_empty());
+        assert_eq!(e.ssh_exec.forward_agent_hosts, ["web*"]);
+        let (_, w) = guard(
+            &acc("[ssh_exec]\n"),
+            &cfg("[ssh_exec]\nforward_agent_hosts = [\"x\"]\n"),
+        );
+        assert!(w.is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { limitLabel, envLine, shQuote, availableLimits, defaultLimit, hostText, signText, sshPattern, sshPatternMatches } from './ssh';
+import { limitLabel, envLine, shQuote, availableLimits, defaultLimit, hostText, signText, sshPattern, sshPatternMatches, signOnceOnly, forwardedViaText } from './ssh';
 
 const full = { host: 'host.example', host_key: 'SHA256:abc', command: 'ssh-sign host.example SHA256:abc' };
 const none = { host: null, host_key: null, command: 'ssh-sign - -' };
@@ -30,6 +30,16 @@ describe('ssh host restriction', () => {
     for (const l of ['any', 'host', 'hostkey'] as const) expect(sshPatternMatches(sshPattern(l, full), full)).toBe(true);
     expect(sshPatternMatches('ssh-sign other *', full)).toBe(false);
   });
+  it('binds a forwarded signature to the forwarding destination (F1)', () => {
+    const fwd = { ...full, forwarded_via: 'build1', command: 'ssh-sign-fwd build1 host.example SHA256:abc' };
+    expect(sshPattern('any', fwd)).toBe('ssh-sign-fwd build1 * *');
+    expect(sshPattern('host', fwd)).toBe('ssh-sign-fwd build1 host.example *');
+    expect(sshPattern('hostkey', fwd)).toBe('ssh-sign-fwd build1 * SHA256:abc');
+    for (const l of ['any', 'host', 'hostkey'] as const) expect(sshPatternMatches(sshPattern(l, fwd), fwd)).toBe(true);
+    // a local pattern never matches a forwarded request and the reverse
+    expect(sshPatternMatches('ssh-sign host.example *', fwd)).toBe(false);
+    expect(sshPatternMatches('ssh-sign-fwd build1 * *', full)).toBe(false);
+  });
   it('describes host and data', () => {
     expect(hostText(full)).toBe('host.example');
     expect(hostText({ host: null, host_key: 'SHA256:abc' })).toBe('unknown name');
@@ -45,5 +55,15 @@ describe('ssh host restriction', () => {
     expect(shQuote('/a b/s')).toBe("'/a b/s'");
     expect(shQuote("/it's")).toBe("'/it'\\''s'");
     expect(envLine('/x/y.sock')).toBe('export SSH_AUTH_SOCK=/x/y.sock');
+  });
+});
+
+describe('forwarded signatures (F1) without an onward host key', () => {
+  it('can only be approved once, and the destination label says whether it is verified', () => {
+    expect(signOnceOnly({ host_key: null, forwarded_via: 'build1' })).toBe(true);
+    expect(signOnceOnly({ host_key: 'SHA256:abc', forwarded_via: 'build1' })).toBe(false);
+    expect(signOnceOnly({ host_key: null })).toBe(false);
+    expect(forwardedViaText({ forwarded_via: 'build1' })).toBe('build1 (reported by the client, not verified)');
+    expect(forwardedViaText({ forwarded_via: 'build1', forwarded_via_verified: true })).toBe('build1');
   });
 });

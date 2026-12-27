@@ -155,11 +155,14 @@ function sshInfo(kind: 'ssh' | 'sshsig' | 'sshfwd' | 'sshremote'): SshSignInfo {
     host: 'db-primary.warehouse.internal.example.invalid',
     host_key: 'SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
     forwarded: kind === 'sshfwd',
+    ...(kind === 'sshfwd' ? { forwarded_via: 'build-host.example.invalid', forwarded_route: 'bastion.example.invalid -> build-host.example.invalid' } : {}),
     ...(kind === 'sshremote' ? { remote: REMOTE_HOST, host_reported: true } : {}),
     data_kind: 'ssh_userauth',
     user: 'deploy',
     process_chain: SSH_CHAIN,
-    command: 'ssh-sign db-primary.warehouse.internal.example.invalid SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
+    command: kind === 'sshfwd'
+      ? 'ssh-sign-fwd build-host.example.invalid db-primary.warehouse.internal.example.invalid SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc'
+      : 'ssh-sign db-primary.warehouse.internal.example.invalid SHA256:q7Jm0nE2Rk5vXc1uTz8LwA3dHb9pYf6sNi4oGe2KxUc',
   };
 }
 

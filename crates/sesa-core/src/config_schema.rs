@@ -907,6 +907,11 @@ const DEFS: &[Def] = &[
         "Account whose personal vault holds the host inventory (folder \"sesa hosts\", one secure note per host).",
     )
     .null("default account"),
+    def(
+        "ssh_exec.forward_agent_hosts",
+        k_strings,
+        "Host globs (resolved destination name) that may receive forward_agent. Empty: every host may; each signature on the forwarded agent is approved separately anyway.",
+    ),
     // vault api
     def(
         "vault_api.enabled",

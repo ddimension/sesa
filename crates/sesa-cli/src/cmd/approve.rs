@@ -426,7 +426,28 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
             clean(r)
         ));
     }
-    if i.forwarded == Some(true) {
+    if let Some(via) = &i.forwarded_via {
+        let who = if i.forwarded_via_verified {
+            clean(via)
+        } else {
+            format!("{} (reported by the client, not verified)", clean(via))
+        };
+        let remember = if i.host_key.is_some() {
+            format!(
+                "a remembered approval stays bound to that host and the onward host key (pattern \"ssh-sign-fwd {} <host> <host key>\")",
+                clean(via)
+            )
+        } else {
+            "without an onward host key this signature can only be approved once".to_owned()
+        };
+        o.push_str(&format!(
+            "Forwarded: YES - via {who}{}: sesa's agent was forwarded there by an ssh_exec with forward_agent; the approval of that command did not cover this signature, and {remember}\n",
+            i.forwarded_route
+                .as_deref()
+                .map(|r| format!(" (route {})", clean(r)))
+                .unwrap_or_default(),
+        ));
+    } else if i.forwarded == Some(true) {
         o.push_str("Forwarded: YES - the agent connection is forwarded (ssh -A)\n");
     }
     let what = match (i.data_kind.as_str(), &i.user, &i.namespace) {

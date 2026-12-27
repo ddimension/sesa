@@ -664,6 +664,8 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         user: a.user.clone(),
         port: a.port,
         key: a.key.clone(),
+        jump: a.jump.clone(),
+        forward_agent: a.forward_agent,
     };
     let res = match &a.su {
         Some(su) => sesa_client::ssh_exec::ssh_su_exec(&c, es, target, su.clone(), remote).await,
@@ -769,6 +771,7 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     target.user.clone_from(&a.user);
     target.port = a.port;
     target.key.clone_from(&a.key);
+    target.jump.clone_from(&a.jump);
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let det = scp_project_root(
         env(sesa_client::project::ENV_PROJECT).map(std::path::PathBuf::from),

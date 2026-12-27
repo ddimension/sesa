@@ -54,19 +54,34 @@ pub fn sign_mapping() -> Mapping {
         .unwrap_or_else(|_| unreachable!("constant mapping"))
 }
 
+fn word_or_dash(s: Option<&str>) -> String {
+    s.map(|s| {
+        s.chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+            .take(255)
+            .collect::<String>()
+    })
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "-".to_owned())
+}
+
 /// Command string a remembered grant's `command_pattern` is matched against.
 pub fn sign_command(host: Option<&str>, host_key: Option<&str>) -> String {
-    let clean = |s: Option<&str>| {
-        s.map(|s| {
-            s.chars()
-                .filter(|c| !c.is_control() && !c.is_whitespace())
-                .take(255)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "-".to_owned())
-    };
-    format!("ssh-sign {} {}", clean(host), clean(host_key))
+    format!("ssh-sign {} {}", word_or_dash(host), word_or_dash(host_key))
+}
+
+/// Command string of a signature request on the forward socket of an `ssh_exec` with
+/// `forward_agent` (ADR 0038, F1): `ssh-sign-fwd <via> <host> <hostkey>`, `via` being the
+/// destination the agent was forwarded to. No pattern or grant for the local `ssh-sign` string
+/// covers it, and no `ssh_exec` grant either.
+pub fn forwarded_sign_command(via: &str, host: Option<&str>, host_key: Option<&str>) -> String {
+    format!(
+        "{} {} {} {}",
+        sesa_core::model::FORWARDED_SIGN_VERB,
+        word_or_dash(Some(via)),
+        word_or_dash(host),
+        word_or_dash(host_key)
+    )
 }
 
 struct Listening {
@@ -133,10 +148,29 @@ struct Bind {
     forwarded: bool,
 }
 
+/// What a connection to the forward socket of an `ssh_exec` execution knows (ADR 0038, F1).
+#[derive(Clone)]
+struct FwdCtx {
+    /// The execution (its entry says whether it is still approved and open).
+    exec: Uuid,
+    /// The agent the execution belongs to: its scope decides the listed keys and it is the
+    /// requesting identity of every signature.
+    agent: AgentId,
+    /// The destination host the agent was forwarded to.
+    via: String,
+    /// `via` is verified: the destination's host key was checked by the one-shot session-bind.
+    /// Otherwise it is the name the client reported.
+    via_verified: bool,
+    /// The route to it as text (`bastion -> web1`), when there is one.
+    route: Option<String>,
+}
+
 struct Conn {
     caller: CallerContext,
     chain: Vec<ProcessInfo>,
     binds: Vec<Bind>,
+    /// `Some`: a connection to a forward socket, not to the user's ssh-agent socket.
+    fwd: Option<FwdCtx>,
 }
 
 impl Conn {
@@ -243,8 +277,21 @@ impl Inner {
         attributed: Option<&Agent>,
         all: bool,
     ) -> (Vec<(Identity, bool)>, Vec<AccountId>) {
+        self.ssh_identities_in(attributed, all, None).await
+    }
+
+    /// [`Self::ssh_identities`] with an `expose` mode that replaces the configured one. The
+    /// forward socket (F1) lists the keys of the agent's search scope whatever `[ssh_agent]
+    /// expose` says: that setting is about the user's own ssh clients, and every signature on
+    /// the forward socket is approved separately anyway.
+    async fn ssh_identities_in(
+        &self,
+        attributed: Option<&Agent>,
+        all: bool,
+        mode_override: Option<SshExpose>,
+    ) -> (Vec<(Identity, bool)>, Vec<AccountId>) {
         let cfg = self.cfg();
-        let mode = cfg.ssh_agent.expose;
+        let mode = mode_override.unwrap_or(cfg.ssh_agent.expose);
         let granted = self.ssh_granted_items();
         let listed: Vec<ItemRefInput> = cfg
             .ssh_agent
@@ -410,7 +457,7 @@ impl Inner {
         ev.caller = Some(caller.summary());
         ev.detail = Some(match info {
             Some(i) => format!(
-                "outcome={outcome} fingerprint={} host={} hostkey={} kind={}{}{}",
+                "outcome={outcome} fingerprint={} host={} hostkey={} kind={}{}{}{}",
                 i.fingerprint,
                 i.host.as_deref().unwrap_or("-"),
                 i.host_key.as_deref().unwrap_or("-"),
@@ -418,6 +465,10 @@ impl Inner {
                 i.namespace
                     .as_deref()
                     .map(|n| format!(" namespace={n}"))
+                    .unwrap_or_default(),
+                i.forwarded_via
+                    .as_deref()
+                    .map(|v| format!(" forwarded=true via={}", word_or_dash(Some(v))))
                     .unwrap_or_default(),
                 i.remote
                     .as_deref()
@@ -444,8 +495,28 @@ impl Inner {
         flags: u32,
     ) -> Result<Vec<u8>, String> {
         let caller = &conn.caller;
-        let registered = self.ssh_registered_agent(caller);
-        let (ids, locked) = self.ssh_identities(registered.as_ref(), false).await;
+        let registered = match &conn.fwd {
+            // the forward socket serves the agent of its execution, whoever the local ssh
+            // process is attributed to
+            Some(f) => {
+                self.ssh.forward_gate(&f.exec)?;
+                Some(
+                    self.store
+                        .agent(f.agent)
+                        .ok()
+                        .flatten()
+                        .ok_or_else(|| "agent no longer registered".to_owned())?,
+                )
+            }
+            None => self.ssh_registered_agent(caller),
+        };
+        let (ids, locked) = self
+            .ssh_identities_in(
+                registered.as_ref(),
+                false,
+                conn.fwd.as_ref().map(|_| SshExpose::AllInScope),
+            )
+            .await;
         let Some((ident, _)) = ids.into_iter().find(|(i, _)| i.info.blob == blob) else {
             self.ssh_notice_locked(&locked, "an ssh client asked for a key");
             self.ssh_audit(None, None, None, caller, None, "unknown_key");
@@ -467,11 +538,17 @@ impl Inner {
             _ => (None, None, None),
         };
         let cfg = self.cfg();
-        let cmd_candidates = conn
-            .chain
-            .first()
-            .map(|p| known_hosts::candidates(&p.cmdline))
-            .unwrap_or_default();
+        // On the forward socket the local ssh process is the one that carries the forwarded
+        // channel: its command line names the forwarding destination, not the host that is
+        // logged into from there.
+        let cmd_candidates = if conn.fwd.is_some() {
+            Vec::new()
+        } else {
+            conn.chain
+                .first()
+                .map(|p| known_hosts::candidates(&p.cmdline))
+                .unwrap_or_default()
+        };
         let mut host = host_key.as_ref().and_then(|hk| {
             let files = if cfg.ssh_agent.known_hosts.is_empty() {
                 known_hosts::default_files()
@@ -492,8 +569,19 @@ impl Inner {
             host = Some(h.clone());
             host_reported = true;
         }
-        let command = sign_command(host.as_deref(), host_key_fp.as_deref());
+        let command = match &conn.fwd {
+            Some(f) => forwarded_sign_command(&f.via, host.as_deref(), host_key_fp.as_deref()),
+            None => sign_command(host.as_deref(), host_key_fp.as_deref()),
+        };
+        let forwarded = if conn.fwd.is_some() {
+            Some(true)
+        } else {
+            forwarded
+        };
         let info = SshSignInfo {
+            forwarded_via: conn.fwd.as_ref().map(|f| f.via.clone()),
+            forwarded_via_verified: conn.fwd.as_ref().is_some_and(|f| f.via_verified),
+            forwarded_route: conn.fwd.as_ref().and_then(|f| f.route.clone()),
             key_name: ident.summary.name.clone(),
             fingerprint: ident.info.fingerprint.clone(),
             key_type: ident.info.key_type.clone(),
@@ -537,7 +625,10 @@ impl Inner {
             agent_id: agent.id,
             item: ident.resolved.clone().into(),
             mapping: sign_mapping(),
-            reason: format!("ssh signature ({})", kind.label()),
+            reason: match &conn.fwd {
+                Some(f) => format!("ssh signature ({}) forwarded via {}", kind.label(), f.via),
+                None => format!("ssh signature ({})", kind.label()),
+            },
             mode: AccessMode::Exec,
             caller: caller.clone(),
             created_at: self.clock.now(),
@@ -819,7 +910,7 @@ async fn connection(inner: Arc<Inner>, mut stream: UnixStream, peer: PeerCred) {
         return;
     }
     let (caller, chain) = crate::transport::caller_with_chain(&inner, &peer).await;
-    run_connection(&inner, &mut stream, caller, chain).await;
+    run_connection(&inner, &mut stream, caller, chain, None).await;
 }
 
 /// Serves one ssh-agent client that a relay forwarded (ADR 0022). `caller` and `chain` are what
@@ -830,7 +921,7 @@ pub(crate) async fn serve_relayed(
     caller: CallerContext,
     chain: Vec<ProcessInfo>,
 ) {
-    run_connection(&inner, &mut stream, caller, chain).await;
+    run_connection(&inner, &mut stream, caller, chain, None).await;
 }
 
 async fn run_connection(
@@ -838,11 +929,13 @@ async fn run_connection(
     stream: &mut UnixStream,
     caller: CallerContext,
     chain: Vec<ProcessInfo>,
+    fwd: Option<FwdCtx>,
 ) {
     let mut conn = Conn {
         caller,
         chain,
         binds: Vec::new(),
+        fwd,
     };
     loop {
         let frame = match wire::read_frame(stream).await {
@@ -867,8 +960,26 @@ async fn handle(inner: &Arc<Inner>, conn: &mut Conn, frame: &[u8]) -> Vec<u8> {
     };
     match msg {
         Message::RequestIdentities => {
-            let registered = inner.ssh_registered_agent(&conn.caller);
-            let (ids, locked) = inner.ssh_identities(registered.as_ref(), false).await;
+            let registered = match &conn.fwd {
+                Some(f) => {
+                    // only while the execution is approved and open
+                    if inner.ssh.forward_armed(&f.exec).is_err() {
+                        return failure;
+                    }
+                    inner.store.agent(f.agent).ok().flatten()
+                }
+                None => inner.ssh_registered_agent(&conn.caller),
+            };
+            if conn.fwd.is_some() && registered.is_none() {
+                return failure;
+            }
+            let (ids, locked) = inner
+                .ssh_identities_in(
+                    registered.as_ref(),
+                    false,
+                    conn.fwd.as_ref().map(|_| SshExpose::AllInScope),
+                )
+                .await;
             inner.ssh_notice_locked(&locked, "an ssh client listed its keys");
             let list: Vec<(Vec<u8>, String)> = ids
                 .iter()

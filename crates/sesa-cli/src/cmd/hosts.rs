@@ -142,6 +142,12 @@ pub fn render(h: &HostInfo) -> String {
             ));
         }
     }
+    if let Some(t) = h.forward_agent_used {
+        o.push_str(&format!(
+            "Agent fwd:    forwarded on the last run at {}\n",
+            ts(t)
+        ));
+    }
     if let Some(f) = &h.facts {
         for (label, v) in [
             ("System", &f.os_pretty_name),
@@ -313,6 +319,7 @@ mod tests {
                 key_type: "ssh-ed25519".into(),
                 fingerprint: "SHA256:abc".into(),
             }],
+            via: None,
             local_agent: true,
             key_item: None,
             key_fingerprint: None,
@@ -325,6 +332,7 @@ mod tests {
                 machine: "desk".into(),
             }),
             last_seen: None,
+            forward_agent_used: None,
             facts: Some(HostFacts {
                 os_pretty_name: Some("Debian GNU/Linux 12".into()),
                 uname: Some("Linux 6.1 x86_64".into()),

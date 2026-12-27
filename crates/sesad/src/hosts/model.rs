@@ -6,6 +6,7 @@
 //! | `inventory_format` | `sesa-host/1` |
 //! | `host` | name as the agent or user gave it (`web1`) |
 //! | `hostname`, `port`, `user` | the destination `ssh -G` resolved |
+//! | `via` | jump hosts the host is reached through (`-J` list, outermost first; ADR 0038, J1) |
 //! | `host_keys` | one line per key: `<type> <base64 blob>` (known_hosts format without host) |
 //! | `host_key_fingerprints` | derived, for humans: `<type> SHA256:...` per line |
 //! | `key_item`, `key_ref`, `key_fingerprint` | the vault key that authenticated (name, reference, SHA256) |
@@ -13,6 +14,7 @@
 //! | `local_agent` | `true` when the caller's own ssh-agent was used |
 //! | `first_seen`, `first_seen_by`, `first_seen_on` | time (RFC 3339), agent name, machine |
 //! | `last_seen`, `last_seen_by`, `last_seen_on` | the same for the last successful use |
+//! | `forward_agent_used` | time (RFC 3339) of the last successful run that forwarded the agent (F1) |
 //! | `facts_uname`, `facts_os_id`, `facts_os_version_id`, `facts_os_pretty_name`, `facts_hostname`, `facts_at` | system facts |
 //! | `facts_error` | why the last facts collection failed |
 //!
@@ -100,11 +102,15 @@ pub struct HostRecord {
     pub port: u16,
     pub user: Option<String>,
     pub keys: Vec<HostKey>,
+    /// The jump hosts the host is reached through (`-J` list, outermost first, J1).
+    pub via: Option<String>,
     pub key: KeyLink,
     /// The login whose password worked (X3).
     pub password: PwLink,
     pub first_seen: Option<HostSeen>,
     pub last_seen: Option<HostSeen>,
+    /// The last successful run with `forward_agent` (F1).
+    pub forward_agent_used: Option<DateTime<Utc>>,
     pub facts: Option<HostFacts>,
     pub facts_error: Option<String>,
     /// Where the item lives.
@@ -157,6 +163,7 @@ impl HostRecord {
                 "user",
                 self.user.as_deref().map(one_line).unwrap_or_default(),
             ),
+            text("via", self.via.as_deref().map(one_line).unwrap_or_default()),
             text(
                 "host_keys",
                 self.keys
@@ -220,6 +227,7 @@ impl HostRecord {
         ];
         seen_fields("first_seen", &self.first_seen, &mut f);
         seen_fields("last_seen", &self.last_seen, &mut f);
+        f.push(text("forward_agent_used", time(&self.forward_agent_used)));
         let facts = self.facts.clone().unwrap_or_default();
         let opt = |v: &Option<String>| v.as_deref().map(one_line).unwrap_or_default();
         f.push(text("facts_uname", opt(&facts.uname)));
@@ -286,6 +294,7 @@ impl HostRecord {
             port: get("port")?.parse().ok().filter(|p| *p != 0)?,
             user: get("user"),
             keys,
+            via: get("via"),
             key: KeyLink {
                 item_name: get("key_item"),
                 item_ref: get("key_ref"),
@@ -298,6 +307,9 @@ impl HostRecord {
             },
             first_seen: seen("first_seen"),
             last_seen: seen("last_seen"),
+            forward_agent_used: get("forward_agent_used")
+                .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
+                .map(|t| t.with_timezone(&Utc)),
             facts: has_facts.then_some(facts),
             facts_error: get("facts_error"),
             account,
@@ -314,6 +326,7 @@ impl HostRecord {
             port: self.port,
             user: self.user.clone(),
             host_keys: self.keys.iter().map(HostKey::info).collect(),
+            via: self.via.clone(),
             local_agent: self.key.local_agent,
             key_item: self.key.item_name.clone(),
             key_fingerprint: self.key.fingerprint.clone(),
@@ -322,6 +335,7 @@ impl HostRecord {
             password_ref: full.then(|| self.password.item_ref.clone()).flatten(),
             first_seen: full.then(|| self.first_seen.clone()).flatten(),
             last_seen: full.then(|| self.last_seen.clone()).flatten(),
+            forward_agent_used: self.forward_agent_used,
             facts: self.facts.clone(),
             facts_error: self.facts_error.clone(),
             account: full.then(|| self.account.to_string()),
@@ -384,6 +398,7 @@ pub(crate) mod tests {
                     b64: B64.encode([2u8; 64]),
                 },
             ],
+            via: None,
             key: KeyLink {
                 item_name: Some("deploy key".into()),
                 item_ref: Some("vw://home/alice/deploy".into()),
@@ -404,6 +419,7 @@ pub(crate) mod tests {
                 agent: "codex".into(),
                 machine: "hub".into(),
             }),
+            forward_agent_used: Some("2026-12-23T09:00:00Z".parse().unwrap()),
             facts: Some(HostFacts {
                 uname: Some("Linux 6.1.0 x86_64".into()),
                 os_id: Some("debian".into()),

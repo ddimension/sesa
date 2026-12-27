@@ -81,6 +81,9 @@ fn ssh_pending() -> PendingApproval {
         existing_grants: vec![],
         renders: vec![],
         ssh: Some(Box::new(SshSignInfo {
+            forwarded_via: None,
+            forwarded_via_verified: false,
+            forwarded_route: None,
             key_name: "deploy key".into(),
             fingerprint: "SHA256:xyz".into(),
             key_type: "ssh-ed25519".into(),
@@ -509,6 +512,18 @@ fn requests() -> Vec<Request> {
             wait: true,
             local_agent: false,
             delivery: Some(PasswordDelivery::Askpass),
+            route: vec![RouteHop {
+                name: "ops@bastion:2200".into(),
+                hostname: "bastion.example.org".into(),
+                port: 2200,
+                user: Some("ops".into()),
+            }],
+            via_proxy_command: false,
+            forward_agent: true,
+        },
+        Request::SshExecLearn {
+            id: "x".into(),
+            keys: vec!["[host]:22 ssh-ed25519 AAAA".into()],
         },
         Request::SshExecPassword {
             id: "x".into(),
@@ -1117,6 +1132,7 @@ fn approver_only_classification() {
                 | "capture_command"
                 | "ssh_exec_agent_open"
                 | "ssh_exec_agent_close"
+                | "ssh_exec_learn"
                 | "ssh_exec_done"
                 | "ssh_exec_password"
                 | "host_facts"

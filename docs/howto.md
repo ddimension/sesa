@@ -287,6 +287,9 @@ sesa run --item uri:https://netbox.example.com --map NETBOX_TOKEN=password -- ./
 
 # remote hosts with a password: give the login item the URI ssh://host.example.com, then
 sesa ssh admin@host.example.com -- uptime            # sesa logs in with the vault password (no sshpass needed)
+sesa ssh --forward-agent build1 -- git -C /srv/app pull   # the remote git needs ssh onward: each signature is approved separately
+# forwarding is allowed for every host; to restrict it set [ssh_exec] forward_agent_hosts = ["build*.example.org"] in config.toml
+sesa ssh --jump bastion --jump ops@hop2 web1 -- uptime   # through jump hosts (up to 3); a ProxyJump of ~/.ssh/config works the same
 # (sesa run refuses ssh/scp/sftp/sshpass by default; [ssh_exec] refuse_in_run = false re-allows them,
 #  e.g. `sesa run --pty --item ssh-host --map SSHPASS=password -- sshpass -e ssh admin@host`)
 
@@ -343,7 +346,7 @@ Prints `match` (exit 0) or `no_match` (exit 7); the value is never shown. See [A
 | `create_secret` | asks sesa to GENERATE a new secret (password, passphrase, hex, base64, uuid, with presets such as `strong_shell_safe`), or to import a file with `value_file`, or to store an attachment; the entry lands in your inbox |
 | `verify_secret` | answers `match` or `no_match` for a candidate file, command or literal against a stored field |
 | `share_via_send` | shares a granted secret with a third party through a Bitwarden Send link; off by default, every call needs a fresh approval |
-| `ssh_exec` | runs one command on a remote host through ssh with a vault key or password login; you approve `ssh <host> <command>` |
+| `ssh_exec` | runs one command on a remote host through ssh with a vault key or password login; you approve `ssh <host> <command>`; `jump` routes it through up to 3 jump hosts (`ssh -J bastion <host> <command>`, every hop has its own login and pinned host key); `forward_agent` forwards sesa's agent to the destination for onward ssh/git (each signature is approved separately) |
 | `ssh_su_exec` | like `ssh_exec`, but the command runs as another user through `su` (the su password comes from the vault) |
 | `ssh_copy` | uploads or downloads a file or directory through scp; local paths stay inside the project |
 | `list_hosts` | the hosts `ssh_exec` knows (facts, remembered key); no secrets |

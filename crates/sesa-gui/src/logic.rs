@@ -767,6 +767,9 @@ mod tests {
         if let PendingKind::Access { ssh, mapping, .. } = &mut p.kind {
             *mapping = "SSH_SIGN=ssh.sign".parse().unwrap();
             *ssh = Some(Box::new(sesa_client::proto::SshSignInfo {
+                forwarded_via: None,
+                forwarded_via_verified: false,
+                forwarded_route: None,
                 key_name: "deploy\x1bkey".into(),
                 fingerprint: "SHA256:abc".into(),
                 key_type: "ssh-ed25519".into(),

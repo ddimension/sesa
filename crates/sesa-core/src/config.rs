@@ -950,6 +950,10 @@ pub struct SshExecConfig {
     /// Account whose personal vault holds the host inventory (folder `sesa hosts`, one secure
     /// note per host, ADR 0038 X2). Default: the default account.
     pub inventory_account: Option<AccountId>,
+    /// Host globs (matched against the resolved destination host name, case-insensitive) that
+    /// may receive `forward_agent` (ADR 0038, F1). Empty: every host may, each signature on the
+    /// forwarded agent is approved anyway. A destination that matches none is refused.
+    pub forward_agent_hosts: Vec<String>,
 }
 
 impl Default for SshExecConfig {
@@ -958,6 +962,7 @@ impl Default for SshExecConfig {
             local_agent: true,
             refuse_in_run: true,
             inventory_account: None,
+            forward_agent_hosts: Vec::new(),
         }
     }
 }

@@ -74,11 +74,31 @@ if [ "$1" = "-V" ]; then
   exit 0
 fi
 if [ "$1" = "-G" ]; then
+  for last; do :; done
+  # `g-<host>` files give other answers (jump hosts, ProxyJump of the configuration)
+  if [ -f "$dir/g-$last" ]; then cat "$dir/g-$last"; exit 0; fi
   printf 'host web1\nuser root\nhostname web1.example.org\nport 22\n'
   exit 0
 fi
 n=$(ls "$dir"/run-* 2>/dev/null | wc -l)
 run="$dir/run-$$"
+# a host key discovery (J1): ssh stores the key it sees (accept-new) and fails to log in
+case " $* " in
+  *StrictHostKeyChecking=accept-new*)
+    khf=; alias=
+    for a in "$@"; do
+      case "$a" in
+        UserKnownHostsFile=*) khf="${a#UserKnownHostsFile=}";;
+        HostKeyAlias=*) alias="${a#HostKeyAlias=}";;
+      esac
+    done
+    : > "$run"
+    for a in "$@"; do printf '%s\n' "$a" >> "$run"; done
+    key=$(cat "$dir/learn-key" 2>/dev/null || echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ0hmQz9n3p2k6bC7mR4vXo1qkWc8e5A9y3tNfL2uHsD")
+    [ -e "$dir/learn-fail" ] || printf '%s %s\n' "$alias" "$key" > "$khf"
+    echo "Permission denied (publickey)." >&2
+    exit 255;;
+esac
 : > "$run"
 for a in "$@"; do printf '%s\n' "$a" >> "$run"; done
 printf 'ENV_HAS_DB_PASS=%s\n' "$(env | grep -c '^DB_PASS=')" >> "$run"
@@ -87,9 +107,20 @@ for a in "$@"; do
   case "$a" in
     IdentityAgent=*) [ -S "${a#IdentityAgent=}" ] && echo AGENT_SOCKET_EXISTS >> "$run";;
     IdentityFile=*) [ -f "${a#IdentityFile=}" ] && echo IDENTITY_FILE_EXISTS >> "$run";;
+    ForwardAgent=/*) [ -S "${a#ForwardAgent=}" ] && echo FORWARD_SOCKET_EXISTS >> "$run";;
     UserKnownHostsFile=*) [ -f "${a#UserKnownHostsFile=}" ] && cp "${a#UserKnownHostsFile=}" "$run.kh";;
   esac
 done
+# a hop with a password login (J1): the inner ssh of the ProxyCommand asks ITS askpass socket
+# for its own host's prompt and, as a wrong answer to refuse, for the destination's prompt
+for a in "$@"; do case "$a" in ProxyCommand=*) pc="${a#ProxyCommand=}";; esac; done
+if [ -f "$dir/ask-hop" ] && [ -n "${pc:-}" ]; then
+  sock=$(printf '%s' "$pc" | sed -n 's/.*SESA_ASKPASS_SOCKET=\([^ ]*\).*/\1/p')
+  if [ -n "$sock" ]; then
+    SESA_ASKPASS_SOCKET="$sock" "$dir/askpass-helper" "ops@bastion.example.org's password: " > "$run.hop-own" 2>"$run.hop-own-err"
+    SESA_ASKPASS_SOCKET="$sock" "$dir/askpass-helper" "root@web1.example.org's password: " > "$run.hop-other" 2>"$run.hop-other-err"
+  fi
+fi
 env | sed 's/=.*//' > "$run.envnames"
 printf '%s\n' "$SSH_ASKPASS_REQUIRE" > "$run.askpass-require"
 # password auth (the prompts of a real ssh): through SSH_ASKPASS, or sshpass' SSHPASS
@@ -204,6 +235,8 @@ exit 0
         let hp = dir.join("askpass-helper");
         std::fs::write(&hp, helper).unwrap();
         std::fs::set_permissions(&hp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // a route runs `env` too, and only from the trusted directories
+        let _ = std::os::unix::fs::symlink("/usr/bin/env", dir.join("env"));
         let old = std::env::var("PATH").unwrap_or_default();
         // SAFETY: set once, before any test spawns a child; tests of this file share it.
         unsafe { std::env::set_var("PATH", format!("{}:{old}", dir.display())) };
@@ -234,10 +267,18 @@ async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
         "su-retry",
         "su-received",
         "su-argv",
+        "learn-key",
+        "learn-fail",
+        "ask-hop",
     ] {
         let _ = std::fs::remove_file(stub().join(f));
     }
     let _ = std::fs::remove_dir_all(stub().join("remote"));
+    for e in std::fs::read_dir(stub()).unwrap().flatten() {
+        if e.file_name().to_string_lossy().starts_with("g-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
     g
 }
 
@@ -1534,6 +1575,9 @@ async fn open_pw(
             wait: true,
             local_agent: true,
             delivery: Some(delivery),
+            route: Vec::new(),
+            via_proxy_command: false,
+            forward_agent: false,
         })
         .await
         .unwrap();
@@ -1788,6 +1832,9 @@ async fn markers_cannot_be_claimed_and_grants_do_not_cross_logins() {
                 wait: true,
                 local_agent: true,
                 delivery: Some(sesa_client::proto::PasswordDelivery::Askpass),
+                route: Vec::new(),
+                via_proxy_command: false,
+                forward_agent: false,
             })
             .await;
         assert!(r.is_err(), "{cmd}: {r:?}");
@@ -2541,6 +2588,9 @@ async fn the_su_password_is_released_once_to_the_owner_after_the_approval_only()
                 wait: true,
                 local_agent: true,
                 delivery: None,
+                route: Vec::new(),
+                via_proxy_command: false,
+                forward_agent: false,
             })
             .await
             .unwrap()
@@ -2597,6 +2647,9 @@ async fn the_su_password_is_only_released_to_the_installed_sesa_client() {
             wait: true,
             local_agent: true,
             delivery: None,
+            route: Vec::new(),
+            via_proxy_command: false,
+            forward_agent: false,
         })
         .await
         .map(|_| ())
@@ -2632,6 +2685,9 @@ async fn a_failed_su_password_read_does_not_spend_the_one_time_release() {
             wait: true,
             local_agent: true,
             delivery: None,
+            route: Vec::new(),
+            via_proxy_command: false,
+            forward_agent: false,
         })
         .await
         .unwrap()
@@ -3081,4 +3137,502 @@ async fn ssh_su_secret_directory_is_removed_after_failure_and_timeout_and_a_fail
     })));
     let _ = std::fs::remove_file(&rec);
     su_reset();
+}
+
+// ---------------------------------------------------------------- jump hosts (J1)
+
+/// `ssh -G` of the stub for `host`.
+fn stub_g(host: &str, text: &str) {
+    std::fs::write(stub().join(format!("g-{host}")), text).unwrap();
+}
+
+fn jump_target(host: &str, jump: &[&str]) -> SshTarget {
+    SshTarget {
+        host: host.into(),
+        jump: jump.iter().map(|s| (*s).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+/// Spawns `ssh_exec` and approves the next `n` requests (once each); returns the approvals and
+/// the result.
+async fn run_routed(
+    agent: &Client,
+    approver: &Client,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    target: SshTarget,
+    cmd: &str,
+    n: usize,
+) -> (Vec<sesa_client::proto::PendingApproval>, ExecResult) {
+    let (a, c) = (agent.clone(), cmd.to_owned());
+    let mut t = tokio::spawn(async move { ssh_exec(&a, spec_plain(), target, c).await });
+    let mut ps = Vec::new();
+    for _ in 0..n {
+        tokio::select! {
+            p = approve_next(approver, events, GrantDuration::Once, None) => ps.push(p),
+            r = &mut t => panic!("ssh_exec ended before the approval: {:?}", r.unwrap()),
+        }
+    }
+    let r = tokio::time::timeout(Duration::from_secs(30), t)
+        .await
+        .expect("finished")
+        .unwrap()
+        .expect("ssh_exec");
+    (ps, r)
+}
+
+fn command_of(p: &sesa_client::proto::PendingApproval) -> String {
+    match &p.kind {
+        PendingKind::CaptureCommand { command, .. } => command.clone(),
+        PendingKind::Access {
+            command: Some(c), ..
+        } => c.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_route_is_approved_with_its_hops_and_the_destination_key_is_learned_through_it() {
+    stub();
+    let _serial = serial().await;
+    stub_g(
+        "bastion",
+        "host bastion\nuser ops\nhostname bastion.example.org\nport 22\n",
+    );
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-jump-1").await;
+    // 1st call: the bastion is scanned (first contact), the destination is behind it and
+    // unknown: its key is discovered through the route first (approval 1), then the real
+    // command is approved with the learned key as the first contact (approval 2)
+    let (ps, r) = run_routed(
+        &agent,
+        &approver,
+        &mut events,
+        jump_target("web1", &["bastion"]),
+        "echo hi",
+        2,
+    )
+    .await;
+    assert_eq!(
+        command_of(&ps[0]),
+        "ssh -J bastion web1 # sesa: learn the host key only, nothing is run on the host"
+    );
+    let c1 = context_of(&ps[0]);
+    assert!(
+        c1.contains("route: bastion \u{2192} web1.example.org (host key discovery)"),
+        "{c1}"
+    );
+    assert!(
+        c1.contains("jump host 1 (bastion): key: local ssh-agent"),
+        "{c1}"
+    );
+    assert!(
+        c1.contains("jump host 1 host key: new host bastion (bastion.example.org:22)"),
+        "{c1}"
+    );
+    assert_eq!(command_of(&ps[1]), "ssh -J bastion web1 echo hi");
+    let c2 = context_of(&ps[1]);
+    assert!(
+        c2.contains("route: bastion \u{2192} web1.example.org"),
+        "{c2}"
+    );
+    assert!(!c2.contains("host key discovery"), "{c2}");
+    assert!(
+        c2.contains("new host web1 (web1.example.org:22)")
+            && c2.contains("reported by the client through the route"),
+        "{c2}"
+    );
+    // the bastion is known by now: it is no first contact any more
+    assert!(
+        !c2.contains("jump host 1 host key: new host bastion"),
+        "{c2}"
+    );
+    let ExecResult::Ran(o) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(o.stdout.trim(), "hi", "{:?}", o.stderr);
+    // both hosts are in the inventory; the destination remembers its route
+    let hosts = approver.hosts_list(None).await.unwrap();
+    let by = |n: &str| {
+        hosts
+            .iter()
+            .find(|x| x.name == n)
+            .unwrap_or_else(|| panic!("{n}: {hosts:?}"))
+    };
+    assert_eq!(by("bastion").via, None);
+    assert_eq!(by("bastion").hostname, "bastion.example.org");
+    assert_eq!(by("web1").via.as_deref(), Some("bastion"));
+    // the argv: the destination's ssh has the nested hardened ProxyCommand of the bastion with
+    // ITS known_hosts file, `-W` to the destination, and its own file for the destination
+    let r = runs();
+    let real = r
+        .iter()
+        .find(|run| run.iter().any(|w| w == "echo hi"))
+        .expect("the command run");
+    let pc = real
+        .iter()
+        .find_map(|w| w.strip_prefix("ProxyCommand="))
+        .unwrap_or_else(|| panic!("no ProxyCommand: {real:?}"));
+    for want in [
+        "-W web1.example.org:22",
+        "BatchMode=yes",
+        "ClearAllForwardings=yes",
+        "ControlMaster=no",
+        "ForwardAgent=no",
+        "StrictHostKeyChecking=yes",
+        "HostKeyAlias=bastion.example.org",
+        "ProxyCommand=none",
+        "-l ops",
+    ] {
+        assert!(pc.contains(want), "{want} missing in {pc}");
+    }
+    let hop_kh = pc
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("UserKnownHostsFile="))
+        .expect("the hop's known_hosts file");
+    let own_kh = real
+        .iter()
+        .find_map(|w| w.strip_prefix("UserKnownHostsFile="))
+        .expect("the destination's known_hosts file");
+    assert_ne!(hop_kh, own_kh);
+    assert!(real.iter().any(|w| w == "HostKeyAlias=web1.example.org"));
+    // everything of the run is removed afterwards
+    assert!(!std::path::Path::new(hop_kh).exists());
+    // the discovery connected with accept-new into a temporary file and never authenticated
+    let disc = r
+        .iter()
+        .find(|run| run.iter().any(|w| w == "StrictHostKeyChecking=accept-new"))
+        .expect("the discovery run");
+    assert!(disc.iter().any(|w| w == "PreferredAuthentications=none"));
+    assert!(disc.iter().any(|w| w == "HostKeyAlias=web1.example.org"));
+    assert!(disc.iter().any(|w| w.starts_with("ProxyCommand=")));
+    // 2nd call without `jump`: the inventory remembers the route and the approval names it
+    let (ps, r) = run_routed(
+        &agent,
+        &approver,
+        &mut events,
+        target("web1", None),
+        "echo again",
+        1,
+    )
+    .await;
+    assert_eq!(command_of(&ps[0]), "ssh -J bastion web1 echo again");
+    assert!(matches!(r, ExecResult::Ran(_)));
+}
+
+#[tokio::test]
+async fn a_proxy_jump_of_the_ssh_config_becomes_a_hardened_route() {
+    stub();
+    let _serial = serial().await;
+    stub_g(
+        "bastion",
+        "host bastion\nuser ops\nhostname bastion.example.org\nport 22\n",
+    );
+    stub_g(
+        "web1",
+        "host web1\nuser root\nhostname web1.example.org\nport 22\nproxyjump bastion\n",
+    );
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-jump-2").await;
+    let (ps, r) = run_routed(
+        &agent,
+        &approver,
+        &mut events,
+        target("web1", None),
+        "echo hi",
+        2,
+    )
+    .await;
+    assert!(command_of(&ps[0]).starts_with("ssh -J bastion web1 # sesa"));
+    assert_eq!(command_of(&ps[1]), "ssh -J bastion web1 echo hi");
+    assert!(matches!(r, ExecResult::Ran(_)));
+    // an explicit jump overrides the configuration's
+    let (ps, _) = run_routed(
+        &agent,
+        &approver,
+        &mut events,
+        jump_target("web1", &["bastion"]),
+        "echo again",
+        1,
+    )
+    .await;
+    assert_eq!(command_of(&ps[0]), "ssh -J bastion web1 echo again");
+}
+
+#[tokio::test]
+async fn a_proxy_command_of_the_ssh_config_stays_unhardened_and_is_named_in_the_approval() {
+    stub();
+    let _serial = serial().await;
+    stub_g(
+        "web1",
+        "host web1\nuser root\nhostname web1.example.org\nport 22\nproxycommand nc %h %p\n",
+    );
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-jump-3").await;
+    let (ps, r) = run_routed(
+        &agent,
+        &approver,
+        &mut events,
+        target("web1", None),
+        "echo hi",
+        1,
+    )
+    .await;
+    assert_eq!(command_of(&ps[0]), "ssh web1 echo hi");
+    assert!(
+        context_of(&ps[0]).contains("through a ProxyCommand of the ssh configuration"),
+        "{}",
+        context_of(&ps[0])
+    );
+    assert!(matches!(r, ExecResult::Ran(_)));
+    // no sesa-built route: no ProxyCommand option of ours
+    let r = runs();
+    assert!(r[0].iter().all(|w| !w.starts_with("ProxyCommand=")));
+}
+
+#[tokio::test]
+async fn hostile_or_too_many_jump_hosts_are_refused_before_anything_happens() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let agent = h.agent(&approver, "ssh-jump-4").await;
+    for bad in [
+        vec!["-oProxyCommand=x"],
+        vec!["a b"],
+        vec!["a,b"],
+        vec!["a;b"],
+        vec!["a%h"],
+        vec!["a", "b", "c", "d"],
+        vec![""],
+    ] {
+        let e = ssh_exec(&agent, spec_plain(), jump_target("web1", &bad), "id".into())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("jump") || e.contains("at most"), "{bad:?}: {e}");
+    }
+    assert!(runs().is_empty());
+    assert!(h.daemon.audit_tail(1000).iter().all(|e| {
+        e.detail
+            .as_deref()
+            .is_none_or(|d| !d.contains("event=done"))
+    }));
+}
+
+#[tokio::test]
+async fn an_announced_route_cannot_claim_a_login_marker() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let agent = h.agent(&approver, "ssh-jump-5").await;
+    for cmd in [
+        "ssh -J bastion~i=SHA256:abc web1 uptime",
+        "ssh -J bastion~pw=6f2b0d9c-0000-4000-8000-000000000000 web1 uptime",
+        "ssh -J a,b,c,d web1 uptime",
+        "ssh -J bastion -i SHA256:abc web1 uptime",
+    ] {
+        let r = agent
+            .ssh_exec_open(sesa_client::SshExecOpenParams {
+                key: None,
+                command: cmd.into(),
+                hostname: Some("web1.example.org".into()),
+                port: Some(22),
+                user: Some("root".into()),
+                name: Some("web1".into()),
+                wait: true,
+                local_agent: true,
+                delivery: None,
+                route: vec![sesa_client::proto::RouteHop {
+                    name: "bastion".into(),
+                    hostname: "bastion.example.org".into(),
+                    port: 22,
+                    user: None,
+                }],
+                via_proxy_command: false,
+                forward_agent: false,
+            })
+            .await;
+        assert!(r.is_err(), "{cmd}: {r:?}");
+    }
+    // a route that does not match the announced -J tokens is refused too
+    let r = agent
+        .ssh_exec_open(sesa_client::SshExecOpenParams {
+            key: None,
+            command: "ssh -J bastion web1 uptime".into(),
+            hostname: Some("web1.example.org".into()),
+            port: Some(22),
+            user: Some("root".into()),
+            name: Some("web1".into()),
+            wait: true,
+            local_agent: true,
+            delivery: None,
+            route: Vec::new(),
+            via_proxy_command: false,
+            forward_agent: false,
+        })
+        .await;
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_hop_has_its_own_askpass_socket_that_answers_only_for_its_own_host() {
+    stub();
+    if !python_ok() {
+        return;
+    }
+    let _serial = serial().await;
+    stub_g(
+        "bastion",
+        "host bastion\nuser ops\nhostname bastion.example.org\nport 22\n",
+    );
+    std::fs::write(stub().join("ask-hop"), "").unwrap();
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(
+        &f,
+        "bastion login",
+        "ops",
+        "hop-pw-1",
+        "ssh://bastion.example.org",
+    );
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-jump-6").await;
+    let (a, t) = (agent.clone(), jump_target("web1", &["bastion"]));
+    let mut j = tokio::spawn(async move {
+        ssh_exec_with(&a, spec_plain(), t, "echo hi".into(), askpass_opts()).await
+    });
+    let mut cmds = Vec::new();
+    for _ in 0..2 {
+        tokio::select! {
+            p = approve_next(&approver, &mut events, GrantDuration::Once, None) => cmds.push(p),
+            r = &mut j => panic!("ended early: {:?}", r.unwrap()),
+        }
+    }
+    // the hop's login is a password: the approved string names the item, never a value
+    let c = command_of(&cmds[1]);
+    assert!(
+        c.starts_with("ssh -J bastion~pw=") && c.ends_with(" web1 echo hi"),
+        "{c}"
+    );
+    assert!(
+        context_of(&cmds[1]).contains("jump host 1 (bastion): password: bastion login"),
+        "{}",
+        context_of(&cmds[1])
+    );
+    assert!(matches!(j.await.unwrap().unwrap(), ExecResult::Ran(_)));
+    // the hop's socket answered its own prompt, and refused the destination's
+    let own = run_file(".hop-own").expect("own prompt answered");
+    assert_eq!(own.trim(), "hop-pw-1");
+    let other_err = run_file(".hop-other-err").unwrap_or_default();
+    assert!(other_err.contains("another host"), "{other_err:?}");
+    assert!(run_file(".hop-other").unwrap_or_default().trim().is_empty());
+    // the destination's own environment carries no askpass socket (it logs in with the agent)
+    let r = runs();
+    let real = r.iter().find(|x| x.iter().any(|w| w == "echo hi")).unwrap();
+    let pc = real
+        .iter()
+        .find_map(|w| w.strip_prefix("ProxyCommand="))
+        .unwrap();
+    assert_eq!(pc.matches("SESA_ASKPASS_SOCKET=").count(), 1, "{pc}");
+    assert!(pc.contains("BatchMode=no"), "{pc}");
+    let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
+    assert!(
+        audit.contains("event=password outcome=served kind=password"),
+        "{audit}"
+    );
+    assert!(!audit.contains("hop-pw-1"));
+}
+
+// ---------------------------------------------------------------- agent forwarding (F1)
+
+#[tokio::test]
+async fn forward_agent_puts_the_daemons_socket_on_the_destination_only() {
+    stub();
+    let _serial = serial().await;
+    clear_runs();
+    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(factory.clone()).await;
+    let b = factory.backend(&AccountId::new("alice")).expect("backend");
+    b.add_item(MockItem::ssh_key(
+        "deploy key",
+        &key.to_openssh(LineEnding::LF).unwrap(),
+        &key.public_key().to_openssh().unwrap(),
+    ));
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-fwd-1").await;
+    let fp = key
+        .public_key()
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string();
+    // forwarding: the approved string carries the daemon's `-A`, the approver is told
+    let mut tgt = target("web1", Some("deploy key"));
+    tgt.forward_agent = true;
+    let (ps, r) = run_routed(&agent, &approver, &mut events, tgt, "echo fwd", 1).await;
+    assert_eq!(command_of(&ps[0]), format!("ssh -A -i {fp} web1 echo fwd"));
+    assert!(
+        context_of(&ps[0]).contains("agent forwarding: sesa agent (each signature needs approval)"),
+        "{}",
+        context_of(&ps[0])
+    );
+    let ExecResult::Ran(o) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(o.stdout.trim(), "fwd", "{:?}", o.stderr);
+    let run = &runs()[0];
+    let fwd: Vec<&String> = run
+        .iter()
+        .filter(|w| w.starts_with("ForwardAgent="))
+        .collect();
+    assert_eq!(fwd.len(), 1, "{run:?}");
+    let path = fwd[0].strip_prefix("ForwardAgent=").unwrap();
+    assert!(path.starts_with('/') && path.ends_with(".sock"), "{path}");
+    assert!(run.iter().any(|w| w == "FORWARD_SOCKET_EXISTS"), "{run:?}");
+    // the one-shot login socket is a different one, and port forwards stay cleared
+    let login = run
+        .iter()
+        .find_map(|w| w.strip_prefix("IdentityAgent="))
+        .unwrap();
+    assert_ne!(login, path);
+    assert!(
+        run.iter().any(|w| w == "ClearAllForwardings=yes"),
+        "{run:?}"
+    );
+    // the socket is gone with the run
+    assert!(!std::path::Path::new(path).exists());
+    // without forward_agent: `ForwardAgent=no`, no marker; a grant for the one does not cover
+    // the other (different approved strings)
+    clear_runs();
+    let (ps, r) = run_routed(
+        &agent,
+        &approver,
+        &mut events,
+        target("web1", Some("deploy key")),
+        "echo plain",
+        1,
+    )
+    .await;
+    assert_eq!(command_of(&ps[0]), format!("ssh -i {fp} web1 echo plain"));
+    assert!(!context_of(&ps[0]).contains("agent forwarding"));
+    assert!(matches!(r, ExecResult::Ran(_)));
+    let run = &runs()[0];
+    assert!(run.iter().any(|w| w == "ForwardAgent=no"), "{run:?}");
+    assert!(
+        !run.iter().any(|w| w.starts_with("ForwardAgent=/")),
+        "{run:?}"
+    );
+    // the inventory remembers that the host was used with forwarding
+    let hosts = approver.hosts_list(None).await.unwrap();
+    let web1 = hosts.iter().find(|x| x.name == "web1").unwrap();
+    assert!(web1.forward_agent_used.is_some(), "{web1:?}");
 }

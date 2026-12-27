@@ -157,7 +157,7 @@ pub fn remote_spec(t: &SshTarget, remote_path: &str) -> String {
     }
 }
 
-/// The approved string: `scp-up|scp-down [-p PORT] [user@]host:<remote> <local>`.
+/// The approved string: `scp-up|scp-down [-J HOPS] [-p PORT] [user@]host:<remote> <local>`.
 pub fn approved_copy_command(
     t: &SshTarget,
     direction: Direction,
@@ -166,6 +166,7 @@ pub fn approved_copy_command(
 ) -> String {
     let mut s = String::from(direction.word());
     s.push(' ');
+    s.push_str(&crate::route::jump_marker(&t.jump));
     if let Some(p) = t.port {
         s.push_str(&format!("-p {p} "));
     }
@@ -442,7 +443,10 @@ pub async fn ssh_copy_with(
     opts: SshOptions,
 ) -> Result<CopyOutcome, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
-    let target = normalize_target(&req.target).map_err(usage)?;
+    let mut target = normalize_target(&req.target).map_err(usage)?;
+    crate::ssh_exec::apply_config_route(&mut target)
+        .await
+        .map_err(usage)?;
     if target.host.contains([':', '/']) {
         return Err(usage(
             "invalid host for a transfer: it must not contain `:` or `/` (use a name from the ssh config)"

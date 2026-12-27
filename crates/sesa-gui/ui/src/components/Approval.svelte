@@ -19,8 +19,8 @@
   import { useConfirmQuestion, useConfirmReason, useConfirmation } from '../lib/itemPolicy';
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
-  import { availableLimits, defaultLimit, hostText, limitLabel, signText, sshPattern, type SshLimit } from '../lib/ssh';
-  import { type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshSuInfo } from '../lib/pattern';
+  import { availableLimits, defaultLimit, forwardedViaText, hostText, limitLabel, signOnceOnly, signText, sshPattern, type SshLimit } from '../lib/ssh';
+  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSuInfo } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
@@ -227,9 +227,27 @@
   const shared = $derived(relayShared && !trustRemote);
   const overridden = $derived(remote && !!relay?.trust_override && !oidc);
   const sharedMax = $derived(relay?.shared_max_secs ?? 900);
+  // ssh signature requests (ADR 0012): fixed fields (`ssh.sign`), nothing to edit, nothing revealed
+  const ssh = $derived(access?.ssh ?? null);
+  // Approvals that can only be given once: a forwarded signature without a verified onward host
+  // key, and a host key discovery (it learns one key and runs nothing; never remembered).
+  const discovery = $derived(capture !== null && isDiscoveryCommand(capture.command));
+  const onceOnlyReason = $derived(
+    ssh && signOnceOnly(ssh)
+      ? 'This forwarded signature has no verified onward host key, so it can only be approved once.'
+      : discovery
+        ? 'A host key discovery is always asked and can only be approved once.'
+        : null,
+  );
+  const onceOnly = $derived(onceOnlyReason !== null);
+  $effect(() => {
+    if (onceOnly && duration !== 'once') duration = 'once';
+  });
   // Workload grants are limited by `[oidc] max_grant` (default 30 days) and are never unlimited; the daemon enforces the configured limit.
   const durationOptions = $derived(
-    oidc
+    onceOnly
+      ? DURATIONS.filter((d) => d.value === 'once')
+      : oidc
       ? DURATIONS.filter((d) => d.value === 'once' || (d.value !== 'unlimited' && (parseSecs(d.value) ?? Infinity) <= WORKLOAD_MAX_SECS))
       : shared
         ? DURATIONS.filter((d) => d.value === 'once' || (d.value !== 'unlimited' && (parseSecs(d.value) ?? Infinity) <= sharedMax))
@@ -245,7 +263,6 @@
   // light confirmation: a live grant covers the request, only this use needs a fresh confirmation
   const useConf = $derived(current && access ? useConfirmation(current) : null);
   // ssh signature requests (ADR 0012): fixed fields (`ssh.sign`), nothing to edit, nothing revealed
-  const ssh = $derived(access?.ssh ?? null);
   // a remembered ssh approval (any duration but `once`) can be limited to a host
   const rememberingSsh = $derived(ssh !== null && !renewing && duration !== 'once');
   // docker / git credential-helper requests (ADR 0017): the value goes to that process only
@@ -271,6 +288,10 @@
   const sshString = $derived(isSshCommandString(cmdText));
   // `ssh-su` strings (ADR 0038, S1): the command runs as another user through su
   const suInfo = $derived(sshSuInfo(cmdText));
+  // jump hosts (ADR 0038, J1): the route is part of the approved string
+  const route = $derived(sshRoute(cmdText));
+  // agent forwarding (ADR 0038, F1): the `-A` marker of the approved string
+  const forwardsAgent = $derived(sshForwardsAgent(cmdText));
   const keepPattern = $derived(extendGrant?.command_pattern ?? null);
   const keepAvailable = $derived(extending && extendGrant !== undefined && cmdText !== '' && (keepPattern === null ? !sshString : commandPatternMatch(keepPattern, cmdText)));
   const sentPattern = $derived(
@@ -855,7 +876,11 @@
               <dt>Requested from</dt>
               <dd>remote host <strong>{clean(ssh.remote)}</strong> <span class="muted">(through a relay; process chain and host name reported by the relay)</span></dd>
             {/if}
-            {#if ssh.forwarded}
+            {#if ssh.forwarded_via}
+              <dd class="span notice forwarded" role="alert">
+                <strong>Forwarded via {forwardedViaText(ssh)}{ssh.forwarded_route ? ` (route ${clean(ssh.forwarded_route)})` : ''}:</strong> the agent's ssh command forwarded sesa's agent to that host and a process there asks for this signature. Anyone with access to that host can ask while the connection is open. The approval of the command did not cover this signature.{signOnceOnly(ssh) ? ' Without a verified onward host key this signature can only be approved once.' : ' A remembered approval stays bound to that host and the onward host key.'}
+              </dd>
+            {:else if ssh.forwarded}
               <dd class="span notice forwarded" role="alert">
                 <strong>Agent forwarding (ssh -A):</strong> the signature is requested on behalf of a forwarded connection. Anyone with access to the remote host can use this key while the connection is open.
               </dd>
@@ -903,6 +928,14 @@
             {/if}
             <dt>Command</dt>
             <dd class="mono box">{access.command ? clean(access.command) : '(not given)'}</dd>
+            {#if route}
+              <dt>Route</dt>
+              <dd class="box" role="alert"><strong>{route.hops.map((h) => clean(h)).join(' \u2192 ')} \u2192 {clean(route.dest)}</strong> (through jump hosts; each hop is a separate login, see below)</dd>
+            {/if}
+            {#if forwardsAgent}
+              <dt>Agent forwarding</dt>
+              <dd class="box" role="alert"><strong>Agent forwarding: sesa agent (each signature needs approval).</strong> The remote command can ask for signatures with the in-scope vault keys while the connection is open (root on the host can too); every signature is a separate approval marked forwarded. Your own ssh-agent is not forwarded.</dd>
+            {/if}
             {#if suInfo}
               <dt>Runs as</dt>
               <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
@@ -922,6 +955,14 @@
             <dd><ClampText text={clean((pick ?? multi)?.reason)} /></dd>
             <dt>Command</dt>
             <dd class="mono box">{req?.command ? clean(req.command) : '(not given)'}</dd>
+            {#if route}
+              <dt>Route</dt>
+              <dd class="box" role="alert"><strong>{route.hops.map((h) => clean(h)).join(' \u2192 ')} \u2192 {clean(route.dest)}</strong> (through jump hosts; each hop is a separate login, see below)</dd>
+            {/if}
+            {#if forwardsAgent}
+              <dt>Agent forwarding</dt>
+              <dd class="box" role="alert"><strong>Agent forwarding: sesa agent (each signature needs approval).</strong> The remote command can ask for signatures with the in-scope vault keys while the connection is open (root on the host can too); every signature is a separate approval marked forwarded. Your own ssh-agent is not forwarded.</dd>
+            {/if}
             {#if suInfo}
               <dt>Runs as</dt>
               <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
@@ -947,6 +988,14 @@
             <dd class="mono box">{clean(capture.cwd ?? current.caller.cwd ?? 'unknown')}</dd>
             <dt>Command</dt>
             <dd class="mono box">{clean(capture.command)}</dd>
+            {#if route}
+              <dt>Route</dt>
+              <dd class="box" role="alert"><strong>{route.hops.map((h) => clean(h)).join(' \u2192 ')} \u2192 {clean(route.dest)}</strong> (through jump hosts; each hop is a separate login, see below)</dd>
+            {/if}
+            {#if forwardsAgent}
+              <dt>Agent forwarding</dt>
+              <dd class="box" role="alert"><strong>Agent forwarding: sesa agent (each signature needs approval).</strong> The remote command can ask for signatures with the in-scope vault keys while the connection is open (root on the host can too); every signature is a separate approval marked forwarded. Your own ssh-agent is not forwarded.</dd>
+            {/if}
             {#if suInfo}
               <dt>Runs as</dt>
               <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
@@ -1168,6 +1217,9 @@
     <footer bind:this={footEl}>
       {#if !sendReq && !useConf}
       <div class="opts">
+        {#if onceOnlyReason}
+          <p class="muted opt wide" role="note" data-testid="once-only">{onceOnlyReason}</p>
+        {/if}
         {#if grantish && !loginPick}
           <div class="opt">
             <label for="dur">Duration</label>

@@ -105,7 +105,7 @@ A sign request appears like any access request (GUI window, notification, `sesa 
 - the agent name, the executable chain of the process that asked (up to six entries), its working directory;
 - the key: item name, key type, `SHA256:` fingerprint;
 - the destination host key fingerprint and, best effort, the host name (see below), the user (`ssh login as <user>`);
-- a **forwarded** warning when OpenSSH says the agent connection is forwarded (`ssh -A`);
+- a **forwarded** warning when OpenSSH says the agent connection is forwarded (`ssh -A`); a signature on the forward socket of an `ssh_exec` with `forward_agent` ([agent forwarding through the ssh tools](#agent-forwarding-through-the-ssh-tools-f1)) additionally names the destination it was forwarded to ("forwarded via <host>", with the route) and is matched as `ssh-sign-fwd <via> <host> <hostkey>`;
 - for SSHSIG signatures (git, `ssh-keygen -Y sign`) the namespace, e.g. `git`; these are not bound to a host;
 - the reason `ssh signature (<kind>)` and the host pattern the approval would remember.
 
@@ -187,10 +187,14 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 | Approval shows `unknown name` | The host key is not in `known_hosts` or the entry is hashed and the host is not on the command line (ProxyJump, `ssh -J`, config aliases); use the host key fingerprint |
 | `ssh-add key` fails | By design: the agent is read only; add the key to Vaultwarden instead |
 
+## Agent forwarding through the ssh tools (F1)
+
+`ssh_exec` / `ssh_su_exec` (`sesa ssh`) accept `forward_agent` ([ADR 0038](../adr/0038-ssh-tools-for-agents.md), "Agent forwarding (F1)"). That is NOT this socket: the daemon opens a dedicated forward socket for that one execution and gives it to the destination's ssh as `-o ForwardAgent=<socket>` (OpenSSH 8.2+; never to jump hosts). It lists the SSH keys in the search scope of the agent that runs the command (whatever `[ssh_agent] expose` says) and every signature on it is an ordinary approval, like the ones above, marked **forwarded via <destination>** and showing the destination of the onward login (the host key from `session-bind`). The approval of the remote command never covers a signature, a remembered approval is bound to the forwarding destination (`ssh-sign-fwd <via> * <hostkey>`) and a local grant (`ssh-sign ...`, also "any host") does not cover it either. Forwarding is allowed for every host unless `[ssh_exec] forward_agent_hosts` lists the allowed destinations (it matches the name the client announces: a guard against mistakes, not a boundary against a hostile client). The destination counts as verified only when sesa checked its host key through the session-bind of the run's own key login; a forwarded signature without an onward host key can only be approved once; the socket accepts only a trusted `ssh` that is a direct child of the sesa client.
+
 ## Limits and security notes
 
 - The socket is an authority: any process of your uid can connect. That is why every use needs a grant or an approval and the approval shows the process chain.
-- **Do not use `ssh -A` / `ForwardAgent yes` with this socket.** A forwarded agent is just OpenSSH relaying requests to this socket; root on the remote host and anything that can use the forwarded connection can ask for signatures. sesa cannot prevent forwarding but shows `forwarded` in the approval. Treat it as a high-risk case, prefer `ForwardAgent no` and `ProxyJump`, and if you remember such a grant, bind it to the host key and use a short duration.
+- **Do not use `ssh -A` / `ForwardAgent yes` with this socket** (the ssh tools' `forward_agent` uses its own, per-execution socket with per-signature approvals instead). A forwarded agent is just OpenSSH relaying requests to this socket; root on the remote host and anything that can use the forwarded connection can ask for signatures. sesa cannot prevent forwarding but shows `forwarded` in the approval. Treat it as a high-risk case, prefer `ForwardAgent no` and `ProxyJump`, and if you remember such a grant, bind it to the host key and use a short duration.
 - `session-bind` binds a signature to the verified host key, so a signature obtained for host A cannot be replayed against host B. It does not prove the host name.
 - SSHSIG signatures (git commit signing, `ssh-keygen -Y sign`) are not host bound; the namespace is shown. A grant without a pattern covers them.
 - `ssh.private_key` or `*` grants also cover signing. `ssh.sign` never returns key material and cannot be requested through `sesa run`, `request_access` or `access` ("ssh.sign is only used through the ssh-agent socket").

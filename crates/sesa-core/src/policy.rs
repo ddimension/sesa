@@ -456,10 +456,17 @@ fn command_ok(g: &Grant, mode: AccessMode, command: Option<&str>) -> bool {
     if mode == AccessMode::Verify && g.command_pattern.is_some() {
         return false;
     }
+    // A host key discovery (J1) is always an explicit prompt: no grant covers it.
+    if command.is_some_and(crate::model::is_discovery_command) {
+        return false;
+    }
     match &g.command_pattern {
         // A grant without a command pattern never serves an ssh/scp string (ADR 0038): it
-        // would arm the vault key or password for any remote command.
-        None => !command.is_some_and(crate::model::is_ssh_command_string),
+        // would arm the vault key or password for any remote command. Nor does it serve a
+        // signature on a forwarded agent (F1): that always needs a grant bound to it.
+        None => !command.is_some_and(|c| {
+            crate::model::is_ssh_command_string(c) || crate::model::is_forwarded_sign_command(c)
+        }),
         Some(p) => command.is_some_and(|c| crate::model::command_pattern_match(p, c)),
     }
 }
@@ -694,6 +701,61 @@ mod tests {
             Case {
                 name: "unbound grant never serves an ssh string",
                 mutate_req: |r| r.command = Some("ssh -i SHA256:abc web1 id".into()),
+                want: Want::Need(A::CommandNotCovered),
+                ..base_clone(&base)
+            },
+            Case {
+                name: "unbound grant never serves a forwarded signature",
+                mutate_req: |r| r.command = Some("ssh-sign-fwd web1 host SHA256:k".into()),
+                want: Want::Need(A::CommandNotCovered),
+                ..base_clone(&base)
+            },
+            Case {
+                name: "local ssh-sign pattern never serves a forwarded signature",
+                grant: |g| g.command_pattern = Some("ssh-sign * *".into()),
+                mutate_req: |r| r.command = Some("ssh-sign-fwd web1 host SHA256:k".into()),
+                want: Want::Need(A::CommandNotCovered),
+                ..base_clone(&base)
+            },
+            Case {
+                name: "forwarded pattern serves its destination",
+                grant: |g| g.command_pattern = Some("ssh-sign-fwd web1 * *".into()),
+                mutate_req: |r| r.command = Some("ssh-sign-fwd web1 host SHA256:k".into()),
+                ..base_clone(&base)
+            },
+            Case {
+                name: "forwarded pattern does not serve another destination or a local signature",
+                grant: |g| g.command_pattern = Some("ssh-sign-fwd web1 * *".into()),
+                mutate_req: |r| r.command = Some("ssh-sign host SHA256:k".into()),
+                want: Want::Need(A::CommandNotCovered),
+                ..base_clone(&base)
+            },
+            Case {
+                name: "no grant serves a host key discovery (ssh *)",
+                grant: |g| g.command_pattern = Some("ssh *".into()),
+                mutate_req: |r| {
+                    r.command = Some(format!(
+                        "ssh -J bastion web1 {}",
+                        crate::model::DISCOVER_COMMAND
+                    ));
+                },
+                want: Want::Need(A::CommandNotCovered),
+                ..base_clone(&base)
+            },
+            Case {
+                name: "no grant serves a host key discovery (matching pattern)",
+                grant: |g| {
+                    g.command_pattern = Some(format!(
+                        "ssh -J bastion web1 {}",
+                        crate::model::DISCOVER_COMMAND
+                    ));
+                },
+                mutate_req: |r| {
+                    r.command = Some(format!(
+                        "ssh -J bastion web1 {}",
+                        crate::model::DISCOVER_COMMAND
+                    ));
+                },
                 want: Want::Need(A::CommandNotCovered),
                 ..base_clone(&base)
             },

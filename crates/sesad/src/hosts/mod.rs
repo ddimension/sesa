@@ -36,6 +36,9 @@ const TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
 /// Text of the managed note.
 const NOTE_TEXT: &str = "Managed by sesa (ssh_exec host inventory, ADR 0038). The host keys in the custom fields are the ones sesa trusts for this destination; change them with `sesa hosts rekey`, not by hand.";
 
+/// Who learned which host (agent, hostname, port) through a route (J1).
+type LearnedKey = (AgentId, String, u16);
+
 /// Inventory state of the daemon.
 #[derive(Default)]
 pub struct HostsState {
@@ -44,7 +47,16 @@ pub struct HostsState {
     write: tokio::sync::Mutex<()>,
     touched: Mutex<HashMap<(AccountId, Uuid), Instant>>,
     notices: Mutex<HashMap<String, Instant>>,
+    /// Host keys a discovery through a route saw (J1), per agent and destination.
+    learned: Mutex<HashMap<LearnedKey, (Vec<HostKey>, Instant)>>,
 }
+
+/// How long learned keys wait for the next announcement.
+const LEARNED_TTL: Duration = Duration::from_secs(600);
+/// Learned destinations remembered at a time.
+const MAX_LEARNED: usize = 32;
+/// Learned destinations remembered per agent.
+const MAX_LEARNED_PER_AGENT: usize = 8;
 
 impl HostsState {
     /// Drops the cached inventory (vault changed).
@@ -61,6 +73,43 @@ impl HostsState {
             .map(|(_, v)| v.clone())
     }
 
+    /// Remembers the keys a discovery saw (J1). An existing entry of the same destination is
+    /// replaced; a new one needs room: at most [`MAX_LEARNED_PER_AGENT`] per agent and
+    /// [`MAX_LEARNED`] in total.
+    pub(crate) fn learn(
+        &self,
+        agent: AgentId,
+        hostname: &str,
+        port: u16,
+        keys: Vec<HostKey>,
+    ) -> Result<(), String> {
+        let mut l = self.learned.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        l.retain(|_, (_, t)| now.saturating_duration_since(*t) < LEARNED_TTL);
+        let key = (agent, hostname.to_ascii_lowercase(), port);
+        if !l.contains_key(&key) {
+            if l.keys().filter(|(a, _, _)| *a == agent).count() >= MAX_LEARNED_PER_AGENT {
+                return Err(format!(
+                    "this agent already has {MAX_LEARNED_PER_AGENT} learned host keys waiting; run the commands for them first"
+                ));
+            }
+            if l.len() >= MAX_LEARNED {
+                return Err(
+                    "too many learned host keys are waiting; try again in a few minutes".to_owned(),
+                );
+            }
+        }
+        l.insert(key, (keys, now));
+        Ok(())
+    }
+
+    fn learned(&self, agent: AgentId, hostname: &str, port: u16) -> Option<Vec<HostKey>> {
+        let l = self.learned.lock().unwrap_or_else(|e| e.into_inner());
+        l.get(&(agent, hostname.to_ascii_lowercase(), port))
+            .filter(|(_, t)| Instant::now().saturating_duration_since(*t) < LEARNED_TTL)
+            .map(|(k, _)| k.clone())
+    }
+
     fn store(&self, account: AccountId, v: Vec<HostRecord>) {
         *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((account, v));
     }
@@ -72,6 +121,8 @@ impl HostsState {
 pub(crate) struct LoginUpdate {
     pub key: Option<KeyLink>,
     pub password: Option<PwLink>,
+    /// The run forwarded the agent (F1): `forward_agent_used` is stamped.
+    pub forward: bool,
 }
 
 /// What the daemon knows about the destination of an announced `ssh_exec` execution.
@@ -91,6 +142,18 @@ pub(crate) struct HostCtx {
     pub known_hosts: PathBuf,
     /// Line for the approver of a first contact.
     pub line: Option<String>,
+    /// The jump hosts this host is reached through (`-J` list), J1.
+    pub via: Option<String>,
+    /// The host is behind a route, unknown and unscannable: its key has to be discovered
+    /// through the route first (J1). Nothing else of this context is valid then.
+    pub discover: bool,
+}
+
+/// The route a host is reached through (J1): its host key cannot be scanned from the daemon.
+pub(crate) struct Behind {
+    pub agent: AgentId,
+    /// The hops before the host (`-J` list, outermost first).
+    pub via: String,
 }
 
 pub(crate) fn one_line(s: &str) -> String {
@@ -290,13 +353,23 @@ impl Inner {
         port: u16,
         user: Option<String>,
         known_hosts_path: PathBuf,
+        behind: Option<&Behind>,
     ) -> Result<HostCtx, Response> {
         if !scan::valid_hostname(hostname) {
             return Err(bad("the resolved host name is not valid"));
         }
         let all = self.hosts_load().await?;
         let existing = Self::find_dest(&all, hostname, port).cloned();
-        let scanned = scan::scan(hostname, port).await;
+        // A host behind a route is never scanned from here: the address may name another
+        // machine on the daemon's network than the one behind the jump host. Its keys come from
+        // the inventory or from a discovery through the route (J1).
+        let scanned = match behind {
+            None => scan::scan(hostname, port).await,
+            Some(b) => self
+                .hosts
+                .learned(b.agent, hostname, port)
+                .ok_or_else(|| "behind a route: not scanned from the daemon".to_owned()),
+        };
         let (keys, first_contact, line, facts_wanted) = match (&existing, scanned) {
             (Some(rec), Ok(new)) => {
                 if scan::compare(&rec.keys, &new) == scan::KeyCheck::Changed {
@@ -322,9 +395,11 @@ impl Inner {
             // The host cannot be scanned from here (ProxyJump, firewall): ssh itself still
             // verifies the stored keys (StrictHostKeyChecking=yes).
             (Some(rec), Err(why)) => {
-                tracing::warn!(
-                    "host key scan of {hostname}:{port} failed, using the inventory: {why}"
-                );
+                if behind.is_none() {
+                    tracing::warn!(
+                        "host key scan of {hostname}:{port} failed, using the inventory: {why}"
+                    );
+                }
                 (rec.keys.clone(), false, None, false)
             }
             (None, Ok(new)) => {
@@ -346,7 +421,30 @@ impl Inner {
                     state.text()
                 );
                 let new = scan::keys_to_store(&files, hostname, port, &new);
+                let line = if behind.is_some() {
+                    format!(
+                        "{line}; the host keys were reported by the client through the route, not scanned by sesad"
+                    )
+                } else {
+                    line
+                };
                 (new, true, Some(line), true)
+            }
+            (None, Err(_)) if behind.is_some() => {
+                return Ok(HostCtx {
+                    name: name.to_owned(),
+                    hostname: hostname.to_owned(),
+                    port,
+                    user,
+                    keys: Vec::new(),
+                    first_contact: true,
+                    created: false,
+                    facts_wanted: false,
+                    known_hosts: known_hosts_path,
+                    line: None,
+                    via: behind.map(|b| b.via.clone()),
+                    discover: true,
+                });
             }
             (None, Err(why)) => {
                 return Err(err(
@@ -378,6 +476,24 @@ impl Inner {
             let w = format!("host `{}` resolves to {hostname}:{port}", one_line(name));
             line = Some(line.map_or(w.clone(), |l| format!("{l}; {w}")));
         }
+        // The route is part of what the inventory remembers about a host (J1): another route
+        // than the remembered one is said so.
+        if let Some(rec) = &existing {
+            let now = behind.map(|b| b.via.as_str());
+            if rec.via.as_deref() != now {
+                let w = format!(
+                    "the inventory remembers this host {} but it is now reached {}",
+                    rec.via
+                        .as_deref()
+                        .map_or("as directly reachable".to_owned(), |v| format!(
+                            "via {}",
+                            one_line(v)
+                        )),
+                    now.map_or("directly".to_owned(), |v| format!("via {}", one_line(v)))
+                );
+                line = Some(line.map_or(w.clone(), |l| format!("{l}; {w}")));
+            }
+        }
         let extra =
             (first_contact && existing.is_none()).then_some((hostname, port, keys.as_slice()));
         let text = scan::known_hosts_text(&all, extra);
@@ -393,6 +509,8 @@ impl Inner {
             facts_wanted,
             known_hosts: known_hosts_path,
             line,
+            via: behind.map(|b| b.via.clone()),
+            discover: false,
         })
     }
 
@@ -466,10 +584,12 @@ impl Inner {
             port: ctx.port,
             user: ctx.user.clone(),
             keys: ctx.keys.clone(),
+            via: ctx.via.clone(),
             key,
             password: PwLink::default(),
             first_seen: Some(seen.clone()),
             last_seen: Some(seen),
+            forward_agent_used: None,
             facts: None,
             facts_error: None,
             account: AccountId::new(""),
@@ -517,7 +637,8 @@ impl Inner {
             return;
         };
         let key_changed = upd.key.as_ref().is_some_and(|k| rec.key != *k)
-            || upd.password.as_ref().is_some_and(|p| rec.password != *p);
+            || upd.password.as_ref().is_some_and(|p| rec.password != *p)
+            || (upd.forward && rec.forward_agent_used.is_none());
         let due = {
             let mut t = self.hosts.touched.lock().unwrap_or_else(|e| e.into_inner());
             let k = (rec.account.clone(), rec.item_id);
@@ -543,6 +664,9 @@ impl Inner {
             rec.user.clone_from(&ctx.user);
         }
         rec.last_seen = Some(self.seen(Some(agent)));
+        if upd.forward {
+            rec.forward_agent_used = Some(self.clock.now());
+        }
         let _ = self.hosts_write(&rec).await;
     }
 
@@ -784,5 +908,47 @@ mod label_tests {
         }
         assert!(!is_hidden('a') && !is_hidden('-') && !is_hidden('ä'));
         assert_eq!(one_line("web\n1\u{202E}x"), "web 1 x");
+    }
+
+    #[test]
+    fn learned_keys_replace_in_place_and_are_capped_per_agent() {
+        let st = HostsState::default();
+        let key = || {
+            vec![
+                HostKey::parse(
+                    "ssh-ed25519",
+                    "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+                )
+                .unwrap(),
+            ]
+        };
+        let a = AgentId::new();
+        for i in 0..MAX_LEARNED_PER_AGENT {
+            st.learn(a, &format!("h{i}"), 22, key()).unwrap();
+        }
+        // the agent is full: a new destination is refused with a message ...
+        let e = st.learn(a, "extra", 22, key()).unwrap_err();
+        assert!(e.contains("already has"), "{e}");
+        // ... but an existing one is replaced (also in another case)
+        st.learn(a, "H0", 22, key()).unwrap();
+        assert!(st.learned(a, "h0", 22).is_some());
+        // another agent still has room, up to the total
+        let b = AgentId::new();
+        for i in 0..MAX_LEARNED_PER_AGENT {
+            st.learn(b, &format!("h{i}"), 22, key()).unwrap();
+        }
+        let c = AgentId::new();
+        for i in 0..MAX_LEARNED_PER_AGENT {
+            st.learn(c, &format!("h{i}"), 22, key()).unwrap();
+        }
+        let d = AgentId::new();
+        for i in 0..MAX_LEARNED_PER_AGENT {
+            st.learn(d, &format!("h{i}"), 22, key()).unwrap();
+        }
+        let e = AgentId::new();
+        let r = st.learn(e, "h", 22, key()).unwrap_err();
+        assert!(r.contains("too many"), "{r}");
+        // replacing still works when the total is full
+        st.learn(d, "h1", 22, key()).unwrap();
     }
 }

@@ -933,6 +933,7 @@ fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::CaptureCommand { .. }
                 | Request::SshExecAgentOpen { .. }
                 | Request::SshExecAgentClose { .. }
+                | Request::SshExecLearn { .. }
                 | Request::SshExecDone { .. }
                 | Request::SshExecPassword { .. }
                 | Request::HostFacts { .. }

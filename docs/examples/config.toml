@@ -117,7 +117,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 
 # ssh_exec / sesa ssh (ADR 0038, X1-X3). Key choice: custom fields `ssh_hosts` (globs) and `ssh_user`
 # on SSH-key items; password logins: login items with URI ssh://host[:port]. Both settings are guarded: local_agent false -> true and
-# refuse_in_run true -> false are weakening changes. (X2 adds inventory_account.)
+# refuse_in_run true -> false are weakening changes. (X2 adds inventory_account, F1 forward_agent_hosts.)
 # [ssh_exec]
 # local_agent = true            # without a vault key (`key`), ssh may use the caller's own ssh-agent
 #                               # (SSH_AUTH_SOCK); the key use is then not approved by sesa
@@ -127,6 +127,11 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 #                               # sshpass. false re-allows ssh, scp, sftp and sshpass
 # inventory_account = "work"    # account whose vault folder `sesa hosts` holds the host inventory
 #                               # (X2); default: the default account. A change is a guarded one (ADR 0024)
+# forward_agent_hosts = ["build*.example.org"]   # F1: hosts that may receive `forward_agent` (globs over the
+#                               # resolved host name); empty/missing = every host. Each forwarded signature is
+#                               # approved on its own anyway. To restrict forwarding, list the hosts here. The list
+#                               # matches the host name the client announces: it guards against mistakes, it is not
+#                               # a boundary against a hostile client. Emptying or widening the list is guarded
 
 # device_login_timeout_secs = 300   # how long "login with device" waits for the approval
 
