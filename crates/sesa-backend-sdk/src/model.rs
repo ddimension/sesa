@@ -13,17 +13,24 @@ use sesa_core::item_ref::VaultScope;
 use sesa_core::selector::{FieldSelector, IdentityField};
 use uuid::Uuid;
 
+/// Custom field type as Bitwarden defines it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldKind {
+    /// Visible text.
     Text,
+    /// Concealed text.
     Hidden,
+    /// `true` / `false`.
     Boolean,
+    /// Reference to another property of the item.
     Linked,
 }
 
 /// Property of the item a linked custom field points to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkedTarget {
+    /// A property addressable by selector.
+    /// A value the item itself has.
     Selector(FieldSelector),
     /// Identity full name: first, middle and last name joined by spaces.
     FullName,
@@ -32,7 +39,7 @@ pub enum LinkedTarget {
 impl LinkedTarget {
     /// Maps the Bitwarden `linkedId` (100/101 login, 3xx card, 4xx identity) to a property
     /// (`None` for ids this version does not know).
-    pub fn from_linked_id(id: u64) -> Option<Self> {
+    pub const fn from_linked_id(id: u64) -> Option<Self> {
         use FieldSelector as F;
         use IdentityField as I;
         let sel = match id {
@@ -77,9 +84,13 @@ impl LinkedTarget {
     }
 }
 
+/// A custom field of an item.
 pub struct CustomField {
+    /// Decrypted field name.
     pub name: String,
+    /// Decrypted value.
     pub value: SecretString,
+    /// Field type.
     pub kind: FieldKind,
     /// For `FieldKind::Linked`: the property it points to (`None` = unknown link).
     pub linked: Option<LinkedTarget>,
@@ -88,8 +99,11 @@ pub struct CustomField {
 /// Collection metadata from `/api/sync` (name decrypted).
 #[derive(Debug, Clone)]
 pub struct CollInfo {
+    /// Decrypted collection name.
     pub name: String,
+    /// Owning organization.
     pub org_id: Option<Uuid>,
+    /// The account may not write to it.
     pub read_only: bool,
     /// Why it is read-only (`None` when writable).
     pub reason: Option<String>,
@@ -98,7 +112,9 @@ pub struct CollInfo {
 /// Lookup tables used while building items.
 #[derive(Default, Clone)]
 pub struct Ctx {
+    /// Organization names by id.
     pub orgs: HashMap<Uuid, String>,
+    /// Collections by id.
     pub collections: HashMap<Uuid, CollInfo>,
     /// Personal folders (decrypted names).
     pub folders: HashMap<Uuid, String>,
@@ -112,7 +128,9 @@ pub struct Ctx {
 pub struct OrgRule {
     /// Organization user type: 0 owner, 1 admin, 2 user, 3 manager (custom roles arrive as 4).
     pub user_type: i64,
+    /// The account may create collections.
     pub can_create_collections: bool,
+    /// Why not, `None` if it may.
     pub reason: Option<String>,
 }
 
@@ -137,49 +155,77 @@ impl OrgRule {
 /// Metadata of one attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachInfo {
+    /// Server attachment id.
     pub id: String,
+    /// Decrypted file name.
     pub name: String,
+    /// Size in bytes, if known.
     pub size: Option<u64>,
 }
 
 /// One decrypted item. Secret values are `SecretString` (zeroized on drop).
 pub struct ItemData {
+    /// Cipher id.
     pub id: Uuid,
+    /// Item name.
     pub name: String,
+    /// Organization, `None` for personal items.
     pub org_id: Option<Uuid>,
+    /// Organization name.
     pub org_name: Option<String>,
+    /// Personal folder.
     pub folder_id: Option<Uuid>,
     /// Raw text of the `sesa_secret_id` / `sesa_inbox` fields (never delivered).
     pub secret_ids: Option<String>,
+    /// Raw text of the `sesa_inbox` field.
     pub inbox: Option<String>,
     /// Raw text of the `sesa_policy` field (item policy, never delivered).
     pub policy: Option<String>,
+    /// Collections holding the item.
     pub collection_ids: Vec<Uuid>,
     /// Collection names, sorted.
     pub collections: Vec<String>,
+    /// Item type.
     pub kind: ItemKind,
+    /// Requires master password re-prompt.
     pub reprompt: bool,
+    /// The account may write to the item.
     pub writable: bool,
+    /// Server revision date.
     pub revision: DateTime<Utc>,
     /// Creation date of the cipher, if the server sent one.
     pub created: Option<DateTime<Utc>>,
+    /// Login user name.
     pub username: Option<SecretString>,
+    /// Login password.
     pub password: Option<SecretString>,
+    /// TOTP seed.
     pub totp: Option<SecretString>,
+    /// Notes.
     pub notes: Option<SecretString>,
+    /// Login URIs.
     pub uris: Vec<String>,
     /// Match type of each URI (parallel to `uris`; `None` = default).
     pub uri_match: Vec<Option<sesa_core::secret::UriMatch>>,
     /// Attachment ids, names and sizes (never content).
     pub attachments: Vec<AttachInfo>,
+    /// SSH private key.
     pub ssh_private: Option<SecretString>,
+    /// SSH public key.
     pub ssh_public: Option<SecretString>,
+    /// Card number.
     pub card_number: Option<SecretString>,
+    /// Card security code.
     pub card_code: Option<SecretString>,
+    /// Card expiry, month and year joined.
     pub card_expiry: Option<String>,
+    /// Cardholder name.
     pub card_holder: Option<String>,
+    /// Card brand.
     pub card_brand: Option<String>,
+    /// Expiry month.
     pub card_exp_month: Option<String>,
+    /// Expiry year.
     pub card_exp_year: Option<String>,
     /// Non-empty identity properties.
     pub identity: Vec<(IdentityField, SecretString)>,
@@ -200,7 +246,8 @@ impl std::fmt::Debug for ItemData {
     }
 }
 
-fn uri_match_of(m: bitwarden_vault::UriMatchType) -> sesa_core::secret::UriMatch {
+/// Maps the SDK URI match type to ours.
+const fn uri_match_of(m: bitwarden_vault::UriMatchType) -> sesa_core::secret::UriMatch {
     use bitwarden_vault::UriMatchType as T;
     use sesa_core::secret::UriMatch as U;
     match m {
@@ -213,16 +260,21 @@ fn uri_match_of(m: bitwarden_vault::UriMatchType) -> sesa_core::secret::UriMatch
     }
 }
 
+#[expect(clippy::ref_option, reason = "callers pass their `Option<String>` fields by reference")]
+/// A non-empty value as a secret.
 fn secret(s: &Option<String>) -> Option<SecretString> {
     s.as_ref().filter(|x| !x.is_empty()).map(|x| SecretString::from(x.clone()))
 }
 
+#[expect(clippy::ref_option, reason = "callers pass their `Option<String>` fields by reference")]
+/// A non-empty value.
 fn plain(s: &Option<String>) -> Option<String> {
     s.as_ref().filter(|x| !x.is_empty()).cloned()
 }
 
 impl ItemData {
     /// Builds an item from a decrypted view. `raw` is the encrypted JSON it came from.
+    #[expect(clippy::too_many_lines, reason = "one field-by-field conversion of the view")]
     pub fn from_view(v: &CipherView, raw: Value, ctx: &Ctx) -> Option<Self> {
         let id = Uuid::from(v.id?);
         let org_id = v.organization_id.map(Uuid::from);
@@ -232,15 +284,14 @@ impl ItemData {
             .filter_map(|c| ctx.collections.get(c).map(|i| i.name.clone()))
             .collect();
         collections.sort();
-        let writable = match org_id {
-            None => true,
-            Some(_) => {
-                let col_ok = collection_ids.is_empty()
-                    || collection_ids
-                        .iter()
-                        .any(|c| ctx.collections.get(c).is_none_or(|i| !i.read_only));
-                v.edit && v.view_password && col_ok
-            }
+        let writable = if org_id.is_none() {
+            true
+        } else {
+            let col_ok = collection_ids.is_empty()
+                || collection_ids
+                    .iter()
+                    .any(|c| ctx.collections.get(c).is_none_or(|i| !i.read_only));
+            v.edit && v.view_password && col_ok
         };
         let kind = match v.r#type {
             CipherType::Login => ItemKind::Login,
@@ -282,7 +333,7 @@ impl ItemData {
                 FieldType::Text => FieldKind::Text,
                 FieldType::Hidden => FieldKind::Hidden,
                 FieldType::Boolean => FieldKind::Boolean,
-                _ => FieldKind::Linked,
+                FieldType::Linked => FieldKind::Linked,
             };
             let linked = if kind == FieldKind::Linked {
                 serde_json::to_value(f.linked_id)
@@ -297,10 +348,8 @@ impl ItemData {
         let login = v.login.as_ref();
         let login_uris: &[bitwarden_vault::LoginUriView] =
             login.and_then(|l| l.uris.as_deref()).unwrap_or_default();
-        let identity: Vec<(IdentityField, SecretString)> = v
-            .identity
-            .as_ref()
-            .map(|i| {
+        let identity: Vec<(IdentityField, SecretString)> =
+            v.identity.as_ref().map_or_default(|i| {
                 let pick = |f: IdentityField| match f {
                     IdentityField::Title => &i.title,
                     IdentityField::FirstName => &i.first_name,
@@ -322,8 +371,7 @@ impl ItemData {
                     IdentityField::LicenseNumber => &i.license_number,
                 };
                 IdentityField::ALL.into_iter().filter_map(|f| Some((f, secret(pick(f))?))).collect()
-            })
-            .unwrap_or_default();
+            });
         let card = v.card.as_ref();
         let expiry = card.and_then(|c| match (plain(&c.exp_month), plain(&c.exp_year)) {
             (Some(m), Some(y)) => Some(format!("{m}/{y}")),
@@ -385,6 +433,7 @@ impl ItemData {
         })
     }
 
+    /// Vault scope used in item references.
     pub fn scope(&self) -> VaultScope {
         match &self.org_name {
             None => VaultScope::Personal,
@@ -470,7 +519,8 @@ impl ItemData {
             Some("") => Err(unavailable(FieldUnavailableReason::Empty)),
             Some(s) => Ok(SecretString::from(s.to_owned())),
         };
-        let clone = |o: &Option<SecretString>| check(o.as_ref().map(|s| s.expose_secret()));
+        let clone =
+            |o: &Option<SecretString>| check(o.as_ref().map(secrecy::ExposeSecret::expose_secret));
         let from_str = |o: &Option<String>| check(o.as_deref());
         match sel {
             FieldSelector::Username => clone(&self.username),
@@ -540,6 +590,7 @@ impl ItemData {
     }
 
     /// Reads several selectors; `All` expands in place; `agent_*` is `Forbidden`.
+    #[expect(clippy::similar_names, reason = "`sels` and `s` are the usual names for selectors")]
     pub fn read_many(&self, sels: &[FieldSelector]) -> Result<Vec<(FieldSelector, SecretString)>> {
         let mut out: Vec<(FieldSelector, SecretString)> = Vec::new();
         for s in sels {
@@ -608,6 +659,7 @@ impl ItemData {
         }
     }
 
+    /// Listing entry without values.
     pub fn summary(&self) -> ItemSummary {
         let mut fields = Vec::new();
         for s in self.expand_all() {
@@ -693,6 +745,7 @@ impl ItemData {
 
 // ---- write helpers (pure functions on decrypted views) ----
 
+/// Entries a password history keeps.
 const MAX_HISTORY: usize = 5;
 
 /// Appends replaced passwords / hidden field values of `original` to the history of `view`
@@ -737,12 +790,14 @@ pub fn apply_history(view: &mut CipherView, original: &CipherView) {
     view.password_history = Some(hist);
 }
 
+/// One custom field in `CipherView` JSON form.
 fn field_json(name: &str, value: &str, kind: u8) -> Value {
     serde_json::json!({ "name": name, "value": value, "type": kind })
 }
 
-fn match_num(m: sesa_core::secret::UriMatch) -> u8 {
-    use sesa_core::secret::UriMatch::*;
+/// Number of the match type in `CipherView` JSON.
+const fn match_num(m: sesa_core::secret::UriMatch) -> u8 {
+    use sesa_core::secret::UriMatch::{Domain, Exact, Host, Never, Regex, StartsWith};
     match m {
         Domain => 0,
         Host => 1,
@@ -753,6 +808,7 @@ fn match_num(m: sesa_core::secret::UriMatch) -> u8 {
     }
 }
 
+/// `login.uris` in `CipherView` JSON form.
 fn uris_json(uris: &[sesa_core::secret::UriSpec]) -> Value {
     Value::Array(
         uris.iter()
@@ -764,7 +820,8 @@ fn uris_json(uris: &[sesa_core::secret::UriSpec]) -> Value {
     )
 }
 
-fn custom_kind(k: sesa_core::secret::CustomFieldKind) -> u8 {
+/// Number of the custom field type in `CipherView` JSON.
+const fn custom_kind(k: sesa_core::secret::CustomFieldKind) -> u8 {
     match k {
         sesa_core::secret::CustomFieldKind::Text => 0,
         sesa_core::secret::CustomFieldKind::Boolean => 2,
@@ -791,11 +848,11 @@ pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
     let mut totp = None;
     match &item.secret_selector {
         FieldSelector::Password if item.kind == sesa_core::secret::NewItemKind::Login => {
-            password = Some(secret.to_owned())
+            password = Some(secret.to_owned());
         }
         FieldSelector::Totp if item.kind == NewItemKind::Login => totp = Some(secret.to_owned()),
         FieldSelector::Username if item.kind == NewItemKind::Login => {
-            username = Some(secret.to_owned())
+            username = Some(secret.to_owned());
         }
         FieldSelector::Notes => notes = Some(secret.to_owned()),
         FieldSelector::SshPrivateKey if item.kind == NewItemKind::SshKey => {}
@@ -918,7 +975,7 @@ pub fn apply_update(view: &mut CipherView, e: &sesa_backend::UpdateItem) -> Resu
     if let Some(n) = &e.name
         && view.name != *n
     {
-        view.name = n.clone();
+        view.name.clone_from(n);
         changed = true;
     }
     if let Some(n) = &e.notes
@@ -942,26 +999,23 @@ pub fn apply_update(view: &mut CipherView, e: &sesa_backend::UpdateItem) -> Resu
     for f in &e.set_fields {
         let fields = view.fields.get_or_insert_with(Vec::new);
         let kind = if custom_kind(f.kind) == 2 { FieldType::Boolean } else { FieldType::Text };
-        match fields.iter_mut().find(|x| x.name.as_deref() == Some(f.name.as_str())) {
-            Some(x) => {
-                if x.r#type == FieldType::Hidden {
-                    return Err(BackendError::Forbidden);
-                }
-                if x.value.as_deref() != Some(f.value.as_str()) || x.r#type != kind {
-                    x.value = Some(f.value.clone());
-                    x.r#type = kind;
-                    changed = true;
-                }
+        if let Some(x) = fields.iter_mut().find(|x| x.name.as_deref() == Some(f.name.as_str())) {
+            if x.r#type == FieldType::Hidden {
+                return Err(BackendError::Forbidden);
             }
-            None => {
-                fields.push(FieldView {
-                    name: Some(f.name.clone()),
-                    value: Some(f.value.clone()),
-                    r#type: kind,
-                    linked_id: None,
-                });
+            if x.value.as_deref() != Some(f.value.as_str()) || x.r#type != kind {
+                x.value = Some(f.value.clone());
+                x.r#type = kind;
                 changed = true;
             }
+        } else {
+            fields.push(FieldView {
+                name: Some(f.name.clone()),
+                value: Some(f.value.clone()),
+                r#type: kind,
+                linked_id: None,
+            });
+            changed = true;
         }
     }
     Ok(changed)
@@ -993,27 +1047,24 @@ pub fn proposal_of(v: &CipherView) -> sesa_core::secret::NewItemSpec {
             NewItemKind::Login
         },
         username: login.and_then(|l| plain(&l.username)),
-        uris: login
-            .and_then(|l| l.uris.as_ref())
-            .map(|u| {
-                u.iter()
-                    .filter_map(|x| {
-                        Some(UriSpec {
-                            uri: plain(&x.uri)?,
-                            match_type: x.r#match.and_then(|m| match m as u8 {
-                                0 => Some(UriMatch::Domain),
-                                1 => Some(UriMatch::Host),
-                                2 => Some(UriMatch::StartsWith),
-                                3 => Some(UriMatch::Exact),
-                                4 => Some(UriMatch::Regex),
-                                5 => Some(UriMatch::Never),
-                                _ => None,
-                            }),
-                        })
+        uris: login.and_then(|l| l.uris.as_ref()).map_or_default(|u| {
+            u.iter()
+                .filter_map(|x| {
+                    Some(UriSpec {
+                        uri: plain(&x.uri)?,
+                        match_type: x.r#match.and_then(|m| match m as u8 {
+                            0 => Some(UriMatch::Domain),
+                            1 => Some(UriMatch::Host),
+                            2 => Some(UriMatch::StartsWith),
+                            3 => Some(UriMatch::Exact),
+                            4 => Some(UriMatch::Regex),
+                            5 => Some(UriMatch::Never),
+                            _ => None,
+                        }),
                     })
-                    .collect()
-            })
-            .unwrap_or_default(),
+                })
+                .collect()
+        }),
         notes: plain(&v.notes),
         fields: v
             .fields
@@ -1036,11 +1087,12 @@ pub fn proposal_of(v: &CipherView) -> sesa_core::secret::NewItemSpec {
                 })
             })
             .collect(),
-        hints: Default::default(),
+        hints: sesa_core::secret::PlacementHints::default(),
     }
 }
 
 #[cfg(test)]
+#[expect(clippy::redundant_pub_crate, reason = "marks the test helper as crate-internal")]
 pub(crate) fn test_item(name: &str) -> ItemData {
     ItemData {
         id: Uuid::new_v4(),

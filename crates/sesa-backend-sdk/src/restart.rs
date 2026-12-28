@@ -10,26 +10,38 @@ use crate::device::{SecretStore, StoreUnavailable};
 
 /// The Windows Credential Manager takes 2560 bytes of UTF-16 per entry; an SSO refresh token
 /// wraps the one of the identity provider and can be longer.
+/// Characters per keyring entry.
 const PIECE_CHARS: usize = 1000;
+/// Upper bound of entries for one token.
 const MAX_PIECES: usize = 16;
+/// Format of the stored entry.
 const VERSION: u32 = 1;
 
 /// What an entry belongs to: a token is only used by the same account on the same server.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Binding<'a> {
+pub struct Binding<'a> {
+    /// Server URL.
     pub url: &'a str,
+    /// Login e-mail.
     pub email: &'a str,
+    /// Device id of this installation.
     pub device_id: Uuid,
 }
 
+/// Stored form of a kept refresh token.
 #[derive(Serialize, Deserialize)]
 struct Entry {
+    /// Format version.
     version: u32,
+    /// Server URL.
     url: String,
+    /// Login e-mail.
     email: String,
+    /// Device id.
     device_id: Uuid,
     /// Unix seconds.
     expires_at: u64,
+    /// The refresh token.
     refresh_token: String,
 }
 
@@ -45,14 +57,19 @@ impl std::fmt::Debug for Entry {
     }
 }
 
+/// Why a stored entry is not used.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Rejected {
+pub enum Rejected {
+    /// Unreadable, of another version or without a token.
     Malformed,
+    /// Of another account, server or device.
     OtherAccount,
+    /// Past its expiry time.
     Expired,
 }
 
-pub(crate) fn encode(b: Binding<'_>, token: &SecretString, expires_at: u64) -> Zeroizing<String> {
+/// Serializes the entry to store; the result holds the token.
+pub fn encode(b: Binding<'_>, token: &SecretString, expires_at: u64) -> Zeroizing<String> {
     let e = Entry {
         version: VERSION,
         url: b.url.to_owned(),
@@ -64,7 +81,8 @@ pub(crate) fn encode(b: Binding<'_>, token: &SecretString, expires_at: u64) -> Z
     Zeroizing::new(serde_json::to_string(&e).unwrap_or_default())
 }
 
-pub(crate) fn decode(data: &str, b: Binding<'_>, now: u64) -> Result<SecretString, Rejected> {
+/// Reads a stored entry and returns its token if it belongs to `b` and is not expired.
+pub fn decode(data: &str, b: Binding<'_>, now: u64) -> Result<SecretString, Rejected> {
     let e: Entry = serde_json::from_str(data).map_err(|_| Rejected::Malformed)?;
     if e.version != VERSION || e.refresh_token.is_empty() {
         return Err(Rejected::Malformed);
@@ -78,13 +96,14 @@ pub(crate) fn decode(data: &str, b: Binding<'_>, now: u64) -> Result<SecretStrin
     Ok(SecretString::from(e.refresh_token.clone()))
 }
 
+/// Keyring key of piece `n`.
 fn piece_key(key: &str, n: usize) -> String {
     format!("{key}:{n}")
 }
 
 /// Writes `value` under `key`; the first entry carries the number of pieces and is written
 /// last, so that a half written value is never read.
-pub(crate) fn put(store: &dyn SecretStore, key: &str, value: &str) -> Result<(), StoreUnavailable> {
+pub fn put(store: &dyn SecretStore, key: &str, value: &str) -> Result<(), StoreUnavailable> {
     let chars: Zeroizing<Vec<char>> = Zeroizing::new(value.chars().collect());
     let pieces: Vec<Zeroizing<String>> =
         chars.chunks(PIECE_CHARS).map(|c| Zeroizing::new(c.iter().collect())).collect();
@@ -104,6 +123,7 @@ pub(crate) fn put(store: &dyn SecretStore, key: &str, value: &str) -> Result<(),
     res
 }
 
+/// Removes the entry and its pieces; failures are only logged.
 fn delete(store: &dyn SecretStore, key: &str, pieces: usize) {
     let keys = std::iter::once(key.to_owned()).chain((1..pieces).map(|n| piece_key(key, n)));
     for k in keys {
@@ -114,7 +134,7 @@ fn delete(store: &dyn SecretStore, key: &str, pieces: usize) {
 }
 
 /// Reads the value of `key` and removes it, whatever it contains.
-pub(crate) fn take(
+pub fn take(
     store: &dyn SecretStore,
     key: &str,
 ) -> Result<Option<Zeroizing<String>>, StoreUnavailable> {

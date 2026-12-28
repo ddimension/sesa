@@ -32,6 +32,7 @@ pub const DEBOUNCE: Duration = Duration::from_secs(2);
 pub const MAX_BATCH: usize = 50;
 /// First retry delay of a failed item refresh (doubles up to [`RETRY_MAX`]).
 pub const RETRY_BASE: Duration = Duration::from_secs(30);
+/// Upper bound of the retry backoff.
 pub const RETRY_MAX: Duration = Duration::from_secs(300);
 /// Longest wait between notification hub handshakes.
 pub const HUB_RETRY_MAX: Duration = Duration::from_secs(300);
@@ -64,12 +65,14 @@ pub fn refresh_retry_delay(attempts: u32) -> Duration {
     RETRY_BASE.saturating_mul(1u32 << attempts.min(10)).min(RETRY_MAX)
 }
 
+/// Counters shared by waiting callers.
 #[derive(Default)]
 struct GateState {
     /// Full syncs started so far.
     starts: u64,
     /// Full syncs finished so far.
     done: u64,
+    /// End of the last run; starts the minimum-interval window.
     last_end: Option<Instant>,
     /// Error text of the last finished run (`None` = success).
     last_err: Option<String>,
@@ -78,13 +81,16 @@ struct GateState {
 /// Single-flight full sync with a minimum interval.
 #[derive(Default)]
 pub struct Gate {
+    /// Held while a full sync runs.
     run_lock: Mutex<()>,
+    /// Counters, never locked across an await.
     st: StdMutex<GateState>,
 }
 
 impl Gate {
+    /// Locks the counters, ignoring poisoning.
     fn st(&self) -> std::sync::MutexGuard<'_, GateState> {
-        self.st.lock().unwrap_or_else(|e| e.into_inner())
+        self.st.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Records a sync that happened outside the gate (unlock) so the window starts there.
@@ -92,6 +98,7 @@ impl Gate {
         self.st().last_end = Some(Instant::now());
     }
 
+    /// Result of the run a caller waited for.
     fn shared(&self) -> Result<()> {
         match self.st().last_err.clone() {
             None => Ok(()),
@@ -99,6 +106,7 @@ impl Gate {
         }
     }
 
+    /// Runs `f` and records its result.
     async fn execute<F, Fut>(&self, f: F) -> Result<()>
     where
         F: FnOnce() -> Fut,
@@ -109,7 +117,7 @@ impl Gate {
         let mut st = self.st();
         st.done += 1;
         st.last_end = Some(Instant::now());
-        st.last_err = r.as_ref().err().map(|e| e.to_string());
+        st.last_err = r.as_ref().err().map(std::string::ToString::to_string);
         r
     }
 
@@ -161,22 +169,29 @@ impl Gate {
     }
 }
 
+/// A queued refresh.
 struct Entry {
+    /// Not refreshed before this time.
     due: Instant,
+    /// Failed tries so far.
     attempts: u32,
+    /// When queued, to drop entries a later full sync covered.
     added: Instant,
 }
 
 /// Ids waiting for a refresh (debounce window or retry).
 #[derive(Default)]
 pub struct RefreshQueue {
+    /// Pending ids.
     map: StdMutex<HashMap<Uuid, Entry>>,
+    /// Wakes the worker.
     notify: Notify,
 }
 
 impl RefreshQueue {
+    /// Locks the queue, ignoring poisoning.
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Entry>> {
-        self.map.lock().unwrap_or_else(|e| e.into_inner())
+        self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A `Changed` notification: refresh `id` at the end of the current debounce window.
@@ -195,6 +210,7 @@ impl RefreshQueue {
         self.notify.notify_one();
     }
 
+    /// Drops a queued refresh.
     pub fn remove(&self, id: Uuid) {
         self.map().remove(&id);
     }
@@ -209,6 +225,7 @@ impl RefreshQueue {
         self.len() == 0
     }
 
+    /// Earliest due time.
     fn next_due(&self) -> Option<Instant> {
         self.map().values().map(|e| e.due).min()
     }
@@ -241,14 +258,18 @@ impl RefreshQueue {
 #[derive(Debug, PartialEq, Eq)]
 enum Failure {
     /// Server or network trouble: keep the id and retry later (not before `after`).
-    Retry { after: Option<Duration> },
+    Retry {
+        /// Earliest retry, if the server named one.
+        after: Option<Duration>,
+    },
     /// Nothing to do (locked, logged out).
     Drop,
     /// Something local failed (decryption, malformed answer): ask for a coalesced full sync.
     FullSync,
 }
 
-fn classify(e: &BackendError) -> Failure {
+/// Decides how a failed item refresh is handled.
+const fn classify(e: &BackendError) -> Failure {
     match e {
         BackendError::Network(_) => Failure::Retry { after: None },
         BackendError::RateLimited { retry_after } => Failure::Retry { after: *retry_after },
@@ -263,7 +284,9 @@ fn classify(e: &BackendError) -> Failure {
 /// State of the sync control of one account.
 #[derive(Default)]
 pub struct SyncCtl {
+    /// Single-flight full sync.
     pub gate: Gate,
+    /// Pending item refreshes.
     pub queue: RefreshQueue,
     /// Server revision at the start of the last successful full sync.
     revision: StdMutex<Option<i64>>,
@@ -272,23 +295,25 @@ pub struct SyncCtl {
 }
 
 impl SyncCtl {
+    /// Revision of the last full sync.
     pub fn revision(&self) -> Option<i64> {
-        *self.revision.lock().unwrap_or_else(|e| e.into_inner())
+        *self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A full sync (or the unlock) succeeded; `rev` is the revision read before it started.
     pub fn note_synced(&self, rev: Option<i64>) {
-        *self.revision.lock().unwrap_or_else(|e| e.into_inner()) = rev;
+        *self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = rev;
         self.gate.mark();
     }
 
     /// Forgets the state (lock, logout).
     pub fn reset(&self) {
-        *self.revision.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.queue.map().clear();
         self.full_pending.store(false, Ordering::SeqCst);
     }
 
+    /// One full sync; drops queued refreshes it covers.
     async fn do_full<O: SyncOps>(&self, ops: &O) -> Result<()> {
         let started = Instant::now();
         ops.full_sync().await?;
@@ -355,6 +380,7 @@ impl SyncCtl {
         });
     }
 
+    /// Refreshes the due ids, or one full sync for a large batch.
     async fn process_due<O: SyncOps>(self: &Arc<Self>, ops: &Arc<O>) {
         let due = self.queue.take_due(Instant::now());
         if due.is_empty() {

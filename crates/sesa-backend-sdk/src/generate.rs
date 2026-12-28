@@ -9,10 +9,12 @@ use rand::TryRng;
 use secrecy::SecretString;
 use sesa_core::secret::{GenSpec, SecretError};
 
+/// Builds a [`SecretError`].
 fn err(m: impl Into<String>) -> SecretError {
     SecretError(m.into())
 }
 
+/// `n` bytes from the OS random source; fails rather than using a weaker one.
 fn random_bytes(n: usize) -> Result<Vec<u8>, SecretError> {
     let mut b = vec![0u8; n];
     rand::rngs::SysRng
@@ -22,6 +24,9 @@ fn random_bytes(n: usize) -> Result<Vec<u8>, SecretError> {
 }
 
 /// Generates a value for `spec` (validated first).
+///
+/// # Errors
+/// The spec is invalid or a generator fails.
 pub fn generate(spec: &GenSpec) -> Result<SecretString, SecretError> {
     spec.validate()?;
     let value = match spec {
@@ -40,7 +45,12 @@ pub fn generate(spec: &GenSpec) -> Result<SecretString, SecretError> {
                 .passphrase(req)
                 .map_err(|e| err(format!("passphrase generator: {e}")))?
         }
-        GenSpec::Hex { bytes } => {
+        GenSpec::Hex { bytes } =>
+        {
+            #[expect(
+                clippy::format_collect,
+                reason = "short hex string; a write loop would add nothing"
+            )]
             random_bytes(usize::from(*bytes))?.iter().map(|b| format!("{b:02x}")).collect()
         }
         GenSpec::Base64 { bytes } => {
@@ -57,6 +67,10 @@ mod tests {
     use secrecy::ExposeSecret;
     use sesa_core::secret::SymbolSet;
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "test helper that mirrors the flags of the spec"
+    )]
     fn pw(len: u8, l: bool, u: bool, d: bool, s: SymbolSet, amb: bool) -> GenSpec {
         GenSpec::Password {
             length: len,
@@ -72,6 +86,7 @@ mod tests {
             min_symbols: 0,
         }
     }
+    /// Generates and exposes the value.
     fn g(s: &GenSpec) -> String {
         generate(s).unwrap().expose_secret().to_owned()
     }

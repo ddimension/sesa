@@ -47,3 +47,6 @@ windows-native-keyring-store = "1"
 regex = "1"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
+
+[lints]
+workspace = true

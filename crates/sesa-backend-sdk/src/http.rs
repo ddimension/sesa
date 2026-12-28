@@ -15,6 +15,7 @@ pub const CLIENT_VERSION: &str = "2026.11.5";
 pub const DEVICE_TYPE: &str = "25";
 /// Device name shown in the Vaultwarden "devices" list.
 pub const DEVICE_NAME: &str = "sesa";
+/// `User-Agent` of all requests.
 const USER_AGENT: &str = concat!("sesa/", env!("CARGO_PKG_VERSION"));
 
 /// Retries after HTTP 429 (so up to three attempts in total).
@@ -27,10 +28,13 @@ const MAX_BACKOFF: Duration = Duration::from_secs(15);
 /// HTTP client bound to one Vaultwarden instance.
 #[derive(Clone)]
 pub struct Http {
+    /// Underlying client, for requests built outside [`Http::send`].
     pub client: reqwest::Client,
+    /// Instance base URL without trailing slash.
     base: String,
 }
 
+/// Maps a transport error without its URL.
 fn net(e: reqwest::Error) -> BackendError {
     // The URL may carry an access token (websocket) - never include it.
     BackendError::Network(e.without_url().to_string())
@@ -62,12 +66,15 @@ impl Http {
         Ok(Self { client, base: base_url.trim_end_matches('/').to_owned() })
     }
 
+    /// Instance base URL.
     pub fn base(&self) -> &str {
         &self.base
     }
+    /// URL below `/identity`.
     pub fn identity(&self, path: &str) -> String {
         format!("{}/identity{path}", self.base)
     }
+    /// URL below `/api`.
     pub fn api(&self, path: &str) -> String {
         format!("{}/api{path}", self.base)
     }
@@ -121,6 +128,7 @@ impl Http {
     }
 }
 
+/// `Retry-After` in seconds form; the date form is ignored.
 fn parse_retry_after(h: &HeaderMap) -> Option<Duration> {
     h.get(RETRY_AFTER)?.to_str().ok()?.trim().parse::<u64>().ok().map(Duration::from_secs)
 }

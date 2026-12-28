@@ -27,9 +27,19 @@ pub struct StoreUnavailable(pub String);
 /// Storage for the remember token. Implementations never log values.
 pub trait SecretStore: Send + Sync {
     /// `Ok(None)` = no entry; `Err` = the store is unusable (fall back to the file).
+    ///
+    /// # Errors
+    /// The store is unusable.
     fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable>;
+    /// Stores an entry.
+    ///
+    /// # Errors
+    /// The store is unusable.
     fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable>;
     /// Removing a missing entry is not an error.
+    ///
+    /// # Errors
+    /// The store is unusable.
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable>;
 }
 
@@ -40,6 +50,7 @@ pub trait SecretStore: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeyringStore;
 
+/// Keyring service of all entries.
 const KEYRING_SERVICE: &str = "sesa";
 
 /// Runs `f` on the entry of `key` over a new connection.
@@ -98,10 +109,13 @@ impl SecretStore for NoStore {
 /// In-memory store for tests (never touches the real keyring).
 #[derive(Debug, Default)]
 pub struct MemoryStore {
+    /// Entries by key.
     map: Mutex<HashMap<String, String>>,
 }
 
 impl MemoryStore {
+    /// An empty store.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -109,19 +123,23 @@ impl MemoryStore {
 
 impl SecretStore for MemoryStore {
     fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable> {
-        Ok(self.map.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned())
+        Ok(self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).cloned())
     }
     fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable> {
-        self.map.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned(), value.to_owned());
+        self.map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned(), value.to_owned());
         Ok(())
     }
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable> {
-        self.map.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
         Ok(())
     }
 }
 
 /// Store used by the daemon: the keyring, unless `SESA_KEYRING=off` (file only).
+#[must_use]
 pub fn default_store() -> Arc<dyn SecretStore> {
     match std::env::var("SESA_KEYRING").as_deref() {
         Ok("off" | "0" | "false" | "file") => Arc::new(NoStore),
@@ -129,9 +147,12 @@ pub fn default_store() -> Arc<dyn SecretStore> {
     }
 }
 
+/// Content of the device file.
 #[derive(Serialize, Deserialize)]
 struct DeviceFile {
+    /// Stable id sent to the server.
     device_id: Uuid,
+    /// Remember token if no keyring holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remember_token: Option<String>,
     /// The last shutdown put a refresh token into the keyring (ADR 0042): only then does a
@@ -142,18 +163,23 @@ struct DeviceFile {
 
 /// Device id and remember token of one account.
 pub struct DeviceState {
+    /// Device file.
     path: PathBuf,
+    /// Stable id sent to the server.
     device_id: Uuid,
     /// Keyring key of the remember token.
     key: String,
     /// Keyring key of the refresh token kept across a restart.
     restart_key: String,
+    /// A refresh token was put into the keyring for the next start.
     restart_pending: bool,
+    /// Where the remember token and the restart token are kept.
     store: Arc<dyn SecretStore>,
     /// Token from the file (legacy or fallback), until it was moved to the keyring.
     file_token: Option<SecretString>,
     /// Token as seen by the last keyring access / `set_remember_token`.
     token: Option<SecretString>,
+    /// Whether the store was consulted already.
     loaded: bool,
 }
 
@@ -162,11 +188,12 @@ impl std::fmt::Debug for DeviceState {
         f.debug_struct("DeviceState")
             .field("device_id", &self.device_id)
             .field("remember_token", &self.token.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 /// File name for an account id (only `[A-Za-z0-9._-]`, never starting with a dot).
+#[must_use]
 pub fn file_name(account: &str) -> String {
     let mut s: String = account
         .chars()
@@ -178,6 +205,11 @@ pub fn file_name(account: &str) -> String {
     format!("{s}.json")
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "used as a `map_err` function, which passes the error by value"
+)]
+/// Wraps a device file I/O error.
 fn io(e: std::io::Error) -> BackendError {
     BackendError::Internal(format!("device state: {e}"))
 }
@@ -194,12 +226,18 @@ fn open_private(p: &Path) -> std::io::Result<fs::File> {
 
 impl DeviceState {
     /// File-only variant (no keyring), see [`Self::load_or_create_with`].
+    ///
+    /// # Errors
+    /// The device file cannot be read or written.
     pub fn load_or_create(state_dir: &Path, account: &str) -> Result<Self> {
         Self::load_or_create_with(state_dir, "", account, Arc::new(NoStore))
     }
 
     /// Loads the device file of `account` or creates it with a fresh device id. `instance`
     /// scopes the keyring entry. The keyring is not touched here.
+    ///
+    /// # Errors
+    /// The device file cannot be read or written.
     pub fn load_or_create_with(
         state_dir: &Path,
         instance: &str,
@@ -233,22 +271,28 @@ impl DeviceState {
         Ok(s)
     }
 
-    pub fn device_id(&self) -> Uuid {
+    /// Stable id sent to the server.
+    #[must_use]
+    pub const fn device_id(&self) -> Uuid {
         self.device_id
     }
 
+    /// The store of the remember token, also used for the restart token.
     pub(crate) fn secret_store(&self) -> Arc<dyn SecretStore> {
         self.store.clone()
     }
 
+    /// Keyring key of the refresh token kept across a restart.
     pub(crate) fn restart_key(&self) -> &str {
         &self.restart_key
     }
 
-    pub(crate) fn restart_pending(&self) -> bool {
+    /// Whether the next start has to look for a kept refresh token.
+    pub(crate) const fn restart_pending(&self) -> bool {
         self.restart_pending
     }
 
+    /// Sets the restart marker and writes the device file.
     pub(crate) fn set_restart_pending(&mut self, pending: bool) -> Result<()> {
         self.restart_pending = pending;
         self.save()
@@ -298,11 +342,14 @@ impl DeviceState {
     }
 
     /// Replaces (or clears) the remember token: keyring first, file as fallback.
+    ///
+    /// # Errors
+    /// The device file cannot be written.
     pub fn set_remember_token(&mut self, t: Option<SecretString>) -> Result<()> {
         self.loaded = true;
-        self.token = t.clone();
-        match &t {
-            Some(tok) => match self.store.set(&self.key, tok.expose_secret()) {
+        self.token.clone_from(&t);
+        if let Some(tok) = &t {
+            match self.store.set(&self.key, tok.expose_secret()) {
                 Ok(()) => self.file_token = None,
                 Err(e) => {
                     tracing::warn!(
@@ -311,17 +358,17 @@ impl DeviceState {
                     );
                     self.file_token = t;
                 }
-            },
-            None => {
-                self.file_token = None;
-                if let Err(e) = self.store.delete(&self.key) {
-                    tracing::debug!("keyring delete skipped: {}", e.0);
-                }
+            }
+        } else {
+            self.file_token = None;
+            if let Err(e) = self.store.delete(&self.key) {
+                tracing::debug!("keyring delete skipped: {}", e.0);
             }
         }
         self.save()
     }
 
+    /// Writes the device file atomically.
     fn save(&self) -> Result<()> {
         let f = DeviceFile {
             device_id: self.device_id,
