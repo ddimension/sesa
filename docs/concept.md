@@ -13,7 +13,7 @@
 ## Terms
 
 | Term | Meaning |
-|---|---|
+| --- | --- |
 | Agent | Registered caller: `uuid`, `display_name`, optional bindings (executable/signature, cwd or Git root, host). Registered on first contact with an approval prompt, or by `sesa pair` (approved by the user). |
 | Token | 256 random bits; only the hash is stored. Passed via environment variable, file or fd, never via argv. |
 | Lease | Validity of the token with the agent's renewal interval (default 1 h, up to 30 days). |
@@ -27,6 +27,7 @@
 Several grants of one agent on the same item coexist independently (e.g. different command patterns or output modes); a request is allowed only if ONE grant covers it, the most specific wins. Every approval creates a new grant unless the approver chooses to extend an existing one. The grant id is a reusable handle: the agent keeps only the id and passes it with later requests; an agent can also ask without naming an item and the approver picks the item and fields. An access is allowed if the grant is valid **and** the lease is active **and** the binding matches **and** the account is unlocked. If no grant exists, an approval prompt is raised.
 
 The approval window shows:
+
 - Agent (name, UUID) and anchor process with icon and signature
 - direct caller, cwd and process chain
 - Item and fields (never values) and the reason submitted by the agent
@@ -51,7 +52,7 @@ An agent normally names the item it needs or lets the user pick one (item-less r
 Besides name and `item_ref`, an agent can name an item by URL: `request_access { item: "uri:https://netbox.example.org" }`, `sesa run --item uri:...`, or filter `list_items { uri }` inside its search scope. sesa uses the per-URI **match type** of the stored login URIs, as the Bitwarden clients do:
 
 | Match type | Matches when |
-|---|---|
+| --- | --- |
 | Domain (default) | same registrable domain (public suffix list incl. private section, so `a.github.io` and `b.github.io` differ); subdomains and ports ignored; IP addresses, `localhost` and other single-label hosts compare as whole hosts |
 | Host | host and explicit non-default port are equal (scheme ignored) |
 | Starts with | the query URL starts with the stored URI (path case-sensitive, host/scheme normalized) |
@@ -91,6 +92,7 @@ docker (and Podman, Buildah, Skopeo, Helm, oras, crane through the Docker config
 Selectors: `attachment:<file name>` / `attachment#<id>` (files, delivered only with `--file`, P2.11), `password`, `username`, `totp` (current code), `notes`, `uri[0]`, `field:<name>`, `ssh.private_key`, `ssh.sign` (signing through the ssh-agent only, never a value), `card.number`, `card.cardholder`, `card.exp_month`, `identity.first_name`, `identity.ssn`, etc. (cards and identities, P2.10b); `field:<name>` also resolves Bitwarden linked fields; `*` returns all fields as a bundle. Mapping in one call: `DB_USER=username,DB_PASS=password`. Output formats: environment variables (`run`), `json`, `dotenv`, temporary file/FIFO (deletes itself). Fields `agent_*` are never delivered.
 
 Field picker:
+
 - **GUI/web UI:** tree of instance, account, vault/org/collection, item, field, with search. Values hidden, only name and type. Click or drag and drop onto target names, suggestions (`username` to `*_USER`, `password` to `*_PASS`), preview of the mapping or the `sesa run` command, save as profile.
 - **Approval window:** the agent proposes a mapping, the user corrects and narrows it.
 - **TUI:** `sesa pick` with fuzzy search, multi-select, target names; output as mapping string, profile or ready-made command.
@@ -123,7 +125,7 @@ An agent can hand a granted secret to a **third party** (a colleague, a contract
 SSO is **optional per instance**. Mixed instances are supported:
 
 | Instance type | Login | Unlock |
-|---|---|---|
+| --- | --- | --- |
 | with SSO (`sso=true`) | OIDC in the browser (authorization code + PKCE, `client_id=cli`) | Master password |
 | without SSO (`sso=false`) | Email + master password, then 2FA if enabled. **TOTP (authenticator) is the supported method with first priority in phase 1** (verified in Spike A, P0.6); email, YubiKey OTP, WebAuthn and Duo later on demand | Master password (from the same step) |
 | any, headless | Personal API key (`client_credentials`); in the configuration schema, **not implemented** by the backend yet (see [Vaultwarden backends](vaultwarden-backends.md)) | Master password |

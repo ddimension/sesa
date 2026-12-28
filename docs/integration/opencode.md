@@ -29,7 +29,6 @@ Pair first (fixed identity): `sesa pair --name opencode --token-file ~/.config/s
 
 ## Hook points (sketches)
 
-
 - Plugin hook `shell.env`: extend the environment per command.
 - Plugin hook `tool.execute.before`: redirect the command to `sesa run`.
 

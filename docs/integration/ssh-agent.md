@@ -46,7 +46,7 @@ Per host, put `IdentityAgent //./pipe/<name>` (the pipe name printed above, writ
 Identities are the items of type **SSH key** (Vaultwarden cipher type 5, fields `ssh.private_key` and `ssh.public_key`) of **unlocked** accounts. The fingerprint is computed from the public key. Public key metadata is cached per item revision and survives locking (public keys only; nothing is listed from a locked account).
 
 | `expose` | Listed keys | Use |
-|---|---|---|
+| --- | --- | --- |
 | `granted` (default) | SSH-key items with a live grant that covers `ssh.sign` (for any agent identity) | Nothing is visible until you have granted something |
 | `all_in_scope` | All SSH-key items of the unlocked accounts. For a connection attributed to a registered agent only the items inside its search scope ([ADR 0011](../adr/0011-agent-search-scope.md)); an agent without a scope sees no keys | Convenient: `ssh-add -L` shows everything, every use still needs approval |
 | `list` | Exactly the items named in `keys` (name, uuid or `sesa://` reference, optionally with account) | Explicit allow-list |
@@ -93,7 +93,7 @@ systemd user services and desktop sessions: set `SSH_AUTH_SOCK=%t/sesa/ssh-agent
 `sesad` implements the needed subset of the agent protocol itself (draft-miller-ssh-agent):
 
 | Message | Behaviour |
-|---|---|
+| --- | --- |
 | `REQUEST_IDENTITIES` | the exposed keys (comment = item name) |
 | `SIGN_REQUEST` | ed25519; RSA with `rsa-sha2-256` / `rsa-sha2-512` according to the request flags (the legacy SHA-1 `ssh-rsa` signature is refused); ECDSA `nistp256` / `nistp384` |
 | `ADD_IDENTITY`, `REMOVE_IDENTITY`, `REMOVE_ALL`, `LOCK`, `UNLOCK`, smartcard messages | answer `FAILURE`: the agent is **read only** (`ssh-add key`, `ssh-add -d`, `ssh-add -D`, `ssh-add -x` fail) |
@@ -116,13 +116,13 @@ A sign request appears like any access request (GUI window, notification, `sesa 
 - the agent name, the executable chain of the process that asked (up to six entries), its working directory;
 - the key: item name, key type, `SHA256:` fingerprint;
 - the destination host key fingerprint and, best effort, the host name (see below), the user (`ssh login as <user>`);
-- a **forwarded** warning when OpenSSH says the agent connection is forwarded (`ssh -A`); a signature on the forward socket of an `ssh_exec` with `forward_agent` ([agent forwarding through the ssh tools](#agent-forwarding-through-the-ssh-tools-f1)) additionally names the destination it was forwarded to ("forwarded via <host>", with the route) and is matched as `ssh-sign-fwd <via> <host> <hostkey>`;
+- a **forwarded** warning when OpenSSH says the agent connection is forwarded (`ssh -A`); a signature on the forward socket of an `ssh_exec` with `forward_agent` ([agent forwarding through the ssh tools](#agent-forwarding-through-the-ssh-tools-f1)) additionally names the destination it was forwarded to ("forwarded via \<host>", with the route) and is matched as `ssh-sign-fwd <via> <host> <hostkey>`;
 - for SSHSIG signatures (git, `ssh-keygen -Y sign`) the namespace, e.g. `git`; these are not bound to a host;
 - the reason `ssh signature (<kind>)` and the host pattern the approval would remember.
 
 In `sesa approve`:
 
-```
+```text
 Item:     deploy key  [account home]
 SSH key:  deploy key  ssh-ed25519  SHA256:...
 Host:     build.example.org  (host key SHA256:...)
@@ -138,14 +138,14 @@ The fields of an ssh approval cannot be edited (`e` is refused). Durations are a
 
 A remembered grant can be limited to hosts. sesa reuses the grant's `command_pattern`. For ssh requests the request's command is
 
-```
+```text
 ssh-sign <host|-> <hostkey-fingerprint|->
 ```
 
 (`-` = unknown; whitespace is removed, at most 255 characters per part). A grant matches when its glob matches this string; no pattern = any host.
 
 | Pattern | Allows |
-|---|---|
+| --- | --- |
 | (none) | every host and every signature (including git signing) |
 | `ssh-sign build.example.org *` | exactly that host name |
 | `ssh-sign *.example.org *` | host names below `example.org` |
@@ -188,7 +188,7 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 ## Troubleshooting
 
 | Symptom | Check |
-|---|---|
+| --- | --- |
 | `ssh-add -L`: `Could not open a connection to your authentication agent` | `SSH_AUTH_SOCK` not set or pointing to another agent; `sesa ssh-agent status`; `ls -l $XDG_RUNTIME_DIR/sesa/`; the agent must be enabled and `sesad` running (any `sesa` command starts it, see [operations.md](../operations.md#ssh-agent-p210); the ssh socket exists only while `enabled = true` is loaded) Windows: check `sesa ssh-agent status` and `$env:SSH_AUTH_SOCK`. |
 | `The agent has no identities` | Account locked (`sesa status`), or `expose = "granted"` with no grant yet (see the first approval caveat), or `list` with names that do not match (`sesa ssh-agent keys`) |
 | `Permission denied (publickey)` right after the command | Signing failed: denied, timed out, account locked, passphrase-protected key, or a grant whose host pattern does not match; see `sesa log` (`ssh_sign`) |
@@ -204,7 +204,7 @@ With `[ssh_exec] local_agent = true` (default) `ssh_exec` / `sesa ssh` may log i
 
 ## Agent forwarding through the ssh tools (F1)
 
-`ssh_exec` / `ssh_su_exec` (`sesa ssh`) accept `forward_agent` ([ADR 0038](../adr/0038-ssh-tools-for-agents.md), "Agent forwarding (F1)"). That is NOT this socket: the daemon opens a dedicated forward socket for that one execution and gives it to the destination's ssh as `-o ForwardAgent=<socket>` (OpenSSH 8.2+; never to jump hosts). It lists the SSH keys in the search scope of the agent that runs the command (whatever `[ssh_agent] expose` says) and every signature on it is an ordinary approval, like the ones above, marked **forwarded via <destination>** and showing the destination of the onward login (the host key from `session-bind`). The approval of the remote command never covers a signature, a remembered approval is bound to the forwarding destination (`ssh-sign-fwd <via> * <hostkey>`) and a local grant (`ssh-sign ...`, also "any host") does not cover it either. Forwarding is allowed for every host unless `[ssh_exec] forward_agent_hosts` lists the allowed destinations (it matches the name the client announces: a guard against mistakes, not a boundary against a hostile client). The destination counts as verified only when sesa checked its host key through the session-bind of the run's own key login; a forwarded signature without an onward host key can only be approved once; the socket accepts only a trusted `ssh` that is a direct child of the sesa client.
+`ssh_exec` / `ssh_su_exec` (`sesa ssh`) accept `forward_agent` ([ADR 0038](../adr/0038-ssh-tools-for-agents.md), "Agent forwarding (F1)"). That is NOT this socket: the daemon opens a dedicated forward socket for that one execution and gives it to the destination's ssh as `-o ForwardAgent=<socket>` (OpenSSH 8.2+; never to jump hosts). It lists the SSH keys in the search scope of the agent that runs the command (whatever `[ssh_agent] expose` says) and every signature on it is an ordinary approval, like the ones above, marked **forwarded via \<destination>** and showing the destination of the onward login (the host key from `session-bind`). The approval of the remote command never covers a signature, a remembered approval is bound to the forwarding destination (`ssh-sign-fwd <via> * <hostkey>`) and a local grant (`ssh-sign ...`, also "any host") does not cover it either. Forwarding is allowed for every host unless `[ssh_exec] forward_agent_hosts` lists the allowed destinations (it matches the name the client announces: a guard against mistakes, not a boundary against a hostile client). The destination counts as verified only when sesa checked its host key through the session-bind of the run's own key login; a forwarded signature without an onward host key can only be approved once; the socket accepts only a trusted `ssh` that is a direct child of the sesa client.
 
 ## The ssh tools on Windows
 

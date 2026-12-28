@@ -3,9 +3,11 @@
 Status: accepted (I2); amends [ADR 0009](0009-agent-created-secrets-and-inbox.md); builds on [ADR 0024](0024-guarded-configuration-changes.md), [ADR 0025](0025-settings-editor-schema.md) and [ADR 0031](0031-local-container-callers.md)
 
 ## Context
+
 [ADR 0009](0009-agent-created-secrets-and-inbox.md) gives the creating agent an automatic grant: unlimited, masked, without bindings, following the secret. Placing never touched it and only discard revoked it. For a proposal against an EXISTING item the grant targets the real field of the real item, so after the approver placed the value the agent kept unlimited access to a production field. The place dialog did not show the grant at all, and the grant carried none of the bindings (project, remote host, container) that the approval dialog would have offered for the same caller.
 
 ## Decision
+
 - **Setting `[inbox] auto_grant`** (`unlimited` default, `until_placed`, `off`):
   - `unlimited`: as before (grant stays after placement), now with bindings.
   - `until_placed`: the grant is created; placing revokes it unless the approver explicitly keeps it in the place dialog. Discard revokes as before.
@@ -19,6 +21,7 @@ Status: accepted (I2); amends [ADR 0009](0009-agent-created-secrets-and-inbox.md
 - **CLI.** `sesa inbox place --grant keep|revoke --grant-expires DUR|never --grant-confirm` (also with `--all/--filter`); without these flags an existing-item proposal keeps its grant with `existing_item_grant_expiry` (the CLI mirrors the dialog preselection), a new item is left to the setting. `sesa inbox list|show` show the grant (expiry, confirm each use, bindings).
 
 ## Alternatives rejected
+
 - **Always revoke at placement:** breaks the common flow (agent creates a password, the user places it, the agent keeps deploying with it) and the stable `secret_id` handle of [ADR 0009](0009-agent-created-secrets-and-inbox.md).
 - **A grant adjustment as a separate request after placing:** two steps for the approver, a window with the unlimited grant, and a failed second step leaves the old state unnoticed.
 - **Applying the adjustment before placing:** a failed placement (conflict, locked account) would already have changed the agent's access.
@@ -26,4 +29,5 @@ Status: accepted (I2); amends [ADR 0009](0009-agent-created-secrets-and-inbox.md
 - **A second bindings helper in the daemon:** the suggestions of the approval dialog and the grant would drift apart.
 
 ## Consequences
+
 The default (`unlimited`) keeps today's behaviour except that the grant is now bound to the creating caller, and the approver can always see and limit it. Users who want agents to lose access at placement set `until_placed`; users who want every use approved set `off`. The residual risk in the [threat model](../security/threat-model.md) (unlimited masked grant on a real production field after placing) is reduced to what the approver chose or the setting allows. Costs: one more section in the place dialogs, two more guarded keys, a changed meaning of an absent `grant_id` in `secret_created`.

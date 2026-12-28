@@ -3,9 +3,11 @@
 Status: accepted (C1); builds on [ADR 0012](0012-ssh-agent.md), [ADR 0016](0016-ssh-relay.md), [ADR 0023](0023-approver-presence.md), [ADR 0024](0024-guarded-configuration-changes.md) and [ADR 0030](0030-gitlab-runner-gateways.md)
 
 ## Context
+
 Agents and tools increasingly run in containers on the same machine as `sesad` (devcontainers, compose stacks, rootless podman, toolbox). Such a process reaches the daemon over the Unix socket when the socket is bind-mounted. Before C1 the daemon saw only a pid, a uid and in-container paths: `/proc/<pid>/cwd` read from the host returns paths of the container's mount namespace, so a `cwd_prefix` binding either never matched or matched a different directory that happens to have the same name on the host.
 
 ## Decision
+
 - **Detection from the kernel only.** The container id comes from `/proc/<pid>/cgroup` of the peer (`docker-<id>.scope`, `/docker/<id>`, `libpod-`, `cri-containerd-`, `crio-`; 64 hex characters, shown as 12). The parser moved from the relay to `sesa_core::container` and is shared. `CallerContext.container: Option<ContainerInfo>` carries it. A relay-reported id (ADR 0030) fills the same field with `reported = true` (id only, never inspected).
 - **Enrichment only through the user's own container CLI.** `docker inspect` / `podman inspect` (runtime from the cgroup; `[containers] runtime_cli` overrides, absolute path) with `--format` selecting only name, image, image id, labels and mounts, so the container environment is never printed. Timeout 2 s, output cap 256 KiB, cache per id (5 min, failures 30 s, at most 256 entries). `[containers] inspect = "off"` never runs a CLI. The daemon never talks to the docker socket itself. If inspection fails the container is shown as "details unavailable"; grants can then not be bound to image or compose service.
 - **Path translation, fail closed.** For a container caller `CallerContext.cwd` is the host path obtained through the container's bind mounts (longest destination prefix, no `..`, absolute only). Without a covering mount `cwd` is `None` and matches no `cwd_prefix`, no project and no `anchor_exe`. `anchor_exe` is cleared for container callers (a path inside the container says nothing about a host binary). The originals stay in `ContainerInfo.cwd_inside` and `anchor_exe_inside` and are shown. `exe` stays the in-container path (display only). Agent pairing translates `PairStart.project` the same way and keeps the in-container path (which then matches nothing) when there is no mapping.
@@ -17,6 +19,7 @@ Agents and tools increasingly run in containers on the same machine as `sesad` (
 - **Audit, status, activity.** The caller summary (audit `caller`, activity, log) includes `[container <runtime> <id> <name> image=...]` and the host and container directory. `sesa log --container TEXT` and the GUI activity text filter find it. The status page shows the container of an agent's last local connection.
 
 ## Consequences
+
 - Existing grants keep working from containers, but their `cwd_prefix` and `anchor_exe` only match when the container maps the directory; `anchor_exe` never matches a container.
 - A container with details unavailable (no CLI, `inspect = off`, containerd/CRI-O without a CLI) can only be bound through the host directory binding, not by image.
 - Remote docker contexts and docker-in-docker are not supported: the cgroup and mounts are read on the host that runs `sesad`.

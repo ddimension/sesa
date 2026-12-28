@@ -14,7 +14,7 @@ include:
 ```
 
 | Input | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `audience` | required | `aud` of the id_token; one of `audiences` of the hub's `[[oidc.issuer]]` |
 | `item` | required | item name or id |
 | `command` | required | shell command line (`$$VAR` for variables the command itself should expand) |

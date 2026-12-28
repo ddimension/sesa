@@ -4,6 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Resume here (state 2026-12-28)
 
+- **Unreleased:** Markdown rules in `.markdownlint-cli2.jsonc`, applied to all documents (escapes, blank lines, table and fence markup; the text is unchanged). Not part of CI.
 - **Unreleased:** formatting rules in `.rustfmt.toml`, applied to the workspace, the GUI crate and the spike (layout only). The guarded-keys test in `sesa-core::config_guard` no longer depends on line breaks. Next: lint tables, one commit per crate.
 - **Unreleased:** GUI frontend without deprecated Svelte syntax (declaration tags, `class` attribute, attachments for column resizing, overflow tooltips and error scrolling); behavior unchanged. Checked: `npm run check` (no errors or warnings), `npm test`, `npm run build`, the GUI smoke test in the build container, and the attachments in jsdom (handles, stored widths, cleanup, no re-run on state changes); not clicked in a real desktop session.
 - **v0.4.2 (released):** the ssh command approval header names a local ssh-agent login; the model review's *Narrower* hint is dropped when it changes the ssh destination (not tried against a real model).
@@ -71,7 +72,7 @@ The Windows parts of this section (order, findings) are superseded by [ADR 0040]
 Goal: one code base for Linux, macOS, Windows and WSL. Everything operating-system specific moves behind traits in a new crate `sesa-platform`; daemon, CLI, MCP server and the Tauri GUI only use these traits.
 
 | Trait | Linux (today) | macOS | Windows |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Local transport | Unix socket | Unix socket | Named pipe, ACL for the user only |
 | Peer identity | `SO_PEERCRED`/pidfd, `/proc` | `LOCAL_PEERPID`, libproc, code signature | pipe client PID, process APIs, Authenticode |
 | File delivery (`--file`) | memfd, FIFO, tmpfs | FIFO, 0600 temp file | pipe, temp file with ACL, delete on close |

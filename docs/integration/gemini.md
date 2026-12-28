@@ -28,7 +28,6 @@ Pair first (fixed identity): `sesa pair --name gemini --token-file ~/.config/ses
 
 ## Hook points (sketches)
 
-
 - Hook `BeforeTool`: rewrite the command to `sesa run`.
 - Hook `AfterTool`: mask the output.
 

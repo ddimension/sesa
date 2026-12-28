@@ -3,9 +3,11 @@
 Status: accepted (P2.10b)
 
 ## Context
-Agents often know a URL ("the NetBox at https://netbox.example.org") but not the item name. The item-less flow makes the user search, and `list_items` only filters by name. Bitwarden already stores a per-URI match type for every login URI, which expresses how the user wants a URL to be matched. Cards, identities and linked custom fields were not usable through selectors yet.
+
+Agents often know a URL ("the NetBox at <https://netbox.example.org>") but not the item name. The item-less flow makes the user search, and `list_items` only filters by name. Bitwarden already stores a per-URI match type for every login URI, which expresses how the user wants a URL to be matched. Cards, identities and linked custom fields were not usable through selectors yet.
 
 ## Decision
+
 - **Reference form.** `uri:<url-or-host>`, accepted wherever an agent names an item (like `secret:<id>`): CLI `--item`, MCP `request_access`/`run_with_secrets` `item`, multi-part `items`. Parsed by `sesa_core::uri_match::parse_uri_ref` / `UriQuery::parse`: trimmed, at most 2048 characters, a missing scheme means `https`, `host`, `host:port`, `//host/path` and full URLs work, IDN hosts become punycode, empty or unparsable input is an error "invalid URI reference". `list_items` gets the filter `uri` (`SearchItems.uri`) with the same semantics.
 - **Match semantics per stored URI type** (`UriQuery::matches(stored_uri, match_type)`, as in the Bitwarden clients):
   - Domain (default when no type is stored): same registrable domain; subdomains and ports are ignored; IP addresses, `localhost` and other single-label hosts compare as whole hosts. For unknown TLDs (such as `.test`) the public suffix list rule `*` applies, so the registrable domain of `x.foo.test` is `foo.test`.
@@ -19,7 +21,7 @@ Agents often know a URL ("the NetBox at https://netbox.example.org") but not the
 - **Resolution** (`sesad::access::resolve_uri`) searches the items of all unlocked accounts. The scope does not limit `uri:` requests (since A1, ADR 0011 amendment: with the switch on, outside items are only flagged; an empty scope no longer denies). No match opens a picker (ADR 0019). `list_items { uri }` still requires a scope.
   - One match: the request continues as an ordinary request for that item.
   - Several matches: the approval becomes a `PickItem` request with `uri` (as given, control characters removed, at most 300 characters) and `candidates` (`vw://<instance>/<account>/<uuid>`). Approver UIs offer only the candidates and a decision naming another item is rejected ("the item does not match the requested URI"). A non-empty mapping (`NAME=selector`) is required.
-  - No match: `not_found` "no item matches the URI (host <host>)" (+ " inside this agent's search scope" with the switch on).
+  - No match: `not_found` "no item matches the URI (host \<host>)" (+ " inside this agent's search scope" with the switch on).
   - In multi-part requests a `uri:` part must match exactly one item; otherwise the request fails and asks for a more specific URI or the `item_ref`.
 - **Grants bind to the item id** (`ItemKey::Id`), never to the URI. A later request with the same URI is resolved again (the vault may have changed); a grant handle keeps working on the original item.
 - **Audit.** Only the host of the URI is written: `items_listed` gets ` uri_host=<host>`, the PickItem approval detail is `uri request (host H, N matches)`.
@@ -29,6 +31,7 @@ Agents often know a URL ("the NetBox at https://netbox.example.org") but not the
 - **Protocol (additive, version stays 2):** `SearchItems.uri`, `PendingKind::PickItem.uri` and `.candidates`, `FieldDescriptor.linked_to`; `ItemMeta.uris` carries match types (`UriSpec`, internal). Agent rule 17.
 
 ## Consequences
+
 - Agents can find items by URL without names; the user keeps approving each access, and with several matches picks among exactly those.
 - Matching on full URIs happens in the daemon: an agent can only learn "this in-scope item matches this URL" (threat model: probing could reveal parts of stored URIs). Stored URIs are never returned; hosts only with `show_uri_hosts`.
 - A `uri:` request may surface an item outside the scope to the approver, who sees (with the switch on: a warning) and decides on it.
@@ -36,6 +39,7 @@ Agents often know a URL ("the NetBox at https://netbox.example.org") but not the
 - Regular expressions from the vault run against agent input; the limits bound the cost.
 
 ## Alternatives rejected
+
 - `publicsuffix` crate: needs a list file at runtime (download or packaging, update and integrity concerns); `psl` embeds the list.
 - Exact host only: ignores the user's match types and fails for `www.` versus bare domain, ports and paths.
 - Matching in the agent/MCP process: would require shipping stored URIs to the agent and weaken the metadata-only rule.

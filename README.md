@@ -97,7 +97,7 @@ All commands: [docs/cli.md](docs/cli.md).
 ## Directory layout
 
 | Path | Contents |
-|---|---|
+| --- | --- |
 | `crates/sesa-platform` | OS primitives (private files, user identity, directories, memory locking), Unix and Windows |
 | `crates/sesa-core` | Domain types, constants |
 | `crates/sesa-backend` | Trait `VaultBackend`, `BackendError` |

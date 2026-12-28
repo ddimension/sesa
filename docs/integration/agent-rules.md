@@ -7,7 +7,7 @@ Status: implemented (P1.5). Applies to `sesa mcp` and the documentation snippets
 Instructions to the model are **hints, not a security boundary**. Everything that matters is enforced technically by sesa. The instructions make the agent behave appropriately (right tools, no workarounds, no remembering).
 
 | Rule | Communicated via | Technically enforced by |
-|---|---|---|
+| --- | --- | --- |
 | Do not remember, print, or write secret values to files/commits | MCP instructions, tool descriptions | Values are never delivered to the model by default (`run_with_secrets` injects only into the child process), output masking |
 | Remember only the access handle (grant id / profile name); reuse the grant id with `run_with_secrets { grant, command }` while it is valid; on rejection (`unknown_grant`, `revoked`, `expired`, `consumed`) call `request_access` again | MCP instructions, tool descriptions, `grant_id` + hint in every result | The model only gets to see handles; the daemon checks that the grant belongs to the agent, is live and covers the command (a foreign id answers `unknown_grant` without details) |
 | Several secrets: one call with `grants` / `items`, never nested `run_with_secrets` / `sesa run`; config files via `files` (templates) | MCP instructions (rules 11-12), tool descriptions | A nested run is refused (`SESA_RUN_DEPTH` / process chain); rendered files live in a private runtime dir and are removed afterwards |
@@ -27,16 +27,18 @@ Instructions to the model are **hints, not a security boundary**. Everything tha
 | On denial/expiry do not work around it (do not look for other sources, do not ask for the password) | MCP instructions | Audit log, display in the GUI |
 
 <a id="ssh"></a>
+
 ## ssh through the sesa ssh-agent (P2.10)
 
 When the user enabled the sesa ssh-agent ([ssh-agent.md](ssh-agent.md)), `ssh`, `git` signing and `ssh-keygen -Y sign` run by an agent are attributed to that agent (by directory/project binding) or to the pseudo agent `ssh client`, and each use is approved by the user per grant or per signature (the approval shows the process chain). Rules for agents (hints; enforced by sesa, not by this text):
 
 - Do not try to bypass the approval: do not look for other keys (`~/.ssh`, key files, `ssh-add` of other keys, other agents, environment), do not retry in a loop while an approval is pending and do not ask the user to paste a private key. A signing failure (`Permission denied (publickey)`, a timeout) can mean "denied" or "pending": tell the user.
-- Do not use `ssh -A` / `ForwardAgent yes` and do not point `SSH_AUTH_SOCK` of a remote or forwarded session at the sesa socket; forwarding hands the socket to the remote host. Use `ProxyJump` (or the `jump` parameter of `ssh_exec`) where a hop is needed. The approval marks forwarded requests. If the REMOTE command itself has to ssh or git onward, set `forward_agent: true` on `ssh_exec` / `ssh_su_exec` (CLI `sesa ssh --forward-agent`) instead: sesa then forwards its own agent identity (the vault SSH keys in the agent's search scope, never the user's `SSH_AUTH_SOCK`), only to the destination, and each signature the remote asks for is approved by the user on its own (shown as "forwarded via <host>"); the approval of the command never covers them. Do not set it by default. Forwarding is allowed for every host unless the user restricts it with `[ssh_exec] forward_agent_hosts` (a refused host names that setting); a signature without a verified onward host key can only be approved once.
+- Do not use `ssh -A` / `ForwardAgent yes` and do not point `SSH_AUTH_SOCK` of a remote or forwarded session at the sesa socket; forwarding hands the socket to the remote host. Use `ProxyJump` (or the `jump` parameter of `ssh_exec`) where a hop is needed. The approval marks forwarded requests. If the REMOTE command itself has to ssh or git onward, set `forward_agent: true` on `ssh_exec` / `ssh_su_exec` (CLI `sesa ssh --forward-agent`) instead: sesa then forwards its own agent identity (the vault SSH keys in the agent's search scope, never the user's `SSH_AUTH_SOCK`), only to the destination, and each signature the remote asks for is approved by the user on its own (shown as "forwarded via \<host>"); the approval of the command never covers them. Do not set it by default. Forwarding is allowed for every host unless the user restricts it with `[ssh_exec] forward_agent_hosts` (a refused host names that setting); a signature without a verified onward host key can only be approved once.
 - Do not change `SSH_AUTH_SOCK`, `IdentityAgent`, `known_hosts` or `[ssh_agent]` settings to get another outcome.
 - `ssh.sign` is not a value and cannot be requested with `request_access` / `run_with_secrets`; the agent gets a signature only through the ssh socket after approval.
 
 <a id="credential-helpers"></a>
+
 ## docker and git credential helpers (C2)
 
 When the user configured the helpers ([credential-helpers.md](credential-helpers.md)), `docker`, `podman`, `git` over HTTPS and similar tools fetch their credentials from sesa on their own, attributed to the agent (project pairing/token), or to the pseudo agents `docker client` / `git client`. Rule 20 of the instructions: never `docker login -p` / `--password`, never tokens in URLs or remotes, no `~/.docker/config.json` or `.git-credentials` reading or editing; if the tool says credentials are missing, or hangs waiting for an approval, tell the user (maybe `~/bin` is not on `PATH`) instead of working around it.
@@ -54,7 +56,7 @@ Delivered verbatim in `initialize` -> `instructions` (`sesa_mcp::INSTRUCTIONS`; 
 
 On Windows the server appends one sentence that names the shell of command strings ([cli.md](../cli.md#shell-of-command-strings-exec-shell)).
 
-```
+```text
 sesa provides credentials from Vaultwarden after approval by the user. You never receive secret values.
 Rules:
 1. Use run_with_secrets to execute a command with secrets injected as environment variables. Never print, echo or log them (no echo, printenv, env, set -x, debug flags that dump configuration) and never write them to files, commits, tickets or replies.
@@ -86,7 +88,7 @@ Rules:
 
 ## Project snippet (CLAUDE.md / AGENTS.md)
 
-```
+```text
 ## Credentials
 Use credentials only via the MCP server `sesa` (tool run_with_secrets).
 No secrets in files, logs, commits or chat. Remember only the grant id of an approval (reuse it with `grant`) or a profile name,

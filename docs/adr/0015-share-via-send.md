@@ -3,9 +3,11 @@
 Status: accepted (P2.12)
 
 ## Context
+
 Sometimes a secret has to reach a person or system that is not the agent and not on this machine: a colleague needs a password, a contractor a kubeconfig. Pasting the value into the chat would put it into the model context. Vaultwarden and Bitwarden offer **Sends**: encrypted text or file snippets with a link, an expiry, a maximum access count and an optional password. sesa can create such a Send for an agent, after a human approved it, without the value ever passing through the agent.
 
 ## Decision
+
 - **Tool and CLI.** MCP `share_via_send { item, fields | attachment, recipient_hint, reason, max_access_count?, expires_in?, password_protect?, deliver? }` and `sesa share --item ... --field ... [--attachment ...] --recipient ... --max-access N --expires 24h [--password] [--hide-email|--show-email] [--deliver agent|approver] --reason ...`. IPC: agent request `share_via_send`; approver requests `decide_send`, `list_sends`, `revoke_send`; answers `send_shared` (agent), `send_created` (approver), `sends`; pending kind `send`.
 - **Always a fresh approval.** A Send discloses a value to a third party, so it is never covered by a grant: no grant is created and `Policy::evaluate` is not consulted. The approval shows agent, item, fields (or attachment name and size), recipient hint, reason, the requested limits, password yes/no and delivery, plus the warning "This creates a link that anyone with the URL can open. The value leaves your vault." The approver may lower the access count, shorten the expiry, switch the password on or off and downgrade the delivery. `Decide{approve: true}` on a send request is refused (use `decide_send`); `Decide{approve: false}` denies it.
 - **Defaults and clamping.** Maximum access count 1, expiry 24 h, deletion date = expiry + 1 day, email hidden, not disabled. `[send] allowed = false` is the default: the request is answered with `access_denied` naming the config switch (audited as `access_denied`). Requested values above `[send] max_expiry` (default 7 d, 1 m..30 d) or `max_access_count` (default 10, 1..100) are clamped to the policy maximum at request time and again at decision time; zero values are errors.
@@ -19,6 +21,7 @@ Sometimes a secret has to reach a person or system that is not the agent and not
 - **Audit.** `send_created` (item, agent, `send=<id> kind=text fields=password,field:x recipient="<hint>" max_access=1 expires=<rfc3339> password=yes|no deliver=approver url=<scheme>://<host>/#/send/<accessId>`, WITHOUT the key fragment) and `send_revoked`.
 
 ## Consequences
+
 - A Send is an exfiltration channel by design. That is why it is off by default (`[send] allowed = false`) and always needs a human decision.
 - After delivery the third party's access is outside the control of sesa: whoever holds link and key can read the content until the access limit, the expiry or a revoke. A revoke only prevents later accesses; a value already read cannot be recalled.
 - With `url_to_agent = true` the agent (and thus the model context and the agent host's logs) sees link and key, which is access. Hence maximum access count 1, short expiry and the default `approver` delivery.
@@ -27,6 +30,7 @@ Sometimes a secret has to reach a person or system that is not the agent and not
 - The approver sees URL and password in the GUI result dialog or on the terminal of `sesa approve`; they must not end up in screenshots, shell history or logs.
 
 ## Alternatives considered
+
 - **Give the value to the agent and let it create the Send:** the value would enter the model context; the whole point is to avoid that.
 - **Email-restricted Sends (`emails` authentication with a one-time code):** would authenticate the recipient, but needs working server mail and a recipient address handled by the agent; not offered.
 - **Mirror the Send in the Vaultwarden item:** would show who got what, but writes metadata into a shared item (and the URL must not be stored); audit and the local table are enough.

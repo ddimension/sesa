@@ -1,0 +1,15 @@
+{
+  // Read by markdownlint-cli2 and by the VS Code extension.
+  "config": {
+    // One line per paragraph keeps diffs readable.
+    "MD013": false,
+    // Every release in the changelog has the same section names.
+    "MD024": { "siblings_only": true },
+    // Leading and trailing spaces are part of the documented value, e.g. ` *` or `ssh `.
+    "MD038": false,
+    // Anchors that other pages link to.
+    "MD033": { "allowed_elements": ["a"] }
+  },
+  "globs": ["**/*.md"],
+  "gitignore": true
+}

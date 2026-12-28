@@ -3,9 +3,11 @@
 Status: accepted (P2.7a); the automatic grant is amended by [ADR 0032](0032-adjustable-inbox-auto-grant.md) (setting `[inbox] auto_grant`, bindings, adjustable while placing)
 
 ## Context
+
 Agents often have to create credentials (a new switch admin password, a NetBox API token, a TOTP seed), not only read them. If the agent invents or receives the value, the value enters the model context, the shell history and the logs. Agents also do not know where in the vault a secret belongs (account, organization, collections, folder), and an unapproved write into a shared organization must not happen silently.
 
 ## Decision
+
 - **Generation by sesa.** The `create_secret` request (MCP tool `create_secret`, `sesa secret new`) carries a generator spec (`GenSpec`: password with length/classes/avoid-ambiguous, passphrase, hex, base64, uuid) and sesa produces the value with the Bitwarden SDK generator (`bitwarden-generators`, same rev as the other SDK crates; hex/base64/uuid from the system RNG). The agent never sees the value and gets back ids only.
 - **Other sources.** `capture`: `run_with_secrets` may store a command's output (stdout, first line or regex group) as a secret; the client adds the value to the masker before any output reaches the agent, and nothing is stored if the command fails or the extraction fails. A value supplied directly by the agent is allowed but flagged `origin: agent-supplied (seen by model)` in the inbox, the field and the audit log. TOTP seeds (base32 or `otpauth://totp/`) are validated; `totp` is readable afterwards as usual.
 - **Targets.** A NEW item (proposal: name, login or secure note, username, URIs with match type, notes, non-secret text/boolean custom fields, placement hints account/org/collections/folder; the value goes to `password`, `totp`, `field:<name>`, ...) or an EXISTING item and field (add or overwrite). Names `agent_*`, `sesa_secret_id` and `sesa_inbox` are reserved and cannot be set by agents; value, name, field-count and item size limits apply (`sesa_core::secret`).
@@ -18,6 +20,7 @@ Agents often have to create credentials (a new switch admin password, a NetBox A
 - **Backend API.** `VaultBackend` gains default-`Unsupported` methods: `meta_items`, `list_folders`, `create_folder`, `list_orgs`, `list_collections`, `create_item`, `update_item`, `write_secret_field`, `set_meta_field`, `move_item`, `read_proposal`, `delete_item_permanent` (SDK backend and mock implement them). Protocol additions are additive (`#[serde(default)]`), protocol stays v2.
 
 ## Alternatives rejected
+
 - **Agent generates the value** (shell `openssl rand`, then pass it to a store): the value is in the model context and logs.
 - **Local-only inbox** (a sesa-side encrypted file): a second secret store with its own key management and backup story, lost on a disk failure, invisible to other Vaultwarden clients; the real cipher reuses Vaultwarden's encryption, sync and backup.
 - **Create directly in the final item without staging**: an agent could write into shared organization collections without a human decision.
@@ -25,9 +28,11 @@ Agents often have to create credentials (a new switch admin password, a NetBox A
 - **Item-based grants only**: renames and moves (and the placement itself) would break the agent's handle.
 
 ## Consequences
+
 Agents can create and use credentials without ever seeing them, and a human decides where they live. The inbox is visible in every Vaultwarden client and survives restarts. Costs: more write paths in the backend (create, share, folder, permanent delete) that must be verified per Vaultwarden version; the secret index trusts the `sesa_secret_id` fields in the vault (anyone who can edit an item can add or delete lines, see the [threat model](../security/threat-model.md)); a placed item that is later edited in a way that removes the field breaks the secret id (reported as `unknown_secret`). A staged value is stored in Vaultwarden until placed or discarded; stale entries need an occasional clean-up ([operations](../operations.md)).
 
 ## Addendum (P2.7c): importing existing secrets, capture-only runs
+
 - **Origins.** `imported-file` (MCP `create_secret { value_file }`, CLI `--value-file`; the relative path is stored as `source:` line of `sesa_secret_id` and in the audit detail) and `stdin` (`--value-stdin`: "piped via stdin; not verified whether it was in a model context"). `agent-supplied (seen by model)` remains for MCP `value`. Wire: `CreateSecret.source` (`stdin` or `file{path}`), set by the client library.
 - **`value_file`.** The client reads the file and sends the value to the daemon; MCP confines the path to the project root (relative, no `..`, canonical path inside the root, regular file, size limit of values), `trim` newline (default) or none, `remove_source` deletes the file after the daemon confirmed the inbox entry.
 - **Capture-only runs.** `capture` without secret injection is allowed, but the MCP server executes the command outside the agent's sandbox, so a human approves the command: request `CaptureCommand`, pending kind `capture_command`, decision once or remembered. Remembering creates an item-less `exec` grant (`Grant.kind = exec`, placeholder item and mapping, `command_pattern` required, listed with kind `exec`, never mirrored, not an access handle, never grants secret access). Mixed requests (injection + capture) are unchanged. Rejected: borrowing an unrelated grant (injects a foreign secret); approving capture-only runs without a prompt (arbitrary unsandboxed command execution).
