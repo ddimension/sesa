@@ -351,7 +351,8 @@ jobs:
   auto-tag:
     name: tag new version
     needs: [lint, test, gui, version, deb, windows, windows-msi]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # A fork must not create release tags or call the release workflow on its own `main`.
+    if: github.repository == 'ddimension/sesa' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

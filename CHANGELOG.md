@@ -7,6 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The debug output of a command for `sesa run --pty` no longer contains its arguments and environment, which can hold secrets. Nothing printed it so far.
+- CI: a push to `main` of a fork no longer creates a release tag and starts a release there.
 
 ## [0.4.3] - 2026-12-28
 
