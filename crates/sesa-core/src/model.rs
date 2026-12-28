@@ -947,6 +947,13 @@ pub fn ssh_pattern_reaches_account(pattern: &str, command: &str) -> bool {
     (!has_user(pp.dest) || !has_user(cp.dest)) && glob_match(&host(pp.dest), &host(cp.dest))
 }
 
+/// Destination (`[user@]host`) and `-p` port of an ssh/scp approval command string.
+pub fn ssh_destination(command: &str) -> Option<(&str, Option<&str>)> {
+    let p = parse_ssh_parts(command.trim())?;
+    let port = p.markers.iter().find(|(m, _)| *m == "-p").map(|(_, v)| *v);
+    (!p.dest.is_empty()).then_some((p.dest, port))
+}
+
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
 /// and including the host token (login markers `-A` (agent forwarding), `--shell`, `-i`, `--password`, `-J` (the route), `-p`, `user@` kept; for
 /// `ssh-su` also `--su USER [--su-password ID]`), then ` *` for `ssh` / `ssh-su` or `*` after

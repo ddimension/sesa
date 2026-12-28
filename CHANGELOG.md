@@ -15,6 +15,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - TOTP secrets with 10 digits (`digits=10`) gave a wrong code about one time in three.
 - GUI: **Rekey…** and **Grants** in the host details did nothing except close the dialog.
 - `scripts/gui-smoke.sh` failed with "GUI did not connect": the daemon trusts only a GUI installed next to itself, so the script now installs the programs into one directory first.
+- The header of an ssh command approval says `local ssh-agent key` instead of `no vault item` when the login uses the user's own ssh-agent (needs the new daemon and GUI).
+- The model review no longer suggests a narrower command with another ssh destination: the prompt forbids inventing or changing parts of the request, and such a hint is dropped.
 
 ## [0.4.1] - 2026-12-28
 

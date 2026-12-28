@@ -290,6 +290,16 @@ pub(super) struct ExecState {
 }
 
 impl ExecState {
+    /// The destination entry of an execution that waits for its approval.
+    fn announced_entry(&self, agent: AgentId, command: &str) -> Option<(&Uuid, &Entry)> {
+        self.entries.iter().find(|(_, e)| {
+            e.agent_id == agent
+                && e.command == command
+                && e.approved_at.is_none()
+                && e.hop_of.is_none()
+        })
+    }
+
     /// Ends an execution (and its hops): sockets, tasks, managed known_hosts. Returns what the
     /// forward socket (F1) leaves for the audit trail.
     fn close(&mut self, id: &Uuid) -> Option<FwdClosed> {
@@ -341,6 +351,15 @@ impl SshState {
         self.exec.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The destination of an announced execution has no vault key and uses the caller's agent.
+    pub(crate) fn exec_local_agent(&self, agent: AgentId, command: &str) -> bool {
+        is_ssh_exec_command(command)
+            && self
+                .exec()
+                .announced_entry(agent, command)
+                .is_some_and(|(_, e)| e.key.is_none() && e.local_agent)
+    }
+
     /// The vault items an announced execution logs in with, short enough for a request
     /// summary: destination first, then the su password and the jump hosts (J1).
     pub(crate) fn exec_vault_login(&self, agent: AgentId, command: &str) -> Option<String> {
@@ -348,12 +367,7 @@ impl SshState {
             return None;
         }
         let st = self.exec();
-        let (pid, e) = st.entries.iter().find(|(_, e)| {
-            e.agent_id == agent
-                && e.command == command
-                && e.approved_at.is_none()
-                && e.hop_of.is_none()
-        })?;
+        let (pid, e) = st.announced_entry(agent, command)?;
         let mut items = vault_items(e, "");
         if let Some(p) = e.su.as_ref().and_then(|su| su.password.as_ref()) {
             items.push(format!("su password: {}", clean(&p.name)));

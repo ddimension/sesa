@@ -200,12 +200,14 @@ async fn the_approver_sees_the_key_the_daemon_derived() {
         captures,
         context,
         vault_login,
+        local_agent,
         ..
     } = &p.kind
     else {
         panic!()
     };
     assert_eq!(vault_login.as_deref(), Some("key: deploy key"));
+    assert!(!local_agent);
     assert_eq!(command, &kc);
     assert!(captures.is_empty());
     let c = context.as_deref().expect("context");
@@ -228,12 +230,14 @@ async fn the_approver_sees_the_key_the_daemon_derived() {
     let PendingKind::CaptureCommand {
         context,
         vault_login,
+        local_agent,
         ..
     } = &p.kind
     else {
         panic!()
     };
     assert!(vault_login.is_none(), "{vault_login:?}");
+    assert!(local_agent);
     assert!(
         context
             .as_deref()

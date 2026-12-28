@@ -73,5 +73,7 @@ describe('command request summary', () => {
     expect(commandLogin('password: web1 root')).toBe('password: web1 root');
     expect(commandLogin(null)).toBe('no vault item');
     expect(commandLogin(undefined)).toBe('no vault item');
+    expect(commandLogin(undefined, true)).toBe('local ssh-agent key');
+    expect(commandLogin('key: deploy key', true)).toBe('key: deploy key');
   });
 });

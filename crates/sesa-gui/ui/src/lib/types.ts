@@ -168,6 +168,8 @@ export interface CaptureCommandKind {
   context?: string | null;
   /** ssh_exec / ssh_copy: the vault items of the login (`password: <name>`), from the daemon (older daemons: absent). */
   vault_login?: string | null;
+  /** The destination logs in through the user's own ssh-agent (older daemons: absent). */
+  local_agent?: boolean;
 }
 
 export type SendDeliver = 'agent' | 'approver';

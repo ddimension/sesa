@@ -76,6 +76,9 @@ Reply with ONLY this JSON object and nothing else:
  \"fit\":\"match|partial|mismatch\",\"fit_reason\":\"why the command does or does not serve the stated reason, specific\",
  \"findings\":[{\"severity\":\"info|warn|high\",\"code\":\"snake_case\",\"evidence\":\"the exact substring of the request it is about\",\"message\":\"the concrete consequence in this case\"}],
  \"narrower\":\"optional: a narrower command, field set or output mode that would still serve the reason, or empty\"}
+\"narrower\" may only drop or restrict parts of the request (fewer commands, fewer fields, a stricter \
+output mode). Never invent or change hosts, users, ports, paths, options or items that are not in the \
+request; an ssh or scp destination ([user@]host[:port]) stays exactly as requested.
 \"code\" is a short snake_case label you choose, e.g. token_to_third_party. \"evidence\" must be copied \
 verbatim from the command, reason, item names, field names or variable names.
 Rules: no generic statements (never 'this command could be risky', 'ensure you trust the agent'); every \
@@ -430,7 +433,13 @@ pub fn parse_review(
         summary: opt_text(o, "summary", if deep { MAX_PROSE_DEEP } else { MAX_PROSE }),
         fit,
         fit_reason: opt_text(o, "fit_reason", MAX_PROSE),
-        narrower: opt_text(o, "narrower", MAX_PROSE),
+        narrower: opt_text(o, "narrower", MAX_PROSE).filter(|n| {
+            let keep = !changes_destination(req.command.as_deref(), n);
+            if !keep {
+                tracing::debug!("model review: dropped a narrower hint with another destination");
+            }
+            keep
+        }),
         findings: Vec::new(),
         dropped,
     };
@@ -439,6 +448,80 @@ pub fn parse_review(
         findings: out,
         dropped,
     })
+}
+
+/// Whether `hint` spells out an ssh/scp command line whose destination differs from the one
+/// of the requested `command` (the model invents users and hosts). Prose is left alone: a word
+/// after `ssh` counts as a destination only where it cannot be read as English.
+fn changes_destination(command: Option<&str>, hint: &str) -> bool {
+    let Some((dest, port)) = command.and_then(sesa_core::model::ssh_destination) else {
+        return false;
+    };
+    let port = port.unwrap_or("22");
+    let host = |d: &str| d.rsplit('@').next().unwrap_or(d).to_owned();
+    let quote = |c: char| matches!(c, '\'' | '"' | '`');
+    let trim = |t: &'_ str| -> String {
+        t.trim_start_matches(|c| quote(c) || c == '(')
+            .trim_end_matches(|c| quote(c) || matches!(c, ')' | '.' | ',' | ';' | ':'))
+            .to_owned()
+    };
+    let words: Vec<&str> = hint.split_whitespace().collect();
+    for (i, word) in words.iter().enumerate() {
+        let verb = trim(word);
+        let scp = match verb.as_str() {
+            "ssh" | "ssh-su" => false,
+            "scp" | "scp-up" | "scp-down" => true,
+            _ => continue,
+        };
+        // at the start or inside quotes it is meant as a command line
+        let quoted = i == 0 || word.starts_with(quote);
+        let port_flag = if verb == "scp" { "-P" } else { "-p" };
+        let (mut user, mut other_port) = (None, None);
+        let mut args = words[i + 1..].iter();
+        while let Some(&arg) = args.next() {
+            let t = trim(arg);
+            if t == port_flag {
+                other_port = args.next().map(|v| trim(v));
+                continue;
+            }
+            if t == "-l" && !scp {
+                user = args.next().map(|v| trim(v));
+                continue;
+            }
+            if matches!(
+                t.as_str(),
+                "-i" | "-o" | "-J" | "-F" | "-L" | "-R" | "-D" | "--password" | "--shell"
+            ) {
+                args.next();
+                continue;
+            }
+            if t.starts_with('-') {
+                continue;
+            }
+            let found = if scp {
+                // local paths and other words come before or after the remote operand
+                match t.split_once(':') {
+                    Some((h, path)) if !h.is_empty() && !h.contains('/') && !path.is_empty() => {
+                        h.to_owned()
+                    }
+                    _ if arg.ends_with([';', '|', '&']) => break,
+                    _ => continue,
+                }
+            } else if quoted || t.contains('@') || t.contains('.') || host(&t) == host(dest) {
+                match &user {
+                    Some(u) => format!("{u}@{t}"),
+                    None => t,
+                }
+            } else {
+                break;
+            };
+            if found != dest || other_port.as_deref().unwrap_or("22") != port {
+                return true;
+            }
+            break;
+        }
+    }
+    false
 }
 
 /// Why a review failed (short text for the finding and the audit note).
@@ -1153,6 +1236,38 @@ mod tests {
         assert_eq!(sum, "Posts the [31mtoken to x.example.");
         assert_eq!(p.detail.narrower.as_deref(), Some("use --exit-code mode"));
         assert!(p.detail.fit_reason.is_some());
+    }
+
+    #[test]
+    fn narrower_keeps_the_requested_destination() {
+        let apman = "ssh -i SHA256:abc root@192.168.203.38 cd /usr/local/share/apman; date; uptime";
+        let changes = |h: &str| changes_destination(Some(apman), h);
+        for h in [
+            "ssh apman-user@192.168.203.38 'php8.4 /usr/local/share/apman/bin/console x'",
+            "Run `ssh 192.168.203.38 uptime` instead.",
+            "Only run ssh -l admin 192.168.203.38 uptime",
+            "ssh -p 2222 root@192.168.203.38 uptime",
+            "ssh web2 uptime",
+            "scp root@other.example:/var/log/x .",
+        ] {
+            assert!(changes(h), "{h}");
+        }
+        for h in [
+            "ssh -i SHA256:abc root@192.168.203.38 uptime",
+            "Only run `ssh root@192.168.203.38 uptime`.",
+            "scp-down root@192.168.203.38:/var/log/x /tmp/x",
+            "use --exit-code mode",
+            "Use ssh without the date call; scp is not needed.",
+        ] {
+            assert!(!changes(h), "{h}");
+        }
+        assert!(!changes_destination(Some("curl x.example"), "ssh web2 id"));
+        assert!(!changes_destination(None, "ssh web2 id"));
+
+        let mut r = req();
+        r.command = Some(apman.into());
+        let j = r#"{"summary":"s","narrower":"ssh apman-user@192.168.203.38 uptime"}"#;
+        assert_eq!(parse_review(j, &r, false).unwrap().detail.narrower, None);
     }
 
     #[test]

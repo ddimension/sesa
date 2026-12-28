@@ -1782,6 +1782,10 @@ pub enum PendingKind {
         /// `None` when no vault item is used.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vault_login: Option<String>,
+        /// The destination of the announced execution logs in through the caller's own
+        /// ssh-agent, so a missing `vault_login` does not mean that no key is used.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        local_agent: bool,
     },
     /// An agent wants to share a secret with a third party through a Bitwarden Send (ADR 0015).
     /// Always needs a fresh decision (never covered by a grant). The decision carries

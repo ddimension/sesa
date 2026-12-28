@@ -1101,6 +1101,7 @@ mod tests {
             reason: "r".into(),
             context: None,
             vault_login: None,
+            local_agent: false,
         };
         let (_, body) = notification_text(&c);
         assert_eq!(

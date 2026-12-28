@@ -555,7 +555,7 @@
   // Compact summary that stays visible while the long review scrolls (agent, item, command, fit, severity).
   const reviewHdr = $derived(current && (access || pick || multi || capture) ? reviewHeader(current) : null);
   const stickyItem = $derived(
-    access ? clean(ssh ? ssh.key_name : (access.item_display ?? access.item)) : multi ? 'several items' : pick ? 'item to be chosen' : commandLogin(capture?.vault_login),
+    access ? clean(ssh ? ssh.key_name : (access.item_display ?? access.item)) : multi ? 'several items' : pick ? 'item to be chosen' : commandLogin(capture?.vault_login, capture?.local_agent),
   );
   const stickyCommand = $derived(clean(capture?.command ?? req?.command ?? ''));
   const stickyTitle = $derived(`${clean(current?.agent_name ?? '')} \u2192 ${stickyItem}${stickyCommand ? `\n${stickyCommand}` : ''}`);

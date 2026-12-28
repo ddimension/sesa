@@ -836,6 +836,7 @@ impl Inner {
                 reason: a.reason.clone(),
                 context: self.ssh.exec_context(agent_id, Some(&a.command), false),
                 vault_login: self.ssh.exec_vault_login(agent_id, &a.command),
+                local_agent: self.ssh.exec_local_agent(agent_id, &a.command),
             },
             findings: findings.clone(),
             review_state: llm_state,
