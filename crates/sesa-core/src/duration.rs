@@ -12,21 +12,29 @@ pub enum GrantDuration {
     Once,
     /// Valid for the given number of seconds (> 0).
     For(u64),
+    /// Never expires.
     Unlimited,
 }
 
 /// Error parsing a duration.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DurationError {
+    /// Text that is not a duration.
     #[error("invalid duration `{0}` (use once, unlimited or <n>[smhd])")]
     Invalid(String),
+    /// A duration of zero.
     #[error("duration must be greater than zero")]
     Zero,
+    /// Renewal interval outside the global bounds.
     #[error("renewal interval must be between {MIN_RENEW_SECS}s and {MAX_RENEW_SECS}s")]
     OutOfBounds,
 }
 
 /// Parses `<n>[smhd]` into seconds.
+///
+/// # Errors
+///
+/// Not `<n>[smhd]`, zero or overflowing.
 pub fn parse_secs(s: &str) -> Result<u64, DurationError> {
     let s = s.trim();
     let bad = || DurationError::Invalid(s.to_owned());
@@ -46,6 +54,9 @@ pub fn parse_secs(s: &str) -> Result<u64, DurationError> {
 }
 
 /// Like [`parse_secs`] for settings where zero switches something off (`0`, `0s`, `0m`, ...).
+///
+/// # Errors
+/// As [`parse_secs`], except that zero is accepted.
 pub fn parse_secs_or_zero(s: &str) -> Result<u64, DurationError> {
     match s.trim() {
         "0" | "0s" | "0m" | "0h" => Ok(0),
@@ -54,6 +65,7 @@ pub fn parse_secs_or_zero(s: &str) -> Result<u64, DurationError> {
 }
 
 /// Formats seconds with the largest unit that divides evenly.
+#[must_use]
 pub fn format_secs(secs: u64) -> String {
     for (unit, m) in [('d', 86_400), ('h', 3600), ('m', 60)] {
         if secs >= m && secs.is_multiple_of(m) {
@@ -64,11 +76,19 @@ pub fn format_secs(secs: u64) -> String {
 }
 
 /// Parses a renewal interval and checks the global bounds (1 min to 30 days).
+///
+/// # Errors
+///
+/// Unparsable or outside the bounds.
 pub fn parse_renew(s: &str) -> Result<u64, DurationError> {
     check_renew(parse_secs(s)?)
 }
 
 /// Checks a renewal interval against the global bounds.
+///
+/// # Errors
+///
+/// Outside the bounds.
 pub fn check_renew(secs: u64) -> Result<u64, DurationError> {
     if (MIN_RENEW_SECS..=MAX_RENEW_SECS).contains(&secs) {
         Ok(secs)
@@ -79,7 +99,8 @@ pub fn check_renew(secs: u64) -> Result<u64, DurationError> {
 
 impl GrantDuration {
     /// Seconds for `For`, otherwise `None`.
-    pub fn secs(&self) -> Option<u64> {
+    #[must_use]
+    pub const fn secs(&self) -> Option<u64> {
         match self {
             Self::For(s) => Some(*s),
             _ => None,

@@ -18,6 +18,7 @@ pub const DEFAULT_URI_MATCH: UriMatch = UriMatch::Domain;
 pub const MAX_URI_LEN: usize = 2048;
 /// Longest regular expression of a `RegularExpression` URI.
 const MAX_REGEX_LEN: usize = 512;
+/// Cap on compiled regex size in bytes, against hostile patterns.
 const REGEX_SIZE_LIMIT: usize = 1 << 18;
 
 /// Error of a `uri:` reference.
@@ -28,7 +29,9 @@ pub struct UriError(pub String);
 /// A URL or host given by an agent, parsed once and matched against many stored URIs.
 #[derive(Debug, Clone)]
 pub struct UriQuery {
+    /// Text as given.
     raw: String,
+    /// Parsed form.
     url: Url,
 }
 
@@ -52,6 +55,10 @@ fn parse_url(s: &str) -> Option<Url> {
 
 impl UriQuery {
     /// Parses the argument of `uri:<url-or-host>`.
+    ///
+    /// # Errors
+    ///
+    /// Too long or without a usable host.
     pub fn parse(s: &str) -> Result<Self, UriError> {
         let raw = s.trim();
         if raw.is_empty() {
@@ -65,11 +72,14 @@ impl UriQuery {
         Ok(Self { raw: raw.to_owned(), url })
     }
 
+    /// Text as given.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.raw
     }
 
     /// Does the stored URI `stored` with match type `mt` (`None` = default) match?
+    #[must_use]
     pub fn matches(&self, stored: &str, mt: Option<UriMatch>) -> bool {
         let stored = stored.trim();
         if stored.is_empty() || stored.len() > MAX_URI_LEN {
@@ -136,6 +146,7 @@ fn base_domain(u: &Url) -> Option<String> {
     }
 }
 
+/// Case-insensitive match on the raw or normalized form, within size limits.
 fn regex_matches(pattern: &str, raw: &str, normalized: &str) -> bool {
     if pattern.len() > MAX_REGEX_LEN {
         return false;
@@ -154,6 +165,7 @@ fn regex_matches(pattern: &str, raw: &str, normalized: &str) -> bool {
 
 /// Host (lower case, punycode) of a stored URI or a URL for display; `None` without a host.
 /// Never includes scheme, port, path, query or user info.
+#[must_use]
 pub fn host_only(uri: &str) -> Option<String> {
     let u = parse_url(uri)?;
     match u.host()? {
@@ -164,6 +176,7 @@ pub fn host_only(uri: &str) -> Option<String> {
 }
 
 /// Parses `uri:<url-or-host>`; `None` if `s` is not a URI reference.
+#[must_use]
 pub fn parse_uri_ref(s: &str) -> Option<Result<UriQuery, UriError>> {
     let rest = s.trim().strip_prefix(URI_REF_PREFIX)?;
     Some(UriQuery::parse(rest))

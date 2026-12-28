@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 /// Maximum length of the normalized display name in the field name.
 pub const MAX_NAME_LEN: usize = 32;
+/// Timestamps keep their offset so people can read them in local time.
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M%:z";
 
 /// First line of every field written by sesa (`format: sesa/1`).
@@ -90,10 +91,13 @@ const KNOWN_KEYS: [&str; 21] = [
 /// Error parsing a mirror field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GrantFieldError {
+    /// Line without a `key: value` form.
     #[error("line without `key: value` form: `{0}`")]
     MalformedLine(String),
+    /// Required key is absent.
     #[error("missing key `{0}`")]
     Missing(&'static str),
+    /// Required key has an unreadable value.
     #[error("invalid value for `{0}`")]
     Invalid(&'static str),
 }
@@ -115,17 +119,20 @@ pub fn normalize_name(display_name: &str) -> String {
 }
 
 /// Legacy (v0) field name of an agent: `agent_<name>_<agent uuid>`.
+#[must_use]
 pub fn field_name(display_name: &str, agent_id: AgentId) -> String {
     format!("{GRANT_FIELD_PREFIX}{}_{agent_id}", normalize_name(display_name))
 }
 
 /// Field name of a grant: `agent_<name>_<grant uuid>`.
+#[must_use]
 pub fn grant_field_name(display_name: &str, grant_id: GrantId) -> String {
     format!("{GRANT_FIELD_PREFIX}{}_{grant_id}", normalize_name(display_name))
 }
 
 /// Splits `agent_<name>_<uuid>` into the name and the UUID suffix (a grant id in the current
 /// format, an agent id in the legacy one; the content tells which, see [`classify_field`]).
+#[must_use]
 pub fn parse_field_suffix(field: &str) -> Option<(String, Uuid)> {
     let rest = field.strip_prefix(GRANT_FIELD_PREFIX)?;
     let (name, id) = rest.rsplit_once('_')?;
@@ -139,9 +146,17 @@ pub fn parse_field_suffix(field: &str) -> Option<(String, Uuid)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldClass {
     /// Current format: exactly one grant whose id is the name suffix.
-    PerGrant { grant: GrantId, agent: Option<AgentId> },
+    PerGrant {
+        /// Grant id from the field name.
+        grant: GrantId,
+        /// Owning agent, if the content names one.
+        agent: Option<AgentId>,
+    },
     /// Legacy v0: one field per agent (suffix = agent id), possibly several blocks.
-    Legacy { agent: AgentId },
+    Legacy {
+        /// Agent id from the field name.
+        agent: AgentId,
+    },
     /// Unknown format version or malformed; never a revocation, never rewritten.
     Unreadable,
     /// Not a sesa grant field name.
@@ -149,6 +164,7 @@ pub enum FieldClass {
 }
 
 /// Classifies a field by name and content.
+#[must_use]
 pub fn classify_field(name: &str, value: &str) -> FieldClass {
     let Some((_, suffix)) = parse_field_suffix(name) else {
         return FieldClass::Foreign;
@@ -176,6 +192,7 @@ pub fn classify_field(name: &str, value: &str) -> FieldClass {
 }
 
 /// Splits a field name into the normalized name and the agent id.
+#[must_use]
 pub fn parse_field_name(field: &str) -> Option<(String, AgentId)> {
     let rest = field.strip_prefix(GRANT_FIELD_PREFIX)?;
     let (name, id) = rest.rsplit_once('_')?;
@@ -185,10 +202,14 @@ pub fn parse_field_name(field: &str) -> Option<(String, AgentId)> {
     Some((name.to_owned(), id.parse().ok()?))
 }
 
+/// Renders a timestamp in the given offset.
+#[must_use]
 pub fn format_time(t: DateTime<Utc>, offset: FixedOffset) -> String {
     t.with_timezone(&offset).format(TIME_FORMAT).to_string()
 }
 
+/// Parses [`format_time`] output into UTC.
+#[must_use]
 pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_str(s.trim(), TIME_FORMAT).ok().map(|d| d.with_timezone(&Utc))
 }
@@ -196,14 +217,18 @@ pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
 /// Ordered `key: value` lines. Unknown keys are preserved in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantFieldValue {
+    /// `(key, value)` pairs in file order.
     lines: Vec<(String, String)>,
 }
 
+/// Keeps a value on one line so it cannot inject further keys.
 fn single_line(s: &str) -> String {
     s.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 impl GrantFieldValue {
+    /// Value of a key.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
         self.lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
     }
@@ -217,6 +242,7 @@ impl GrantFieldValue {
         }
     }
 
+    /// Drops a key.
     pub fn remove(&mut self, key: &str) {
         self.lines.retain(|(k, _)| k != key);
     }
@@ -263,11 +289,17 @@ impl GrantFieldValue {
         }
     }
 
+    /// All lines in order.
+    #[must_use]
     pub fn lines(&self) -> &[(String, String)] {
         &self.lines
     }
 
     /// Parses the text of a field. Blank lines are skipped; the first colon splits.
+    ///
+    /// # Errors
+    ///
+    /// A malformed line.
     pub fn parse(text: &str) -> Result<Self, GrantFieldError> {
         let mut lines = Vec::new();
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -316,7 +348,7 @@ impl GrantFieldValue {
             self.set("last_renew", &format_time(t, off));
         }
         if let Some(t) = g.last_access_at {
-            let ctx = input.last_access_ctx.map(|c| format!(" ({c})")).unwrap_or_default();
+            let ctx = input.last_access_ctx.map_or_default(|c| format!(" ({c})"));
             self.set("last_access", &format!("{}{ctx}", format_time(t, off)));
         }
         match &a.project {
@@ -338,6 +370,7 @@ impl GrantFieldValue {
     }
 
     /// Builds a fresh value from a grant.
+    #[must_use]
     pub fn from_grant(input: &MirrorInput<'_>) -> Self {
         let mut v = Self::default();
         v.apply(input);
@@ -345,6 +378,10 @@ impl GrantFieldValue {
     }
 
     /// Reads the fields relevant for revocation detection.
+    ///
+    /// # Errors
+    ///
+    /// Missing or invalid required keys.
     pub fn view(&self) -> Result<MirrorView, GrantFieldError> {
         let req = |k: &'static str| self.get(k).ok_or(GrantFieldError::Missing(k));
         let grant_id = req("grant")?.parse().map_err(|_| GrantFieldError::Invalid("grant"))?;
@@ -387,6 +424,7 @@ pub const MAX_FINISHED_BLOCKS: usize = 5;
 /// written before multiple grants existed holds a single block and parses unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantFieldDoc {
+    /// One entry per grant.
     blocks: Vec<GrantFieldValue>,
 }
 
@@ -394,6 +432,10 @@ impl GrantFieldDoc {
     /// Parses the field text. A new block starts at every `grant:` line (blank lines are
     /// separators only, so a deleted blank line does not merge two blocks); lines before the
     /// first `grant:` line form a block of their own.
+    ///
+    /// # Errors
+    ///
+    /// A malformed line.
     pub fn parse(text: &str) -> Result<Self, GrantFieldError> {
         let mut blocks: Vec<GrantFieldValue> = Vec::new();
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -411,31 +453,36 @@ impl GrantFieldDoc {
         Ok(Self { blocks })
     }
 
+    /// Blocks in file order.
+    #[must_use]
     pub fn blocks(&self) -> &[GrantFieldValue] {
         &self.blocks
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// True if the field holds no block.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
 
+    /// Grant id of a block, if readable.
     pub(crate) fn id_of(b: &GrantFieldValue) -> Option<GrantId> {
         b.get("grant").and_then(|g| g.parse().ok())
     }
 
     /// The block of grant `id`.
+    #[must_use]
     pub fn block(&self, id: GrantId) -> Option<&GrantFieldValue> {
         self.blocks.iter().find(|b| Self::id_of(b) == Some(id))
     }
 
     /// The block of grant `id`, created (empty, at the end) if missing.
     pub fn block_mut(&mut self, id: GrantId) -> &mut GrantFieldValue {
-        let i = match self.blocks.iter().position(|b| Self::id_of(b) == Some(id)) {
-            Some(i) => i,
-            None => {
-                self.blocks.push(GrantFieldValue::default());
-                self.blocks.len() - 1
-            }
+        let i = if let Some(i) = self.blocks.iter().position(|b| Self::id_of(b) == Some(id)) {
+            i
+        } else {
+            self.blocks.push(GrantFieldValue::default());
+            self.blocks.len() - 1
         };
         &mut self.blocks[i]
     }
@@ -479,41 +526,60 @@ impl fmt::Display for GrantFieldDoc {
 }
 
 /// Everything needed to render a grant into a mirror field.
+#[derive(Debug)]
 pub struct MirrorInput<'a> {
+    /// Grant to render.
     pub grant: &'a Grant,
+    /// Agent that holds it.
     pub agent: &'a Agent,
+    /// Host name of the request.
     pub host: Option<&'a str>,
     /// Local UTC offset used for all timestamps.
     pub offset: FixedOffset,
+    /// Last lease renewal.
     pub last_renew: Option<DateTime<Utc>>,
     /// e.g. `claude-code, ~/projects/x`.
     pub last_access_ctx: Option<&'a str>,
 }
 
+/// Grant state as written in the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorStatus {
+    /// In force.
     Active,
+    /// Revoked.
     Revoked,
+    /// Past its expiry.
     Expired,
+    /// One-time grant already used.
     Consumed,
     /// Unrecognized text (someone edited the field).
     Other(String),
 }
 
+/// Expiry as written in the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorExpiry {
+    /// No expiry.
     Unlimited,
+    /// Single use.
     Once,
+    /// Expires at this instant.
     At(DateTime<Utc>),
 }
 
 /// Parsed view of a mirror field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirrorView {
+    /// Grant the block belongs to.
     pub grant_id: GrantId,
+    /// State of the grant.
     pub status: MirrorStatus,
+    /// Expiry.
     pub expires: MirrorExpiry,
+    /// Granted fields.
     pub fields: String,
+    /// Renewal interval in seconds.
     pub renew_secs: u64,
 }
 
@@ -536,11 +602,13 @@ pub enum MirrorCheck {
 
 impl MirrorCheck {
     /// True if the local grant must be revoked.
-    pub fn is_revocation(&self) -> bool {
+    #[must_use]
+    pub const fn is_revocation(&self) -> bool {
         matches!(self, Self::FieldMissing | Self::BlockMissing | Self::StatusRevoked)
     }
 }
 
+/// Judges one block of an agent field.
 fn status_check(block: &GrantFieldValue) -> MirrorCheck {
     match block.view() {
         Err(_) => MirrorCheck::Unreadable,
@@ -590,6 +658,7 @@ pub fn check_mirror(grant: &Grant, agent: &Agent, fields: &[(String, String)]) -
 
 /// The blocks of a legacy per-agent field as ready-to-write per-grant values (identity lines
 /// added, unknown keys kept). Blocks without a readable `grant:` id are dropped.
+#[must_use]
 pub fn split_legacy(doc: &GrantFieldDoc, agent: &Agent) -> Vec<(GrantId, GrantFieldValue)> {
     doc.blocks()
         .iter()
@@ -783,9 +852,6 @@ mod tests {
 
     #[test]
     fn output_and_command_lines() {
-        let (a, mut g, off) = fixture();
-        g.output_mode = crate::model::OutputMode::ExitCodeOnly;
-        g.command_pattern = Some("psql -c *".into());
         fn mk<'a>(g: &'a Grant, a: &'a Agent, off: FixedOffset) -> MirrorInput<'a> {
             MirrorInput {
                 grant: g,
@@ -796,6 +862,9 @@ mod tests {
                 last_access_ctx: None,
             }
         }
+        let (a, mut g, off) = fixture();
+        g.output_mode = crate::model::OutputMode::ExitCodeOnly;
+        g.command_pattern = Some("psql -c *".into());
         let mut v = GrantFieldValue::from_grant(&mk(&g, &a, off));
         assert_eq!(v.get("output"), Some("exit-code-only"));
         assert_eq!(v.get("command"), Some("psql -c *"));
@@ -808,7 +877,6 @@ mod tests {
 
     #[test]
     fn confirm_line_roundtrip() {
-        let (a, mut g, off) = fixture();
         fn mk<'a>(g: &'a Grant, a: &'a Agent, off: FixedOffset) -> MirrorInput<'a> {
             MirrorInput {
                 grant: g,
@@ -819,6 +887,7 @@ mod tests {
                 last_access_ctx: None,
             }
         }
+        let (a, mut g, off) = fixture();
         let mut v = GrantFieldValue::from_grant(&mk(&g, &a, off));
         assert_eq!(v.get("confirm"), None);
         g.confirm_each_use = true;

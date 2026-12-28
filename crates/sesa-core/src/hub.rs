@@ -3,6 +3,7 @@
 //! back-off. Pure logic: no I/O.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -44,13 +45,17 @@ pub const ALLOWED_SSH_OPTIONS: &[&str] = &[
 ];
 
 /// A gateway name: 1 to 32 letters, digits, `-` and `_`.
+#[must_use]
 pub fn valid_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 32
         && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// An ssh destination `[user@]host`: no option, no whitespace, no shell or ssh_config syntax.
+/// An ssh destination `[user@]host`: no option, no whitespace, no shell or `ssh_config` syntax.
+///
+/// # Errors
+/// With the reason if `d` is empty or contains anything but a plain user and host.
 pub fn valid_destination(d: &str) -> Result<(), String> {
     if d.is_empty() || d.len() > 255 {
         return Err("must be 1 to 255 characters".into());
@@ -74,6 +79,10 @@ pub fn valid_destination(d: &str) -> Result<(), String> {
 }
 
 /// One `-o` option: `Key=Value` with an allowed key and a printable value without quotes.
+///
+/// # Errors
+///
+/// A disallowed key or an unsafe value.
 pub fn valid_ssh_option(o: &str) -> Result<(), String> {
     let Some((k, v)) = o.split_once('=') else {
         return Err(format!("`{o}` is not Key=Value"));
@@ -99,6 +108,10 @@ pub fn valid_ssh_option(o: &str) -> Result<(), String> {
 
 /// The forward directory on the gateway: absolute, no `:` (it separates the two paths of `-R`),
 /// no whitespace or control characters.
+///
+/// # Errors
+///
+/// A directory that is unsafe in a `-R` argument.
 pub fn valid_forward_dir(d: &str) -> Result<(), String> {
     if !d.starts_with('/') || d.len() > 200 {
         return Err("must be an absolute path of at most 200 characters".into());
@@ -112,26 +125,33 @@ pub fn valid_forward_dir(d: &str) -> Result<(), String> {
 /// File layout of the hub below the state directory.
 #[derive(Debug, Clone)]
 pub struct HubPaths {
+    /// The hub directory itself.
     pub dir: PathBuf,
 }
 
 impl HubPaths {
+    /// Layout below `state_dir`.
+    #[must_use]
     pub fn new(state_dir: &Path) -> Self {
         Self { dir: state_dir.join(HUB_DIR) }
     }
     /// Managed ssh client configuration (`ssh -F`), rewritten by the daemon.
+    #[must_use]
     pub fn ssh_config(&self) -> PathBuf {
         self.dir.join("ssh_config")
     }
-    /// The only known_hosts file the tunnels use.
+    /// The only `known_hosts` file the tunnels use.
+    #[must_use]
     pub fn known_hosts(&self) -> PathBuf {
         self.dir.join("known_hosts")
     }
     /// The hub's ssh key (`sesa hub key`); used when present.
+    #[must_use]
     pub fn identity(&self) -> PathBuf {
         self.dir.join("id_ed25519")
     }
     /// Which relay (agent id) belongs to which gateway.
+    #[must_use]
     pub fn pairings(&self) -> PathBuf {
         self.dir.join("gateways.json")
     }
@@ -139,6 +159,7 @@ impl HubPaths {
 
 /// Content of the managed ssh configuration: defaults for every connection of the hub. The
 /// command line repeats the security relevant values, so the file can only add to them.
+#[must_use]
 pub fn ssh_config_text() -> String {
     "# Managed by sesad --hub; rewritten at every start. Do not edit.\n\
      Host *\n\
@@ -181,6 +202,7 @@ fn opt_path(p: &Path) -> Result<OsString, String> {
     Ok(value)
 }
 
+/// Appends `-o key=value`.
 fn push_o(args: &mut Vec<OsString>, key: &str, value: impl AsRef<std::ffi::OsStr>) {
     args.push("-o".into());
     let mut kv = OsString::from(format!("{key}="));
@@ -224,6 +246,10 @@ fn base_args(
 
 /// The `-R` argument: `<forward dir on the gateway>/upstream-%C.sock:<hub socket>`. The ssh
 /// client expands `%r` (remote user) and `%C` (hash of the connection) itself.
+///
+/// # Errors
+///
+/// An invalid forward directory or an unrepresentable socket path.
 pub fn forward_spec(gw: &HubGateway, hub_socket: &Path) -> Result<OsString, String> {
     let dir = gw.forward_dir.as_deref().unwrap_or(DEFAULT_FORWARD_DIR);
     let dir = dir.trim_end_matches('/');
@@ -237,6 +263,10 @@ pub fn forward_spec(gw: &HubGateway, hub_socket: &Path) -> Result<OsString, Stri
 
 /// Argument vector of the supervised tunnel
 /// `ssh -N -T -o ExitOnForwardFailure=yes ... -R <forward>:<hub socket> -- <destination>`.
+///
+/// # Errors
+///
+/// An invalid destination, option or forward directory.
 pub fn tunnel_args(
     gw: &HubGateway,
     paths: &HubPaths,
@@ -258,6 +288,10 @@ pub fn tunnel_args(
 
 /// Argument vector of the login check of `sesa hub gateway test`: the strict options, `-N` (no
 /// command: a gateway key with a forced command works), no forwarding, a short connect timeout.
+///
+/// # Errors
+///
+/// An invalid destination or option.
 pub fn check_args(
     gw: &HubGateway,
     paths: &HubPaths,
@@ -274,6 +308,7 @@ pub fn check_args(
 }
 
 /// Host and port of a destination plus `Port=` / `HostName=` options, for `ssh-keyscan`.
+#[must_use]
 pub fn scan_target(gw: &HubGateway) -> (String, Option<u16>) {
     let dest = gw.ssh.rsplit_once('@').map_or(gw.ssh.as_str(), |(_, h)| h);
     let opt = |key: &str| {
@@ -290,6 +325,7 @@ pub fn scan_target(gw: &HubGateway) -> (String, Option<u16>) {
 
 /// Reconnect delay after `attempt` consecutive failures (0 = the first): `min * 2^attempt`,
 /// capped at `max`, scaled by `1 + jitter` (`jitter` in -0.2..=0.2) and capped again.
+#[must_use]
 pub fn backoff_delay(attempt: u32, min: Duration, max: Duration, jitter: f64) -> Duration {
     let base = min.as_secs_f64() * 2f64.powi(i32::try_from(attempt.min(30)).unwrap_or(30));
     let d = base.min(max.as_secs_f64()) * (1.0 + jitter.clamp(-0.2, 0.2));
@@ -297,6 +333,7 @@ pub fn backoff_delay(attempt: u32, min: Duration, max: Duration, jitter: f64) ->
 }
 
 /// Parses a fingerprint argument (`SHA256:...`), returning it unchanged when it is well formed.
+#[must_use]
 pub fn valid_fingerprint(f: &str) -> bool {
     f.strip_prefix("SHA256:").is_some_and(|b| {
         (40..=50).contains(&b.len())
@@ -313,8 +350,10 @@ pub const APPROVER_SOCKET_NAME: &str = "approver.sock";
 /// the systemd unit in `contrib/systemd`).
 pub const DEFAULT_REMOTE_APPROVER_SOCKET: &str = "/run/sesa-approvers/approver.sock";
 
+/// Key type of the only accepted keys.
 const SSH_ED25519: &str = "ssh-ed25519";
 
+/// Appends an SSH wire string (length prefixed).
 fn put_str(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(&u32::try_from(s.len()).unwrap_or(0).to_be_bytes());
     out.extend_from_slice(s);
@@ -329,6 +368,10 @@ fn ed25519_blob(key: &[u8; 32]) -> Vec<u8> {
 }
 
 /// Parses an OpenSSH public key line `ssh-ed25519 AAAA... [comment]` into the 32 key bytes.
+///
+/// # Errors
+///
+/// Not an `ssh-ed25519` public key line.
 pub fn parse_ssh_ed25519(line: &str) -> Result<[u8; 32], String> {
     use base64::Engine as _;
     let mut f = line.split_whitespace();
@@ -349,10 +392,11 @@ pub fn parse_ssh_ed25519(line: &str) -> Result<[u8; 32], String> {
 }
 
 /// `ssh-ed25519 AAAA... comment` for a public key.
+#[must_use]
 pub fn ed25519_line(key: &[u8; 32], comment: &str) -> String {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(ed25519_blob(key));
-    let comment: String = comment.chars().filter(|c| c.is_ascii_graphic()).take(64).collect();
+    let comment: String = comment.chars().filter(char::is_ascii_graphic).take(64).collect();
     if comment.is_empty() {
         format!("{SSH_ED25519} {b64}")
     } else {
@@ -361,6 +405,7 @@ pub fn ed25519_line(key: &[u8; 32], comment: &str) -> String {
 }
 
 /// OpenSSH style fingerprint `SHA256:...` of an Ed25519 public key.
+#[must_use]
 pub fn ed25519_fingerprint(key: &[u8; 32]) -> String {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
@@ -369,6 +414,7 @@ pub fn ed25519_fingerprint(key: &[u8; 32]) -> String {
 }
 
 /// A Unix group name as `/etc/group` lists it (conservative).
+#[must_use]
 pub fn valid_group_name(g: &str) -> bool {
     !g.is_empty()
         && g.len() <= 32
@@ -378,6 +424,10 @@ pub fn valid_group_name(g: &str) -> bool {
 
 /// A notification URL: `https`, or `http` to a loopback host (a relay on the hub itself); no
 /// credentials in the URL, no fragment.
+///
+/// # Errors
+///
+/// A URL that is not HTTPS (or loopback HTTP), or carries credentials or a fragment.
 pub fn valid_notify_url(u: &str) -> Result<(), String> {
     let url = url::Url::parse(u).map_err(|e| format!("not a URL: {e}"))?;
     if !url.username().is_empty() || url.password().is_some() {
@@ -397,7 +447,9 @@ pub fn valid_notify_url(u: &str) -> Result<(), String> {
 /// How the hub words a notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotifyItem {
+    /// Agent name.
     pub agent: String,
+    /// Item name.
     pub item: String,
 }
 
@@ -408,6 +460,7 @@ fn clip(s: &str) -> String {
 
 /// Title and body of a notification. `minimal` only counts; `names` adds agent and item names.
 /// Values never appear: the inputs are names the approval prompt shows anyway.
+#[must_use]
 pub fn notify_text(
     hub: &str,
     pending: &[NotifyItem],
@@ -422,9 +475,9 @@ pub fn notify_text(
             .take(5)
             .map(|p| format!("{} -> {}", clip(&p.agent), clip(&p.item)))
             .collect();
-        body.push_str(&format!(": {}", list.join("; ")));
+        let _ = write!(body, ": {}", list.join("; "));
         if n > 5 {
-            body.push_str(&format!("; and {} more", n - 5));
+            let _ = write!(body, "; and {} more", n - 5);
         }
     }
     (title, body)
@@ -434,14 +487,20 @@ pub fn notify_text(
 /// goes out when it ends, and the next one at the earliest `min_interval` after the previous.
 #[derive(Debug, Clone)]
 pub struct Debounce {
+    /// How long events are collected.
     window: Duration,
+    /// Shortest gap between two messages.
     min_interval: Duration,
+    /// Time of the first pending event.
     first: Option<Duration>,
+    /// Time of the last message.
     last_sent: Option<Duration>,
 }
 
 impl Debounce {
-    pub fn new(window: Duration, min_interval: Duration) -> Self {
+    /// Coalescer with nothing pending.
+    #[must_use]
+    pub const fn new(window: Duration, min_interval: Duration) -> Self {
         Self { window, min_interval, first: None, last_sent: None }
     }
 
@@ -451,6 +510,7 @@ impl Debounce {
     }
 
     /// How long to wait from `now` until a message may go out; `None` = nothing pending.
+    #[must_use]
     pub fn wait(&self, now: Duration) -> Option<Duration> {
         let first = self.first?;
         let mut at = first + self.window;
@@ -461,7 +521,7 @@ impl Debounce {
     }
 
     /// The message goes out now: clears the pending state.
-    pub fn sent(&mut self, now: Duration) {
+    pub const fn sent(&mut self, now: Duration) {
         self.first = None;
         self.last_sent = Some(now);
     }

@@ -11,66 +11,107 @@ use crate::policy::{Policy, PolicyError};
 /// Error loading or validating the configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    /// A file could not be read.
     #[error("cannot read {path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        /// File that was read.
+        path: PathBuf,
+        /// Underlying OS error.
+        source: std::io::Error,
+    },
+    /// The configuration is not valid TOML for the schema.
     #[error("invalid TOML: {0}")]
     Parse(#[from] toml::de::Error),
+    /// Instance ids must be unique.
     #[error("duplicate instance id `{0}`")]
     DuplicateInstance(String),
+    /// Account ids must be unique.
     #[error("duplicate account id `{0}`")]
     DuplicateAccount(String),
+    /// An account names an unconfigured instance.
     #[error("account `{account}` refers to unknown instance `{instance}`")]
-    UnknownInstance { account: String, instance: String },
+    UnknownInstance {
+        /// Id of the account.
+        account: String,
+        /// Instance id that is not configured.
+        instance: String,
+    },
+    /// `sso` is in an account's methods but its instance does not allow it.
     #[error("account `{0}` uses SSO but its instance has sso = false")]
     SsoNotEnabled(String),
+    /// Empty or duplicated `unlock` list.
     #[error("account `{0}`: `unlock` must list at least one method, without duplicates")]
     BadUnlock(String),
+    /// A quick unlock limit is zero.
     #[error("[quick_unlock] max_pin_attempts and lifetime_secs must be greater than 0")]
     BadQuickUnlock,
+    /// Invalid `[approver]` setting.
     #[error("[approver] {0}")]
     BadApprover(String),
+    /// Invalid `[mcp]` setting.
     #[error("[mcp] {0}")]
     BadMcp(String),
+    /// The default account would be ambiguous.
     #[error("more than one default account")]
     MultipleDefaults,
+    /// Instance URL without an HTTP scheme.
     #[error("instance `{0}`: url must start with http:// or https://")]
     BadUrl(String),
+    /// `[inbox] account` names no configured account.
     #[error("[inbox] account `{0}` is not a configured account")]
     UnknownInboxAccount(String),
+    /// `[ssh_exec] inventory_account` names no configured account.
     #[error("[ssh_exec] inventory_account `{0}` is not a configured account")]
     UnknownInventoryAccount(String),
+    /// `[exec] shell` is not a supported value.
     #[error("[exec] shell `{0}`: use auto, bash, pwsh, powershell, cmd or an absolute local path")]
     BadExecShell(String),
+    /// Invalid `[inbox]` setting.
     #[error("[inbox] {0}")]
     BadInbox(String),
+    /// Attachment limit out of range.
     #[error("[limits] attachment_max_bytes must be between 1 and 16 MiB (16777216)")]
     BadLimits,
+    /// Send expiry limit out of range.
     #[error("[send] max_expiry must be between 1m and 30d")]
     BadSend,
+    /// Send access count out of range.
     #[error("[send] max_access_count must be between 1 and 100")]
     BadSendAccess,
+    /// Poll interval out of range.
     #[error("[sync] poll_interval must be between 30s and 1h")]
     BadSync,
+    /// Restart token lifetime out of range.
     #[error("[daemon] restart_token_ttl must be 0 (off) or at most 1h")]
     BadRestartTokenTtl,
+    /// Invalid `[vault_api]` setting.
     #[error("[vault_api] {0}")]
     BadVaultApi(String),
+    /// Shared relay grant limit out of range.
     #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
     BadSharedMaxGrant,
+    /// Invalid `[relay]` setting.
     #[error("[relay] {0}")]
     BadRelay(String),
+    /// Invalid `[hub]` setting.
     #[error("[hub] {0}")]
     BadHub(String),
+    /// Invalid `[review]` setting.
     #[error("[review] {0}")]
     BadReview(String),
+    /// Invalid `[containers]` setting.
     #[error("[containers] {0}")]
     BadContainers(String),
+    /// Invalid `[oidc]` setting.
     #[error("[oidc] {0}")]
     BadOidc(String),
+    /// Invalid credential helper entry.
     #[error("invalid [credential_helpers]: {0}")]
     BadCredentialHelper(String),
+    /// Invalid `[policy]` section.
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
+    /// No home directory is known, so there are no default paths.
     #[cfg_attr(not(windows), error("neither $HOME nor an XDG variable is set"))]
     #[cfg_attr(windows, error("neither %USERPROFILE% nor %APPDATA%/%LOCALAPPDATA% is set"))]
     NoHome,
@@ -80,8 +121,11 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
+    /// Single sign-on.
     Sso,
+    /// Email and master password.
     Password,
+    /// Personal API key.
     ApiKey,
 }
 
@@ -96,10 +140,12 @@ pub enum UnlockMethod {
     Device,
 }
 
+/// Master password only, so other methods are opt-in.
 fn default_unlock() -> Vec<UnlockMethod> {
     vec![UnlockMethod::Password]
 }
 
+/// Keeps the default out of serialized configurations.
 fn is_default_unlock(v: &[UnlockMethod]) -> bool {
     v == [UnlockMethod::Password]
 }
@@ -120,7 +166,9 @@ pub enum QuickMethod {
 }
 
 impl QuickMethod {
-    pub fn as_str(self) -> &'static str {
+    /// The name used in `config.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pin => "pin",
             Self::Polkit => "polkit",
@@ -148,7 +196,9 @@ impl std::str::FromStr for QuickMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuickUnlockConfig {
+    /// Whether quick unlock is offered.
     pub enabled: bool,
+    /// How a quick unlock is released.
     pub method: QuickMethod,
     /// Maximum age of a quick unlock since the last full unlock, in seconds (default 24 h).
     pub lifetime_secs: u64,
@@ -182,7 +232,9 @@ pub enum PresenceMethod {
 }
 
 impl PresenceMethod {
-    pub fn as_str(self) -> &'static str {
+    /// The name used in `config.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pin => "pin",
             Self::Password => "password",
@@ -232,7 +284,9 @@ pub enum HelloConfirm {
 }
 
 impl HelloConfirm {
-    pub fn as_str(self) -> &'static str {
+    /// The value used in `config.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "false",
             Self::Auto => "auto",
@@ -332,6 +386,11 @@ pub const CLI_SESSION_BOUNDS: std::ops::RangeInclusive<u64> = 60..=8 * 3600;
 pub const CLI_SESSION_IDLE_BOUNDS: std::ops::RangeInclusive<u64> = 30..=8 * 3600;
 
 impl ApproverConfig {
+    /// Session lifetime in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `cli_session`.
     pub fn session_secs(&self) -> Result<u64, ConfigError> {
         let n = crate::duration::parse_secs(&self.cli_session).map_err(|_| {
             ConfigError::BadApprover(format!("bad cli_session `{}`", self.cli_session))
@@ -343,6 +402,11 @@ impl ApproverConfig {
         }
     }
 
+    /// Idle timeout in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `cli_session_idle`.
     pub fn idle_secs(&self) -> Result<u64, ConfigError> {
         let n = crate::duration::parse_secs(&self.cli_session_idle).map_err(|_| {
             ConfigError::BadApprover(format!("bad cli_session_idle `{}`", self.cli_session_idle))
@@ -354,6 +418,11 @@ impl ApproverConfig {
         }
     }
 
+    /// Checks durations and the presence method list.
+    ///
+    /// # Errors
+    ///
+    /// An invalid duration or presence method list.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.session_secs()?;
         self.idle_secs()?;
@@ -389,6 +458,7 @@ impl Default for McpConfig {
 pub const MCP_EXEC_TIMEOUT_BOUNDS: std::ops::RangeInclusive<u64> = 1..=24 * 3600;
 
 impl McpConfig {
+    /// Parses an exec timeout and checks its bounds.
     fn exec_secs(key: &str, value: &str) -> Result<u64, ConfigError> {
         let t = value.trim();
         let unlimited = matches!(
@@ -411,14 +481,29 @@ impl McpConfig {
         }
     }
 
+    /// Timeout ceiling in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `max_exec_timeout`.
     pub fn max_secs(&self) -> Result<u64, ConfigError> {
         Self::exec_secs("max_exec_timeout", &self.max_exec_timeout)
     }
 
+    /// Default timeout in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `default_exec_timeout`.
     pub fn default_secs(&self) -> Result<u64, ConfigError> {
         Self::exec_secs("default_exec_timeout", &self.default_exec_timeout)
     }
 
+    /// Rejects out-of-range or contradicting timeouts.
+    ///
+    /// # Errors
+    ///
+    /// An invalid value, or a default above the maximum.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let max = self.max_secs()?;
         let default = self.default_secs()?;
@@ -433,6 +518,7 @@ impl McpConfig {
     /// Effective `(default, max)` in seconds. Invalid values fall back to the built-in ones, and
     /// the default never exceeds the maximum (a guarded maximum can be held below a new
     /// default).
+    #[must_use]
     pub fn exec_limits(&self) -> (u64, u64) {
         let d = Self::default();
         let max = self.max_secs().or_else(|_| d.max_secs()).unwrap_or(15 * 60);
@@ -441,25 +527,34 @@ impl McpConfig {
     }
 }
 
+/// `[[instances]]`: one Vaultwarden server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceConfig {
+    /// Unique id referenced by accounts.
     pub id: InstanceId,
+    /// Base URL (`http://` or `https://`).
     pub url: String,
+    /// Whether the server offers SSO login.
     #[serde(default)]
     pub sso: bool,
 }
 
+/// `[[accounts]]`: one login on an instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConfig {
+    /// Unique account id.
     #[serde(alias = "alias")]
     pub id: AccountId,
+    /// Server this account belongs to.
     pub instance: InstanceId,
+    /// Login email address.
     pub email: String,
     /// Defaults to `sso` for SSO instances, otherwise `password`.
     #[serde(default)]
     pub auth: Option<AuthMethod>,
+    /// Account used when none is named.
     #[serde(default)]
     pub default: bool,
     /// Allowed unlock methods in the order offered (default: `["password"]`).
@@ -491,7 +586,9 @@ pub enum RevokeMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MirrorConfig {
+    /// Ignored.
     pub enabled: bool,
+    /// Ignored.
     pub on_revoke: RevokeMode,
     /// Minimum seconds between `last_access`/`last_renew` writes; `None` = agent renew interval.
     pub throttle_secs: Option<u64>,
@@ -539,6 +636,7 @@ pub const REVIEW_LLM_TIMEOUT_BOUNDS: std::ops::RangeInclusive<u64> = 1..=120;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReviewLlmConfig {
+    /// Whether requests are sent to the model.
     pub enabled: bool,
     /// Base URL of an OpenAI-compatible API; the daemon POSTs to `<endpoint>/chat/completions`.
     pub endpoint: String,
@@ -568,6 +666,7 @@ pub const REVIEW_LLM_LANGUAGE_MAX: usize = 20;
 /// `review.llm.language` is part of the system prompt, so its shape is tight: one or two words
 /// of ASCII letters, separated by a single space or hyphen, at most 20 characters (`Deutsch`,
 /// `Brazilian Portuguese`, `Zh-Hans`). Other values load fine but the prompt uses English.
+#[must_use]
 pub fn review_language_is_valid(s: &str) -> bool {
     let t = s.trim();
     !t.is_empty()
@@ -595,6 +694,10 @@ impl Default for ReviewLlmConfig {
 
 impl ReviewLlmConfig {
     /// Timeout of the deep review in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `deep_timeout`.
     pub fn deep_timeout_secs(&self) -> Result<u64, ConfigError> {
         let bad = || ConfigError::BadReview("llm.deep_timeout must be between 1s and 2m".into());
         let n = crate::duration::parse_secs(&self.deep_timeout).map_err(|_| bad())?;
@@ -606,6 +709,11 @@ impl ReviewLlmConfig {
         self.deep_model.as_deref().map(str::trim).filter(|m| !m.is_empty())
     }
 
+    /// Request timeout in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `timeout`.
     pub fn timeout_secs(&self) -> Result<u64, ConfigError> {
         let bad = || ConfigError::BadReview("llm.timeout must be between 1s and 2m".into());
         let n = crate::duration::parse_secs(&self.timeout).map_err(|_| bad())?;
@@ -613,6 +721,10 @@ impl ReviewLlmConfig {
     }
 
     /// The parsed endpoint (http or https only).
+    ///
+    /// # Errors
+    ///
+    /// A missing, unparsable or non-HTTP(S) `endpoint`.
     pub fn endpoint_url(&self) -> Result<url::Url, ConfigError> {
         let u = url::Url::parse(self.endpoint.trim()).map_err(|_| {
             ConfigError::BadReview("llm.endpoint must be an http or https URL".into())
@@ -624,6 +736,10 @@ impl ReviewLlmConfig {
     }
 
     /// The parsed `proxy` (`socks5` or `socks5h`, host and port, nothing else), if set.
+    ///
+    /// # Errors
+    ///
+    /// A `proxy` that is not a plain SOCKS5 host and port.
     pub fn proxy_url(&self) -> Result<Option<url::Url>, ConfigError> {
         let Some(p) = self.proxy.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
             return Ok(None);
@@ -647,6 +763,7 @@ impl ReviewLlmConfig {
 
     /// The endpoint host is this machine (`localhost`, 127.0.0.0/8, `::1`). An unparsable
     /// endpoint counts as not loopback.
+    #[must_use]
     pub fn endpoint_is_loopback(&self) -> bool {
         let Ok(u) = self.endpoint_url() else {
             return false;
@@ -660,6 +777,7 @@ impl ReviewLlmConfig {
     }
 
     /// Plain http to a host that is not loopback: the metadata crosses the network unprotected.
+    #[must_use]
     pub fn endpoint_is_cleartext_remote(&self) -> bool {
         let Ok(u) = self.endpoint_url() else {
             return false;
@@ -675,6 +793,7 @@ impl ReviewLlmConfig {
         }
     }
 
+    /// Rejects settings that would fail only at request time.
     fn validate(&self) -> Result<(), ConfigError> {
         self.timeout_secs()?;
         self.deep_timeout_secs()?;
@@ -729,7 +848,9 @@ pub enum AutoGrant {
 }
 
 impl AutoGrant {
-    pub fn as_str(self) -> &'static str {
+    /// The name used in `config.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unlimited => "unlimited",
             Self::UntilPlaced => "until_placed",
@@ -738,7 +859,8 @@ impl AutoGrant {
     }
 
     /// Larger = more access for the agent (used by the configuration guard).
-    pub fn rank(self) -> u8 {
+    #[must_use]
+    pub const fn rank(self) -> u8 {
         match self {
             Self::Off => 0,
             Self::UntilPlaced => 1,
@@ -776,6 +898,10 @@ pub struct InboxConfig {
 
 impl InboxConfig {
     /// `existing_item_grant_expiry` in seconds.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or out-of-range `existing_item_grant_expiry`.
     pub fn existing_expiry_secs(&self) -> Result<u64, ConfigError> {
         let n = crate::duration::parse_secs(&self.existing_item_grant_expiry).map_err(|_| {
             ConfigError::BadInbox(format!(
@@ -812,15 +938,20 @@ pub const MAX_SEND_EXPIRY_SECS: u64 = 30 * 86_400;
 pub const DEFAULT_SEND_MAX_ACCESS: u32 = 10;
 /// Defaults of a Send request without explicit limits.
 pub const DEFAULT_SEND_ACCESS: u32 = 1;
+/// Default Send lifetime in seconds.
 pub const DEFAULT_SEND_EXPIRY_SECS: u64 = 86_400;
 
+/// Serde adapter for `<n>[smhd]` durations held in seconds.
 pub(crate) mod dur_str {
     use serde::{Deserialize, Deserializer, Serializer};
 
+    /// Writes seconds in the duration syntax.
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
     pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&crate::duration::format_secs(*v))
     }
 
+    /// Reads the duration syntax into seconds.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         let t = String::deserialize(d)?;
         crate::duration::parse_secs(&t).map_err(serde::de::Error::custom)
@@ -852,6 +983,7 @@ impl Default for SyncConfig {
 
 impl SyncConfig {
     /// Effective poll interval; an out-of-range value falls back to the default.
+    #[must_use]
     pub fn poll_interval(&self) -> std::time::Duration {
         let n = if SYNC_POLL_INTERVAL_BOUNDS.contains(&self.poll_interval_secs) {
             self.poll_interval_secs
@@ -885,7 +1017,9 @@ impl Default for DaemonConfig {
 }
 
 impl DaemonConfig {
-    pub fn restart_token_ttl(&self) -> std::time::Duration {
+    /// How long a restart token stays valid; zero means off.
+    #[must_use]
+    pub const fn restart_token_ttl(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.restart_token_ttl_secs)
     }
 }
@@ -896,6 +1030,7 @@ mod dur_or_zero {
 
     pub use super::dur_str::serialize;
 
+    /// Reads the duration syntax into seconds.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         let t = String::deserialize(d)?;
         crate::duration::parse_secs_or_zero(&t).map_err(serde::de::Error::custom)
@@ -980,7 +1115,9 @@ pub enum SshExpose {
 }
 
 impl SshExpose {
-    pub fn as_str(self) -> &'static str {
+    /// The name used in `config.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Granted => "granted",
             Self::AllInScope => "all_in_scope",
@@ -993,9 +1130,11 @@ impl SshExpose {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SshAgentConfig {
+    /// Whether the agent socket is served.
     pub enabled: bool,
     /// Socket path; default `ssh-agent.sock` next to the daemon socket.
     pub socket: Option<PathBuf>,
+    /// Which keys are listed.
     pub expose: SshExpose,
     /// Item references (`name`, `uuid`, `sesa://...`) listed with `expose = "list"`.
     pub keys: Vec<String>,
@@ -1067,10 +1206,12 @@ impl Default for ExecConfig {
 
 impl ExecConfig {
     /// True for a configured program path (not one of [`EXEC_SHELLS`]).
+    #[must_use]
     pub fn is_shell_path(shell: &str) -> bool {
         !EXEC_SHELLS.contains(&shell)
     }
 
+    /// Fails unless `shell` is a known shell name or an absolute local path.
     fn validate(&self) -> Result<(), ConfigError> {
         let s = self.shell.as_str();
         let drive = {
@@ -1100,6 +1241,7 @@ pub const MIN_VAULT_TOKEN_TTL_SECS: u64 = 60;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VaultApiConfig {
+    /// Whether the API is served.
     pub enabled: bool,
     /// Socket path; default `vault.sock` next to the daemon (or relay) socket.
     pub socket: Option<PathBuf>,
@@ -1124,6 +1266,10 @@ impl Default for VaultApiConfig {
 
 impl VaultApiConfig {
     /// Parses `tcp`: only a loopback IP address with a port is accepted.
+    ///
+    /// # Errors
+    ///
+    /// An address that is not a loopback IP with a port.
     pub fn tcp_addr(&self) -> Result<Option<std::net::SocketAddr>, ConfigError> {
         let Some(t) = &self.tcp else { return Ok(None) };
         let a: std::net::SocketAddr = t.trim().parse().map_err(|_| {
@@ -1137,6 +1283,7 @@ impl VaultApiConfig {
         Ok(Some(a))
     }
 
+    /// Rejects a non-loopback listener or an out-of-range TTL.
     fn validate(&self) -> Result<(), ConfigError> {
         self.tcp_addr()?;
         if !(MIN_VAULT_TOKEN_TTL_SECS..=MAX_VAULT_TOKEN_TTL_SECS).contains(&self.token_ttl_secs) {
@@ -1193,9 +1340,12 @@ pub struct GitHelperEntry {
     /// Only repositories whose path starts with this prefix.
     #[serde(default)]
     pub path_prefix: Option<String>,
+    /// Item reference.
     pub item: String,
+    /// Field selector or `literal:<value>` for the user name.
     #[serde(default)]
     pub username: Option<String>,
+    /// Field selector of the password.
     #[serde(default)]
     pub secret: Option<String>,
 }
@@ -1204,21 +1354,27 @@ pub struct GitHelperEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CredentialHelpersConfig {
+    /// Behavior of `store`.
     pub store: HelperStore,
+    /// Behavior of `list`.
     pub list: HelperList,
     /// Serve credentials for `protocol=http` as well (default false).
     pub allow_http: bool,
+    /// `[[credential_helpers.docker]]` entries.
     pub docker: Vec<DockerHelperEntry>,
+    /// `[[credential_helpers.git]]` entries.
     pub git: Vec<GitHelperEntry>,
 }
 
 impl CredentialHelpersConfig {
     /// Entry of the configuration for a normalised docker server.
+    #[must_use]
     pub fn docker_entry(&self, server: &str) -> Option<&DockerHelperEntry> {
         self.docker.iter().find(|e| crate::credential::server_matches(&e.server, server))
     }
 
     /// Entry for a git host (normalised `host[:port]`) and repository path.
+    #[must_use]
     pub fn git_entry(&self, server: &str, path: Option<&str>) -> Option<&GitHelperEntry> {
         self.git.iter().find(|e| {
             crate::credential::server_matches(&e.host, server)
@@ -1230,6 +1386,7 @@ impl CredentialHelpersConfig {
         })
     }
 
+    /// Rejects entries with an invalid host or selector.
     fn validate(&self) -> Result<(), ConfigError> {
         use crate::credential::{CredField, validate_server_pattern};
         let bad = |m: String| ConfigError::BadCredentialHelper(m);
@@ -1312,7 +1469,9 @@ pub const DEFAULT_JOBS_SOCKET_MODE: u32 = 0o660;
 /// Group of a jobs socket: a numeric id or a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobsGroup {
+    /// Numeric group id.
     Gid(u32),
+    /// Group name, resolved by the relay.
     Name(String),
 }
 
@@ -1329,6 +1488,10 @@ impl RelayConfig {
     }
 
     /// `jobs_socket_mode` (default 0660).
+    ///
+    /// # Errors
+    ///
+    /// A mode outside `0600`..`0666`.
     pub fn jobs_mode(&self) -> Result<u32, ConfigError> {
         let bad = || {
             ConfigError::BadRelay(
@@ -1346,6 +1509,7 @@ impl RelayConfig {
         Ok(m)
     }
 
+    /// Rejects unsafe socket locations, groups and modes.
     fn validate(&self) -> Result<(), ConfigError> {
         for (k, p) in
             [("jobs_socket", &self.jobs_socket), ("jobs_vault_socket", &self.jobs_vault_socket)]
@@ -1374,6 +1538,7 @@ impl RelayConfig {
 
     /// True if this section makes the host a relay: any section except one that sets only the
     /// laptop-side `shared_max_grant`.
+    #[must_use]
     pub fn is_relay_mode(&self) -> bool {
         let laptop_only =
             Self { shared_max_grant: self.shared_max_grant.clone(), ..Self::default() };
@@ -1382,6 +1547,10 @@ impl RelayConfig {
 
     /// Validity limit of grants through a shared relay in seconds (`once` = 0: only `once`
     /// grants qualify).
+    ///
+    /// # Errors
+    ///
+    /// A value that is neither `once` nor a duration up to 1h.
     pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
         let Some(t) = self.shared_max_grant.as_deref() else {
             return Ok(DEFAULT_SHARED_MAX_GRANT_SECS);
@@ -1436,6 +1605,11 @@ pub struct HubApprover {
 }
 
 impl HubApprover {
+    /// Checks name and public key.
+    ///
+    /// # Errors
+    ///
+    /// An invalid name or public key.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !crate::hub::valid_name(&self.name) {
             return Err(ConfigError::BadHub(format!(
@@ -1464,16 +1638,22 @@ pub enum NotifyDetail {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HubNotify {
-    /// ntfy topic URL (`https://ntfy.example.org/sesa`): the message is POSTed as text.
+    /// ntfy topic URL (`https://ntfy.example.org/sesa`): the message is `POSTed` as text.
     pub ntfy_url: Option<String>,
-    /// Webhook URL: a JSON document is POSTed.
+    /// Webhook URL: a JSON document is `POSTed`.
     pub webhook_url: Option<String>,
+    /// How much the message reveals.
     pub detail: NotifyDetail,
     /// File with a bearer token sent as `Authorization: Bearer ...` (never inline).
     pub token_file: Option<PathBuf>,
 }
 
 impl HubNotify {
+    /// Requires HTTPS destinations.
+    ///
+    /// # Errors
+    ///
+    /// A URL that is not HTTPS, or a missing destination.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.ntfy_url.is_none() && self.webhook_url.is_none() {
             return Err(ConfigError::BadHub(
@@ -1516,7 +1696,8 @@ pub struct HubGateway {
     pub forward_dir: Option<String>,
 }
 
-fn default_gateway_trust() -> crate::model::RelayTrust {
+/// Trust of a gateway that does not name one.
+const fn default_gateway_trust() -> crate::model::RelayTrust {
     crate::model::RelayTrust::Shared
 }
 
@@ -1532,6 +1713,11 @@ impl HubGateway {
         }
     }
 
+    /// Rejects values that are unsafe to hand to `ssh`.
+    ///
+    /// # Errors
+    ///
+    /// An invalid name, destination, ssh option or forward directory.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let bad = |m: String| Err(ConfigError::BadHub(format!("gateway `{}`: {m}", self.name)));
         if !crate::hub::valid_name(&self.name) {
@@ -1563,6 +1749,7 @@ pub const MAX_HUB_GATEWAYS: usize = 64;
 pub const MAX_HUB_APPROVERS: usize = 32;
 
 impl HubConfig {
+    /// Rejects duplicates and entries over the limits.
     fn validate(&self) -> Result<(), ConfigError> {
         if self.gateways.len() > MAX_HUB_GATEWAYS {
             return Err(ConfigError::BadHub(format!("at most {MAX_HUB_GATEWAYS} gateways")));
@@ -1626,7 +1813,8 @@ pub enum LinkMode {
 
 impl LinkMode {
     /// The mode in effect on this system: OpenSSH for Windows cannot forward to a local pipe.
-    pub fn effective(self) -> Self {
+    #[must_use]
+    pub const fn effective(self) -> Self {
         if cfg!(windows) { Self::Stdio } else { self }
     }
 }
@@ -1661,6 +1849,7 @@ pub struct ContainersConfig {
 }
 
 impl ContainersConfig {
+    /// Rejects a container CLI path that is not absolute.
     fn validate(&self) -> Result<(), ConfigError> {
         if let Some(p) = &self.runtime_cli
             && !p.is_absolute()
@@ -1677,20 +1866,29 @@ impl ContainersConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Paths {
+    /// State directory.
     pub state_dir: Option<PathBuf>,
+    /// Daemon socket.
     pub socket: Option<PathBuf>,
 }
 
 /// Resolved default directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
+    /// Path of `config.toml`.
     pub config_file: PathBuf,
+    /// Persistent daemon state.
     pub state_dir: PathBuf,
+    /// Daemon socket.
     pub socket: PathBuf,
 }
 
 impl Dirs {
     /// Resolves from an environment lookup (injectable for tests).
+    ///
+    /// # Errors
+    ///
+    /// No home directory can be determined.
     pub fn from_env_fn(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let d = sesa_platform::dirs::standard_dirs_from(get).ok_or(ConfigError::NoHome)?;
         Ok(Self {
@@ -1700,6 +1898,9 @@ impl Dirs {
         })
     }
 
+    /// # Errors
+    ///
+    /// No home directory can be determined.
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_env_fn(|k| std::env::var(k).ok())
     }
@@ -1720,30 +1921,39 @@ impl Default for GuiConfig {
     }
 }
 
+/// The whole `config.toml`; unknown keys are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// `sesa`, `sesa mcp`, `sesa run` and `sesa-gui` start `sesad` themselves when it is not
     /// running (default true; `SESA_NO_AUTOSTART=1` also disables it).
     pub autostart_daemon: bool,
+    /// Vaultwarden servers.
     #[serde(rename = "instance")]
     pub instances: Vec<InstanceConfig>,
+    /// Accounts on those servers.
     #[serde(rename = "account")]
     pub accounts: Vec<AccountConfig>,
+    /// Approval limits.
     pub policy: Policy,
     /// Deprecated and ignored (ADR 0039); `Some` only when the file has a `[mirror]` section.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mirror: Option<MirrorConfig>,
     /// Advisory review of approval requests (ADR 0037).
     pub review: ReviewConfig,
+    /// Automatic locking.
     pub lock: LockConfig,
+    /// Agent-created secrets.
     pub inbox: InboxConfig,
+    /// GUI launching.
     pub gui: GuiConfig,
+    /// Quick unlock after a lock.
     pub quick_unlock: QuickUnlockConfig,
     /// Approver role outside the GUI (ADR 0023).
     pub approver: ApproverConfig,
     /// `run_with_secrets` limits of the MCP server.
     pub mcp: McpConfig,
+    /// ssh-agent of the daemon.
     pub ssh_agent: SshAgentConfig,
     /// `ssh_exec` / `sesa ssh` (ADR 0038).
     pub ssh_exec: SshExecConfig,
@@ -1755,7 +1965,9 @@ pub struct Config {
     pub oidc: crate::oidc::OidcConfig,
     /// Docker / git credential helpers (ADR 0017).
     pub credential_helpers: CredentialHelpersConfig,
+    /// Size limits.
     pub limits: LimitsConfig,
+    /// Bitwarden Send sharing.
     pub send: SendConfig,
     /// Vault sync polling fallback.
     pub sync: SyncConfig,
@@ -1774,6 +1986,7 @@ pub struct Config {
     pub containers: ContainersConfig,
     /// Seconds the other device has to approve a "login with device" request.
     pub device_login_timeout_secs: u64,
+    /// Path overrides.
     pub paths: Paths,
 }
 
@@ -1815,6 +2028,7 @@ impl Default for Config {
 
 impl Config {
     /// Messages about settings that are still accepted but have no effect any more.
+    #[must_use]
     pub fn deprecation_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.mirror.is_some() {
@@ -1829,23 +2043,35 @@ impl Config {
 
 impl Config {
     /// Parses and validates a TOML document.
+    ///
+    /// # Errors
+    ///
+    /// Malformed TOML or a failed validation.
     pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
         let c: Self = toml::from_str(s)?;
         c.validate()?;
         Ok(c)
     }
 
+    /// Reads and validates a configuration file.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable file, malformed TOML or a failed validation.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let s = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
         Self::from_toml_str(&s)
     }
 
+    /// The configured instance with this id.
+    #[must_use]
     pub fn instance(&self, id: &InstanceId) -> Option<&InstanceConfig> {
         self.instances.iter().find(|i| &i.id == id)
     }
 
     /// Effective auth method of an account (explicit, else derived from the instance).
+    #[must_use]
     pub fn auth_of(&self, a: &AccountConfig) -> AuthMethod {
         a.auth.unwrap_or_else(|| {
             if self.instance(&a.instance).is_some_and(|i| i.sso) {
@@ -1857,6 +2083,7 @@ impl Config {
     }
 
     /// The default account, or the only account if there is exactly one.
+    #[must_use]
     pub fn default_account(&self) -> Option<&AccountConfig> {
         self.accounts
             .iter()
@@ -1864,6 +2091,11 @@ impl Config {
             .or_else(|| if self.accounts.len() == 1 { self.accounts.first() } else { None })
     }
 
+    /// Checks cross-field rules that serde cannot express.
+    ///
+    /// # Errors
+    ///
+    /// The first invalid section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.credential_helpers.validate()?;
         self.shared_max_grant_secs()?;
@@ -1945,11 +2177,13 @@ impl Config {
     }
 
     /// State directory (override or XDG default).
+    #[must_use]
     pub fn state_dir(&self, d: &Dirs) -> PathBuf {
         self.paths.state_dir.clone().unwrap_or_else(|| d.state_dir.clone())
     }
 
     /// ssh-agent socket path (override, else `ssh-agent.sock` next to the daemon socket).
+    #[must_use]
     pub fn ssh_socket(&self, daemon_socket: &Path) -> PathBuf {
         self.ssh_agent.socket.clone().unwrap_or_else(|| {
             daemon_socket.parent().unwrap_or_else(|| Path::new(".")).join("ssh-agent.sock")
@@ -1957,12 +2191,14 @@ impl Config {
     }
 
     /// ssh-agent socket a relay serves (`[relay] ssh_agent = true`), `None` if not asked for.
+    #[must_use]
     pub fn relay_ssh_socket(&self, local_socket: &Path) -> Option<PathBuf> {
         (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.ssh_agent))
             .then(|| self.ssh_socket(local_socket))
     }
 
     /// Vault API socket path (override, else `vault.sock` next to the daemon / relay socket).
+    #[must_use]
     pub fn vault_socket(&self, local_socket: &Path) -> PathBuf {
         self.vault_api.socket.clone().unwrap_or_else(|| {
             local_socket.parent().unwrap_or_else(|| Path::new(".")).join("vault.sock")
@@ -1970,6 +2206,7 @@ impl Config {
     }
 
     /// Vault API socket a relay serves (`[relay] vault_api = true`), `None` if not asked for.
+    #[must_use]
     pub fn relay_vault_socket(&self, local_socket: &Path) -> Option<PathBuf> {
         (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.vault_api))
             .then(|| self.vault_socket(local_socket))
@@ -1977,6 +2214,7 @@ impl Config {
 
     /// Loopback listener of the relay's Vault API (`[vault_api] tcp`), only with the relay
     /// switch on.
+    #[must_use]
     pub fn relay_vault_tcp(&self) -> Option<std::net::SocketAddr> {
         (self.is_relay() && self.relay.as_ref().is_some_and(|r| r.vault_api))
             .then(|| self.vault_api.tcp_addr().ok().flatten())
@@ -1989,37 +2227,47 @@ impl Config {
     }
 
     /// True if a `[hub]` section is present (`sesad --hub` also switches the mode on).
-    pub fn is_hub(&self) -> bool {
+    #[must_use]
+    pub const fn is_hub(&self) -> bool {
         self.hub.is_some()
     }
 
     /// True if `[hub] desktop = true`: the hub features run on a daemon that stays a desktop.
+    #[must_use]
     pub fn hub_desktop(&self) -> bool {
         self.hub.as_ref().is_some_and(|h| h.desktop)
     }
 
     /// Whether the daemon runs headless (ADR 0027): `sesad --hub` always, a `[hub]` section
     /// unless it sets `desktop = true`. Headless = no GUI launcher, no screen-lock locking.
+    #[must_use]
     pub fn headless(&self, cli_hub: bool) -> bool {
         cli_hub || (self.is_hub() && !self.hub_desktop())
     }
 
     /// The configured gateways (empty without a `[hub]` section).
+    #[must_use]
     pub fn hub_gateways(&self) -> &[HubGateway] {
         self.hub.as_ref().map_or(&[], |h| h.gateways.as_slice())
     }
 
     /// The enrolled remote approvers (empty without a `[hub]` section).
+    #[must_use]
     pub fn hub_approvers(&self) -> &[HubApprover] {
         self.hub.as_ref().map_or(&[], |h| h.approvers.as_slice())
     }
 
     /// `[hub.notify]`, if configured.
+    #[must_use]
     pub fn hub_notify(&self) -> Option<&HubNotify> {
         self.hub.as_ref().and_then(|h| h.notify.as_ref())
     }
 
     /// `[relay] shared_max_grant` in seconds (default 15m; validated at load).
+    ///
+    /// # Errors
+    ///
+    /// An invalid `[relay] shared_max_grant`.
     pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
         self.relay
             .as_ref()
@@ -2028,6 +2276,7 @@ impl Config {
 
     /// Legacy single upstream socket of a relay (override, else `upstream.sock` next to the
     /// local socket).
+    #[must_use]
     pub fn relay_upstream(&self, local_socket: &Path) -> PathBuf {
         self.relay.as_ref().and_then(|r| r.upstream.clone()).unwrap_or_else(|| {
             local_socket.parent().unwrap_or_else(|| Path::new(".")).join("upstream.sock")
@@ -2035,12 +2284,14 @@ impl Config {
     }
 
     /// Daemon socket path (override or XDG default).
+    #[must_use]
     pub fn socket(&self, d: &Dirs) -> PathBuf {
         self.paths.socket.clone().unwrap_or_else(|| d.socket.clone())
     }
 }
 
 #[cfg(test)]
+#[expect(clippy::assert_is_empty, reason = "emptiness is what these tests state")]
 mod tests {
     use super::*;
 

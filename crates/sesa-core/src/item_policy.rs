@@ -27,7 +27,9 @@ pub enum ConfirmMode {
 }
 
 impl ConfirmMode {
-    pub fn as_str(self) -> &'static str {
+    /// Spelling in the policy field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Always => "always",
@@ -63,7 +65,9 @@ pub enum ConfirmReason {
 }
 
 impl ConfirmReason {
-    pub fn as_str(self) -> &'static str {
+    /// Name used in prompts and audit.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::ItemPolicy => "item_policy",
             Self::GrantFlag => "grant_flag",
@@ -74,23 +78,27 @@ impl ConfirmReason {
 /// Parsed `sesa_policy` field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemPolicy {
+    /// Confirmation requirement.
     pub confirm: ConfirmMode,
     /// Unknown `key: value` lines (added by a human), preserved in order.
     pub extra: Vec<(String, String)>,
 }
 
+/// Keeps a value on one line so it cannot inject further keys.
 fn one_line(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
 impl ItemPolicy {
     /// True if the policy equals the default (nothing to store).
+    #[must_use]
     pub fn is_default(&self) -> bool {
         self.confirm == ConfirmMode::Off && self.extra.is_empty()
     }
 
     /// Lenient parse. `None` for an unknown format major version (unreadable: ignore, never
     /// rewrite). An unreadable `confirm` value counts as `always` (fail closed).
+    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if matches!(text_format(text), TextFormat::Unsupported(_)) {
             return None;
@@ -110,6 +118,8 @@ impl ItemPolicy {
         Some(p)
     }
 
+    /// Text of the field.
+    #[must_use]
     pub fn render(&self) -> String {
         let mut v: Vec<(String, String)> = vec![("format".into(), FORMAT_VALUE.into())];
         if self.confirm != ConfirmMode::Off {
@@ -126,6 +136,10 @@ impl ItemPolicy {
 /// Validates the name of a folder or collection to create: not empty, no leading or trailing
 /// `/` (also not around a segment), no `//`, no control characters, at most
 /// [`MAX_CONTAINER_NAME`] characters. Returns the trimmed name.
+///
+/// # Errors
+///
+/// An empty, too long or malformed name.
 pub fn validate_container_name(name: &str) -> Result<String, String> {
     let n = name.trim();
     if n.is_empty() {

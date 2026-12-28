@@ -6,6 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Declares a UUID-backed identifier type.
 macro_rules! uuid_id {
     ($(#[$m:meta])* $name:ident, $ctor:ident) => {
         $(#[$m])*
@@ -18,9 +19,11 @@ macro_rules! uuid_id {
             pub fn new() -> Self {
                 Self(Uuid::$ctor())
             }
+            /// Wraps an existing UUID.
             pub const fn from_uuid(u: Uuid) -> Self {
                 Self(u)
             }
+            /// The wrapped UUID.
             pub const fn as_uuid(&self) -> Uuid {
                 self.0
             }
@@ -65,6 +68,7 @@ uuid_id!(
     now_v7
 );
 
+/// Declares a string-backed identifier type.
 macro_rules! string_id {
     ($(#[$m:meta])* $name:ident) => {
         $(#[$m])*
@@ -73,9 +77,11 @@ macro_rules! string_id {
         pub struct $name(String);
 
         impl $name {
+            /// Wraps the text without validation.
             pub fn new(s: impl Into<String>) -> Self {
                 Self(s.into())
             }
+            /// The identifier text.
             pub fn as_str(&self) -> &str {
                 &self.0
             }

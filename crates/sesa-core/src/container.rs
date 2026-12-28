@@ -18,16 +18,23 @@ use crate::model::glob_match;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainerRuntime {
+    /// Docker Engine.
     Docker,
+    /// Podman.
     Podman,
+    /// containerd.
     Containerd,
+    /// CRI-O.
     Crio,
+    /// Container of an unrecognized runtime.
     #[default]
     Unknown,
 }
 
 impl ContainerRuntime {
-    pub fn as_str(self) -> &'static str {
+    /// The lower-case runtime name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Docker => "docker",
             Self::Podman => "podman",
@@ -39,7 +46,8 @@ impl ContainerRuntime {
 
     /// The container CLI that can inspect containers of this runtime (`docker`, `podman`);
     /// `None` for runtimes without a user CLI (containerd, CRI-O, unknown).
-    pub fn cli_name(self) -> Option<&'static str> {
+    #[must_use]
+    pub const fn cli_name(self) -> Option<&'static str> {
         match self {
             Self::Docker => Some("docker"),
             Self::Podman => Some("podman"),
@@ -58,7 +66,9 @@ impl fmt::Display for ContainerRuntime {
 /// paths, never shown in full.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerMount {
+    /// Path on the host.
     pub source: PathBuf,
+    /// Path inside the container.
     pub destination: PathBuf,
 }
 
@@ -67,6 +77,7 @@ pub struct ContainerMount {
 pub struct ContainerInfo {
     /// First 12 hex characters of the container id.
     pub id: String,
+    /// Runtime taken from the cgroup path.
     pub runtime: ContainerRuntime,
     /// True if the details below come from the container CLI. False: id and runtime only
     /// ("details unavailable": inspect is off, failed or the runtime has no CLI).
@@ -76,6 +87,7 @@ pub struct ContainerInfo {
     /// and only the id is known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reported: bool,
+    /// Container name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Image reference as configured, e.g. `ghcr.io/x/y:1.2`.
@@ -84,8 +96,10 @@ pub struct ContainerInfo {
     /// Image digest (`sha256:...`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_id: Option<String>,
+    /// Compose project label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_project: Option<String>,
+    /// Compose service label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_service: Option<String>,
     /// Label `devcontainer.local_folder`: the project folder on the host.
@@ -114,6 +128,7 @@ impl ContainerInfo {
     /// matching destination. `None` if no mount covers it: the path exists only inside the
     /// container and must not be compared with host paths.
     #[cfg(not(windows))]
+    #[must_use]
     pub fn translate(&self, p: &Path) -> Option<PathBuf> {
         if !p.is_absolute() {
             return None;
@@ -139,6 +154,7 @@ impl ContainerInfo {
     /// component by component on the text. The mount source is a path of the container host,
     /// either a Linux path (reported by a relay) or a Windows path (Docker Desktop).
     #[cfg(windows)]
+    #[must_use]
     pub fn translate(&self, p: &Path) -> Option<PathBuf> {
         fn parts(p: &Path) -> Option<Vec<&str>> {
             let s = p.to_str()?.strip_prefix('/')?;
@@ -173,22 +189,28 @@ impl ContainerInfo {
     }
 
     /// Short single-line text for approval prompts and audit (no mounts).
+    #[must_use]
     pub fn summary(&self) -> String {
+        use std::fmt::Write as _;
         let mut s = format!("container {} ({})", self.id, self.runtime);
         if let Some(n) = &self.name {
-            s.push_str(&format!(" name={n}"));
+            let _ = write!(s, " name={n}");
         }
         if let Some(i) = &self.image {
-            s.push_str(&format!(" image={i}"));
+            let _ = write!(s, " image={i}");
         }
         if let Some(c) = &self.compose_service {
             match &self.compose_project {
-                Some(p) => s.push_str(&format!(" compose={p}/{c}")),
-                None => s.push_str(&format!(" compose-service={c}")),
+                Some(p) => {
+                    let _ = write!(s, " compose={p}/{c}");
+                }
+                None => {
+                    let _ = write!(s, " compose-service={c}");
+                }
             }
         }
         if let Some(d) = &self.devcontainer_folder {
-            s.push_str(&format!(" devcontainer={d}"));
+            let _ = write!(s, " devcontainer={d}");
         }
         if self.reported {
             s.push_str(" [reported]");
@@ -207,6 +229,7 @@ impl ContainerInfo {
     /// The binding offered by default to an approver: the compose service (with its project),
     /// else the devcontainer folder, else the image without its tag. `None` if nothing is
     /// known (inspect unavailable) or the container was only reported.
+    #[must_use]
     pub fn suggested_binding(&self) -> Option<ContainerBinding> {
         self.compose_binding()
             .or_else(|| self.devcontainer_binding())
@@ -214,6 +237,7 @@ impl ContainerInfo {
     }
 
     /// Binding to the compose service (and project) of the container.
+    #[must_use]
     pub fn compose_binding(&self) -> Option<ContainerBinding> {
         self.compose_service.as_ref().map(|s| ContainerBinding {
             compose_project: self.compose_project.clone(),
@@ -223,6 +247,7 @@ impl ContainerInfo {
     }
 
     /// Binding to the devcontainer folder of the container.
+    #[must_use]
     pub fn devcontainer_binding(&self) -> Option<ContainerBinding> {
         self.devcontainer_folder.as_ref().map(|d| ContainerBinding {
             devcontainer_folder: Some(d.clone()),
@@ -231,11 +256,13 @@ impl ContainerInfo {
     }
 
     /// Binding to the image (any tag; see [`ContainerBinding::matches`]).
+    #[must_use]
     pub fn image_binding(&self) -> Option<ContainerBinding> {
         self.image_without_tag().map(|i| ContainerBinding { image: Some(i), ..Default::default() })
     }
 }
 
+/// Image reference without tag and digest, if it had either.
 fn strip_tag(img: &str) -> Option<String> {
     let img = img.split('@').next().unwrap_or(img);
     let (head, last) = img.rsplit_once('/').unwrap_or(("", img));
@@ -257,24 +284,32 @@ pub struct ContainerBinding {
     /// Exact image digest (`sha256:...`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_id: Option<String>,
+    /// Exact compose project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_project: Option<String>,
+    /// Exact compose service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_service: Option<String>,
+    /// Exact devcontainer folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devcontainer_folder: Option<String>,
 }
 
+/// True if nothing is required or `have` equals it.
+#[expect(clippy::ref_option, reason = "compares two optional fields as they are")]
 fn eq_opt(want: &Option<String>, have: &Option<String>) -> bool {
     want.as_ref().is_none_or(|w| have.as_ref().is_some_and(|h| h == w))
 }
 
+/// Digest part of an image reference.
 fn digest(s: &str) -> &str {
     s.strip_prefix("sha256:").unwrap_or(s)
 }
 
 impl ContainerBinding {
-    pub fn is_empty(&self) -> bool {
+    /// True if the binding requires nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.image.is_none()
             && self.image_id.is_none()
             && self.compose_project.is_none()
@@ -283,6 +318,7 @@ impl ContainerBinding {
     }
 
     /// `Some(self)` unless nothing is set (an empty binding is no binding).
+    #[must_use]
     pub fn normalized(self) -> Option<Self> {
         let clean = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let b = Self {
@@ -296,6 +332,7 @@ impl ContainerBinding {
     }
 
     /// True if `c` satisfies every set field.
+    #[must_use]
     pub fn matches(&self, c: &ContainerInfo) -> bool {
         self.image.as_ref().is_none_or(|p| {
             c.image.as_ref().is_some_and(|i| {
@@ -310,6 +347,7 @@ impl ContainerBinding {
 
     /// Single-line rendering (`image=ghcr.io/x/* compose=proj/web`); also the text of the grant
     /// mirror line (`container:`), see [`ContainerBinding::parse_line`].
+    #[must_use]
     pub fn to_line(&self) -> String {
         let mut parts = Vec::new();
         let mut add = |k: &str, v: &Option<String>| {
@@ -327,6 +365,7 @@ impl ContainerBinding {
 
     /// Parses [`ContainerBinding::to_line`]; unknown keys are ignored (forward compatible),
     /// `None` if nothing known is set.
+    #[must_use]
     pub fn parse_line(s: &str) -> Option<Self> {
         let mut b = Self::default();
         for tok in split_tokens(s) {
@@ -349,12 +388,13 @@ impl ContainerBinding {
 
 /// Percent-escapes whitespace, `%` and control characters so a value is one token.
 fn escape(v: &str) -> String {
+    use std::fmt::Write as _;
     let mut o = String::with_capacity(v.len());
     for c in v.chars() {
         if c == '%' || c.is_whitespace() || c.is_control() {
             let mut buf = [0u8; 4];
             for b in c.encode_utf8(&mut buf).bytes() {
-                o.push_str(&format!("%{b:02X}"));
+                let _ = write!(o, "%{b:02X}");
             }
         } else {
             o.push(c);
@@ -363,6 +403,7 @@ fn escape(v: &str) -> String {
     o
 }
 
+/// Decodes [`escape`] output.
 fn unescape(v: &str) -> String {
     let b = v.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -383,6 +424,7 @@ fn unescape(v: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Splits a binding line into `key=value` tokens.
 fn split_tokens(s: &str) -> impl Iterator<Item = &str> {
     s.split_whitespace()
 }
@@ -392,6 +434,7 @@ fn split_tokens(s: &str) -> impl Iterator<Item = &str> {
 /// `cri-containerd-<id>.scope`, `crio-<id>.scope` and `libpod-<id>.scope`. A bare 64-hex
 /// segment under another directory is a container of an unknown runtime. Only what the kernel
 /// tells; no runtime socket is involved.
+#[must_use]
 pub fn container_from_cgroup_text(text: &str) -> Option<(ContainerRuntime, String)> {
     for line in text.lines() {
         let path = line.splitn(3, ':').nth(2)?;
@@ -424,6 +467,7 @@ pub fn container_from_cgroup_text(text: &str) -> Option<(ContainerRuntime, Strin
 }
 
 /// Container id (12 hex characters) from the text of `/proc/<pid>/cgroup`.
+#[must_use]
 pub fn container_from_cgroup(text: &str) -> Option<String> {
     container_from_cgroup_text(text).map(|(_, id)| id)
 }
@@ -459,8 +503,8 @@ mod tests {
 
     #[test]
     fn runtime_from_cgroup_paths() {
-        let rt = |l: String| container_from_cgroup_text(&l).unwrap().0;
         use ContainerRuntime::*;
+        let rt = |l: String| container_from_cgroup_text(&l).unwrap().0;
         assert_eq!(rt(format!("0::/system.slice/docker-{ID}.scope")), Docker);
         assert_eq!(rt(format!("12:cpu:/docker/{ID}")), Docker);
         assert_eq!(

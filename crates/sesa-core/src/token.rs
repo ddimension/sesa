@@ -1,6 +1,7 @@
 //! Agent bearer tokens. Only the SHA-256 hash is ever stored.
 
 use std::fmt;
+use std::fmt::Write as _;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 /// Token prefix.
 pub const TOKEN_PREFIX: &str = "sesa_";
+/// Entropy of a token in bytes.
 const TOKEN_BYTES: usize = 32;
 
 /// Secret bearer token: `sesa_` + base64url (no padding) of 32 random bytes.
@@ -30,6 +32,7 @@ pub struct TokenFormatError;
 
 impl AgentToken {
     /// Generates a new random token (OS-seeded CSPRNG).
+    #[must_use]
     pub fn generate() -> Self {
         let mut bytes = [0u8; TOKEN_BYTES];
         rand::rng().fill_bytes(&mut bytes);
@@ -39,6 +42,10 @@ impl AgentToken {
     }
 
     /// Wraps a presented token after a format check.
+    ///
+    /// # Errors
+    ///
+    /// Not a well-formed sesa token.
     pub fn from_secret(s: SecretString) -> Result<Self, TokenFormatError> {
         let v = s.expose_secret();
         let ok = v
@@ -49,10 +56,13 @@ impl AgentToken {
     }
 
     /// Exposes the token (for handing it to the agent once, or for hashing).
+    #[must_use]
     pub fn expose(&self) -> &str {
         self.0.expose_secret()
     }
 
+    /// Hash to store or compare; the token itself is never stored.
+    #[must_use]
     pub fn hash(&self) -> TokenHash {
         TokenHash::of(self.expose())
     }
@@ -64,9 +74,14 @@ impl AgentToken {
 pub struct TokenHash(String);
 
 impl TokenHash {
+    /// SHA-256 of the token as lowercase hex.
+    #[must_use]
     pub fn of(token: &str) -> Self {
         let d = Sha256::digest(token.as_bytes());
-        Self(d.iter().map(|b| format!("{b:02x}")).collect())
+        Self(d.iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        }))
     }
 
     /// Wraps an already computed hex hash (e.g. loaded from storage).
@@ -74,11 +89,14 @@ impl TokenHash {
         Self(s.into())
     }
 
+    /// The hex digest.
+    #[must_use]
     pub fn as_hex(&self) -> &str {
         &self.0
     }
 
     /// Constant-time comparison (for equal-length inputs; the length is not secret).
+    #[must_use]
     pub fn ct_eq(&self, other: &Self) -> bool {
         let (a, b) = (self.0.as_bytes(), other.0.as_bytes());
         if a.len() != b.len() {

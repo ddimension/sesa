@@ -3,6 +3,7 @@
 //! Segments are percent-encoded (everything except `A-Za-z0-9-._~`).
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::str::FromStr;
 
 use uuid::Uuid;
@@ -10,39 +11,51 @@ use uuid::Uuid;
 use crate::ids::{AccountId, InstanceId};
 use crate::serde_via_str;
 
+/// URI scheme of item references.
 const SCHEME: &str = "vw://";
 
 /// Error parsing an item reference.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ItemRefError {
+    /// Missing `vw://`.
     #[error("missing `vw://` scheme")]
     NoScheme,
+    /// Wrong number of path segments.
     #[error("wrong number of path segments")]
     Segments,
+    /// An empty segment.
     #[error("empty path segment")]
     Empty,
+    /// Invalid percent escape or non-UTF-8.
     #[error("invalid percent-encoding")]
     Encoding,
+    /// Unrecognized scope segment.
     #[error("invalid scope segment `{0}`")]
     Scope(String),
+    /// A part required for a full reference is missing.
     #[error("reference is not fully qualified (missing {0})")]
     Incomplete(&'static str),
 }
 
 /// Percent-encodes a segment.
+#[must_use]
 pub fn encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out
 }
 
 /// Decodes a percent-encoded segment (must yield valid UTF-8).
+///
+/// # Errors
+///
+/// An invalid escape or non-UTF-8 result.
 pub fn decode_segment(s: &str) -> Result<String, ItemRefError> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -64,10 +77,13 @@ pub fn decode_segment(s: &str) -> Result<String, ItemRefError> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VaultScope {
+    /// The account's personal vault.
     Personal,
     /// Organization (name or UUID), optionally narrowed to a collection (name or UUID).
     Org {
+        /// Organization name or UUID.
         org: String,
+        /// Collection name or UUID.
         collection: Option<String>,
     },
 }
@@ -75,11 +91,14 @@ pub enum VaultScope {
 /// Item identity: UUID or (not yet resolved) name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ItemKey {
+    /// Resolved item.
     Id(Uuid),
+    /// Not yet resolved.
     Name(String),
 }
 
 impl ItemKey {
+    /// Segment form of the scope.
     fn encode(&self) -> String {
         match self {
             Self::Id(u) => u.hyphenated().to_string(),
@@ -114,6 +133,7 @@ impl ItemKey {
 }
 
 impl VaultScope {
+    /// Segment form of the item.
     fn encode(&self) -> String {
         match self {
             Self::Personal => "personal".to_owned(),
@@ -125,6 +145,7 @@ impl VaultScope {
     }
 }
 
+/// Parses the `org:` part of a scope.
 fn parse_org(seg: &str) -> Result<String, ItemRefError> {
     let v = seg.strip_prefix("org:").ok_or_else(|| ItemRefError::Scope(seg.to_owned()))?;
     if v.is_empty() {
@@ -133,6 +154,7 @@ fn parse_org(seg: &str) -> Result<String, ItemRefError> {
     decode_segment(v)
 }
 
+/// Parses the `col:` part of a scope.
 fn parse_col(seg: &str) -> Result<String, ItemRefError> {
     let v = seg.strip_prefix("col:").ok_or_else(|| ItemRefError::Scope(seg.to_owned()))?;
     if v.is_empty() {
@@ -144,9 +166,13 @@ fn parse_col(seg: &str) -> Result<String, ItemRefError> {
 /// Fully qualified reference to an item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ItemRef {
+    /// Server.
     pub instance: InstanceId,
+    /// Account on it.
     pub account: AccountId,
+    /// Personal or organization vault.
     pub scope: VaultScope,
+    /// The item.
     pub item: ItemKey,
 }
 
@@ -167,6 +193,7 @@ impl ItemRef {
     /// Stable reference an agent can remember (`secret_id`, ADR 0019): the item UUID without
     /// the vault scope, so it survives renames and moves between folders, collections and
     /// vaults. `None` while the item is still addressed by name.
+    #[must_use]
     pub fn stable(&self) -> Option<String> {
         let ItemKey::Id(id) = &self.item else {
             return None;
@@ -197,14 +224,22 @@ serde_via_str!(ItemRef);
 /// or a bare item name / UUID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ItemRefInput {
+    /// Server, if given.
     pub instance: Option<InstanceId>,
+    /// Account, if given.
     pub account: Option<AccountId>,
+    /// Vault scope, if given.
     pub scope: Option<VaultScope>,
+    /// The item.
     pub item: ItemKey,
 }
 
 impl ItemRefInput {
     /// Converts into a full reference if nothing is missing.
+    ///
+    /// # Errors
+    ///
+    /// A part is missing.
     pub fn into_full(self) -> Result<ItemRef, ItemRefError> {
         Ok(ItemRef {
             instance: self.instance.ok_or(ItemRefError::Incomplete("instance"))?,
@@ -214,7 +249,9 @@ impl ItemRefInput {
         })
     }
 
-    pub fn is_full(&self) -> bool {
+    /// True if nothing needs to be resolved.
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
         self.instance.is_some() && self.account.is_some() && self.scope.is_some()
     }
 }

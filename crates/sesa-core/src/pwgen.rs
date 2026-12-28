@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::secret::{ClassPlan, GenSpec, SecretError};
 
+/// Wraps a message as an invalid generator spec.
 fn err(m: &str) -> SecretError {
     SecretError(m.into())
 }
@@ -23,11 +24,13 @@ fn below(n: usize) -> Result<usize, SecretError> {
     loop {
         let x = SysRng.try_next_u64().map_err(|_| err("no secure random source available"))?;
         if x < limit {
+            #[expect(clippy::cast_possible_truncation, reason = "below `n`, which was a `usize`")]
             return Ok((x % n) as usize);
         }
     }
 }
 
+/// Fisher-Yates shuffle with unbiased indices.
 fn shuffle(buf: &mut [u8]) -> Result<(), SecretError> {
     for i in (1..buf.len()).rev() {
         buf.swap(i, below(i + 1)?);
@@ -35,6 +38,7 @@ fn shuffle(buf: &mut [u8]) -> Result<(), SecretError> {
     Ok(())
 }
 
+/// Fills a zeroizing buffer according to the class plans.
 fn build(length: usize, classes: &[ClassPlan]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
     let union: Zeroizing<Vec<u8>> =
         Zeroizing::new(classes.iter().flat_map(|c| c.alphabet.iter().copied()).collect());
@@ -52,6 +56,10 @@ fn build(length: usize, classes: &[ClassPlan]) -> Result<Zeroizing<Vec<u8>>, Sec
 }
 
 /// Generates the password of a `GenSpec::Password` (validated here).
+///
+/// # Errors
+///
+/// An invalid spec or no secure random source.
 pub fn generate_password(spec: &GenSpec) -> Result<SecretString, SecretError> {
     let (length, classes) = spec.password_plan().ok_or_else(|| err("not a password spec"))??;
     // Regenerating keeps the distribution uniform over all results that do not start with '-'.
@@ -184,6 +192,7 @@ mod tests {
     /// standard deviations above the mean (Wilson-Hilferty approximation): the false-failure
     /// probability is below 1e-12 (required: below 1e-9). A missing character has probability
     /// below `e^-1000`.
+    #[expect(clippy::cast_precision_loss, reason = "small test counts are exact in `f64`")]
     #[test]
     fn every_alphabet_char_appears_and_distribution_is_sane() {
         const N: usize = 2000;

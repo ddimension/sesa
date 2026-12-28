@@ -5,6 +5,7 @@ pub const ENV_TEST_VERSION: &str = "SESA_TEST_VERSION";
 
 /// Version of this build: the crate version plus the git id if `SESA_BUILD_ID` was set at
 /// build time (`scripts/build.sh` does).
+#[must_use]
 pub fn build_version() -> String {
     match option_env!("SESA_BUILD_ID") {
         Some(id) if !id.is_empty() => format!("{}+{id}", env!("CARGO_PKG_VERSION")),
@@ -19,6 +20,7 @@ pub fn current() -> String {
 
 /// Numeric `x.y.z` of a release (optional `v`, build metadata ignored) and whether it is final;
 /// `None` for anything else.
+#[must_use]
 pub fn release_key(version: &str) -> Option<([u64; 3], bool)> {
     let v = version.strip_prefix('v').unwrap_or(version);
     let v = v.split_once('+').map_or(v, |(v, _)| v);
@@ -36,11 +38,13 @@ pub fn release_key(version: &str) -> Option<([u64; 3], bool)> {
 }
 
 /// Whether the release `latest` is newer than `current`; `false` if either cannot be read.
+#[must_use]
 pub fn is_newer(latest: &str, current: &str) -> bool {
     matches!((release_key(latest), release_key(current)), (Some(l), Some(c)) if l > c)
 }
 
 /// Warning for a daemon whose version differs from `own`; `None` when they match.
+#[must_use]
 pub fn mismatch_warning(daemon: Option<&str>, own: &str) -> Option<String> {
     match daemon {
         Some(d) if d == own => None,

@@ -21,16 +21,22 @@ use crate::duration::{format_secs, parse_secs, parse_secs_or_zero};
 /// One option of an enumeration.
 #[derive(Debug, Clone, Serialize)]
 pub struct EnumOption {
+    /// Value as written in the file.
     pub value: &'static str,
+    /// Text shown in editors.
     pub help: &'static str,
 }
 
 /// A column of a table list.
 #[derive(Debug, Clone, Serialize)]
 pub struct TableField {
+    /// Field name in the table entry.
     pub key: &'static str,
+    /// Column heading.
     pub label: &'static str,
+    /// Whether an entry must set it.
     pub required: bool,
+    /// Text shown in editors.
     pub help: &'static str,
 }
 
@@ -38,41 +44,56 @@ pub struct TableField {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SettingKind {
+    /// Boolean switch.
     Bool,
     /// Plain integer.
     Int {
+        /// Smallest accepted value.
         min: u64,
+        /// Largest accepted value.
         max: u64,
     },
     /// Integer number of seconds in the file, entered as `<n>[smhd]` or a plain number.
     /// `zero` names the value 0 when it has a special meaning (e.g. `off`).
     Secs {
+        /// Smallest accepted value in seconds.
         min: u64,
+        /// Largest accepted value in seconds.
         max: u64,
+        /// Name of the value 0, if it has a special meaning.
         #[serde(skip_serializing_if = "Option::is_none")]
         zero: Option<&'static str>,
     },
     /// String `<n>[smhd]` in the file, bounded in seconds; `once` allowed for `allow_once`.
     Duration {
+        /// Smallest accepted value in seconds.
         min: u64,
+        /// Largest accepted value in seconds.
         max: u64,
+        /// Whether `once` is accepted as well.
         allow_once: bool,
     },
+    /// One of a fixed set of names.
     Enum {
+        /// Accepted values.
         options: Vec<EnumOption>,
     },
     /// Ordered list of enumeration values without duplicates.
     EnumList {
+        /// Accepted values.
         options: Vec<EnumOption>,
     },
     /// Absolute file system path.
     Path,
     /// Free text (identifier, host name).
     Text,
+    /// List of text values.
     StringList,
+    /// List of absolute paths.
     PathList,
     /// List of tables (`[[credential_helpers.docker]]`).
     Tables {
+        /// Columns of each entry.
         fields: Vec<TableField>,
     },
 }
@@ -80,25 +101,33 @@ pub enum SettingKind {
 /// A section of the file with its title and an introduction for the UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct SectionInfo {
+    /// Id used by [`SettingSchema`].
     pub id: &'static str,
+    /// Heading in the UI.
     pub title: &'static str,
+    /// Introduction in the UI.
     pub help: &'static str,
 }
 
 /// Description of one setting.
 #[derive(Debug, Clone, Serialize)]
+#[expect(clippy::struct_excessive_bools, reason = "independent flags of a setting")]
 pub struct SettingSchema {
     /// Path in `config.toml`, e.g. `policy.allow_reveal`; top-level keys have no dot.
     pub key: String,
     /// Section id (see [`SECTIONS`]); `general` for the top-level keys.
     pub section: &'static str,
+    /// Type and bounds.
     pub kind: SettingKind,
     /// Built-in default (`null` = unset, see `null_label`).
     pub default: Value,
     /// The value can be removed (`null`) with a meaning of its own, named by `null_label`.
     pub nullable: bool,
+    /// Name of the unset state.
     pub null_label: Option<&'static str>,
+    /// Unit shown next to the input.
     pub unit: Option<&'static str>,
+    /// Text shown in editors.
     pub help: &'static str,
     /// Weakening this setting waits for a confirmation (ADR 0024).
     pub guarded: bool,
@@ -118,7 +147,9 @@ pub struct SettingSchema {
 /// The schema of the whole file, served to the UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct Schema {
+    /// Sections in display order.
     pub sections: Vec<SectionInfo>,
+    /// All settings in display order.
     pub settings: Vec<SettingSchema>,
 }
 
@@ -220,16 +251,25 @@ pub const SECTIONS: &[SectionInfo] = &[
 
 /// Static part of a setting.
 struct Def {
+    /// `config.toml` path.
     key: &'static str,
+    /// Built on demand: option lists allocate, so they cannot be constants.
     kind: fn() -> SettingKind,
+    /// See [`SettingSchema::unit`].
     unit: Option<&'static str>,
+    /// See [`SettingSchema::null_label`].
     null_label: Option<&'static str>,
+    /// See [`SettingSchema::help`].
     help: &'static str,
+    /// See [`SettingSchema::restart`].
     restart: bool,
+    /// See [`SettingSchema::relay_only`].
     relay_only: bool,
+    /// See [`SettingSchema::host_specific`].
     host_specific: bool,
 }
 
+/// Definition without unit, null label or flags.
 const fn def(key: &'static str, kind: fn() -> SettingKind, help: &'static str) -> Def {
     Def {
         key,
@@ -244,18 +284,22 @@ const fn def(key: &'static str, kind: fn() -> SettingKind, help: &'static str) -
 }
 
 impl Def {
+    /// Sets the unit.
     const fn unit(mut self, u: &'static str) -> Self {
         self.unit = Some(u);
         self
     }
+    /// Makes the setting removable, with a name for the unset state.
     const fn null(mut self, l: &'static str) -> Self {
         self.null_label = Some(l);
         self
     }
+    /// Marks a setting that needs a daemon restart.
     const fn restart(mut self) -> Self {
         self.restart = true;
         self
     }
+    /// Marks a relay-only setting.
     const fn relay(mut self) -> Self {
         self.relay_only = true;
         self.host_specific = true;
@@ -268,36 +312,47 @@ impl Def {
     }
 }
 
+/// Upper bound that keeps grant lifetimes finite, in seconds.
 const TEN_YEARS: u64 = 10 * 365 * 86_400;
 
+/// Options from `(value, help)` pairs.
 fn opts(list: &[(&'static str, &'static str)]) -> Vec<EnumOption> {
     list.iter().map(|(value, help)| EnumOption { value, help }).collect()
 }
 
-fn k_bool() -> SettingKind {
+/// A switch.
+const fn k_bool() -> SettingKind {
     SettingKind::Bool
 }
-fn k_renew() -> SettingKind {
+/// Lifetime of an agent renewal.
+const fn k_renew() -> SettingKind {
     SettingKind::Secs { min: crate::MIN_RENEW_SECS, max: crate::MAX_RENEW_SECS, zero: None }
 }
-fn k_secs() -> SettingKind {
+/// A duration of up to ten years.
+const fn k_secs() -> SettingKind {
     SettingKind::Secs { min: 1, max: TEN_YEARS, zero: None }
 }
-fn k_secs_day() -> SettingKind {
+/// A duration of up to one day.
+const fn k_secs_day() -> SettingKind {
     SettingKind::Secs { min: 1, max: 86_400, zero: None }
 }
-fn k_secs_off() -> SettingKind {
+/// A duration of up to ten years; zero means off.
+const fn k_secs_off() -> SettingKind {
     SettingKind::Secs { min: 0, max: TEN_YEARS, zero: Some("off") }
 }
-fn k_pin_attempts() -> SettingKind {
+/// PIN attempts.
+const fn k_pin_attempts() -> SettingKind {
     SettingKind::Int { min: 1, max: 100 }
 }
+/// Verifications per hour and agent.
 fn k_verify() -> SettingKind {
     SettingKind::Int { min: 1, max: u64::from(crate::policy::MAX_VERIFY_MAX_PER_HOUR) }
 }
-fn k_inbox_open() -> SettingKind {
+/// Open inbox entries.
+const fn k_inbox_open() -> SettingKind {
     SettingKind::Int { min: 1, max: 10_000 }
 }
+/// Windows Hello confirmation.
 fn k_hello() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -307,6 +362,7 @@ fn k_hello() -> SettingKind {
         ]),
     }
 }
+/// Gateway link type.
 fn k_link() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -315,6 +371,7 @@ fn k_link() -> SettingKind {
         ]),
     }
 }
+/// Automatic grant for inbox items.
 fn k_auto_grant() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -324,71 +381,83 @@ fn k_auto_grant() -> SettingKind {
         ]),
     }
 }
-fn k_existing_expiry() -> SettingKind {
+/// Expiry of grants on existing items.
+const fn k_existing_expiry() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::EXISTING_GRANT_EXPIRY_BOUNDS.start(),
         max: *crate::config::EXISTING_GRANT_EXPIRY_BOUNDS.end(),
         allow_once: false,
     }
 }
-fn k_attachment() -> SettingKind {
+/// Attachment size in bytes.
+const fn k_attachment() -> SettingKind {
     SettingKind::Int { min: 1, max: crate::config::MAX_ATTACHMENT_BYTES_CAP }
 }
-fn k_access_count() -> SettingKind {
+/// Send access count.
+const fn k_access_count() -> SettingKind {
     SettingKind::Int { min: 1, max: 100 }
 }
-fn k_cli_session() -> SettingKind {
+/// CLI presence session lifetime.
+const fn k_cli_session() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::CLI_SESSION_BOUNDS.start(),
         max: *crate::config::CLI_SESSION_BOUNDS.end(),
         allow_once: false,
     }
 }
-fn k_cli_idle() -> SettingKind {
+/// CLI presence idle timeout.
+const fn k_cli_idle() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::CLI_SESSION_IDLE_BOUNDS.start(),
         max: *crate::config::CLI_SESSION_IDLE_BOUNDS.end(),
         allow_once: false,
     }
 }
-fn k_mcp_exec() -> SettingKind {
+/// MCP command timeout.
+const fn k_mcp_exec() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::MCP_EXEC_TIMEOUT_BOUNDS.start(),
         max: *crate::config::MCP_EXEC_TIMEOUT_BOUNDS.end(),
         allow_once: false,
     }
 }
-fn k_send_expiry() -> SettingKind {
+/// Send lifetime.
+const fn k_send_expiry() -> SettingKind {
     SettingKind::Duration { min: 60, max: crate::config::MAX_SEND_EXPIRY_SECS, allow_once: false }
 }
-fn k_restart_token_ttl() -> SettingKind {
+/// Restart token lifetime; zero means off.
+const fn k_restart_token_ttl() -> SettingKind {
     SettingKind::Duration {
         min: 0,
         max: crate::config::MAX_RESTART_TOKEN_TTL_SECS,
         allow_once: false,
     }
 }
-fn k_poll_interval() -> SettingKind {
+/// Vault poll interval.
+const fn k_poll_interval() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::SYNC_POLL_INTERVAL_BOUNDS.start(),
         max: *crate::config::SYNC_POLL_INTERVAL_BOUNDS.end(),
         allow_once: false,
     }
 }
-fn k_shared_grant() -> SettingKind {
+/// Longest grant of a shared relay.
+const fn k_shared_grant() -> SettingKind {
     SettingKind::Duration {
         min: 1,
         max: crate::config::MAX_SHARED_MAX_GRANT_SECS,
         allow_once: true,
     }
 }
-fn k_llm_timeout() -> SettingKind {
+/// Review LLM timeout.
+const fn k_llm_timeout() -> SettingKind {
     SettingKind::Duration {
         min: *crate::config::REVIEW_LLM_TIMEOUT_BOUNDS.start(),
         max: *crate::config::REVIEW_LLM_TIMEOUT_BOUNDS.end(),
         allow_once: false,
     }
 }
+/// Kind of the automatic denial mode.
 fn k_auto_deny() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -397,6 +466,7 @@ fn k_auto_deny() -> SettingKind {
         ]),
     }
 }
+/// Kind of the quick unlock method.
 fn k_quick_method() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -407,6 +477,7 @@ fn k_quick_method() -> SettingKind {
         ]),
     }
 }
+/// Kind of the CLI presence mode.
 fn k_cli_presence() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -415,6 +486,7 @@ fn k_cli_presence() -> SettingKind {
         ]),
     }
 }
+/// Kind of the presence method list.
 fn k_presence_methods() -> SettingKind {
     SettingKind::EnumList {
         options: opts(&[
@@ -425,6 +497,7 @@ fn k_presence_methods() -> SettingKind {
         ]),
     }
 }
+/// Kind of the jobs socket mode.
 fn k_jobs_mode() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -434,6 +507,7 @@ fn k_jobs_mode() -> SettingKind {
         ]),
     }
 }
+/// Kind of the ssh-agent key exposure.
 fn k_expose() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -443,16 +517,19 @@ fn k_expose() -> SettingKind {
         ]),
     }
 }
+/// Kind of the credential helper store mode.
 fn k_helper_store() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[("inbox", "create an inbox entry"), ("refuse", "refuse (store fails)")]),
     }
 }
+/// Kind of the credential helper list mode.
 fn k_helper_list() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[("empty", "list nothing"), ("granted", "registries with a live grant")]),
     }
 }
+/// Kind of the container inspection mode.
 fn k_inspect() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
@@ -461,28 +538,35 @@ fn k_inspect() -> SettingKind {
         ]),
     }
 }
-fn k_vault_ttl() -> SettingKind {
+/// Lifetime of a Vault API token.
+const fn k_vault_ttl() -> SettingKind {
     SettingKind::Duration {
         min: crate::config::MIN_VAULT_TOKEN_TTL_SECS,
         max: crate::config::MAX_VAULT_TOKEN_TTL_SECS,
         allow_once: false,
     }
 }
-fn k_oidc_grant() -> SettingKind {
+/// Longest OIDC grant.
+const fn k_oidc_grant() -> SettingKind {
     SettingKind::Duration { min: 60, max: crate::oidc::MAX_GRANT_CAP_SECS, allow_once: false }
 }
-fn k_path() -> SettingKind {
+/// A file path.
+const fn k_path() -> SettingKind {
     SettingKind::Path
 }
-fn k_text() -> SettingKind {
+/// Free text.
+const fn k_text() -> SettingKind {
     SettingKind::Text
 }
-fn k_strings() -> SettingKind {
+/// A list of strings.
+const fn k_strings() -> SettingKind {
     SettingKind::StringList
 }
-fn k_paths() -> SettingKind {
+/// A list of paths.
+const fn k_paths() -> SettingKind {
     SettingKind::PathList
 }
+/// Kind of the Docker helper table.
 fn k_docker() -> SettingKind {
     SettingKind::Tables {
         fields: vec![
@@ -513,6 +597,7 @@ fn k_docker() -> SettingKind {
         ],
     }
 }
+/// Kind of the git helper table.
 fn k_git() -> SettingKind {
     SettingKind::Tables {
         fields: vec![
@@ -1089,6 +1174,7 @@ fn default_tree() -> Value {
 }
 
 /// Value at a `config.toml` path of a JSON tree (`null` if absent).
+#[must_use]
 pub fn lookup(tree: &Value, key: &str) -> Value {
     let mut cur = tree;
     for part in key.split('.') {
@@ -1102,6 +1188,7 @@ pub fn lookup(tree: &Value, key: &str) -> Value {
 
 /// The effective values of a configuration, keyed by `config.toml` path (relay values from the
 /// defaults when the section is absent).
+#[must_use]
 pub fn effective_values(cfg: &Config) -> Map<String, Value> {
     let mut tree = serde_json::to_value(cfg).unwrap_or(Value::Null);
     if cfg.relay.is_none()
@@ -1139,6 +1226,7 @@ const URL_KEYS: &[&str] = &["review.llm.proxy", "review.llm.endpoint"];
 
 /// `url` with user name and password replaced by `***`; a value that does not parse but
 /// contains `@` is hidden completely. Anything without credentials is returned unchanged.
+#[must_use]
 pub fn mask_url_userinfo(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(mut u) => {
@@ -1158,6 +1246,7 @@ pub fn mask_url_userinfo(url: &str) -> String {
 /// [`effective_values`] without anything secret-like and with the credentials of proxy and
 /// endpoint URLs masked: what the GUI and a remote approver may read. Read-only; the editor
 /// works on the file and never writes these values back.
+#[must_use]
 pub fn public_values(cfg: &Config) -> Map<String, Value> {
     effective_values(cfg)
         .into_iter()
@@ -1173,6 +1262,7 @@ pub fn public_values(cfg: &Config) -> Map<String, Value> {
 }
 
 /// The full schema.
+#[must_use]
 pub fn schema() -> Schema {
     let defaults = default_tree();
     let settings = DEFS
@@ -1202,11 +1292,13 @@ pub fn schema() -> Schema {
 }
 
 /// The entry of a key.
+#[must_use]
 pub fn setting(key: &str) -> Option<SettingSchema> {
     schema().settings.into_iter().find(|s| s.key == key)
 }
 
 /// The entry that the guard key (`policy.max_grant`) of a held change belongs to.
+#[must_use]
 pub fn setting_for_guard_key(guard_key: &str) -> Option<SettingSchema> {
     schema().settings.into_iter().find(|s| s.guard_key == Some(guard_key))
 }
@@ -1235,20 +1327,28 @@ pub fn display_value(spec: &SettingSchema, v: &Value) -> String {
     }
 }
 
+/// Array of strings only.
 fn is_strings(v: &Value) -> bool {
     v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
 }
 
+/// String entries of an array, empty otherwise.
 fn str_list(v: &Value) -> Vec<&str> {
-    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+    v.as_array().map_or_default(|a| a.iter().filter_map(Value::as_str).collect())
 }
 
+/// Bounds as text for error messages.
 fn dur_text(min: u64, max: u64, once: bool) -> String {
     format!("{}{} to {}", if once { "once or " } else { "" }, format_secs(min), format_secs(max))
 }
 
 /// Checks a JSON value against the type and bounds of a setting (`null` is always accepted by
 /// this function: it removes the key). Cross-field rules are left to `Config` validation.
+///
+/// # Errors
+/// With a message for the user if the value has the wrong type or is out of bounds.
+#[expect(clippy::match_same_arms, reason = "the absent and the text case stay separate arms")]
+#[expect(clippy::too_many_lines, reason = "one arm per setting kind")]
 pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
     if v.is_null() {
         return Ok(());
@@ -1380,6 +1480,10 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
 
 /// Parses command line text into the JSON value of a setting (`sesa config set KEY VALUE`).
 /// Lists are comma separated (or a JSON array), table lists must be JSON.
+///
+/// # Errors
+///
+/// Text that does not parse or violates the setting's type or bounds.
 pub fn parse_cli_value(s: &SettingSchema, text: &str) -> Result<Value, String> {
     let t = text.trim();
     let list = |t: &str| -> Result<Value, String> {
@@ -1429,6 +1533,7 @@ pub fn parse_cli_value(s: &SettingSchema, text: &str) -> Result<Value, String> {
 }
 
 /// A valid example value that differs from the default (tests and help texts).
+#[must_use]
 pub fn example_value(s: &SettingSchema) -> Value {
     if s.key == "mcp.max_exec_timeout" {
         // must stay above the default of `mcp.default_exec_timeout` (cross field rule)

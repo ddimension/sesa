@@ -61,15 +61,19 @@ pub const GITLAB_CLAIMS_DISPLAY: &[&str] = &[
 /// Claims proposed as constraints of a new grant when the approver does not edit them.
 pub const PROPOSED_CLAIMS: &[&str] = &["project_path", "ref_protected", "environment"];
 
+/// Serde default of `allowed_algs`.
 fn default_algs() -> Vec<String> {
     vec!["RS256".to_owned(), "ES256".to_owned()]
 }
-fn default_age() -> u64 {
+/// Serde default of `max_token_age`.
+const fn default_age() -> u64 {
     DEFAULT_MAX_TOKEN_AGE_SECS
 }
-fn default_skew() -> u64 {
+/// Serde default of `clock_skew`.
+const fn default_skew() -> u64 {
     DEFAULT_CLOCK_SKEW_SECS
 }
+/// Serde default of `claims_display`.
 fn default_display() -> Vec<String> {
     GITLAB_CLAIMS_DISPLAY.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -111,12 +115,15 @@ pub struct OidcIssuerConfig {
     pub jti_replay: bool,
 }
 
-fn is_false(b: &bool) -> bool {
+/// Keeps the off state out of serialized entries.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "signature required by serde")]
+const fn is_false(b: &bool) -> bool {
     !*b
 }
 
 impl OidcIssuerConfig {
     /// A GitLab-style issuer with defaults (tests and documentation).
+    #[must_use]
     pub fn new(name: &str, issuer: &str, audience: &str) -> Self {
         Self {
             name: name.to_owned(),
@@ -133,6 +140,10 @@ impl OidcIssuerConfig {
     }
 
     /// Checks one issuer entry.
+    ///
+    /// # Errors
+    ///
+    /// An invalid name, URL, algorithm, audience or bound.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let bad = |m: String| Err(ConfigError::BadOidc(format!("issuer `{}`: {m}", self.name)));
         if !valid_name(&self.name) {
@@ -184,11 +195,13 @@ impl OidcIssuerConfig {
     }
 
     /// Does this configuration accept the algorithm (a JOSE `alg` header value)?
+    #[must_use]
     pub fn allows_alg(&self, alg: &str) -> bool {
         SUPPORTED_ALGS.contains(&alg) && self.allowed_algs.iter().any(|a| a == alg)
     }
 
     /// The effective identity template for a token with these claims.
+    #[must_use]
     pub fn template_for(&self, claims: &BTreeMap<String, String>) -> String {
         match &self.identity {
             Some(t) => t.clone(),
@@ -207,6 +220,7 @@ pub struct OidcConfig {
     /// not by the Unix account of a shared relay host.
     #[serde(rename = "max_grant", with = "dur_str")]
     pub max_grant_secs: u64,
+    /// Trusted issuers by name.
     #[serde(rename = "issuer")]
     pub issuers: Vec<OidcIssuerConfig>,
 }
@@ -218,6 +232,11 @@ impl Default for OidcConfig {
 }
 
 impl OidcConfig {
+    /// Checks the grant limit and every issuer.
+    ///
+    /// # Errors
+    ///
+    /// An invalid entry or a duplicate name or URL.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !(60..=MAX_GRANT_CAP_SECS).contains(&self.max_grant_secs) {
             return Err(ConfigError::BadOidc("max_grant must be between 1m and 365d".into()));
@@ -235,28 +254,37 @@ impl OidcConfig {
         Ok(())
     }
 
+    /// Issuer by its short name.
+    #[must_use]
     pub fn issuer(&self, name: &str) -> Option<&OidcIssuerConfig> {
         self.issuers.iter().find(|i| i.name == name)
     }
 
     /// The issuer with this exact `iss` URL.
+    #[must_use]
     pub fn issuer_by_url(&self, url: &str) -> Option<&OidcIssuerConfig> {
         self.issuers.iter().find(|i| i.issuer == url)
     }
 }
 
+/// Names are safe in URL paths and display names.
 fn valid_name(n: &str) -> bool {
     (1..=32).contains(&n.len())
         && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// Claim names: `[A-Za-z0-9_.:-]{1,64}`.
+#[must_use]
 pub fn valid_claim_name(n: &str) -> bool {
     (1..=64).contains(&n.len())
         && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
 }
 
 /// `https://...`, or `http://` on loopback (`localhost`, `127.0.0.1`, `[::1]`).
+///
+/// # Errors
+///
+/// Neither HTTPS nor loopback HTTP, or otherwise unusable.
 pub fn check_url(u: &str) -> Result<(), String> {
     let url = url::Url::parse(u).map_err(|_| "not a valid URL".to_owned())?;
     if url.query().is_some() || url.fragment().is_some() {
@@ -284,6 +312,7 @@ pub fn check_url(u: &str) -> Result<(), String> {
     }
 }
 
+/// Checks the `{claim}` syntax of an identity template.
 fn check_template(t: &str) -> Result<(), String> {
     let mut rest = t;
     let mut placeholders = 0;
@@ -314,30 +343,43 @@ fn check_template(t: &str) -> Result<(), String> {
 /// Why a token was refused. Messages never contain the token or claim values.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OidcError {
+    /// Not a well-formed JWT.
     #[error("malformed token: {0}")]
     Malformed(&'static str),
+    /// Algorithm not accepted.
     #[error("algorithm `{0}` is not allowed for this issuer")]
     Alg(String),
+    /// No configured issuer matches `iss`.
     #[error("the issuer is not trusted")]
     UnknownIssuer,
+    /// Signature verification failed.
     #[error("the signature is not valid")]
     Signature,
+    /// `iss` differs from the configured URL.
     #[error("wrong issuer")]
     Issuer,
+    /// No accepted audience.
     #[error("wrong audience")]
     Audience,
+    /// `exp` has passed.
     #[error("the token has expired")]
     Expired,
+    /// `nbf` or `iat` lies in the future.
     #[error("the token is not valid yet")]
     NotYetValid,
+    /// Older than `max_token_age`.
     #[error("the token is too old (iat older than max_token_age)")]
     TooOld,
+    /// A required claim is absent.
     #[error("the token lacks the `{0}` claim")]
     MissingClaim(&'static str),
+    /// The `jti` was already used.
     #[error("the token was already used (jti replay)")]
     Replay,
+    /// No identity can be derived.
     #[error("identity: {0}")]
     Identity(String),
+    /// The issuer keys cannot be used.
     #[error("key set: {0}")]
     Jwks(String),
 }
@@ -348,14 +390,21 @@ pub enum OidcError {
 /// The three parts of a compact JWT.
 #[derive(Debug, Clone, Copy)]
 pub struct JwtParts<'a> {
+    /// Encoded header.
     pub header_b64: &'a str,
+    /// Encoded payload.
     pub payload_b64: &'a str,
+    /// Encoded signature.
     pub signature_b64: &'a str,
     /// `header.payload`: the bytes the signature covers.
     pub signing_input: &'a str,
 }
 
 /// Splits a compact JWT into its three base64url parts (no decoding, no checks of the content).
+///
+/// # Errors
+///
+/// Not three base64url parts, too large or unsigned.
 pub fn split_jwt(token: &str) -> Result<JwtParts<'_>, OidcError> {
     let token = token.trim();
     if token.is_empty() || token.len() > MAX_JWT_BYTES {
@@ -384,13 +433,19 @@ pub fn split_jwt(token: &str) -> Result<JwtParts<'_>, OidcError> {
 /// Decoded protected header (only the fields sesa uses).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtHeader {
+    /// Signature algorithm.
     pub alg: String,
+    /// Id of the signing key.
     pub kid: Option<String>,
 }
 
 /// Decodes the header. Refuses `alg: none` and the HMAC family outright (before the issuer's
 /// own list is consulted), headers that carry `crit`, and an embedded key (`jwk`, `jku`,
 /// `x5u`): the keys come from the configured issuer only.
+///
+/// # Errors
+///
+/// An undecodable header or a forbidden algorithm or parameter.
 pub fn parse_header(header_b64: &str) -> Result<JwtHeader, OidcError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(header_b64)
@@ -425,6 +480,10 @@ pub fn unverified_issuer(payload_b64: &str) -> Option<String> {
 }
 
 /// Decodes the payload (after the signature was verified).
+///
+/// # Errors
+///
+/// Not base64url-encoded JSON object.
 pub fn parse_payload(payload_b64: &str) -> Result<Value, OidcError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
@@ -443,6 +502,7 @@ pub fn parse_payload(payload_b64: &str) -> Result<Value, OidcError> {
 pub struct OidcCaller {
     /// Name of the configured issuer.
     pub issuer: String,
+    /// `sub` claim.
     pub subject: String,
     /// Identity from the template (the workload agent's key).
     pub identity: String,
@@ -457,6 +517,7 @@ pub struct OidcCaller {
 
 impl OidcCaller {
     /// Display name of the workload agent: `ci:<issuer>:<identity>` (at most 64 characters).
+    #[must_use]
     pub fn agent_name(&self) -> String {
         let n = format!("ci:{}:{}", self.issuer, self.identity);
         n.chars().take(64).collect()
@@ -464,6 +525,7 @@ impl OidcCaller {
 
     /// `(claim, value)` rows for approvals: the issuer's `display` claims that are present, in
     /// that order.
+    #[must_use]
     pub fn display_rows(&self) -> Vec<(String, String)> {
         self.display
             .iter()
@@ -475,21 +537,30 @@ impl OidcCaller {
 /// Result of [`check_claims`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
+    /// The accepted identity.
     pub caller: OidcCaller,
+    /// Token id, for replay checks.
     pub jti: Option<String>,
 }
 
+/// Seconds as a duration.
 fn secs(n: u64) -> Duration {
     Duration::seconds(i64::try_from(n).unwrap_or(i64::MAX / 4000))
 }
 
+/// Reads a `NumericDate` claim.
 fn ts(v: &Value) -> Option<DateTime<Utc>> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "float to int saturates, then is range checked"
+    )]
     let n = v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))?;
     Utc.timestamp_opt(n, 0).single()
 }
 
 /// Flattens the scalar claims of a payload to text (strings, booleans, numbers; arrays and
 /// objects are dropped), bounded in number and length.
+#[must_use]
 pub fn flatten_claims(payload: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Some(o) = payload.as_object() else {
@@ -512,6 +583,10 @@ pub fn flatten_claims(payload: &Value) -> BTreeMap<String, String> {
 }
 
 /// Applies the identity template: every `{claim}` must exist and be non-empty.
+///
+/// # Errors
+///
+/// A referenced claim is missing or the identity is unusable.
 pub fn render_identity(
     template: &str,
     claims: &BTreeMap<String, String>,
@@ -542,6 +617,10 @@ pub fn render_identity(
 
 /// Checks the claims of a token whose signature was verified: `iss`, `aud`, `exp`, `nbf`,
 /// `iat` with the issuer's tolerance and maximum age, and derives the identity.
+///
+/// # Errors
+///
+/// Any issuer, audience or time rule fails.
 pub fn check_claims(
     cfg: &OidcIssuerConfig,
     payload: &Value,
@@ -614,12 +693,18 @@ pub fn check_claims(
 /// glob (`*`, `?`) completely.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ClaimConstraint {
+    /// Claim name.
     pub claim: String,
+    /// Glob the claim value must match.
     pub pattern: String,
 }
 
 impl ClaimConstraint {
     /// Parses `claim=pattern` (the first `=` splits).
+    ///
+    /// # Errors
+    ///
+    /// Not `claim=pattern` with a valid claim name.
     pub fn parse(s: &str) -> Result<Self, String> {
         let (c, p) =
             s.split_once('=').ok_or_else(|| format!("`{s}` is not of the form claim=pattern"))?;
@@ -635,6 +720,8 @@ impl ClaimConstraint {
         Ok(Self { claim: c.to_owned(), pattern: p.to_owned() })
     }
 
+    /// Whether the claim is present and matches.
+    #[must_use]
     pub fn matches(&self, claims: &BTreeMap<String, String>) -> bool {
         claims.get(&self.claim).is_some_and(|v| crate::model::glob_match(&self.pattern, v))
     }
@@ -647,12 +734,17 @@ impl fmt::Display for ClaimConstraint {
 }
 
 /// Parses a list of `claim=pattern` entries.
+///
+/// # Errors
+///
+/// An invalid entry.
 pub fn parse_constraints<S: AsRef<str>>(items: &[S]) -> Result<Vec<ClaimConstraint>, String> {
     items.iter().map(|s| ClaimConstraint::parse(s.as_ref())).collect()
 }
 
 /// All constraints hold (an empty list holds for everyone, a caller without claims fails any
 /// non-empty list).
+#[must_use]
 pub fn constraints_hold(cs: &[ClaimConstraint], caller: Option<&OidcCaller>) -> bool {
     cs.is_empty() || caller.is_some_and(|c| cs.iter().all(|k| k.matches(&c.claims)))
 }
@@ -664,6 +756,7 @@ pub fn constraints_text(cs: &[ClaimConstraint]) -> String {
 
 /// The constraints proposed for a request with these claims: `project_path`, `ref_protected`
 /// and `environment`, each only if the token carries the claim, with the exact value.
+#[must_use]
 pub fn proposed_constraints(claims: &BTreeMap<String, String>) -> Vec<ClaimConstraint> {
     PROPOSED_CLAIMS
         .iter()
