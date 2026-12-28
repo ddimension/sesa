@@ -1,5 +1,12 @@
 //! Unix end-to-end tests (Windows: `src/windows_tests.rs`).
 //! Runs `examples/pty_runner` under a test-allocated PTY so that its stdin/stdout are TTYs.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 #![cfg(unix)]
 
 use std::io::Write;
@@ -26,12 +33,19 @@ struct Session {
 }
 
 impl Session {
+    #[expect(unsafe_code, reason = "std has no PTY")]
     fn start(args: &[&str], envs: &[(&str, &str)], rows: u16, cols: u16) -> Self {
         let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
         let (mut m, mut s) = (0, 0);
         let (master, slave) = unsafe {
             assert_eq!(
-                libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws),
+                libc::openpty(
+                    &raw mut m,
+                    &raw mut s,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    &raw const ws
+                ),
                 0
             );
             (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
@@ -56,6 +70,8 @@ impl Session {
         Self { master, slave, child, out: String::new() }
     }
 
+    #[expect(clippy::cast_sign_loss, reason = "`n` is positive here")]
+    #[expect(unsafe_code, reason = "std has no read on a borrowed descriptor")]
     fn pump(&mut self) {
         let mut buf = [0u8; 4096];
         loop {
@@ -81,6 +97,8 @@ impl Session {
         }
     }
 
+    #[expect(clippy::cast_sign_loss, reason = "a failed write fails the assertion either way")]
+    #[expect(unsafe_code, reason = "std has no write on a borrowed descriptor")]
     fn send(&self, s: &str) {
         let n = unsafe { libc::write(self.master.as_raw_fd(), s.as_ptr().cast(), s.len()) };
         assert_eq!(n as usize, s.len());
@@ -100,10 +118,11 @@ impl Session {
         (st.code().unwrap_or(-1), self.out.clone())
     }
 
+    #[expect(unsafe_code, reason = "std has no termios")]
     fn termios(&self) -> libc::termios {
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
-            assert_eq!(libc::tcgetattr(self.slave.as_raw_fd(), &mut t), 0);
+            assert_eq!(libc::tcgetattr(self.slave.as_raw_fd(), &raw mut t), 0);
             t
         }
     }
@@ -115,6 +134,7 @@ fn result_code(out: &str) -> i32 {
 }
 
 #[test]
+#[expect(unsafe_code, reason = "std has no fcntl")]
 fn tty_and_masking_and_raw_restore() {
     let mut s = Session::start(&["sh", "-c", "test -t 1 && echo tty; echo $DB_PASS"], &[], 24, 80);
     let (code, out) = s.finish();

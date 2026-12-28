@@ -9,11 +9,11 @@
 //! terminal (new session, `TIOCSCTTY`); SIGINT, SIGTERM and SIGHUP are forwarded to its process
 //! group.
 //!
-//! **Windows:** ConPTY (`CreatePseudoConsole`), the child in a Job Object with
+//! **Windows:** `ConPTY` (`CreatePseudoConsole`), the child in a Job Object with
 //! `KILL_ON_JOB_CLOSE` (no process of the command outlives the run). Ctrl+C reaches the child as
 //! terminal input; Ctrl+Break and closing the console have no signal to forward and end the job
 //! (exit codes 143 and 129), a timeout ends it with 137. Batch files (`.cmd`, `.bat`) run through
-//! `cmd.exe`, so their arguments must not contain `"`, `%` or line breaks. ConPTY does not pass
+//! `cmd.exe`, so their arguments must not contain `"`, `%` or line breaks. `ConPTY` does not pass
 //! the child's bytes through: it renders its screen and may insert escape sequences (line wrap,
 //! runs of blanks), so literal masking of the output is weaker than on Unix.
 
@@ -52,6 +52,7 @@ pub struct PtyCommand {
     pub env: Vec<(String, String)>,
     /// Environment variables to remove.
     pub env_remove: Vec<String>,
+    /// Working directory; `None` keeps ours.
     pub cwd: Option<PathBuf>,
     /// Kill the process group (Windows: the job) after this long.
     pub timeout: Option<Duration>,
@@ -60,23 +61,31 @@ pub struct PtyCommand {
     pub inherit_fds: Vec<RawFd>,
 }
 
+/// How a PTY run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtyOutcome {
     /// Exit code, `128 + n` after a signal (Windows: after sesa ended the job for it).
     pub exit_code: i32,
+    /// Set when the timeout killed the process group.
     pub timed_out: bool,
 }
 
+/// Why a PTY run failed.
 #[derive(Debug)]
 pub enum PtyError {
     /// stdin or stdout of this process is not a terminal.
     NotATty {
+        /// `stdin` or `stdout`.
         which: &'static str,
     },
+    /// The command could not be started.
     Spawn {
+        /// Program that was tried.
         program: String,
+        /// Underlying OS error.
         source: io::Error,
     },
+    /// PTY, terminal or signal handling failed.
     Io(io::Error),
 }
 
@@ -100,6 +109,7 @@ impl From<io::Error> for PtyError {
 
 impl PtyError {
     /// Shell-style exit code for spawn failures (127 not found, 126 otherwise).
+    #[must_use]
     pub fn spawn_exit_code(&self) -> Option<u8> {
         match self {
             Self::Spawn { source, .. } => {

@@ -1,6 +1,6 @@
-//! Tests of the Windows backend. The ConPTY tests need no console of their own: they allocate a
+//! Tests of the Windows backend. The `ConPTY` tests need no console of their own: they allocate a
 //! pseudo console and, for the end-to-end run, start `examples/pty_runner` inside it. They are
-//! skipped with a message if the system has no usable ConPTY (old wine). Wine does not point the
+//! skipped with a message if the system has no usable `ConPTY` (old wine). Wine does not point the
 //! standard handles of the child at the pseudo console (Windows does), so the commands here write
 //! to `CONOUT$`; that the standard handles are wired up is only verified on real Windows.
 
@@ -61,6 +61,7 @@ fn exit_codes() {
 }
 
 #[test]
+#[expect(unsafe_code, reason = "std has no job objects")]
 fn job_objects_end_their_processes() {
     let job = Job::new().unwrap();
     let mut child = std::process::Command::new("cmd")

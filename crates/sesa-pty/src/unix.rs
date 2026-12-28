@@ -10,27 +10,41 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::{PtyCommand, PtyError, PtyOutcome, program_of};
 
 /// True if both stdin and stdout are terminals.
+#[must_use]
+#[expect(
+    unsafe_code,
+    reason = "std cannot test a raw descriptor number without OwnedFd or BorrowedFd"
+)]
 pub fn stdio_are_ttys() -> bool {
     // SAFETY: isatty has no memory effects.
     unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
 }
 
+/// Turns the `-1` of a libc call into the last OS error.
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
+/// One `read(2)` on `fd`.
+#[expect(unsafe_code, reason = "std has no read on a borrowed raw descriptor")]
+#[expect(clippy::cast_sign_loss, reason = "`n` is not negative here")]
 fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: buf is valid for buf.len() bytes.
     let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
+/// One `write(2)` on `fd`.
+#[expect(unsafe_code, reason = "std has no write on a borrowed raw descriptor")]
+#[expect(clippy::cast_sign_loss, reason = "`n` is not negative here")]
 fn write_fd(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
     // SAFETY: buf is valid for buf.len() bytes.
     let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
+/// Sets or clears `O_NONBLOCK` on the open file description of `fd`.
+#[expect(unsafe_code, reason = "std has no fcntl")]
 fn set_nonblocking(fd: RawFd, on: bool) -> io::Result<()> {
     // SAFETY: plain fcntl calls.
     unsafe {
@@ -43,6 +57,8 @@ fn set_nonblocking(fd: RawFd, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Window size of the terminal on `fd`, if it is one.
+#[expect(unsafe_code, reason = "std has no terminal ioctls")]
 fn get_winsize(fd: RawFd) -> Option<libc::winsize> {
     // SAFETY: ws is a valid out pointer.
     unsafe {
@@ -51,6 +67,12 @@ fn get_winsize(fd: RawFd) -> Option<libc::winsize> {
     }
 }
 
+/// Sets the window size of the terminal on `fd`; errors are ignored.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the reference is passed to ioctl as a pointer"
+)]
+#[expect(unsafe_code, reason = "std has no terminal ioctls")]
 fn set_winsize(fd: RawFd, ws: &libc::winsize) {
     // SAFETY: ws is a valid pointer.
     unsafe {
@@ -60,22 +82,25 @@ fn set_winsize(fd: RawFd, ws: &libc::winsize) {
 
 /// Raw mode on our terminal; restores termios and the file status flags on drop.
 struct RawGuard {
+    /// Terminal attributes as found, written back on drop.
     saved: libc::termios,
     /// Duplicate of stdin made non-blocking for the async reader.
     dup: OwnedFd,
 }
 
 impl RawGuard {
+    /// Puts stdin into raw mode until the guard is dropped.
+    #[expect(unsafe_code, reason = "std has no termios")]
     fn enter() -> io::Result<Self> {
         // SAFETY: termios is plain data; dup returns a fresh fd that we own.
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
-            cvt(libc::tcgetattr(0, &mut t))?;
+            cvt(libc::tcgetattr(0, &raw mut t))?;
             let dup = OwnedFd::from_raw_fd(cvt(libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3))?);
             let g = Self { saved: t, dup };
             let mut raw = t;
-            libc::cfmakeraw(&mut raw);
-            cvt(libc::tcsetattr(0, libc::TCSANOW, &raw))?;
+            libc::cfmakeraw(&raw mut raw);
+            cvt(libc::tcsetattr(0, libc::TCSANOW, &raw const raw))?;
             // The flags live on the open file description shared with fd 0 (and usually fd 1);
             // `Drop` clears the flag again.
             set_nonblocking(g.dup.as_raw_fd(), true)?;
@@ -88,19 +113,24 @@ impl Drop for RawGuard {
     fn drop(&mut self) {
         let _ = set_nonblocking(self.dup.as_raw_fd(), false);
         // SAFETY: restoring the saved attributes.
+        #[expect(unsafe_code, reason = "std has no termios")]
         unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &self.saved);
+            libc::tcsetattr(0, libc::TCSANOW, &raw const self.saved);
         }
     }
 }
 
 /// Kills the child's process group unless disarmed (child reaped).
 struct KillGroup {
+    /// Process id of the child, which leads its own group.
     pid: i32,
+    /// Cleared once the child is reaped, so that a reused id is never signaled.
     armed: bool,
 }
 
 impl KillGroup {
+    /// Sends `sig` to the process group.
+    #[expect(unsafe_code, reason = "std cannot signal a process group")]
     fn signal(&self, sig: libc::c_int) {
         // SAFETY: signalling our own child's group.
         unsafe {
@@ -117,11 +147,14 @@ impl Drop for KillGroup {
     }
 }
 
+/// Hands `fd` to the tokio reactor.
+#[expect(unsafe_code, reason = "AsyncFd::register is unsafe")]
 fn register(fd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
     // SAFETY: the fd is owned by the AsyncFd and stays open as long as it is registered.
     unsafe { AsyncFd::register(fd) }.map_err(|e| e.into_parts().1)
 }
 
+/// Reads once from `fd` as soon as it is readable.
 async fn read_async(fd: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         let mut g = fd.readable().await?;
@@ -131,6 +164,7 @@ async fn read_async(fd: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<usize> 
     }
 }
 
+/// Writes all of `data` to the non-blocking `fd`.
 async fn write_all_async(fd: &AsyncFd<OwnedFd>, mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         let mut g = fd.writable().await?;
@@ -144,6 +178,7 @@ async fn write_all_async(fd: &AsyncFd<OwnedFd>, mut data: &[u8]) -> io::Result<(
 }
 
 /// Blocking write that tolerates a non-blocking description (fd 1 may share it with stdin).
+#[expect(unsafe_code, reason = "std has no poll")]
 fn write_all_stdout(mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         match write_fd(1, data) {
@@ -152,7 +187,7 @@ fn write_all_stdout(mut data: &[u8]) -> io::Result<()> {
                 let mut p = libc::pollfd { fd: 1, events: libc::POLLOUT, revents: 0 };
                 // SAFETY: p is a valid pollfd.
                 unsafe {
-                    libc::poll(&mut p, 1, 100);
+                    libc::poll(&raw mut p, 1, 100);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -162,10 +197,12 @@ fn write_all_stdout(mut data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// True if `e` is the `EIO` that the master reports once the child side is closed.
 fn is_eof(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::EIO)
 }
 
+/// Shell-style exit code: the low byte, or `128 + n` after signal `n`.
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status.code().map(|c| c & 0xff).or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1)
@@ -174,9 +211,13 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// Listeners for the signals that are forwarded to the command. A caller that created them
 /// before the command was spawned hands them to [`run_pty_with`], so a signal that arrived in
 /// between is queued and forwarded instead of being lost.
+#[derive(Debug)]
 pub struct PtySignals {
+    /// SIGINT.
     pub int: tokio::signal::unix::Signal,
+    /// SIGTERM.
     pub term: tokio::signal::unix::Signal,
+    /// SIGHUP.
     pub hup: tokio::signal::unix::Signal,
 }
 
@@ -185,6 +226,9 @@ impl PtySignals {
     /// (`SIG_IGN`, e.g. `nohup`) when we started stays ignored: tokio's handler would override
     /// that, so the disposition is restored right after the registration and the listener of
     /// that signal never fires.
+    ///
+    /// # Errors
+    /// If a signal handler cannot be registered.
     pub fn install() -> io::Result<Self> {
         let ignored = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(signal_ignored);
         let s = Self {
@@ -202,9 +246,11 @@ impl PtySignals {
 }
 
 /// True if the current disposition of `sig` is `SIG_IGN`.
+#[must_use]
 pub fn signal_ignored(sig: i32) -> bool {
     // SAFETY: sigaction with a null new action only reads the current disposition into a
     // zero-initialised struct.
+    #[expect(unsafe_code, reason = "std cannot query signal dispositions")]
     unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
         libc::sigaction(sig, std::ptr::null(), &raw mut old) == 0
@@ -215,6 +261,7 @@ pub fn signal_ignored(sig: i32) -> bool {
 /// Sets the disposition of `sig` back to `SIG_IGN`.
 pub fn keep_ignored(sig: i32) {
     // SAFETY: SIG_IGN is a valid disposition for these signals.
+    #[expect(unsafe_code, reason = "std cannot set signal dispositions")]
     unsafe {
         libc::signal(sig, libc::SIG_IGN);
     }
@@ -224,6 +271,9 @@ pub fn keep_ignored(sig: i32) {
 ///
 /// `filter` receives each chunk read from the master and appends what may be shown to the
 /// output buffer; `finish` appends the filter's remaining tail at the end.
+///
+/// # Errors
+/// Like [`run_pty_with`], and if the signal handlers cannot be registered.
 pub async fn run_pty(
     cmd: PtyCommand,
     filter: impl FnMut(&[u8], &mut Vec<u8>) + Send + 'static,
@@ -234,6 +284,11 @@ pub async fn run_pty(
 }
 
 /// [`run_pty`] with signal listeners created by the caller (before the command exists).
+///
+/// # Errors
+/// If stdin or stdout is not a terminal, the command cannot be started, or PTY or terminal I/O fails.
+#[expect(unsafe_code, reason = "std has no PTY, controlling terminal or pre-exec without unsafe")]
+#[expect(clippy::too_many_lines, reason = "one event loop over shared state")]
 pub async fn run_pty_with(
     cmd: PtyCommand,
     sigs: &mut PtySignals,
@@ -256,7 +311,13 @@ pub async fn run_pty_with(
         // SAFETY: out pointers are valid; ws (if any) outlives the call.
         unsafe {
             let wsp = ws.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            cvt(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), wsp))?;
+            cvt(libc::openpty(
+                &raw mut m,
+                &raw mut s,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wsp,
+            ))?;
             (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
         }
     };
@@ -303,6 +364,7 @@ pub async fn run_pty_with(
     let mut child = c.spawn().map_err(|source| PtyError::Spawn { program, source })?;
     drop(c);
     drop(slave);
+    #[expect(clippy::cast_possible_wrap, reason = "process ids fit in i32")]
     let pid = child.id().map_or(0, |p| p as i32);
     let mut kg = KillGroup { pid, armed: true };
 

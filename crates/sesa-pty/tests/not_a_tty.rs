@@ -1,4 +1,11 @@
 //! Windows: without a console on stdin the run is refused.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 #![cfg(windows)]
 
 use std::process::{Command, Stdio};
