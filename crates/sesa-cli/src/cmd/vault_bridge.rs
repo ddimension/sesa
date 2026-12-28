@@ -15,21 +15,23 @@ use tokio::task::JoinHandle;
 
 /// A running bridge; dropping it (or `close`) stops the listener and ends all open connections.
 pub struct Bridge {
+    /// Loopback address the bridge listens on.
     addr: SocketAddr,
+    /// Accept loop.
     task: JoinHandle<()>,
 }
 
 impl Bridge {
     /// Binds `127.0.0.1:0` and starts proxying to the Unix socket `upstream`.
-    pub async fn start(upstream: PathBuf) -> std::io::Result<Bridge> {
+    pub async fn start(upstream: PathBuf) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
         let task = tokio::spawn(accept_loop(listener, upstream));
-        Ok(Bridge { addr, task })
+        Ok(Self { addr, task })
     }
 
     #[cfg(all(test, unix))]
-    pub fn addr(&self) -> SocketAddr {
+    pub const fn addr(&self) -> SocketAddr {
         self.addr
     }
 
@@ -52,6 +54,7 @@ impl Drop for Bridge {
     }
 }
 
+/// Forwards each TCP connection from this user to the Unix socket.
 async fn accept_loop(listener: TcpListener, upstream: PathBuf) {
     // Aborting this task drops the set and with it every connection task.
     let mut conns = tokio::task::JoinSet::new();
@@ -76,6 +79,7 @@ async fn accept_loop(listener: TcpListener, upstream: PathBuf) {
 
 // Unix only: the upstream stand-in is a Unix socket.
 #[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -2,6 +2,7 @@
 //! the settings of config.toml) to another host (ADR 0034). The logic lives in
 //! `sesa_client::settings_transfer`; this file only prints and asks.
 
+use std::fmt::Write as _;
 use std::io::{IsTerminal, Read};
 
 use chrono::Utc;
@@ -16,10 +17,14 @@ use crate::cli::{ExportArgs, ImportArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
 
+/// CLI error from a client library error.
+#[expect(clippy::needless_pass_by_value, reason = "used as a `map_err` function")]
 fn cfg_err(e: sesa_client::Error) -> CliError {
     CliError::err(e.to_string())
 }
 
+/// `sesa export`.
+#[expect(clippy::needless_pass_by_value, reason = "same signature as the other command handlers")]
 pub fn export(ctx: &Ctx, a: ExportArgs) -> Res<u8> {
     let cf = ConfigFile::load(&ctx.paths.config_file).map_err(cfg_err)?;
     let data = transfer::export_data(
@@ -55,7 +60,8 @@ pub fn export(ctx: &Ctx, a: ExportArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
-fn status_label(s: Status) -> &'static str {
+/// Status name for output.
+const fn status_label(s: Status) -> &'static str {
     match s {
         Status::Added => "added",
         Status::Changed => "changed",
@@ -64,11 +70,12 @@ fn status_label(s: Status) -> &'static str {
     }
 }
 
+/// Prints what an import would change.
 fn print_plan(plan: &ImportPlan) {
     if let Some(h) = &plan.source_host {
         println!(
             "export from {h}{}",
-            plan.source_version.as_deref().map(|v| format!(" (sesa {v})")).unwrap_or_default()
+            plan.source_version.as_deref().map_or_default(|v| format!(" (sesa {v})"))
         );
     }
     let mut rows =
@@ -91,7 +98,7 @@ fn print_plan(plan: &ImportPlan) {
             if !change.is_empty() {
                 change.push_str("  ");
             }
-            change.push_str(&format!("({n})"));
+            let _ = write!(change, "({n})");
         }
         rows.push(vec![kind.into(), i.key.clone(), status_label(i.status).into(), change]);
     }
@@ -122,6 +129,7 @@ fn print_plan(plan: &ImportPlan) {
     }
 }
 
+/// Reads a file, or stdin for `-`.
 fn read_input(path: &std::path::Path) -> Res<String> {
     if path.as_os_str() == "-" {
         let mut s = String::new();
@@ -134,6 +142,7 @@ fn read_input(path: &std::path::Path) -> Res<String> {
         .map_err(|e| CliError::err(format!("cannot read {}: {e}", path.display())))
 }
 
+/// `sesa import`.
 pub async fn import(ctx: &Ctx, a: ImportArgs) -> Res<u8> {
     let text = read_input(&a.file)?;
     let imp = transfer::parse_export(&text).map_err(cfg_err)?;

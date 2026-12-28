@@ -1,14 +1,19 @@
 //! `sesa integrate terraform|docker|git|--list` (ADR 0026): set up tools to use sesa.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{DockerCmd, GitCmd, IntegrateCmd, TerraformArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 
+/// Name of the Terraform provider snippet file.
 pub const SNIPPET_FILE: &str = "sesa_vault.tf";
+/// First line that marks a file as managed by sesa.
 const MARK: &str = "# Managed by `sesa integrate terraform`";
+/// Entries `.gitignore` should contain.
 const IGNORE: [&str; 2] = [".sesa/", "*.vault-token"];
 
+/// `sesa integrate`.
 pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
     match (list, cmd) {
         (true, _) | (false, None) => {
@@ -30,6 +35,7 @@ pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
     }
 }
 
+/// Prints the available integrations.
 fn list_integrations() {
     println!(
         "terraform   Vault API provider snippet; values via `sesa run --vault -- terraform ...`"
@@ -53,7 +59,7 @@ fn list_integrations() {
 
 /// The managed Terraform/OpenTofu file. It has no `address`: the provider takes `VAULT_ADDR`
 /// (set by `sesa run --vault-tcp`). The provider cannot use `unix://` (verified with
-/// OpenTofu 1.13.11 and hashicorp/vault 4.8, 5.0, 5.14).
+/// `OpenTofu` 1.13.11 and hashicorp/vault 4.8, 5.0, 5.14).
 pub fn snippet() -> String {
     format!(
         r#"{MARK} (re-run it to update; do not put secrets here).
@@ -102,12 +108,12 @@ pub(super) fn diff(old: &str, new: &str) -> String {
     let mut out = String::new();
     for l in &o {
         if !n.contains(l) {
-            out.push_str(&format!("- {l}\n"));
+            let _ = writeln!(out, "- {l}");
         }
     }
     for l in &n {
         if !o.contains(l) {
-            out.push_str(&format!("+ {l}\n"));
+            let _ = writeln!(out, "+ {l}");
         }
     }
     out
@@ -118,10 +124,12 @@ pub fn missing_ignores(content: &str) -> Vec<&'static str> {
     IGNORE.iter().copied().filter(|p| !content.lines().any(|l| l.trim() == *p)).collect()
 }
 
+/// Whether `dir` or an ancestor has a `.git`.
 fn in_git_repo(dir: &Path) -> bool {
     dir.ancestors().any(|d| d.join(".git").exists())
 }
 
+/// `sesa integrate terraform`: writes the provider snippet.
 fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
     let (enabled, sock, relay) = super::vault_cmd::endpoint(ctx)?;
     let want = snippet();
@@ -201,6 +209,7 @@ fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Prints how to use the snippet.
 fn usage(sock: &Path) {
     println!(
         "use:   sesa run --vault-tcp -- terraform plan   (or tofu; ephemeral loopback bridge)"
@@ -231,7 +240,7 @@ mod tests {
     #[test]
     fn ignores_and_diff() {
         assert_eq!(missing_ignores(""), IGNORE.to_vec());
-        assert!(missing_ignores(".sesa/\n*.vault-token\n").is_empty());
+        assert_eq!(missing_ignores(".sesa/\n*.vault-token\n").len(), 0);
         assert_eq!(missing_ignores(".sesa/"), vec!["*.vault-token"]);
         assert_eq!(diff("a\nb\n", "a\nc\n"), "- b\n+ c\n");
         assert_eq!(diff("a\n", "a\n"), "");

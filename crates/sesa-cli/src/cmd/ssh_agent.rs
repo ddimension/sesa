@@ -7,6 +7,7 @@ use crate::cli::SshAgentCmd;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
 
+/// `sesa ssh-agent`.
 pub async fn run(ctx: &Ctx, cmd: SshAgentCmd) -> Res<u8> {
     match cmd {
         SshAgentCmd::Status => status(ctx).await,
@@ -29,8 +30,10 @@ fn socket_from_config(ctx: &Ctx) -> Res<(bool, std::path::PathBuf)> {
     Ok((cfg.ssh_agent.enabled, cfg.ssh_socket(&ctx.paths.socket)))
 }
 
+/// Command that points the current shell to the agent socket.
 #[cfg(unix)]
 const USE_HINT: &str = "eval \"$(sesa ssh-agent env)\"";
+/// Command that points the current shell to the agent socket.
 #[cfg(windows)]
 const USE_HINT: &str = "sesa ssh-agent env | Invoke-Expression  (PowerShell)";
 
@@ -44,6 +47,7 @@ fn sh_quote(s: &str) -> String {
     }
 }
 
+/// `sesa ssh-agent env`.
 async fn env(ctx: &Ctx) -> Res<u8> {
     let (enabled, sock) = socket_from_config(ctx)?;
     if enabled && ConfigFile::load(&ctx.paths.config_file)?.config()?.is_relay() {
@@ -75,6 +79,7 @@ async fn env(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa ssh-agent status`.
 async fn status(ctx: &Ctx) -> Res<u8> {
     let (enabled, sock) = socket_from_config(ctx)?;
     if ConfigFile::load(&ctx.paths.config_file)?.config()?.is_relay() {
@@ -112,6 +117,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa ssh-agent keys`.
 async fn keys(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let s = c.ssh_agent_info().await?;
@@ -145,6 +151,7 @@ async fn keys(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa ssh-agent enable` and `disable`.
 async fn set_enabled(ctx: &Ctx, enabled: bool) -> Res<u8> {
     let mut f = ConfigFile::load(&ctx.paths.config_file).map_err(CliError::from)?;
     f.set_ssh_agent_enabled(enabled)?;

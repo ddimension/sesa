@@ -4,6 +4,7 @@
 //! The logic on `serde_json::Value` is pure (`apply_setup`, `summarize`, `plan_import`); file
 //! handling is separate. Values of `auths` are never printed.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -24,6 +25,7 @@ const HELPER: &str = "sesa";
 /// Key docker uses for Docker Hub.
 const DOCKER_HUB_KEY: &str = "https://index.docker.io/v1/";
 
+/// `sesa docker`.
 pub async fn run(ctx: &Ctx, cmd: DockerCmd) -> Res<u8> {
     match cmd {
         DockerCmd::Setup(a) => setup(ctx, a),
@@ -35,6 +37,7 @@ pub async fn run(ctx: &Ctx, cmd: DockerCmd) -> Res<u8> {
 // ---------------------------------------------------------------------------------------------
 // Locations and files
 
+/// Environment variable `k`, `None` if unset, empty or not Unicode.
 fn env_nonempty(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
@@ -71,6 +74,7 @@ pub fn config_path(
     Ok(dir.join("config.json"))
 }
 
+/// Docker or podman config file for this environment.
 fn real_config_path(config_dir: Option<&Path>, podman: bool) -> Res<PathBuf> {
     config_path(config_dir, podman, &env_nonempty)
 }
@@ -135,28 +139,44 @@ fn one_line(s: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // setup
 
+/// Options of `sesa docker setup`.
 #[derive(Debug, Clone, Default)]
 pub struct SetupOpts {
+    /// Registries that get a `credHelpers` entry.
     pub registries: Vec<String>,
+    /// Set sesa as `credsStore` for all registries.
     pub all: bool,
+    /// Replace other helpers.
     pub force: bool,
 }
 
+/// One helper entry and what happens to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Action {
     /// `credsStore` or `credHelpers[<key>]`.
     pub target: String,
     /// `added`, `replaced` or `unchanged`.
     pub change: &'static str,
+    /// Helper configured before.
     pub previous: Option<String>,
 }
 
+/// Why the config cannot be changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupError {
+    /// Neither a registry nor `all` given.
     NoTarget,
+    /// Not a usable registry name.
     BadRegistry(String),
+    /// The config file has an unexpected shape.
     Invalid(String),
-    Foreign { target: String, existing: String },
+    /// Another helper is configured and `force` is off.
+    Foreign {
+        /// The entry that is already set.
+        target: String,
+        /// Helper it names.
+        existing: String,
+    },
 }
 
 impl std::fmt::Display for SetupError {
@@ -179,6 +199,7 @@ fn registry_key(input: &str) -> Result<String, SetupError> {
     Ok(if n == DOCKER_HUB_HOST { DOCKER_HUB_KEY.to_owned() } else { n })
 }
 
+/// Sets one helper entry, refusing to replace another helper without `force`.
 fn set_helper(
     map: &mut Map<String, Value>,
     key: &str,
@@ -238,13 +259,20 @@ pub fn apply_setup(mut root: Value, opts: &SetupOpts) -> Result<(Value, Vec<Acti
     Ok((root, actions))
 }
 
+/// Result of a setup run.
 #[derive(Debug, Serialize)]
 pub struct SetupReport {
+    /// Config file path.
     pub file: String,
+    /// Whether any entry changes.
     pub changed: bool,
+    /// Nothing was written.
     pub dry_run: bool,
+    /// Path of the backup copy.
     pub backup: Option<String>,
+    /// Per-entry results.
     pub actions: Vec<Action>,
+    /// Notes for the user, such as a helper missing on `PATH`.
     pub warnings: Vec<String>,
 }
 
@@ -268,6 +296,7 @@ pub fn execute_setup(path: &Path, opts: &SetupOpts, dry_run: bool) -> Res<SetupR
     })
 }
 
+/// `sesa docker setup`.
 fn setup(ctx: &Ctx, a: DockerSetupArgs) -> Res<u8> {
     let path = real_config_path(a.config_dir.as_deref(), a.podman)?;
     let opts = SetupOpts { registries: a.registry, all: a.all, force: a.force };
@@ -288,6 +317,7 @@ fn setup(ctx: &Ctx, a: DockerSetupArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Text output of a setup run.
 fn render_setup(r: &SetupReport) -> String {
     use std::fmt::Write;
     let mut o = String::new();
@@ -318,29 +348,31 @@ fn render_setup(r: &SetupReport) -> String {
 // ---------------------------------------------------------------------------------------------
 // status
 
+/// Helper configuration of a Docker config file, without any credential values.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FileSummary {
+    /// Global `credsStore`.
     pub creds_store: Option<String>,
     /// `registry -> helper`.
     pub cred_helpers: Vec<(String, String)>,
+    /// Registries whose helper is sesa.
     pub sesa_helpers: Vec<String>,
     /// Number of `auths` entries with an `auth` or `identitytoken` (values are never read out).
     pub plaintext_auths: usize,
 }
 
+/// Non-empty string member of a JSON object.
 fn nonempty_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+/// Collects the helper configuration; never reads credential values.
 pub fn summarize(root: &Value) -> FileSummary {
     let creds_store = nonempty_str(root, "credsStore").map(str::to_owned);
-    let cred_helpers: Vec<(String, String)> = root
-        .get("credHelpers")
-        .and_then(Value::as_object)
-        .map(|m| {
+    let cred_helpers: Vec<(String, String)> =
+        root.get("credHelpers").and_then(Value::as_object).map_or_default(|m| {
             m.iter().filter_map(|(k, v)| v.as_str().map(|h| (k.clone(), h.to_owned()))).collect()
-        })
-        .unwrap_or_default();
+        });
     let sesa_helpers =
         cred_helpers.iter().filter(|(_, h)| h == HELPER).map(|(k, _)| k.clone()).collect();
     let plaintext_auths = root.get("auths").and_then(Value::as_object).map_or(0, |m| {
@@ -353,11 +385,13 @@ pub fn summarize(root: &Value) -> FileSummary {
     FileSummary { creds_store, cred_helpers, sesa_helpers, plaintext_auths }
 }
 
+/// Name and `PATH` location of a helper binary as JSON.
 fn helper_path_json(kind: HelperKind) -> Value {
     let p = find_on_path(&helper_name(kind));
     json!({"name": helper_name(kind), "found": p.is_some(), "path": p.map(|p| p.display().to_string())})
 }
 
+/// Text status of one config file.
 fn render_file(kind: &str, path: &Path, s: Option<&FileSummary>) -> String {
     use std::fmt::Write;
     let mut o = String::new();
@@ -387,6 +421,7 @@ fn render_file(kind: &str, path: &Path, s: Option<&FileSummary>) -> String {
     o
 }
 
+/// `sesa docker status`.
 fn status(ctx: &Ctx, config_dir: Option<&Path>) -> Res<u8> {
     let mut files: Vec<(&str, PathBuf, Option<FileSummary>)> = Vec::new();
     let dpath = real_config_path(config_dir, false)?;
@@ -429,24 +464,32 @@ fn status(ctx: &Ctx, config_dir: Option<&Path>) -> Res<u8> {
 // ---------------------------------------------------------------------------------------------
 // import
 
+/// What `sesa docker import` does with one `auths` entry.
 #[derive(Debug)]
 pub enum Planned {
+    /// Move the credential into the store.
     Import {
+        /// Registry host.
         server: String,
+        /// Account name.
         username: String,
+        /// Password or token.
         secret: SecretString,
     },
     /// No credentials in the entry (e.g. only `email`).
     Skip {
+        /// Registry host.
         server: String,
     },
     /// `auth` cannot be decoded.
     Invalid {
+        /// Registry host.
         server: String,
     },
 }
 
 impl Planned {
+    /// Registry of the entry.
     fn server(&self) -> &str {
         match self {
             Self::Import { server, .. } | Self::Skip { server } | Self::Invalid { server } => {
@@ -498,16 +541,20 @@ pub fn plan_import(root: &Value) -> Vec<Planned> {
         .collect()
 }
 
+/// Outcome of one imported entry.
 #[derive(Debug, Serialize)]
 struct ImportResult {
+    /// Registry host.
     server: String,
+    /// What happened to the entry.
     result: String,
 }
 
+/// Text output of an import.
 fn render_import(results: &[ImportResult]) -> String {
     let mut o = String::new();
     for r in results {
-        o.push_str(&format!("{}: {}\n", one_line(&r.server), r.result));
+        let _ = writeln!(o, "{}: {}", one_line(&r.server), r.result);
     }
     if results.is_empty() {
         o.push_str("no auths entries\n");
@@ -515,6 +562,11 @@ fn render_import(results: &[ImportResult]) -> String {
     o
 }
 
+/// `sesa docker import`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 async fn import(ctx: &Ctx, a: DockerImportArgs) -> Res<u8> {
     let path = real_config_path(a.config_dir.as_deref(), false)?;
     let Some(mut root) = read_config(&path)? else {

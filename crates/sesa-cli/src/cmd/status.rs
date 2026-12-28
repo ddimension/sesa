@@ -15,6 +15,7 @@ use super::print_json;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{clean, table, ts};
 
+/// `sesa status`: short approver view, or the full report with `--verbose`/`--json`.
 pub async fn run(ctx: &Ctx, verbose: bool, window: Option<String>) -> Res<u8> {
     if !verbose && !ctx.json {
         return super::approver::status(ctx).await;
@@ -67,6 +68,7 @@ fn recovered_line(a: &sesa_client::proto::AccountReport, now: DateTime<Utc>) -> 
     ))
 }
 
+/// Relative time such as `5m ago`.
 pub fn ago(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     match t {
         None => "never".to_owned(),
@@ -103,6 +105,7 @@ pub fn live_label(
     }
 }
 
+/// When the next reconnect attempt happens, relative to `now`.
 fn next_attempt(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     match (t - now).num_seconds() {
         s if s <= 0 => "next attempt now".to_owned(),
@@ -115,6 +118,14 @@ fn next_attempt(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 /// Human-readable report (pure, for tests).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear sequence of steps; splitting it would only scatter it"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 pub fn render(r: &StatusReport) -> String {
     let now = r.generated_at;
     let mut o = String::new();
@@ -283,7 +294,7 @@ pub fn render(r: &StatusReport) -> String {
                     _ => String::new(),
                 },
                 sesa_core::duration::format_secs(a.poll_interval_secs.unwrap_or(0)),
-                a.next_retry_at.map(|t| format!(", {}", next_attempt(t, now))).unwrap_or_default()
+                a.next_retry_at.map_or_default(|t| format!(", {}", next_attempt(t, now)))
             ),
             sesa_client::SyncMode::Off => "no sync".to_owned(),
         };
@@ -402,10 +413,9 @@ pub fn render(r: &StatusReport) -> String {
         if v.running { "running" } else { "not running" },
         v.active_tokens,
         v.socket,
-        v.tcp
-            .as_deref()
-            .map(|t| format!(", WARNING: tcp listener {t} (any local process can connect)"))
-            .unwrap_or_default()
+        v.tcp.as_deref().map_or_default(|t| format!(
+            ", WARNING: tcp listener {t} (any local process can connect)"
+        ))
     );
     let _ = writeln!(
         o,
@@ -443,6 +453,7 @@ pub fn render_hub(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> Stri
     o
 }
 
+/// Gateway table of the hub report.
 fn render_hub_gateways(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) -> String {
     if h.gateways.is_empty() {
         return "  no gateways (`sesa hub gateway add <name> --ssh <destination>`)\n".to_owned();
@@ -497,6 +508,7 @@ fn render_hub_gateways(h: &sesa_client::proto::HubReport, now: DateTime<Utc>) ->
     o
 }
 
+/// Indents every line by two spaces.
 fn indent(t: &str) -> String {
     t.lines().fold(String::new(), |mut s, l| {
         let _ = writeln!(s, "  {l}");
@@ -508,8 +520,9 @@ fn indent(t: &str) -> String {
 mod tests {
     use super::*;
     use sesa_client::proto::{
-        AccountReport, AgentReport, CountersReport, DaemonReport, DeliveryCounts, EndpointsReport,
-        ProblemCounts, RelayReport, SshEndpointReport, VaultEndpointReport,
+        AccountReport, AgentReport, ApproverReport, ConfigGuardReport, CountersReport,
+        DaemonReport, DeliveryCounts, EndpointsReport, GrantStoreReport, ProblemCounts,
+        RelayReport, SshEndpointReport, VaultEndpointReport,
     };
     use sesa_core::ids::AgentId;
 
@@ -519,8 +532,8 @@ mod tests {
 
     fn fixture() -> StatusReport {
         StatusReport {
-            approver: Default::default(),
-            config: Default::default(),
+            approver: ApproverReport::default(),
+            config: ConfigGuardReport::default(),
             hub: None,
             generated_at: t(7200),
             daemon: DaemonReport {
@@ -536,7 +549,7 @@ mod tests {
             },
             accounts: vec![AccountReport {
                 session_expired: false,
-                grant_store: Default::default(),
+                grant_store: GrantStoreReport::default(),
                 account: "alice".into(),
                 instance: "home".into(),
                 instance_url: "https://vault.example.invalid".into(),

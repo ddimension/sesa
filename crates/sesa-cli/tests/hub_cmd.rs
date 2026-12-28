@@ -1,6 +1,12 @@
 //! `sesa hub gateway add|list|remove`, `sesa hub key` without a daemon (ADR 0027). `ssh-keyscan`
 //! is replaced by a script in front of `PATH` that prints a real host key line.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
 #![cfg(unix)]
 

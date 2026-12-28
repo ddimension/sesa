@@ -15,6 +15,7 @@ use crate::cli::ConfigCmd;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{table, ts};
 
+/// `sesa config`.
 pub async fn run(ctx: &Ctx, cmd: ConfigCmd) -> Res<u8> {
     match cmd {
         ConfigCmd::Get { key } => get(ctx, key.as_deref()),
@@ -26,6 +27,7 @@ pub async fn run(ctx: &Ctx, cmd: ConfigCmd) -> Res<u8> {
     }
 }
 
+/// Table of the held settings changes and the hash that confirms them.
 fn print_pending(p: &PendingConfigInfo) {
     let mut rows =
         vec![vec!["SETTING".into(), "ACCEPTED (in effect)".into(), "REQUESTED (held)".into()]];
@@ -36,6 +38,7 @@ fn print_pending(p: &PendingConfigInfo) {
     println!("requested at {} (hash {})", ts(p.requested_at), &p.hash[..12.min(p.hash.len())]);
 }
 
+/// `sesa config pending`.
 async fn pending(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let p = c.config_pending().await?;
@@ -57,6 +60,7 @@ async fn pending(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Accepts or rejects the held change.
 async fn decide(ctx: &Ctx, accept: bool, yes: bool) -> Res<u8> {
     let c = ctx.approver().await?;
     let Some(p) = c.config_pending().await? else {
@@ -100,6 +104,7 @@ async fn decide(ctx: &Ctx, accept: bool, yes: bool) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Schema of a setting key, with suggestions for unknown keys.
 fn lookup(key: &str) -> Res<SettingSchema> {
     schema::setting(key).ok_or_else(|| {
         let near: Vec<String> = schema::schema()
@@ -127,10 +132,12 @@ fn show(spec: &SettingSchema, v: &Value) -> String {
     schema::display_value(spec, v)
 }
 
+/// Current settings read from the config file.
 fn snapshot(ctx: &Ctx) -> Res<sesa_client::config_edit::SettingsSnapshot> {
     Ok(ConfigFile::load(&ctx.paths.config_file)?.get_settings())
 }
 
+/// `sesa config get`.
 fn get(ctx: &Ctx, key: Option<&str>) -> Res<u8> {
     let snap = snapshot(ctx)?;
     if let Some(e) = &snap.config_error {
@@ -179,6 +186,7 @@ fn get(ctx: &Ctx, key: Option<&str>) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Turns field errors into one CLI error.
 fn field_errors(errors: &[FieldError]) -> CliError {
     let msg =
         errors
@@ -195,6 +203,7 @@ fn field_errors(errors: &[FieldError]) -> CliError {
     CliError::err(msg).hint("nothing was written")
 }
 
+/// `sesa config set` (`value`) and `unset` (`None`).
 async fn set(ctx: &Ctx, key: &str, value: Option<&str>) -> Res<u8> {
     let spec = lookup(key)?;
     let v = match value {
@@ -244,11 +253,10 @@ async fn set(ctx: &Ctx, key: &str, value: Option<&str>) -> Res<u8> {
                 );
             }
         }
-        Some(_) => {}
         None if spec.guarded => println!(
             "{key} is a guarded setting: if the change weakens it the daemon holds it, see `sesa config pending`"
         ),
-        None => {}
+        Some(_) | None => {}
     }
     if spec.restart {
         println!("{key} takes effect after a daemon restart (`sesa daemon restart`)");

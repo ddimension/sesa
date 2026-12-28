@@ -9,13 +9,15 @@ use super::print_json;
 use crate::cli::DaemonCmd;
 use crate::ctx::{CliError, Ctx, EXIT_OK, EXIT_UNREACHABLE, Res};
 
+/// How long to wait for the daemon to exit.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `sesa daemon`.
 pub async fn run(ctx: &Ctx, cmd: DaemonCmd) -> Res<u8> {
     match cmd {
         DaemonCmd::Status => status(ctx).await,
         DaemonCmd::Start => start(ctx).await,
-        DaemonCmd::Stop => stop(ctx).await.map(|_| EXIT_OK),
+        DaemonCmd::Stop => stop(ctx).await.map(|()| EXIT_OK),
         DaemonCmd::Restart => {
             stop(ctx).await?;
             start(ctx).await
@@ -58,6 +60,7 @@ async fn reload(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa daemon status`.
 async fn status(ctx: &Ctx) -> Res<u8> {
     let own = version::current();
     let socket = ctx.paths.socket.display().to_string();
@@ -93,6 +96,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa daemon start`.
 async fn start(ctx: &Ctx) -> Res<u8> {
     match daemon::start(&ctx.paths).await? {
         Autostart::Spawned(pid) => say(ctx, "started", Some(pid)),
@@ -100,6 +104,7 @@ async fn start(ctx: &Ctx) -> Res<u8> {
     }
 }
 
+/// Prints the result of a daemon action.
 fn say(ctx: &Ctx, what: &str, pid: Option<u32>) -> Res<u8> {
     if ctx.json {
         return print_json(&serde_json::json!({"result": what, "pid": pid}));

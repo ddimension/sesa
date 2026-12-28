@@ -18,9 +18,11 @@ const READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A running `pkttyagent` (stopped by [`TtyAgent::stop`] or when dropped).
 pub struct TtyAgent {
+    /// The running agent, killed on drop.
     child: Option<Child>,
 }
 
+/// Whether `prog` is an existing path or found on `PATH`.
 fn in_path(prog: &str) -> bool {
     if prog.contains('/') {
         return Path::new(prog).is_file();
@@ -37,12 +39,17 @@ impl TtyAgent {
         Self::start_with(&prog, std::io::stdin().is_terminal(), READY_TIMEOUT).await
     }
 
+    /// Starts `prog` if on a terminal and waits up to `timeout` until it is registered.
     pub(crate) async fn start_with(prog: &str, is_tty: bool, timeout: Duration) -> Self {
         if !is_tty || !in_path(prog) {
             return Self { child: None };
         }
         // `--notify-fd 1`: the agent writes a byte to its stdout (a pipe) once it is registered.
         // It prompts on the controlling terminal, not on stdout.
+        #[expect(
+            clippy::manual_let_else,
+            reason = "the error arm keeps its comment as a `match` arm"
+        )]
         let mut child = match Command::new(prog)
             .arg("--process")
             .arg(std::process::id().to_string())
@@ -66,7 +73,7 @@ impl TtyAgent {
 
     /// Whether an agent was started.
     #[cfg(all(test, unix))]
-    pub fn is_running(&self) -> bool {
+    pub const fn is_running(&self) -> bool {
         self.child.is_some()
     }
 
@@ -80,6 +87,7 @@ impl TtyAgent {
 
 // Unix only: polkit agent stand-ins are shell scripts.
 #[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

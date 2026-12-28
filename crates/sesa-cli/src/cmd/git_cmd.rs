@@ -12,11 +12,13 @@ use super::print_json;
 use crate::cli::{GitCmd, GitSetupArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 
+/// Value of `credential.helper` that selects sesa.
 const HELPER: &str = "sesa";
 
+/// `sesa git`.
 pub fn run(ctx: &Ctx, cmd: GitCmd) -> Res<u8> {
     match cmd {
-        GitCmd::Setup(a) => setup(ctx, a, &[]),
+        GitCmd::Setup(a) => setup(ctx, &a, &[]),
         GitCmd::Status => status(ctx, &[]),
     }
 }
@@ -24,20 +26,25 @@ pub fn run(ctx: &Ctx, cmd: GitCmd) -> Res<u8> {
 // ---------------------------------------------------------------------------------------------
 // git invocation
 
+/// Git configuration file that is read or changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    /// `--global`
     Global,
+    /// `--local`
     Local,
 }
 
 impl Scope {
-    fn flag(self) -> &'static str {
+    /// The `git config` option of this level.
+    const fn flag(self) -> &'static str {
         match self {
             Self::Global => "--global",
             Self::Local => "--local",
         }
     }
-    fn name(self) -> &'static str {
+    /// Level name for output.
+    const fn name(self) -> &'static str {
         match self {
             Self::Global => "global",
             Self::Local => "local",
@@ -45,9 +52,13 @@ impl Scope {
     }
 }
 
+/// Result of a `git` call.
 struct GitOut {
+    /// Exit code.
     code: i32,
+    /// Standard output.
     stdout: String,
+    /// Standard error.
     stderr: String,
 }
 
@@ -68,6 +79,7 @@ fn git(args: &[&str], env: &[(&str, &str)]) -> Res<GitOut> {
     })
 }
 
+/// CLI error from git's first stderr line.
 fn git_error(o: &GitOut) -> CliError {
     let line = o.stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("git failed");
     CliError::err(format!(
@@ -108,6 +120,7 @@ fn is_sesa(value: &str) -> bool {
         })
 }
 
+/// What setup does with the helpers already configured.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
     /// sesa is the only helper.
@@ -122,6 +135,7 @@ pub enum Plan {
     Refuse(Vec<String>),
 }
 
+/// Decides what to do with the configured helpers.
 pub fn plan(existing: &[String], force: bool) -> Plan {
     let others: Vec<String> = existing.iter().filter(|v| !is_sesa(v)).cloned().collect();
     let has_sesa = existing.iter().any(|v| is_sesa(v));
@@ -158,6 +172,7 @@ pub fn config_keys(hosts: &[String]) -> Result<Vec<String>, String> {
 // ---------------------------------------------------------------------------------------------
 // setup
 
+/// All values of `key` in the scope, empty if the key is not set.
 fn get_all(scope: Scope, key: &str, env: &[(&str, &str)]) -> Res<Vec<String>> {
     let o = git(&["config", scope.flag(), "--get-all", key], env)?;
     match o.code {
@@ -167,7 +182,8 @@ fn get_all(scope: Scope, key: &str, env: &[(&str, &str)]) -> Res<Vec<String>> {
     }
 }
 
-fn setup(ctx: &Ctx, a: GitSetupArgs, env: &[(&str, &str)]) -> Res<u8> {
+/// `sesa git setup`.
+fn setup(ctx: &Ctx, a: &GitSetupArgs, env: &[(&str, &str)]) -> Res<u8> {
     let scope = if a.local { Scope::Local } else { Scope::Global };
     let keys = config_keys(&a.host).map_err(CliError::err)?;
     let r = execute_setup(scope, &keys, a.force, env)?;
@@ -190,9 +206,13 @@ fn setup(ctx: &Ctx, a: GitSetupArgs, env: &[(&str, &str)]) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// What a setup run did.
 struct SetupResult {
+    /// Whether the config was written.
     changed: bool,
+    /// Messages for the user.
     lines: Vec<String>,
+    /// Problems that do not stop the setup.
     warnings: Vec<String>,
 }
 
@@ -257,6 +277,7 @@ fn execute_setup(
 // ---------------------------------------------------------------------------------------------
 // status
 
+/// All `credential.*helper` entries of the scope as (key, value).
 fn scope_entries(scope: Scope, env: &[(&str, &str)]) -> Res<Vec<(String, String)>> {
     let o = git(&["config", scope.flag(), "--get-regexp", r"^credential\..*helper$"], env)?;
     match o.code {
@@ -266,9 +287,9 @@ fn scope_entries(scope: Scope, env: &[(&str, &str)]) -> Res<Vec<(String, String)
     }
 }
 
+/// `sesa git status`.
 fn status(ctx: &Ctx, env: &[(&str, &str)]) -> Res<u8> {
-    let in_repo =
-        git(&["rev-parse", "--is-inside-work-tree"], env).map(|o| o.code == 0).unwrap_or(false);
+    let in_repo = git(&["rev-parse", "--is-inside-work-tree"], env).is_ok_and(|o| o.code == 0);
     let mut scopes = vec![(Scope::Global, scope_entries(Scope::Global, env)?)];
     if in_repo {
         scopes.push((Scope::Local, scope_entries(Scope::Local, env)?));

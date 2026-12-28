@@ -1,5 +1,5 @@
 //! `sesa integrate claude-code` and `sesa integrate agents-md` (ADR 0038, X5): install the
-//! PreToolUse hook into the Claude Code settings and a managed instruction snippet into
+//! `PreToolUse` hook into the Claude Code settings and a managed instruction snippet into
 //! CLAUDE.md / AGENTS.md. Every change is idempotent, shown with `--dry-run`, and undone
 //! exactly by `--remove`.
 
@@ -10,9 +10,12 @@ use serde_json::{Map, Value, json};
 use crate::cli::{AgentsMdArgs, ClaudeCodeArgs};
 use crate::ctx::{CliError, EXIT_OK, Res};
 
+/// Command line of the Claude Code `PreToolUse` hook, without the binary path.
 const HOOK_ARGS: &str = "hook claude-code-pretooluse";
+/// Start marker of the managed instruction block.
 pub const SNIPPET_BEGIN: &str =
     "<!-- BEGIN sesa-ssh (managed by `sesa integrate`; do not edit) -->";
+/// End marker of the managed instruction block.
 pub const SNIPPET_END: &str = "<!-- END sesa-ssh -->";
 
 /// The managed instruction text (between the markers).
@@ -26,6 +29,7 @@ pub fn snippet_body() -> String {
         .to_owned()
 }
 
+/// The instruction text wrapped in its markers.
 fn snippet_block() -> String {
     format!("{SNIPPET_BEGIN}\n{}\n{SNIPPET_END}\n", snippet_body())
 }
@@ -58,7 +62,7 @@ pub fn hook_entry(bin: &Path, windows: bool) -> Value {
 }
 
 /// The tools the hook watches (Windows: Claude Code also has a PowerShell tool).
-fn hook_matcher() -> &'static str {
+const fn hook_matcher() -> &'static str {
     if cfg!(windows) { "Bash|PowerShell" } else { "Bash" }
 }
 
@@ -72,11 +76,12 @@ pub fn hook_command(bin: &Path) -> String {
     }
 }
 
+/// Shorthand for a plain CLI error.
 fn bad(msg: &str) -> CliError {
     CliError::err(msg.to_owned())
 }
 
-/// Adds (or updates the path of) our PreToolUse hook. Everything else stays. Returns whether
+/// Adds (or updates the path of) our `PreToolUse` hook. Everything else stays. Returns whether
 /// the document changed.
 pub fn add_hook(doc: &mut Value, want: &Value) -> Result<bool, CliError> {
     let root = doc.as_object_mut().ok_or_else(|| bad("the settings file is not a JSON object"))?;
@@ -174,6 +179,7 @@ pub fn parse_settings(text: &str) -> Result<Value, CliError> {
     Ok(v)
 }
 
+/// Pretty JSON with a trailing newline.
 fn render_settings(v: &Value) -> String {
     let mut s = serde_json::to_string_pretty(v).unwrap_or_default();
     s.push('\n');
@@ -185,19 +191,18 @@ fn render_settings(v: &Value) -> String {
 /// Adds or replaces the managed block in `text`.
 pub fn update_snippet(text: &str) -> Result<String, CliError> {
     let block = snippet_block();
-    match find_block(text)? {
-        Some((a, b)) => Ok(format!("{}{}{}", &text[..a], block, &text[b..])),
-        None => {
-            let mut s = text.to_owned();
-            if !s.is_empty() {
-                if !s.ends_with('\n') {
-                    s.push('\n');
-                }
+    if let Some((a, b)) = find_block(text)? {
+        Ok(format!("{}{}{}", &text[..a], block, &text[b..]))
+    } else {
+        let mut s = text.to_owned();
+        if !s.is_empty() {
+            if !s.ends_with('\n') {
                 s.push('\n');
             }
-            s.push_str(&block);
-            Ok(s)
+            s.push('\n');
         }
+        s.push_str(&block);
+        Ok(s)
     }
 }
 
@@ -236,20 +241,26 @@ fn find_block(text: &str) -> Result<Option<(usize, usize)>, CliError> {
 
 // ---------------------------------------------------------------- files
 
+/// A planned change of one file, shown before it is written.
 struct Plan {
+    /// File to write.
     path: PathBuf,
     /// Directories a symlink at `path` may lead into (the project root, `~/.claude`, ...).
     roots: Vec<PathBuf>,
+    /// Current content, `None` if the file does not exist.
     old: Option<String>,
+    /// Content after the change.
     new: String,
 }
 
 impl Plan {
+    /// Whether writing would change the file.
     fn changed(&self) -> bool {
         self.old.as_deref().unwrap_or("") != self.new
     }
 }
 
+/// Reads a file, `None` if it does not exist.
 fn read_opt(path: &Path) -> Res<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
@@ -258,6 +269,7 @@ fn read_opt(path: &Path) -> Res<Option<String>> {
     }
 }
 
+/// Plans adding or removing the hook in a settings file.
 fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Res<Plan> {
     let old = read_opt(&path)?;
     let mut doc = parse_settings(old.as_deref().unwrap_or(""))
@@ -273,6 +285,7 @@ fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Re
     Ok(Plan { path, roots, old, new })
 }
 
+/// Plans adding or removing the managed block in an instruction file.
 fn plan_snippet(path: PathBuf, roots: Vec<PathBuf>, remove: bool) -> Res<Plan> {
     let old = read_opt(&path)?;
     let text = old.as_deref().unwrap_or("");
@@ -324,6 +337,7 @@ fn write_backup(path: &Path, old: &str) -> std::io::Result<PathBuf> {
     res.map(|()| latest)
 }
 
+/// Writes a plan atomically and returns the backup path, if one was made.
 fn apply(plan: &Plan, backup: bool) -> Res<Option<PathBuf>> {
     let mut bak = None;
     // refuse a symlink that leaves the allowed directories before anything is written
@@ -338,6 +352,7 @@ fn apply(plan: &Plan, backup: bool) -> Res<Option<PathBuf>> {
     Ok(bak)
 }
 
+/// Prints what each plan did or would do.
 fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u8> {
     let mut any = false;
     for (p, bak) in plans.iter().zip(backup) {
@@ -365,6 +380,7 @@ fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u
     Ok(EXIT_OK)
 }
 
+/// `$HOME`, which must be an absolute path.
 fn home() -> Res<PathBuf> {
     crate::ctx::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| {
         CliError::err(if cfg!(windows) { "USERPROFILE is not set" } else { "HOME is not set" })
@@ -386,6 +402,7 @@ fn sesa_on_path(exe: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Whether the file can be run (Unix: any execute bit; Windows: any file).
 fn is_runnable(m: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -411,6 +428,7 @@ fn hook_binary(user_level: bool, remove: bool) -> Res<PathBuf> {
     pick_hook_binary(user_level, remove, dir.as_deref(), exe)
 }
 
+/// Chooses the binary path written into the hook command.
 fn pick_hook_binary(
     user_level: bool,
     remove: bool,
@@ -437,6 +455,7 @@ fn pick_hook_binary(
     Ok(bin)
 }
 
+/// `sesa integrate claude-code`: installs or removes hook and instructions.
 pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
     // without --hook and --instructions both are meant
     let (hook, instr) =
@@ -466,6 +485,7 @@ pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
     report(&plans, a.dry_run, a.remove, &backup)
 }
 
+/// `sesa integrate agents-md`: maintains the managed block in `AGENTS.md`.
 pub fn agents_md(a: &AgentsMdArgs) -> Res<u8> {
     let d = a.project.clone().unwrap_or_else(|| PathBuf::from("."));
     if !d.is_dir() {
@@ -549,6 +569,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[expect(
+        unsafe_code,
+        reason = "set_var is unsafe and std has no safe way; only this test reads PATH here"
+    )]
     fn sesa_on_path_requires_the_same_file() {
         let t = tempfile::tempdir().unwrap();
         let exe = t.path().join("real/sesa");

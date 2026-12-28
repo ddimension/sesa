@@ -1,6 +1,12 @@
 //! Runs the built `sesa` binary against an in-process `sesad` (mock backend) and a fake
 //! Vaultwarden HTTP server.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
 #![cfg(unix)]
 
@@ -168,6 +174,14 @@ async fn pair_with_key_by_default_and_use_via_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
+#[expect(
+    clippy::items_after_statements,
+    reason = "imports sit next to the only step that needs them"
+)]
 async fn pair_approve_run_masks_and_propagates_exit_code() {
     let env = Env::start().await;
     let token = env.token();
@@ -443,6 +457,14 @@ async fn fake_server(sso: bool) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
+#[expect(
+    clippy::items_after_statements,
+    reason = "imports sit next to the only step that needs them"
+)]
 async fn server_and_account_management_with_fake_vaultwarden() {
     let home = tempfile::tempdir().unwrap();
     let run = |args: Vec<String>| {
@@ -650,6 +672,15 @@ async fn paired(env: &Env) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
+#[expect(clippy::similar_names, reason = "`text` and `tok` are clear here")]
 async fn mcp_server_never_leaks_values() {
     use base64::Engine;
     let env = Env::start().await;
@@ -834,6 +865,10 @@ async fn mcp_without_token_tells_the_user_to_pair() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 async fn search_scope_cli_and_mcp_list_items() {
     let env = Env::start().await;
     let t = paired(&env).await;
@@ -1028,6 +1063,10 @@ fn tool_text(r: &serde_json::Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
 async fn mcp_auto_pairs_per_project() {
     use sesa_client::proto::PendingKind;
     use std::os::unix::fs::PermissionsExt;
@@ -1158,7 +1197,10 @@ async fn mcp_auto_pairs_per_project() {
     m2.call(2, "list_access", serde_json::json!({})).await;
     let r = m2.recv().await;
     assert!(r["result"]["structuredContent"]["grants"].is_array(), "{r}");
-    assert!(env.approver().await.list_pending().await.unwrap().is_empty());
+    assert_eq!(
+        env.approver().await.list_pending().await.unwrap(),
+        [] as [sesa_client::proto::PendingApproval; 0]
+    );
 
     // Second project: a new pairing with a different name.
     let proj_b = git_repo(env.dir.path(), "proj-b");
@@ -1183,6 +1225,10 @@ async fn mcp_auto_pairs_per_project() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
     use sesa_client::proto::PendingKind;
     let env = Env::start().await;
@@ -1443,6 +1489,10 @@ async fn grants_add_and_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 async fn mcp_returns_grant_id_and_reuses_it_and_supports_itemless() {
     let env = Env::start().await;
     let t = paired(&env).await;
@@ -1766,7 +1816,10 @@ async fn nested_run_and_sshpass_p_are_refused() {
         "{}",
         text(&o.stderr)
     );
-    assert!(env.approver().await.list_pending().await.unwrap().is_empty());
+    assert_eq!(
+        env.approver().await.list_pending().await.unwrap(),
+        [] as [sesa_client::proto::PendingApproval; 0]
+    );
 }
 
 fn runtime_dir(env: &Env) -> PathBuf {
@@ -1795,9 +1848,7 @@ fn render_cmd(env: &Env, t: &str, args: &[&str]) -> Command {
 
 fn render_dirs(env: &Env) -> Vec<PathBuf> {
     let d = runtime_dir(env).join("sesa/render");
-    std::fs::read_dir(d)
-        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
-        .unwrap_or_default()
+    std::fs::read_dir(d).map_or_default(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1841,7 +1892,7 @@ async fn render_creates_private_file_and_cleans_up() {
     .await
     .unwrap();
     assert_eq!(o.status.code(), Some(9), "{}", text(&o.stderr));
-    assert!(render_dirs(&env).is_empty());
+    assert_eq!(render_dirs(&env), [] as [std::path::PathBuf; 0]);
 
     // unknown placeholder: error before spawn, no value in the message
     let bad = env.dir.path().join("bad.conf");
@@ -1866,6 +1917,8 @@ async fn render_creates_private_file_and_cleans_up() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::cast_possible_wrap, reason = "a process id fits `pid_t`")]
+#[expect(unsafe_code, reason = "std cannot send SIGTERM or probe a process")]
 async fn render_target_symlink_and_signal_cleanup() {
     let env = Env::start().await;
     let t = pair_token(&env).await;
@@ -1920,6 +1973,8 @@ async fn render_target_symlink_and_signal_cleanup() {
 /// M1: a run with captured output (as every MCP run) stops its command's process group on
 /// SIGTERM, removes the rendered files and links, and ends with the signal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::cast_possible_wrap, reason = "a process id fits `pid_t`")]
+#[expect(unsafe_code, reason = "std cannot send SIGTERM or probe a process")]
 async fn capture_run_signal_stops_group_and_cleans_up() {
     use std::os::unix::process::ExitStatusExt;
     let env = Env::start().await;
@@ -1972,17 +2027,32 @@ async fn capture_run_signal_stops_group_and_cleans_up() {
     panic!("the command (pid {pid}) is still running");
 }
 
+#[expect(unsafe_code, reason = "std has no pty API")]
 fn open_pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
     use std::os::fd::FromRawFd;
     let ws = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
     let (mut m, mut s) = (0, 0);
     unsafe {
-        assert_eq!(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws), 0);
+        assert_eq!(
+            libc::openpty(
+                &raw mut m,
+                &raw mut s,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &raw const ws
+            ),
+            0
+        );
         (std::os::fd::OwnedFd::from_raw_fd(m), std::os::fd::OwnedFd::from_raw_fd(s))
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    unsafe_code,
+    reason = "std has no API for a controlling terminal, fcntl, raw reads or termios"
+)]
+#[expect(clippy::cast_sign_loss, reason = "the read length is positive at this point")]
 async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -2062,7 +2132,7 @@ async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
     assert!(!out.contains(secrets::PASSWORD), "{out}");
     // the terminal is back in cooked mode
     let mut tio: libc::termios = unsafe { std::mem::zeroed() };
-    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut tio) }, 0);
+    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &raw mut tio) }, 0);
     assert!(tio.c_lflag & libc::ICANON != 0 && tio.c_lflag & libc::ECHO != 0);
 }
 
@@ -2212,6 +2282,10 @@ async fn stored_value(env: &Env, entry: &sesa_client::proto::InboxEntry) -> Stri
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
 async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
     let env = Env::start().await;
     let t = paired(&env).await;
@@ -2349,6 +2423,10 @@ async fn sid_grant(ap: &Client) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
 async fn cli_secret_new_list_and_inbox_commands() {
     let env = Env::start().await;
     let t = paired(&env).await;
@@ -2413,7 +2491,7 @@ async fn cli_secret_new_list_and_inbox_commands() {
     assert!(text(&o.stderr).contains("cli item"), "{}", text(&o.stderr));
     let o = env.out(&["inbox", "place", &sid, "--personal"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert!(ap.inbox_list().await.unwrap().is_empty());
+    assert_eq!(ap.inbox_list().await.unwrap(), [] as [sesa_client::proto::InboxEntry; 0]);
     // still usable after placing
     let o = env
         .out(&[
@@ -2443,7 +2521,7 @@ async fn cli_secret_new_list_and_inbox_commands() {
     assert!(!o.status.success(), "needs --yes without a terminal");
     let o = env.out(&["inbox", "discard", &id2, "--yes"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert!(ap.inbox_list().await.unwrap().is_empty());
+    assert_eq!(ap.inbox_list().await.unwrap(), [] as [sesa_client::proto::InboxEntry; 0]);
 
     // bulk: two entries, filter, dry run, TTY rule, one call places both
     for n in ["bulk a", "bulk b"] {
@@ -2469,10 +2547,14 @@ async fn cli_secret_new_list_and_inbox_commands() {
     let o = env.out(&["inbox", "place", "--filter", "kind=new", "--personal", "--yes"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("2 done, 0 failed"));
-    assert!(ap.inbox_list().await.unwrap().is_empty());
+    assert_eq!(ap.inbox_list().await.unwrap(), [] as [sesa_client::proto::InboxEntry; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
 async fn inbox_place_adjusts_the_automatic_grant() {
     let env = Env::start().await;
     let t = paired(&env).await;
@@ -2747,6 +2829,10 @@ async fn deny_next(env: &Env) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 async fn mcp_capture_only_needs_command_approval() {
     use sesa_client::proto::PendingKind;
     let env = Env::start().await;
@@ -2829,6 +2915,10 @@ async fn mcp_capture_only_needs_command_approval() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 async fn mcp_value_file_import_is_confined_and_removes_source() {
     let env = Env::start().await;
     let t = paired(&env).await;
@@ -2854,7 +2944,7 @@ async fn mcp_value_file_import_is_confined_and_removes_source() {
         let r = m.recv().await;
         assert_eq!(r["result"]["isError"], true, "{bad}: {r}");
     }
-    assert!(ap.inbox_list().await.unwrap().is_empty());
+    assert_eq!(ap.inbox_list().await.unwrap(), [] as [sesa_client::proto::InboxEntry; 0]);
     m.call(
         20,
         "create_secret",
@@ -3016,6 +3106,14 @@ fn without_uuids(s: &str) -> String {
 
 /// URI references through the CLI and MCP (ADR 0013): resolution, masking, secret scan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario; its steps depend on each other"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 async fn uri_reference_cli_and_mcp() {
     use sesa_backend::mock::MockItem;
     use sesa_core::secret::UriMatch;

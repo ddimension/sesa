@@ -1,5 +1,7 @@
 //! Agent commands: `pair`, `run`, `get`, `renew`, `my-grants`.
 
+use std::fmt::Write as _;
+
 use sesa_client::exec::{self, ExecCommand, ExecError, ExecResult, ExecSpec};
 use sesa_client::{AccessOutcome, AccessParams, AgentKey, PairOutcome, SecretValue};
 use sesa_core::ids::GrantId;
@@ -14,6 +16,7 @@ use crate::ctx::{
 use crate::fmt::{dotenv_quote, sh_quote, table, ts, ts_opt};
 use crate::profile;
 
+/// Creates the agent key (or bearer token) and waits until the pairing is approved.
 pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
     let key = if a.bearer {
         None
@@ -103,27 +106,36 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
 /// One part of the request as typed on the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PartSpec {
+    /// An existing grant, by id.
     Grant(GrantId),
+    /// A named item with the targets it fills.
     Item {
+        /// Item reference as typed.
         item: String,
+        /// `--map` text bound to the item.
         map: String,
     },
     /// Item-less targets (`DB_USER,DB_PASS`): the approver picks the item.
     Pick {
+        /// `--map` text holding only target names.
         map: String,
     },
 }
 
+/// The request built from the command line and an optional profile.
 struct Spec {
+    /// One part per requested item or grant.
     parts: Vec<PartSpec>,
     /// Names of the `--file` targets.
     files: Vec<String>,
     /// Item-less requests: what the item is about.
     hint: Option<String>,
+    /// Shown to the approver and audited.
     reason: String,
 }
 
 impl PartSpec {
+    /// What this part asks for, used in messages.
     fn subject(&self) -> String {
         match self {
             Self::Grant(g) => format!("grant {g}"),
@@ -186,6 +198,11 @@ fn tokens(a: &AccessArgs) -> Vec<Tok> {
     v
 }
 
+/// Merges profile and command line into the request parts; command line options win.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
     let prof = a.profile.as_ref().map(|n| profile::load(&ctx.config_dir(), n)).transpose()?;
     let reason = if a.reason.is_empty() {
@@ -278,18 +295,19 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
                     },
                 }
             }
-            Tok::Map(m) => match &mut open {
-                Some((_, slot @ None)) => *slot = Some(m),
-                _ => {
+            Tok::Map(m) => {
+                if let Some((_, slot @ None)) = &mut open {
+                    *slot = Some(m);
+                } else {
                     // No item in front of this --map: an item-less group.
                     flush(&mut open, &mut parts)?;
                     sesa_core::mapping::parse_targets(&m).map_err(|e| {
-                        CliError::err(format!("--map without --item must list target names: {e}"))
-                            .hint("e.g. --map DB_USER,DB_PASS or --map DB_PASS=password; or give --item")
-                    })?;
+                    CliError::err(format!("--map without --item must list target names: {e}"))
+                        .hint("e.g. --map DB_USER,DB_PASS or --map DB_PASS=password; or give --item")
+                })?;
                     parts.push(PartSpec::Pick { map: m });
                 }
-            },
+            }
         }
     }
     flush(&mut open, &mut parts)?;
@@ -302,11 +320,15 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
     Ok(Spec { parts, files, hint: a.hint.clone(), reason })
 }
 
+/// Result of requesting access.
 enum Obtained {
+    /// The released values, by target name.
     Values(Vec<(String, SecretValue)>),
+    /// Exit code to end with; the reason has already been printed.
     Exit(u8),
 }
 
+/// Turns a rejected grant into an exit-3 error with a hint how to ask again.
 fn rejected(code: sesa_core::policy::GrantRejection, reason: &str) -> CliError {
     CliError::new(
         EXIT_DENIED,
@@ -315,6 +337,7 @@ fn rejected(code: sesa_core::policy::GrantRejection, reason: &str) -> CliError {
     .hint("request access again: `sesa run --item ITEM --map MAP ...` or `sesa run --map TARGETS --hint WORDS ...`")
 }
 
+/// Requests the values of one item or grant, waiting for approval unless `no_wait`.
 async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> Res<Obtained> {
     let s = spec(ctx, a)?;
     if s.parts.len() != 1 {
@@ -388,7 +411,7 @@ fn parse_capture(c: &str, reason: &str) -> Res<exec::CaptureSpec> {
         uris: vec![],
         notes: None,
         fields: vec![],
-        hints: Default::default(),
+        hints: sesa_core::secret::PlacementHints::default(),
     };
     item.validate().map_err(|e| CliError::new(2, e.to_string()))?;
     Ok(exec::CaptureSpec {
@@ -398,6 +421,11 @@ fn parse_capture(c: &str, reason: &str) -> Res<exec::CaptureSpec> {
     })
 }
 
+/// `sesa run`: runs a command with the granted secrets in its environment.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     if let Err(m) = exec::check_not_nested() {
         return Err(CliError::new(2, m));
@@ -542,6 +570,10 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
 }
 
 /// `sesa ssh` (ADR 0038).
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
     if let Err(m) = exec::check_not_nested() {
         return Err(CliError::new(2, m));
@@ -608,8 +640,10 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         shell: a.shell,
     };
     let res = match &a.su {
-        Some(su) => sesa_client::ssh_exec::ssh_su_exec(&c, es, target, su.clone(), remote).await,
-        None => sesa_client::ssh_exec::ssh_exec(&c, es, target, remote).await,
+        Some(su) => {
+            Box::pin(sesa_client::ssh_exec::ssh_su_exec(&c, es, target, su.clone(), remote)).await
+        }
+        None => Box::pin(sesa_client::ssh_exec::ssh_exec(&c, es, target, remote)).await,
     }
     .map_err(|e| match e {
         ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
@@ -719,12 +753,12 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     let mut es = ExecSpec::capture_only(a.reason.clone(), ExecCommand::Shell(String::new()));
     es.wait = !a.no_wait;
     es.env_remove_extra.extend(a.token.oidc_token_env.clone());
-    let out = ssh_copy::ssh_copy(
+    let out = Box::pin(ssh_copy::ssh_copy(
         &c,
         es,
         &scope,
         CopyRequest { target, direction, local_path, remote_path, recursive: a.recursive },
-    )
+    ))
     .await
     .map_err(|e| match e {
         ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),
@@ -766,14 +800,17 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     }
 }
 
+/// Formats released values for `sesa get`; the result contains the secrets in clear.
 pub fn render_values(values: &[(String, SecretValue)], format: GetFormat) -> Res<String> {
     Ok(match format {
-        GetFormat::Env => {
-            values.iter().map(|(k, v)| format!("{k}={}\n", sh_quote(v.expose()))).collect()
-        }
-        GetFormat::Dotenv => {
-            values.iter().map(|(k, v)| format!("{k}={}\n", dotenv_quote(v.expose()))).collect()
-        }
+        GetFormat::Env => values.iter().fold(String::new(), |mut out, (k, v)| {
+            let _ = writeln!(out, "{k}={}", sh_quote(v.expose()));
+            out
+        }),
+        GetFormat::Dotenv => values.iter().fold(String::new(), |mut out, (k, v)| {
+            let _ = writeln!(out, "{k}={}", dotenv_quote(v.expose()));
+            out
+        }),
         GetFormat::Json => {
             let m: serde_json::Map<String, serde_json::Value> = values
                 .iter()
@@ -784,6 +821,7 @@ pub fn render_values(values: &[(String, SecretValue)], format: GetFormat) -> Res
     })
 }
 
+/// `sesa get`: writes secret values to stdout (needs a reveal grant).
 pub async fn get(ctx: &Ctx, a: GetArgs) -> Res<u8> {
     let values = match obtain(ctx, &a.access, AccessMode::Reveal, a.no_wait).await? {
         Obtained::Values(v) => v,
@@ -797,6 +835,7 @@ pub async fn get(ctx: &Ctx, a: GetArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa renew`: extends the agent lease.
 pub async fn renew(ctx: &Ctx, t: TokenArg) -> Res<u8> {
     let c = ctx.agent(&t).await?;
     let until = c.renew().await?;
@@ -807,6 +846,7 @@ pub async fn renew(ctx: &Ctx, t: TokenArg) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa my-grants`: lists the grants of this agent.
 pub async fn my_grants(ctx: &Ctx, t: TokenArg) -> Res<u8> {
     let c = ctx.agent(&t).await?;
     let g = c.list_grants().await?;
@@ -862,7 +902,7 @@ mod scp_root_tests {
         assert!(scp_project_root(Some(p.clone()), Some(base.clone()), Some(base.clone())).is_err());
     }
 
-    /// SESA_PROJECT=/proj with the working directory in a subdirectory that has its own `.git`
+    /// `SESA_PROJECT=/proj` with the working directory in a subdirectory that has its own `.git`
     /// (nested repository / submodule) or lies in a non-git project: fine when the root is paired.
     #[test]
     fn working_directory_inside_a_paired_project_is_accepted() {

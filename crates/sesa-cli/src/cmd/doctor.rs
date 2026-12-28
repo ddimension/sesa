@@ -1,10 +1,13 @@
 //! `sesa doctor [--hub NAME | --all-hubs] [--json]`: the checks live in `sesa_client::doctor`.
 
+use std::fmt::Write as _;
+
 use sesa_client::doctor::{self, Check, Opts, Status};
 
 use super::print_json;
 use crate::ctx::{Ctx, EXIT_ERROR, EXIT_OK, Res};
 
+/// `sesa doctor`; fails if a check failed.
 pub async fn run(ctx: &Ctx, all_hubs: bool) -> Res<u8> {
     let mut opts = Opts::new(ctx.paths.clone());
     opts.hub = ctx.hub.clone();
@@ -19,6 +22,7 @@ pub async fn run(ctx: &Ctx, all_hubs: bool) -> Res<u8> {
     Ok(if passed { EXIT_OK } else { EXIT_ERROR })
 }
 
+/// Status tag, colored on request.
 fn label(s: Status, color: bool) -> String {
     let text = format!("{:<4}", s.as_str());
     if !color {
@@ -35,27 +39,28 @@ fn label(s: Status, color: bool) -> String {
 }
 
 /// One line per check, then the facts and the fix indented below it.
-pub(crate) fn render(checks: &[Check], color: bool) -> String {
+pub fn render(checks: &[Check], color: bool) -> String {
     let mut out = String::new();
     for c in checks {
-        out.push_str(&format!("{} {:<22} {}\n", label(c.status, color), c.id, c.title));
+        let _ = writeln!(out, "{} {:<22} {}", label(c.status, color), c.id, c.title);
         for l in c.detail.lines() {
-            out.push_str(&format!("       {l}\n"));
+            let _ = writeln!(out, "       {l}");
         }
         if let Some(f) = &c.fix
             && c.status != Status::Ok
         {
-            out.push_str(&format!("       -> {f}\n"));
+            let _ = writeln!(out, "       -> {f}");
         }
     }
     let n = |s: Status| checks.iter().filter(|c| c.status == s).count();
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "\n{} ok, {} info, {} warn, {} fail\n",
         n(Status::Ok),
         n(Status::Info),
         n(Status::Warn),
         n(Status::Fail)
-    ));
+    );
     out
 }
 

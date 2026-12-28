@@ -5,6 +5,7 @@
 //! (sequentially, so several updates of the same target item cannot clash).
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use dialoguer::Confirm;
 use sesa_client::proto::{InboxEntry, ListedItem, Placement};
@@ -20,12 +21,17 @@ use crate::fmt::table;
 /// Selection of entries (`--filter`); every given key must match.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Filter {
+    /// Creating agent.
     pub agent: Option<String>,
+    /// Creating project.
     pub project: Option<String>,
+    /// How the value got in.
     pub origin: Option<SecretOrigin>,
+    /// New item or field of an existing one.
     pub kind: Option<InboxKind>,
 }
 
+/// Parses an origin name as used in `--filter`.
 pub fn parse_origin(s: &str) -> Option<SecretOrigin> {
     match s.trim().to_lowercase().replace('_', "-").as_str() {
         "generated" => Some(SecretOrigin::Generated),
@@ -61,14 +67,18 @@ pub fn parse_filter(s: &str) -> Res<Filter> {
                     CliError::err(format!(
                         "unknown origin `{v}` (generated, captured, agent-supplied, imported-file, stdin)"
                     ))
-                })?)
+                })?);
             }
             "kind" => {
                 f.kind = Some(match v.to_lowercase().as_str() {
                     "new" => InboxKind::New,
                     "existing" => InboxKind::Existing,
-                    _ => return Err(CliError::err(format!("kind must be `new` or `existing`, got `{v}`"))),
-                })
+                    _ => {
+                        return Err(CliError::err(format!(
+                            "kind must be `new` or `existing`, got `{v}`"
+                        )));
+                    }
+                });
             }
             other => {
                 return Err(CliError::err(format!(
@@ -88,7 +98,7 @@ impl Filter {
         project_of: &dyn Fn(&InboxEntry) -> Option<String>,
     ) -> bool {
         if let Some(a) = &self.agent {
-            let id = e.agent_id.map(|i| i.to_string()).unwrap_or_default();
+            let id = e.agent_id.map_or_default(|i| i.to_string());
             if !e.agent_name.eq_ignore_ascii_case(a) && id != *a {
                 return false;
             }
@@ -112,7 +122,9 @@ impl Filter {
 /// `Skip`: proceed without asking; `Ask`: ask once on the terminal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Confirmation {
+    /// Leave the entry in the inbox.
     Skip,
+    /// Ask the user.
     Ask,
 }
 
@@ -131,15 +143,22 @@ pub fn confirmation(yes: bool, dry_run: bool, interactive: bool) -> Res<Confirma
 
 // --- review rows ----------------------------------------------------------------------------
 
+/// One inbox entry as shown in the review table.
 #[derive(Debug)]
 pub struct Row {
+    /// Secret id.
     pub id: SecretId,
+    /// Creating agent.
     pub agent: String,
+    /// How the value got in.
     pub origin: Option<SecretOrigin>,
+    /// New item or field of an existing one.
     pub kind: InboxKind,
     /// Item name (new) or target item (existing).
     pub name: String,
+    /// Where the entry goes.
     pub target: String,
+    /// What placing it changes.
     pub change: String,
     /// Replaces the current value of an existing field.
     pub overwrite: bool,
@@ -147,23 +166,25 @@ pub struct Row {
     pub agent_supplied: bool,
     /// Placement cannot be resolved; the entry is not placed.
     pub error: Option<String>,
+    /// Resolved placement.
     pub placement: Placement,
 }
 
+/// The agent's placement hints: proposal first, entry hints override.
 fn merged_hints(e: &InboxEntry) -> sesa_core::secret::PlacementHints {
-    let mut h = e.proposal.as_ref().map(|p| p.hints.clone()).unwrap_or_default();
+    let mut h = e.proposal.as_ref().map_or_default(|p| p.hints.clone());
     let o = &e.hints;
     if o.account.is_some() {
-        h.account = o.account.clone();
+        h.account.clone_from(&o.account);
     }
     if o.org.is_some() {
-        h.org = o.org.clone();
+        h.org.clone_from(&o.org);
     }
     if !o.collections.is_empty() {
-        h.collections = o.collections.clone();
+        h.collections.clone_from(&o.collections);
     }
     if o.folder.is_some() {
-        h.folder = o.folder.clone();
+        h.folder.clone_from(&o.folder);
     }
     h
 }
@@ -188,7 +209,7 @@ pub fn resolve_placement(
         }
         if let Some(o) = &h.org {
             p.org = Some(o.clone());
-            p.collections = h.collections.clone();
+            p.collections.clone_from(&h.collections);
             explicit = true;
         }
         if let Some(f) = &h.folder {
@@ -209,6 +230,7 @@ pub fn resolve_placement(
     Ok(p)
 }
 
+/// Vault part of a placement for the review table.
 fn target_text(p: &Placement) -> String {
     let acc = p.account.as_ref().map_or("(inbox account)".to_owned(), ToString::to_string);
     let vault = match &p.org {
@@ -293,6 +315,7 @@ pub fn build_rows(
         .collect()
 }
 
+/// Origin name as used in `--filter`.
 fn origin_label(o: Option<SecretOrigin>) -> String {
     match o {
         Some(SecretOrigin::AgentSupplied) => "agent-supplied".into(),
@@ -310,7 +333,7 @@ fn origin_label(o: Option<SecretOrigin>) -> String {
 /// The review table as text (no values). `!` marks overwrites and agent-supplied values.
 pub fn render_review(rows: &[Row]) -> String {
     let mut t = vec![vec![
-        "".into(),
+        String::new(),
         "SECRET".into(),
         "AGENT".into(),
         "ORIGIN".into(),
@@ -356,9 +379,12 @@ pub fn attention_lines(rows: &[Row]) -> Vec<String> {
         .collect()
 }
 
+/// Result of one bulk step.
 #[derive(Debug)]
 pub struct Outcome {
+    /// Secret id.
     pub id: SecretId,
+    /// Entry name.
     pub name: String,
     /// `Ok(description)` or `Err(reason)`.
     pub result: Result<String, String>,
@@ -371,7 +397,7 @@ pub fn summarize(o: &[Outcome]) -> (String, u8) {
     let mut s = format!("{placed} done, {failed} failed\n");
     for x in o.iter().filter(|x| x.result.is_err()) {
         if let Err(e) = &x.result {
-            s.push_str(&format!("  FAILED {} \"{}\": {e}\n", x.id, x.name));
+            let _ = writeln!(s, "  FAILED {} \"{}\": {e}", x.id, x.name);
         }
     }
     (s, if failed > 0 { EXIT_ERROR } else { EXIT_OK })
@@ -405,6 +431,7 @@ async fn select<'a>(
     Ok(entries.iter().filter(|e| f.matches(e, &project_of)).collect())
 }
 
+/// Yes/no question on stderr, default no.
 fn ask(prompt: &str) -> Res<bool> {
     Ok(Confirm::new()
         .with_prompt(prompt)
@@ -412,6 +439,7 @@ fn ask(prompt: &str) -> Res<bool> {
         .interact_on(&dialoguer::console::Term::stderr())?)
 }
 
+/// Bulk `sesa inbox place`.
 pub async fn place(ctx: &Ctx, a: InboxPlaceArgs, common: Option<Placement>) -> Res<u8> {
     if a.name.is_some()
         || a.username.is_some()
@@ -435,18 +463,19 @@ pub async fn place(ctx: &Ctx, a: InboxPlaceArgs, common: Option<Placement>) -> R
     for (r, e) in rows.iter_mut().zip(&sel) {
         let adj = super::inbox::grant_adjust(&a, e)?;
         if let Some(x) = &adj {
-            r.change.push_str(&format!(
+            let _ = write!(
+                r.change,
                 "; agent grant: {}",
-                if !x.keep {
-                    "revoke".to_owned()
-                } else {
+                if x.keep {
                     format!(
                         "keep{}{}",
-                        x.expires_in.map(|d| format!(", expires {d}")).unwrap_or_default(),
+                        x.expires_in.map_or_default(|d| format!(", expires {d}")),
                         if x.confirm_each_use { ", confirm each use" } else { "" }
                     )
+                } else {
+                    "revoke".to_owned()
                 }
-            ));
+            );
         }
         r.placement.auto_grant = adj;
     }
@@ -496,6 +525,7 @@ pub async fn place(ctx: &Ctx, a: InboxPlaceArgs, common: Option<Placement>) -> R
     finish(ctx, &out)
 }
 
+/// Bulk `sesa inbox discard`.
 pub async fn discard(ctx: &Ctx, all: bool, filter: Option<&str>, yes: bool) -> Res<u8> {
     let c = ctx.approver().await?;
     let entries = c.inbox_list().await?;
@@ -546,6 +576,7 @@ pub async fn discard(ctx: &Ctx, all: bool, filter: Option<&str>, yes: bool) -> R
     finish(ctx, &out)
 }
 
+/// Prints the outcomes; fails if any entry failed.
 fn finish(ctx: &Ctx, out: &[Outcome]) -> Res<u8> {
     let (text, code) = summarize(out);
     if ctx.json {
@@ -565,6 +596,7 @@ fn finish(ctx: &Ctx, out: &[Outcome]) -> Res<u8> {
     Ok(code)
 }
 
+/// Review table as JSON.
 fn rows_json(rows: &[Row]) -> serde_json::Value {
     serde_json::json!(
         rows.iter()
@@ -600,18 +632,18 @@ mod tests {
             kind: InboxKind::New,
             agent_id: None,
             agent_name: agent.into(),
-            hints: PlacementHints::default(),
+            hints: sesa_core::secret::PlacementHints::default(),
             target: None,
             target_item: None,
             target_field: None,
             proposal: Some(NewItemSpec {
                 name: name.into(),
-                kind: Default::default(),
+                kind: sesa_core::secret::NewItemKind::default(),
                 username: None,
                 uris: vec![],
                 notes: None,
                 fields: vec![],
-                hints: Default::default(),
+                hints: sesa_core::secret::PlacementHints::default(),
             }),
             attachment_size: None,
             auto_grant: None,

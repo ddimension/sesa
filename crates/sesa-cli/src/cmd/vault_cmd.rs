@@ -15,6 +15,7 @@ use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 /// of an item waits for the approval, the Vault default (60 s) would cut it short.
 pub const CLIENT_TIMEOUT_SECS: &str = "300";
 
+/// `sesa vault`.
 pub async fn run(ctx: &Ctx, cmd: VaultCmd) -> Res<u8> {
     match cmd {
         VaultCmd::Token { ttl, token } => token_cmd(ctx, ttl, &token).await,
@@ -37,6 +38,7 @@ pub fn endpoint(ctx: &Ctx) -> Res<(bool, PathBuf, bool)> {
     Ok((cfg.vault_api.enabled, cfg.vault_socket(&ctx.paths.socket), false))
 }
 
+/// Error with a hint how to enable the Vault API.
 fn not_enabled(relay: bool) -> CliError {
     CliError::err("the Vault API is not enabled").hint(if relay {
         "relay host: set `vault_api = true` in [relay] (and enable [vault_api] on the desktop)"
@@ -62,6 +64,7 @@ pub async fn issue(
     }
 }
 
+/// `sesa vault token`.
 async fn token_cmd(ctx: &Ctx, ttl: Option<String>, t: &TokenArg) -> Res<u8> {
     let ttl = ttl.map(|s| sesa_core::duration::parse_secs(&s)).transpose()?;
     let (token, ttl, sock) = issue(ctx, ttl, t).await?;
@@ -82,6 +85,7 @@ async fn token_cmd(ctx: &Ctx, ttl: Option<String>, t: &TokenArg) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa vault status`.
 fn status(ctx: &Ctx) -> Res<u8> {
     let (enabled, sock, relay) = endpoint(ctx)?;
     println!(
@@ -158,7 +162,9 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
     Ok(status)
 }
 
+/// Waits for the child, forwarding signals, and returns its exit code.
 #[cfg(unix)]
+#[expect(clippy::items_after_statements, reason = "`code` is only the helper of this function")]
 async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
     use std::os::unix::process::ExitStatusExt;
     use tokio::signal::unix::{SignalKind, signal};
@@ -182,6 +188,11 @@ async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
             }
         }
     }
+    #[expect(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "exit codes are masked to a byte and 128 + signal fits one"
+    )]
     fn code(s: std::process::ExitStatus) -> u8 {
         s.code()
             .map(|c| (c & 0xff) as u8)
@@ -195,6 +206,7 @@ async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
 #[cfg(windows)]
 async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
     use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    #[expect(clippy::cast_sign_loss, reason = "the exit code is masked to a byte")]
     fn code(s: std::process::ExitStatus) -> u8 {
         s.code().map_or(1, |c| {
             // never turn a failure into success
@@ -223,6 +235,7 @@ async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
     }
 }
 
+/// Revokes the vault token of the run, best effort.
 async fn revoke(ctx: &Ctx, a: &RunArgs, token: &sesa_client::proto::SecretValue) {
     let Ok(c) = ctx.agent(&a.access.token).await else {
         return;

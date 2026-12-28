@@ -5,6 +5,12 @@
 //! forward directory); nothing outside it is touched. The fake remote has a stub `pkill` first in
 //! its PATH, so the relay restart of an upgrade never signals a real process.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
 #![cfg(unix)]
 
@@ -80,6 +86,11 @@ impl Fixture {
     }
 
     /// (Re)creates the source directory with fake static binaries of `version`.
+    #[expect(
+        clippy::format_collect,
+        clippy::format_push_string,
+        reason = "test fixture; clarity over allocations"
+    )]
     fn source(&self, version: &str) {
         let d = self.p("src");
         std::fs::create_dir_all(&d).unwrap();
@@ -204,6 +215,11 @@ fn dry_run_changes_nothing() {
 }
 
 #[test]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
+#[expect(clippy::assert_is_empty, reason = "the assertion reads as intended")]
 fn add_list_status_upgrade_remove() {
     let f = Fixture::new();
     std::fs::create_dir_all(f.p("home/.ssh")).unwrap();

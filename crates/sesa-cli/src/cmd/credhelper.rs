@@ -51,6 +51,7 @@ pub fn run_argv0(kind: HelperKind, args: &[std::ffi::OsString]) -> u8 {
     rt.block_on(run(&ctx, kind, action))
 }
 
+/// Reads stdin up to `MAX_STDIN` bytes.
 fn read_stdin() -> Result<String, String> {
     let mut buf = Vec::new();
     std::io::stdin()
@@ -87,6 +88,7 @@ fn explicit_creds(ctx: &Ctx) -> Option<sesa_client::AgentCreds> {
     ctx.project_creds(&t)
 }
 
+/// Connects with explicit agent credentials if configured, else as credential helper.
 async fn connect(ctx: &Ctx, kind: HelperKind) -> Result<Client, String> {
     ctx.ensure_daemon().await;
     if let Some(creds) = explicit_creds(ctx)
@@ -105,18 +107,26 @@ fn one_line(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 
+/// Outcome of one helper request.
 enum Answer {
+    /// A stored credential.
     Found {
+        /// Account name.
         username: String,
+        /// The secret in clear, for the helper protocol.
         secret: String,
     },
+    /// No credential for the target.
     NotFound,
+    /// Store or erase finished.
     Done,
+    /// `(server, username)` pairs.
     List(Vec<(String, String)>),
     /// Failure with a one-line message.
     Failed(String),
 }
 
+/// Sends one helper request to the daemon.
 async fn ask(ctx: &Ctx, kind: HelperKind, p: HelperParams) -> Answer {
     let c = match connect(ctx, kind).await {
         Ok(c) => c,
@@ -147,7 +157,8 @@ async fn ask(ctx: &Ctx, kind: HelperKind, p: HelperParams) -> Answer {
     }
 }
 
-fn params(kind: HelperKind, op: HelperOp, target: String) -> HelperParams {
+/// Helper request with only kind, operation and target set.
+const fn params(kind: HelperKind, op: HelperOp, target: String) -> HelperParams {
     HelperParams {
         helper: kind,
         op,
@@ -184,6 +195,7 @@ fn docker_fail(msg: &str) -> u8 {
     1
 }
 
+/// Handles one docker credential helper action; returns the exit code.
 async fn docker(ctx: &Ctx, op: HelperOp) -> u8 {
     let kind = HelperKind::Docker;
     let input = match read_stdin() {
@@ -252,6 +264,7 @@ async fn docker(ctx: &Ctx, op: HelperOp) -> u8 {
     }
 }
 
+/// Handles one git credential helper action; returns the exit code.
 async fn git(ctx: &Ctx, op: HelperOp) -> u8 {
     let kind = HelperKind::Git;
     if op == HelperOp::List {

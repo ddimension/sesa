@@ -1,6 +1,7 @@
 //! `sesa approve`: interactive approver loop on the terminal.
 
 use std::collections::{HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
@@ -26,15 +27,23 @@ use crate::picker::{choose_fields, choose_item, item_reference, name_targets, se
 
 /// Keys are ignored for this long after a request is shown (protects against type-ahead).
 pub const DEBOUNCE: Duration = Duration::from_secs(1);
+/// Audit context sent when the approver confirmed an item with master password re-prompt.
 const REPROMPT_NOTE: &str = "reprompt-confirmed";
+/// Grant durations offered by the menu.
 const DURATIONS: [&str; 8] = ["once", "15m", "1h", "8h", "1d", "7d", "30d", "unlimited"];
 
+/// The decision being edited for one request.
 #[derive(Clone)]
 pub struct State {
+    /// Validity of the grant.
     pub duration: GrantDuration,
+    /// Agent lease renewal interval in seconds.
     pub renew: u64,
+    /// Field mapping, if the request has one.
     pub mapping: Option<Mapping>,
+    /// What the agent may see of the output.
     pub output: OutputMode,
+    /// Glob that binds the grant to matching commands.
     pub command_pattern: Option<String>,
     /// Extend this existing grant instead of creating a new one.
     pub extend: Option<GrantId>,
@@ -233,41 +242,46 @@ pub fn next_container_choice(
 
 /// Container block of a request: runtime, name, image, compose, devcontainer, path translation
 /// and the binding that new grants get.
+#[expect(clippy::many_single_char_names, reason = "short-lived local names")]
 fn render_container(o: &mut String, c: &sesa_core::model::CallerContext, st: &State, offer: bool) {
     let Some(k) = &c.container else { return };
     if k.reported {
-        o.push_str(&format!(
-            "Container: {} (cgroup of the caller, reported by relay, unverified)\n",
+        let _ = writeln!(
+            o,
+            "Container: {} (cgroup of the caller, reported by relay, unverified)",
             clean(&k.id)
-        ));
+        );
         return;
     }
-    o.push_str(&format!(
-        "Container: {} ({}){}\n",
+    let _ = writeln!(
+        o,
+        "Container: {} ({}){}",
         clean(&k.id),
         k.runtime,
-        k.name.as_deref().map(|n| format!(" name {}", clean(n))).unwrap_or_default()
-    ));
+        k.name.as_deref().map_or_default(|n| format!(" name {}", clean(n)))
+    );
     if k.inspected {
         if let Some(i) = &k.image {
-            o.push_str(&format!(
-                "  image:   {}{}\n",
+            let _ = writeln!(
+                o,
+                "  image:   {}{}",
                 clean(i),
-                k.image_id
-                    .as_deref()
-                    .map(|d| format!("  ({})", clean(&d.chars().take(19).collect::<String>())))
-                    .unwrap_or_default()
-            ));
+                k.image_id.as_deref().map_or_default(|d| format!(
+                    "  ({})",
+                    clean(&d.chars().take(19).collect::<String>())
+                ))
+            );
         }
         if let Some(s) = &k.compose_service {
-            o.push_str(&format!(
-                "  compose: project {} service {}\n",
+            let _ = writeln!(
+                o,
+                "  compose: project {} service {}",
                 clean(k.compose_project.as_deref().unwrap_or("?")),
                 clean(s)
-            ));
+            );
         }
         if let Some(d) = &k.devcontainer_folder {
-            o.push_str(&format!("  devcontainer: {}\n", clean(d)));
+            let _ = writeln!(o, "  devcontainer: {}", clean(d));
         }
     } else {
         o.push_str(
@@ -275,50 +289,59 @@ fn render_container(o: &mut String, c: &sesa_core::model::CallerContext, st: &St
         );
     }
     match (&k.cwd_inside, &c.cwd) {
-        (Some(i), Some(h)) if i != h => o.push_str(&format!(
-            "  dir:     {} -> {} (container path -> host path)\n",
-            clean(&i.display().to_string()),
-            clean(&h.display().to_string())
-        )),
-        (Some(i), None) => o.push_str(&format!(
-            "  dir:     {} (container-internal: no bind mount maps it to the host, so no directory binding matches)\n",
-            clean(&i.display().to_string())
-        )),
+        (Some(i), Some(h)) if i != h => {
+            let _ = writeln!(
+                o,
+                "  dir:     {} -> {} (container path -> host path)",
+                clean(&i.display().to_string()),
+                clean(&h.display().to_string())
+            );
+        }
+        (Some(i), None) => {
+            let _ = writeln!(
+                o,
+                "  dir:     {} (container-internal: no bind mount maps it to the host, so no directory binding matches)",
+                clean(&i.display().to_string())
+            );
+        }
         _ => {}
     }
     if offer && !container_options(c).is_empty() {
-        o.push_str(&format!(
+        let _ = write!(
+            o,
             "Bind to:  {}   ([i] change)\n          new grants work only from a matching container\n",
             st.container
                 .as_ref()
                 .map_or_else(|| "(no container binding)".to_owned(), |b| clean(&b.to_line()))
-        ));
+        );
     }
 }
 
 /// Claims of a workload's OIDC token as a table, and the constraints of its grant.
 fn render_oidc(o: &mut String, c: &sesa_core::model::CallerContext, st: &State, grant: bool) {
     let Some(w) = &c.oidc else { return };
-    o.push_str(&format!(
-        "Workload: {} (issuer {}, validated OIDC token, expires {})\n",
+    let _ = writeln!(
+        o,
+        "Workload: {} (issuer {}, validated OIDC token, expires {})",
         clean(&w.agent_name()),
         clean(&w.issuer),
         ts(w.exp)
-    ));
+    );
     let rows = w.display_rows();
     let width = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
     for (k, v) in &rows {
-        o.push_str(&format!("  {:width$}  {}\n", clean(k), clean(v)));
+        let _ = writeln!(o, "  {:width$}  {}", clean(k), clean(v));
     }
     if grant {
-        o.push_str(&format!(
+        let _ = write!(
+            o,
             "Claims:   {}   ([k] edit)\n          the grant works only for tokens whose claims match all of these\n",
             if st.claims.is_empty() {
                 "(no constraint: any token of this identity)".to_owned()
             } else {
                 clean(&sesa_core::oidc::constraints_text(&st.claims))
             }
-        ));
+        );
     }
 }
 
@@ -327,17 +350,19 @@ fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
     let mut o = String::new();
     if i.helper == sesa_client::proto::HelperKind::Vault {
         let mut o = String::new();
-        o.push_str(&format!(
-            "Vault API: read {} (values go to the requesting tool, e.g. terraform)\n",
+        let _ = writeln!(
+            o,
+            "Vault API: read {} (values go to the requesting tool, e.g. terraform)",
             clean(&i.target)
-        ));
+        );
         if !i.process_chain.is_empty() {
-            o.push_str(&format!(
-                "Process:  {}\n",
+            let _ = writeln!(
+                o,
+                "Process:  {}",
                 i.process_chain.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" < ")
-            ));
+            );
         }
-        o.push_str(&format!("Command:  {}\n", clean(&i.command)));
+        let _ = writeln!(o, "Command:  {}", clean(&i.command));
         o.push_str("The value goes to the tool process through the Vault API, never to an agent or model.\n");
         return o;
     }
@@ -350,18 +375,19 @@ fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
                 "{}://{}{}",
                 clean(i.protocol.as_deref().unwrap_or("https")),
                 clean(&i.target),
-                i.path.as_deref().map(|p| format!("/{}", clean(p))).unwrap_or_default()
+                i.path.as_deref().map_or_default(|p| format!("/{}", clean(p)))
             ),
         ),
     };
-    o.push_str(&format!("Helper:   {what} for {target}\n"));
+    let _ = writeln!(o, "Helper:   {what} for {target}");
     if !i.process_chain.is_empty() {
-        o.push_str(&format!(
-            "Process:  {}\n",
+        let _ = writeln!(
+            o,
+            "Process:  {}",
             i.process_chain.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" < ")
-        ));
+        );
     }
-    o.push_str(&format!("Command:  {}\n", clean(&i.command)));
+    let _ = writeln!(o, "Command:  {}", clean(&i.command));
     o.push_str("The value goes to the docker/git process only, never to an agent.\n");
     o
 }
@@ -369,12 +395,13 @@ fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
 /// Lines describing an ssh signature request (metadata only).
 fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
     let mut o = String::new();
-    o.push_str(&format!(
-        "SSH key:  {}  {}  {}\n",
+    let _ = writeln!(
+        o,
+        "SSH key:  {}  {}  {}",
         clean(&i.key_name),
         clean(&i.key_type),
         clean(&i.fingerprint)
-    ));
+    );
     let host = match (&i.host, &i.host_key) {
         (Some(h), Some(k)) if i.host_reported => {
             format!("{}  (reported by relay, unverified; host key {})", clean(h), clean(k))
@@ -383,12 +410,13 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
         (None, Some(k)) => format!("unknown name  (host key {})", clean(k)),
         _ => "unknown (no session-bind: not an ssh login)".to_owned(),
     };
-    o.push_str(&format!("Host:     {host}\n"));
+    let _ = writeln!(o, "Host:     {host}");
     if let Some(r) = &i.remote {
-        o.push_str(&format!(
-            "Remote:   requested on {} through a relay (process chain and host name are reported by the relay)\n",
+        let _ = writeln!(
+            o,
+            "Remote:   requested on {} through a relay (process chain and host name are reported by the relay)",
             clean(r)
-        ));
+        );
     }
     if let Some(via) = &i.forwarded_via {
         let who = if i.forwarded_via_verified {
@@ -404,13 +432,11 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
         } else {
             "without an onward host key this signature can only be approved once".to_owned()
         };
-        o.push_str(&format!(
-            "Forwarded: YES - via {who}{}: sesa's agent was forwarded there by an ssh_exec with forward_agent; the approval of that command did not cover this signature, and {remember}\n",
-            i.forwarded_route
-                .as_deref()
-                .map(|r| format!(" (route {})", clean(r)))
-                .unwrap_or_default(),
-        ));
+        let _ = writeln!(
+            o,
+            "Forwarded: YES - via {who}{}: sesa's agent was forwarded there by an ssh_exec with forward_agent; the approval of that command did not cover this signature, and {remember}",
+            i.forwarded_route.as_deref().map_or_default(|r| format!(" (route {})", clean(r))),
+        );
     } else if i.forwarded == Some(true) {
         o.push_str("Forwarded: YES - the agent connection is forwarded (ssh -A)\n");
     }
@@ -419,25 +445,28 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
         ("sshsig", _, Some(n)) => format!("signature, namespace \"{}\"", clean(n)),
         _ => "unknown data".to_owned(),
     };
-    o.push_str(&format!("Signs:    {what}\n"));
+    let _ = writeln!(o, "Signs:    {what}");
     if !i.process_chain.is_empty() {
-        o.push_str(&format!(
-            "Process:  {}\n",
+        let _ = writeln!(
+            o,
+            "Process:  {}",
             i.process_chain.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" < ")
-        ));
+        );
     }
     if i.host_reported
         && let Some(k) = &i.host_key
     {
-        o.push_str(&format!(
-            "Host name is reported by the relay (unverified): a remembered grant without --command-pattern is bound to the host key (\"ssh-sign * {}\"). A name pattern is trusted only if you set it yourself.\n",
+        let _ = writeln!(
+            o,
+            "Host name is reported by the relay (unverified): a remembered grant without --command-pattern is bound to the host key (\"ssh-sign * {}\"). A name pattern is trusted only if you set it yourself.",
             clean(k)
-        ));
+        );
     }
-    o.push_str(&format!(
-        "Host pattern for a remembered grant matches \"{}\" (e.g. \"ssh-sign *.example.org *\").\n",
+    let _ = writeln!(
+        o,
+        "Host pattern for a remembered grant matches \"{}\" (e.g. \"ssh-sign *.example.org *\").",
         clean(&i.command)
-    ));
+    );
     o
 }
 
@@ -450,44 +479,47 @@ pub fn clean(s: &str) -> String {
 /// not verified by the daemon.
 fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
     let host = c.host.as_deref().unwrap_or("unknown");
-    o.push_str(&format!("Host:     REMOTE: {}\n", clean(host)));
+    let _ = writeln!(o, "Host:     REMOTE: {}", clean(host));
     if let Some(r) = &c.relay {
-        o.push_str(&format!("Via:      relay user {} (paired relay)\n", clean(&r.relay_user)));
+        let _ = writeln!(o, "Via:      relay user {} (paired relay)", clean(&r.relay_user));
     }
     if let Some(r) = &c.relay {
-        o.push_str(&format!("Trust:    {}\n", crate::fmt::relay_trust_label(r.trust)));
+        let _ = writeln!(o, "Trust:    {}", crate::fmt::relay_trust_label(r.trust));
         if r.trust_override {
             // replaces the closing newline of the line above
             o.pop();
             o.push_str(" (agent override)\n");
         }
         if r.is_shared() {
-            o.push_str(&format!(
+            let _ = write!(
+                o,
                 "WARNING:  shared remote account: other users of {}@{} can use this connection.\n          Only `once` or up to {} is offered; the grant is bound to this host.\n",
                 clean(&r.relay_user),
                 clean(host),
                 crate::fmt::secs_label(r.shared_max_secs.unwrap_or(0)),
-            ));
+            );
         }
         if let Some(route) = &r.route {
-            o.push_str(&format!(
-                "Route:    desktop {}, forward {}, mapped by {}, sshd session pid {}, client {} (reported by relay, unverified)\n",
+            let _ = writeln!(
+                o,
+                "Route:    desktop {}, forward {}, mapped by {}, sshd session pid {}, client {} (reported by relay, unverified)",
                 clean(route.desktop_id.as_deref().unwrap_or("?")),
                 clean(route.forward.as_deref().unwrap_or("?")),
                 clean(route.mapping.as_deref().unwrap_or("?")),
                 route.sshd_pid.map_or_else(|| "none".to_owned(), |p| p.to_string()),
                 clean(route.client_addr.as_deref().unwrap_or("unknown")),
-            ));
+            );
             if let Some(c) = &route.container {
-                o.push_str(&format!(
-                    "Container: {} (cgroup of the caller, reported by relay, unverified){}\n",
+                let _ = writeln!(
+                    o,
+                    "Container: {} (cgroup of the caller, reported by relay, unverified){}",
                     clean(c),
                     if route.listener.as_deref() == Some("jobs") {
                         "; came in on the jobs socket"
                     } else {
                         ""
                     }
-                ));
+                );
             }
         }
     }
@@ -497,38 +529,47 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
         .clone()
         .or_else(|| c.anchor_exe.as_ref().map(|e| e.display().to_string()))
         .unwrap_or_else(|| "unknown".into());
-    o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
-    o.push_str(&format!(
-        "Process:  {} (pid {}, uid {})\n",
+    let _ = writeln!(o, "Anchor:   {}", clean(&anchor));
+    let _ = writeln!(
+        o,
+        "Process:  {} (pid {}, uid {})",
         clean(&c.exe.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string())),
         c.pid,
         c.uid
-    ));
-    o.push_str(&format!(
-        "Dir:      {}\n",
+    );
+    let _ = writeln!(
+        o,
+        "Dir:      {}",
         clean(&c.cwd.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string()))
-    ));
+    );
     if let Some(r) = &c.relay {
         if let Some(p) = &r.project {
-            o.push_str(&format!("Project:  {}\n", clean(&p.display().to_string())));
+            let _ = writeln!(o, "Project:  {}", clean(&p.display().to_string()));
         }
         for (i, p) in r.chain.iter().enumerate().skip(1).take(6) {
-            o.push_str(&format!(
-                "  parent {}: {} (pid {})\n",
+            let _ = writeln!(
+                o,
+                "  parent {}: {} (pid {})",
                 i,
                 clean(p.exe.as_deref().unwrap_or("?")),
                 p.pid
-            ));
+            );
         }
     }
     o.push_str("New grants and the agent are bound to this host by default.\n");
 }
 
+/// The full text of one approval request; request-supplied strings are sanitized.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>) -> String {
     let mut o = String::new();
-    o.push_str(&format!("\n=== Approval request {} (expires {}) ===\n", p.id, ts(p.expires_at)));
-    o.push_str(&format!(
-        "Agent:    {} ({})\n",
+    let _ = write!(o, "\n=== Approval request {} (expires {}) ===\n", p.id, ts(p.expires_at));
+    let _ = writeln!(
+        o,
+        "Agent:    {} ({})",
         clean(&p.agent_name),
         match &p.kind {
             PendingKind::Access { agent_id, .. }
@@ -538,7 +579,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             | PendingKind::Send { agent_id, .. } => agent_id.to_string(),
             PendingKind::Pairing { .. } => "new, not yet paired".into(),
         }
-    ));
+    );
     let c = &p.caller;
     if c.remote {
         render_remote_caller(&mut o, c);
@@ -546,13 +587,14 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             && c.relay.is_some()
             && !matches!(&p.kind, PendingKind::Pairing { relay: Some(_), .. })
         {
-            o.push_str(&format!(
-                "Remote agent trust: {}  ([u] changes: personal = single-user account, every user of that remote account who can read the agent's token can use its grants)\n",
+            let _ = writeln!(
+                o,
+                "Remote agent trust: {}  ([u] changes: personal = single-user account, every user of that remote account who can read the agent's token can use its grants)",
                 st.remote_trust.map_or_else(
                     || "unchanged".to_owned(),
                     |t| format!("set {t} with this decision")
                 )
-            ));
+            );
         }
     } else {
         let anchor = c
@@ -560,18 +602,20 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             .clone()
             .or_else(|| c.anchor_exe.as_ref().map(|e| e.display().to_string()))
             .unwrap_or_else(|| "unknown".into());
-        o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
-        o.push_str(&format!(
-            "Caller:   {} (pid {}, uid {})\n",
+        let _ = writeln!(o, "Anchor:   {}", clean(&anchor));
+        let _ = writeln!(
+            o,
+            "Caller:   {} (pid {}, uid {})",
             clean(&c.exe.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string())),
             c.pid,
             c.uid
-        ));
-        o.push_str(&format!(
-            "Dir:      {}\n",
+        );
+        let _ = writeln!(
+            o,
+            "Dir:      {}",
             clean(&c.cwd.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string()))
-        ));
-        o.push_str(&format!("Host:     {}\n", clean(c.host.as_deref().unwrap_or("unknown"))));
+        );
+        let _ = writeln!(o, "Host:     {}", clean(c.host.as_deref().unwrap_or("unknown")));
         render_container(&mut o, c, st, true);
     }
     render_oidc(&mut o, c, st, !matches!(p.kind, PendingKind::Pairing { .. }));
@@ -587,44 +631,49 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             workload,
         } => {
             if let Some(w) = workload {
-                o.push_str(&format!(
-                    "WORKLOAD PAIRING: a CI job proved the identity {} of the issuer {} with an OIDC token. No secret is stored for it; every request needs a fresh token. You approve grants for it afterwards (bound to claims).\n",
+                let _ = writeln!(
+                    o,
+                    "WORKLOAD PAIRING: a CI job proved the identity {} of the issuer {} with an OIDC token. No secret is stored for it; every request needs a fresh token. You approve grants for it afterwards (bound to claims).",
                     clean(&w.identity),
                     clean(&w.issuer)
-                ));
+                );
             }
             if let Some(r) = relay {
-                o.push_str(&format!(
+                let _ = write!(
+                    o,
                     "RELAY PAIRING: host {} user {} machine {} (self-reported)\nKey fingerprint: {} (compare with `sesa relay status` on that host)\nA relay forwards agent requests from that host to this daemon; it is never an approver.\n",
                     clean(&r.host),
                     clean(&r.user),
                     clean(&r.machine_id),
                     clean(fingerprint.as_deref().unwrap_or("unknown"))
-                ));
-                o.push_str(&format!(
+                );
+                let _ = write!(
+                    o,
                     "Trust level: {}  ([t] switches)\n  shared   = other users of that remote account can use this connection: requests through it get only `once` or short grants bound to that host (default)\n  personal = only you use that remote account: grants work as for a local agent\n",
                     st.relay_trust
-                ));
+                );
             }
             if let Some(pr) = project {
-                o.push_str(&format!(
-                    "Pairing request: {} ({}) for project {}\n",
+                let _ = writeln!(
+                    o,
+                    "Pairing request: {} ({}) for project {}",
                     clean(&p.agent_name),
                     clean(agent_type.as_deref().unwrap_or("agent")),
                     clean(&pr.display().to_string())
-                ));
+                );
             }
-            o.push_str(&format!(
-                "Request:  pair a new agent, code {code} (must match the agent's output)\n"
-            ));
-            o.push_str(&format!("Renew interval: {}\n", format_secs(st.renew)));
+            let _ = writeln!(
+                o,
+                "Request:  pair a new agent, code {code} (must match the agent's output)"
+            );
+            let _ = writeln!(o, "Renew interval: {}", format_secs(st.renew));
             if !proposed_scope.is_empty() || !proposed_unresolved.is_empty() {
                 o.push_str("Proposed search scope (applied when approved; edit later with `sesa agents scope`, or approve headless with --scope / --no-scope):\n");
                 for e in proposed_scope {
-                    o.push_str(&format!("  {}\n", clean(&e.display)));
+                    let _ = writeln!(o, "  {}", clean(&e.display));
                 }
                 for u in proposed_unresolved {
-                    o.push_str(&format!("  {} (could not be resolved, ignored)\n", clean(u)));
+                    let _ = writeln!(o, "  {} (could not be resolved, ignored)", clean(u));
                 }
             }
             o.push_str(if relay.is_some() {
@@ -644,32 +693,31 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             } else {
                 o.push_str("Request:  run a command OUTSIDE the agent's sandbox and store its output as new secrets (no secret is injected)\n");
             }
-            o.push_str(&format!("Command:  {}\n", clean(command)));
+            let _ = writeln!(o, "Command:  {}", clean(command));
             o.push_str(&su_line(command));
             if let Some(c) = context {
-                o.push_str(&format!("Context:  {}\n", clean(c)));
+                let _ = writeln!(o, "Context:  {}", clean(c));
             }
-            o.push_str(&format!(
-                "Run in:   {}\n",
+            let _ = writeln!(
+                o,
+                "Run in:   {}",
                 clean(&cwd.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string()))
-            ));
-            o.push_str(&format!(
-                "Captures: {} ({})\n",
-                captures.len(),
-                clean(&captures.join(", "))
-            ));
-            o.push_str(&format!("Reason:   {}\n", clean(reason)));
-            o.push_str(&format!(
-                "Duration: {}   Renew interval: {}\n",
+            );
+            let _ = writeln!(o, "Captures: {} ({})", captures.len(), clean(&captures.join(", ")));
+            let _ = writeln!(o, "Reason:   {}", clean(reason));
+            let _ = writeln!(
+                o,
+                "Duration: {}   Renew interval: {}",
                 st.duration,
                 format_secs(st.renew)
-            ));
-            o.push_str(&format!(
-                "Command pattern: {}\n",
+            );
+            let _ = writeln!(
+                o,
+                "Command pattern: {}",
                 st.command_pattern
                     .as_deref()
                     .map_or_else(|| "(this exact command)".to_owned(), clean)
-            ));
+            );
             o.push_str("Once approves only this run; any longer duration remembers the command pattern (an `exec` grant: never grants secret access).\n");
             o.push_str("\n[a] approve   [d] deny (default)   [t] duration (once = this run only)   [c] command pattern   [r] renew interval   [q] quit\n");
         }
@@ -698,13 +746,13 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     "WARNING:  outside the agent's search scope - approve only if you expect this\n",
                 );
             }
-            let acct = item.map(|i| format!("  [account {}]", i.account)).unwrap_or_default();
+            let acct = item.map_or_default(|i| format!("  [account {}]", i.account));
             let rep = if item.is_some_and(|i| i.item.reprompt) {
                 "  (master password re-prompt item)"
             } else {
                 ""
             };
-            o.push_str(&format!("Item:     {}{acct}{rep}\n", clean(&name)));
+            let _ = writeln!(o, "Item:     {}{acct}{rep}", clean(&name));
             if let Some(i) = ssh {
                 o.push_str(&ssh_lines(i));
             }
@@ -712,15 +760,17 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 o.push_str(&helper_lines(i));
             }
             let m = st.mapping.as_ref().unwrap_or(mapping);
-            o.push_str(&format!(
-                "Mapping:  {}{}\n",
+            let _ = writeln!(
+                o,
+                "Mapping:  {}{}",
                 mapping_names(m),
                 if st.mapping.is_some() { "   (edited)" } else { "" }
-            ));
+            );
             if let Some(v) = verify {
                 o.push_str("Mode:     compare only - the value is not revealed\n");
-                o.push_str(&format!(
-                    "Compare:  field {} with a candidate from {}\n",
+                let _ = writeln!(
+                    o,
+                    "Compare:  field {} with a candidate from {}",
                     clean(&v.field),
                     match &v.source {
                         sesa_client::proto::VerifySource::File { path } =>
@@ -731,7 +781,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         sesa_client::proto::VerifySource::Literal =>
                             "a value supplied by the agent (it went through the model)".to_owned(),
                     }
-                ));
+                );
                 if v.many_compares {
                     o.push_str("WARNING:  many compares within the hour - repeated compares can be used to guess a value\n");
                 }
@@ -742,30 +792,32 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             } else {
                 o.push_str("Mode:     exec (values go into a child process)\n");
             }
-            o.push_str(&format!("Reason:   {}\n", clean(reason)));
+            let _ = writeln!(o, "Reason:   {}", clean(reason));
             match command {
                 Some(c) => {
-                    o.push_str(&format!("Command:  {}\n", clean(c)));
+                    let _ = writeln!(o, "Command:  {}", clean(c));
                     o.push_str(&su_line(c));
                 }
                 None => o.push_str("Command:  (not given)\n"),
             }
             if let Some(c) = context {
-                o.push_str(&format!("Context:  {}\n", clean(c)));
+                let _ = writeln!(o, "Context:  {}", clean(c));
             }
             if let Some(why_not) = exact_problem(p) {
-                o.push_str(&format!(
-                    "Note:     this command {why_not}: it is approved once by default; give a pattern with [c] to remember it\n"
-                ));
+                let _ = writeln!(
+                    o,
+                    "Note:     this command {why_not}: it is approved once by default; give a pattern with [c] to remember it"
+                );
             }
             o.push_str(&renders_line(renders));
-            o.push_str(&format!("Why:      {}\n", why_text(*why)));
+            let _ = writeln!(o, "Why:      {}", why_text(*why));
             if let Some(g) = grant {
-                o.push_str(&format!("Handle:   the agent used grant {g}\n"));
+                let _ = writeln!(o, "Handle:   the agent used grant {g}");
             }
             if let Some(ci) = confirm_use {
-                o.push_str(&format!(
-                    "Confirm:  use grant {} now? ({})\n",
+                let _ = writeln!(
+                    o,
+                    "Confirm:  use grant {} now? ({})",
                     ci.grant_id,
                     match ci.reason {
                         sesa_core::item_policy::ConfirmReason::ItemPolicy =>
@@ -773,7 +825,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         sesa_core::item_policy::ConfirmReason::GrantFlag =>
                             "the grant asks for a confirmation of every use",
                     }
-                ));
+                );
             }
             if *why != ApprovalReason::LeaseExpired
                 && *why != ApprovalReason::ConfirmUse
@@ -781,26 +833,28 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             {
                 o.push_str("Existing grants of this agent on the item (an approval creates a new grant unless you extend one):\n");
                 for g in existing_grants {
-                    o.push_str(&format!("  - {}\n", describe_grant(g)));
+                    let _ = writeln!(o, "  - {}", describe_grant(g));
                 }
                 match st.extend {
                     Some(id) => {
-                        o.push_str(&format!("Will:      EXTEND grant {id}\n"));
-                        o.push_str(&format!(
-                            "Duration:  REPLACES the grant's duration with: {}\n",
+                        let _ = writeln!(o, "Will:      EXTEND grant {id}");
+                        let _ = writeln!(
+                            o,
+                            "Duration:  REPLACES the grant's duration with: {}",
                             st.duration
-                        ));
+                        );
                         if let Some(old) = existing_grants.iter().find(|g| g.grant_id == id)
                             && old.command_pattern != st.command_pattern
                         {
                             let show = |x: &Option<String>| {
                                 x.as_deref().map_or_else(|| "any command".to_owned(), clean)
                             };
-                            o.push_str(&format!(
-                                "Pattern:   REPLACES the grant's pattern: {} -> {}\n",
+                            let _ = writeln!(
+                                o,
+                                "Pattern:   REPLACES the grant's pattern: {} -> {}",
                                 show(&old.command_pattern),
                                 show(&st.command_pattern)
-                            ));
+                            );
                         }
                     }
                     None => o.push_str("Will:      create a NEW grant\n"),
@@ -809,18 +863,20 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             if *why == ApprovalReason::ConfirmUse {
                 o.push_str("\n[a] allow once   [d] deny (default)   [q] quit\n");
             } else if *why == ApprovalReason::LeaseExpired {
-                o.push_str(&format!("Renew interval: {}\n", format_secs(st.renew)));
+                let _ = writeln!(o, "Renew interval: {}", format_secs(st.renew));
                 o.push_str(
                     "\n[a] renew lease   [d] deny (default)   [r] renew interval   [q] quit\n",
                 );
             } else {
-                o.push_str(&format!(
-                    "Duration: {}   Renew interval: {}\n",
+                let _ = writeln!(
+                    o,
+                    "Duration: {}   Renew interval: {}",
                     st.duration,
                     format_secs(st.renew)
-                ));
-                o.push_str(&format!(
-                    "Output:   {}   Command pattern: {}\n",
+                );
+                let _ = writeln!(
+                    o,
+                    "Output:   {}   Command pattern: {}",
                     st.output,
                     st.command_pattern.as_deref().map_or_else(
                         || {
@@ -832,7 +888,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         },
                         clean
                     )
-                ));
+                );
                 let extend_key =
                     if existing_grants.is_empty() { "" } else { "   [x] extend a grant" };
                 let approve_label = match st
@@ -845,7 +901,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     Some(_) => format!("approve (extend grant, {})", st.duration),
                     None => "approve".to_owned(),
                 };
-                o.push_str(&format!("\n[a] {approve_label}   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern{extend_key}   [r] renew interval   [q] quit\n"));
+                let _ = write!(
+                    o,
+                    "\n[a] {approve_label}   [d] deny (default)   [e] edit mapping   [t] duration   [o] output mode   [c] command pattern{extend_key}   [r] renew interval   [q] quit\n"
+                );
             }
         }
         PendingKind::PickItem {
@@ -869,27 +928,32 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             o.push_str(&renders_line(renders));
             if let Some(c) = context {
-                o.push_str(&format!("sesa:     {}\n", clean(c)));
+                let _ = writeln!(o, "sesa:     {}", clean(c));
             }
             if let Some(n) = not_found {
                 if *stale_id {
-                    o.push_str(&format!(
-                        "NOT FOUND: the remembered id {} is no longer valid; pick the replacement\n",
+                    let _ = writeln!(
+                        o,
+                        "NOT FOUND: the remembered id {} is no longer valid; pick the replacement",
                         clean(n)
-                    ));
+                    );
                 } else {
-                    o.push_str(&format!(
-                        "NOT FOUND: the agent asked for \"{}\"; pick the item it means\n",
+                    let _ = writeln!(
+                        o,
+                        "NOT FOUND: the agent asked for \"{}\"; pick the item it means",
                         clean(n)
-                    ));
+                    );
                 }
             }
             match uri {
-                Some(u) => o.push_str(&format!(
-                    "Request:  URI {}: {} matching items; you pick one of them\n",
-                    clean(u),
-                    candidates.len()
-                )),
+                Some(u) => {
+                    let _ = writeln!(
+                        o,
+                        "Request:  URI {}: {} matching items; you pick one of them",
+                        clean(u),
+                        candidates.len()
+                    );
+                }
                 None if not_found.is_some() => {
                     o.push_str("Request:  the item was not found; you pick it\n");
                 }
@@ -897,8 +961,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     "Request:  item-less: the agent does not know the item; you pick it\n",
                 ),
             }
-            o.push_str(&format!(
-                "Targets:  {}\n",
+            let _ = writeln!(
+                o,
+                "Targets:  {}",
                 targets
                     .iter()
                     .map(|t| match &t.selector {
@@ -907,19 +972,19 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
-            ));
+            );
             if let Some(h) = hint {
-                o.push_str(&format!("Hint:     {}\n", clean(h)));
+                let _ = writeln!(o, "Hint:     {}", clean(h));
             }
             if *mode == AccessMode::Reveal {
                 o.push_str("Mode:     REVEAL - the agent receives the plain values!\n");
             } else {
                 o.push_str("Mode:     exec (values go into a child process)\n");
             }
-            o.push_str(&format!("Reason:   {}\n", clean(reason)));
+            let _ = writeln!(o, "Reason:   {}", clean(reason));
             match command {
                 Some(c) => {
-                    o.push_str(&format!("Command:  {}\n", clean(c)));
+                    let _ = writeln!(o, "Command:  {}", clean(c));
                     o.push_str(&su_line(c));
                 }
                 None => o.push_str("Command:  (not given)\n"),
@@ -946,14 +1011,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             context,
             ..
         } => {
-            o.push_str(&format!(
-                "Request:  {} parts in one request (one decision for all)\n",
+            let _ = writeln!(
+                o,
+                "Request:  {} parts in one request (one decision for all)",
                 parts.len() + usize::from(!pick_targets.is_empty())
-            ));
+            );
             for (i, part) in parts.iter().enumerate() {
                 let name = part.item_display.clone().unwrap_or_else(|| part.item.to_string());
-                o.push_str(&format!(
-                    "  {}. {} [{}]  {}\n",
+                let _ = writeln!(
+                    o,
+                    "  {}. {} [{}]  {}",
                     i + 1,
                     clean(&name),
                     mapping_names(&part.mapping),
@@ -961,11 +1028,12 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         None => "already covered by an existing grant".to_owned(),
                         Some(w) => format!("needs approval: {}", why_text(w)),
                     }
-                ));
+                );
             }
             if !pick_targets.is_empty() {
-                o.push_str(&format!(
-                    "  {}. item-less targets: {}\n",
+                let _ = writeln!(
+                    o,
+                    "  {}. item-less targets: {}",
                     parts.len() + 1,
                     pick_targets
                         .iter()
@@ -975,9 +1043,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
-                ));
+                );
                 if let Some(h) = hint {
-                    o.push_str(&format!("     Hint: {}\n", clean(h)));
+                    let _ = writeln!(o, "     Hint: {}", clean(h));
                 }
             }
             if *mode == AccessMode::Reveal {
@@ -985,16 +1053,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             } else {
                 o.push_str("Mode:     exec (values go into a child process)\n");
             }
-            o.push_str(&format!("Reason:   {}\n", clean(reason)));
+            let _ = writeln!(o, "Reason:   {}", clean(reason));
             match command {
                 Some(c) => {
-                    o.push_str(&format!("Command:  {}\n", clean(c)));
+                    let _ = writeln!(o, "Command:  {}", clean(c));
                     o.push_str(&su_line(c));
                 }
                 None => o.push_str("Command:  (not given)\n"),
             }
             if let Some(c) = context {
-                o.push_str(&format!("Context:  {}\n", clean(c)));
+                let _ = writeln!(o, "Context:  {}", clean(c));
             }
             o.push_str(&renders_line(renders));
             if !pick_targets.is_empty() {
@@ -1002,7 +1070,10 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             o.push_str(&settings_lines(st));
             let pick_key = if pick_targets.is_empty() { "" } else { "   [p] pick item and fields" };
-            o.push_str(&format!("\n[a] approve all   [d] deny (default){pick_key}   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n"));
+            let _ = write!(
+                o,
+                "\n[a] approve all   [d] deny (default){pick_key}   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n"
+            );
         }
     }
     // Advisory review (summary, fit, findings, deep review) goes right above the key line.
@@ -1047,7 +1118,7 @@ pub fn review_block(p: &PendingApproval) -> String {
         o.push_str("  deep review running...\n");
     }
     if let Some(d) = &p.deep {
-        o.push_str(&format!("Deep review ({}):\n", clean(d.model.as_deref().unwrap_or("model"))));
+        let _ = writeln!(o, "Deep review ({}):", clean(d.model.as_deref().unwrap_or("model")));
         o.push_str(&detail_lines(d, &d.findings));
     }
     o
@@ -1061,7 +1132,7 @@ fn detail_lines(
     use sesa_client::proto::ReviewFit;
     let mut o = String::new();
     if let Some(t) = &r.summary {
-        o.push_str(&format!("  Summary: {}\n", clean(t)));
+        let _ = writeln!(o, "  Summary: {}", clean(t));
     }
     if let Some(f) = r.fit {
         let name = match f {
@@ -1070,21 +1141,26 @@ fn detail_lines(
             ReviewFit::Mismatch => "MISMATCH",
         };
         match &r.fit_reason {
-            Some(t) => o.push_str(&format!("  Fit:     {name} - {}\n", clean(t))),
-            None => o.push_str(&format!("  Fit:     {name}\n")),
+            Some(t) => {
+                let _ = writeln!(o, "  Fit:     {name} - {}", clean(t));
+            }
+            None => {
+                let _ = writeln!(o, "  Fit:     {name}");
+            }
         }
     }
     for f in findings {
         o.push_str(&finding_lines(f));
     }
     if let Some(t) = &r.narrower {
-        o.push_str(&format!("  Narrower: {}\n", clean(t)));
+        let _ = writeln!(o, "  Narrower: {}", clean(t));
     }
     if r.dropped > 0 {
-        o.push_str(&format!(
-            "  ({} model finding(s) dropped: quoted text not in the request)\n",
+        let _ = writeln!(
+            o,
+            "  ({} model finding(s) dropped: quoted text not in the request)",
             r.dropped
-        ));
+        );
     }
     o
 }
@@ -1093,7 +1169,7 @@ fn detail_lines(
 fn finding_lines(f: &sesa_client::proto::ReviewFinding) -> String {
     let mut o = format!("  {}\n", finding_line(f));
     if let Some(e) = &f.evidence {
-        o.push_str(&format!("      > {}\n", clean(e)));
+        let _ = writeln!(o, "      > {}", clean(e));
     }
     o
 }
@@ -1133,23 +1209,25 @@ fn picked_lines(st: &State, targets: &[TargetHint]) -> String {
     let mut o = String::new();
     match (&st.picked, &st.mapping) {
         (Some((_, name)), Some(m)) => {
-            o.push_str(&format!("Picked:   {} -> {}\n", clean(name), mapping_names(m)))
+            let _ = writeln!(o, "Picked:   {} -> {}", clean(name), mapping_names(m));
         }
         _ => o.push_str("Picked:   (nothing yet: press [p])\n"),
     }
     for (_, name, m) in &st.more {
-        o.push_str(&format!("Picked:   {} -> {}\n", clean(name), mapping_names(m)));
+        let _ = writeln!(o, "Picked:   {} -> {}", clean(name), mapping_names(m));
     }
     let open = open_targets(st, targets);
     if st.picked.is_some() && !open.is_empty() {
-        o.push_str(&format!(
-            "Open:     {} (press [p] to pick another item for them)\n",
+        let _ = writeln!(
+            o,
+            "Open:     {} (press [p] to pick another item for them)",
             open.iter().map(|t| t.target.clone()).collect::<Vec<_>>().join(", ")
-        ));
+        );
     }
     o
 }
 
+/// Summary of the editable settings.
 fn settings_lines(st: &State) -> String {
     format!(
         "Duration: {}   Renew interval: {}\nOutput:   {}   Command pattern: {}\n",
@@ -1340,6 +1418,7 @@ fn pick_extend(existing: &[GrantHandle], current: Option<GrantId>) -> Res<Option
     Ok(if i == 0 { None } else { Some(existing[i - 1].grant_id) })
 }
 
+/// Looks up the listed item the request refers to.
 fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a ListedItem> {
     let PendingKind::Access { item, item_display, .. } = &p.kind else {
         return None;
@@ -1355,6 +1434,7 @@ fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a Lis
     })
 }
 
+/// Next key press after the debounce time, `None` if the terminal cannot be read.
 fn read_key_debounced(shown: Instant) -> Option<Key> {
     let term = Term::stderr();
     loop {
@@ -1366,19 +1446,22 @@ fn read_key_debounced(shown: Instant) -> Option<Key> {
     }
 }
 
+/// What the approver loop does after one request.
 enum Flow {
+    /// Continue with the next request.
     Next,
+    /// Leave the approver.
     Quit,
 }
 
+/// Asks for a grant duration, capped by `limit` seconds on a shared relay.
 fn pick_duration(limit: Option<u64>) -> Res<GrantDuration> {
     // A shared relay (ADR 0018) offers `once` and the durations within the limit only.
     let items: Vec<&str> = DURATIONS
         .iter()
         .copied()
         .filter(|d| match (limit, d.parse::<GrantDuration>()) {
-            (None, _) => true,
-            (Some(_), Ok(GrantDuration::Once)) => true,
+            (None, _) | (Some(_), Ok(GrantDuration::Once)) => true,
             (Some(max), Ok(GrantDuration::For(s))) => s <= max,
             _ => false,
         })
@@ -1400,6 +1483,7 @@ fn pick_duration(limit: Option<u64>) -> Res<GrantDuration> {
     Ok(items[i].parse()?)
 }
 
+/// Asks what the agent may see of the output.
 fn pick_output() -> Res<OutputMode> {
     const MODES: [(&str, OutputMode); 3] = [
         ("masked (agent sees masked output)", OutputMode::Masked),
@@ -1502,11 +1586,12 @@ fn default_command_pattern(p: &PendingApproval) -> Option<String> {
     }
 }
 
+/// Asks for the command glob the grant is bound to.
 fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Res<Option<String>> {
     // An unbound grant never serves ssh/scp strings: "any command" is not offered for them.
     let no_any = command.is_some_and(|c| sesa_core::model::is_ssh_command_string(c.trim()));
     let mut items = if no_any { vec![] } else { vec![first.to_owned()] };
-    let sugg = command.map(pattern_suggestions).unwrap_or_default();
+    let sugg = command.map_or_default(pattern_suggestions);
     items.extend(sugg.iter().cloned());
     items.push("custom glob...".to_owned());
     // The current pattern is preselected when it is one of the suggestions.
@@ -1540,6 +1625,11 @@ fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Re
     }
 }
 
+/// Shows one request and handles keys until it is decided or skipped.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     // Items outside the search scope of an agent that warns about it are flagged (listed last).
     let scope_of = match &p.kind {
@@ -1608,12 +1698,15 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             .caller
             .oidc
             .as_ref()
-            .map(|o| sesa_core::oidc::proposed_constraints(&o.claims))
-            .unwrap_or_default(),
+            .map_or_default(|o| sesa_core::oidc::proposed_constraints(&o.claims)),
         container: if p.caller.remote {
             None
         } else {
-            p.caller.container.as_ref().filter(|k| !k.reported).and_then(|k| k.suggested_binding())
+            p.caller
+                .container
+                .as_ref()
+                .filter(|k| !k.reported)
+                .and_then(sesa_core::container::ContainerInfo::suggested_binding)
         },
         edits: Edits { renew_orig: renew, ..Edits::default() },
     };
@@ -2035,6 +2128,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     }
 }
 
+/// Lets the approver change the field mapping of an access request.
 fn edit_mapping(p: &PendingApproval, item: Option<&ListedItem>, st: &mut State) -> Res<()> {
     let PendingKind::Access { mapping, item_display, ssh, .. } = &p.kind else {
         return Ok(());
@@ -2074,19 +2168,18 @@ async fn deep_review(c: &Client, p: &mut PendingApproval) -> bool {
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         match c.list_pending().await {
-            Ok(list) => match list.into_iter().find(|q| q.id == p.id) {
-                Some(q) => {
+            Ok(list) => {
+                if let Some(q) = list.into_iter().find(|q| q.id == p.id) {
                     let done = q.deep_state != ReviewState::Running;
                     *p = q;
                     if done {
                         return true;
                     }
-                }
-                None => {
+                } else {
                     println!("-> the request was decided elsewhere");
                     return false;
                 }
-            },
+            }
             Err(e) => {
                 println!("-> could not read the result: {e}");
                 return true;
@@ -2099,6 +2192,7 @@ async fn deep_review(c: &Client, p: &mut PendingApproval) -> bool {
     }
 }
 
+/// Sends a decision and prints whether it was applied.
 async fn send(c: &Client, d: DecideParams) {
     let approve = d.approve;
     match c.decide(d).await {
@@ -2107,6 +2201,7 @@ async fn send(c: &Client, d: DecideParams) {
     }
 }
 
+/// Processes queued daemon events without waiting.
 fn drain(
     rx: &mut Receiver<Event>,
     queue: &mut VecDeque<PendingApproval>,
@@ -2125,6 +2220,7 @@ fn drain(
     }
 }
 
+/// Applies one daemon event to the request queue.
 fn absorb(
     ev: Event,
     queue: &mut VecDeque<PendingApproval>,
@@ -2133,7 +2229,7 @@ fn absorb(
 ) {
     match ev {
         Event::NewApprovalRequest { pending } if seen.insert(pending.id) => {
-            queue.push_back(*pending)
+            queue.push_back(*pending);
         }
         // the local model review finished: queued requests carry its findings
         Event::ApprovalUpdated { pending } => {
@@ -2148,6 +2244,7 @@ fn absorb(
     }
 }
 
+/// Interactive approver: shows requests as they arrive until quit.
 pub async fn run(ctx: &Ctx) -> Res<u8> {
     if ctx.json || !std::io::stdin().is_terminal() || !Term::stderr().is_term() {
         return Err(CliError::err("`sesa approve` needs a terminal")
@@ -2237,10 +2334,10 @@ mod tests {
                 context: None,
             },
             findings: Vec::new(),
-            review_state: Default::default(),
+            review_state: sesa_client::proto::ReviewState::default(),
             review: None,
             deep_available: false,
-            deep_state: Default::default(),
+            deep_state: sesa_client::proto::ReviewState::default(),
             deep: None,
         }
     }
@@ -2277,7 +2374,7 @@ mod tests {
             output_mode: OutputMode::ExitCodeOnly,
             command_pattern: cmd.map(str::to_owned),
             lease_expires_at: None,
-            kind: Default::default(),
+            kind: sesa_core::model::GrantKind::default(),
             secret_id: None,
         }
     }
@@ -2343,7 +2440,7 @@ mod tests {
         assert!(s.contains("details unavailable"), "{s}");
         assert!(s.contains("container-internal"), "{s}");
         assert!(!s.contains("Bind to:"), "{s}");
-        assert!(container_options(&p.caller).is_empty());
+        assert_eq!(container_options(&p.caller).len(), 0);
     }
 
     #[test]

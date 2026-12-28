@@ -1,5 +1,7 @@
 //! `sesa inbox list|show|place|discard` (approver).
 
+use std::fmt::Write as _;
+
 use dialoguer::{Confirm, FuzzySelect, Input, MultiSelect};
 use sesa_client::proto::{AccountPlacements, AutoGrantAdjust, InboxEntry, ItemEdits, Placement};
 use sesa_core::config::AutoGrant;
@@ -13,6 +15,7 @@ use crate::cli::{GrantChoice, InboxCmd, InboxPlaceArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
 
+/// `sesa inbox`.
 pub async fn run(ctx: &Ctx, c: InboxCmd) -> Res<u8> {
     match c {
         InboxCmd::List => list(ctx).await,
@@ -25,6 +28,7 @@ pub async fn run(ctx: &Ctx, c: InboxCmd) -> Res<u8> {
     }
 }
 
+/// Parses a secret id, with or without the `secret:` prefix.
 pub(super) fn parse_id(s: &str) -> Res<SecretId> {
     s.trim()
         .strip_prefix("secret:")
@@ -48,6 +52,7 @@ pub(super) fn selector_label(s: &str) -> &str {
     s.strip_prefix("field:").unwrap_or(s)
 }
 
+/// Entry by secret id.
 fn find(entries: &[InboxEntry], id: SecretId) -> Res<&InboxEntry> {
     entries
         .iter()
@@ -55,6 +60,7 @@ fn find(entries: &[InboxEntry], id: SecretId) -> Res<&InboxEntry> {
         .ok_or_else(|| CliError::err("no such inbox entry (already placed or discarded?)"))
 }
 
+/// `sesa inbox list`.
 async fn list(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let entries = c.inbox_list().await?;
@@ -79,7 +85,7 @@ async fn list(ctx: &Ctx) -> Res<u8> {
             e.secret.secret_id.to_string(),
             e.agent_name.clone(),
             what(e),
-            e.secret.origin.map(|o| o.label().to_owned()).unwrap_or_default(),
+            e.secret.origin.map_or_default(|o| o.label().to_owned()),
             e.secret.purpose.clone().unwrap_or_default(),
             e.secret.created.clone().unwrap_or_default(),
             grant_column(e),
@@ -92,7 +98,9 @@ async fn list(ctx: &Ctx) -> Res<u8> {
 /// Multi-line description (no values).
 pub fn render_entry(e: &InboxEntry) -> String {
     let mut o = String::new();
-    let mut line = |k: &str, v: String| o.push_str(&format!("{k:<11}{v}\n"));
+    let mut line = |k: &str, v: String| {
+        let _ = writeln!(o, "{k:<11}{v}");
+    };
     line("secret_id:", e.secret.secret_id.to_string());
     line("status:", status_name(e.secret.status).into());
     line("agent:", e.agent_name.clone());
@@ -157,6 +165,7 @@ pub fn render_entry(e: &InboxEntry) -> String {
     o
 }
 
+/// `sesa inbox show`.
 async fn show(ctx: &Ctx, id: &str) -> Res<u8> {
     let id = parse_id(id)?;
     let c = ctx.approver().await?;
@@ -265,13 +274,14 @@ pub fn grant_column(e: &InboxEntry) -> String {
                 t.push_str(", confirm each use");
             }
             if !g.bindings_summary.is_empty() {
-                t.push_str(&format!(" [{}]", g.bindings_summary));
+                let _ = write!(t, " [{}]", g.bindings_summary);
             }
             t
         }
     }
 }
 
+/// Item edits from the `inbox place` flags.
 fn edits_from_args(a: &InboxPlaceArgs) -> Res<ItemEdits> {
     let mut set_fields = Vec::new();
     for f in &a.field {
@@ -300,6 +310,7 @@ pub fn needs_flags_error(e: &InboxEntry) -> CliError {
     .hint("give --personal or --org ORG [--collection C | --new-collection C]... [--folder F [--create-folder] | --new-folder F] [--account A]")
 }
 
+/// `sesa inbox place`: one entry here, several in bulk.
 async fn place(ctx: &Ctx, a: InboxPlaceArgs) -> Res<u8> {
     let flags = placement_from_args(&a)?;
     let Some(id_arg) = a.secret_id.clone() else {
@@ -367,11 +378,8 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         let cols: Vec<&sesa_client::CollectionInfo> =
             all.iter().copied().filter(|c| c.writable).collect();
         if cols.is_empty() {
-            let why = all
-                .first()
-                .and_then(|c| c.reason.clone())
-                .map(|r| format!(" ({r})"))
-                .unwrap_or_default();
+            let why =
+                all.first().and_then(|c| c.reason.clone()).map_or_default(|r| format!(" ({r})"));
             return Err(CliError::err(format!(
                 "no collections in {} that you can write to{why}",
                 o.name
@@ -431,6 +439,7 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
     })
 }
 
+/// `sesa inbox discard` for one entry.
 async fn discard(ctx: &Ctx, id: &str, yes: bool) -> Res<u8> {
     let id = parse_id(id)?;
     let c = ctx.approver().await?;
@@ -481,7 +490,7 @@ mod tests {
             expires_at: None,
             confirm_each_use: false,
             output_mode: sesa_core::model::OutputMode::Masked,
-            bindings: Default::default(),
+            bindings: sesa_core::model::Bindings::default(),
             bindings_summary: String::new(),
         });
         e.auto_grant_setting =
@@ -553,12 +562,12 @@ mod tests {
             target_field: None,
             proposal: Some(NewItemSpec {
                 name: "sw1 admin".into(),
-                kind: Default::default(),
+                kind: sesa_core::secret::NewItemKind::default(),
                 username: Some("admin".into()),
                 uris: vec![],
                 notes: None,
                 fields: vec![],
-                hints: Default::default(),
+                hints: sesa_core::secret::PlacementHints::default(),
             }),
             attachment_size: None,
             auto_grant: None,

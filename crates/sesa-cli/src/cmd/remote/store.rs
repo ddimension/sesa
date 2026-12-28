@@ -5,16 +5,22 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// One remote set up from this desktop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(clippy::struct_field_names, reason = "field names are the remotes.json format")]
 pub struct Remote {
+    /// Name used on the command line.
     pub name: String,
     /// Host as passed to ssh (alias or host name, without `user@`).
     pub ssh_host: String,
     /// Alternative ssh client configuration (`--ssh-config`), `None` = the default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_config: Option<PathBuf>,
+    /// User on the remote.
     pub remote_user: String,
+    /// Directory of the binaries on the remote.
     pub bin_dir: String,
+    /// Directory of the forwarded sockets on the remote.
     pub forward_dir: String,
     /// Remote `sesad --version` text (build version), `None` when unknown.
     #[serde(default)]
@@ -22,21 +28,26 @@ pub struct Remote {
     /// Agent id of the paired relay on this desktop.
     #[serde(default)]
     pub relay_id: Option<String>,
+    /// When it was added.
     pub added_at: DateTime<Utc>,
     /// `stdio`: the daemon holds the link (ADR 0040 point 9); `None`: `RemoteForward`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
 }
 
+/// Content of `remotes.json`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Store {
+    /// File format version.
     #[serde(default = "one")]
     version: u32,
+    /// Known remotes.
     #[serde(default)]
     pub remotes: Vec<Remote>,
 }
 
-fn one() -> u32 {
+/// Version assumed for files without one.
+const fn one() -> u32 {
     1
 }
 
@@ -46,11 +57,13 @@ impl Default for Store {
     }
 }
 
+/// Location of `remotes.json`.
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join("remotes.json")
 }
 
 impl Store {
+    /// Loads the store; a missing file is empty.
     pub fn load(state_dir: &Path) -> Result<Self, String> {
         match std::fs::read_to_string(path(state_dir)) {
             Ok(s) => {
@@ -61,12 +74,14 @@ impl Store {
         }
     }
 
+    /// Writes the store, readable only by the owner.
     pub fn save(&self, state_dir: &Path) -> Result<(), String> {
         std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         crate::ctx::write_private(&path(state_dir), &json).map_err(|e| e.to_string())
     }
 
+    /// Record by name.
     pub fn get(&self, name: &str) -> Option<&Remote> {
         self.remotes.iter().find(|r| r.name == name)
     }
@@ -79,6 +94,7 @@ impl Store {
         }
     }
 
+    /// Removes and returns a record.
     pub fn remove(&mut self, name: &str) -> Option<Remote> {
         let i = self.remotes.iter().position(|r| r.name == name)?;
         Some(self.remotes.remove(i))
@@ -107,9 +123,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[expect(clippy::items_after_statements, reason = "Unix-only import next to its one use")]
     fn roundtrip_upsert_remove() {
         let d = tempfile::tempdir().unwrap();
-        assert!(Store::load(d.path()).unwrap().remotes.is_empty());
+        assert_eq!(Store::load(d.path()).unwrap().remotes.len(), 0);
         let mut s = Store::default();
         s.upsert(rec("a"));
         s.upsert(rec("b"));
