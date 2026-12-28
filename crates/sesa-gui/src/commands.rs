@@ -8,7 +8,7 @@ use secrecy::ExposeSecret;
 use serde::Serialize;
 use sesa_client::proto::{
     AccountPlacements, AccountStatus, AgentInfo, GrantChanges, InboxEntry, ListedItem,
-    PendingApproval, PendingKind, Placement, SendInfo,
+    PendingApproval, PendingKind, Placement, ReconnectResult, SendInfo,
 };
 use sesa_core::ids::{AccountId, GrantId, RequestId, SecretId};
 use sesa_core::model::{AccessMode, AuditEvent, Grant};
@@ -638,6 +638,19 @@ pub async fn lock(core: Ctx<'_>, account: Option<AccountId>, source: Option<Stri
     core.client_for(source.as_deref())
         .await?
         .lock(account)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn reconnect(
+    core: Ctx<'_>,
+    account: Option<AccountId>,
+    source: Option<String>,
+) -> Res<Vec<ReconnectResult>> {
+    core.client_for(source.as_deref())
+        .await?
+        .reconnect(account)
         .await
         .map_err(err)
 }

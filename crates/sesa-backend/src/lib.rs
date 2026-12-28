@@ -258,6 +258,20 @@ pub enum NotificationsState {
     Off,
 }
 
+/// Why live updates are not running, when there is more to say than the connection state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationsReason {
+    /// The account is locked: they start again with the unlock.
+    Locked,
+    /// Not signed in: they start again with the sign-in.
+    SignedOut,
+    /// The server refused the refresh token: they start again with the sign-in.
+    SessionExpired,
+    /// The server keeps answering 404 on the notification hub path; retried hourly.
+    NoHub,
+}
+
 /// How the cache of an account is kept fresh.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -328,6 +342,13 @@ pub struct SyncInfo {
     /// The refresh token was rejected; cleared by the next sign-in.
     #[serde(default)]
     pub session_expired: bool,
+    /// Set by the backend for [`NotificationsReason::NoHub`]; the other reasons follow from the
+    /// account state.
+    #[serde(default)]
+    pub notifications_reason: Option<NotificationsReason>,
+    /// When the next connection attempt is due; `None` while connected, connecting or off.
+    #[serde(default)]
+    pub next_retry: Option<DateTime<Utc>>,
 }
 
 impl SyncInfo {
@@ -525,6 +546,12 @@ pub trait VaultBackend: Send + Sync {
     async fn login_and_unlock(&self, ui: &dyn LoginInteractor) -> Result<()>;
     async fn lock(&self) -> Result<()>;
     async fn sync(&self) -> Result<()>;
+    /// Connects the live updates now instead of at the next scheduled attempt. `Ok(false)` =
+    /// already connected. [`BackendError::NotUnlocked`] and [`BackendError::SessionExpired`]
+    /// say why they cannot run; the default is for backends without live updates.
+    async fn reconnect_notifications(&self) -> Result<bool> {
+        Err(BackendError::Unsupported)
+    }
     /// Re-reads one item from the server into the cache (a cheap single read instead of a
     /// full sync). The default falls back to [`Self::sync`].
     async fn refresh_item(&self, _id: Uuid) -> Result<()> {

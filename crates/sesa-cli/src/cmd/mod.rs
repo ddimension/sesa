@@ -62,6 +62,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Unlock(a) => approver::unlock(&ctx, a).await,
         Command::QuickUnlock { cmd } => approver::quick_unlock(&ctx, cmd).await,
         Command::Lock { account } => approver::lock(&ctx, account).await,
+        Command::Reconnect { account } => approver::reconnect(&ctx, account).await,
         Command::Approve(a) if a.request_id.is_some() => approver::approve_headless(&ctx, a).await,
         Command::Approve(_) => approve::run(&ctx).await,
         Command::Pending => approver::pending(&ctx).await,
@@ -182,6 +183,7 @@ fn check_hub_command(c: &Command) -> Res<()> {
             | Command::Unlock(_)
             | Command::Login(_)
             | Command::Lock { .. }
+            | Command::Reconnect { .. }
             | Command::Grants { .. }
             | Command::Revoke { .. }
             | Command::Agents { .. }
@@ -195,6 +197,6 @@ fn check_hub_command(c: &Command) -> Res<()> {
         Err(crate::ctx::CliError::err(
             "this command cannot act on a hub (`--hub`)",
         )
-        .hint("with --hub: status, pending, approve, decide, unlock, lock, grants, revoke, agents, log, config pending|accept|reject"))
+        .hint("with --hub: status, pending, approve, decide, unlock, lock, reconnect, grants, revoke, agents, log, config pending|accept|reject"))
     }
 }

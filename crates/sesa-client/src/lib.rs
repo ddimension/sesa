@@ -56,8 +56,8 @@ pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};
 // Re-exports so dependents need only this crate for the wire types.
 pub use sesa_backend::SESSION_EXPIRED_MARK;
 pub use sesa_backend::{
-    BackendStatus, CollectionInfo, FolderInfo, ItemKind, ItemSummary, NotificationsState, OrgInfo,
-    SyncMode,
+    BackendStatus, CollectionInfo, FolderInfo, ItemKind, ItemSummary, NotificationsReason,
+    NotificationsState, OrgInfo, SyncMode,
 };
 pub use sesa_ipc::proto::{
     self, AccessPart, Event, GrantedPart, PickGroup, Request, Response, Role, SecretValue,

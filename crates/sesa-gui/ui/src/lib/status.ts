@@ -1,7 +1,7 @@
 // Helpers of the status page: formatting, and the audit classification that mirrors
 // `crates/sesad/src/stats.rs` so that a problem counter and the Activity filter it links to
 // agree (the Activity page shows the last events only).
-import type { AuditEvent, NotificationsState, ProblemCounts, StatusAccount, StatusWindow } from './types';
+import type { AuditEvent, NotificationsReason, ProblemCounts, StatusAccount, StatusWindow } from './types';
 
 export const WINDOWS: StatusWindow[] = ['1h', '24h', '7d'];
 
@@ -99,8 +99,35 @@ export function agoLabel(iso: string | null | undefined, nowMs: number): string 
   return s < 5 ? 'just now' : `${durationLabel(s)} ago`;
 }
 
-export function notificationsLabel(n: NotificationsState): string {
-  return n === 'connected' ? 'live (connected)' : n === 'reconnecting' ? 'reconnecting' : 'off';
+/** `next attempt in 3 min`, rounded up; null without a scheduled attempt. */
+function nextAttempt(iso: string | null | undefined, nowMs: number): string | null {
+  if (!iso) return null;
+  const s = Math.ceil((new Date(iso).getTime() - nowMs) / 1000);
+  if (Number.isNaN(s)) return null;
+  if (s <= 0) return 'next attempt now';
+  return `next attempt in ${durationLabel(s >= 60 ? Math.ceil(s / 60) * 60 : s)}`;
+}
+
+const REASON_LABELS: Record<NotificationsReason, string> = {
+  locked: 'off: locked',
+  signed_out: 'off: signed out',
+  session_expired: 'off: session expired',
+  no_hub: 'unavailable: server has no notification hub',
+};
+
+export function notificationsLabel(
+  a: Pick<StatusAccount, 'notifications' | 'notifications_reason' | 'next_retry_at'>,
+  nowMs: number,
+): string {
+  if (a.notifications === 'connected') return 'live (connected)';
+  const base = a.notifications_reason ? REASON_LABELS[a.notifications_reason] : a.notifications === 'reconnecting' ? 'reconnecting' : 'off';
+  const next = nextAttempt(a.next_retry_at, nowMs);
+  return next ? `${base}, ${next}` : base;
+}
+
+/** The Reconnect button: only where an attempt can be made now (unlocked and not connected). */
+export function canReconnect(a: Pick<StatusAccount, 'status' | 'notifications' | 'session_expired'>): boolean {
+  return a.status === 'unlocked' && !a.session_expired && a.notifications !== 'connected';
 }
 
 /**
@@ -108,12 +135,18 @@ export function notificationsLabel(n: NotificationsState): string {
  * (`live`) or unknown: `Live updates unavailable (websocket: HTTP error: 502 Bad Gateway),
  * polling every 5 min`.
  */
-export function syncModeNote(a: Pick<StatusAccount, 'status' | 'sync_mode' | 'hub_error' | 'poll_interval_secs'> & { hub_failures?: number }): string | null {
+export function syncModeNote(
+  a: Pick<StatusAccount, 'status' | 'sync_mode' | 'hub_error' | 'poll_interval_secs' | 'notifications_reason' | 'next_retry_at'> & { hub_failures?: number },
+  nowMs: number = Date.now(),
+): string | null {
   if (a.status !== 'unlocked' || a.sync_mode !== 'polling') return null;
-  if (isTransientHub(a)) return null;
-  const why = a.hub_error ? ` (${a.hub_error})` : '';
+  const noHub = a.notifications_reason === 'no_hub';
+  // A manual reconnect resets the failure count: not transient while the hub is known missing.
+  if (!noHub && isTransientHub(a)) return null;
+  const why = noHub ? ': server has no notification hub' : a.hub_error ? ` (${a.hub_error})` : '';
   const every = a.poll_interval_secs ? `, polling every ${durationLabel(a.poll_interval_secs)}` : ', polling';
-  return `Live updates unavailable${why}${every}`;
+  const next = nextAttempt(a.next_retry_at, nowMs);
+  return `Live updates unavailable${why}${every}${next ? `, ${next}` : ''}`;
 }
 
 /**

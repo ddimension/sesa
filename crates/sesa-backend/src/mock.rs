@@ -215,6 +215,7 @@ pub enum Call {
     Login,
     Lock,
     Sync,
+    Reconnect,
     /// Single-item refresh (`refresh_item`).
     RefreshItem(Uuid),
     ListItems,
@@ -278,6 +279,8 @@ struct State {
     /// `create_item` / `create_folder` answer `Forbidden` (an account that cannot create items).
     deny_create: bool,
     session_expired: bool,
+    /// The notification hub of this account is unreachable.
+    hub_down: bool,
     /// Every call this predicate accepts fails with an internal error (until cleared).
     fail_while: Option<fn(&Call) -> bool>,
     stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
@@ -414,6 +417,7 @@ impl MockBackend {
                 fail_next: None,
                 deny_create: false,
                 session_expired: false,
+                hub_down: false,
                 fail_while: None,
                 stale_agent_fields: Vec::new(),
                 folders: Vec::new(),
@@ -476,6 +480,11 @@ impl MockBackend {
             s.last_sync = Some(Utc::now());
         }
         self
+    }
+
+    /// Live updates down (reconnecting) until [`VaultBackend::reconnect_notifications`].
+    pub fn set_hub_down(&self, down: bool) {
+        self.st().hub_down = down;
     }
 
     /// The next fallible backend call fails with `e`.
@@ -841,6 +850,18 @@ impl VaultBackend for MockBackend {
         Ok(())
     }
 
+    async fn reconnect_notifications(&self) -> Result<bool> {
+        let mut s = self.st();
+        s.calls.push(Call::Reconnect);
+        if s.session_expired {
+            return Err(BackendError::SessionExpired(self.account.to_string()));
+        }
+        if s.status != BackendStatus::Unlocked {
+            return Err(BackendError::NotUnlocked);
+        }
+        Ok(std::mem::take(&mut s.hub_down))
+    }
+
     async fn refresh_item(&self, id: Uuid) -> Result<()> {
         let mut s = self.begin(Call::RefreshItem(id))?;
         // Like a sync: the fresh read replaces any stale cached agent fields.
@@ -854,13 +875,20 @@ impl VaultBackend for MockBackend {
         crate::SyncInfo {
             session_expired: s.session_expired,
             last_sync: s.last_sync.filter(|_| up),
-            notifications: if up {
+            next_retry: s
+                .hub_down
+                .then(|| Utc::now() + chrono::Duration::seconds(180)),
+            notifications: if up && s.hub_down {
+                crate::NotificationsState::Reconnecting
+            } else if up {
                 crate::NotificationsState::Connected
             } else {
                 crate::NotificationsState::Off
             },
             last_error: None,
-            mode: if up {
+            mode: if up && s.hub_down {
+                crate::SyncMode::Polling
+            } else if up {
                 crate::SyncMode::Live
             } else {
                 crate::SyncMode::Off

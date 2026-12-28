@@ -5,11 +5,13 @@
 //! from the backends and never contains secrets.
 
 use chrono::Duration;
+use sesa_backend::{BackendStatus, NotificationsReason, NotificationsState, SyncInfo, SyncMode};
 use sesa_core::config::AuthMethod;
 use sesa_core::model::HOST_ANY;
 use sesa_ipc::proto::{
-    AccountReport, AgentReport, CountersReport, DaemonReport, EndpointsReport, PROTOCOL_VERSION,
-    RelayReport, Response, SshEndpointReport, StatusReport, StatusWindow, VaultEndpointReport,
+    AccountReport, AgentReport, CountersReport, DaemonReport, EndpointsReport, LiveUpdates,
+    PROTOCOL_VERSION, RelayReport, Response, SshEndpointReport, StatusReport, StatusWindow,
+    VaultEndpointReport,
 };
 
 use crate::{Inner, internal};
@@ -36,6 +38,11 @@ impl Inner {
                 None => "password",
             };
             let status = e.backend.status().await;
+            let live = live_updates(&info, status);
+            let mode = match live.state {
+                NotificationsState::Off => SyncMode::Off,
+                _ => info.mode,
+            };
             accounts.push(AccountReport {
                 grant_store: self
                     .grant_store_report(&account, status == sesa_backend::BackendStatus::Unlocked),
@@ -46,11 +53,13 @@ impl Inner {
                 auth: auth.to_owned(),
                 status,
                 last_sync: info.last_sync,
-                notifications: info.notifications,
+                notifications: live.state,
+                notifications_reason: live.reason,
+                next_retry_at: live.next_retry_at,
                 last_error: info.last_error,
                 unlock_methods: e.cfg.unlock.clone(),
                 last_revision_check: info.last_revision_check,
-                sync_mode: info.mode,
+                sync_mode: mode,
                 full_syncs: info.full_syncs,
                 item_refreshes: info.item_refreshes,
                 server_errors: info.server_errors,
@@ -184,5 +193,85 @@ impl Inner {
                 hub: self.hub_report(),
             }),
         }
+    }
+}
+
+/// The live update state shown to approvers: the reason for "off" follows from the account, an
+/// expired session stops the retries even while the keys are still loaded.
+pub(crate) fn live_updates(info: &SyncInfo, status: BackendStatus) -> LiveUpdates {
+    use NotificationsReason as Reason;
+    // An open connection stays one, whatever happened to the tokens since.
+    if info.notifications == NotificationsState::Connected {
+        return LiveUpdates {
+            state: info.notifications,
+            reason: None,
+            next_retry_at: None,
+        };
+    }
+    let reason = if info.session_expired {
+        Some(Reason::SessionExpired)
+    } else {
+        match status {
+            BackendStatus::Locked => Some(Reason::Locked),
+            BackendStatus::LoggedOut => Some(Reason::SignedOut),
+            BackendStatus::Unlocked => info.notifications_reason,
+        }
+    };
+    let off = info.session_expired || status != BackendStatus::Unlocked;
+    LiveUpdates {
+        state: if off {
+            NotificationsState::Off
+        } else {
+            info.notifications
+        },
+        reason,
+        next_retry_at: info.next_retry.filter(|_| !off),
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_follows_the_account_state() {
+        use NotificationsReason as Reason;
+        use NotificationsState as State;
+        let due = chrono::Utc::now();
+        let info = |state, expired, reason| SyncInfo {
+            notifications: state,
+            session_expired: expired,
+            notifications_reason: reason,
+            next_retry: Some(due),
+            ..Default::default()
+        };
+        let of = |i: SyncInfo, s| {
+            let l = live_updates(&i, s);
+            (l.state, l.reason, l.next_retry_at)
+        };
+        let unlocked = BackendStatus::Unlocked;
+        assert_eq!(
+            of(info(State::Connected, false, None), unlocked),
+            (State::Connected, None, None)
+        );
+        assert_eq!(
+            of(
+                info(State::Reconnecting, false, Some(Reason::NoHub)),
+                unlocked
+            ),
+            (State::Reconnecting, Some(Reason::NoHub), Some(due))
+        );
+        assert_eq!(
+            of(info(State::Reconnecting, true, None), unlocked),
+            (State::Off, Some(Reason::SessionExpired), None)
+        );
+        assert_eq!(
+            of(info(State::Off, false, None), BackendStatus::Locked),
+            (State::Off, Some(Reason::Locked), None)
+        );
+        assert_eq!(
+            of(info(State::Off, false, None), BackendStatus::LoggedOut),
+            (State::Off, Some(Reason::SignedOut), None)
+        );
     }
 }

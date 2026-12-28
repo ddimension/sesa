@@ -506,13 +506,16 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::Status => {
             let mut accounts = Vec::new();
             for (account, e) in inner.accounts.all() {
+                let info = e.backend.sync_info().await;
+                let status = e.backend.status().await;
                 accounts.push(AccountStatus {
-                    session_expired: e.backend.sync_info().await.session_expired,
+                    session_expired: info.session_expired,
+                    live_updates: Some(crate::status::live_updates(&info, status)),
                     quick_unlock: inner.quick_info(&account).await,
                     unlock_methods: e.cfg.unlock.clone(),
                     account,
                     instance: e.instance.id.clone(),
-                    status: e.backend.status().await,
+                    status,
                 });
             }
             Response::Status { accounts }
@@ -624,6 +627,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             inner.login_input(session, value.expose().to_owned()).await
         }
         Request::Lock { account } => inner.lock_accounts(account).await,
+        Request::Reconnect { account } => inner.reconnect_accounts(account).await,
         Request::LoginCancel { session } => inner.login_cancel(session),
         Request::SetQuickUnlock {
             account,

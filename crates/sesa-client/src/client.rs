@@ -18,8 +18,9 @@ use sesa_ipc::proto::{
     AccessPart, AccountPlacements, AccountStatus, AgentInfo, ClientAuth, ClientHello, ClientKind,
     ClientProof, ErrorCode, Event, GrantChanges, GrantHandle, GrantedPart, HelloReply, InboxEntry,
     ListedItem, LoginPromptKind, PROTOCOL_VERSION, PendingApproval, PickGroup, Placement,
-    QuickUnlockOutcome, Request, RequestEnvelope, Response, Role, SecretInfo, SecretStatus,
-    SecretValue, SendDecision, SendDeliver, SendInfo, ServerMessage, read_frame, write_frame,
+    QuickUnlockOutcome, ReconnectResult, Request, RequestEnvelope, Response, Role, SecretInfo,
+    SecretStatus, SecretValue, SendDecision, SendDeliver, SendInfo, ServerMessage, read_frame,
+    write_frame,
 };
 use sesa_ipc::transport::LocalStream;
 use tokio::sync::{broadcast, mpsc};
@@ -1751,6 +1752,14 @@ impl Client {
 
     pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
         self.call_ok(Request::Lock { account }).await
+    }
+
+    /// Starts the next live update attempt of one or all accounts now.
+    pub async fn reconnect(&self, account: Option<AccountId>) -> Result<Vec<ReconnectResult>> {
+        match self.call(Request::Reconnect { account }).await? {
+            Response::Reconnected { accounts } => Ok(accounts),
+            r => Err(Error::Unexpected(r.type_name())),
+        }
     }
 
     /// Aborts a running login (e.g. the wait for approval on the other device).

@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use common::{BASE_CONFIG, Client, H};
 use ed25519_dalek::SigningKey;
 use sesa_backend::mock::MockItem;
-use sesa_backend::{NotificationsState, VaultBackend as _};
+use sesa_backend::{NotificationsReason, NotificationsState, VaultBackend as _};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId};
 use sesa_core::model::{RelayInfo, RelayTrust};
@@ -397,4 +397,51 @@ async fn expired_session_asks_for_a_sign_in() {
             .iter()
             .any(|a| a.account == alice && a.session_expired)
     );
+}
+
+fn reconnected(r: Response) -> Vec<ReconnectOutcome> {
+    match r {
+        Response::Reconnected { accounts } => accounts.iter().map(|a| a.outcome).collect(),
+        other => panic!("expected reconnected, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn reconnect_retries_a_down_hub_and_reports_locked_accounts() {
+    let h = harness().await;
+    let b = h.factory.backend(&AccountId::from("alice")).unwrap();
+    let mut ap = h.approver().await;
+    let all = || Request::Reconnect { account: None };
+
+    b.set_hub_down(true);
+    let a = report(&mut ap, None).await.accounts.remove(0);
+    assert_eq!(a.notifications, NotificationsState::Reconnecting);
+    assert!(a.next_retry_at.is_some());
+    assert_eq!(
+        reconnected(ap.call(all()).await),
+        [ReconnectOutcome::Reconnecting]
+    );
+    assert_eq!(
+        reconnected(ap.call(all()).await),
+        [ReconnectOutcome::Connected]
+    );
+
+    b.lock().await.unwrap();
+    let one = Request::Reconnect {
+        account: Some("alice".into()),
+    };
+    assert_eq!(reconnected(ap.call(one).await), [ReconnectOutcome::Locked]);
+    let a = report(&mut ap, None).await.accounts.remove(0);
+    assert_eq!(a.notifications_reason, Some(NotificationsReason::Locked));
+    assert_eq!(a.next_retry_at, None);
+
+    let unknown = Request::Reconnect {
+        account: Some("nobody".into()),
+    };
+    assert!(matches!(ap.call(unknown).await, Response::Error { .. }));
+}
+
+#[test]
+fn agents_cannot_reconnect() {
+    assert!(Request::Reconnect { account: None }.is_approver_only());
 }

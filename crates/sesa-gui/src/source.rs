@@ -61,6 +61,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("status", Targetable),
     ("status_report", Targetable),
     ("lock", Targetable),
+    ("reconnect", Targetable),
     ("login_start", Targetable),
     ("login_cancel", Targetable),
     ("login_input", Pure),

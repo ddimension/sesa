@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use sesa_client::proto::{StatusReport, StatusWindow};
-use sesa_client::{BackendStatus, NotificationsState};
+use sesa_client::{BackendStatus, NotificationsReason, NotificationsState};
 
 use super::print_json;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
@@ -81,11 +81,37 @@ pub fn ago(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     }
 }
 
-fn notifications_label(n: NotificationsState) -> &'static str {
-    match n {
-        NotificationsState::Connected => "connected",
-        NotificationsState::Reconnecting => "reconnecting",
-        NotificationsState::Off => "off",
+/// `connected`, `off: locked`, `reconnecting, next attempt in 3 min`, ...
+pub fn live_label(
+    state: NotificationsState,
+    reason: Option<NotificationsReason>,
+    next_retry_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> String {
+    let base = match (state, reason) {
+        (NotificationsState::Connected, _) => return "connected".to_owned(),
+        (_, Some(NotificationsReason::Locked)) => "off: locked",
+        (_, Some(NotificationsReason::SignedOut)) => "off: signed out",
+        (_, Some(NotificationsReason::SessionExpired)) => "off: session expired",
+        (_, Some(NotificationsReason::NoHub)) => "unavailable: server has no notification hub",
+        (NotificationsState::Reconnecting, None) => "reconnecting",
+        (NotificationsState::Off, None) => "off",
+    };
+    match next_retry_at {
+        Some(t) => format!("{base}, {}", next_attempt(t, now)),
+        None => base.to_owned(),
+    }
+}
+
+fn next_attempt(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (t - now).num_seconds() {
+        s if s <= 0 => "next attempt now".to_owned(),
+        // Rounded up: a countdown of 2 min 59 s reads "3 min".
+        s if s >= 60 => format!(
+            "next attempt in {}",
+            duration_label(s.unsigned_abs().div_ceil(60) * 60)
+        ),
+        s => format!("next attempt in {s} s"),
     }
 }
 
@@ -189,7 +215,12 @@ pub fn render(r: &StatusReport) -> String {
             clean(&a.auth),
             state,
             ago(a.last_sync, now),
-            notifications_label(a.notifications).to_owned(),
+            live_label(
+                a.notifications,
+                a.notifications_reason,
+                a.next_retry_at,
+                now,
+            ),
         ]);
     }
     o.push_str(&indent(&table(&rows)));
@@ -266,12 +297,17 @@ pub fn render(r: &StatusReport) -> String {
         let mode = match a.sync_mode {
             sesa_client::SyncMode::Live => "live updates".to_owned(),
             sesa_client::SyncMode::Polling => format!(
-                "live updates unavailable{}, polling every {}",
-                a.hub_error
-                    .as_deref()
-                    .map(|e| format!(" ({})", clean(e)))
-                    .unwrap_or_default(),
-                sesa_core::duration::format_secs(a.poll_interval_secs.unwrap_or(0))
+                "live updates unavailable{}, polling every {}{}",
+                match (a.notifications_reason, a.hub_error.as_deref()) {
+                    (Some(NotificationsReason::NoHub), _) =>
+                        ": server has no notification hub".to_owned(),
+                    (_, Some(e)) => format!(" ({})", clean(e)),
+                    _ => String::new(),
+                },
+                sesa_core::duration::format_secs(a.poll_interval_secs.unwrap_or(0)),
+                a.next_retry_at
+                    .map(|t| format!(", {}", next_attempt(t, now)))
+                    .unwrap_or_default()
             ),
             sesa_client::SyncMode::Off => "no sync".to_owned(),
         };
@@ -554,6 +590,8 @@ mod tests {
                 quick_unlock: None,
                 last_sync: Some(t(7200 - 300)),
                 notifications: NotificationsState::Reconnecting,
+                notifications_reason: None,
+                next_retry_at: None,
                 last_error: Some("websocket: connection refused".into()),
                 unlock_methods: Vec::new(),
                 last_revision_check: Some(t(7200 - 120)),
@@ -761,6 +799,29 @@ mod tests {
         let out = render(&r);
         assert!(out.contains("none paired"));
         assert!(out.contains("none (no open connection"));
+    }
+
+    #[test]
+    fn live_updates_say_why_and_when() {
+        use NotificationsReason as Reason;
+        use NotificationsState as State;
+        let now = Utc::now();
+        let due = |s| Some(now + chrono::Duration::seconds(s));
+        let label = |state, reason, next| live_label(state, reason, next, now);
+        assert_eq!(label(State::Connected, None, None), "connected");
+        assert_eq!(label(State::Off, Some(Reason::Locked), None), "off: locked");
+        assert_eq!(
+            label(State::Off, Some(Reason::SessionExpired), None),
+            "off: session expired"
+        );
+        assert_eq!(
+            label(State::Reconnecting, None, due(179)),
+            "reconnecting, next attempt in 3 min"
+        );
+        assert_eq!(
+            label(State::Reconnecting, Some(Reason::NoHub), due(3600)),
+            "unavailable: server has no notification hub, next attempt in 1 h 0 min"
+        );
     }
 
     #[test]

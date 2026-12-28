@@ -1181,6 +1181,12 @@ export interface ScopePreview {
 
 export type StatusWindow = '1h' | '24h' | '7d';
 export type NotificationsState = 'connected' | 'reconnecting' | 'off';
+/** Why the live updates do not run; `no_hub` = the server has no notification hub. */
+export type NotificationsReason = 'locked' | 'signed_out' | 'session_expired' | 'no_hub';
+export interface ReconnectResult {
+  account: string;
+  outcome: 'reconnecting' | 'connected' | 'locked' | 'signed_out' | 'session_expired' | 'unsupported';
+}
 /** How an account's cache is kept fresh: hub connected, revision polled, or not at all. */
 export type SyncMode = 'live' | 'polling' | 'off';
 
@@ -1205,6 +1211,9 @@ export interface StatusAccount {
   quick_unlock?: { method: string; available: boolean; needs_pin: boolean; expires_at: string | null } | null;
   last_sync: string | null;
   notifications: NotificationsState;
+  /** Absent on older daemons. */
+  notifications_reason?: NotificationsReason | null;
+  next_retry_at?: string | null;
   last_error: string | null;
   /** Sync details; absent when an older daemon does not report them. */
   last_revision_check?: string | null;

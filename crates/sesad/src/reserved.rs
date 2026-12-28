@@ -98,6 +98,9 @@ impl VaultBackend for Guarded {
     async fn sync(&self) -> Result<()> {
         self.inner.sync().await
     }
+    async fn reconnect_notifications(&self) -> Result<bool> {
+        self.inner.reconnect_notifications().await
+    }
     async fn refresh_item(&self, id: Uuid) -> Result<()> {
         self.inner.refresh_item(id).await
     }

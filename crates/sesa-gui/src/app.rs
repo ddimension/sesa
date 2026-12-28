@@ -381,6 +381,7 @@ pub fn run(background: bool) {
             commands::scope_preview,
             commands::agent_set_scope,
             commands::lock,
+            commands::reconnect,
             commands::inbox_list,
             commands::hosts_list,
             commands::host_forget,

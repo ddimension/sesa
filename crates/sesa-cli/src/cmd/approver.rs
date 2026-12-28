@@ -4,10 +4,10 @@ use crate::cmd::approve::clean;
 use std::io::{BufRead, IsTerminal};
 
 use dialoguer::{Input, Password, Select};
-use sesa_client::proto::QuickUnlockOutcome;
 use sesa_client::proto::{Event, GrantChanges, LoginPromptKind, PendingKind};
+use sesa_client::proto::{QuickUnlockOutcome, ReconnectOutcome};
 use sesa_client::sso_relay;
-use sesa_client::{BackendStatus, Client, SecretValue};
+use sesa_client::{BackendStatus, Client, NotificationsReason, SecretValue};
 use sesa_core::config::{QuickMethod, UnlockMethod};
 use sesa_core::duration::{GrantDuration, parse_renew};
 use sesa_core::ids::{AgentId, GrantId, RequestId};
@@ -19,7 +19,7 @@ use crate::cli::{
     ApproveArgs, DecideArgs, GrantAddArgs, GrantDuplicateArgs, GrantEditArgs, LoginArgs,
     QuickUnlockCmd, UnlockArgs,
 };
-use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
+use crate::ctx::{CliError, Ctx, EXIT_LOCKED, EXIT_OK, Res};
 use crate::fmt::{host_label, table, ts, ts_opt};
 
 pub fn why_text(why: ApprovalReason) -> &'static str {
@@ -79,6 +79,21 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
         ]);
     }
     print!("{}", table(&rows));
+    // Only what the STATE column does not already say: an unlocked account that is waiting.
+    let now = chrono::Utc::now();
+    for a in &accounts {
+        if let Some(l) = &a.live_updates
+            && a.status == BackendStatus::Unlocked
+            && !a.session_expired
+            && (l.next_retry_at.is_some() || l.reason == Some(NotificationsReason::NoHub))
+        {
+            println!(
+                "live updates ({}): {} (`sesa reconnect`)",
+                a.account,
+                super::status::live_label(l.state, l.reason, l.next_retry_at, now)
+            );
+        }
+    }
     println!("pending requests: {}", pending.len());
     for l in &links {
         println!("remote link {}: {} ({})", l.name, l.host, l.state);
@@ -527,6 +542,43 @@ pub async fn lock(ctx: &Ctx, account: Option<String>) -> Res<u8> {
     }
     println!("locked");
     Ok(EXIT_OK)
+}
+
+pub async fn reconnect(ctx: &Ctx, account: Option<String>) -> Res<u8> {
+    let c = ctx.approver().await?;
+    let named = account.is_some();
+    let results = c.reconnect(account.map(Into::into)).await?;
+    // Asked for one account that cannot reconnect: that is a failure.
+    let code = match results.first() {
+        Some(r) if named && !reconnects(r.outcome) => EXIT_LOCKED,
+        _ => EXIT_OK,
+    };
+    if ctx.json {
+        print_json(&serde_json::json!({ "accounts": results }))?;
+        return Ok(code);
+    }
+    for r in &results {
+        println!("{}: {}", r.account, outcome_label(r.outcome));
+    }
+    Ok(code)
+}
+
+fn reconnects(o: ReconnectOutcome) -> bool {
+    matches!(
+        o,
+        ReconnectOutcome::Reconnecting | ReconnectOutcome::Connected
+    )
+}
+
+fn outcome_label(o: ReconnectOutcome) -> &'static str {
+    match o {
+        ReconnectOutcome::Reconnecting => "reconnecting (see `sesa status`)",
+        ReconnectOutcome::Connected => "already connected",
+        ReconnectOutcome::Locked => "locked",
+        ReconnectOutcome::SignedOut => "signed out",
+        ReconnectOutcome::SessionExpired => SESSION_EXPIRED_LABEL,
+        ReconnectOutcome::Unsupported => "no live updates for this account",
+    }
 }
 
 pub async fn pending(ctx: &Ctx) -> Res<u8> {

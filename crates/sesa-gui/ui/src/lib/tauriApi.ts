@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LOCAL, type AccountInput, type ApprovalFocus, type Api, type Unsubscribe } from './api';
-import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant, UpdateInfo } from './types';
+import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, ReconnectResult, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant, UpdateInfo } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -57,6 +57,7 @@ export class TauriApi implements Api {
   agentSetScope = (agentId: string, entries?: Parameters<Api['agentSetScope']>[1], showUriHosts?: boolean, restrictRequests?: boolean) =>
     this.t<void>('agent_set_scope', { agentId, entries: entries ?? null, showUriHosts: showUriHosts ?? null, restrictRequests: restrictRequests ?? null });
   lock = (account?: string) => this.t<void>('lock', { account: account ?? null });
+  reconnect = (account?: string) => this.t<ReconnectResult[]>('reconnect', { account: account ?? null });
   mappingBuild = (entries: Parameters<Api['mappingBuild']>[0]) => this.p<string>('mapping_build', { entries });
   mappingSuggest = (prefix: string, selectors: string[]) =>
     this.p<Awaited<ReturnType<Api['mappingSuggest']>>>('mapping_suggest', { prefix, selectors });

@@ -16,7 +16,7 @@
   import { needsLogin, SESSION_EXPIRED_LABEL } from '../lib/hints';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
-    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, recoveredNote, sum, syncCounters, syncModeNote, trustLabel,
+    PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, canReconnect, durationLabel, notificationsClass, notificationsLabel, recoveredNote, sum, syncCounters, syncModeNote, trustLabel,
   } from '../lib/status';
 
   let { api, store, onActivity }: { api: Api; store: Store; onActivity: (filter: string) => void } = $props();
@@ -66,6 +66,17 @@
       void load();
     }
   }
+  async function reconnect(account: string) {
+    try {
+      await api.reconnect(account);
+      reconnectError = null;
+    } catch (e) {
+      reconnectError = `Reconnect failed: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      void load();
+    }
+  }
+  let reconnectError = $state<string | null>(null);
   async function purge(account: string) {
     try {
       const r = await api.grantsPurgeInvalid(account);
@@ -206,6 +217,7 @@
 
     <section class="card">
       <h2>Servers &amp; accounts</h2>
+      {#if reconnectError}<p class="err">{clean(reconnectError)}</p>{/if}
       {#if report.accounts.length === 0}
         <p class="muted">No accounts configured.</p>
       {:else}
@@ -220,12 +232,12 @@
                 <td class="cut">{clean(a.auth)}</td>
                 <td class="cut" title={a.session_expired ? SESSION_EXPIRED_LABEL : ''}><span class="pill {a.session_expired ? 'bad' : stateClass(a.status)}">{a.session_expired ? SESSION_EXPIRED_LABEL : stateLabel(a.status)}</span>{#if a.status === 'locked' && !a.session_expired && a.quick_unlock?.available} <span class="muted" title="Quick unlock ({a.quick_unlock.method}) is available">quick</span>{/if}</td>
                 <td class="cut" title={a.last_sync ? ts(a.last_sync) : ''}>{a.last_sync ? agoLabel(a.last_sync, now) : '-'}</td>
-                <td class="cut"><span class="pill {notificationsClass(a)}">{notificationsLabel(a.notifications)}</span></td>
-                <td>{#if needsLogin(a)}<button class="small primary" onclick={() => (loginFor = a.account)}>{a.session_expired ? 'Sign in' : a.status === 'locked' ? 'Unlock' : 'Log in'}</button>{/if}</td>
+                <td class="cut" title={notificationsLabel(a, now)}><span class="pill {notificationsClass(a)}">{notificationsLabel(a, now)}</span></td>
+                <td>{#if needsLogin(a)}<button class="small primary" onclick={() => (loginFor = a.account)}>{a.session_expired ? 'Sign in' : a.status === 'locked' ? 'Unlock' : 'Log in'}</button>{:else if canReconnect(a)}<button class="small" title="Connect the live updates now" onclick={() => reconnect(a.account)}>Reconnect</button>{/if}</td>
               </tr>
-              {#if a.status === 'unlocked' && (syncModeNote(a) || syncCounters(a))}
+              {#if a.status === 'unlocked' && (syncModeNote(a, now) || syncCounters(a))}
                 <tr><td colspan="7" class="muted sync-note">
-                  {#if syncModeNote(a)}<span class="warn-text">{clean(syncModeNote(a) ?? '')}.</span>{/if}
+                  {#if syncModeNote(a, now)}<span class="warn-text">{clean(syncModeNote(a, now) ?? '')}.</span>{/if}
                   {#if a.last_revision_check} Revision checked {agoLabel(a.last_revision_check, now)}.{/if}
                   {#if syncCounters(a)} Since unlock: {syncCounters(a)}.{/if}
                 </td></tr>

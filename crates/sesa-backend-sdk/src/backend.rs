@@ -28,14 +28,14 @@ use serde_json::Value;
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
     CreatedSend, FolderInfo, ItemSummary, LoginInteractor, MetaItem, MoveItem, NewSend,
-    NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, SyncMode, SyncOrigin, UpdateItem,
-    VaultBackend,
+    NotificationsReason, NotificationsState, OrgInfo, Result, SendStatus, SyncInfo, SyncMode,
+    SyncOrigin, UpdateItem, VaultBackend,
 };
 use sesa_core::config::{AccountConfig, AuthMethod, InstanceConfig, UnlockMethod};
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::{ItemKey, ItemRef};
 use sesa_core::selector::FieldSelector;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, Notify, broadcast};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
@@ -49,7 +49,7 @@ use crate::http::{CLIENT_VERSION, Http, map_api_error};
 use crate::model::{CollInfo, Ctx, ItemData};
 use crate::restart;
 use crate::sso;
-use crate::sync::{SyncCtl, SyncOps, hub_retry_delay};
+use crate::sync::{HUB_RETRY_MAX, SyncCtl, SyncOps, hub_retry_delay};
 use crate::watch::{self, Action};
 
 /// Refresh the access token when it expires within this margin.
@@ -60,6 +60,10 @@ const MAX_WRITE_ATTEMPTS: usize = 3;
 const MAX_TOTP_PROMPTS: usize = 3;
 const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Limit of the websocket handshake.
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Retry delay while the server has no notification hub.
+const NO_HUB_RETRY: Duration = Duration::from_secs(3600);
 
 /// Servers before Vaultwarden 1.38 may send only `privateKey`, which means V1 encryption.
 fn account_state(profile: &Value) -> Result<WrappedAccountCryptographicState> {
@@ -144,6 +148,8 @@ struct Inner {
     cache: RwLock<Cache>,
     events: broadcast::Sender<BackendEvent>,
     watcher: StdMutex<Option<JoinHandle<()>>>,
+    /// Cuts the wait before the next notification hub attempt short.
+    reconnect: Notify,
     /// Sync / notification state for the status page.
     sync_state: StdMutex<SyncInfo>,
     /// Single-flight full syncs, change queue, revision of the last full sync.
@@ -217,6 +223,7 @@ impl SdkBackend {
                 cache: RwLock::new(Cache::default()),
                 events,
                 watcher: StdMutex::new(None),
+                reconnect: Notify::new(),
                 sync_state: StdMutex::new(SyncInfo::default()),
                 ctl: Arc::new(SyncCtl::default()),
                 poll_secs: AtomicU64::new(300),
@@ -1204,6 +1211,8 @@ impl Inner {
         self.ctl.reset();
         self.set_sync_state(|s| {
             s.notifications = NotificationsState::Off;
+            s.notifications_reason = None;
+            s.next_retry = None;
             s.last_revision_check = None;
             s.full_syncs = 0;
             s.item_refreshes = 0;
@@ -1806,15 +1815,24 @@ impl Inner {
         }
     }
 
-    /// One websocket session; `Ok(true)` = keep watching, `Ok(false)` = stop for good.
-    /// `connected` tells the caller whether the handshake succeeded (an error before that is a
-    /// failed connection attempt, e.g. a proxy answering 502).
-    async fn watch_once(self: &Arc<Self>, connected: &mut bool) -> Result<bool> {
+    /// One websocket session. `connected` tells the caller whether the handshake succeeded (an
+    /// error before that is a failed connection attempt, e.g. a proxy answering 502).
+    async fn watch_once(self: &Arc<Self>, connected: &mut bool) -> WatchResult {
         let token = self.access_token().await?;
         let url = self.http.ws_url(token.expose_secret())?;
-        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+        // Without a limit a handshake that is never answered would end the retries.
+        let connect = tokio_tungstenite::connect_async(url.as_str());
+        let (mut ws, _) = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect)
             .await
-            .map_err(|e| BackendError::Network(format!("websocket: {e}")))?;
+            .map_err(|_| BackendError::Network("websocket: handshake timed out".into()))?
+            .map_err(|e| {
+                use tokio_tungstenite::tungstenite::Error;
+                let msg = format!("websocket: {e}");
+                match e {
+                    Error::Http(r) if r.status() == 404 => WatchError::NotFound(msg),
+                    _ => WatchError::Backend(BackendError::Network(msg)),
+                }
+            })?;
         let net = |e: tokio_tungstenite::tungstenite::Error| {
             BackendError::Network(format!("websocket: {e}"))
         };
@@ -1834,6 +1852,7 @@ impl Inner {
         }
         self.set_sync_state(|s| {
             s.notifications = NotificationsState::Connected;
+            s.notifications_reason = None;
             s.resolve_hub_error();
         });
         // Events may have been missed while no session existed: a cheap revision check,
@@ -1847,14 +1866,14 @@ impl Inner {
                     ws.send(Message::binary(watch::PING.to_vec())).await.map_err(net)?;
                 }
                 msg = tokio::time::timeout(WS_IDLE_TIMEOUT, ws.next()) => {
-                    let Ok(msg) = msg else { return Ok(true) };
+                    let Ok(msg) = msg else { return Ok(SessionEnd::Closed) };
                     match msg {
-                        None | Some(Ok(Message::Close(_))) => return Ok(true),
-                        Some(Err(e)) => return Err(net(e)),
+                        None | Some(Ok(Message::Close(_))) => return Ok(SessionEnd::Closed),
+                        Some(Err(e)) => return Err(net(e).into()),
                         Some(Ok(Message::Binary(b))) => {
                             for n in watch::decode_frame(&b) {
                                 if !self.handle_action(watch::action(&n)).await {
-                                    return Ok(false);
+                                    return Ok(SessionEnd::LoggedOut);
                                 }
                             }
                         }
@@ -1943,6 +1962,66 @@ fn decrypt_collection_name(client: &CollectionsClient, mut c: Value, id: Uuid) -
     }
 }
 
+/// How one established notification hub session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionEnd {
+    /// Connection closed or idle: connect again.
+    Closed,
+    /// The server said this device is logged out.
+    LoggedOut,
+}
+
+#[derive(Debug)]
+enum WatchError {
+    /// HTTP 404 on the hub path (apart from the backend errors, where a 404 of the token refresh
+    /// means a restarting server and not a missing hub).
+    NotFound(String),
+    Backend(BackendError),
+}
+
+impl From<BackendError> for WatchError {
+    fn from(e: BackendError) -> Self {
+        Self::Backend(e)
+    }
+}
+
+type WatchResult = std::result::Result<SessionEnd, WatchError>;
+
+/// What the watcher does after a session or a failed attempt.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterWatch {
+    /// Retrying is pointless until the next sign-in or unlock, which starts a new watcher.
+    Stop,
+    /// An established session ended.
+    Reconnect,
+    /// The attempt failed.
+    Retry { not_found: bool },
+}
+
+fn after_watch(res: &WatchResult) -> AfterWatch {
+    match res {
+        Ok(SessionEnd::LoggedOut)
+        | Err(WatchError::Backend(BackendError::NotUnlocked | BackendError::SessionExpired(_))) => {
+            AfterWatch::Stop
+        }
+        Ok(SessionEnd::Closed) => AfterWatch::Reconnect,
+        Err(WatchError::NotFound(_)) => AfterWatch::Retry { not_found: true },
+        Err(WatchError::Backend(_)) => AfterWatch::Retry { not_found: false },
+    }
+}
+
+/// Delay after the `failures`-th consecutive failed attempt, and whether the server is taken to
+/// have no notification hub. A single 404 is not enough for that: proxies answer it while the
+/// server behind them restarts.
+fn failure_delay(failures: u32, not_found: bool) -> (Duration, bool) {
+    let d = hub_retry_delay(failures);
+    if not_found && d >= HUB_RETRY_MAX {
+        (NO_HUB_RETRY, true)
+    } else {
+        (d, false)
+    }
+}
+
 async fn watch_loop(inner: Arc<Inner>) {
     // Delay after a session that was connected and then ended.
     let mut backoff = Duration::from_secs(1);
@@ -1951,42 +2030,49 @@ async fn watch_loop(inner: Arc<Inner>) {
         let started = tokio::time::Instant::now();
         let mut connected = false;
         let res = inner.watch_once(&mut connected).await;
-        let mut delay = None;
-        match res {
-            Ok(false) | Err(BackendError::NotUnlocked) => {
-                inner.set_sync_state(|s| s.notifications = NotificationsState::Off);
-                return;
-            }
-            Ok(true) => {}
-            Err(e) if connected => {
-                // A reset of an established session is usually transient: only the live-updates
-                // error is remembered (not the sync error), the failure counter stays 0 and the
-                // next connect moves it to the history.
-                tracing::warn!(account = %inner.account, error = %e, "notification hub session ended");
-                let msg = sanitize_error(&e.to_string());
-                inner.set_sync_state(|s| s.hub_error = Some(msg));
-            }
-            Err(e) => {
+        let next = after_watch(&res);
+        if next == AfterWatch::Stop {
+            inner.set_sync_state(|s| {
+                s.notifications = NotificationsState::Off;
+                s.notifications_reason = None;
+                s.next_retry = None;
+                s.hub_failures = 0;
+                s.hub_error = None;
+            });
+            return;
+        }
+        if connected {
+            last_hub_error = None;
+        }
+        let failure = match res {
+            Ok(_) => None,
+            Err(WatchError::NotFound(msg)) => Some(msg),
+            Err(WatchError::Backend(e)) => Some(e.to_string()),
+        }
+        .map(|m| sanitize_error(&m));
+        let mut no_hub = false;
+        let wait = match failure {
+            Some(msg) if !connected => {
                 // The handshake failed (proxy without websocket support: 502, overload: 503, ...).
-                let msg = sanitize_error(&e.to_string());
                 let n = inner.note_hub_failure(&msg);
-                let wait = hub_retry_delay(n);
+                let (wait, gone) = failure_delay(n, next == AfterWatch::Retry { not_found: true });
+                no_hub = gone;
                 if last_hub_error.as_deref() == Some(msg.as_str()) {
                     tracing::debug!(account = %inner.account, error = %msg, failures = n, "notification hub still unavailable");
                 } else {
                     tracing::warn!(account = %inner.account, error = %msg, "notification hub error, polling the server revision every {:?} until it is back", inner.poll_interval());
                 }
                 last_hub_error = Some(msg);
-                delay = Some(wait);
+                wait
             }
-        }
-        if connected {
-            last_hub_error = None;
-        }
-        inner.set_sync_state(|s| s.notifications = NotificationsState::Reconnecting);
-        let wait = match delay {
-            Some(d) => d,
-            None => {
+            failure => {
+                if let Some(msg) = failure {
+                    // A reset of an established session is usually transient: only the
+                    // live-updates error is remembered (not the sync error), the failure counter
+                    // stays 0 and the next connect moves it to the history.
+                    tracing::warn!(account = %inner.account, error = %msg, "notification hub session ended");
+                    inner.set_sync_state(|s| s.hub_error = Some(msg));
+                }
                 if started.elapsed() > Duration::from_secs(30) {
                     backoff = Duration::from_secs(1);
                 }
@@ -1995,7 +2081,21 @@ async fn watch_loop(inner: Arc<Inner>) {
                 d
             }
         };
-        tokio::time::sleep(wait).await;
+        inner.set_sync_state(|s| {
+            s.notifications = NotificationsState::Reconnecting;
+            s.notifications_reason = no_hub.then_some(NotificationsReason::NoHub);
+            s.next_retry = chrono::Duration::from_std(wait)
+                .ok()
+                .map(|w| chrono::Utc::now() + w);
+        });
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = inner.reconnect.notified() => {
+                backoff = Duration::from_secs(1);
+                last_hub_error = None;
+            }
+        }
+        inner.set_sync_state(|s| s.next_retry = None);
     }
 }
 
@@ -2028,8 +2128,14 @@ fn sanitize_error(msg: &str) -> String {
     out.chars().take(200).collect()
 }
 
+/// (Re)starts the background tasks after a sign-in or unlock, with a fresh retry schedule.
 fn start_watcher(inner: &Arc<Inner>) {
-    inner.set_sync_state(|s| s.notifications = NotificationsState::Reconnecting);
+    inner.set_sync_state(|s| {
+        s.notifications = NotificationsState::Reconnecting;
+        s.notifications_reason = None;
+        s.next_retry = None;
+        s.hub_failures = 0;
+    });
     let h = tokio::spawn(background(inner.clone()));
     if let Some(old) = inner.watcher.lock().ok().and_then(|mut w| w.replace(h)) {
         old.abort();
@@ -2196,6 +2302,34 @@ impl VaultBackend for SdkBackend {
     async fn sync(&self) -> Result<()> {
         // Explicit request: immediate, but single-flight with the automatic syncs.
         self.inner.ctl.sync_now(self.inner.as_ref()).await
+    }
+
+    async fn reconnect_notifications(&self) -> Result<bool> {
+        let i = &self.inner;
+        i.sdk()?;
+        if i.session_expired() {
+            return Err(i.expired());
+        }
+        let ended = i
+            .watcher
+            .lock()
+            .map_err(|_| internal("poisoned"))?
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished);
+        if ended {
+            start_watcher(i);
+            return Ok(true);
+        }
+        if i.hub_connected() {
+            return Ok(false);
+        }
+        i.set_sync_state(|s| {
+            s.notifications_reason = None;
+            s.next_retry = None;
+            s.hub_failures = 0;
+        });
+        i.reconnect.notify_one();
+        Ok(true)
     }
 
     async fn refresh_item(&self, id: Uuid) -> Result<()> {
@@ -3313,5 +3447,97 @@ mod tests {
         signed_in(&b).await;
         assert!(!b.keep_session_for_restart(Duration::ZERO).await.unwrap());
         assert!(store.get(KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn watcher_stops_only_when_a_new_sign_in_is_needed() {
+        let failed = |e: BackendError| -> WatchResult { Err(WatchError::Backend(e)) };
+        for stop in [
+            Ok(SessionEnd::LoggedOut),
+            failed(BackendError::NotUnlocked),
+            failed(BackendError::SessionExpired("alice".into())),
+        ] {
+            assert_eq!(after_watch(&stop), AfterWatch::Stop, "{stop:?}");
+        }
+        assert_eq!(after_watch(&Ok(SessionEnd::Closed)), AfterWatch::Reconnect);
+        assert_eq!(
+            after_watch(&Err(WatchError::NotFound("404".into()))),
+            AfterWatch::Retry { not_found: true }
+        );
+        for e in [
+            BackendError::Network("502".into()),
+            BackendError::Auth("401".into()),
+            BackendError::NotFound,
+            BackendError::Internal("x".into()),
+        ] {
+            let r = failed(e);
+            assert_eq!(
+                after_watch(&r),
+                AfterWatch::Retry { not_found: false },
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retries_every_five_minutes_and_hourly_without_a_hub() {
+        let secs = Duration::from_secs;
+        assert_eq!(failure_delay(1, false), (secs(1), false));
+        assert_eq!(failure_delay(100, false), (secs(300), false));
+        assert_eq!(failure_delay(1, true), (secs(1), false));
+        assert_eq!(failure_delay(9, true), (secs(256), false));
+        assert_eq!(failure_delay(10, true), (secs(3600), true));
+        assert_eq!(failure_delay(1000, true), (secs(3600), true));
+    }
+
+    #[tokio::test]
+    async fn a_failing_hub_is_retried_and_a_reconnect_cuts_the_wait_short() {
+        let (url, seen) = token_server(vec![(404, ""); 3]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = with_store(&url, dir.path(), Arc::new(MemoryStore::new()), "");
+        signed_in(&b).await;
+        let h = tokio::spawn(watch_loop(b.inner.clone()));
+        let state = || b.inner.sync_state.lock().unwrap().clone();
+        let attempts = async |n: usize| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while seen.lock().unwrap().len() < n || state().next_retry.is_none() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        attempts(1).await;
+        let s = state();
+        assert_eq!(s.notifications, NotificationsState::Reconnecting);
+        assert_eq!((s.hub_failures, s.notifications_reason), (1, None));
+        // Much later in the schedule: the hub is taken to be missing and retried hourly.
+        b.inner.set_sync_state(|s| s.hub_failures = 20);
+        b.inner.reconnect.notify_one();
+        attempts(2).await;
+        let s = state();
+        assert_eq!(s.notifications_reason, Some(NotificationsReason::NoHub));
+        assert!(s.next_retry.unwrap() > chrono::Utc::now() + chrono::Duration::minutes(59));
+        // Signing out ends the watcher at the next attempt.
+        *b.inner.tokens.lock().await = None;
+        b.inner.reconnect.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), h)
+            .await
+            .unwrap()
+            .unwrap();
+        let s = state();
+        assert_eq!(s.notifications, NotificationsState::Off);
+        assert_eq!((s.next_retry, s.notifications_reason), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_locked_account_cannot_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let b = with_store("http://127.0.0.1:9", dir.path(), store, "");
+        assert!(matches!(
+            b.reconnect_notifications().await,
+            Err(BackendError::NotUnlocked)
+        ));
     }
 }

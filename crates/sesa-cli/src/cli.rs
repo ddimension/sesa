@@ -118,6 +118,9 @@ pub enum Command {
     },
     /// Lock one account or all accounts
     Lock { account: Option<String> },
+    /// Connect the live updates of one account or all accounts now, instead of at the next
+    /// scheduled attempt
+    Reconnect { account: Option<String> },
     /// Interactive approver: decide pending and incoming requests on the terminal; with a
     /// request id: approve that one request headlessly
     Approve(ApproveArgs),

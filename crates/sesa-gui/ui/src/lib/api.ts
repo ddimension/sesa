@@ -13,6 +13,7 @@ import type {
   LoginEvent,
   PickOutput,
   QuickMethod,
+  ReconnectResult,
   QuickUnlockOutcome,
   ProbeView,
   ProfileView,
@@ -150,6 +151,8 @@ export interface Api {
   /** Sets the search scope and/or its options of an agent (undefined = unchanged). */
   agentSetScope(agentId: string, entries?: ScopeEntry[], showUriHosts?: boolean, restrictRequests?: boolean): Promise<void>;
   lock(account?: string): Promise<void>;
+  /** Connects the live updates now instead of at the next scheduled attempt. */
+  reconnect(account?: string): Promise<ReconnectResult[]>;
   mappingBuild(entries: MapEntry[]): Promise<string>;
   mappingSuggest(prefix: string, selectors: string[]): Promise<MapEntry[]>;
   listGrants(): Promise<Grant[]>;

@@ -307,6 +307,9 @@ fn requests() -> Vec<Request> {
             pin: None,
         },
         Request::Lock { account: None },
+        Request::Reconnect {
+            account: Some("alice".into()),
+        },
         Request::Lock {
             account: Some("alice".into()),
         },
@@ -700,6 +703,7 @@ fn responses() -> Vec<Response> {
         Response::Status {
             accounts: vec![AccountStatus {
                 session_expired: false,
+                live_updates: None,
                 account: "alice".into(),
                 instance: "home".into(),
                 status: BackendStatus::Locked,

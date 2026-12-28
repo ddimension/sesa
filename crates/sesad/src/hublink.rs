@@ -925,6 +925,7 @@ fn request_min_version(req: &Request) -> Option<(&'static str, (u32, u32, u32))>
         | Request::HostProbeFacts { .. }
         | Request::HostProbeClose { .. } => Some(("0.2.14", (0, 2, 14))),
         Request::ReviewDeep { .. } => Some(("0.2.15", (0, 2, 15))),
+        Request::Reconnect { .. } => Some(("0.4.1", (0, 4, 1))),
         _ => None,
     }
 }

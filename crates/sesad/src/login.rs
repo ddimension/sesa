@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use secrecy::SecretString;
-use sesa_backend::{BackendError, LoginInteractor};
+use sesa_backend::{BackendError, BackendStatus, LoginInteractor};
 use sesa_core::ids::AccountId;
 use sesa_core::model::AuditKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sesa_core::config::UnlockMethod;
 use sesa_ipc::proto::{
-    ErrorCode, Event, LoginPromptKind, Response, ResponseEnvelope, ServerMessage,
+    ErrorCode, Event, LoginPromptKind, ReconnectOutcome, ReconnectResult, Response,
+    ResponseEnvelope, ServerMessage,
 };
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
@@ -253,6 +254,38 @@ impl Inner {
         }
     }
 
+    /// Starts the next live update attempt of one or all accounts now.
+    pub async fn reconnect_accounts(&self, account: Option<AccountId>) -> Response {
+        let targets = match account {
+            Some(a) => match self.accounts.get(&a) {
+                Some(e) => vec![(a, e)],
+                None => {
+                    return err(
+                        ErrorCode::NotFound,
+                        format!("account `{a}` is not configured"),
+                    );
+                }
+            },
+            None => self.accounts.all(),
+        };
+        let mut accounts = Vec::new();
+        for (account, e) in targets {
+            let outcome = match e.backend.reconnect_notifications().await {
+                Ok(true) => ReconnectOutcome::Reconnecting,
+                Ok(false) => ReconnectOutcome::Connected,
+                Err(BackendError::SessionExpired(_)) => ReconnectOutcome::SessionExpired,
+                Err(BackendError::NotUnlocked) => match e.backend.status().await {
+                    BackendStatus::LoggedOut => ReconnectOutcome::SignedOut,
+                    _ => ReconnectOutcome::Locked,
+                },
+                Err(BackendError::Unsupported) => ReconnectOutcome::Unsupported,
+                Err(er) => return crate::access::backend_err(&er),
+            };
+            accounts.push(ReconnectResult { account, outcome });
+        }
+        Response::Reconnected { accounts }
+    }
+
     pub async fn lock_accounts(&self, account: Option<AccountId>) -> Response {
         self.lock_accounts_with(account, None).await
     }
@@ -279,8 +312,7 @@ impl Inner {
         self.end_all_sessions(crate::presence::EndReason::Vault);
         for (id, e) in targets {
             // Automatic locks only touch unlocked accounts (no audit noise).
-            if cause.is_some() && e.backend.status().await != sesa_backend::BackendStatus::Unlocked
-            {
+            if cause.is_some() && e.backend.status().await != BackendStatus::Unlocked {
                 continue;
             }
             // Quick unlock: keep the wrapped user key (keyless methods are armed here).

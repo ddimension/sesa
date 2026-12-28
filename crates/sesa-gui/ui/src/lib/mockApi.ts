@@ -64,7 +64,7 @@ import type {
   ReviewFinding,
   ServersView,
   QuickMethod,
-  QuickUnlockOutcome,
+  QuickUnlockOutcome, ReconnectResult,
   SendDecisionInput,
   SendInfo,
   SendResult,
@@ -1099,8 +1099,8 @@ function statusReport(win: StatusWindow, empty: boolean, held = false): StatusRe
     daemon: { version: '0.0.0-mock', protocol_version: 2, pid: 4242, started_at: ago(3 * 3600 + 540), uptime_secs: 3 * 3600 + 540, socket: `${LONG_PATH}/run/sesa/sesad.sock`, config_path: `${LONG_PATH}/.config/sesa/config.toml`, desktop_id: 'desktop-8f3a1c2e-with-a-long-identifier', hostname: 'laptop' },
     accounts: [
       { account: 'personal-account-with-long-id', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'unlocked', quick_unlock: null, last_sync: ago(95), notifications: 'connected', last_error: null, last_revision_check: ago(20), sync_mode: 'live', full_syncs: 1, item_refreshes: 4, server_errors: 0, hub_failures: 0, hub_error: null, poll_interval_secs: null, grant_store: { state: 'ready', key_id: '0123456789abcdef', invalid: 1, unsigned: 1 } },
-      { account: 'work', instance: 'work-instance-with-a-rather-long-name', instance_url: 'https://passwords.very-long-company-name-for-layout-tests.example.invalid:8443', auth: 'sso', status: 'unlocked', quick_unlock: null, last_sync: ago(7200), notifications: 'reconnecting', last_error: 'websocket: connection refused (os error 111) while talking to the notification hub of the server, retrying with backoff', last_revision_check: ago(140), sync_mode: 'polling', full_syncs: 3, item_refreshes: 17, server_errors: 5, hub_failures: 6, hub_error: 'websocket: HTTP error: 502 Bad Gateway', poll_interval_secs: 300, grant_store: { state: 'unavailable', invalid: 2, detail: 'this account cannot create the grant signing key item: its grants cannot be signed and are not served' } },
-      { account: 'shared', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'locked', quick_unlock: { method: 'pin', available: true, needs_pin: false, expires_at: null }, last_sync: null, notifications: 'off', last_error: null },
+      { account: 'work', instance: 'work-instance-with-a-rather-long-name', instance_url: 'https://passwords.very-long-company-name-for-layout-tests.example.invalid:8443', auth: 'sso', status: 'unlocked', quick_unlock: null, last_sync: ago(7200), notifications: 'reconnecting', last_error: 'websocket: connection refused (os error 111) while talking to the notification hub of the server, retrying with backoff', last_revision_check: ago(140), sync_mode: 'polling', full_syncs: 3, item_refreshes: 17, server_errors: 5, hub_failures: 6, hub_error: 'websocket: HTTP error: 502 Bad Gateway', poll_interval_secs: 300, next_retry_at: ago(-180), grant_store: { state: 'unavailable', invalid: 2, detail: 'this account cannot create the grant signing key item: its grants cannot be signed and are not served' } },
+      { account: 'shared', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'password', status: 'locked', quick_unlock: { method: 'pin', available: true, needs_pin: false, expires_at: null }, last_sync: null, notifications: 'off', notifications_reason: 'locked', last_error: null },
       { account: 'old', instance: 'home', instance_url: 'https://vault.example.invalid', auth: 'sso', status: 'logged_out', quick_unlock: null, last_sync: null, notifications: 'off', last_error: null },
     ],
     relays: empty ? [] : [
@@ -1386,6 +1386,7 @@ export class MockApi implements Api {
     else this.policy.delete(item);
   };
   lock = async (): Promise<void> => {};
+  reconnect = async (account?: string): Promise<ReconnectResult[]> => [{ account: account ?? 'work', outcome: 'reconnecting' }];
   mappingBuild = async (entries: { target: string; selector: string }[]): Promise<string> => entries.map((e) => `${e.target}=${e.selector}`).join(',');
   mappingSuggest = async (p: string, selectors: string[]) => selectors.map((s) => ({ target: autoTarget(p, s), selector: s }));
   listGrants = async (): Promise<Grant[]> => (this.q.has('fewgrants') ? GRANTS.slice(0, 2) : this.q.has('remotelist') ? GRANTS.filter((g) => ['grant-1', 'grant-13', 'grant-14'].includes(g.id)) : GRANTS);

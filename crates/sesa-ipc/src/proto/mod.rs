@@ -554,6 +554,41 @@ pub struct AccountStatus {
     /// The server refused the refresh token: sign in again (the keys may still be loaded).
     #[serde(default)]
     pub session_expired: bool,
+    /// `None` from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_updates: Option<LiveUpdates>,
+}
+
+/// What [`Request::Reconnect`] did for one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconnectOutcome {
+    /// An attempt starts now.
+    Reconnecting,
+    /// Nothing to do: the live updates are connected.
+    Connected,
+    Locked,
+    SignedOut,
+    SessionExpired,
+    /// The backend of this account has no live updates.
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectResult {
+    pub account: AccountId,
+    pub outcome: ReconnectOutcome,
+}
+
+/// State of the live updates of an account (see `sesa_backend::SyncInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveUpdates {
+    pub state: sesa_backend::NotificationsState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<sesa_backend::NotificationsReason>,
+    /// When the next connection attempt is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<DateTime<Utc>>,
 }
 
 /// Window of the status counters (`Request::StatusReport`).
@@ -762,6 +797,12 @@ pub struct AccountReport {
     #[serde(default)]
     pub last_sync: Option<DateTime<Utc>>,
     pub notifications: sesa_backend::NotificationsState,
+    /// Why they are not running (see [`LiveUpdates::reason`]); additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications_reason: Option<sesa_backend::NotificationsReason>,
+    /// When the next connection attempt is due; additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<DateTime<Utc>>,
     /// Last sync / notification error (short, no secrets).
     #[serde(default)]
     pub last_error: Option<String>,
@@ -2639,6 +2680,13 @@ pub enum Request {
     Lock {
         account: Option<AccountId>,
     },
+    /// Connect the live updates of one or all accounts now instead of at the next scheduled
+    /// attempt. Answered with [`Response::Reconnected`]; a locked account is reported, never
+    /// unlocked.
+    Reconnect {
+        #[serde(default)]
+        account: Option<AccountId>,
+    },
     /// Aborts a running login (e.g. the wait for the other device).
     LoginCancel {
         session: Uuid,
@@ -3034,6 +3082,7 @@ impl Request {
             Self::LoginStart { .. } => "login_start",
             Self::LoginInput { .. } => "login_input",
             Self::Lock { .. } => "lock",
+            Self::Reconnect { .. } => "reconnect",
             Self::LoginCancel { .. } => "login_cancel",
             Self::SetQuickUnlock { .. } => "set_quick_unlock",
             Self::QuickUnlock { .. } => "quick_unlock",
@@ -3267,6 +3316,10 @@ pub struct RequestEnvelope {
 pub enum Response {
     /// Generic acknowledgement (Lock, RemoveAgent, Revoke, Subscribe, ...).
     Ok,
+    /// Answer to [`Request::Reconnect`], one entry per account asked for.
+    Reconnected {
+        accounts: Vec<ReconnectResult>,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -3653,6 +3706,7 @@ impl Response {
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Ok => "ok",
+            Self::Reconnected { .. } => "reconnected",
             Self::Error { .. } => "error",
             Self::AccessGranted { .. } => "access_granted",
             Self::Verified { .. } => "verified",

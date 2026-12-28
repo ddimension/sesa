@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './types';
-import { agoLabel, auditClasses, durationLabel, matchesFilter, notificationsClass, recoveredNote, sum, syncCounters, syncModeNote, token, trustLabel } from './status';
+import { agoLabel, auditClasses, canReconnect, durationLabel, matchesFilter, notificationsClass, notificationsLabel, recoveredNote, sum, syncCounters, syncModeNote, token, trustLabel } from './status';
 
 const ev = (kind: AuditEvent['kind'], detail: string | null): AuditEvent => ({ timestamp: '2026-12-10T09:00:00Z', kind, agent_id: null, grant_id: null, item: null, caller: null, detail });
 
@@ -83,5 +83,29 @@ describe('status helpers', () => {
     expect(syncCounters({ full_syncs: 3, item_refreshes: 17, server_errors: 2 })).toBe('3 full syncs, 17 item refreshes, 2 server errors');
     expect(syncCounters({ full_syncs: 1, item_refreshes: 1, server_errors: 0 })).toBe('1 full sync, 1 item refresh, 0 server errors');
     expect(syncCounters({})).toBeNull();
+  });
+});
+
+describe('live updates', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const due = new Date(now + 179_000).toISOString();
+
+  it('says why they are off and when the next attempt is', () => {
+    expect(notificationsLabel({ notifications: 'connected' }, now)).toBe('live (connected)');
+    expect(notificationsLabel({ notifications: 'off', notifications_reason: 'locked' }, now)).toBe('off: locked');
+    expect(notificationsLabel({ notifications: 'reconnecting', next_retry_at: due }, now)).toBe('reconnecting, next attempt in 3 min');
+    expect(notificationsLabel({ notifications: 'reconnecting', notifications_reason: 'no_hub' }, now)).toBe(
+      'unavailable: server has no notification hub',
+    );
+    expect(
+      syncModeNote({ status: 'unlocked', sync_mode: 'polling', notifications_reason: 'no_hub', poll_interval_secs: 300, next_retry_at: due, hub_failures: 0 }, now),
+    ).toBe('Live updates unavailable: server has no notification hub, polling every 5 min, next attempt in 3 min');
+  });
+
+  it('offers Reconnect only for an unlocked account that is not connected', () => {
+    expect(canReconnect({ status: 'unlocked', notifications: 'reconnecting' })).toBe(true);
+    expect(canReconnect({ status: 'unlocked', notifications: 'connected' })).toBe(false);
+    expect(canReconnect({ status: 'locked', notifications: 'off' })).toBe(false);
+    expect(canReconnect({ status: 'unlocked', notifications: 'off', session_expired: true })).toBe(false);
   });
 });
