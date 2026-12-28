@@ -1,6 +1,13 @@
 //! Signed local grant store (ADR 0039): signing, tamper detection, migration of the old vault
 //! mirror, rotation. Mock backend, dummy data only.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use base64::Engine;
@@ -51,7 +58,7 @@ async fn report(ap: &mut Client) -> StatusReport {
     }
 }
 
-fn served(r: &Response) -> bool {
+const fn served(r: &Response) -> bool {
     matches!(r, Response::AccessGranted { .. })
 }
 
@@ -154,14 +161,14 @@ async fn grants_of_one_account_do_not_verify_with_the_key_of_another() {
     let inv = h.daemon.store().invalid_grants().unwrap();
     assert_eq!(inv.len(), 1);
     assert_eq!(inv[0].account, "bob");
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn locked_account_grants_are_not_served_and_come_back_with_the_key() {
     let (h, mut ap, mut agent, _id) = with_grant().await;
     assert_eq!(ap.call(Request::Lock { account: None }).await, Response::Ok);
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert!(!h.daemon.store().has_keys("alice"));
     // unlocked again: the same key item, the grant verifies
     let ui = sesa_backend::mock::ScriptedInteractor::new("mock-master-password", "");
@@ -215,6 +222,7 @@ fn mirror_field(grant: sesa_core::ids::GrantId, status: &str) -> (String, String
 /// like: unsigned rows, no migration flags, no marker in the vault, mirror fields in the vault.
 /// `key_exists = false`: the key item is gone too, so the next unlock is the run that creates it
 /// (the first machine to upgrade); `true`: another machine created it already.
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 fn make_legacy(h: &H, grants: &[(sesa_core::ids::GrantId, &str)], foreign: Uuid, key_exists: bool) {
     let b = backend(h);
     for (g, status) in grants {
@@ -234,7 +242,7 @@ fn make_legacy(h: &H, grants: &[(sesa_core::ids::GrantId, &str)], foreign: Uuid,
                 set_fields: vec![sesa_core::secret::CustomFieldSpec {
                     name: marker_name(h),
                     value: String::new(),
-                    kind: Default::default(),
+                    kind: sesa_core::secret::CustomFieldKind::default(),
                 }],
                 ..Default::default()
             },
@@ -279,7 +287,7 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
     let store = h.daemon.store();
     assert_eq!(store.grant(g1).unwrap().unwrap().status, GrantStatus::Active);
     assert_eq!(store.grant(g2).unwrap().unwrap().status, GrantStatus::Revoked);
-    assert!(store.invalid_grants().unwrap().is_empty());
+    assert_eq!(store.invalid_grants().unwrap(), [] as [sesad::store::InvalidGrant; 0]);
     assert!(served(&agent.access(LOGIN, MAP, false).await));
     // own fields gone, the field of another machine untouched
     let names = field_names(&h);
@@ -288,7 +296,7 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
     // backup, 0600, no secret values
     let backup = std::fs::read_dir(h.daemon.state_dir())
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .find(|e| e.file_name().to_string_lossy().starts_with("grants-backup-"))
         .expect("backup file");
     // Unix only: file modes and socket files.
@@ -348,7 +356,7 @@ async fn fresh_install_never_migrates_and_leaves_foreign_fields_alone() {
     assert!(
         !std::fs::read_dir(h.daemon.state_dir())
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .any(|e| e.file_name().to_string_lossy().starts_with("grants-backup-"))
     );
 }
@@ -408,7 +416,7 @@ async fn interrupted_migration_resumes_without_rescanning_cleaned_items() {
             set_fields: vec![sesa_core::secret::CustomFieldSpec {
                 name: marker_name(&h),
                 value: "signed:2026-01-01T00:00:00Z".into(),
-                kind: Default::default(),
+                kind: sesa_core::secret::CustomFieldKind::default(),
             }],
             ..Default::default()
         },
@@ -523,7 +531,7 @@ async fn deprecated_mirror_config_still_loads_and_nothing_is_written_to_the_vaul
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await;
-    assert!(h.daemon.config().deprecation_warnings().len() == 1);
+    assert_eq!(h.daemon.config().deprecation_warnings().len(), 1);
     assert!(field_names(&h).is_empty(), "the vault item is not written");
     assert_eq!(backend(&h).status().await, BackendStatus::Unlocked);
 }
@@ -533,7 +541,7 @@ async fn deprecated_mirror_config_still_loads_and_nothing_is_written_to_the_vaul
 fn count_backups(h: &H) -> usize {
     std::fs::read_dir(h.daemon.state_dir())
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.file_name().to_string_lossy().starts_with("grants-backup-"))
         .count()
 }
@@ -547,7 +555,7 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
     b.clear_calls();
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     // no mirror scan, nothing removed from the vault yet
     assert!(!b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))), "{:?}", b.calls());
@@ -567,7 +575,7 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
         .unwrap();
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 2);
     db(&h).execute("DELETE FROM grants WHERE id = 'planted'", []).unwrap();
 
@@ -581,7 +589,7 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
     assert_eq!(list.rows[0].agent_auth, "bearer");
     assert!(list.rows[0].fields.iter().any(|f| f == "password"));
     assert_eq!(list.rows[0].kind, "secret");
-    assert!(!list.rows[0].output_mode.is_empty());
+    assert_ne!(list.rows[0].output_mode, "");
     assert_eq!(list.rows[0].digest.len(), 64);
     // the item name is the vault's, not the one stored in the row
     assert_eq!(list.rows[0].item, "demo-login");
@@ -616,7 +624,7 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
     let r = ap.call(Request::GrantsAdopt { account: Some(alice()), rows: sel(&relist) }).await;
     let Response::GrantsAdopted { report: done } = r else { panic!("{r:?}") };
     assert_eq!(done.adopted, 1);
-    assert!(done.changed.is_empty());
+    assert_eq!(done.changed, [] as [sesa_core::ids::GrantId; 0]);
     assert!(served(&agent.access(LOGIN, MAP, false).await));
     // the mirror fields of the adopted grant are removed once (best effort)
     h.daemon.wait_for_grant_cleanup().await;
@@ -639,7 +647,7 @@ async fn reserved_names_cannot_be_created_and_a_planted_key_item_is_not_trusted(
                         uris: vec![],
                         notes: None,
                         fields: vec![],
-                        hints: Default::default(),
+                        hints: sesa_core::secret::PlacementHints::default(),
                     },
                     field: "field:grant_key".into(),
                 },
@@ -683,7 +691,7 @@ async fn reserved_names_cannot_be_created_and_a_planted_key_item_is_not_trusted(
     h.daemon.store().set_keys("alice", ring);
     assert!(h.daemon.store().put_grant(&grant).is_ok());
     h.daemon.reopen_grant_keys("alice").await;
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
 }
 
@@ -767,7 +775,7 @@ async fn replayed_rows_are_rejected_while_running_and_after_a_restart() {
     let revoked = row_dump(&h);
     // (a) in memory: the early row does not come back
     restore_row(&h, &early);
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
@@ -789,7 +797,7 @@ async fn replayed_rows_are_rejected_while_running_and_after_a_restart() {
     h.daemon.store().forget_replay_state();
     h.daemon.reopen_grant_keys("alice").await;
     restore_row(&h, &early);
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     // the revoked row itself still shows (status revoked) once it is back
     restore_row(&h, &revoked);
@@ -814,7 +822,7 @@ async fn narrowing_a_grant_is_not_undone_by_restoring_the_wider_row() {
     h.daemon.store().forget_replay_state();
     h.daemon.reopen_grant_keys("alice").await;
     restore_row(&h, &wide);
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -841,7 +849,7 @@ async fn a_shortened_grant_stays_protected_past_its_new_expiry() {
     h.daemon.store().forget_replay_state();
     h.daemon.reopen_grant_keys("alice").await;
     restore_row(&h, &unlimited);
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
         sesad::grantsig::Invalid::Replayed
@@ -908,13 +916,9 @@ async fn revocation_list_writes_are_immediate_and_back_off_after_failures() {
     h.daemon.reopen_grant_keys("alice").await;
     assert_eq!(writes(&b), 2);
     assert!(b.custom_value(key_item(&b), "grant_revoked_1").is_some());
-    assert!(
-        h.daemon
-            .store()
-            .meta_get("grant_revoked_pending:alice")
-            .unwrap()
-            .unwrap_or_default()
-            .is_empty()
+    assert_eq!(
+        h.daemon.store().meta_get("grant_revoked_pending:alice").unwrap().unwrap_or_default(),
+        ""
     );
 }
 
@@ -944,7 +948,7 @@ async fn a_deleted_grant_row_does_not_come_back() {
             ],
         )
         .unwrap();
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
         sesad::grantsig::Invalid::Replayed
@@ -1067,10 +1071,10 @@ async fn rows_of_an_older_mac_format_are_invalid() {
     let (h, _ap, mut agent, _id) = with_grant().await;
     assert!(served(&agent.access(LOGIN, MAP, false).await));
     db(&h).execute("UPDATE grants SET mac_ver = NULL", []).unwrap();
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     db(&h).execute("UPDATE grants SET mac_ver = 1", []).unwrap();
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
 }
 
@@ -1083,7 +1087,7 @@ async fn a_fresh_install_never_signs_rows_it_finds_when_it_creates_the_key_item(
     b.external_delete(key_item(&b));
     h.daemon.reopen_grant_keys("alice").await;
     assert!(h.daemon.store().has_keys("alice"), "a new key item was created");
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
         sesad::grantsig::Invalid::Unsigned
@@ -1187,7 +1191,7 @@ async fn an_extension_that_only_changes_the_pattern_is_not_undone_by_the_old_row
             command_pattern: Some("echo *".into()),
             extend_grant: Some(id),
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
@@ -1225,7 +1229,7 @@ async fn an_explicit_revoke_of_an_unverifiable_row_survives_a_restart() {
     h.daemon.reopen_grant_keys("alice").await;
     // the earlier, validly signed row is restored: any generation is below the minimum
     reinsert_row(&h, id, &good);
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
         sesad::grantsig::Invalid::Replayed
@@ -1249,7 +1253,7 @@ async fn the_revocation_minimum_of_any_signer_list_counts() {
     assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
     // an entry queued under another signer account than the row's
     h.daemon.store().raise_revoked_min("other-signer", &id.to_string(), 99);
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
         sesad::grantsig::Invalid::Replayed
@@ -1299,6 +1303,7 @@ fn base36(mut n: u64) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(clippy::cast_sign_loss, reason = "the current time is after 1970")]
 async fn a_flush_keeps_entries_another_machine_wrote_in_between() {
     let (h, mut ap, _agent, id) = with_grant().await;
     let b = backend(&h);
@@ -1336,7 +1341,7 @@ async fn a_lost_key_item_does_not_sign_unsigned_rows_again() {
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
     assert!(h.daemon.store().has_keys("alice"), "a new key item was created");
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
         sesad::grantsig::Invalid::Unsigned
@@ -1351,8 +1356,8 @@ async fn rows_that_carry_a_key_id_are_not_signed_over_by_a_new_key_item() {
     db(&h).execute("UPDATE grants SET key_id = '0000000000000000'", []).unwrap();
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
-    assert!(h.daemon.store().all_grants().unwrap().is_empty());
-    assert!(!h.daemon.store().invalid_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().all_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
+    assert_ne!(h.daemon.store().invalid_grants().unwrap(), [] as [sesad::store::InvalidGrant; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1382,7 +1387,7 @@ async fn a_finished_cleanup_is_not_rerun_when_only_the_marker_is_missing() {
 
 /// Accounts `alice` (smallest id, not the default) and `bob` (default).
 async fn two_accounts() -> (H, Client, Client) {
-    let cfg = BASE_CONFIG.replace("default = true\n", "").to_owned()
+    let cfg = BASE_CONFIG.replace("default = true\n", "").clone()
         + "\n[[account]]\nid = \"bob\"\ninstance = \"home\"\nemail = \"b@x\"\nauth = \"password\"\ndefault = true\n";
     let h = H::start(&cfg, MockFactory::new().unlocked()).await;
     let mut ap = h.approver().await;
@@ -1418,7 +1423,7 @@ async fn remember_exec(agent: &mut Client, ap: &mut Client) -> Response {
         command_pattern: Some("tr -d * < secrets/*".into()),
         extend_grant: None,
         item: None,
-        groups: Default::default(),
+        groups: Vec::default(),
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
@@ -1460,7 +1465,7 @@ async fn exec_grant_is_signed_by_the_default_account_when_the_smallest_is_locked
     let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
-    assert!(h.daemon.store().invalid_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().invalid_grants().unwrap(), [] as [sesad::store::InvalidGrant; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1512,7 +1517,7 @@ async fn revoking_an_exec_row_queues_the_entry_for_its_signer() {
     assert_eq!(ap.call(Request::Revoke { grant_id: gid }).await, Response::Ok);
     let list = revoked_list(&h, "bob").await.expect("entry in bob's list");
     assert!(list.contains(&gid.to_string().replace('-', "")), "{list}");
-    assert!(h.daemon.store().active_grants().unwrap().is_empty());
+    assert_eq!(h.daemon.store().active_grants().unwrap(), [] as [sesa_core::model::Grant; 0]);
     let alice = h.factory.backend(&alice()).unwrap();
     assert!(
         key_item_opt(&alice)

@@ -47,9 +47,14 @@ fn decode_all(rest: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// Error text for a malformed data path.
 const FORMAT_HELP: &str = "expected sesa/data/<instance>/<account>/<personal|org:<org>[/col:<collection>]>/<item> or sesa/data/id/<secret id>";
 
 /// Parses what follows `sesa/data/` (raw, still percent-encoded; no leading slash).
+///
+/// # Errors
+///
+/// If the path does not name an item.
 pub fn parse_data_path(rest: &str) -> Result<Target, String> {
     let rest = rest.trim_end_matches('/');
     if rest.is_empty() {
@@ -59,7 +64,7 @@ pub fn parse_data_path(rest: &str) -> Result<Target, String> {
     if segs[0] == "id" {
         return parse_id(&segs[1..].join("/"));
     }
-    if segs.iter().any(|s| s.is_empty()) {
+    if segs.iter().any(std::string::String::is_empty) {
         return Err(format!("empty path segment ({FORMAT_HELP})"));
     }
     let (scope, item) = match segs.len() {
@@ -88,6 +93,7 @@ pub fn parse_data_path(rest: &str) -> Result<Target, String> {
     }))
 }
 
+/// Organization name of an `org:` segment.
 fn org_of(seg: &str) -> Result<String, String> {
     seg.strip_prefix("org:")
         .filter(|o| !o.is_empty())
@@ -95,6 +101,7 @@ fn org_of(seg: &str) -> Result<String, String> {
         .ok_or_else(|| format!("invalid scope segment `{seg}` ({FORMAT_HELP})"))
 }
 
+/// Item key from a UUID or a name.
 fn item_key(s: &str) -> ItemKey {
     Uuid::parse_str(s).map_or_else(|_| ItemKey::Name(s.to_owned()), ItemKey::Id)
 }
@@ -121,12 +128,14 @@ fn parse_id(text: &str) -> Result<Target, String> {
 
 /// Splits `sesa/<kind>/<rest>` of a path below `/v1/`; `kind` is `data`, `metadata` or
 /// something else.
+#[must_use]
 pub fn split_mount(path: &str) -> Option<(&str, &str)> {
     let rest = path.strip_prefix("sesa/")?;
     Some(rest.split_once('/').unwrap_or((rest, "")))
 }
 
 /// Value of `key` in a raw query string (percent-decoded; `+` is a space).
+#[must_use]
 pub fn query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -144,9 +153,11 @@ pub struct KvField {
     pub key: String,
     /// Mapping target of the access request (what the approver sees).
     pub target: String,
+    /// Field to read.
     pub selector: FieldSelector,
 }
 
+/// Built-in keys, which custom fields may not take.
 fn reserved(key: &str) -> bool {
     matches!(key, "username" | "password" | "totp" | "uri" | "uris" | "notes")
 }
@@ -179,13 +190,16 @@ fn key_of(sel: &FieldSelector) -> Option<String> {
 fn mappable(target: &str, selector: &FieldSelector) -> bool {
     format!("{target}={selector}")
         .parse::<Mapping>()
-        .ok()
-        .is_some_and(|m| m.entries().len() == 1 && m.entries()[0].selector == *selector)
+        .is_ok_and(|m| m.entries().len() == 1 && m.entries()[0].selector == *selector)
 }
 
 /// The fields to read. Without `only` everything the item offers except `notes`, attachments,
 /// the ssh-sign capability and `agent_*` / `sesa_*` fields; with `only` exactly the named keys
 /// (`notes` only when named; `uris` names every URI).
+///
+/// # Errors
+///
+/// If a requested field does not exist or the item has no readable field.
 pub fn plan_fields(summary: &ItemSummary, only: Option<&[String]>) -> Result<Vec<KvField>, String> {
     let mut all: Vec<(String, FieldSelector)> = Vec::new();
     for d in &summary.fields {
@@ -219,7 +233,7 @@ pub fn plan_fields(summary: &ItemSummary, only: Option<&[String]>) -> Result<Vec
         }
         let mut target = env_slug(&key);
         if target.is_empty() {
-            target = "FIELD".to_owned();
+            "FIELD".clone_into(&mut target);
         }
         let base = target.clone();
         let mut n = 2;
@@ -239,12 +253,14 @@ pub fn plan_fields(summary: &ItemSummary, only: Option<&[String]>) -> Result<Vec
 }
 
 /// `TARGET=selector,...` for the access request.
+#[must_use]
 pub fn mapping_string(fields: &[KvField]) -> String {
     fields.iter().map(|f| format!("{}={}", f.target, f.selector)).collect::<Vec<_>>().join(",")
 }
 
 /// The `data.data` object from the delivered `(target, value)` pairs. `uris` is added when the
 /// item has more than one URI and `uris` was not excluded by `only`.
+#[must_use]
 pub fn build_data(
     fields: &[KvField],
     values: &[(String, String)],
@@ -275,6 +291,8 @@ pub fn build_data(
 // ---------------------------------------------------------------------------------------------
 // Documents
 
+/// Vault response envelope around `data`.
+#[expect(clippy::needless_pass_by_value, reason = "callers hand over the document")]
 fn envelope(data: Value) -> Value {
     json!({
         "request_id": Uuid::new_v4().to_string(),
@@ -288,15 +306,19 @@ fn envelope(data: Value) -> Value {
     })
 }
 
+/// Public form of the envelope.
+#[must_use]
 pub fn envelope_json(data: Value) -> Value {
     envelope(data)
 }
 
+/// RFC 3339 with nanoseconds, as Vault writes it.
 fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
 /// KV v2 read answer.
+#[must_use]
 pub fn read_document(data: Map<String, Value>, revision: DateTime<Utc>) -> Value {
     let mut v = envelope(json!({
         "data": Value::Object(data),
@@ -313,6 +335,7 @@ pub fn read_document(data: Map<String, Value>, revision: DateTime<Utc>) -> Value
 }
 
 /// KV v2 metadata answer (existence only).
+#[must_use]
 pub fn metadata_document(revision: DateTime<Utc>) -> Value {
     let t = ts(revision);
     let mut v = envelope(json!({
@@ -333,6 +356,7 @@ pub fn metadata_document(revision: DateTime<Utc>) -> Value {
 }
 
 /// The mount description of `sys/mounts` and `sys/internal/ui/mounts/...`.
+#[must_use]
 pub fn mount_entry() -> Value {
     json!({
         "type": "kv",

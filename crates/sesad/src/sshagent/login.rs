@@ -22,6 +22,7 @@ pub enum LoginKind {
 /// (lower case). Neither the label the agent typed nor the inventory name takes part: both come
 /// from an agent (an ssh-config alias, the first agent's label) and must not select a login
 /// (ADR 0038, review round 2).
+#[must_use]
 pub fn dest_names(hostname: &str, port: u16) -> Vec<String> {
     let h = hostname.trim().to_ascii_lowercase();
     if h.is_empty() {
@@ -32,6 +33,7 @@ pub fn dest_names(hostname: &str, port: u16) -> Vec<String> {
 
 /// A remote user name the daemon may put into the approval string: not empty, no leading `-`,
 /// no whitespace, control characters or `@` (the same rules as the client).
+#[must_use]
 pub fn valid_user(u: &str) -> bool {
     !u.is_empty()
         && !u.starts_with('-')
@@ -41,6 +43,7 @@ pub fn valid_user(u: &str) -> bool {
 
 /// Custom field `ssh_hosts` of an SSH-key item: comma-separated globs over the host names
 /// (`web*`, `*.example.org`, `10.0.0.*`). `names` are the destination's lower-case names.
+#[must_use]
 pub fn ssh_hosts_match(field: &str, names: &[String]) -> bool {
     field
         .split(',')
@@ -52,10 +55,10 @@ pub fn ssh_hosts_match(field: &str, names: &[String]) -> bool {
 /// Custom field `ssh_user` of an SSH-key item: comma-separated remote user names (globs
 /// allowed). An empty field allows every user; an unknown remote user matches only an empty
 /// field.
+#[must_use]
 pub fn ssh_user_match(field: Option<&str>, user: Option<&str>) -> bool {
-    let list: Vec<&str> = field
-        .map(|f| f.split(',').map(str::trim).filter(|p| !p.is_empty()).collect())
-        .unwrap_or_default();
+    let list: Vec<&str> =
+        field.map_or_default(|f| f.split(',').map(str::trim).filter(|p| !p.is_empty()).collect());
     if list.is_empty() {
         return true;
     }
@@ -65,6 +68,7 @@ pub fn ssh_user_match(field: Option<&str>, user: Option<&str>) -> bool {
 /// A stored URI of a login item names the destination when it has the scheme `ssh://`, the host
 /// is one of the destination's names and the port (if the URI has one) is the destination's.
 /// Other schemes (`https://...`) never provide an ssh password.
+#[must_use]
 pub fn login_uri_matches(uri: &str, names: &[String], port: u16) -> bool {
     let uri = uri.trim();
     let Some((scheme, rest)) = uri.split_once("://") else {
@@ -115,13 +119,16 @@ pub enum Verb {
 
 impl Verb {
     /// The verb a command string starts with.
+    #[must_use]
     pub fn of(command: &str) -> Option<Self> {
         [Self::Ssh, Self::SshSu, Self::ScpUp, Self::ScpDown]
             .into_iter()
             .find(|v| command.strip_prefix(v.word()).is_some_and(|r| r.starts_with(' ')))
     }
 
-    pub fn word(self) -> &'static str {
+    /// Name of the operation as shown and audited.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
         match self {
             Self::Ssh => "ssh",
             Self::SshSu => "ssh-su",
@@ -131,7 +138,7 @@ impl Verb {
     }
 
     /// Between host and the rest: a space for `ssh`, a colon for transfers.
-    fn sep(self) -> char {
+    const fn sep(self) -> char {
         if matches!(self, Self::Ssh | Self::SshSu) { ' ' } else { ':' }
     }
 }
@@ -140,10 +147,15 @@ impl Verb {
 /// `scp-up|scp-down [-p PORT] [user@]host:rest` (`rest` = `<remote> <local>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Announced {
+    /// Which command.
     pub verb: Verb,
+    /// Port given with `-p`.
     pub port: Option<String>,
+    /// Remote user given.
     pub user: Option<String>,
+    /// Destination as announced.
     pub host: String,
+    /// Remote command, or `<remote> <local>`.
     pub rest: String,
     /// `ssh-su`: the user the command runs as (`--su USER`).
     pub su_user: Option<String>,
@@ -157,6 +169,7 @@ pub const MAX_HOPS: usize = 3;
 /// Splits a hop token `[user@]host[:port]` (`[user@][addr]:port` for IPv6) into user, host and
 /// port; `None` unless every part has the narrow charset the client enforces (no whitespace,
 /// quotes, commas, `~`, `%`, leading `-`).
+#[must_use]
 pub fn split_hop(tok: &str) -> Option<(Option<String>, String, Option<u16>)> {
     let ok = |s: &str, extra: &[char]| {
         !s.is_empty()
@@ -270,6 +283,7 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
 /// `ssh [-A] [-i FINGERPRINT] [--password ITEM-ID] [-p PORT] [user@]host command` (transfers:
 /// `scp-up|scp-down` and `host:remote local`).
 /// `user` overrides the announced user (taken from the password item).
+#[must_use]
 pub fn build_command(
     a: &Announced,
     key_fingerprint: Option<&str>,
@@ -281,6 +295,7 @@ pub fn build_command(
 
 /// [`build_command`] with the su password marker of `ssh-su` strings:
 /// `ssh-su [-i FP] [--password ID] [-p PORT] [user@]host --su SU_USER [--su-password ID] command`.
+#[must_use]
 pub fn build_command_su(
     a: &Announced,
     key_fingerprint: Option<&str>,
@@ -293,6 +308,7 @@ pub fn build_command_su(
 
 /// [`build_command_su`] with the daemon's decorated route (J1): `-J hop,hop` after the login
 /// markers, each hop `token[~i=FINGERPRINT|~pw=ITEM-ID]` (the login the daemon chose for it).
+#[must_use]
 pub fn build_command_route(
     a: &Announced,
     key_fingerprint: Option<&str>,
@@ -306,6 +322,7 @@ pub fn build_command_route(
 
 /// Puts the remote shell marker `--shell cmd|powershell` (R1) into a built `ssh` string,
 /// after the verb (and `-A`). Only the daemon inserts it: [`parse_announced`] refuses it.
+#[must_use]
 pub fn with_shell_marker(command: &str, shell: sesa_ipc::proto::RemoteShell) -> String {
     let Some(rest) = command.strip_prefix("ssh ") else {
         return command.to_owned();
@@ -319,6 +336,7 @@ pub fn with_shell_marker(command: &str, shell: sesa_ipc::proto::RemoteShell) -> 
 
 /// [`build_command_route`] with the agent forwarding marker (F1): `-A` right after the verb,
 /// inserted by the daemon only (an announced `-A` is rejected by [`parse_announced`]).
+#[must_use]
 pub fn build_command_fwd(
     a: &Announced,
     key_fingerprint: Option<&str>,
@@ -390,6 +408,7 @@ pub enum PromptKind {
 /// `Other`; a prompt that mentions a verification/authenticator/one-time/token/OTP/2FA/
 /// passcode/"code" is `Otp` (checked BEFORE the password words, so `One-time password:` is a
 /// code); a prompt containing `password` is `Password`; everything else is `Other`.
+#[must_use]
 pub fn classify_prompt(prompt: &str) -> PromptKind {
     let p = prompt.to_ascii_lowercase();
     let words: Vec<&str> =

@@ -24,7 +24,9 @@ use crate::{Inner, err};
 
 /// What the daemon decided.
 pub(super) struct Choice {
+    /// SSH key to sign with.
     pub key: Option<Arc<VaultKey>>,
+    /// Login item whose password ssh gets.
     pub password: Option<Arc<PwLogin>>,
     /// The caller's own ssh-agent is part of the login.
     pub local_agent: bool,
@@ -35,27 +37,37 @@ pub(super) struct Choice {
 
 /// A choice the approver has to make.
 pub(super) struct PickRequest {
+    /// Key or password.
     pub kind: LoginKind,
+    /// Items to choose from, as (account, item id).
     pub candidates: Vec<(AccountId, Uuid)>,
     /// Why the daemon cannot decide (shown to the approver).
     pub why: String,
 }
 
+/// Result of the choice.
 pub(super) enum Chosen {
+    /// Decided without the approver.
     Done(Choice),
+    /// The approver has to pick.
     Pick(PickRequest),
 }
 
 /// The destination and the caller's abilities.
 pub(super) struct Dest<'a> {
+    /// The announced command.
     pub announced: &'a Announced,
     /// The resolved destination's names (`login::dest_names`).
     pub names: Vec<String>,
+    /// Resolved host name.
     pub hostname: &'a str,
+    /// Resolved port.
     pub port: u16,
     /// The remote user ssh will use (agent's, `ssh -G`'s).
     pub user: Option<String>,
+    /// Inventory record of the host.
     pub record: Option<HostRecord>,
+    /// How the client can hand a password to ssh, if at all.
     pub delivery: Option<PasswordDelivery>,
     /// `[ssh_exec] local_agent` and the caller has an agent.
     pub local_ok: bool,
@@ -63,6 +75,10 @@ pub(super) struct Dest<'a> {
 
 impl Inner {
     /// Decides the login of an `ssh_exec` execution or asks for a pick.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow; splitting would scatter its checks"
+    )]
     pub(super) async fn ssh_exec_choose(
         &self,
         agent_id: AgentId,

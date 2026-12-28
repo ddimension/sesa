@@ -44,16 +44,19 @@ pub const GRANTED_BY: &str = "sesa (agent-created secret)";
 pub(crate) enum GrantPlan {
     /// Leave the grant as it is.
     Leave,
+    /// Revoke the grant.
     Revoke,
     /// Keep the grant; `expires_in` `None` = unchanged expiry.
     Keep {
+        /// New lifetime of the grant.
         expires_in: Option<GrantDuration>,
+        /// Ask before every use.
         confirm_each_use: bool,
     },
 }
 
 /// The approver's decision, or the behaviour of `[inbox] auto_grant` when there is none.
-pub(crate) fn plan_grant(adjust: Option<&AutoGrantAdjust>, mode: AutoGrant) -> GrantPlan {
+pub(crate) const fn plan_grant(adjust: Option<&AutoGrantAdjust>, mode: AutoGrant) -> GrantPlan {
     match adjust {
         Some(a) if a.keep => {
             GrantPlan::Keep { expires_in: a.expires_in, confirm_each_use: a.confirm_each_use }
@@ -69,29 +72,38 @@ pub(crate) fn plan_grant(adjust: Option<&AutoGrantAdjust>, mode: AutoGrant) -> G
 /// One secret found in a vault item.
 #[derive(Debug, Clone)]
 pub struct SecretEntry {
+    /// Stable id of the secret.
     pub id: SecretId,
+    /// Account whose vault holds the item.
     pub account: AccountId,
+    /// Vault item.
     pub item_id: Uuid,
+    /// Display name of the item.
     pub item_name: String,
+    /// Metadata line stored in the item (no value).
     pub line: SecretLine,
     /// `Some` while the item is an inbox entry (valid `sesa_inbox` field).
     pub inbox: Option<InboxMeta>,
 }
 
 impl SecretEntry {
-    pub fn status(&self) -> SecretStatus {
+    /// Inbox or placed.
+    #[must_use]
+    pub const fn status(&self) -> SecretStatus {
         if self.inbox.is_some() { SecretStatus::Inbox } else { SecretStatus::Placed }
     }
 }
 
 /// `secret_id -> entry`, rebuilt per account from `VaultBackend::meta_items`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SecretIndex(Mutex<HashMap<SecretId, SecretEntry>>);
 
 impl SecretIndex {
+    /// The map; a poisoned lock is still used.
     fn m(&self) -> std::sync::MutexGuard<'_, HashMap<SecretId, SecretEntry>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+    /// Replaces all entries of one account.
     pub fn replace_account(&self, account: &AccountId, entries: Vec<SecretEntry>) {
         let mut m = self.m();
         m.retain(|_, e| &e.account != account);
@@ -105,12 +117,15 @@ impl SecretIndex {
             }
         }
     }
+    /// Entry of a secret.
     pub fn get(&self, id: SecretId) -> Option<SecretEntry> {
         self.m().get(&id).cloned()
     }
+    /// All entries of all accounts.
     pub fn all(&self) -> Vec<SecretEntry> {
         self.m().values().cloned().collect()
     }
+    /// Forgets one secret.
     pub fn remove(&self, id: SecretId) {
         self.m().remove(&id);
     }
@@ -145,6 +160,7 @@ fn writable_names(cols: &[sesa_backend::CollectionInfo]) -> String {
     if v.is_empty() { "(none)".to_owned() } else { v.join(", ") }
 }
 
+/// Turns control characters into spaces and trims.
 fn one_line(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
@@ -168,9 +184,10 @@ fn find_named<'a, T>(
         .or_else(|| items.iter().find(|i| name(i).eq_ignore_ascii_case(key)))
 }
 
+/// Applies the approver's edits to the new item.
 fn apply_edits(mut p: NewItemSpec, e: &ItemEdits) -> NewItemSpec {
     if let Some(n) = &e.name {
-        p.name = n.clone();
+        p.name.clone_from(n);
     }
     if let Some(u) = &e.username {
         p.username = Some(u.clone());
@@ -179,7 +196,7 @@ fn apply_edits(mut p: NewItemSpec, e: &ItemEdits) -> NewItemSpec {
         p.notes = Some(n.clone());
     }
     if let Some(u) = &e.uris {
-        p.uris = u.clone();
+        p.uris.clone_from(u);
     }
     for f in &e.set_fields {
         p.fields.retain(|x| x.name != f.name);
@@ -188,6 +205,7 @@ fn apply_edits(mut p: NewItemSpec, e: &ItemEdits) -> NewItemSpec {
     p
 }
 
+/// True if the approver changed nothing.
 fn edits_empty(e: &ItemEdits) -> bool {
     e == &ItemEdits::default()
 }
@@ -197,9 +215,13 @@ type PlaceOutcome = (AccountId, Uuid, String, String, Vec<String>);
 
 /// Result of resolving a placement against a backend's lists.
 struct ResolvedPlacement {
+    /// Organization id and name; `None` = personal vault.
     org: Option<(Uuid, String)>,
+    /// Collection ids and names.
     collections: Vec<(Uuid, String)>,
+    /// Existing folder.
     folder: Option<FolderInfo>,
+    /// Name of a folder still to create.
     create_folder: Option<String>,
     /// Names of collections to create in `org` (validated, not existing yet).
     create_collections: Vec<String>,
@@ -248,6 +270,7 @@ impl Inner {
         self.secrets.replace_account(account, out);
     }
 
+    /// Rebuilds the index of every account.
     pub(crate) async fn refresh_all_secrets(&self) {
         for (id, _) in self.accounts.all() {
             self.refresh_secrets(&id).await;
@@ -270,6 +293,7 @@ impl Inner {
         }
     }
 
+    /// Inbox account and its backend.
     async fn inbox_backend(&self) -> Result<(AccountId, Arc<dyn VaultBackend>), Response> {
         let account = self.inbox_account().map_err(bad)?;
         let Some(entry) = self.accounts.get(&account) else {
@@ -284,6 +308,7 @@ impl Inner {
         Ok((account, entry.backend))
     }
 
+    /// Id of the inbox folder, created on demand.
     async fn ensure_inbox_folder(backend: &Arc<dyn VaultBackend>) -> Result<Uuid, BackendError> {
         let folders = backend.list_folders().await?;
         if let Some(f) = folders.iter().find(|f| f.name == INBOX_FOLDER) {
@@ -411,7 +436,12 @@ impl Inner {
 
     // ----- create -----
 
+    /// Creates an inbox secret for an agent, with an automatic grant if `[inbox] auto_grant` allows.
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow; splitting would scatter its checks"
+    )]
     pub(crate) async fn create_secret(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -478,12 +508,11 @@ impl Inner {
         let mut raw = raw;
         let att_bytes: Option<sesa_ipc::secmem::LockedBytes> = if sel.is_attachment() {
             let bytes = if binary && origin != SecretOrigin::Generated {
-                match sesa_ipc::secmem::LockedBytes::from_base64(raw.trim()) {
-                    Ok(b) => b,
-                    Err(_) => {
-                        zeroize::Zeroize::zeroize(&mut raw);
-                        return bad("attachment content is not valid base64");
-                    }
+                if let Ok(b) = sesa_ipc::secmem::LockedBytes::from_base64(raw.trim()) {
+                    b
+                } else {
+                    zeroize::Zeroize::zeroize(&mut raw);
+                    return bad("attachment content is not valid base64");
                 }
             } else {
                 sesa_ipc::secmem::LockedBytes::from_vec(raw.clone().into_bytes())
@@ -559,7 +588,7 @@ impl Inner {
             secret_id: id,
             agent_id: Some(agent_id),
             agent_name: agent.display_name.clone(),
-            hints: Default::default(),
+            hints: sesa_core::secret::PlacementHints::default(),
             target_item: None,
             target_field: None,
             target_account: None,
@@ -738,8 +767,8 @@ impl Inner {
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
             "secret_id={id} selector={sel} origin={origin} kind={detail_kind} auto_grant={mode}{}{}",
-            spec_text.map(|s| format!(" spec={s}")).unwrap_or_default(),
-            source_path.map(|p| format!(" source={p}")).unwrap_or_default()
+            spec_text.map_or_default(|s| format!(" spec={s}")),
+            source_path.map_or_default(|p| format!(" source={p}"))
         ));
         self.audit.record(ev);
         if let Some(g) = &grant {
@@ -792,7 +821,8 @@ impl Inner {
 
     // ----- listing -----
 
-    fn secret_info(&self, e: &SecretEntry, grant: Option<GrantId>) -> SecretInfo {
+    /// Public view of an entry.
+    fn secret_info(e: &SecretEntry, grant: Option<GrantId>) -> SecretInfo {
         let selector = match &e.inbox {
             Some(m) if m.kind == InboxKind::Existing => {
                 m.target_field.clone().unwrap_or_else(|| e.line.selector.clone())
@@ -813,6 +843,7 @@ impl Inner {
         }
     }
 
+    /// Newest grant following the secret.
     fn secret_grant(&self, id: SecretId) -> Option<Grant> {
         self.store
             .all_grants()
@@ -822,6 +853,7 @@ impl Inner {
             .max_by_key(|g| g.granted_at)
     }
 
+    /// Agent request: the secrets the agent created.
     pub(crate) async fn list_secrets(&self, agent_id: AgentId) -> Response {
         self.refresh_all_secrets().await;
         let grants = self.store.grants_for_agent(agent_id).unwrap_or_default();
@@ -833,7 +865,7 @@ impl Inner {
                 continue;
             }
             if let Some(e) = self.secrets.get(sid) {
-                out.push(self.secret_info(&e, Some(g.id)));
+                out.push(Self::secret_info(&e, Some(g.id)));
             }
         }
         Response::Secrets { secrets: out }
@@ -850,6 +882,7 @@ impl Inner {
             .max_by_key(|g| g.granted_at)
     }
 
+    /// Approver request: inbox entries and the auto-grant setting.
     pub(crate) async fn inbox_list(&self) -> Response {
         self.refresh_all_secrets().await;
         let setting = {
@@ -913,7 +946,7 @@ impl Inner {
                 _ => None,
             };
             entries.push(InboxEntry {
-                secret: self.secret_info(&e, grant),
+                secret: Self::secret_info(&e, grant),
                 kind: m.kind,
                 agent_id: m.agent_id,
                 agent_name: m.agent_name.clone(),
@@ -938,6 +971,7 @@ impl Inner {
         Response::Inbox { entries }
     }
 
+    /// Approver request: organizations, collections and folders to place into.
     pub(crate) async fn placement_options(&self, account: Option<AccountId>) -> Response {
         let mut accounts = Vec::new();
         for (id, e) in self.accounts.all() {
@@ -964,6 +998,11 @@ impl Inner {
 
     // ----- place -----
 
+    /// Checks a placement against the backend's lists.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow; splitting would scatter its checks"
+    )]
     async fn resolve_placement(
         &self,
         backend: &Arc<dyn VaultBackend>,
@@ -1072,6 +1111,7 @@ impl Inner {
         Ok(out)
     }
 
+    /// Approver request: moves an inbox entry to its final place.
     pub(crate) async fn inbox_place(
         self: &Arc<Self>,
         secret_id: SecretId,
@@ -1236,6 +1276,11 @@ impl Inner {
         }
     }
 
+    /// Places an entry whose item is new.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow; splitting would scatter its checks"
+    )]
     async fn place_new(
         &self,
         e: &SecretEntry,
@@ -1422,6 +1467,11 @@ impl Inner {
         Ok((target_account, new_id, merged.name, detail, notes))
     }
 
+    /// Places an entry that adds a field to an existing item.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow; splitting would scatter its checks"
+    )]
     async fn place_existing(
         &self,
         e: &SecretEntry,
@@ -1501,10 +1551,10 @@ impl Inner {
         }
         match (value, &att, &sel) {
             (Some(v), _, _) => {
-                tb.write_secret_field(t_id, &sel, v).await.map_err(|er| backend_err(&er))?
+                tb.write_secret_field(t_id, &sel, v).await.map_err(|er| backend_err(&er))?;
             }
             (None, Some(b), FieldSelector::Attachment(n)) => {
-                tb.add_attachment(t_id, n, b.as_slice()).await.map_err(|er| backend_err(&er))?
+                tb.add_attachment(t_id, n, b.as_slice()).await.map_err(|er| backend_err(&er))?;
             }
             _ => return Err(err(ErrorCode::Internal, "staged value missing")),
         }
@@ -1587,6 +1637,7 @@ impl Inner {
 
     // ----- discard -----
 
+    /// Discards a secret that is still in the inbox.
     pub(crate) async fn inbox_discard(self: &Arc<Self>, secret_id: SecretId) -> Response {
         let _op = self.op_lock.lock().await;
         let Some(e) = self.lookup_secret(secret_id).await else {

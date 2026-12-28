@@ -40,15 +40,24 @@ pub enum SockKind {
 
 /// Per-connection state handed to the request handler.
 pub struct Conn {
+    /// Role the handshake established.
     pub role: Role,
     /// Classification of an approver connection (ADR 0023); `None` for other roles.
     pub approver: Option<crate::presence::ApproverConn>,
     /// The enrolled remote approver behind an approver-socket connection (ADR 0028).
     pub remote: Option<Arc<crate::remote_approver::RemoteApprover>>,
+    /// Who is on the other end.
     pub caller: CallerContext,
+    /// Queue of messages to the peer.
     pub out: mpsc::UnboundedSender<ServerMessage>,
     /// Optional protocol features the client announced in its hello.
     pub features: Vec<String>,
+}
+
+impl std::fmt::Debug for Conn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Conn").field("role", &self.role).finish_non_exhaustive()
+    }
 }
 
 impl Conn {
@@ -67,6 +76,10 @@ impl Conn {
 }
 
 /// Creates the socket (dir 0700, socket 0600). A stale socket is removed only if nobody answers.
+///
+/// # Errors
+///
+/// If another daemon answers on the path, or the socket cannot be created.
 #[cfg(unix)]
 pub async fn bind(path: &Path) -> Result<LocalListener> {
     use std::os::unix::fs::PermissionsExt;
@@ -94,6 +107,10 @@ pub async fn bind(path: &Path) -> Result<LocalListener> {
 /// Creates the named pipe of `path` (access for the current user and SYSTEM only; there are no
 /// stale pipes). The directory of the path is created as well, private: files that go with the
 /// socket (`known_hosts` of a run) live there.
+///
+/// # Errors
+///
+/// If another daemon answers on the pipe, or the pipe or directory cannot be created.
 #[cfg(windows)]
 pub async fn bind(path: &Path) -> Result<LocalListener> {
     let is_pipe_name = path.starts_with(r"\\.\pipe");
@@ -123,10 +140,12 @@ pub async fn bind(path: &Path) -> Result<LocalListener> {
     })
 }
 
+/// Serves the daemon socket until shutdown.
 pub async fn serve(inner: Arc<Inner>, listener: LocalListener, shutdown: watch::Receiver<bool>) {
     serve_kind(inner, listener, shutdown, SockKind::Main).await;
 }
 
+/// Serves a listener of the given kind until shutdown.
 pub async fn serve_kind(
     inner: Arc<Inner>,
     listener: LocalListener,
@@ -166,6 +185,7 @@ pub async fn serve_kind(
     }
 }
 
+/// Caller context without the process chain.
 async fn caller_context(inner: &Inner, peer: &PeerCred) -> CallerContext {
     caller_with_chain(inner, peer).await.0
 }
@@ -197,6 +217,8 @@ pub(crate) async fn caller_with_chain(
     (ctx, chain)
 }
 
+/// Checks a hello that needs no challenge and returns the role.
+#[expect(clippy::match_same_arms, reason = "one arm per case, each with its own comment")]
 fn authenticate(
     inner: &Inner,
     hello: &ClientHello,
@@ -408,6 +430,7 @@ fn remote_caller_context(relay_id: AgentId, h: &RelayHello) -> CallerContext {
     }
 }
 
+/// Refusal for ssh-forwarded connections without a relay.
 const BYPASS_MSG: &str = "connections forwarded by ssh must come through a paired sesa relay";
 
 /// True if `exe` has a base name listed in `clients`.
@@ -417,6 +440,8 @@ fn is_ssh_peer(clients: &[String], exe: Option<&Path>) -> bool {
         .is_some_and(|n| clients.iter().any(|c| c == n))
 }
 
+/// Logs and audits an ssh-forwarded connection that bypassed the relay.
+#[expect(clippy::unused_async, reason = "the callers await it")]
 async fn bypass_rejected(inner: &Inner, caller: &CallerContext, reason: &str) {
     tracing::warn!(pid = caller.pid, "ssh-forwarded connection without relay: {reason}");
     let mut ev = inner.ev(AuditKind::RelayBypassRejected);
@@ -428,6 +453,8 @@ async fn bypass_rejected(inner: &Inner, caller: &CallerContext, reason: &str) {
     inner.audit.record(ev);
 }
 
+/// Serves one client connection: checks the peer, does the handshake and handles its requests.
+#[expect(clippy::too_many_lines, reason = "handshake and request loop of one connection, in order")]
 pub(crate) async fn connection(
     inner: Arc<Inner>,
     stream: LocalStream,
@@ -550,7 +577,7 @@ pub(crate) async fn connection(
         }
         // The jobs sockets of a CI runner host (ADR 0030) carry job identities only. The relay
         // checks this itself; the daemon does not rely on it.
-        if caller.relay.as_ref().is_some_and(|r| r.is_jobs_listener())
+        if caller.relay.as_ref().is_some_and(sesa_core::model::RemoteCaller::is_jobs_listener)
             && !matches!(hello.auth, ClientAuth::Oidc { .. } | ClientAuth::VaultApi)
         {
             tracing::warn!("jobs socket: refused a hello that is not an OIDC job token");
@@ -635,7 +662,7 @@ pub(crate) async fn connection(
         let Some(stream) = LocalStream::reunite(rd, wr) else {
             return;
         };
-        crate::vault_api::serve_relayed(inner, stream, caller).await;
+        Box::pin(crate::vault_api::serve_relayed(inner, stream, caller)).await;
         return;
     }
     if matches!(hello.auth, ClientAuth::Helper { .. }) && caller.remote {
@@ -772,7 +799,7 @@ pub(crate) async fn connection(
         act_agent,
         act_relay,
         caller.relay.as_ref().and_then(|r| r.route.as_ref()).and_then(|r| r.desktop_id.clone()),
-        caller.container.as_ref().map(|c| c.summary()),
+        caller.container.as_ref().map(sesa_core::container::ContainerInfo::summary),
     );
     let approver = if remote.is_some() {
         Some(crate::presence::ApproverConn {
@@ -886,10 +913,14 @@ pub(crate) async fn connection(
                 {
                     Ok(()) => match remote_name {
                         Some(name) => {
-                            crate::remote_approver::run_as(&inner, &name, &conn, env.id, env.body)
-                                .await
+                            Box::pin(crate::remote_approver::run_as(
+                                &inner, &name, &conn, env.id, env.body,
+                            ))
+                            .await
                         }
-                        None => crate::handler::handle(&inner, &conn, env.id, env.body).await,
+                        None => {
+                            Box::pin(crate::handler::handle(&inner, &conn, env.id, env.body)).await
+                        }
                     },
                     Err(refusal) => {
                         let mut ev = inner.ev(sesa_core::model::AuditKind::ApproverSessionDenied);
@@ -935,7 +966,8 @@ fn unknown_request_text(kind: Option<&str>, version: &str) -> String {
 /// A connection opened with an OIDC token works until the token's `exp` plus this grace.
 const OIDC_EXP_GRACE_SECS: i64 = 60;
 
-fn allowed(role: &Role, req: &Request) -> bool {
+/// Whether a connection of this role may send the request.
+const fn allowed(role: &Role, req: &Request) -> bool {
     match role {
         Role::Approver => req.is_approver_only(),
         Role::Agent { .. } => matches!(

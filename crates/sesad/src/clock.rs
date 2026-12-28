@@ -4,7 +4,9 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Utc};
 
+/// Source of the current time.
 pub trait Clock: Send + Sync {
+    /// Current UTC time.
     fn now(&self) -> DateTime<Utc>;
 }
 
@@ -23,15 +25,19 @@ impl Clock for SystemClock {
 pub struct TestClock(Mutex<DateTime<Utc>>);
 
 impl TestClock {
-    pub fn new(start: DateTime<Utc>) -> Self {
+    /// Starts at `start`.
+    #[must_use]
+    pub const fn new(start: DateTime<Utc>) -> Self {
         Self(Mutex::new(start))
     }
 
+    /// Moves the clock forward.
     pub fn advance(&self, d: Duration) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *g += d;
     }
 
+    /// Moves the clock forward by `secs` seconds.
     pub fn advance_secs(&self, secs: i64) {
         self.advance(Duration::seconds(secs));
     }
@@ -39,7 +45,7 @@ impl TestClock {
 
 impl Clock for TestClock {
     fn now(&self) -> DateTime<Utc> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

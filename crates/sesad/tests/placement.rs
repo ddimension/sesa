@@ -1,6 +1,18 @@
 //! New folders and collections while placing inbox entries, and the item policy chosen at
 //! placement time (I1, ADR 0020). Mock backend, dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "short names for daemon, client and approver fixtures"
+)]
+
 mod common;
 
 use common::*;

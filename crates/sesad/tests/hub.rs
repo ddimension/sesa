@@ -4,6 +4,13 @@
 //! the hub socket from its own process, like the real client).
 // Unix only: the hub side runs on Linux (ADR 0040 point 9).
 #![cfg(unix)]
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 
 mod common;
 
@@ -305,7 +312,10 @@ async fn reload_adds_changes_and_removes_tunnels() {
     std::fs::write(&h.config_path, config(&fake, &[])).unwrap();
     h.daemon.reload_config().await.unwrap();
     wait_for(|| !alive(gw2_pid)).await;
-    assert!(report(&mut ap).await.hub.unwrap().gateways.is_empty());
+    assert_eq!(
+        report(&mut ap).await.hub.unwrap().gateways,
+        [] as [sesa_ipc::proto::HubGatewayReport; 0]
+    );
 }
 
 #[tokio::test]

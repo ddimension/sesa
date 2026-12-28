@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::error::{Error, Result};
 use crate::grantsig::{self, AccountKeys, Invalid, KeyRing, RowFields, SigningKey};
 
+/// Schema migrations; entry `i` is version `i + 1`, so only append.
 const MIGRATIONS: &[&str] = &[
     // 1
     "CREATE TABLE agents (
@@ -62,7 +63,9 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE grants ADD COLUMN sig_account TEXT;",
 ];
 
+/// SQLite store with signed grants.
 pub struct Store {
+    /// The database connection.
     conn: Mutex<Connection>,
     /// Signing keys of the unlocked accounts (ADR 0039). Grants of an account without a key are
     /// neither served nor written.
@@ -71,6 +74,7 @@ pub struct Store {
     reported: Mutex<HashSet<String>>,
     /// Account whose key signs the item-less (`exec`) grants: the first configured account.
     exec_account: Mutex<String>,
+    /// Preferred signer of new item-less grants; empty = none.
     default_account: Mutex<String>,
     /// Configured accounts (empty = not known yet): a row signed by another account reports
     /// "signer account removed".
@@ -83,6 +87,12 @@ pub struct Store {
     /// Minimum generation (`rev`) per grant id and signing account, from the revocation list in
     /// the vault and the entries not written there yet: a row below it is a replay.
     revoked_min: Mutex<HashMap<String, HashMap<String, u64>>>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").finish_non_exhaustive()
+    }
 }
 
 /// Account column of item-less grants (`Grant::exec_placeholder`).
@@ -99,14 +109,18 @@ const MAX_TOMBSTONES: usize = 10_000;
 /// A grant row that does not verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidGrant {
+    /// Grant id.
     pub id: String,
+    /// Account column of the row.
     pub account: String,
+    /// Why it does not verify.
     pub reason: Invalid,
 }
 
 /// Result of re-signing an account's grants with a new key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Resigned {
+    /// Rows signed with the new key.
     pub signed: usize,
     /// Rows that did not verify and were left alone.
     pub skipped: usize,
@@ -115,17 +129,22 @@ pub struct Resigned {
 /// What `sesa revoke` finds for a grant id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowState {
+    /// No such row.
     Missing,
+    /// Row verifies.
     Verified,
     /// The account's key is not loaded (locked): cannot tell.
     Locked,
+    /// Row does not verify.
     Invalid(Invalid),
 }
 
 /// An unsigned grant row as shown to the approver for adoption.
 #[derive(Debug, Clone)]
 pub struct UnsignedRow {
+    /// Account column of the row.
     pub account: String,
+    /// The stored grant.
     pub grant: Grant,
     /// Digest of exactly this content (grant record and agent record); see [`adopt_digest`].
     pub digest: String,
@@ -143,11 +162,11 @@ pub struct Signed {
 
 /// Digest of what the approver reviews when adopting a row: the canonical grant record and the
 /// digest of the agent record. A row that changes in between has another digest.
+#[must_use]
 pub fn adopt_digest(data_json: &str, agent_digest: &str) -> String {
     use sha2::Digest;
     let canon = serde_json::from_str::<serde_json::Value>(data_json)
-        .map(|v| grantsig::canonical_json(&v))
-        .unwrap_or_default();
+        .map_or_default(|v| grantsig::canonical_json(&v));
     let mut h = sha2::Sha256::new();
     for part in ["sesa-adopt-v1", canon.as_str(), agent_digest] {
         h.update((part.len() as u64).to_be_bytes());
@@ -160,23 +179,36 @@ pub fn adopt_digest(data_json: &str, agent_digest: &str) -> String {
     })
 }
 
+/// Columns read into [`RawRow`].
 const ROW_COLS: &str =
     "id, account, agent_id, item_id, status, data, mac, key_id, mac_ver, sig_account";
 
+/// A grant row as stored.
 struct RawRow {
+    /// Grant id.
     id: String,
+    /// Account column.
     account: String,
+    /// Agent id.
     agent_id: String,
+    /// Item id or name.
     item_id: String,
+    /// Status.
     status: String,
+    /// Full record as JSON.
     data: String,
+    /// HMAC of the row.
     mac: Option<String>,
+    /// Id of the signing key.
     key_id: Option<String>,
+    /// MAC format version.
     mac_ver: Option<i64>,
+    /// Account whose key signed.
     sig_account: Option<String>,
 }
 
 impl RawRow {
+    /// Maps the [`ROW_COLS`] columns.
     fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
@@ -199,6 +231,7 @@ type Verdict = std::result::Result<(), Option<Invalid>>;
 /// Digest of the authorization material of every agent (`agent id -> digest`).
 type Digests = HashMap<String, String>;
 
+/// Digests of all agents.
 fn read_digests(conn: &Connection) -> Result<Digests> {
     let mut st = conn.prepare("SELECT id, token_hash, data FROM agents")?;
     let rows = st.query_map([], |r| {
@@ -212,10 +245,12 @@ fn read_digests(conn: &Connection) -> Result<Digests> {
     Ok(out)
 }
 
+/// `no-agent` when unknown.
 fn digest_of<'a>(d: &'a Digests, agent_id: &str) -> &'a str {
     d.get(agent_id).map_or("no-agent", String::as_str)
 }
 
+/// Rows matching `clause`, unverified.
 fn raw_rows_on(
     conn: &Connection,
     clause: &str,
@@ -226,6 +261,7 @@ fn raw_rows_on(
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+/// Value of the `item_id` column.
 fn item_column(g: &Grant) -> String {
     match &g.item.item_ref.item {
         ItemKey::Id(u) => u.to_string(),
@@ -234,16 +270,25 @@ fn item_column(g: &Grant) -> String {
 }
 
 impl Store {
+    /// Opens the database, running migrations.
+    ///
+    /// # Errors
+    /// If the file cannot be created or SQLite fails.
     pub fn open(path: &Path) -> Result<Self> {
         // Create the file with 0600 before SQLite does.
         crate::os::private_options().create(true).append(true).open(path)?;
         Self::init(Connection::open(path)?)
     }
 
+    /// In-memory store.
+    ///
+    /// # Errors
+    /// If SQLite or a migration fails.
     pub fn open_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 
+    /// Applies pending migrations; marks a new database as `fresh_install`.
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
@@ -265,13 +310,13 @@ impl Store {
         let store = Self {
             conn: Mutex::new(conn),
             keys: RwLock::new(KeyRing::default()),
-            reported: Mutex::new(Default::default()),
+            reported: Mutex::new(HashSet::default()),
             exec_account: Mutex::new(String::new()),
             default_account: Mutex::new(String::new()),
-            known_accounts: Mutex::new(Default::default()),
-            seen: Mutex::new(Default::default()),
-            tombstones: Mutex::new(Default::default()),
-            revoked_min: Mutex::new(Default::default()),
+            known_accounts: Mutex::new(HashSet::default()),
+            seen: Mutex::new(HashMap::default()),
+            tombstones: Mutex::new(HashSet::default()),
+            revoked_min: Mutex::new(HashMap::default()),
         };
         // A database created by this start never held grants of an older version: nothing to
         // migrate, ever (ADR 0039).
@@ -282,20 +327,30 @@ impl Store {
     }
 
     /// Sets the account whose signing key covers the item-less grants (called on config load).
+    #[expect(
+        clippy::assigning_clones,
+        reason = "a plain assignment is clearer and this runs on config load only"
+    )]
     pub fn set_exec_account(&self, account: &str) {
-        *self.exec_account.lock().unwrap_or_else(|e| e.into_inner()) = account.to_owned();
+        *self.exec_account.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            account.to_owned();
     }
 
     /// Sets the configured default account (called on config load, empty = none): the
     /// preferred signer of new item-less grants.
+    #[expect(
+        clippy::assigning_clones,
+        reason = "a plain assignment is clearer and this runs on config load only"
+    )]
     pub fn set_default_account(&self, account: &str) {
-        *self.default_account.lock().unwrap_or_else(|e| e.into_inner()) = account.to_owned();
+        *self.default_account.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            account.to_owned();
     }
 
     /// Sets the configured accounts (called on config load): rows signed by another account
     /// are reported as "signer account removed".
     pub fn set_known_accounts<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) {
-        *self.known_accounts.lock().unwrap_or_else(|e| e.into_inner()) =
+        *self.known_accounts.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             accounts.into_iter().map(str::to_owned).collect();
     }
 
@@ -347,12 +402,18 @@ impl Store {
         {
             return Ok(c);
         }
-        let default = self.default_account.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let default =
+            self.default_account.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if !default.is_empty() && self.has_keys(&default) {
             return Ok(default);
         }
-        let mut known: Vec<String> =
-            self.known_accounts.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+        let mut known: Vec<String> = self
+            .known_accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
         known.sort();
         known
             .into_iter()
@@ -365,8 +426,9 @@ impl Store {
             })
     }
 
+    /// Account that signs `exec` rows without `sig_account`: the first configured one.
     fn exec_acct(&self) -> String {
-        self.exec_account.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.exec_account.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// The account whose key signs rows of `account`.
@@ -379,12 +441,18 @@ impl Store {
         self.meta_get("fresh_install").ok().flatten().as_deref() == Some("1")
     }
 
+    /// The connection; a poisoned lock is still used.
     fn c(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     // --- meta ---
 
+    /// Value of a key in the `meta` table.
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .c()
@@ -392,6 +460,10 @@ impl Store {
             .optional()?)
     }
 
+    /// Writes a metadata value.
+    ///
+    /// # Errors
+    /// If the query fails.
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.c().execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
@@ -406,6 +478,10 @@ impl Store {
     /// project, remote trust) changes, the grants of the agent that verify under the old state
     /// are signed again under the new one in the same transaction; grants that do not verify
     /// (tampered, or the account is locked) are left alone and stay invalid.
+    ///
+    /// # Errors
+    ///
+    /// If the database or serialization fails; the change is then rolled back.
     pub fn put_agent(&self, a: &Agent) -> Result<()> {
         let id = a.id.to_string();
         let th = a.token_hash.as_ref().map_or("", |h| h.as_hex()).to_owned();
@@ -445,6 +521,10 @@ impl Store {
         Ok(())
     }
 
+    /// All agents.
+    ///
+    /// # Errors
+    /// If a query or record decoding fails.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let c = self.c();
         let mut st = c.prepare("SELECT data FROM agents ORDER BY id")?;
@@ -456,6 +536,10 @@ impl Store {
         Ok(out)
     }
 
+    /// One agent.
+    ///
+    /// # Errors
+    /// If the query or record decoding fails.
     pub fn agent(&self, id: AgentId) -> Result<Option<Agent>> {
         let s: Option<String> = self
             .c()
@@ -464,6 +548,10 @@ impl Store {
         s.map(|s| serde_json::from_str(&s).map_err(Error::from)).transpose()
     }
 
+    /// Deletes an agent; `false` if unknown.
+    ///
+    /// # Errors
+    /// If the query fails.
     pub fn delete_agent(&self, id: AgentId) -> Result<bool> {
         Ok(self.c().execute("DELETE FROM agents WHERE id = ?1", [id.to_string()])? > 0)
     }
@@ -472,22 +560,24 @@ impl Store {
 
     /// Installs the keys of an account (it is unlocked and its key item was read).
     pub fn set_keys(&self, account: &str, keys: AccountKeys) {
-        self.keys.write().unwrap_or_else(|e| e.into_inner()).set(account, keys);
+        self.keys.write().unwrap_or_else(std::sync::PoisonError::into_inner).set(account, keys);
     }
 
     /// Drops the keys of an account (lock, logout); its grants are neither served nor written.
     pub fn clear_keys(&self, account: &str) {
-        self.keys.write().unwrap_or_else(|e| e.into_inner()).clear(account);
+        self.keys.write().unwrap_or_else(std::sync::PoisonError::into_inner).clear(account);
     }
 
+    /// Drops all keys.
     pub fn clear_all_keys(&self) {
-        self.keys.write().unwrap_or_else(|e| e.into_inner()).clear_all();
+        self.keys.write().unwrap_or_else(std::sync::PoisonError::into_inner).clear_all();
     }
 
+    /// Whether the account's keys are loaded.
     pub fn has_keys(&self, account: &str) -> bool {
         self.keys
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(account)
             .is_some_and(|k| k.current.is_some())
     }
@@ -496,16 +586,17 @@ impl Store {
     pub fn current_key_of(&self, account: &str) -> Option<SigningKey> {
         self.keys
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(account)
             .and_then(|k| k.current.clone())
     }
 
     /// All keys of an account (a copy), if loaded.
     pub fn keys_of(&self, account: &str) -> Option<AccountKeys> {
-        self.keys.read().unwrap_or_else(|e| e.into_inner()).get(account).cloned()
+        self.keys.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(account).cloned()
     }
 
+    /// The signing key, or an error while locked.
     fn current_key(&self, account: &str) -> Result<SigningKey> {
         self.current_key_of(account).ok_or_else(|| {
             Error::Other(format!(
@@ -516,14 +607,19 @@ impl Store {
 
     // --- replay protection ---
 
+    /// Remembers the current signature of a row and clears its tombstone (replay protection).
     fn note_mac(&self, id: &str, mac: &str) {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned(), mac.to_owned());
-        self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_owned(), mac.to_owned());
+        self.tombstones.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
     }
 
+    /// Remembers a deleted id.
     fn tombstone(&self, id: &str) {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-        let mut t = self.tombstones.lock().unwrap_or_else(|e| e.into_inner());
+        self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+        let mut t = self.tombstones.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if t.len() >= MAX_TOMBSTONES {
             t.clear();
         }
@@ -534,25 +630,29 @@ impl Store {
     /// account (the revocation list read from the vault, plus the entries not written there
     /// yet): grant id -> minimum `rev`.
     pub fn set_revoked_min(&self, account: &str, min: HashMap<String, u64>) {
-        self.revoked_min.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_owned(), min);
+        self.revoked_min
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(account.to_owned(), min);
     }
 
     /// Raises the minimum generation of one grant in the in-memory revocation set.
     pub fn raise_revoked_min(&self, account: &str, grant_id: &str, min_rev: u64) {
-        let mut m = self.revoked_min.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.revoked_min.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let e = m.entry(account.to_owned()).or_default().entry(grant_id.to_owned()).or_default();
         *e = (*e).max(min_rev);
     }
 
     /// Forgets the in-memory replay state (what a restart does). Tests only.
     pub fn forget_replay_state(&self) {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.revoked_min.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.tombstones.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.revoked_min.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     // --- grants ---
 
+    /// Signs the columns of a row with an account key.
     fn sign_row(
         key: &SigningKey,
         r: &RawRow,
@@ -581,6 +681,10 @@ impl Store {
     }
 
     /// Inserts or replaces a grant and signs it with the current key of its account.
+    ///
+    /// # Errors
+    ///
+    /// If no signing key is available (locked), or the database or serialization fails.
     pub fn put_grant(&self, g: &Grant) -> Result<()> {
         let account = g.item.item_ref.account.as_str();
         let (id, agent) = (g.id.to_string(), g.agent_id.to_string());
@@ -638,13 +742,14 @@ impl Store {
     ) -> std::result::Result<(), Option<Invalid>> {
         let sig = self.row_signer(row);
         {
-            let known = self.known_accounts.lock().unwrap_or_else(|e| e.into_inner());
+            let known =
+                self.known_accounts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !known.is_empty() && !known.contains(&sig) {
                 return Err(Some(Invalid::SignerRemoved));
             }
         }
         {
-            let ring = self.keys.read().unwrap_or_else(|e| e.into_inner());
+            let ring = self.keys.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             let keys = ring.get(&sig).ok_or(None)?;
             if row.mac_ver != Some(grantsig::MAC_VERSION) {
                 return Err(Some(Invalid::Unsigned));
@@ -667,11 +772,16 @@ impl Store {
             .map_err(Some)?;
         }
         let mac = row.mac.as_deref().unwrap_or_default();
-        if self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).contains(&row.id) {
+        if self
+            .tombstones
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&row.id)
+        {
             return Err(Some(Invalid::Replayed));
         }
         {
-            let min = self.revoked_min.lock().unwrap_or_else(|e| e.into_inner());
+            let min = self.revoked_min.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // `queue_revocation` writes under the current signer, the row may carry an older
             // one: the strictest minimum of any signer list counts.
             let strictest = min.values().filter_map(|m| m.get(&row.id)).max();
@@ -682,7 +792,7 @@ impl Store {
             }
         }
         {
-            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match seen.get(&row.id) {
                 Some(m) if m != mac => return Err(Some(Invalid::Replayed)),
                 Some(_) => {}
@@ -723,22 +833,42 @@ impl Store {
         Ok(out)
     }
 
+    /// One verified grant.
+    ///
+    /// # Errors
+    /// If the query or decoding fails.
     pub fn grant(&self, id: GrantId) -> Result<Option<Grant>> {
         Ok(self.grants_where("WHERE id = ?1", &[&id.to_string()])?.into_iter().next())
     }
 
+    /// All verified grants.
+    ///
+    /// # Errors
+    /// If the query or decoding fails.
     pub fn all_grants(&self) -> Result<Vec<Grant>> {
         self.grants_where("", &[])
     }
 
+    /// Verified grants of an agent.
+    ///
+    /// # Errors
+    /// If the query or decoding fails.
     pub fn grants_for_agent(&self, id: AgentId) -> Result<Vec<Grant>> {
         self.grants_where("WHERE agent_id = ?1", &[&id.to_string()])
     }
 
+    /// Verified active grants.
+    ///
+    /// # Errors
+    /// If the query or decoding fails.
     pub fn active_grants(&self) -> Result<Vec<Grant>> {
         self.grants_where("WHERE status = 'active'", &[])
     }
 
+    /// Verified active grants of an item.
+    ///
+    /// # Errors
+    /// If the query or decoding fails.
     pub fn active_grants_for_item(&self, account: &str, item: Uuid) -> Result<Vec<Grant>> {
         self.grants_where(
             "WHERE status = 'active' AND account = ?1 AND item_id = ?2",
@@ -747,6 +877,10 @@ impl Store {
     }
 
     /// Rows of accounts with loaded keys that do not verify (ADR 0039).
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn invalid_grants(&self) -> Result<Vec<InvalidGrant>> {
         Ok(self
             .read_verified("", &[])?
@@ -761,12 +895,19 @@ impl Store {
     }
 
     /// Invalid grants not reported yet (each is returned once).
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn unreported_invalid(&self) -> Result<Vec<InvalidGrant>> {
-        let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = self.reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(self.invalid_grants()?.into_iter().filter(|g| seen.insert(g.id.clone())).collect())
     }
 
     /// What verification says about one grant id.
+    ///
+    /// # Errors
+    /// If a query fails.
     pub fn row_state(&self, id: GrantId) -> Result<RowState> {
         Ok(match self.read_verified("WHERE id = ?1", &[&id.to_string()])?.into_iter().next() {
             None => RowState::Missing,
@@ -778,6 +919,10 @@ impl Store {
 
     /// Deletes a row that does not verify (needs no signature) and remembers its id. Returns
     /// the row's account and reason, or `None` if the row is missing or verifies.
+    ///
+    /// # Errors
+    ///
+    /// If the database fails.
     pub fn delete_if_invalid(&self, id: GrantId) -> Result<Option<InvalidGrant>> {
         let sid = id.to_string();
         let c = self.c();
@@ -796,6 +941,10 @@ impl Store {
 
     /// Deletes all rows that do not verify (`account`: only the rows of that account). Rows of
     /// accounts whose keys are not loaded are left alone (cannot tell).
+    ///
+    /// # Errors
+    ///
+    /// If the database fails.
     pub fn purge_invalid(&self, account: Option<&str>) -> Result<Vec<InvalidGrant>> {
         let c = self.c();
         let digests = read_digests(&c)?;
@@ -816,6 +965,10 @@ impl Store {
     /// Number of grant rows of an account (verified or not).
     /// True if any row of `account` carries a signing key id (it was signed once: the account
     /// had a key item before).
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn has_signed_rows(&self, account: &str) -> Result<bool> {
         let ex = self.exec_acct();
         let n: i64 = self.c().query_row(
@@ -826,6 +979,10 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Number of grant rows of an account, verified or not.
+    ///
+    /// # Errors
+    /// If the query fails.
     pub fn grant_count(&self, account: &str) -> Result<usize> {
         let ex = self.exec_acct();
         let n: i64 = self.c().query_row(
@@ -841,6 +998,10 @@ impl Store {
     /// transaction is refused (`Signed::changed`). `None` signs every unsigned row (only the
     /// run that created the key item does this, ADR 0039). Used by that run and by the
     /// approver's adoption only.
+    ///
+    /// # Errors
+    ///
+    /// If the account key is not available (locked) or the database fails.
     pub fn sign_unsigned(
         &self,
         account: &str,
@@ -899,6 +1060,10 @@ impl Store {
     }
 
     /// The unsigned rows of `account` (for the approver's adoption), each with its digest.
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn unsigned_rows(&self, account: &str) -> Result<Vec<UnsignedRow>> {
         let ex = self.exec_acct();
         let c = self.c();
@@ -924,6 +1089,10 @@ impl Store {
     /// Re-signs all rows of `account` that verify under the loaded keys with `new`, in one
     /// transaction (rotation, key follow). Rows that do not verify stay as they are: a rotation
     /// does not launder a tampered row.
+    ///
+    /// # Errors
+    ///
+    /// If signing or the database fails.
     pub fn resign_account(&self, account: &str, new: &SigningKey) -> Result<Resigned> {
         let ex = self.exec_acct();
         let mut c = self.c();
@@ -958,6 +1127,10 @@ impl Store {
 
     /// Key ids used by the rows of `account` that verify (rotation recovery, key follow):
     /// rows that do not verify are ignored.
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn key_ids_in_use(&self, account: &str) -> Result<Vec<String>> {
         let ex = self.exec_acct();
         let c = self.c();
@@ -975,6 +1148,10 @@ impl Store {
     }
 
     /// The raw JSON records of an account's grants (migration backup; grants hold no values).
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails or a record is not valid JSON.
     pub fn grant_records(&self, account: &str) -> Result<Vec<serde_json::Value>> {
         let ex = self.exec_acct();
         let c = self.c();
@@ -986,6 +1163,10 @@ impl Store {
 
     /// Every row of an account as a record, signed or not (migration cleanup: ids of the
     /// grants this machine's mirror fields belong to).
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails.
     pub fn grants_of_account_unchecked(&self, account: &str) -> Result<Vec<Grant>> {
         let ex = self.exec_acct();
         let c = self.c();
@@ -995,6 +1176,10 @@ impl Store {
             .collect())
     }
 
+    /// Deletes a grant and remembers its id.
+    ///
+    /// # Errors
+    /// If the query fails.
     pub fn delete_grant(&self, id: GrantId) -> Result<()> {
         let sid = id.to_string();
         self.c().execute("DELETE FROM grants WHERE id = ?1", [&sid])?;
@@ -1002,6 +1187,10 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes all grants of an agent.
+    ///
+    /// # Errors
+    /// If a query fails.
     pub fn delete_grants_of_agent(&self, id: AgentId) -> Result<()> {
         let sid = id.to_string();
         let c = self.c();
@@ -1021,7 +1210,9 @@ impl Store {
 /// A stored Send: the public record plus the item it was made from.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredSend {
+    /// Public record.
     info: SendInfo,
+    /// Source item.
     item_id: Uuid,
 }
 
@@ -1029,6 +1220,10 @@ impl Store {
     // --- sends ---
 
     /// Inserts or replaces the record of a Send.
+    ///
+    /// # Errors
+    ///
+    /// If the database or serialization fails.
     pub fn put_send(&self, info: &SendInfo, item_id: Uuid) -> Result<()> {
         let data = serde_json::to_string(&StoredSend { info: info.clone(), item_id })?;
         let state = serde_json::to_value(info.state)?.as_str().unwrap_or_default().to_owned();
@@ -1051,6 +1246,10 @@ impl Store {
     }
 
     /// Writes a changed record (state, access count) of a known Send.
+    ///
+    /// # Errors
+    ///
+    /// If the database or serialization fails.
     pub fn update_send(&self, info: &SendInfo) -> Result<()> {
         let item_id = self.stored_send(&info.id)?.map(|s| s.item_id);
         match item_id {
@@ -1059,6 +1258,7 @@ impl Store {
         }
     }
 
+    /// Stored record of a Send.
     fn stored_send(&self, id: &str) -> Result<Option<StoredSend>> {
         let s: Option<String> = self
             .c()
@@ -1067,11 +1267,19 @@ impl Store {
         s.map(|s| serde_json::from_str(&s).map_err(Error::from)).transpose()
     }
 
+    /// One Send.
+    ///
+    /// # Errors
+    /// If the query or decoding fails.
     pub fn send(&self, id: &str) -> Result<Option<SendInfo>> {
         Ok(self.stored_send(id)?.map(|s| s.info))
     }
 
     /// All Sends, newest first.
+    ///
+    /// # Errors
+    ///
+    /// If the database query fails or a record cannot be parsed.
     pub fn sends(&self) -> Result<Vec<SendInfo>> {
         let c = self.c();
         let mut st = c.prepare("SELECT data FROM sends ORDER BY created_at DESC, rowid DESC")?;
@@ -1085,6 +1293,7 @@ impl Store {
 }
 
 /// True if the grant can still be used (not revoked/expired/consumed).
+#[must_use]
 pub fn is_live(g: &Grant, now: DateTime<Utc>) -> bool {
     g.status == GrantStatus::Active && !g.is_time_expired(now)
 }

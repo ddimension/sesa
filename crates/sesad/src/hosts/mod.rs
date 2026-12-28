@@ -42,13 +42,22 @@ type LearnedKey = (AgentId, String, u16);
 /// Inventory state of the daemon.
 #[derive(Default)]
 pub struct HostsState {
+    /// Cached records of one account.
     cache: Mutex<Option<(AccountId, Vec<HostRecord>)>>,
     /// Serializes writes to the inventory.
     write: tokio::sync::Mutex<()>,
+    /// Last `last_seen` write per host.
     touched: Mutex<HashMap<(AccountId, Uuid), Instant>>,
+    /// Last change notification per host.
     notices: Mutex<HashMap<String, Instant>>,
     /// Host keys a discovery through a route saw (J1), per agent and destination.
     learned: Mutex<HashMap<LearnedKey, (Vec<HostKey>, Instant)>>,
+}
+
+impl std::fmt::Debug for HostsState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostsState").finish_non_exhaustive()
+    }
 }
 
 /// How long learned keys wait for the next announcement.
@@ -61,13 +70,14 @@ const MAX_LEARNED_PER_AGENT: usize = 8;
 impl HostsState {
     /// Drops the cached inventory (vault changed).
     pub fn invalidate(&self) {
-        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
+    /// Cached inventory of `account`.
     fn cached(&self, account: &AccountId) -> Option<Vec<HostRecord>> {
         self.cache
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .filter(|(a, _)| a == account)
             .map(|(_, v)| v.clone())
@@ -83,7 +93,7 @@ impl HostsState {
         port: u16,
         keys: Vec<HostKey>,
     ) -> Result<(), String> {
-        let mut l = self.learned.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = self.learned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         l.retain(|_, (_, t)| now.saturating_duration_since(*t) < LEARNED_TTL);
         let key = (agent, hostname.to_ascii_lowercase(), port);
@@ -103,15 +113,17 @@ impl HostsState {
         Ok(())
     }
 
+    /// Unexpired learned keys of a destination.
     fn learned(&self, agent: AgentId, hostname: &str, port: u16) -> Option<Vec<HostKey>> {
-        let l = self.learned.lock().unwrap_or_else(|e| e.into_inner());
+        let l = self.learned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         l.get(&(agent, hostname.to_ascii_lowercase(), port))
             .filter(|(_, t)| Instant::now().saturating_duration_since(*t) < LEARNED_TTL)
             .map(|(k, _)| k.clone())
     }
 
+    /// Replaces the cache.
     fn store(&self, account: AccountId, v: Vec<HostRecord>) {
-        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((account, v));
+        *self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((account, v));
     }
 }
 
@@ -119,7 +131,9 @@ impl HostsState {
 /// remembered link, `None` leaves it as it is (X3).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LoginUpdate {
+    /// Key used.
     pub key: Option<KeyLink>,
+    /// Password login used.
     pub password: Option<PwLink>,
     /// The run forwarded the agent (F1): `forward_agent_used` is stamped.
     pub forward: bool,
@@ -127,18 +141,26 @@ pub(crate) struct LoginUpdate {
 
 /// What the daemon knows about the destination of an announced `ssh_exec` execution.
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "independent properties of one destination")]
 pub(crate) struct HostCtx {
+    /// Inventory name.
     pub name: String,
+    /// Host name or address.
     pub hostname: String,
+    /// SSH port.
     pub port: u16,
+    /// Remote user.
     pub user: Option<String>,
     /// The keys ssh may accept for this destination: the inventory's, or for a first contact
     /// the scanned ones (valid once the approval is given).
     pub keys: Vec<HostKey>,
+    /// Not in the inventory yet.
     pub first_contact: bool,
     /// The inventory entry was written (first contact only).
     pub created: bool,
+    /// Host facts should be collected.
     pub facts_wanted: bool,
+    /// Managed `known_hosts` file.
     pub known_hosts: PathBuf,
     /// Line for the approver of a first contact.
     pub line: Option<String>,
@@ -151,18 +173,20 @@ pub(crate) struct HostCtx {
 
 /// The route a host is reached through (J1): its host key cannot be scanned from the daemon.
 pub(crate) struct Behind {
+    /// Agent that uses the route.
     pub agent: AgentId,
     /// The hops before the host (`-J` list, outermost first).
     pub via: String,
 }
 
+/// Single line of at most 200 characters, hidden characters replaced.
 pub(crate) fn one_line(s: &str) -> String {
     s.chars().map(|c| if is_hidden(c) { ' ' } else { c }).take(200).collect()
 }
 
 /// Control characters (newline, tab, ESC, ...) and invisible / direction-changing format
 /// characters (zero-width, bidi overrides, BOM, soft hyphen) that must not reach an approver.
-pub(crate) fn is_hidden(c: char) -> bool {
+pub(crate) const fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
@@ -172,6 +196,7 @@ pub(crate) fn is_hidden(c: char) -> bool {
 impl Inner {
     // ------------------------------------------------------------------ vault access
 
+    /// Account that holds the host inventory: the configured one, else the default account.
     pub(crate) fn hosts_account(&self) -> Result<AccountId, String> {
         let cfg = self.cfg();
         match &cfg.ssh_exec.inventory_account {
@@ -180,6 +205,7 @@ impl Inner {
         }
     }
 
+    /// Unlocked backend of the inventory account.
     async fn hosts_backend(&self) -> Result<(AccountId, Arc<dyn VaultBackend>), Response> {
         let account = self.hosts_account().map_err(bad)?;
         let Some(entry) = self.accounts.get(&account) else {
@@ -226,6 +252,7 @@ impl Inner {
         Ok(out)
     }
 
+    /// Writes a record to its item.
     async fn hosts_write(&self, rec: &HostRecord) -> Result<(), Response> {
         let (_, backend) = self.hosts_backend().await?;
         backend
@@ -239,6 +266,7 @@ impl Inner {
         Ok(())
     }
 
+    /// Creates the item of a record, and the folder if missing.
     async fn hosts_create(&self, mut rec: HostRecord) -> Result<HostRecord, Response> {
         let (account, backend) = self.hosts_backend().await?;
         let folders = backend.list_folders().await.map_err(|e| backend_err(&e))?;
@@ -267,6 +295,7 @@ impl Inner {
         Ok(rec)
     }
 
+    /// Record of a destination; the host name ignores case.
     pub(crate) fn find_dest<'a>(
         all: &'a [HostRecord],
         hostname: &str,
@@ -324,8 +353,9 @@ impl Inner {
 
     // ------------------------------------------------------------------ exec flow
 
-    /// Looks the destination up, scans its host keys and writes the managed known_hosts file
+    /// Looks the destination up, scans its host keys and writes the managed `known_hosts` file
     /// to `known_hosts_path`. A new host is a first contact; a changed key fails.
+    #[expect(clippy::too_many_lines, reason = "one linear flow over a single destination")]
     pub(crate) async fn hosts_prepare(
         &self,
         name: &str,
@@ -487,6 +517,7 @@ impl Inner {
         })
     }
 
+    /// Audits and notifies a changed host key.
     fn hosts_key_changed(&self, rec: &HostRecord, new: &[HostKey]) {
         let detail = format!(
             "host={} hostname={} port={} old={} new={}",
@@ -500,7 +531,7 @@ impl Inner {
         ev.detail = Some(detail);
         self.audit.record(ev);
         // one desktop notification per host and minute
-        let mut n = self.hosts.notices.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = self.hosts.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         if n.get(&rec.name)
             .is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_secs(60))
@@ -520,6 +551,7 @@ impl Inner {
         });
     }
 
+    /// Who saw a host and when.
     fn seen(&self, agent: Option<AgentId>) -> HostSeen {
         let name = agent
             .and_then(|a| self.store.agent(a).ok().flatten())
@@ -574,7 +606,7 @@ impl Inner {
                 self.hosts
                     .touched
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert((r.account.clone(), r.item_id), Instant::now());
                 ev.detail = Some(format!(
                     "host={} hostname={} port={} keys={}",
@@ -610,7 +642,8 @@ impl Inner {
             || upd.password.as_ref().is_some_and(|p| rec.password != *p)
             || (upd.forward && rec.forward_agent_used.is_none());
         let due = {
-            let mut t = self.hosts.touched.lock().unwrap_or_else(|e| e.into_inner());
+            let mut t =
+                self.hosts.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let k = (rec.account.clone(), rec.item_id);
             let now = Instant::now();
             let due = t.get(&k).is_none_or(|x| now.saturating_duration_since(*x) >= TOUCH_INTERVAL);
@@ -662,7 +695,8 @@ impl Inner {
             (Some(_), _) => Err("the probe output is too large".to_owned()),
             // a failed probe whose message names a Windows shell still tells the shell (R1)
             (None, Some(e))
-                if sesa_ipc::proto::hosts::classify_shell(e).is_some_and(|s| s.is_windows()) =>
+                if sesa_ipc::proto::hosts::classify_shell(e)
+                    .is_some_and(sesa_ipc::proto::RemoteShell::is_windows) =>
             {
                 Ok(sesa_ipc::proto::HostFacts {
                     shell: sesa_ipc::proto::hosts::classify_shell(e),
@@ -698,6 +732,7 @@ impl Inner {
 
     // ------------------------------------------------------------------ approver actions
 
+    /// Removes a host from the inventory.
     pub(crate) async fn hosts_forget(&self, host: &str) -> Response {
         let _w = self.hosts.write.lock().await;
         let rec = match self.hosts_resolve(host).await {
@@ -812,10 +847,12 @@ fn new_record_name(all: &[HostRecord], label: &str, hostname: &str, port: u16) -
     }
 }
 
+/// `type:fingerprint` list for the audit.
 fn fp_list(keys: &[HostKey]) -> String {
     keys.iter().map(|k| format!("{}:{}", k.key_type, k.fingerprint())).collect::<Vec<_>>().join(",")
 }
 
+/// One-line text of an error response; the type name of any other response.
 fn response_text(r: &Response) -> String {
     match r {
         Response::Error { message, .. } => one_line(message),
@@ -872,6 +909,7 @@ mod label_tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names, reason = "short names in a compact test")]
     fn learned_keys_replace_in_place_and_are_capped_per_agent() {
         let st = HostsState::default();
         let key = || {

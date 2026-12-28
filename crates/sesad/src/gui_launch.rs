@@ -22,6 +22,10 @@ pub const BACKOFF: Duration = Duration::from_secs(30);
 /// Starts the GUI process (faked in tests).
 pub trait GuiLauncher: Send + Sync {
     /// Starts `sesa-gui`. Returns an error when it cannot be found or started.
+    ///
+    /// # Errors
+    ///
+    /// If the GUI binary cannot be found or started.
     fn launch(&self) -> std::io::Result<()>;
     /// True while the previously launched GUI process is still alive.
     fn is_running(&self) -> bool;
@@ -30,10 +34,19 @@ pub trait GuiLauncher: Send + Sync {
 /// Launches `sesa-gui` found next to the daemon binary, else in `PATH`.
 #[derive(Default)]
 pub struct ProcessLauncher {
+    /// Last started process.
     child: Mutex<Option<Child>>,
 }
 
+impl std::fmt::Debug for ProcessLauncher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessLauncher").finish_non_exhaustive()
+    }
+}
+
 impl ProcessLauncher {
+    /// A launcher that has not started a process yet.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -45,6 +58,7 @@ pub(crate) fn gui_name() -> String {
 }
 
 /// `sesa-gui` next to `current_exe`, else the first match in `path`.
+#[must_use]
 pub fn find_gui(current_exe: Option<PathBuf>, path: Option<&str>) -> Option<PathBuf> {
     let name = gui_name();
     let next_to =
@@ -79,20 +93,21 @@ impl GuiLauncher for ProcessLauncher {
             );
         }
         let child = sesa_platform::process::spawning(|| cmd.spawn())?;
-        *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        *self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
         Ok(())
     }
 
     fn is_running(&self) -> bool {
-        let mut g = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match g.as_mut() {
-            Some(c) => match c.try_wait() {
-                Ok(None) => true,
-                _ => {
+            Some(c) => {
+                if let Ok(None) = c.try_wait() {
+                    true
+                } else {
                     *g = None; // reaped
                     false
                 }
-            },
+            }
             None => false,
         }
     }
@@ -100,12 +115,14 @@ impl GuiLauncher for ProcessLauncher {
 
 /// Windows: the daemon runs in an interactive session (not the services session 0).
 #[cfg(windows)]
+#[must_use]
 pub fn graphical_session() -> bool {
     crate::presence::own_session_id().is_some_and(|s| s != 0)
 }
 
 /// True if `WAYLAND_DISPLAY` or `DISPLAY` is set (non-empty) in the environment.
 #[cfg(not(windows))]
+#[must_use]
 pub fn graphical_session() -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
@@ -114,13 +131,24 @@ pub fn graphical_session() -> bool {
 
 /// Decision state of the GUI autostart.
 pub struct GuiOnDemand {
+    /// Whether a graphical session exists.
     graphical: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Absent in hub mode.
     launcher: Option<Arc<dyn GuiLauncher>>,
+    /// Listening approver clients.
     approvers: Arc<AtomicUsize>,
+    /// For the backoff.
     last_launch: Mutex<Option<Instant>>,
 }
 
+impl std::fmt::Debug for GuiOnDemand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuiOnDemand").finish_non_exhaustive()
+    }
+}
+
 /// Counts one connected, listening approver client while alive.
+#[derive(Debug)]
 pub struct ApproverWatch(Arc<AtomicUsize>);
 
 impl Drop for ApproverWatch {
@@ -155,6 +183,7 @@ impl GuiOnDemand {
         ApproverWatch(self.approvers.clone())
     }
 
+    /// Number of listening approvers.
     pub fn approver_count(&self) -> usize {
         self.approvers.load(Ordering::SeqCst)
     }
@@ -170,7 +199,8 @@ impl GuiOnDemand {
             return false;
         }
         {
-            let mut last = self.last_launch.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last =
+                self.last_launch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if launcher.is_running() {
                 return false;
             }
@@ -181,7 +211,7 @@ impl GuiOnDemand {
         }
         match launcher.launch() {
             Ok(()) => {
-                tracing::info!("approval pending without an approver client: started sesa-gui")
+                tracing::info!("approval pending without an approver client: started sesa-gui");
             }
             Err(e) => tracing::warn!("cannot start sesa-gui: {e}"),
         }

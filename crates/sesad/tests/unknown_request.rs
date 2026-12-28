@@ -1,6 +1,14 @@
 //! A request frame this daemon does not know (a newer client, e.g. a 0.2.14 desktop talking to a
 //! 0.2.12 hub) is answered with an error and the connection stays open.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::{BASE_CONFIG, H};

@@ -89,3 +89,6 @@ windows-sys = { version = "0.101", features = [
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 sesa-client = { path = "../sesa-client" }
 tempfile = "3"
+
+[lints]
+workspace = true

@@ -20,14 +20,17 @@ pub use sesa_core::config_guard::SNAPSHOT_FILE;
 /// Who decided a held change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
+    /// The GUI.
     Gui,
+    /// The CLI.
     Cli,
     /// Embedding code (tests, `Daemon::config_decide`).
     Api,
 }
 
 impl Actor {
-    fn as_str(self) -> &'static str {
+    /// Name in the audit log.
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Gui => "gui",
             Self::Cli => "cli",
@@ -44,15 +47,20 @@ pub enum Boot {
     /// The snapshot of the last run.
     Snapshot(Box<GuardedSettings>),
     /// No (or an unreadable) snapshot on a non-first start: the defaults are the baseline.
-    Baseline { warning: Option<String> },
+    Baseline {
+        /// Why the snapshot could not be used, if it exists.
+        warning: Option<String>,
+    },
 }
 
 /// Snapshot path of a state directory.
+#[must_use]
 pub fn snapshot_path(state_dir: &Path) -> PathBuf {
     state_dir.join(SNAPSHOT_FILE)
 }
 
 /// Determines the baseline. `first_start`: no grant database and no approver key existed.
+#[must_use]
 pub fn load_boot(state_dir: &Path, first_start: bool) -> Boot {
     let path = snapshot_path(state_dir);
     match std::fs::read_to_string(&path) {
@@ -97,14 +105,19 @@ fn write_snapshot(state_dir: &Path, s: &GuardedSettings) -> Result<()> {
     Ok(())
 }
 
+/// A held configuration change.
 #[derive(Debug, Clone)]
 struct Pending {
+    /// Hash of the held file.
     hash: String,
+    /// Settings it weakens.
     weakenings: Vec<Weakening>,
+    /// When it was first seen.
     requested_at: DateTime<Utc>,
 }
 
 impl Pending {
+    /// View for approvers.
     fn info(&self) -> PendingConfigInfo {
         PendingConfigInfo {
             hash: self.hash.clone(),
@@ -114,8 +127,11 @@ impl Pending {
     }
 }
 
+/// Mutable guard state.
 struct St {
+    /// Guarded values last confirmed.
     accepted: GuardedSettings,
+    /// Change waiting for confirmation.
     pending: Option<Pending>,
     /// Hash of a change the approver rejected (not announced again until the file changes).
     dismissed: Option<String>,
@@ -125,12 +141,23 @@ struct St {
 pub struct GuardState {
     /// Serializes reloads and decisions.
     pub(crate) lock: tokio::sync::Mutex<()>,
+    /// Accepted and pending values.
     st: Mutex<St>,
+    /// Start baseline, consumed by `startup_config`.
     boot: Mutex<Option<Boot>>,
+    /// `sesad --accept-config` was given.
     accept_flag: bool,
 }
 
+impl std::fmt::Debug for GuardState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuardState").field("accept_flag", &self.accept_flag).finish_non_exhaustive()
+    }
+}
+
 impl GuardState {
+    /// Takes the baseline from `boot`.
+    #[must_use]
     pub fn new(boot: Boot, accept_flag: bool) -> Self {
         let accepted = match &boot {
             Boot::Snapshot(s) => (**s).clone(),
@@ -144,14 +171,17 @@ impl GuardState {
         }
     }
 
+    /// Locks despite poisoning.
     fn st(&self) -> std::sync::MutexGuard<'_, St> {
-        self.st.lock().unwrap_or_else(|e| e.into_inner())
+        self.st.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Held change, if any.
     pub(crate) fn pending_info(&self) -> Option<PendingConfigInfo> {
         self.st().pending.as_ref().map(Pending::info)
     }
 
+    /// Guard part of the status report.
     pub(crate) fn report(&self) -> ConfigGuardReport {
         let st = self.st();
         ConfigGuardReport {
@@ -162,18 +192,19 @@ impl GuardState {
             pending_keys: st
                 .pending
                 .as_ref()
-                .map(|p| p.weakenings.iter().map(|w| w.key.clone()).collect())
-                .unwrap_or_default(),
+                .map_or_default(|p| p.weakenings.iter().map(|w| w.key.clone()).collect()),
             accept_flag: self.accept_flag,
         }
     }
 }
 
+/// Keys of the weakened settings.
 fn keys_of(w: &[Weakening]) -> Vec<String> {
     w.iter().map(|x| x.key.clone()).collect()
 }
 
 impl Inner {
+    /// Current hash and text of the configuration file.
     fn config_hash_and_text(&self) -> Result<(String, Option<String>)> {
         let Some(path) = &self.config_path else {
             return Err(Error::Other("no configuration file".into()));
@@ -194,12 +225,11 @@ impl Inner {
     /// Reads and validates the file; `None` for a missing file = default configuration.
     pub(crate) fn read_config_file(&self) -> Result<(String, Config)> {
         let (hash, text) = self.config_hash_and_text()?;
-        let cfg = match text {
-            Some(t) => Config::from_toml_str(&t)?,
-            None => {
-                tracing::warn!("config file not found; reloading as an empty configuration");
-                Config::default()
-            }
+        let cfg = if let Some(t) = text {
+            Config::from_toml_str(&t)?
+        } else {
+            tracing::warn!("config file not found; reloading as an empty configuration");
+            Config::default()
         };
         Ok((hash, cfg))
     }
@@ -215,7 +245,7 @@ impl Inner {
             .guard
             .boot
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
             .unwrap_or(Boot::Baseline { warning: None });
         if self.guard.accept_flag {
@@ -270,6 +300,7 @@ impl Inner {
         self.guarded_install(cfg, hash).await
     }
 
+    /// Installs what the guard allows and holds the rest.
     async fn guarded_install(self: &Arc<Self>, cfg: Config, hash: String) -> Result<ReloadReport> {
         let (effective, weakenings, announce) = {
             let mut st = self.guard.st();

@@ -1,6 +1,13 @@
 //! `ssh_exec` support in the daemon (ADR 0038, X1): announced executions, the approver line,
 //! the one-shot ssh-agent socket (lists one key, signs only after the approval of exactly the
 //! announced command, ends with the connection) and the audit record. Throwaway keys.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: a shell script stands in for `ssh-keyscan` (Windows uses the System32 program).
 #![cfg(unix)]
 
@@ -44,6 +51,10 @@ impl TestKey {
 }
 
 /// A stub `ssh-keyscan` first on PATH: the daemon scans the announced destination (X2).
+#[expect(
+    unsafe_code,
+    reason = "`set_var` is the only way to change `PATH`; done once before other threads read it"
+)]
 fn keyscan_stub() {
     use std::os::unix::fs::PermissionsExt;
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -168,6 +179,8 @@ async fn ask(agent: &mut Client, ap: &mut Client, command: &str) -> PendingAppro
 }
 
 #[tokio::test]
+#[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn the_approver_sees_the_key_the_daemon_derived() {
     let k = TestKey::new();
     let h = start(&k).await;
@@ -215,6 +228,7 @@ async fn the_approver_sees_the_key_the_daemon_derived() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn one_shot_agent_signs_only_after_the_approval_of_its_command() {
     let k = TestKey::new();
     let h = start(&k).await;
@@ -444,6 +458,7 @@ fn sign_info(p: &PendingApproval) -> SshSignInfo {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_approval() {
     let k = TestKey::new();
     let h = start(&k).await;
@@ -540,6 +555,7 @@ async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_app
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn a_remembered_ssh_exec_grant_never_covers_forwarded_signatures() {
     let k = TestKey::new();
     let h = start(&k).await;
@@ -573,7 +589,7 @@ async fn a_remembered_ssh_exec_grant_never_covers_forwarded_signatures() {
             command_pattern: Some(pat),
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,

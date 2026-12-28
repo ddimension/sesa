@@ -1,6 +1,18 @@
 //! Docker / git credential helpers (ADR 0017): attribution, access flow, command-pattern
 //! binding, store -> inbox, erase, list, locked accounts and audit hygiene. Dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "short names for daemon, client and approver fixtures"
+)]
+
 mod common;
 
 use common::*;
@@ -421,7 +433,7 @@ async fn store_of_served_credentials_creates_no_inbox_entry() {
     let mut c = helper(&h, HelperKind::Docker).await;
     let r = c.call(store_req(HelperKind::Docker, "registry.example.org", &u, &s)).await;
     assert_eq!(outcome(&r), HelperOutcome::Unchanged);
-    assert!(inbox(&mut ap).await.is_empty());
+    assert_eq!(inbox(&mut ap).await, [] as [sesa_ipc::proto::InboxEntry; 0]);
     // A different secret for the same user is stored.
     let r =
         c.call(store_req(HelperKind::Docker, "registry.example.org", &u, "dummy-rotated")).await;
@@ -435,7 +447,7 @@ async fn store_can_be_refused() {
     let mut c = helper(&h, HelperKind::Docker).await;
     let r = c.call(store_req(HelperKind::Docker, "x.example.com", "u", "dummy-s")).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
-    assert!(inbox(&mut ap).await.is_empty());
+    assert_eq!(inbox(&mut ap).await, [] as [sesa_ipc::proto::InboxEntry; 0]);
 }
 
 #[tokio::test]
@@ -466,7 +478,7 @@ async fn list_empty_and_granted() {
     else {
         panic!()
     };
-    assert!(list.is_empty());
+    assert_eq!(list, [] as [sesa_ipc::proto::HelperListEntry; 0]);
 
     let h = world("[credential_helpers]\nlist = \"granted\"\n").await;
     let mut ap2 = h.approver().await;
@@ -475,7 +487,7 @@ async fn list_empty_and_granted() {
     else {
         panic!()
     };
-    assert!(list.is_empty());
+    assert_eq!(list, [] as [sesa_ipc::proto::HelperListEntry; 0]);
     let id = c.send(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     let p = next_helper_pending(&mut ap2).await;
     ap2.decide_restricted(

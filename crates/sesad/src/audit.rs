@@ -12,25 +12,40 @@ use sesa_ipc::proto::Event;
 use crate::stats::Stats;
 use tokio::sync::broadcast;
 
+/// Audit log writer and broadcaster.
 pub struct Audit {
+    /// Log file, opened for append.
     file: Mutex<File>,
+    /// Path of the log, for reading it back.
     path: PathBuf,
+    /// Events for subscribed approvers.
     events: broadcast::Sender<Event>,
     /// Incremental counters for the status report.
     pub(crate) stats: Stats,
 }
 
+impl std::fmt::Debug for Audit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Audit").field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
 impl Audit {
+    /// Opens or creates the log with mode 0600.
+    ///
+    /// # Errors
+    /// The log file cannot be opened.
     pub fn open(path: &Path, events: broadcast::Sender<Event>) -> std::io::Result<Self> {
         let file = crate::os::private_options().create(true).append(true).open(path)?;
         let stats = Stats::load(path, chrono::Utc::now());
         Ok(Self { stats, file: Mutex::new(file), path: path.to_owned(), events })
     }
 
+    /// Appends and broadcasts an event; write errors are only logged.
     pub fn record(&self, ev: AuditEvent) {
         match serde_json::to_string(&ev) {
             Ok(line) => {
-                let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+                let mut f = self.file.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Err(e) = writeln!(f, "{line}").and_then(|()| f.flush()) {
                     tracing::error!("audit write failed: {e}");
                 }

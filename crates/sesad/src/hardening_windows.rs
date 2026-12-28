@@ -8,7 +8,7 @@
 //!   token, which has a DACL of its own (below).
 //! * **Threads and token** ([`early`], see [`sesa_platform::windows_harden`]): a thread handle
 //!   with `SET_CONTEXT` would be another way in. Before any thread exists, the token default
-//!   DACL is restricted (every new thread is born restricted, also thread-pool and WinRT
+//!   DACL is restricted (every new thread is born restricted, also thread-pool and `WinRT`
 //!   threads), the token cannot be opened to change it back, and the threads that exist
 //!   already are restricted. A TLS callback restricts attaching threads as a second layer.
 //!   Child processes are started through [`sesa_platform::process::spawning`].
@@ -77,6 +77,7 @@ pub fn protect_thread() {
     }
 }
 
+/// Turns off crash dialogs and excludes the process from error report dumps (memory holds secrets).
 fn no_dumps() {
     // SAFETY: plain calls with constant arguments.
     unsafe {
@@ -94,6 +95,7 @@ fn no_dumps() {
     }
 }
 
+/// Applies the process mitigation policies; a refused one is only logged.
 fn mitigations() {
     // Each policy structure is one DWORD of flags.
     let policies = [

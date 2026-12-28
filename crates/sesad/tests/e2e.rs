@@ -1,3 +1,11 @@
+//! End-to-end tests of a daemon over its socket, with the mock backend.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::*;
@@ -296,7 +304,7 @@ async fn t05b_dry_run_consumes_nothing() {
     else {
         panic!("expected granted")
     };
-    assert!(values.is_empty());
+    assert_eq!(values, [] as [(std::string::String, sesa_ipc::proto::SecretValue); 0]);
     let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants[0].status, GrantStatus::Active);
     assert_eq!(grants[0].uses, 0);
@@ -304,7 +312,7 @@ async fn t05b_dry_run_consumes_nothing() {
     let Response::AccessGranted { values, .. } = agent.access_dry(LOGIN, MAP, false).await else {
         panic!("expected granted")
     };
-    assert!(values.is_empty());
+    assert_eq!(values, [] as [(std::string::String, sesa_ipc::proto::SecretValue); 0]);
     // The real access uses the once grant without a new approval.
     assert_eq!(values_of(&agent.access(LOGIN, MAP, false).await), 2);
     let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
@@ -657,7 +665,7 @@ async fn t16b_approval_pattern_must_cover_the_command_and_bind_ssh_strings() {
             command_pattern: pattern.map(str::to_owned),
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
@@ -994,6 +1002,7 @@ async fn t31_extend_grant_replaces_and_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn t34_access_by_grant_id() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
@@ -1078,7 +1087,7 @@ async fn t35_handle_expired_consumed_lease_and_command() {
             command_pattern: Some("curl *".into()),
             extend_grant: Some(g),
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
@@ -1214,8 +1223,8 @@ async fn t38_itemless_validation_dry_run_and_deny() {
             dry_run: true,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
     else {
@@ -1503,7 +1512,7 @@ async fn t63_multi_part_duplicate_targets_and_deny() {
     let r = agent.call(Request::WaitDecision { request_id }).await;
     assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
     let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
-    assert!(grants.is_empty());
+    assert_eq!(grants, [] as [sesa_core::model::Grant; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1642,7 +1651,7 @@ async fn exact_command_pattern_with_wildcards_is_refused() {
             command_pattern: Some(cmd.into()),
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,

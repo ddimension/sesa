@@ -2,6 +2,13 @@
 //! daemons run in this process with a mock backend; the relay is the one of the remote account;
 //! a small proxy per forward stands in for `ssh -R`, and the session ancestry (`/proc`) is a
 //! fake so that every test connection can claim to come from a chosen ssh session.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: the relay side runs on Linux (ADR 0040 point 9).
 #![cfg(unix)]
 
@@ -57,6 +64,7 @@ impl Env {
 }
 
 impl ProcEnv for Env {
+    #[expect(clippy::similar_names, reason = "the names follow what they hold")]
     fn node(&self, pid: u32) -> Option<ProcNode> {
         let uid = own_uid();
         if pid == self.me {
@@ -156,7 +164,7 @@ async fn desktop_id(h: &H) -> String {
     }
 }
 
-fn decide_req(
+const fn decide_req(
     id: RequestId,
     duration: GrantDuration,
     bindings: Option<Bindings>,
@@ -750,7 +758,7 @@ async fn legacy_key_file_is_moved_to_its_desktop_on_first_use() {
 // ---------------------------------------------------------------------------------------------
 // per-agent trust override (ADR 0033)
 
-fn with_remote_trust(mut r: Request, t: Option<RelayTrust>) -> Request {
+const fn with_remote_trust(mut r: Request, t: Option<RelayTrust>) -> Request {
     if let Request::Decide { remote_trust, .. } = &mut r {
         *remote_trust = t;
     }
@@ -763,6 +771,7 @@ async fn agent_info(ap: &mut Client, id: AgentId) -> AgentInfo {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn agent_override_lifts_the_shared_limit_for_that_agent_only() {
     let mut o = one(Some(RelayTrust::Shared), common::BASE_CONFIG).await;
     let (mut a, a_id) = pair_agent(&o.acct.socket(), &mut o.ap, "single-user").await;

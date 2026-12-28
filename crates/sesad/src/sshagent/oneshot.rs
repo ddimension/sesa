@@ -48,8 +48,8 @@ use crate::{bad, err, internal};
 /// Hard lifetime of an announced execution.
 const LIFETIME: Duration = Duration::from_secs(3600);
 /// Signatures are served this long after the approval.
-const SIGN_WINDOW: Duration = Duration::from_secs(900);
-/// Signatures per execution (ssh signs once per authentication; ProxyJump hops add more).
+const SIGN_WINDOW: Duration = Duration::from_mins(15);
+/// Signatures per execution (ssh signs once per authentication; `ProxyJump` hops add more).
 const MAX_SIGNS: u32 = 16;
 /// Announced executions per agent at a time.
 const MAX_OPEN_PER_AGENT: usize = 8;
@@ -61,18 +61,28 @@ const MAX_COMMAND: usize = 8192;
 /// this only bounds a remote host that keeps asking).
 const MAX_FORWARD_SIGNS: u32 = 64;
 
+/// A vault SSH key chosen for an execution.
 pub(super) struct VaultKey {
+    /// Backend holding the private key.
     pub(super) backend: Arc<dyn VaultBackend>,
+    /// Account of the item.
     pub(super) account: AccountId,
+    /// Vault item.
     pub(super) item_id: Uuid,
+    /// Item reference for audit and inventory.
     pub(super) item_ref: String,
+    /// Item name.
     pub(super) name: String,
+    /// Public key fingerprint.
     pub(super) fingerprint: String,
+    /// Public key wire blob.
     pub(super) blob: Vec<u8>,
+    /// OpenSSH public key line.
     pub(super) public_key: String,
 }
 
 impl VaultKey {
+    /// Key of a listed identity.
     pub(super) fn of(i: &super::Identity) -> Self {
         Self {
             backend: i.backend.clone(),
@@ -100,22 +110,34 @@ type Decided = (
 
 /// The `su` part of an `ssh-su` execution (ADR 0038, S1).
 struct SuInfo {
+    /// User the command runs as.
     user: String,
+    /// Login item of the su password.
     password: Option<Arc<PwLogin>>,
     /// The su password was handed to the client (once).
     served: bool,
 }
 
 /// Arguments of `SshExecAgentOpen`.
-pub(crate) struct OpenArgs {
+#[expect(clippy::struct_excessive_bools, reason = "independent request flags")]
+pub struct OpenArgs {
+    /// Requested key; `None` if the client named none.
     pub key: Option<String>,
+    /// Command as announced.
     pub command: String,
+    /// Resolved host name.
     pub hostname: Option<String>,
+    /// Resolved port.
     pub port: Option<u16>,
+    /// Remote user.
     pub user: Option<String>,
+    /// Destination label.
     pub name: Option<String>,
+    /// Wait for a pick instead of returning.
     pub wait: bool,
+    /// The client has its own ssh-agent.
     pub local_agent: bool,
+    /// How the client can hand over a password.
     pub delivery: Option<PasswordDelivery>,
     /// The resolved jump hosts of the route (J1).
     pub route: Vec<sesa_ipc::proto::RouteHop>,
@@ -123,13 +145,17 @@ pub(crate) struct OpenArgs {
     pub via_proxy_command: bool,
     /// Agent forwarding to the destination (F1).
     pub forward_agent: bool,
+    /// Remote shell, if the client announced one.
     pub shell: Option<sesa_ipc::proto::RemoteShell>,
+    /// The remote command receives secrets.
     pub wraps_secrets: bool,
 }
 
 /// The forward socket of an execution (F1).
 struct Fwd {
+    /// Path of the forward socket.
     socket: PathBuf,
+    /// Its accept loop.
     task: Option<JoinHandle<()>>,
     /// Signature requests so far.
     signs: u32,
@@ -142,18 +168,27 @@ struct Fwd {
 
 /// What the end of a forward socket leaves for the audit trail.
 pub(super) struct FwdClosed {
+    /// Agent of the execution.
     agent: AgentId,
+    /// Destination host.
     hostname: Option<String>,
+    /// Signature requests made.
     signs: u32,
 }
 
 /// The login item whose password (and TOTP) ssh gets through askpass (ADR 0038, X3).
 pub(super) struct PwLogin {
+    /// Backend holding the item.
     pub(super) backend: Arc<dyn VaultBackend>,
+    /// Account of the item.
     pub(super) account: AccountId,
+    /// Vault item.
     pub(super) item_id: Uuid,
+    /// Item reference for audit and inventory.
     pub(super) item_ref: String,
+    /// Item name.
     pub(super) name: String,
+    /// Its user name.
     pub(super) username: Option<String>,
 }
 
@@ -165,17 +200,29 @@ const MAX_OTP_PROMPTS: u32 = 3;
 /// A pick of the approver waits this long for the agent's next call.
 const PICK_TTL: Duration = Duration::from_secs(600);
 
+/// One announced execution (or jump hop).
 struct Entry {
+    /// Announcing agent.
     agent_id: AgentId,
+    /// Command string that must be approved.
     command: String,
+    /// Destination host name.
     hostname: Option<String>,
+    /// Destination port.
     port: Option<u16>,
+    /// Remote user.
     user: Option<String>,
+    /// Vault key to sign with.
     key: Option<Arc<VaultKey>>,
+    /// Only this process and its children may use the socket.
     client_pid: u32,
+    /// Set once approved; starts the signing window.
     approved_at: Option<Instant>,
+    /// Signatures made.
     signs: u32,
+    /// One-shot agent socket.
     socket: Option<PathBuf>,
+    /// Its accept loop.
     task: Option<JoinHandle<()>>,
     /// Destination in the host inventory (X2); `None` for clients that do not name the host.
     host: Option<HostCtx>,
@@ -185,11 +232,15 @@ struct Entry {
     local_agent: bool,
     /// The password login of this execution (X3).
     password: Option<Arc<PwLogin>>,
+    /// How the password reaches ssh.
     delivery: Option<PasswordDelivery>,
+    /// Askpass socket.
     askpass_socket: Option<PathBuf>,
+    /// Its accept loop.
     askpass_task: Option<JoinHandle<()>>,
     /// Passwords and codes handed out so far.
     pw_served: u32,
+    /// One-time codes handed out.
     otp_served: u32,
     /// `ssh-su`: the user the command runs as and the login item of its password.
     su: Option<SuInfo>,
@@ -200,19 +251,22 @@ struct Entry {
     hop_name: Option<String>,
     /// A host key discovery (J1): the host whose key the approved run learns.
     discover: Option<(String, u16)>,
-    /// Text for the approver about the route (the unhardened ProxyCommand of the ssh config).
+    /// Text for the approver about the route (the unhardened `ProxyCommand` of the ssh config).
     route_note: Option<String>,
     /// Agent forwarding (F1): the forward socket of this execution.
     forward: Option<Fwd>,
 }
 
 /// Approved first contacts whose inventory entries still have to be written.
-pub(crate) struct Creation {
+pub struct Creation {
+    /// Agent whose execution was approved.
     agent: AgentId,
+    /// The approved destinations to record.
     items: Vec<HostCtx>,
 }
 
 impl Entry {
+    /// Inventory link of the key.
     fn key_link(&self) -> KeyLink {
         match &self.key {
             Some(k) => KeyLink {
@@ -226,6 +280,7 @@ impl Entry {
         }
     }
 
+    /// Inventory link of the password login.
     fn pw_link(&self) -> Option<PwLink> {
         self.password
             .as_ref()
@@ -248,27 +303,37 @@ impl Entry {
 
 /// What the daemon knows about an announced `ssh_exec` execution (see
 /// [`SshState::announced_exec`]).
-pub(crate) struct AnnouncedExec {
+pub struct AnnouncedExec {
+    /// Operation: `ssh`, `ssh-su`, `scp-up` or `scp-down`.
     pub verb: &'static str,
+    /// Destination as announced.
     pub host: String,
+    /// Remote user.
     pub user: Option<String>,
+    /// Port.
     pub port: Option<u16>,
     /// `vault_key`, `vault_password`, `local_agent` or `none`.
     pub login: &'static str,
+    /// The host is new to the inventory.
     pub first_contact: bool,
 }
 
 /// A choice of the approver, remembered until the agent repeats its call.
 struct Pick {
+    /// Account of the picked item.
     account: AccountId,
+    /// Picked item.
     item: Uuid,
+    /// When it was picked, for expiry.
     at: Instant,
 }
 
 /// State of the announced executions (part of [`SshState`]).
 #[derive(Default)]
 pub(super) struct ExecState {
+    /// Executions by id.
     entries: HashMap<Uuid, Entry>,
+    /// Approval requests that arm an execution when decided.
     pending: HashMap<RequestId, (AgentId, String, Instant)>,
     /// Logins the approver picked: (agent, hostname, port, kind).
     picks: HashMap<(AgentId, String, u16, LoginKind), Pick>,
@@ -285,7 +350,7 @@ impl ExecState {
         })
     }
 
-    /// Ends an execution (and its hops): sockets, tasks, managed known_hosts. Returns what the
+    /// Ends an execution (and its hops): sockets, tasks, managed `known_hosts`. Returns what the
     /// forward socket (F1) leaves for the audit trail.
     fn close(&mut self, id: &Uuid) -> Option<FwdClosed> {
         let hops: Vec<Uuid> = self
@@ -327,13 +392,15 @@ impl ExecState {
     }
 }
 
+/// True for an announceable verb without NUL bytes.
 fn is_ssh_exec_command(c: &str) -> bool {
     login::Verb::of(c).is_some() && !c.contains('\0')
 }
 
 impl SshState {
+    /// The execution state; a poisoned lock is still used.
     fn exec(&self) -> std::sync::MutexGuard<'_, ExecState> {
-        self.exec.lock().unwrap_or_else(|e| e.into_inner())
+        self.exec.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The destination of an announced execution has no vault key and uses the caller's agent.
@@ -439,8 +506,7 @@ impl SshState {
                 "agent forwarding: sesa agent (each signature needs approval){}; the remote host (and root on it) can ask the forwarded agent for signatures with the in-scope keys while the connection is open",
                 fw.route
                     .as_deref()
-                    .map(|r| format!(", route {}", clean(r)))
-                    .unwrap_or_default()
+                    .map_or_default(|r| format!(", route {}", clean(r)))
             ));
         }
         if let Some(su) = &e.su {
@@ -523,6 +589,7 @@ impl SshState {
         })
     }
 
+    /// Arms the executions with this command string.
     fn mark_approved(&self, agent: AgentId, command: &str) -> Option<Creation> {
         let mut st = self.exec();
         // Two executions of one agent may share a string: all of them are armed (S10). The
@@ -735,16 +802,18 @@ impl SshState {
     }
 }
 
-/// Files of a half-built execution (sockets, managed known_hosts) that are removed again
+/// Files of a half-built execution (sockets, managed `known_hosts`) that are removed again
 /// unless the execution was installed.
 #[derive(Default)]
 struct Cleanup(Vec<PathBuf>);
 
 impl Cleanup {
+    /// Registers a file for removal.
     fn add(&mut self, p: PathBuf) {
         self.0.push(p);
     }
 
+    /// Keeps the files.
     fn disarm(&mut self) {
         self.0.clear();
     }
@@ -760,14 +829,23 @@ impl Drop for Cleanup {
 
 /// The decision about one jump host before its entry is installed (J1).
 struct HopDec {
+    /// Id of the hop's entry.
     id: Uuid,
+    /// Announced token.
     token: String,
+    /// Resolved host name.
     hostname: String,
+    /// Resolved port.
     port: u16,
+    /// Remote user.
     user: Option<String>,
+    /// Chosen key.
     key: Option<Arc<VaultKey>>,
+    /// Chosen password login.
     password: Option<Arc<PwLogin>>,
+    /// Uses the caller's ssh-agent.
     local_agent: bool,
+    /// Inventory data of the hop.
     host: HostCtx,
 }
 
@@ -782,7 +860,9 @@ impl HopDec {
     }
 }
 
+/// Outcome of deciding one hop.
 enum HopStep {
+    /// The hop is decided.
     Ready(Box<HopDec>),
     /// The hop's key is unknown and unscannable: discover it first.
     Discover,
@@ -790,11 +870,17 @@ enum HopStep {
 
 /// What `route_hop` needs besides the connection.
 struct RouteCtx<'a> {
+    /// Directory for the sockets and host files.
     dir: &'a std::path::Path,
+    /// All hops of the route.
     route: &'a [sesa_ipc::proto::RouteHop],
+    /// Hop being decided.
     index: usize,
+    /// How the client can hand over a password.
     delivery: Option<PasswordDelivery>,
+    /// The caller's ssh-agent may be used.
     local_ok: bool,
+    /// Wait for a pick.
     wait: bool,
 }
 
@@ -804,16 +890,20 @@ struct DiscoverAt {
     token: String,
     /// The host part shown in the approved string.
     label: String,
+    /// Resolved host name.
     hostname: String,
+    /// Resolved port.
     port: u16,
+    /// Remote user.
     user: Option<String>,
     /// User and port as the announced command names them (for the approved string).
     shown_user: Option<String>,
+    /// Port as announced.
     shown_port: Option<String>,
 }
 
 /// An `ssh_exec_agent` answer without a login (defaults for every optional part).
-fn empty_agent_response(id: String) -> Response {
+const fn empty_agent_response(id: String) -> Response {
     Response::SshExecAgent {
         id,
         socket: None,
@@ -884,6 +974,7 @@ fn vault_items(e: &Entry, prefix: &str) -> Vec<String> {
     key.chain(password).map(|(kind, name)| format!("{prefix}{kind}: {}", clean(name))).collect()
 }
 
+/// Drops control characters and cuts to 120 characters for display.
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(120).collect()
 }
@@ -891,6 +982,11 @@ fn clean(s: &str) -> String {
 impl Inner {
     /// `SshExecAgentOpen`: decides the login, registers the announced execution and serves its
     /// sockets (one-shot ssh-agent, askpass).
+    #[expect(
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        reason = "one linear sequence of checks over one announced execution"
+    )]
     pub(crate) async fn ssh_exec_open(
         self: &Arc<Self>,
         conn: &Arc<crate::transport::Conn>,
@@ -958,7 +1054,7 @@ impl Inner {
         let shell = match (requested_shell, hostname.as_deref()) {
             (Some(s), _) if wraps_secrets => Some(s),
             (_, Some(h)) => self.hosts_load().await.ok().and_then(|all| {
-                Inner::find_dest(&all, h, port.unwrap_or(22))
+                Self::find_dest(&all, h, port.unwrap_or(22))
                     .and_then(|r| r.facts.as_ref().and_then(|f| f.shell))
             }),
             _ => None,
@@ -966,7 +1062,8 @@ impl Inner {
         .filter(|s| s.is_windows());
         let verb = login::Verb::of(&command);
         if verb == Some(login::Verb::SshSu)
-            && (shell.is_some() || requested_shell.is_some_and(|s| s.is_windows()))
+            && (shell.is_some()
+                || requested_shell.is_some_and(sesa_ipc::proto::RemoteShell::is_windows))
         {
             return err(
                 ErrorCode::Unsupported,
@@ -1001,7 +1098,7 @@ impl Inner {
                 && !via_proxy_command
                 && let Some(h) = hostname.as_deref()
                 && let Ok(all) = self.hosts_load().await
-                && let Some(rec) = Inner::find_dest(&all, h, port.unwrap_or(22))
+                && let Some(rec) = Self::find_dest(&all, h, port.unwrap_or(22))
                 && let Some(tokens) = rec.via.as_deref().and_then(login::parse_jump)
             {
                 return route_hint_response(tokens);
@@ -1094,7 +1191,7 @@ impl Inner {
                         .hosts_load()
                         .await
                         .ok()
-                        .and_then(|all| Inner::find_dest(&all, h, p).cloned());
+                        .and_then(|all| Self::find_dest(&all, h, p).cloned());
                     let dest = super::choose::Dest {
                         // Only the resolved destination counts; neither the label the agent
                         // typed nor the inventory name (the first agent's label) selects a
@@ -1357,7 +1454,7 @@ impl Inner {
             .hosts_load()
             .await
             .ok()
-            .and_then(|all| Inner::find_dest(&all, &rh.hostname, rh.port).cloned());
+            .and_then(|all| Self::find_dest(&all, &rh.hostname, rh.port).cloned());
         let dest = super::choose::Dest {
             names: login::dest_names(&rh.hostname, rh.port),
             announced: &ann,
@@ -1463,7 +1560,7 @@ impl Inner {
     }
 
     /// Registers the entries of the jump hosts (J1): each with its own sockets, login and
-    /// known_hosts file, sharing the approved string of the execution `parent`.
+    /// `known_hosts` file, sharing the approved string of the execution `parent`.
     #[allow(clippy::too_many_arguments)]
     async fn install_hops(
         self: &Arc<Self>,
@@ -1702,6 +1799,11 @@ impl Inner {
 
     /// Asks the approver to choose the key or the password login (`PendingKind::PickItem`
     /// with `login` set); `None` when the agent is gone.
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "same shape as the other handlers"
+    )]
     async fn ssh_exec_submit_pick(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -1816,6 +1918,10 @@ impl Inner {
 
     /// `HostProbeOpen`: a pre-approved one-shot agent for the facts probe of an approver
     /// (`sesa hosts probe`): the remembered vault key, or the caller's own ssh-agent.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub(crate) async fn host_probe_open(
         self: &Arc<Self>,
         conn: &Arc<crate::transport::Conn>,
@@ -1930,6 +2036,7 @@ impl Inner {
         }
     }
 
+    /// Ends a probe.
     pub(crate) fn host_probe_close(&self, id: &str) -> Response {
         let Ok(id) = id.parse::<Uuid>() else {
             return bad("invalid id");
@@ -1982,6 +2089,7 @@ impl Inner {
         }
     }
 
+    /// Resolves an explicit key reference among the SSH-key identities.
     async fn ssh_exec_find_key(&self, reference: &str) -> Result<VaultKey, Response> {
         let want: ItemRefInput =
             reference.parse().map_err(|_| bad("not a valid item reference"))?;
@@ -2028,6 +2136,7 @@ impl Inner {
         }
     }
 
+    /// Ends an execution of the agent.
     pub(crate) fn ssh_exec_close(&self, agent_id: AgentId, id: &str) -> Response {
         let Ok(id) = id.parse::<Uuid>() else {
             return bad("invalid id");
@@ -2056,6 +2165,8 @@ impl Inner {
 
     /// Audit record of the end of an `ssh_exec` run.
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "one audit record built field by field")]
+    #[expect(clippy::many_single_char_names, reason = "short names for the parts of one tuple")]
     pub(crate) async fn ssh_exec_done(
         &self,
         agent_id: AgentId,
@@ -2162,9 +2273,8 @@ impl Inner {
         {
             self.hosts_touch(&h, agent_id, upd).await;
             // the jump hosts of the route were reached too (J1)
-            let hops: Vec<(crate::hosts::HostCtx, LoginUpdate)> = id
-                .and_then(|i| i.parse::<Uuid>().ok())
-                .map(|pid| {
+            let hops: Vec<(crate::hosts::HostCtx, LoginUpdate)> =
+                id.and_then(|i| i.parse::<Uuid>().ok()).map_or_default(|pid| {
                     let st = self.ssh.exec();
                     st.entries
                         .values()
@@ -2175,8 +2285,7 @@ impl Inner {
                         })
                         .filter_map(|e| e.host.clone().map(|h| (h, e.login_update())))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (h, upd) in hops {
                 self.hosts_touch(&h, agent_id, upd).await;
             }
@@ -2184,6 +2293,7 @@ impl Inner {
         Response::Ok
     }
 
+    /// Audit event of a signature attempt.
     fn ssh_exec_audit(&self, id: &Uuid, outcome: &str, host_key_fp: Option<&str>) {
         let st = self.ssh.exec();
         let Some(e) = st.entries.get(id) else {
@@ -2218,6 +2328,7 @@ fn login_succeeded(exit_code: i32, copy: bool, sshpass: bool) -> bool {
     (0..128).contains(&exit_code) && !(sshpass && (5..=7).contains(&exit_code))
 }
 
+/// Accepts connections on the one-shot agent socket of execution `id`.
 async fn serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
     loop {
         match listener.accept().await {
@@ -2235,9 +2346,13 @@ async fn serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
     }
 }
 
+/// A verified `session-bind` of this connection.
 struct Bind {
+    /// SSH session id.
     session_id: Vec<u8>,
+    /// Host key blob.
     host_key: Vec<u8>,
+    /// Its fingerprint.
     host_key_fp: String,
 }
 
@@ -2266,6 +2381,7 @@ fn forward_dirs() -> Vec<String> {
     ["/usr/bin", "/bin", "/usr/local/bin"].map(str::to_owned).to_vec()
 }
 
+/// The directory of the system OpenSSH client.
 #[cfg(windows)]
 fn forward_dirs() -> Vec<String> {
     sesa_platform::windows::system_directory()
@@ -2294,7 +2410,7 @@ fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[String]) -> bool {
 }
 
 /// `exe` is `<name>.exe` in one of `dirs`, and it and the directory belong to Windows
-/// (ADR 0040 point 8: owned by SYSTEM or TrustedInstaller, not writable by users).
+/// (ADR 0040 point 8: owned by SYSTEM or `TrustedInstaller`, not writable by users).
 #[cfg(windows)]
 fn trusted_exe(exe: &std::path::Path, name: &str, dirs: &[String]) -> bool {
     use sesa_platform::fs::path_eq;
@@ -2379,6 +2495,7 @@ async fn forward_connection(inner: Arc<Inner>, mut stream: LocalStream, peer: Pe
     super::run_connection(&inner, &mut stream, caller, chain, Some(fwd)).await;
 }
 
+/// Serves one connection to the one-shot agent, only for the process tree of the announcing client.
 async fn connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred, id: Uuid) {
     if !crate::hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "ssh_exec agent");
@@ -2393,6 +2510,7 @@ async fn connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred, 
     }
     let mut binds: Vec<Bind> = Vec::new();
     loop {
+        #[expect(clippy::manual_let_else, reason = "the match stays readable with its end arms")]
         let frame = match wire::read_frame(&mut stream).await {
             Ok(Some(f)) => f,
             _ => return,
@@ -2405,6 +2523,7 @@ async fn connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred, 
     }
 }
 
+/// Answers one agent message.
 async fn handle(
     inner: &Arc<Inner>,
     id: Uuid,
@@ -2460,6 +2579,7 @@ async fn handle(
     }
 }
 
+/// Signs for the approved execution.
 async fn sign(
     inner: &Arc<Inner>,
     id: Uuid,
@@ -2566,6 +2686,7 @@ enum Who<'a> {
 }
 
 impl Inner {
+    /// Audit event of a password request.
     fn password_audit(&self, id: &Uuid, outcome: &str, kind: &str) {
         let st = self.ssh.exec();
         let Some(e) = st.entries.get(id) else {
@@ -2610,25 +2731,21 @@ impl Inner {
         }
         let sel =
             if kind == PromptKind::Otp { FieldSelector::Totp } else { FieldSelector::Password };
-        match login.backend.read_fields(login.item_id, &[sel]).await {
-            Ok(v) => match v.into_iter().next() {
-                Some((_, s)) => {
-                    self.password_audit(id, "served", label);
-                    Ok(Zeroizing::new(secrecy::ExposeSecret::expose_secret(&s).to_owned()))
-                }
-                None => {
-                    self.password_audit(id, "empty", label);
-                    Err(format!("the login item has no {label}"))
-                }
-            },
-            Err(_) => {
-                self.password_audit(id, "unavailable", label);
-                Err(if kind == PromptKind::Otp {
-                    "the login item has no TOTP, so sesa cannot answer the one-time code prompt of the host".to_owned()
-                } else {
-                    "the login item has no password".to_owned()
-                })
+        if let Ok(v) = login.backend.read_fields(login.item_id, &[sel]).await {
+            if let Some((_, s)) = v.into_iter().next() {
+                self.password_audit(id, "served", label);
+                Ok(Zeroizing::new(secrecy::ExposeSecret::expose_secret(&s).to_owned()))
+            } else {
+                self.password_audit(id, "empty", label);
+                Err(format!("the login item has no {label}"))
             }
+        } else {
+            self.password_audit(id, "unavailable", label);
+            Err(if kind == PromptKind::Otp {
+                "the login item has no TOTP, so sesa cannot answer the one-time code prompt of the host".to_owned()
+            } else {
+                "the login item has no password".to_owned()
+            })
         }
     }
 
@@ -2714,9 +2831,9 @@ impl Inner {
                 Some("not available")
             } else if let Err(w) = self.su_client_gate(caller, e.client_pid) {
                 Some(w)
-            } else if !e
+            } else if e
                 .approved_at
-                .is_some_and(|t| Instant::now().saturating_duration_since(t) < SIGN_WINDOW)
+                .is_none_or(|t| Instant::now().saturating_duration_since(t) >= SIGN_WINDOW)
             {
                 Some("the command is not approved")
             } else {
@@ -2753,27 +2870,23 @@ impl Inner {
             audit("locked", Some(login.item_id));
             return err(ErrorCode::Forbidden, "the account is locked: unlock it in sesa and retry");
         }
-        match login.backend.read_fields(login.item_id, &[FieldSelector::Password]).await {
-            Ok(v) => match v.into_iter().next() {
-                Some((_, s)) => {
-                    audit("served", Some(login.item_id));
-                    Response::SshExecPassword {
-                        password: sesa_ipc::proto::SecretValue::new(
-                            secrecy::ExposeSecret::expose_secret(&s),
-                        ),
-                    }
+        if let Ok(v) = login.backend.read_fields(login.item_id, &[FieldSelector::Password]).await {
+            if let Some((_, s)) = v.into_iter().next() {
+                audit("served", Some(login.item_id));
+                Response::SshExecPassword {
+                    password: sesa_ipc::proto::SecretValue::new(
+                        secrecy::ExposeSecret::expose_secret(&s),
+                    ),
                 }
-                None => {
-                    unserve();
-                    audit("empty", Some(login.item_id));
-                    err(ErrorCode::Forbidden, "the su login item has no password")
-                }
-            },
-            Err(_) => {
+            } else {
                 unserve();
-                audit("unavailable", Some(login.item_id));
+                audit("empty", Some(login.item_id));
                 err(ErrorCode::Forbidden, "the su login item has no password")
             }
+        } else {
+            unserve();
+            audit("unavailable", Some(login.item_id));
+            err(ErrorCode::Forbidden, "the su login item has no password")
         }
     }
 
@@ -2791,6 +2904,7 @@ impl Inner {
     }
 }
 
+/// Accepts connections on the askpass socket of execution `id`.
 async fn askpass_serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
     loop {
         match listener.accept().await {
@@ -2869,6 +2983,7 @@ mod forward_peer_tests {
     use sesa_ipc::peer::ProcessInfo;
     use std::path::PathBuf;
 
+    #[expect(clippy::similar_names, reason = "`pid` and `ppid` are the usual names")]
     fn proc(pid: u32, ppid: u32, exe: &str) -> ProcessInfo {
         ProcessInfo {
             pid,

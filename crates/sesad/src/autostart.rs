@@ -9,11 +9,13 @@
 /// Name of the task in the Task Scheduler library.
 pub use sesa_platform::user::logon_task_name as task_name;
 
+/// Escapes text for the task definition XML.
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The task definition for `exe` and the user `user_sid` (Task Scheduler XML, version 1.3).
+#[must_use]
 pub fn task_xml(exe: &str, user_sid: &str) -> String {
     let (exe, sid) = (xml_escape(exe), xml_escape(user_sid));
     format!(
@@ -64,6 +66,7 @@ pub fn task_xml(exe: &str, user_sid: &str) -> String {
     )
 }
 
+/// Logon task handling through `schtasks`.
 #[cfg(windows)]
 mod imp {
     use std::io;
@@ -93,6 +96,10 @@ mod imp {
     }
 
     /// Registers (or replaces) the logon task of the current user for `exe`.
+    ///
+    /// # Errors
+    ///
+    /// If the user, the executable path or the temporary file fails, or `schtasks` refuses the task.
     pub fn install(exe: &Path) -> io::Result<String> {
         let sid = sesa_platform::windows::current_user_sid()?;
         let exe = exe
@@ -124,6 +131,10 @@ mod imp {
     }
 
     /// Removes the logon task of the current user; `Ok` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// If the user cannot be determined or `schtasks` cannot delete the task.
     pub fn remove() -> io::Result<()> {
         let name = task_name(&sesa_platform::windows::current_user_sid()?);
         let query = ["/Query".as_ref(), "/TN".as_ref(), name.as_ref()];

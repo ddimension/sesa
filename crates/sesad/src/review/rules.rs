@@ -6,15 +6,22 @@ use sesa_ipc::proto::{ReviewFinding, ReviewSeverity};
 use super::shell::{Segment, parse, unsentinel};
 use super::{MAX_EXCERPT, ReviewInput, finding, token_excerpt};
 
+/// Cap on analyzed segments, bounding the work on hostile input.
 const MAX_NESTED: usize = 64;
+/// Cap on `sh -c` / `eval` nesting.
 const MAX_NEST_DEPTH: usize = 3;
 
+/// Programs whose `-c` script is analyzed.
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "mksh"];
+/// Shell words skipped before the program name.
 const KEYWORDS: &[&str] =
     &["if", "then", "else", "elif", "do", "while", "until", "time", "!", "{", "}", "fi", "done"];
+/// Programs that open raw network connections.
 const NC_LIKE: &[&str] =
     &["nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat", "telnet", "tftp"];
+/// Programs that reach a remote host.
 const REMOTE_COPY: &[&str] = &["ssh", "scp", "rsync", "sftp", "ftp"];
+/// Programs that encode or compress, which can disguise a secret.
 const ENCODERS: &[&str] = &[
     "base64", "base32", "basenc", "xxd", "od", "hexdump", "hd", "gzip", "gunzip", "zcat", "bzip2",
     "xz", "zstd", "rev", "uuencode", "uudecode",
@@ -29,10 +36,13 @@ const NO_ENV_READERS: &[&str] = &[
 
 /// A command with its wrappers (`sudo`, `env A=b`, `timeout 5`, ...) removed.
 struct Cmd<'a> {
+    /// Program base name, lowercase.
     bin: String,
+    /// Arguments after the program.
     args: &'a [String],
 }
 
+/// Runs all rules; one finding per code, most severe first.
 pub(super) fn assess(input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
     let mut out: Vec<ReviewFinding> = Vec::new();
     let mut add = |f: ReviewFinding| {
@@ -64,6 +74,7 @@ pub(super) fn assess(input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
     out
 }
 
+/// Rules that look at the command line.
 fn command_findings(command: &str, input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
     let segments = all_segments(command);
     let cmds: Vec<(&Segment, Option<Cmd<'_>>)> =
@@ -302,7 +313,7 @@ fn command_findings(command: &str, input: &ReviewInput<'_>) -> Vec<ReviewFinding
     out
 }
 
-/// What an approval string of ssh_exec / ssh_copy asks for on the other side.
+/// What an approval string of `ssh_exec` / `ssh_copy` asks for on the other side.
 enum Remote {
     /// `ssh [markers] [user@]host <command>`: the remote command line.
     Command(String),
@@ -375,6 +386,7 @@ fn remote_part(command: &str) -> Option<Remote> {
     }
 }
 
+/// Rules for what happens on the remote host.
 fn remote_findings(remote: &Remote, input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
     let mut out = Vec::new();
     match remote {
@@ -504,6 +516,10 @@ fn remote_findings(remote: &Remote, input: &ReviewInput<'_>) -> Vec<ReviewFindin
 }
 
 /// A remote or local path of a transfer that usually holds keys, credentials or system files.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "matching stays case-sensitive as the file names are"
+)]
 fn sensitive_path(w: &str) -> bool {
     let p = unsentinel(w);
     let name = p.rsplit('/').next().unwrap_or(&p);
@@ -556,10 +572,12 @@ fn nested_script(seg: &Segment) -> Option<String> {
     None
 }
 
+/// Lowercase file name of a program path.
 fn base(w: &str) -> String {
     w.rsplit('/').next().unwrap_or(w).to_ascii_lowercase()
 }
 
+/// True for a `NAME=value` shell assignment.
 fn is_assign(w: &str) -> bool {
     let Some((name, _)) = w.split_once('=') else {
         return false;
@@ -590,6 +608,7 @@ fn skip_options(words: &[String], mut i: usize, takes: &[&str]) -> usize {
     i.min(words.len())
 }
 
+/// The program a segment really runs, behind its wrappers.
 fn command_of(words: &[String]) -> Option<Cmd<'_>> {
     let mut i = 0;
     while i < words.len() {
@@ -644,6 +663,7 @@ fn command_of(words: &[String]) -> Option<Cmd<'_>> {
     None
 }
 
+/// True if the curl arguments upload data.
 fn curl_sends_data(args: &[String]) -> bool {
     for a in args {
         if let Some(long) = a.strip_prefix("--") {
@@ -670,6 +690,7 @@ fn curl_sends_data(args: &[String]) -> bool {
     false
 }
 
+/// True if the wget arguments upload data.
 fn wget_sends_data(args: &[String]) -> bool {
     args.iter().enumerate().any(|(i, a)| {
         let Some(long) = a.strip_prefix("--") else {
@@ -764,6 +785,7 @@ fn is_sink(t: &str) -> bool {
         || t.starts_with("/dev/fd/")
 }
 
+/// True if the command runs code given as argument or standard input.
 fn evaluates_code(seg: &Segment, c: &Cmd<'_>) -> bool {
     let b = c.bin.as_str();
     let flag = |l: &[char]| {
@@ -847,6 +869,7 @@ fn url_hosts(word: &str) -> Vec<String> {
     out
 }
 
+/// Loopback or unspecified host, which cannot exfiltrate.
 fn is_local(h: &str) -> bool {
     h == "localhost"
         || h.ends_with(".localhost")
@@ -1140,6 +1163,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
     fn reason_missing() {
         let a = |reason: &str| assess(&ReviewInput { reason, ..Default::default() });
         assert_eq!(a("")[0].code, "reason_missing");
@@ -1150,6 +1174,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
     fn clean_request_has_no_findings() {
         let f = assess(&ReviewInput {
             reason: "run the migrations",
@@ -1252,6 +1277,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
     fn the_shell_marker_is_skipped() {
         assert_eq!(
             remote("ssh --shell cmd -i SHA256:abc root@web1 shutdown /r", &[]),

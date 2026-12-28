@@ -37,6 +37,7 @@ use crate::{Inner, bad, err};
 
 /// polkit action id checked for [`QuickMethod::Polkit`] (shipped in `assets/polkit/`).
 pub const POLKIT_ACTION: &str = "org.sesa.quick-unlock";
+/// Settings file in the state directory.
 const SETTINGS_FILE: &str = "quick-unlock.json";
 /// Accepted PIN length (characters).
 pub const PIN_LEN: std::ops::RangeInclusive<usize> = 4..=64;
@@ -45,8 +46,11 @@ pub const PIN_LEN: std::ops::RangeInclusive<usize> = 4..=64;
 /// above the OWASP minimum of 19 MiB / 2 passes). Tests use cheaper values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KdfParams {
+    /// Memory in KiB.
     pub m_kib: u32,
+    /// Passes.
     pub t: u32,
+    /// Lanes.
     pub p: u32,
 }
 
@@ -58,10 +62,12 @@ impl Default for KdfParams {
 
 impl KdfParams {
     /// Cheap parameters for tests.
-    pub fn light() -> Self {
+    #[must_use]
+    pub const fn light() -> Self {
         Self { m_kib: 8, t: 1, p: 1 }
     }
 
+    /// Argon2id of the PIN.
     fn derive(&self, pin: &[u8], salt: &[u8]) -> Result<LockedKey, String> {
         let params =
             Params::new(self.m_kib, self.t, self.p, Some(32)).map_err(|e| e.to_string())?;
@@ -74,11 +80,20 @@ impl KdfParams {
 
 /// 32 key bytes in `mlock`ed memory (best effort), zeroized on drop.
 pub struct LockedKey {
+    /// The key.
     bytes: Box<[u8; 32]>,
+    /// `mlock` succeeded.
     locked: bool,
 }
 
+impl std::fmt::Debug for LockedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LockedKey").field("locked", &self.locked).finish_non_exhaustive()
+    }
+}
+
 impl LockedKey {
+    /// A zero key in locked memory, to be filled by the caller.
     fn zeroed() -> Self {
         let bytes = Box::new([0u8; 32]);
         let res = sesa_platform::mem::lock(&bytes[..]);
@@ -88,6 +103,7 @@ impl LockedKey {
         Self { bytes, locked: res.is_ok() }
     }
 
+    /// Locked buffer with a random key.
     fn random() -> Self {
         let mut k = Self::zeroed();
         rand::fill(&mut k.bytes[..]);
@@ -106,14 +122,19 @@ impl Drop for LockedKey {
 
 /// A sealed user key.
 struct Sealed {
+    /// KDF salt.
     salt: [u8; 16],
+    /// AEAD nonce.
     nonce: [u8; 24],
+    /// Ciphertext with tag.
     ct: Vec<u8>,
 }
 
+/// Encrypts `plain` with XChaCha20-Poly1305 under `key`, bound to `aad`.
 fn seal(key: &LockedKey, plain: &[u8], aad: &[u8], salt: [u8; 16]) -> Result<Sealed, String> {
     let mut nonce = [0u8; 24];
     rand::fill(&mut nonce[..]);
+    #[expect(clippy::expect_used, reason = "the key is always 32 bytes")]
     let cipher = XChaCha20Poly1305::new_from_slice(&key.bytes[..]).expect("32-byte key");
     let ct = cipher
         .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad })
@@ -121,7 +142,9 @@ fn seal(key: &LockedKey, plain: &[u8], aad: &[u8], salt: [u8; 16]) -> Result<Sea
     Ok(Sealed { salt, nonce, ct })
 }
 
+/// Decrypts a sealed value; `None` for a wrong key or `aad`, or changed data.
 fn open(key: &LockedKey, s: &Sealed, aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    #[expect(clippy::expect_used, reason = "the key is always 32 bytes")]
     let cipher = XChaCha20Poly1305::new_from_slice(&key.bytes[..]).expect("32-byte key");
     cipher.decrypt(&XNonce::from(s.nonce), Payload { msg: &s.ct, aad }).ok().map(Zeroizing::new)
 }
@@ -140,7 +163,9 @@ pub enum AuthFail {
 /// (which sits in the user's session), not the daemon (often a session-less systemd user service).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerRef {
+    /// Client pid.
     pub pid: u32,
+    /// Client uid.
     pub uid: u32,
     /// Start time of the process in clock ticks (`/proc/<pid>/stat` field 22) as seen when it
     /// connected; read from `/proc` at check time if `None`.
@@ -151,6 +176,10 @@ pub struct PeerRef {
 #[async_trait]
 pub trait QuickAuth: Send + Sync {
     /// Whether `method` can work on this system (checked when enabling).
+    ///
+    /// # Errors
+    ///
+    /// If the method cannot be used here, with the reason.
     fn check_available(&self, method: QuickMethod) -> Result<(), String>;
     /// `peer` is the local client that asked (polkit subject); `None` only if there is no local
     /// peer (relay caller, internal use): the daemon's own process is the subject then.
@@ -207,10 +236,10 @@ pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFai
         }
         _ if low.contains("dismissed") => Err(AuthFail::Denied("authentication dismissed".into())),
         Some(2) => Err(AuthFail::Unavailable(NO_AGENT.into())),
-        Some(1) | Some(3) if low.contains("not authorized") || low.trim().is_empty() => {
+        Some(1 | 3) if low.contains("not authorized") || low.trim().is_empty() => {
             Err(AuthFail::Denied("authentication failed".into()))
         }
-        Some(1) | Some(3) => {
+        Some(1 | 3) => {
             Err(AuthFail::Unavailable(format!("polkit check failed: {}", first_line(output))))
         }
         c => Err(AuthFail::Unavailable(format!(
@@ -259,11 +288,13 @@ fn first_line(s: &str) -> String {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemAuth;
 
+/// Helper program name, overridable by the environment variable `env`.
 #[cfg_attr(windows, allow(dead_code))]
 fn program(env: &str, default: &str) -> String {
     std::env::var(env).unwrap_or_else(|_| default.to_owned())
 }
 
+/// Whether the program is a file in `PATH`, or exists if given as a path.
 #[cfg_attr(windows, allow(dead_code))]
 fn in_path(prog: &str) -> bool {
     if prog.contains('/') {
@@ -324,11 +355,13 @@ impl QuickAuth for SystemAuth {
     }
 }
 
+/// Error text for a Unix-only quick unlock method.
 #[cfg(windows)]
 fn not_on_windows(method: QuickMethod) -> String {
     format!("`{}` is not available on Windows; use `hello` or `pin`", method.as_str())
 }
 
+/// Error text for Windows Hello outside Windows.
 #[cfg(not(windows))]
 const HELLO_ELSEWHERE: &str = "Windows Hello is only available on Windows";
 
@@ -393,45 +426,70 @@ async fn unix_authenticate(method: QuickMethod, peer: Option<PeerRef>) -> Result
 /// Persisted per-account overrides of the configuration (set via `set_quick_unlock`).
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct Settings {
+    /// Overrides `enabled`.
     #[serde(default)]
     enabled: Option<bool>,
+    /// Overrides the method.
     #[serde(default)]
     method: Option<QuickMethod>,
+    /// Overrides the lifetime.
     #[serde(default)]
     lifetime_secs: Option<u64>,
 }
 
+/// Wrapped key of one account.
 struct Slot {
+    /// How it is released.
     method: QuickMethod,
+    /// The sealed user key.
     sealed: Sealed,
     /// Random sealing key of the keyless methods.
     key: Option<LockedKey>,
+    /// Failed PIN attempts.
     attempts: u32,
 }
 
+/// State behind the mutex.
 #[derive(Default)]
 struct Data {
+    /// Wrapped keys.
     slots: HashMap<AccountId, Slot>,
+    /// Time of the last full unlock.
     full_unlock: HashMap<AccountId, DateTime<Utc>>,
+    /// Persisted overrides.
     settings: HashMap<AccountId, Settings>,
 }
 
 /// Quick unlock state of the daemon.
 pub struct QuickState {
+    /// Keys and settings.
     data: Mutex<Data>,
+    /// Settings file.
     path: PathBuf,
+    /// Backend for polkit, fingerprint and Windows Hello.
     pub(crate) auth: Arc<dyn QuickAuth>,
+    /// PIN KDF cost.
     kdf: KdfParams,
+}
+
+impl std::fmt::Debug for QuickState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuickState").finish_non_exhaustive()
+    }
 }
 
 /// Effective settings of an account (config + overrides).
 struct Effective {
+    /// Release method.
     method: QuickMethod,
+    /// Lifetime since the last full unlock.
     lifetime_secs: u64,
+    /// PIN attempts before the wipe.
     max_attempts: u32,
 }
 
 impl QuickState {
+    /// Loads the persisted settings.
     pub fn load(state_dir: &Path, auth: Arc<dyn QuickAuth>, kdf: KdfParams) -> Self {
         let path = state_dir.join(SETTINGS_FILE);
         let settings = std::fs::read(&path)
@@ -441,6 +499,7 @@ impl QuickState {
         Self { data: Mutex::new(Data { settings, ..Data::default() }), path, auth, kdf }
     }
 
+    /// Writes the settings, mode 0600.
     fn save(&self, d: &Data) {
         use std::io::Write;
         let Ok(bytes) = serde_json::to_vec_pretty(&d.settings) else {
@@ -467,6 +526,7 @@ impl QuickState {
     }
 }
 
+/// AAD binding a blob to its account.
 fn aad(account: &AccountId) -> Vec<u8> {
     format!("sesa-quick-unlock:{account}").into_bytes()
 }
@@ -488,6 +548,7 @@ impl Inner {
         })
     }
 
+    /// When the wrapped key expires.
     fn lifetime_end(d: &Data, account: &AccountId, eff: &Effective) -> Option<DateTime<Utc>> {
         d.full_unlock.get(account).map(|t| {
             *t + chrono::Duration::seconds(i64::try_from(eff.lifetime_secs).unwrap_or(i64::MAX / 2))
@@ -669,6 +730,10 @@ impl Inner {
             rand::fill(&mut salt[..]);
             let kdf = self.quick.kdf;
             let pin_bytes = Zeroizing::new(pin.expose_secret().as_bytes().to_vec());
+            #[expect(
+                clippy::manual_let_else,
+                reason = "the match stays readable with its error arms"
+            )]
             let key = match tokio::task::spawn_blocking(move || kdf.derive(&pin_bytes, &salt)).await
             {
                 Ok(Ok(k)) => k,
@@ -690,6 +755,7 @@ impl Inner {
         Response::Ok
     }
 
+    /// Audits a quick unlock event.
     fn audit_quick(&self, account: &AccountId, what: &str) {
         let mut ev = self.ev(AuditKind::Unlocked);
         ev.detail = Some(format!("account={account} quick-unlock {what}"));
@@ -697,6 +763,10 @@ impl Inner {
     }
 
     /// `QuickUnlock`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub(crate) async fn quick_unlock(
         self: &Arc<Self>,
         account: AccountId,
@@ -741,13 +811,13 @@ impl Inner {
             });
         }
         // Release the sealing key.
-        let slot_method = d.slots.get(&account).map(|s| s.method).unwrap_or(eff.method);
+        let slot_method = d.slots.get(&account).map_or(eff.method, |s| s.method);
         let derived: Option<LockedKey> = match slot_method {
             QuickMethod::Pin => {
                 let Some(pin) = pin else {
                     return bad("a PIN is required");
                 };
-                let salt = d.slots.get(&account).map(|s| s.sealed.salt).unwrap_or([0; 16]);
+                let salt = d.slots.get(&account).map_or([0; 16], |s| s.sealed.salt);
                 let kdf = self.quick.kdf;
                 let pin_bytes = Zeroizing::new(pin.expose_secret().as_bytes().to_vec());
                 match tokio::task::spawn_blocking(move || kdf.derive(&pin_bytes, &salt)).await {
@@ -848,6 +918,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names, reason = "short names in a compact test")]
     fn pin_key_depends_on_pin_and_salt() {
         let p = KdfParams::light();
         let a = p.derive(b"1234", &[1; 16]).unwrap();
@@ -924,7 +995,7 @@ mod polkit_tests {
         ));
         match map_pkcheck(Some(2), "") {
             Err(AuthFail::Unavailable(m)) => {
-                assert!(m.contains("no authentication agent") && m.contains("pkttyagent"))
+                assert!(m.contains("no authentication agent") && m.contains("pkttyagent"));
             }
             o => panic!("{o:?}"),
         }

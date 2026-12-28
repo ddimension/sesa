@@ -10,13 +10,19 @@ use rand::Rng;
 
 use crate::error::{Error, Result};
 
+/// File name below the state directory.
 pub const FILE_NAME: &str = "approver.key";
 
+/// Path of the secret file.
+#[must_use]
 pub fn key_path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE_NAME)
 }
 
 /// Reads the approver secret, creating the file when missing.
+///
+/// # Errors
+/// The secret cannot be read or created.
 pub fn load_or_create(state_dir: &Path) -> Result<String> {
     let path = key_path(state_dir);
     match sesa_platform::fs::create_private_file(&path) {
@@ -33,6 +39,10 @@ pub fn load_or_create(state_dir: &Path) -> Result<String> {
 }
 
 /// Reads an existing approver secret (client side). Refuses files readable by others.
+///
+/// # Errors
+///
+/// If the file is missing, readable by others, unreadable or malformed.
 pub fn read(state_dir: &Path) -> Result<String> {
     let path = key_path(state_dir);
     check_private(&path)?;
@@ -43,6 +53,7 @@ pub fn read(state_dir: &Path) -> Result<String> {
     Ok(s)
 }
 
+/// Refuses a secret file with any group or other permission bit.
 #[cfg(unix)]
 fn check_private(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -57,6 +68,7 @@ fn check_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a secret file that fails the platform's private-file check.
 #[cfg(windows)]
 fn check_private(path: &Path) -> Result<()> {
     sesa_platform::fs::check_private(path)

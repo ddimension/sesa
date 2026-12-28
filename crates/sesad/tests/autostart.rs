@@ -2,6 +2,13 @@
 //! lives in temp dirs; spawned daemons are killed by pid (guard) at the end of each test.
 // Unix only: signals, `/proc` and process groups (the Windows logon task is tested in `src/autostart.rs`).
 #![cfg(unix)]
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -253,6 +260,7 @@ async fn autostart_starts_a_relay_when_the_config_has_a_relay_section() {
     env.pids.push(pid);
     assert!(daemon::reachable(&r.socket).await);
     // A relay without an upstream answers every agent with a clear message...
+    // `allow`, not `expect`: the lint fires only once `Client` implements `Debug`.
     let err =
         Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.expect_err("no upstream");
     assert!(err.to_string().contains("no upstream"), "{err}");

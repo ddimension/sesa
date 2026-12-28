@@ -1,3 +1,9 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -368,7 +374,7 @@ impl Client {
             command_pattern: None,
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
@@ -397,7 +403,7 @@ impl Client {
                 command_pattern: command_pattern.map(str::to_owned),
                 extend_grant: None,
                 item: None,
-                groups: Default::default(),
+                groups: Vec::default(),
                 scope: None,
                 relay_trust: None,
                 confirm_each_use: false,
@@ -418,8 +424,8 @@ impl Client {
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
     }
@@ -435,8 +441,8 @@ impl Client {
             dry_run: true,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
     }
@@ -452,8 +458,8 @@ impl Client {
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
     }
@@ -475,8 +481,8 @@ impl Client {
             dry_run: false,
             grant: Some(grant),
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
     }
@@ -498,8 +504,8 @@ impl Client {
             dry_run: false,
             grant: None,
             hint: hint.map(str::to_owned),
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
     }
@@ -524,7 +530,7 @@ impl Client {
             command_pattern: None,
             extend_grant: extend,
             item: item.map(str::to_owned),
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
@@ -536,7 +542,7 @@ impl Client {
     /// Access without grant: expects `AccessPending`, approves it, collects the values.
     pub async fn access_approved(
         &mut self,
-        approver: &mut Client,
+        approver: &mut Self,
         item: &str,
         mapping: &str,
         d: GrantDuration,

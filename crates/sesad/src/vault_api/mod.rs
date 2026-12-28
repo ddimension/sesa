@@ -1,6 +1,6 @@
 //! Vault-compatible read-only API (ADR 0026).
 //!
-//! Tools that speak HashiCorp Vault (Terraform's `vault` provider, the Vault CLI, GitLab
+//! Tools that speak `HashiCorp` Vault (Terraform's `vault` provider, the Vault CLI, GitLab
 //! `secrets: vault:`, Ansible `community.hashi_vault`) read sesa items through a small subset
 //! of the HTTP API: health and seal status, the KV v2 mount `sesa/`, and the token calls
 //! (`lookup-self`, `renew-self`, `revoke-self`). The same code serves three transports: a Unix
@@ -50,8 +50,11 @@ const MAX_SHOWN: usize = 200;
 /// A live Vault token (the token itself is never stored).
 #[derive(Debug, Clone)]
 struct TokenRec {
+    /// Agent the token acts for.
     agent_id: AgentId,
+    /// Issue time; renewal is capped from here.
     created_at: DateTime<Utc>,
+    /// Expiry.
     expires_at: DateTime<Utc>,
     /// Lifetime asked for at creation (also the renewal increment).
     ttl_secs: u64,
@@ -63,31 +66,55 @@ struct TokenRec {
     oidc: Option<sesa_core::oidc::OidcCaller>,
 }
 
+/// Running listeners.
 struct Listening {
+    /// Unix socket path.
     socket: PathBuf,
+    /// TCP address, if enabled.
     tcp: Option<SocketAddr>,
+    /// Accept loops.
     tasks: Vec<JoinHandle<()>>,
 }
 
 /// State of the Vault API in the daemon.
 #[derive(Default)]
 pub struct VaultState {
+    /// Live tokens by hash.
     tokens: Mutex<HashMap<String, TokenRec>>,
+    /// Listeners, if enabled.
     listening: Mutex<Option<Listening>>,
 }
 
+impl std::fmt::Debug for VaultState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultState").finish_non_exhaustive()
+    }
+}
+
 impl VaultState {
+    /// Path of the Unix socket, if listening.
     pub fn socket(&self) -> Option<PathBuf> {
-        self.listening.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.socket.clone())
+        self.listening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|l| l.socket.clone())
     }
 
+    /// TCP address, if listening.
     pub fn tcp(&self) -> Option<SocketAddr> {
-        self.listening.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|l| l.tcp)
+        self.listening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|l| l.tcp)
     }
 
     /// Stops the listeners and removes the socket.
     pub fn stop(&self) {
-        if let Some(l) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(l) =
+            self.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
             for t in l.tasks {
                 t.abort();
             }
@@ -95,8 +122,9 @@ impl VaultState {
         }
     }
 
+    /// The token map; a poisoned lock is still used.
     fn lock_tokens(&self) -> std::sync::MutexGuard<'_, HashMap<String, TokenRec>> {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner())
+        self.tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Drops expired tokens; returns how many are left.
@@ -114,6 +142,7 @@ impl VaultState {
 
 /// Per-connection facts.
 pub(crate) struct VConn {
+    /// Who is calling.
     caller: CallerContext,
     /// Executables of the process chain, innermost first (shown to the approver).
     chain: Vec<String>,
@@ -121,10 +150,12 @@ pub(crate) struct VConn {
     origin: Option<String>,
 }
 
+/// Removes control characters and caps the length for display.
 fn shown(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(MAX_SHOWN).collect()
 }
 
+/// Executable names of the process chain.
 fn chain_names(chain: &[ProcessInfo]) -> Vec<String> {
     chain
         .iter()
@@ -135,18 +166,15 @@ fn chain_names(chain: &[ProcessInfo]) -> Vec<String> {
         .collect()
 }
 
+/// Executable names of a relay-reported chain.
 fn reported_names(caller: &CallerContext) -> Vec<String> {
-    caller
-        .relay
-        .as_ref()
-        .map(|r| {
-            r.chain
-                .iter()
-                .take(6)
-                .map(|p| p.exe.clone().unwrap_or_else(|| format!("pid {}", p.pid)))
-                .collect()
-        })
-        .unwrap_or_default()
+    caller.relay.as_ref().map_or_default(|r| {
+        r.chain
+            .iter()
+            .take(6)
+            .map(|p| p.exe.clone().unwrap_or_else(|| format!("pid {}", p.pid)))
+            .collect()
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -274,7 +302,7 @@ impl Inner {
             .enabled
             .then(|| (cfg.vault_socket(daemon_socket), cfg.vault_api.tcp_addr().ok().flatten()));
         let have = {
-            let l = self.vault.listening.lock().unwrap_or_else(|e| e.into_inner());
+            let l = self.vault.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             l.as_ref().map(|l| (l.socket.clone(), l.tcp))
         };
         if want == have {
@@ -304,12 +332,13 @@ impl Inner {
                 Err(e) => tracing::error!("cannot listen on {addr} for the Vault API: {e}"),
             }
         }
-        *self.vault.listening.lock().unwrap_or_else(|e| e.into_inner()) =
+        *self.vault.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Listening { socket: path.clone(), tcp: bound, tasks });
         tracing::info!(socket = %path.display(), "Vault API listening");
     }
 }
 
+/// Accepts Vault API connections on the Unix socket; other uids are refused.
 async fn serve_unix(inner: Arc<Inner>, listener: LocalListener) {
     loop {
         match listener.accept().await {
@@ -352,6 +381,7 @@ pub(crate) fn tcp_conn(inner: &Inner, peer: SocketAddr) -> (CallerContext, Vec<S
     (caller, vec![format!("tcp {peer} (process unknown)")])
 }
 
+/// Accept loop of the TCP listener; loopback only.
 async fn serve_tcp(inner: Arc<Inner>, listener: TcpListener) {
     loop {
         match listener.accept().await {
@@ -380,6 +410,7 @@ where
     serve_stream(inner, stream, VConn { caller, chain, origin }).await;
 }
 
+/// Serves requests of one connection.
 async fn serve_stream<S>(inner: Arc<Inner>, stream: S, mut conn: VConn)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -419,10 +450,12 @@ where
 // ---------------------------------------------------------------------------------------------
 // Routing
 
+/// The 403 for a missing or refused token; gives no reason.
 fn denied() -> Response {
     Response::error(403, "permission denied")
 }
 
+/// Token from `X-Vault-Token` or the bearer header.
 fn auth_token(req: &Request) -> Option<String> {
     if let Some(t) = req.header("x-vault-token").filter(|t| !t.is_empty()) {
         return Some(t.to_owned());
@@ -433,15 +466,18 @@ fn auth_token(req: &Request) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// RFC 3339 with nanoseconds.
 fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
+/// 200 with a JSON body.
 fn json_ok(v: &Value) -> Response {
     Response::json(200, v)
 }
 
 impl Inner {
+    /// True if any account is unlocked.
     async fn vault_unsealed(&self) -> bool {
         for (_, e) in self.accounts.all() {
             if e.backend.status().await == BackendStatus::Unlocked {
@@ -451,6 +487,7 @@ impl Inner {
         false
     }
 
+    /// Routes one request.
     pub(crate) async fn vault_handle(self: &Arc<Self>, conn: &VConn, req: &Request) -> Response {
         let Some(path) = req.path.strip_prefix("/v1/") else {
             return Response::error(404, "unsupported path (the API lives below /v1/)");
@@ -480,7 +517,13 @@ impl Inner {
             return denied();
         };
         // The jobs socket of a CI runner host (ADR 0030) serves tokens of an OIDC login only.
-        if rec.oidc.is_none() && conn.caller.relay.as_ref().is_some_and(|r| r.is_jobs_listener()) {
+        if rec.oidc.is_none()
+            && conn
+                .caller
+                .relay
+                .as_ref()
+                .is_some_and(sesa_core::model::RemoteCaller::is_jobs_listener)
+        {
             return denied();
         }
         if let Some(rest) = path.strip_prefix("auth/") {
@@ -493,6 +536,7 @@ impl Inner {
             return Response::error(404, "unsupported path");
         };
         match (method, kind) {
+            #[expect(clippy::match_same_arms, reason = "the arms name separate routes")]
             ("GET", "data") => self.vault_read(conn, &rec, rest, &req.query).await,
             ("HEAD", "data") => self.vault_read(conn, &rec, rest, &req.query).await,
             ("GET", "metadata")
@@ -509,6 +553,7 @@ impl Inner {
         }
     }
 
+    /// `sys/health`.
     async fn vault_health(&self) -> Response {
         let unsealed = self.vault_unsealed().await;
         let body = json!({
@@ -527,6 +572,7 @@ impl Inner {
         Response::json(if unsealed { 200 } else { 503 }, &body)
     }
 
+    /// `sys/seal-status`.
     async fn vault_seal_status(&self) -> Response {
         let unsealed = self.vault_unsealed().await;
         json_ok(&json!({
@@ -547,6 +593,8 @@ impl Inner {
         }))
     }
 
+    /// Answers the `sys/` routes that Vault clients probe.
+    #[expect(clippy::unused_self, reason = "kept as a method beside the other routes")]
     fn vault_sys_route(&self, method: &str, rest: &str) -> Response {
         match (method, rest) {
             ("GET", "mounts") => {
@@ -575,6 +623,7 @@ impl Inner {
         }
     }
 
+    /// `auth/token/` routes.
     fn vault_auth_route(
         &self,
         method: &str,
@@ -590,8 +639,7 @@ impl Inner {
             .agent(rec.agent_id)
             .ok()
             .flatten()
-            .map(|a| shown(&a.display_name))
-            .unwrap_or_default();
+            .map_or_default(|a| shown(&a.display_name));
         let accessor = format!("sesa-{}", &key[..24.min(key.len())]);
         match (method, rest) {
             ("GET", "token/lookup-self") => {
@@ -619,7 +667,7 @@ impl Inner {
             ("POST" | "PUT", "token/renew-self") => {
                 // Within the agent's lease rules: a lapsed lease needs an approval first.
                 let agent = self.store.agent(rec.agent_id).ok().flatten();
-                if !agent.is_some_and(|a| a.lease_expires_at > now) {
+                if agent.is_none_or(|a| a.lease_expires_at <= now) {
                     return Response::error(
                         403,
                         "the agent lease expired; renew it (`sesa renew`) or approve a new access",
@@ -814,6 +862,12 @@ impl Inner {
         self.resolve_item(input).await.map_err(|r| map_ipc(&r))
     }
 
+    /// Reads a secret for a token: resolves the item, checks the access and audits the outcome.
+    #[expect(clippy::similar_names, reason = "`resp` and `rest` are the usual names")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "every check before a value is served stays in one place"
+    )]
     async fn vault_read(
         self: &Arc<Self>,
         conn: &VConn,
@@ -931,6 +985,8 @@ impl Inner {
         }
     }
 
+    /// Answers a metadata read of a secret.
+    #[expect(clippy::similar_names, reason = "`resp` and `rest` are the usual names")]
     async fn vault_metadata(&self, rec: &TokenRec, rest: &str) -> Response {
         let target = match kv::parse_data_path(rest) {
             Ok(t) => t,
@@ -952,7 +1008,8 @@ impl Inner {
     }
 }
 
-fn status_of(code: ErrorCode) -> u16 {
+/// HTTP status for an error code.
+const fn status_of(code: ErrorCode) -> u16 {
     match code {
         ErrorCode::NotFound => 404,
         ErrorCode::BadRequest => 400,

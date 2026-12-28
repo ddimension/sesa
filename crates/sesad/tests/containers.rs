@@ -1,6 +1,13 @@
 //! Callers in local containers (ADR 0031): detection through a fake `/proc`, details from a fake
 //! `docker` CLI (canned JSON, dummy data), path translation, container bindings, and the refusal
 //! of the approver role from a container. Mock backend, no real container runtime.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: a fake `/proc` and shell scripts as container CLIs.
 #![cfg(unix)]
 
@@ -101,7 +108,7 @@ async fn decide_with(ap: &mut Client, id: RequestId, bindings: Option<Bindings>)
         command_pattern: None,
         extend_grant: None,
         item: None,
-        groups: Default::default(),
+        groups: Vec::default(),
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
@@ -110,7 +117,7 @@ async fn decide_with(ap: &mut Client, id: RequestId, bindings: Option<Bindings>)
     .await
 }
 
-fn pending_id(r: &Response) -> Option<RequestId> {
+const fn pending_id(r: &Response) -> Option<RequestId> {
     match r {
         Response::AccessPending { request_id } => Some(*request_id),
         _ => None,

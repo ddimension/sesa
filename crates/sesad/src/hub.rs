@@ -30,7 +30,9 @@ use crate::Inner;
 pub struct HubTunables {
     /// The ssh client (`PATH` lookup unless it contains a `/`).
     pub ssh_program: OsString,
+    /// First reconnect delay.
     pub backoff_min: Duration,
+    /// Longest reconnect delay.
     pub backoff_max: Duration,
     /// A tunnel counts as up when its ssh process still runs this long after the start
     /// (`ExitOnForwardFailure=yes` ends it right after authentication if the forward fails).
@@ -63,13 +65,17 @@ impl Default for HubTunables {
 /// State of one tunnel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelState {
+    /// ssh started, not yet up.
     Connecting,
+    /// Running past the grace time.
     Up,
+    /// Waiting to reconnect.
     Backoff,
 }
 
 impl TunnelState {
-    fn as_str(self) -> &'static str {
+    /// Name in reports.
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Connecting => "connecting",
             Self::Up => "up",
@@ -78,19 +84,27 @@ impl TunnelState {
     }
 }
 
+/// Observable state of a tunnel.
 #[derive(Debug, Clone)]
 struct Status {
+    /// Current state.
     state: TunnelState,
+    /// When the state began.
     since: DateTime<Utc>,
+    /// Last time it came up.
     last_connect: Option<DateTime<Utc>>,
+    /// Last failure.
     last_error: Option<String>,
+    /// Consecutive failures.
     failures: u32,
+    /// Time of the next attempt.
     next_retry: Option<DateTime<Utc>>,
     /// Process id of the running ssh (the peer of the connections it forwards).
     pid: Option<u32>,
 }
 
 impl Status {
+    /// Initial connecting state.
     fn new() -> Self {
         Self {
             state: TunnelState::Connecting,
@@ -103,32 +117,45 @@ impl Status {
         }
     }
 
+    /// Changes state and stamps the time.
     fn set(&mut self, state: TunnelState) {
         self.state = state;
         self.since = Utc::now();
     }
 }
 
+/// A supervised gateway tunnel.
 struct Tunnel {
+    /// Its configuration.
     cfg: HubGateway,
+    /// Shared with the task.
     status: Arc<Mutex<Status>>,
+    /// Ends ssh to reconnect at once.
     restart: Arc<Notify>,
+    /// Supervision task.
     task: JoinHandle<()>,
 }
 
+/// Records audit events of the task.
 type AuditSink = Arc<dyn Fn(AuditKind, String) + Send + Sync>;
 
 /// Everything a supervision task needs, independent of the daemon.
 struct Env {
+    /// Timing and program.
     tunables: HubTunables,
+    /// Files below `<state>/hub`.
     paths: HubPaths,
+    /// Hub socket that is forwarded.
     socket: PathBuf,
+    /// Audit callback.
     audit: AuditSink,
 }
 
 /// Hub state of the daemon.
 pub struct HubState {
+    /// Timing and program.
     pub(crate) tunables: HubTunables,
+    /// Tunnels by gateway name.
     tunnels: Mutex<HashMap<String, Tunnel>>,
     /// Gateway name -> paired relay (persisted in `<state>/hub/gateways.json`).
     pairings: Mutex<BTreeMap<String, AgentId>>,
@@ -142,8 +169,15 @@ pub struct HubState {
     pub(crate) notifier: Mutex<Option<JoinHandle<()>>>,
 }
 
+impl std::fmt::Debug for HubState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubState").field("flag", &self.flag).finish_non_exhaustive()
+    }
+}
+
+/// Locks despite poisoning.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Last non-empty line of ssh's stderr, without control characters, at most 200 characters.
@@ -157,6 +191,7 @@ fn clean_line(text: &str) -> Option<String> {
     Some(l.chars().take(200).collect())
 }
 
+/// Writes mode 0600 via a temporary file.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
@@ -167,6 +202,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl HubState {
+    /// Loads persisted pairings.
+    #[must_use]
     pub fn new(tunables: HubTunables, flag: bool, state_dir: &Path) -> Self {
         let paths = HubPaths::new(state_dir);
         let pairings: BTreeMap<String, AgentId> = std::fs::read_to_string(paths.pairings())
@@ -184,6 +221,7 @@ impl HubState {
         }
     }
 
+    /// Persists pairings.
     fn save_pairings(&self, paths: &HubPaths) {
         let text = serde_json::to_string_pretty(&*lock(&self.pairings)).unwrap_or_default();
         if let Err(e) = write_private(&paths.pairings(), text.as_bytes()) {
@@ -376,8 +414,7 @@ impl Inner {
                 sesa_ipc::proto::HubApproverReport {
                     name: a.name.clone(),
                     fingerprint: core_hub::parse_ssh_ed25519(&a.pubkey)
-                        .map(|k| core_hub::ed25519_fingerprint(&k))
-                        .unwrap_or_default(),
+                        .map_or_default(|k| core_hub::ed25519_fingerprint(&k)),
                     can_unlock: a.can_unlock,
                     connections,
                     last_seen,
@@ -417,11 +454,14 @@ fn prepare_dir(paths: &HubPaths) -> std::io::Result<()> {
 
 /// How one ssh run ended.
 enum Exit {
+    /// ssh exited.
     Status(std::io::Result<std::process::ExitStatus>),
+    /// A restart was requested.
     Restart,
 }
 
 /// The supervision loop of one gateway.
+#[expect(clippy::too_many_lines, reason = "one supervision state machine")]
 async fn supervise(
     gw: HubGateway,
     env: Arc<Env>,
@@ -457,7 +497,7 @@ async fn supervise(
                 match spawned {
                     Err(e) => {
                         error =
-                            Some(format!("cannot start {}: {e}", t.ssh_program.to_string_lossy()))
+                            Some(format!("cannot start {}: {e}", t.ssh_program.to_string_lossy()));
                     }
                     Ok(mut child) => {
                         lock(&status).pid = child.id();
@@ -516,7 +556,7 @@ async fn supervise(
                                 }
                             }
                             Exit::Status(Err(e)) => {
-                                error = Some(format!("waiting for ssh failed: {e}"))
+                                error = Some(format!("waiting for ssh failed: {e}"));
                             }
                         }
                     }

@@ -1,6 +1,13 @@
 //! Remote approvers on a hub (ADR 0028): a hub and desktop daemons in one process. The
 //! `ssh -L` of the real setup is a symlink from the desktop's local forward socket to the hub's
 //! approver socket (a connect follows it exactly like a forwarded socket).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: the hub side runs on Linux; desktop links come with `sesa link-stdio`.
 #![cfg(unix)]
 
@@ -24,7 +31,7 @@ use tokio::net::UnixStream;
 const LOGIN: &str = "vw://home/alice/personal/demo-login";
 const MAP: &str = "DB_USER=username, DB_PASS=password";
 
-fn code(r: &Response) -> Option<ErrorCode> {
+const fn code(r: &Response) -> Option<ErrorCode> {
     match r {
         Response::Error { code, .. } => Some(*code),
         _ => None,
@@ -36,7 +43,7 @@ fn hub_cfg(extra: &str) -> String {
     format!("{BASE_CONFIG}\n[hub]\n{extra}\n")
 }
 
-fn tunables(t: &mut sesad::DaemonOptions) {
+const fn tunables(t: &mut sesad::DaemonOptions) {
     t.hub.backoff_min = Duration::from_millis(50);
     t.hub.backoff_max = Duration::from_millis(200);
     t.hub.enrollment_check = Duration::from_millis(100);
@@ -114,6 +121,7 @@ impl Desk {
 
 /// Adds approvers to the hub's configuration and confirms the held change (what the hub's own
 /// terminal does with `sesa config accept`).
+#[expect(clippy::format_push_string, reason = "test setup, readability over an allocation")]
 async fn enroll(hub: &H, extra: &str, entries: &[(&str, &Desk, bool)]) {
     let mut toml = hub_cfg(extra);
     for (name, d, unlock) in entries {
@@ -293,6 +301,7 @@ async fn the_proof_is_bound_to_hub_desktop_name_and_connection() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario from start to end")]
 async fn first_decision_wins_and_the_audit_names_the_approver() {
     let hub = start_hub("", MockFactory::new().unlocked()).await;
     let anna = Desk::new(BASE_CONFIG).await;
@@ -498,6 +507,7 @@ async fn remote_unlock_needs_the_right_and_is_audited() {
 }
 
 #[tokio::test]
+#[expect(clippy::format_push_string, reason = "test setup, readability over an allocation")]
 async fn remote_config_accept_works_but_not_for_enrollment() {
     let hub = start_hub("", MockFactory::new().unlocked()).await;
     let anna = Desk::new(BASE_CONFIG).await;
@@ -582,7 +592,7 @@ async fn remote_approvers_get_no_local_only_requests_and_losing_the_enrollment_e
     // detach removes the target
     assert_eq!(ca.call(Request::HubDetach { name: "hub1".into() }).await, Response::Ok);
     let Response::HubTargets { targets, .. } = ca.call(Request::HubTargets).await else { panic!() };
-    assert!(targets.is_empty());
+    assert_eq!(targets, [] as [sesa_ipc::proto::HubTargetInfo; 0]);
     assert!(matches!(
         ca.call(hub_req(Request::ListPending)).await,
         Response::Error { code: ErrorCode::NotFound, .. }
@@ -851,8 +861,9 @@ async fn notification_details_names_use_the_webhook_and_failures_are_audited() {
 
 /// The ssh of a hub link ends: the exit status and the last stderr lines (bounded) reach the
 /// target (`last_error`, CLI and GUI) and the audit (`hub_link_failed`); the supervised command
-/// line forbids a forking ControlMaster.
+/// line forbids a forking `ControlMaster`.
 #[tokio::test]
+#[expect(clippy::similar_names, reason = "`args` and `argv` are both meant")]
 async fn a_failing_ssh_of_a_link_is_reported_with_its_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("fake-ssh");
@@ -985,7 +996,7 @@ async fn remote_inbox_needs_the_unlock_right() {
     let id = sesa_core::ids::SecretId::new();
     let inbox = [
         Request::InboxList,
-        Request::InboxPlace { secret_id: id, placement: Default::default() },
+        Request::InboxPlace { secret_id: id, placement: sesa_ipc::proto::Placement::default() },
         Request::InboxDiscard { secret_id: id },
         Request::PlacementOptions { account: None },
     ];
@@ -998,7 +1009,10 @@ async fn remote_inbox_needs_the_unlock_right() {
     let r = ca.call(via(Request::InboxList)).await;
     assert!(matches!(r, Response::Inbox { .. }), "{r:?}");
     let r = ca
-        .call(via(Request::SetItemPolicy { item: "x".into(), confirm: Default::default() }))
+        .call(via(Request::SetItemPolicy {
+            item: "x".into(),
+            confirm: sesa_core::item_policy::ConfirmMode::default(),
+        }))
         .await;
     assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
 }

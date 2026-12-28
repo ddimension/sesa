@@ -20,6 +20,8 @@ use crate::{Inner, internal};
 pub const ACTIVE_AGENT_MINUTES: i64 = 15;
 
 impl Inner {
+    /// Builds the status report.
+    #[expect(clippy::too_many_lines, reason = "assembles one report")]
     pub(crate) async fn status_report(
         self: &std::sync::Arc<Self>,
         window: StatusWindow,
@@ -32,10 +34,9 @@ impl Inner {
             let info = e.backend.sync_info().await;
             let auth = match e.cfg.auth {
                 Some(AuthMethod::Sso) => "sso",
-                Some(AuthMethod::Password) => "password",
                 Some(AuthMethod::ApiKey) => "api_key",
                 None if e.instance.sso => "sso",
-                None => "password",
+                Some(AuthMethod::Password) | None => "password",
             };
             let status = e.backend.status().await;
             let live = live_updates(&info, status);
@@ -101,7 +102,7 @@ impl Inner {
             }
             let act = self.activity.agent(a.id);
             let last_access = self.audit.stats.last_access(a.id);
-            if act.open == 0 && !last_access.is_some_and(|t| t >= recent) {
+            if act.open == 0 && last_access.is_none_or(|t| t < recent) {
                 continue;
             }
             agents.push(AgentReport {

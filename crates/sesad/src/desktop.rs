@@ -9,14 +9,21 @@ use sesa_ipc::forward::valid_desktop_id;
 
 use crate::error::Result;
 
+/// File name below the state directory.
 pub const FILE_NAME: &str = "desktop-id";
 
+/// Path of the desktop id file in the state directory.
+#[must_use]
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE_NAME)
 }
 
 /// Reads the desktop id, creating it (`desk-<16 hex digits>`) on first start. A malformed file
 /// is replaced.
+///
+/// # Errors
+///
+/// If the file cannot be written.
 pub fn load_or_create(state_dir: &Path) -> Result<String> {
     let p = path(state_dir);
     if let Ok(s) = std::fs::read_to_string(&p) {
@@ -27,6 +34,7 @@ pub fn load_or_create(state_dir: &Path) -> Result<String> {
     }
     let mut b = [0u8; 8];
     rand::rng().fill_bytes(&mut b);
+    #[expect(clippy::format_collect, reason = "a few bytes once per installation")]
     let id = format!("desk-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
     let mut f = crate::os::private_options().write(true).create(true).truncate(true).open(&p)?;
     writeln!(f, "{id}")?;

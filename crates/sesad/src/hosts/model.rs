@@ -7,7 +7,7 @@
 //! | `host` | name as the agent or user gave it (`web1`) |
 //! | `hostname`, `port`, `user` | the destination `ssh -G` resolved |
 //! | `via` | jump hosts the host is reached through (`-J` list, outermost first; ADR 0038, J1) |
-//! | `host_keys` | one line per key: `<type> <base64 blob>` (known_hosts format without host) |
+//! | `host_keys` | one line per key: `<type> <base64 blob>` (`known_hosts` format without host) |
 //! | `host_key_fingerprints` | derived, for humans: `<type> SHA256:...` per line |
 //! | `key_item`, `key_ref`, `key_fingerprint` | the vault key that authenticated (name, reference, SHA256) |
 //! | `password_item`, `password_ref` | the vault login whose password authenticated (name, reference; never the password) |
@@ -36,13 +36,15 @@ pub const FORMAT: &str = "sesa-host/1";
 /// One host key (the public key, never secret).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKey {
+    /// Algorithm name, such as `ssh-ed25519`.
     pub key_type: String,
-    /// Base64 of the wire blob (as in known_hosts).
+    /// Base64 of the wire blob (as in `known_hosts`).
     pub b64: String,
 }
 
 impl HostKey {
     /// Parses `<type> <base64>`; rejects anything that is not a plausible public key.
+    #[must_use]
     pub fn parse(key_type: &str, b64: &str) -> Option<Self> {
         let ok_type = !key_type.is_empty()
             && key_type.len() <= 64
@@ -54,21 +56,27 @@ impl HostKey {
             .then(|| Self { key_type: key_type.to_owned(), b64: b64.to_owned() })
     }
 
+    /// Decoded key blob; empty if the stored base64 is invalid.
+    #[must_use]
     pub fn blob(&self) -> Vec<u8> {
         B64.decode(&self.b64).unwrap_or_default()
     }
 
     /// `SHA256:<unpadded base64>` like `ssh-keygen -l`.
+    #[must_use]
     pub fn fingerprint(&self) -> String {
         fingerprint(&self.blob())
     }
 
+    /// Key type and fingerprint for reports.
+    #[must_use]
     pub fn info(&self) -> HostKeyInfo {
         HostKeyInfo { key_type: self.key_type.clone(), fingerprint: self.fingerprint() }
     }
 }
 
 /// `SHA256:...` fingerprint of a wire blob.
+#[must_use]
 pub fn fingerprint(blob: &[u8]) -> String {
     format!("SHA256:{}", B64_NO_PAD.encode(Sha256::digest(blob)))
 }
@@ -76,65 +84,82 @@ pub fn fingerprint(blob: &[u8]) -> String {
 /// The key a host was reached with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyLink {
+    /// Vault item name.
     pub item_name: Option<String>,
+    /// Vault item reference.
     pub item_ref: Option<String>,
+    /// SHA256 fingerprint of the key.
     pub fingerprint: Option<String>,
+    /// The caller's own ssh-agent was used.
     pub local_agent: bool,
 }
 
 /// The login item whose password worked for a host (X3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PwLink {
+    /// Vault item name.
     pub item_name: Option<String>,
+    /// Vault item reference.
     pub item_ref: Option<String>,
 }
 
 /// An inventory entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRecord {
+    /// Name given by the agent or user.
     pub name: String,
+    /// Resolved destination host.
     pub hostname: String,
+    /// SSH port.
     pub port: u16,
+    /// Remote user.
     pub user: Option<String>,
+    /// Accepted host keys.
     pub keys: Vec<HostKey>,
     /// The jump hosts the host is reached through (`-J` list, outermost first, J1).
     pub via: Option<String>,
+    /// Key that authenticated.
     pub key: KeyLink,
     /// The login whose password worked (X3).
     pub password: PwLink,
+    /// First successful use.
     pub first_seen: Option<HostSeen>,
+    /// Last successful use.
     pub last_seen: Option<HostSeen>,
     /// The last successful run with `forward_agent` (F1).
     pub forward_agent_used: Option<DateTime<Utc>>,
+    /// System facts.
     pub facts: Option<HostFacts>,
+    /// Why the last facts collection failed.
     pub facts_error: Option<String>,
     /// Where the item lives.
     pub account: AccountId,
+    /// Vault item id.
     pub item_id: Uuid,
 }
 
+/// Text custom field.
 fn text(name: &str, value: impl Into<String>) -> CustomFieldSpec {
     CustomFieldSpec { name: name.to_owned(), value: value.into(), kind: CustomFieldKind::Text }
 }
 
+/// Replaces control characters and trims.
 fn one_line(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
+/// RFC 3339 time in whole seconds; empty if unknown.
+#[expect(clippy::ref_option, reason = "private helper; the callers hold an `Option`")]
 fn time(t: &Option<DateTime<Utc>>) -> String {
-    t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default()
+    t.map_or_default(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
+/// Appends the three fields (time, agent, machine) of one sighting.
+#[expect(clippy::ref_option, reason = "private helper; the callers hold an `Option`")]
 fn seen_fields(prefix: &str, s: &Option<HostSeen>, out: &mut Vec<CustomFieldSpec>) {
     out.push(text(prefix, time(&s.as_ref().map(|s| s.at))));
-    out.push(text(
-        &format!("{prefix}_by"),
-        s.as_ref().map(|s| one_line(&s.agent)).unwrap_or_default(),
-    ));
-    out.push(text(
-        &format!("{prefix}_on"),
-        s.as_ref().map(|s| one_line(&s.machine)).unwrap_or_default(),
-    ));
+    out.push(text(&format!("{prefix}_by"), s.as_ref().map_or_default(|s| one_line(&s.agent))));
+    out.push(text(&format!("{prefix}_on"), s.as_ref().map_or_default(|s| one_line(&s.machine))));
 }
 
 impl HostRecord {
@@ -145,8 +170,8 @@ impl HostRecord {
             text("host", one_line(&self.name)),
             text("hostname", one_line(&self.hostname)),
             text("port", self.port.to_string()),
-            text("user", self.user.as_deref().map(one_line).unwrap_or_default()),
-            text("via", self.via.as_deref().map(one_line).unwrap_or_default()),
+            text("user", self.user.as_deref().map_or_default(one_line)),
+            text("via", self.via.as_deref().map_or_default(one_line)),
             text(
                 "host_keys",
                 self.keys
@@ -163,39 +188,31 @@ impl HostRecord {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            text("key_item", self.key.item_name.as_deref().map(one_line).unwrap_or_default()),
-            text("key_ref", self.key.item_ref.as_deref().map(one_line).unwrap_or_default()),
-            text(
-                "key_fingerprint",
-                self.key.fingerprint.as_deref().map(one_line).unwrap_or_default(),
-            ),
+            text("key_item", self.key.item_name.as_deref().map_or_default(one_line)),
+            text("key_ref", self.key.item_ref.as_deref().map_or_default(one_line)),
+            text("key_fingerprint", self.key.fingerprint.as_deref().map_or_default(one_line)),
             text("local_agent", if self.key.local_agent { "true" } else { "" }),
-            text(
-                "password_item",
-                self.password.item_name.as_deref().map(one_line).unwrap_or_default(),
-            ),
-            text(
-                "password_ref",
-                self.password.item_ref.as_deref().map(one_line).unwrap_or_default(),
-            ),
+            text("password_item", self.password.item_name.as_deref().map_or_default(one_line)),
+            text("password_ref", self.password.item_ref.as_deref().map_or_default(one_line)),
         ];
         seen_fields("first_seen", &self.first_seen, &mut f);
         seen_fields("last_seen", &self.last_seen, &mut f);
         f.push(text("forward_agent_used", time(&self.forward_agent_used)));
         let facts = self.facts.clone().unwrap_or_default();
-        let opt = |v: &Option<String>| v.as_deref().map(one_line).unwrap_or_default();
+        let opt = |v: &Option<String>| v.as_deref().map_or_default(one_line);
         f.push(text("facts_uname", opt(&facts.uname)));
         f.push(text("facts_os_id", opt(&facts.os_id)));
         f.push(text("facts_os_version_id", opt(&facts.os_version_id)));
         f.push(text("facts_os_pretty_name", opt(&facts.os_pretty_name)));
         f.push(text("facts_hostname", opt(&facts.hostname)));
         f.push(text("facts_at", time(&facts.collected_at)));
-        f.push(text("facts_shell", facts.shell.map(|s| s.as_str().to_owned()).unwrap_or_default()));
+        f.push(text("facts_shell", facts.shell.map_or_default(|s| s.as_str().to_owned())));
         f.push(text("facts_error", opt(&self.facts_error)));
         f
     }
 
     /// Reads an inventory note; `None` when it is not a (valid) host entry.
+    #[must_use]
     pub fn from_fields(
         account: AccountId,
         item_id: Uuid,
@@ -323,10 +340,12 @@ impl HostRecord {
 pub(crate) mod tests {
     use super::*;
 
+    #[expect(clippy::redundant_pub_crate, reason = "shared with other test modules of this crate")]
     pub(crate) fn key(n: u8) -> HostKey {
         HostKey { key_type: "ssh-ed25519".into(), b64: B64.encode([n; 32]) }
     }
 
+    #[expect(clippy::redundant_pub_crate, reason = "shared with other test modules of this crate")]
     pub(crate) fn record() -> HostRecord {
         HostRecord {
             name: "web1".into(),

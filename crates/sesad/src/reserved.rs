@@ -28,35 +28,48 @@ pub use sesa_core::secret::{APPROVER_ITEM_PREFIX, is_reserved_item_name};
 /// True for an item the daemon reserves for its own key: the hub approver key (ADR 0028) and the
 /// grant signing key (ADR 0039). By name only (trimmed, case-insensitive), whatever the kind: an
 /// item an agent planted under such a name is hidden too.
+#[must_use]
 pub fn is_reserved(name: &str, _kind: ItemKind) -> bool {
     is_reserved_item_name(name)
 }
 
 /// Ids of reserved items seen so far plus the registered one; shared by the wrapper and the key
 /// code so that a direct id access is refused even before the next listing.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ReservedIds(Mutex<HashSet<Uuid>>);
 
 impl ReservedIds {
+    /// Marks an id as reserved.
     pub fn add(&self, id: Uuid) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id);
     }
+    /// Whether an id is reserved.
     pub fn contains(&self, id: &Uuid) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(id)
     }
 }
 
 /// Backend wrapper that hides the reserved item(s).
 pub struct Guarded {
+    /// Wrapped backend.
     inner: Arc<dyn VaultBackend>,
+    /// Reserved ids.
     ids: Arc<ReservedIds>,
 }
 
+impl std::fmt::Debug for Guarded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Guarded").field("ids", &self.ids).finish_non_exhaustive()
+    }
+}
+
 impl Guarded {
+    /// Wraps a backend.
     pub fn new(inner: Arc<dyn VaultBackend>, ids: Arc<ReservedIds>) -> Self {
         Self { inner, ids }
     }
 
+    /// `NotFound` for reserved ids.
     fn check(&self, id: Uuid) -> Result<()> {
         if self.ids.contains(&id) { Err(BackendError::NotFound) } else { Ok(()) }
     }

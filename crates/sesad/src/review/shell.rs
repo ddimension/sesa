@@ -7,23 +7,28 @@
 //! cannot decide is simply not reported; the rules are advisory heuristics.
 
 /// Stands for a literal `$` (single quotes, `\$`) inside a word.
-pub(crate) const LITERAL_DOLLAR: char = '\u{1}';
+pub const LITERAL_DOLLAR: char = '\u{1}';
 
 /// Longest command line that is analyzed (the rest is ignored).
 const MAX_INPUT: usize = 64 * 1024;
+/// Cap on nested substitutions, bounding recursion on hostile input.
 const MAX_DEPTH: usize = 4;
+/// Cap on the number of segments.
 const MAX_SEGMENTS: usize = 400;
 
 /// One output redirection (`>` / `>>`) with its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Redirect {
+pub struct Redirect {
+    /// Target word of the redirection.
     pub target: String,
 }
 
 /// One simple command: its words, its output redirections and how it gets its input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Segment {
+pub struct Segment {
+    /// Unquoted words.
     pub words: Vec<String>,
+    /// Output redirections.
     pub redirects: Vec<Redirect>,
     /// The previous command was connected with a pipe.
     pub piped_in: bool,
@@ -32,18 +37,21 @@ pub(crate) struct Segment {
 }
 
 impl Segment {
-    fn is_empty(&self) -> bool {
+    /// True without words and redirections.
+    const fn is_empty(&self) -> bool {
         self.words.is_empty() && self.redirects.is_empty()
     }
 }
 
 /// Restores the sentinel: the text as the shell would see it after unquoting.
-pub(crate) fn unsentinel(s: &str) -> String {
+pub fn unsentinel(s: &str) -> String {
     s.replace(LITERAL_DOLLAR, "$")
 }
 
+/// What the pending redirection expects as its next word.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
+    /// No redirection waits for a word.
     None,
     /// Next word is the target of an output redirection.
     Out,
@@ -51,31 +59,43 @@ enum Pending {
     InWord,
     /// Next word is the delimiter of a heredoc (the body is skipped).
     Heredoc {
+        /// `<<-`: leading tabs of the delimiter line are ignored.
         strip_tabs: bool,
     },
 }
 
+/// State of one tokenizer pass.
 struct Lexer<'a> {
+    /// Input characters.
     chars: Vec<char>,
+    /// Index of the next character.
     pos: usize,
+    /// Substitution nesting depth.
     depth: usize,
+    /// Finished segments.
     out: &'a mut Vec<Segment>,
+    /// Segment being built.
     seg: Segment,
+    /// Word being built.
     cur: String,
+    /// True once a word has started, so `''` still counts.
     in_word: bool,
+    /// What the next word is for.
     pending: Pending,
     /// Delimiters of heredocs whose bodies start at the next newline.
     heredocs: Vec<(String, bool)>,
+    /// The next segment reads from a pipe.
     next_piped: bool,
 }
 
 /// Splits `cmd` into simple commands.
-pub(crate) fn parse(cmd: &str) -> Vec<Segment> {
+pub fn parse(cmd: &str) -> Vec<Segment> {
     let mut out = Vec::new();
     parse_into(cmd, 0, &mut out);
     out
 }
 
+/// Tokenizes one level; gives up beyond [`MAX_DEPTH`].
 fn parse_into(cmd: &str, depth: usize, out: &mut Vec<Segment>) {
     if depth > MAX_DEPTH {
         return;
@@ -100,10 +120,12 @@ fn parse_into(cmd: &str, depth: usize, out: &mut Vec<Segment>) {
 }
 
 impl Lexer<'_> {
+    /// Character `n` ahead of the position.
     fn peek(&self, n: usize) -> Option<char> {
         self.chars.get(self.pos + n).copied()
     }
 
+    /// Ends the current word and files it as word or redirection target.
     fn end_word(&mut self) {
         if !self.in_word {
             return;
@@ -118,6 +140,7 @@ impl Lexer<'_> {
         }
     }
 
+    /// Ends the current simple command.
     fn end_segment(&mut self, piped_next: bool) {
         self.end_word();
         self.pending = Pending::None;
@@ -129,11 +152,13 @@ impl Lexer<'_> {
         self.next_piped = piped_next;
     }
 
+    /// Appends a character to the current word.
     fn push(&mut self, c: char) {
         self.cur.push(c);
         self.in_word = true;
     }
 
+    /// Tokenizes the whole input.
     fn run(&mut self) {
         while let Some(c) = self.peek(0) {
             self.pos += 1;
@@ -201,6 +226,7 @@ impl Lexer<'_> {
         self.end_segment(false);
     }
 
+    /// Handles `>` and its variants.
     fn redirect_out(&mut self) {
         // `2>file`: the digits are a file descriptor, not a word
         if self.in_word && self.cur.chars().all(|c| c.is_ascii_digit()) {
@@ -234,6 +260,7 @@ impl Lexer<'_> {
         self.pending = Pending::Out;
     }
 
+    /// Handles `<`, `<<`, `<<<` and `<(`.
     fn redirect_in(&mut self) {
         if self.in_word && self.cur.chars().all(|c| c.is_ascii_digit()) {
             self.cur.clear();
@@ -289,6 +316,7 @@ impl Lexer<'_> {
         }
     }
 
+    /// Reads `'...'`, replacing `$` by the sentinel.
     fn single_quoted(&mut self) {
         self.in_word = true;
         while let Some(c) = self.peek(0) {
@@ -300,6 +328,7 @@ impl Lexer<'_> {
         }
     }
 
+    /// Reads `"..."`, analyzing substitutions inside.
     fn double_quoted(&mut self) {
         self.in_word = true;
         while let Some(c) = self.peek(0) {

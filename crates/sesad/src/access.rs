@@ -20,16 +20,26 @@ use sesa_ipc::proto::{ErrorCode, Event, GrantChanges, Response, SecretValue};
 use crate::broker::{AccessCtx, MAX_COMMAND_PATTERN, PickCtx, REPROMPT_NOTE};
 use crate::{Inner, bad, err, internal};
 
+/// One access request as received from a client, or one part of it.
 #[derive(Clone)]
 pub struct AccessArgs {
+    /// Item reference; `None` for a handle or item-less request.
     pub item: Option<String>,
+    /// Field selectors and target names.
     pub mapping: String,
+    /// Why the agent wants access; shown to the approver.
     pub reason: String,
+    /// Reveal to the caller or inject into a command.
     pub mode: AccessMode,
+    /// Whether to block until the approver decides.
     pub wait: bool,
+    /// Command that receives the values (exec mode).
     pub command: Option<String>,
+    /// Obtain or check the grant only; no value is read or used.
     pub dry_run: bool,
+    /// Handle of the grant to use.
     pub grant: Option<GrantId>,
+    /// Search term suggested to the approver's picker.
     pub hint: Option<String>,
     /// Further parts of a multi-part request (when not empty the fields above are ignored).
     pub parts: Vec<sesa_ipc::proto::AccessPart>,
@@ -39,10 +49,22 @@ pub struct AccessArgs {
     pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
 }
 
+impl std::fmt::Debug for AccessArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccessArgs")
+            .field("item", &self.item)
+            .field("mode", &self.mode)
+            .field("wait", &self.wait)
+            .finish_non_exhaustive()
+    }
+}
+
 /// How a delivery was requested (audited as `mode=` for the status counters).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
+    /// Values returned to the caller.
     Reveal,
+    /// Values injected into a command.
     Exec,
     /// docker / git credential helper (counted by its own audit event).
     Helper,
@@ -51,6 +73,7 @@ pub(crate) enum Via {
 }
 
 impl Via {
+    /// The vault-compatible API is recognized by the helper kind, not the mode.
     pub(crate) fn of(mode: AccessMode, helper: Option<&sesa_ipc::proto::HelperInfo>) -> Self {
         match (helper, mode) {
             (Some(h), _) if h.helper == sesa_core::credential::HelperKind::Vault => Self::VaultApi,
@@ -60,7 +83,8 @@ impl Via {
         }
     }
 
-    pub(crate) fn label(self) -> &'static str {
+    /// Name of the mode in audit records and log messages.
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Reveal => "reveal",
             Self::Exec => "exec",
@@ -72,11 +96,25 @@ impl Via {
 
 /// Parameters of [`Inner::capture_command`].
 pub struct CaptureArgs {
+    /// Command line to run.
     pub command: String,
+    /// Its working directory.
     pub cwd: Option<std::path::PathBuf>,
+    /// Names of the outputs to capture.
     pub captures: Vec<String>,
+    /// Shown to the approver.
     pub reason: String,
+    /// Whether to block until the approver decides.
     pub wait: bool,
+}
+
+impl std::fmt::Debug for CaptureArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaptureArgs")
+            .field("captures", &self.captures)
+            .field("wait", &self.wait)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Longest accepted command line of a capture-only approval.
@@ -96,23 +134,42 @@ pub(crate) fn clean_renders(r: Vec<String>) -> Vec<String> {
 
 /// Parameters of [`Inner::create_grant`] (approver-created grant).
 pub struct NewGrant {
+    /// Agent that receives the grant.
     pub agent_id: AgentId,
+    /// Item reference.
     pub item: String,
+    /// Field selectors and target names.
     pub mapping: String,
+    /// Note on why the grant exists.
     pub reason: Option<String>,
+    /// Validity.
     pub duration: GrantDuration,
+    /// Output restriction.
     pub output_mode: Option<OutputMode>,
+    /// Commands the grant is limited to.
     pub command_pattern: Option<String>,
+    /// Working directory the grant is limited to.
     pub cwd_prefix: Option<std::path::PathBuf>,
     /// Container binding (ADR 0031); an empty one counts as none.
     pub container: Option<sesa_core::container::ContainerBinding>,
     /// Host binding; `None` = inherit the agent's (a remote agent's grants stay bound to its relay host).
     pub host: Option<String>,
+    /// Approver's free-text note.
     pub note: Option<String>,
     /// Every use of the grant needs a fresh confirmation (I1).
     pub confirm_each_use: bool,
     /// Claim constraints of a workload agent's grant (ADR 0029).
     pub claims: Vec<sesa_core::oidc::ClaimConstraint>,
+}
+
+impl std::fmt::Debug for NewGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewGrant")
+            .field("agent_id", &self.agent_id)
+            .field("item", &self.item)
+            .field("duration", &self.duration)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Limits of a container binding typed by an approver.
@@ -131,7 +188,7 @@ pub(crate) fn check_container_binding(
 }
 
 /// True if `agent` is a CI workload identified by an OIDC token (ADR 0029).
-pub(crate) fn is_workload(agent: &sesa_core::model::Agent) -> bool {
+pub(crate) const fn is_workload(agent: &sesa_core::model::Agent) -> bool {
     matches!(agent.auth, sesa_core::model::AgentAuthKind::Oidc { .. })
 }
 
@@ -206,7 +263,7 @@ pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(
 
 /// The response of an unresolvable item reference (name, `uri:` without a match, unknown
 /// `secret_id`): the trigger of the picker flow (ADR 0019).
-pub(crate) fn is_item_not_found(r: &Response) -> bool {
+pub(crate) const fn is_item_not_found(r: &Response) -> bool {
     matches!(r, Response::Error { code: ErrorCode::NotFound, .. })
 }
 
@@ -241,10 +298,13 @@ fn pick_targets_text(mapping: &str, term: &str) -> Option<String> {
     )
 }
 
+/// Rejection of a grant handle with its machine-readable code.
 pub(crate) fn rejected(code: GrantRejection) -> Response {
     Response::GrantRejected { code, reason: code.text().to_owned() }
 }
 
+/// Maps a backend failure to the error response sent to the client, with its error code.
+#[must_use]
 pub fn backend_err(e: &BackendError) -> Response {
     let code = match e {
         BackendError::NotUnlocked | BackendError::SessionExpired(_) => ErrorCode::Locked,
@@ -268,7 +328,8 @@ pub fn backend_err(e: &BackendError) -> Response {
     err(code, msg)
 }
 
-pub(crate) fn deny_text(why: DenyReason) -> &'static str {
+/// Message a client gets when the policy denies a request.
+pub(crate) const fn deny_text(why: DenyReason) -> &'static str {
     match why {
         DenyReason::Locked => "account is locked",
         DenyReason::RevealDisabled => "reveal mode is disabled by policy",
@@ -290,12 +351,19 @@ pub(crate) fn secret_id_of(g: &Grant) -> String {
     }
 }
 
+/// A request resolved to one item, ready for policy evaluation.
 pub(crate) struct Prepared {
+    /// Account holding the item.
     pub(crate) account: AccountId,
+    /// Backend of that account.
     pub(crate) backend: Arc<dyn VaultBackend>,
+    /// Item metadata without values.
     pub(crate) summary: ItemSummary,
+    /// Full reference to the item.
     pub(crate) resolved: ItemRef,
+    /// Input of the policy evaluation.
     pub(crate) req: AccessRequest,
+    /// Whether the account is unlocked.
     pub(crate) unlocked: bool,
     /// Outside the agent's search scope while the agent warns about that.
     pub(crate) outside_scope: bool,
@@ -325,6 +393,7 @@ impl Inner {
         }
     }
 
+    /// Why nothing is unlocked: names an account whose session expired, else the generic text.
     pub(crate) async fn none_unlocked_text(&self) -> String {
         for (account, e) in self.accounts.all() {
             if e.backend.sync_info().await.session_expired {
@@ -431,12 +500,16 @@ impl Inner {
                 ErrorCode::Ambiguous,
                 format!(
                     "item {id} exists in several accounts ({}); name the account",
-                    hits.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
+                    hits.iter()
+                        .map(sesa_core::ids::AccountId::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             )),
         }
     }
 
+    /// Resolves within the one account the reference or default names.
     async fn resolve_item_in(
         &self,
         input: ItemRefInput,
@@ -501,6 +574,7 @@ impl Inner {
         Ok((account, backend, summary, resolved))
     }
 
+    /// Parses and resolves a request without evaluating the policy.
     pub(crate) async fn prepare(
         &self,
         agent_id: AgentId,
@@ -585,6 +659,12 @@ impl Inner {
         Ok(Prepared { account, backend, summary, resolved, req, unlocked: true, outside_scope })
     }
 
+    /// Handles one access request of an agent: serves it under a live grant, denies it by policy
+    /// or queues an approval.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub async fn access(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -808,6 +888,10 @@ impl Inner {
 
     /// Access by grant handle: exactly that grant (its item, mapping, pattern and output mode)
     /// or a machine-readable rejection.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     async fn access_by_handle(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -1242,6 +1326,10 @@ impl Inner {
     }
 
     /// Approver-created grant (`CreateGrant`), validated like an access request.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub async fn create_grant(self: &Arc<Self>, n: NewGrant) -> Response {
         let input: ItemRefInput = match n.item.parse() {
             Ok(i) => i,
@@ -1338,7 +1426,7 @@ impl Inner {
             last_access_at: None,
             bindings: sesa_core::model::Bindings {
                 cwd_prefix: n.cwd_prefix,
-                container: n.container.and_then(|c| c.normalized()),
+                container: n.container.and_then(sesa_core::container::ContainerBinding::normalized),
                 host: n.host.or_else(|| agent.bindings.host.clone()),
                 claims: n.claims,
                 ..Default::default()
@@ -1364,6 +1452,7 @@ impl Inner {
         Response::GrantCreated { grant: Box::new(grant) }
     }
 
+    /// Audits a refused request.
     pub(crate) fn audit_denied(
         &self,
         agent: AgentId,
@@ -1503,6 +1592,7 @@ impl Inner {
 
     /// Reads the values, records the use, persists, audits and schedules the mirror update.
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "read, record and audit belong to one flow")]
     pub(crate) async fn serve(
         &self,
         backend: &Arc<dyn VaultBackend>,
@@ -1593,7 +1683,10 @@ impl Inner {
         if let Err(e) = self.store.put_agent(&agent).and_then(|()| self.store.put_grant(&grant)) {
             return crate::store_err(&e);
         }
-        self.lease_logged.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent.id);
+        self.lease_logged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&agent.id);
         let mut ev = self.ev(AuditKind::AccessAllowed);
         ev.agent_id = Some(agent.id);
         ev.grant_id = Some(grant.id);
@@ -1715,6 +1808,10 @@ impl Inner {
     /// Approver edit of a grant (`UpdateGrant`). Active grants and grants whose time limit has
     /// passed can be edited; setting a new expiry reactivates a time-expired grant. Revoked and
     /// consumed grants cannot.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub async fn update_grant(&self, id: GrantId, ch: GrantChanges) -> Response {
         if ch.is_empty() {
             return bad("no changes given");

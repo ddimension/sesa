@@ -4,12 +4,14 @@ use chrono::{DateTime, Utc};
 use sesa_ipc::proto::hosts::{FACTS_MARKER, classify_shell};
 use sesa_ipc::proto::{HostFacts, RemoteShell};
 
+/// Strips control characters, limits to 200; `None` if empty.
 fn clean(s: &str) -> Option<String> {
     let t: String =
         s.chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_owned();
     (!t.is_empty()).then_some(t)
 }
 
+/// Removes surrounding quotes.
 fn unquote(v: &str) -> &str {
     let v = v.trim();
     v.strip_prefix('"')
@@ -20,6 +22,10 @@ fn unquote(v: &str) -> &str {
 
 /// Parses `uname -srm`, `/etc/os-release` and `hostname` separated by `---` lines, and
 /// classifies the login shell. Errors when nothing usable is in the output.
+///
+/// # Errors
+///
+/// If the output holds nothing usable.
 pub fn parse(output: &str, now: DateTime<Utc>) -> Result<HostFacts, String> {
     let shell = classify_shell(output);
     // `cmd` echoes the whole probe line: there is nothing else to read

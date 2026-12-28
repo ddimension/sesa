@@ -1,5 +1,12 @@
 //! Status report (`Request::StatusReport`): counters from the audit log, agents, relays,
 //! accounts and endpoints. Mock backend, dummy data only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Some tests are Unix only (relay side, shell scripts, file modes).
 #![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
@@ -50,11 +57,18 @@ async fn approved_access(agent: &mut Client, ap: &mut Client, approve: bool) -> 
 }
 
 #[tokio::test]
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "the suffix is exactly as written"
+    )
+)]
 async fn report_has_daemon_accounts_endpoints() {
     let h = harness().await;
     let mut ap = h.approver().await;
     let r = report(&mut ap, None).await;
-    assert!(!r.daemon.version.is_empty());
+    assert_ne!(r.daemon.version, "");
     assert_eq!(r.daemon.protocol_version, PROTOCOL_VERSION);
     assert_eq!(r.daemon.pid, std::process::id());
     // Windows reports the pipe name, which is what clients and `ssh` can open.
@@ -62,7 +76,7 @@ async fn report_has_daemon_accounts_endpoints() {
     assert!(r.daemon.socket.ends_with(".sock"));
     #[cfg(windows)]
     assert!(r.daemon.socket.starts_with(r"\\.\pipe\"));
-    assert!(!r.daemon.desktop_id.is_empty());
+    assert_ne!(r.daemon.desktop_id, "");
     assert_eq!(r.accounts.len(), 1);
     let a = &r.accounts[0];
     assert_eq!(a.account.as_str(), "alice");

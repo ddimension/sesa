@@ -41,6 +41,14 @@ fn same_scope(proc_root: &Path, pid: u32) -> bool {
 
 impl Inner {
     /// Windows has no forwarding of named pipes by ssh: [`local_only`] is the whole check.
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::missing_const_for_fn,
+            clippy::unused_self,
+            reason = "only the Unix variant reads daemon state"
+        )
+    )]
     fn beside_the_daemon(&self, pid: u32) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -53,6 +61,7 @@ impl Inner {
         }
     }
 
+    /// Reloads the configuration file for a local approver request and reports what changed.
     pub(crate) async fn reload_request(self: &Arc<Self>, conn: &Conn) -> Response {
         if let Err(r) = local_only(conn) {
             return r;
@@ -72,6 +81,7 @@ impl Inner {
         }
     }
 
+    /// Stops the daemon for a local approver, or a pairing client that runs beside the daemon.
     pub(crate) fn shutdown_request(self: &Arc<Self>, conn: &Conn) -> Response {
         if let Err(r) = local_only(conn) {
             return r;

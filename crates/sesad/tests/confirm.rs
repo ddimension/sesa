@@ -2,6 +2,14 @@
 //! `confirm_each_use`. A live grant covers the request, but every use needs a fresh light
 //! confirmation. Mock backend, dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::*;
@@ -51,7 +59,8 @@ async fn pending_confirm(ap: &mut Client, id: RequestId) -> ConfirmUseInfo {
     confirm_use.clone().expect("confirm_use set")
 }
 
-async fn expect_pending(r: Response) -> RequestId {
+#[expect(clippy::needless_pass_by_value, reason = "takes the call result directly")]
+fn expect_pending(r: Response) -> RequestId {
     let Response::AccessPending { request_id } = r else {
         panic!("expected a pending confirmation, got {r:?}")
     };
@@ -82,7 +91,7 @@ async fn item_policy_confirm_allow_and_deny() {
     assert_eq!(raw, "format: sesa/1\nconfirm: always");
 
     // the grant still covers, but this use needs a confirmation
-    let id = expect_pending(agent.access(LOGIN, MAP, false).await).await;
+    let id = expect_pending(agent.access(LOGIN, MAP, false).await);
     let ci = pending_confirm(&mut ap, id).await;
     assert_eq!(ci.reason, ConfirmReason::ItemPolicy);
     assert_eq!(grants(&mut ap).await.len(), 1);
@@ -95,7 +104,7 @@ async fn item_policy_confirm_allow_and_deny() {
     assert_eq!(gs[0].uses, 3);
 
     // deny: this use only
-    let id = expect_pending(agent.access(LOGIN, MAP, false).await).await;
+    let id = expect_pending(agent.access(LOGIN, MAP, false).await);
     ap.decide(id, false, GrantDuration::Once, None).await;
     let r = agent.call(Request::WaitDecision { request_id: id }).await;
     assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
@@ -128,7 +137,7 @@ async fn policy_set_in_the_vault_and_removed() {
     let item = b.resolve(&LOGIN.parse().unwrap()).await.unwrap().id;
     // the user edits the item in Vaultwarden; unknown lines survive a later change
     b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always\nnote: mine"));
-    expect_pending(agent.access(LOGIN, MAP, false).await).await;
+    expect_pending(agent.access(LOGIN, MAP, false).await);
     // an unreadable newer format version is ignored (and never rewritten)
     b.external_set_field(item, "sesa_policy", Some("format: sesa/9\nconfirm: always"));
     assert_eq!(values(&agent.access(LOGIN, MAP, false).await).len(), 2);
@@ -180,7 +189,7 @@ async fn once_grant_is_consumed_only_when_confirmed() {
     let gid = grant.id;
 
     // deny: the once grant stays
-    let id = expect_pending(agent.access(LOGIN, MAP, false).await).await;
+    let id = expect_pending(agent.access(LOGIN, MAP, false).await);
     assert_eq!(pending_confirm(&mut ap, id).await.reason, ConfirmReason::GrantFlag);
     ap.decide(id, false, GrantDuration::Once, None).await;
     assert!(matches!(
@@ -191,7 +200,7 @@ async fn once_grant_is_consumed_only_when_confirmed() {
     assert_eq!((g.status, g.uses), (GrantStatus::Active, 0));
 
     // allow: served and consumed
-    let id = expect_pending(agent.access_grant(gid, None, false).await).await;
+    let id = expect_pending(agent.access_grant(gid, None, false).await);
     ap.decide(id, true, GrantDuration::Once, None).await;
     let r = agent.call(Request::WaitDecision { request_id: id }).await;
     assert_eq!(values(&r).len(), 2);
@@ -230,7 +239,7 @@ async fn grant_flag_edit_and_dry_run() {
             command_pattern: None,
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: true,
@@ -247,7 +256,7 @@ async fn grant_flag_edit_and_dry_run() {
     let r = agent.access_dry(LOGIN, MAP, false).await;
     assert!(matches!(r, Response::AccessGranted { .. }), "{r:?}");
     // a covered use asks
-    expect_pending(agent.access(LOGIN, MAP, false).await).await;
+    expect_pending(agent.access(LOGIN, MAP, false).await);
 
     // an approver edit removes the flag
     let r = ap
@@ -290,7 +299,7 @@ async fn agents_cannot_see_or_set_the_policy_field() {
 }
 
 #[tokio::test]
-async fn verify_honours_the_policy() {
+async fn verify_honors_the_policy() {
     let h = H::unlocked().await;
     let b = h.factory.backend(&alice()).unwrap();
     let it = MockItem::login("verify-demo", "u", "dummy-verify-pw-9");
@@ -317,7 +326,7 @@ async fn verify_honours_the_policy() {
     ));
     assert!(matches!(agent.call(req()).await, Response::Verified { .. }));
     b.external_set_field(id, "sesa_policy", Some("format: sesa/1\nconfirm: always"));
-    let rid = expect_pending(agent.call(req()).await).await;
+    let rid = expect_pending(agent.call(req()).await);
     assert_eq!(pending_confirm(&mut ap, rid).await.reason, ConfirmReason::ItemPolicy);
     ap.decide(rid, true, GrantDuration::Once, None).await;
     assert!(matches!(
@@ -372,7 +381,7 @@ async fn extending_a_grant_keeps_its_confirm_each_use_flag() {
             command_pattern: Some("curl *".into()),
             extend_grant: Some(gid),
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,

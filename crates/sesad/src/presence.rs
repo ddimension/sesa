@@ -55,9 +55,12 @@ pub const LD_VARS: [&str; 3] = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"];
 pub enum Class {
     /// The installed `sesa-gui`; remembered by the (device, inode) of its executable.
     Gui {
+        /// Device of the executable.
         dev: u64,
+        /// Its inode.
         ino: u64,
     },
+    /// Any other local client.
     Cli,
     /// A remote approver on a hub's approver socket (ADR 0028): the human was checked on the
     /// desktop that holds the key.
@@ -65,7 +68,9 @@ pub enum Class {
 }
 
 impl Class {
-    pub fn info(self) -> ApproverClassInfo {
+    /// The class as reported to clients, without the identity details.
+    #[must_use]
+    pub const fn info(self) -> ApproverClassInfo {
         match self {
             Self::Gui { .. } => ApproverClassInfo::Gui,
             Self::Cli => ApproverClassInfo::Cli,
@@ -77,21 +82,28 @@ impl Class {
 /// Identity of a terminal session: the owner, the session id and the controlling terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermId {
+    /// Owner.
     pub uid: u32,
+    /// Session id.
     pub sid: u32,
+    /// Controlling terminal number.
     pub tty_nr: u64,
 }
 
 /// Terminal facts of a process from `/proc/<pid>/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcTerm {
+    /// Session id.
     pub sid: u32,
+    /// Controlling terminal number.
     pub tty_nr: u64,
+    /// Start time in clock ticks, guards against pid reuse.
     pub start_ticks: u64,
 }
 
 #[cfg(unix)]
 /// Parses `/proc/<pid>/stat` (session id, controlling tty, start time).
+#[must_use]
 pub fn parse_term(stat: &str) -> Option<ProcTerm> {
     let rest = &stat[stat.rfind(')')? + 1..];
     // rest starts at field 3 (state): field n is at index n-3.
@@ -103,21 +115,25 @@ pub fn parse_term(stat: &str) -> Option<ProcTerm> {
     })
 }
 
+/// Controlling terminal and session of a process from `/proc/<pid>/stat`; `None` if unreadable.
 #[cfg(unix)]
+#[must_use]
 pub fn read_term(pid: u32) -> Option<ProcTerm> {
     parse_term(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 #[cfg(unix)]
 /// Device major/minor of a kernel `tty_nr` (old 8+8 bit encoding with the high minor bits).
-fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
+const fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
     let major = ((tty_nr >> 8) & 0xfff) as u32;
+    #[expect(clippy::cast_possible_truncation, reason = "the masked minor number fits in `u32`")]
     let minor = ((tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00)) as u32;
     (major, minor)
 }
 
 #[cfg(unix)]
 /// `pts/3`, `tty1`, ... for the controlling terminal number.
+#[must_use]
 pub fn tty_name(tty_nr: u64) -> String {
     let (major, minor) = tty_major_minor(tty_nr);
     match major {
@@ -128,6 +144,7 @@ pub fn tty_name(tty_nr: u64) -> String {
     }
 }
 
+/// Why a calling process cannot be inspected on Windows.
 #[cfg(windows)]
 pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (is it elevated? run the approver in a terminal without administrator rights)";
 
@@ -137,6 +154,7 @@ pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (i
 pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (/proc/<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)";
 
 /// True if `e` says that the kernel refused the access (not that the file is missing).
+#[must_use]
 pub fn is_denied(e: &std::io::Error) -> bool {
     #[cfg(unix)]
     {
@@ -151,7 +169,9 @@ pub fn is_denied(e: &std::io::Error) -> bool {
 /// Result of [`stdio_state`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdioState {
+    /// Descriptors 0 and 1 are the terminal.
     Tty,
+    /// They are not.
     NotTty,
     /// `/proc/<pid>/fd/<n>` is refused (EACCES/EPERM): the daemon cannot see the client.
     Inaccessible,
@@ -160,6 +180,7 @@ pub enum StdioState {
 #[cfg(unix)]
 /// Whether file descriptors 0 and 1 of `pid` are the character device `tty_nr` (the controlling
 /// terminal): a command that reads and writes on a real terminal.
+#[must_use]
 pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
     let (major, minor) = tty_major_minor(tty_nr);
     for fd in [0, 1] {
@@ -168,6 +189,7 @@ pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
                 if m.file_type().is_char_device()
                     && libc::major(m.rdev()) == major
                     && libc::minor(m.rdev()) == minor => {}
+            #[expect(clippy::match_same_arms, reason = "the arms name separate cases")]
             Ok(_) => return StdioState::NotTty,
             Err(e) if is_denied(&e) => return StdioState::Inaccessible,
             Err(_) => return StdioState::NotTty,
@@ -177,6 +199,7 @@ pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
 }
 
 /// True if file descriptors 0 and 1 of `pid` are the controlling terminal `tty_nr`.
+#[must_use]
 pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
     stdio_state(pid, tty_nr) == StdioState::Tty
 }
@@ -184,6 +207,7 @@ pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
 #[cfg(unix)]
 /// True if `gid` is a private group of the user `own_uid`: `/etc/group` lists no member other
 /// than the owner (user private groups, the default on most distributions).
+#[must_use]
 pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> bool {
     let Some(line) = group_txt.lines().find(|l| {
         let mut f = l.split(':');
@@ -195,6 +219,7 @@ pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> 
     members.split(',').filter(|m| !m.is_empty()).all(|m| Some(m) == owner_name)
 }
 
+/// Login name of `uid` in the text of a passwd file.
 #[cfg(unix)]
 fn user_name(uid: u32, passwd_txt: &str) -> Option<String> {
     passwd_txt.lines().find_map(|l| {
@@ -207,6 +232,7 @@ fn user_name(uid: u32, passwd_txt: &str) -> Option<String> {
 #[cfg(unix)]
 /// True if a file (or directory) can be modified by someone other than the owner or root:
 /// world-writable, owned by another user, or group-writable by a group with other members.
+#[must_use]
 pub fn writable_by_others(m: &std::fs::Metadata, own_uid: u32) -> bool {
     if m.mode() & 0o002 != 0 || (m.uid() != own_uid && m.uid() != 0) {
         return true;
@@ -220,6 +246,7 @@ pub fn writable_by_others(m: &std::fs::Metadata, own_uid: u32) -> bool {
 }
 
 /// True if a `/proc/<pid>/environ` blob contains one of [`LD_VARS`].
+#[must_use]
 pub fn has_ld_env(environ: &[u8]) -> bool {
     environ.split(|b| *b == 0).any(|kv| {
         LD_VARS
@@ -231,10 +258,15 @@ pub fn has_ld_env(environ: &[u8]) -> bool {
 /// Why a peer was not classified as the GUI (for the log only).
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotGui {
+    /// No GUI path is known.
     NoGuiBinary,
+    /// The executable is not the GUI.
     OtherExecutable,
+    /// File or directory writable by others.
     Writable(PathBuf),
+    /// Loader variables in the environment.
     LdEnv,
+    /// Environment unreadable.
     EnvUnreadable,
     /// `/proc/<pid>/exe` is refused (see [`PROC_INACCESSIBLE`]).
     ProcInaccessible,
@@ -242,6 +274,10 @@ pub enum NotGui {
 
 #[cfg(unix)]
 /// Checks `candidates` (installed `sesa-gui` paths) against the executable of `pid`.
+///
+/// # Errors
+///
+/// If the process is not the installed GUI or cannot be inspected.
 pub fn classify_gui(
     pid: u32,
     own_uid: u32,
@@ -310,6 +346,7 @@ pub(crate) use windows::own_session_id;
 pub use windows::{classify_gui, read_term, stdio_state, tty_name};
 
 /// Default installed GUI location: `sesa-gui` next to the running daemon.
+#[must_use]
 pub fn default_gui_paths(cfg: &ApproverConfig) -> Vec<PathBuf> {
     if let Some(p) = &cfg.gui_path {
         return vec![p.clone()];
@@ -324,26 +361,39 @@ pub fn default_gui_paths(cfg: &ApproverConfig) -> Vec<PathBuf> {
 /// An open CLI approver session.
 #[derive(Debug, Clone)]
 pub struct Session {
+    /// Terminal it is bound to.
     pub term: TermId,
+    /// How presence was proven.
     pub method: PresenceMethod,
+    /// Method name for audit.
     pub label: &'static str,
+    /// Terminal name.
     pub tty: String,
+    /// Process that opened it.
     pub pid: u32,
+    /// Opening time.
     pub opened_at: DateTime<Utc>,
+    /// Hard end of life.
     pub expires_at: DateTime<Utc>,
+    /// Idle timeout in seconds.
     pub idle_secs: i64,
+    /// Last request, for the idle timeout.
     pub last_used: DateTime<Utc>,
 }
 
 impl Session {
+    /// When the session expires without further use.
+    #[must_use]
     pub fn idle_expires_at(&self) -> DateTime<Utc> {
         self.last_used + Duration::seconds(self.idle_secs)
     }
 
+    /// Neither expired nor idle.
     fn live(&self, now: DateTime<Utc>) -> bool {
         now < self.expires_at && now < self.idle_expires_at()
     }
 
+    /// View for IPC.
     fn info(&self) -> ApproverSessionInfo {
         ApproverSessionInfo {
             method: self.method,
@@ -359,15 +409,21 @@ impl Session {
 /// Why a session ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndReason {
+    /// Lifetime over.
     Expired,
+    /// Idle timeout.
     Idle,
+    /// Locked by the user.
     Locked,
+    /// Vault locked.
     Vault,
+    /// Configuration changed.
     Reconfigured,
 }
 
 impl EndReason {
-    fn as_str(self) -> &'static str {
+    /// Reason for ending a session, as written to the audit log.
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Expired => "lifetime over",
             Self::Idle => "idle timeout",
@@ -381,8 +437,16 @@ impl EndReason {
 /// Session table and failure log (pure, clock passed in; unit tested).
 #[derive(Default)]
 pub struct Sessions {
+    /// Open sessions.
     list: Vec<Session>,
+    /// Times of recent failed attempts.
     failures: Vec<DateTime<Utc>>,
+}
+
+impl std::fmt::Debug for Sessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sessions").finish_non_exhaustive()
+    }
 }
 
 impl Sessions {
@@ -413,6 +477,8 @@ impl Sessions {
         Some(s)
     }
 
+    /// The live session of a terminal.
+    #[must_use]
     pub fn get(&self, term: TermId, now: DateTime<Utc>) -> Option<&Session> {
         self.list.iter().find(|s| s.term == term && s.live(now))
     }
@@ -427,15 +493,19 @@ impl Sessions {
         true
     }
 
+    /// Removes a terminal's session.
     pub fn close(&mut self, term: TermId) -> Option<Session> {
         let i = self.list.iter().position(|s| s.term == term)?;
         Some(self.list.remove(i))
     }
 
+    /// Removes all sessions.
     pub fn close_all(&mut self) -> Vec<Session> {
         std::mem::take(&mut self.list)
     }
 
+    /// All live sessions.
+    #[must_use]
     pub fn list(&self, now: DateTime<Utc>) -> Vec<&Session> {
         self.list.iter().filter(|s| s.live(now)).collect()
     }
@@ -452,10 +522,12 @@ impl Sessions {
         }
     }
 
+    /// Records a failed attempt.
     pub fn fail(&mut self, now: DateTime<Utc>) {
         self.failures.push(now);
     }
 
+    /// Forgets failures after a success.
     pub fn clear_failures(&mut self) {
         self.failures.clear();
     }
@@ -464,25 +536,35 @@ impl Sessions {
 /// Daemon state of the approver presence.
 #[derive(Default)]
 pub struct PresenceState {
+    /// Sessions and failures.
     pub(crate) sessions: Mutex<Sessions>,
 }
 
+impl std::fmt::Debug for PresenceState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresenceState").finish_non_exhaustive()
+    }
+}
+
 impl PresenceState {
+    /// Locks despite poisoning.
     fn lock(&self) -> std::sync::MutexGuard<'_, Sessions> {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+        self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 /// Per connection facts of an approver (set when it connects).
 #[derive(Debug, Clone, Copy)]
 pub struct ApproverConn {
+    /// How the connection was classified.
     pub class: Class,
     /// Start time of the peer process (guards against pid reuse).
     pub start_ticks: u64,
 }
 
 /// Requests an approver may send without a session (they open or inspect one).
-pub fn needs_no_session(req: &Request) -> bool {
+#[must_use]
+pub const fn needs_no_session(req: &Request) -> bool {
     matches!(
         req,
         Request::ApproverPresence
@@ -500,6 +582,7 @@ pub fn needs_no_session(req: &Request) -> bool {
     )
 }
 
+/// `presence_required` error.
 fn presence_required(msg: &str) -> Response {
     err(ErrorCode::PresenceRequired, msg)
 }
@@ -543,6 +626,7 @@ impl Inner {
     }
 
     /// Terminal identity of the connection's peer if it still is the process that connected.
+    #[expect(clippy::unused_self, reason = "kept as a method beside the other peer checks")]
     fn peer_term(&self, conn: &Conn, ac: &ApproverConn) -> Option<(TermId, ProcTerm)> {
         let t = read_term(conn.caller.pid)?;
         if t.start_ticks != ac.start_ticks || t.tty_nr == 0 {
@@ -610,12 +694,14 @@ impl Inner {
         }
     }
 
+    /// Audits swept sessions.
     fn audit_ended(&self, ended: Vec<(Session, EndReason)>) {
         for (s, why) in ended {
             self.audit_closed(&s, why);
         }
     }
 
+    /// Audits one ended session.
     fn audit_closed(&self, s: &Session, why: EndReason) {
         let mut ev = self.ev(AuditKind::ApproverSessionClosed);
         ev.detail =
@@ -668,6 +754,7 @@ impl Inner {
         out
     }
 
+    /// Presence state shown to the approver.
     async fn presence_info(&self, conn: &Conn, ac: &ApproverConn) -> ApproverPresenceInfo {
         let cfg = self.cfg();
         let now = self.clock.now();
@@ -728,6 +815,7 @@ impl Inner {
         Ok((term, t))
     }
 
+    /// Audits a refused presence check.
     fn deny(&self, conn: &Conn, why: &str) {
         let mut ev = self.ev(AuditKind::ApproverSessionDenied);
         ev.detail = Some(format!("pid={} {why}", conn.caller.pid));
@@ -812,6 +900,7 @@ impl Inner {
         Response::ApproverPresence { info: self.presence_info(conn, &ac).await }
     }
 
+    /// Verifies presence and opens the session.
     async fn unlock_cli(
         &self,
         conn: &Conn,
@@ -964,6 +1053,7 @@ impl Inner {
 
 #[cfg(unix)]
 /// Helper for tests: a path is a usable GUI candidate.
+#[must_use]
 pub fn is_trusted_binary(p: &Path, own_uid: u32) -> bool {
     std::fs::metadata(p).is_ok_and(|m| !writable_by_others(&m, own_uid))
 }
@@ -1008,6 +1098,10 @@ mod tests {
     // Unix only: `/proc`, ttys, modes and groups.
     #[cfg(unix)]
     #[test]
+    #[expect(
+        clippy::decimal_bitwise_operands,
+        reason = "major and minor numbers read best in decimal"
+    )]
     fn tty_names() {
         // pts/3 = major 136, minor 3
         assert_eq!(tty_name((136 << 8) | 3), "pts/3");
@@ -1066,6 +1160,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::cast_possible_wrap, reason = "small test constant")]
     fn failures_lock_out_then_recover() {
         let mut s = Sessions::default();
         for i in 0..MAX_FAILURES as i64 {
@@ -1081,6 +1176,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::cast_possible_truncation, reason = "small test constant")]
     fn table_is_bounded() {
         let mut s = Sessions::default();
         for i in 0..MAX_SESSIONS as u32 {

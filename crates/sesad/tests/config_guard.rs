@@ -1,5 +1,12 @@
 //! Guarded configuration changes (ADR 0024): weakening changes of `config.toml` are held until
 //! an approver confirms them.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Some tests are Unix only (relay side, shell scripts, file modes).
 #![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
@@ -17,7 +24,7 @@ use sesad::{Daemon, DaemonOptions, TestClock};
 
 const ITEM: &str = "vw://home/alice/personal/demo-login";
 
-/// The base configuration with the given extra `[policy]` keys (BASE_CONFIG has its own
+/// The base configuration with the given extra `[policy]` keys (`BASE_CONFIG` has its own
 /// `[policy]` section, so the keys are appended to it).
 fn cfg_with(policy_extra: &str) -> String {
     BASE_CONFIG.replace(
@@ -34,7 +41,7 @@ fn kinds(h: &H) -> Vec<AuditKind> {
     h.daemon.audit_tail(200).iter().map(|e| e.kind).collect()
 }
 
-fn code(r: &Response) -> Option<ErrorCode> {
+const fn code(r: &Response) -> Option<ErrorCode> {
     match r {
         Response::Error { code, .. } => Some(*code),
         _ => None,
@@ -53,8 +60,8 @@ async fn reveal(agent: &mut Client) -> Response {
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await
 }
@@ -95,7 +102,7 @@ async fn stricter_applies_and_weaker_is_held_then_accepted() {
     // stricter: applies at once
     std::fs::write(&h.config_path, cfg_with("max_grant_secs = 600")).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
-    assert!(rep.held.is_empty());
+    assert_eq!(rep.held, [] as [std::string::String; 0]);
     assert_eq!(h.daemon.config().policy.max_grant_secs, Some(600));
     assert!(snapshot(&h).contains("max_grant_secs = 600"));
 
@@ -265,7 +272,7 @@ async fn instance_url_change_is_held() {
     );
     std::fs::write(&h.config_path, &more).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
-    assert!(rep.held.is_empty());
+    assert_eq!(rep.held, [] as [std::string::String; 0]);
     assert_eq!(rep.added, vec!["bob"]);
     assert!(h.daemon.config_pending().is_none());
 }

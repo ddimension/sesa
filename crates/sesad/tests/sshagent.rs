@@ -1,6 +1,13 @@
 //! ssh-agent (ADR 0012): identities per expose mode, signing with approval, host binding,
 //! locked accounts, read-only behaviour and audit. Throwaway keys are generated at test time.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use std::path::PathBuf;
@@ -193,7 +200,7 @@ async fn decide(
         command_pattern: pattern.map(str::to_owned),
         extend_grant: None,
         item: None,
-        groups: Default::default(),
+        groups: Vec::default(),
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
@@ -224,6 +231,7 @@ async fn sign_with_decision(
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn disabled_by_default_and_read_only_when_enabled() {
     let h = H::unlocked().await;
     assert!(!ssh_socket(&h).exists());
@@ -274,7 +282,10 @@ async fn expose_modes() {
     assert_eq!(ids.len(), 2);
     // granted (default): nothing until a signing grant exists
     let h3 = start("[ssh_agent]\nenabled = true\n", &keys).await;
-    assert!(SshClient::connect(&h3).await.list().await.is_empty());
+    assert_eq!(
+        SshClient::connect(&h3).await.list().await,
+        [] as [(std::vec::Vec<u8>, std::string::String); 0]
+    );
     // status view lists every identity with its flags
     let mut ap = h3.approver().await;
     let Response::SshAgentInfo { enabled, running, expose, identities, .. } =
@@ -290,6 +301,7 @@ async fn expose_modes() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn sign_needs_approval_deny_approve_once_and_remember() {
     let k = TestKey::new(Algorithm::Ed25519);
     let h = start(CFG_LIST, &[("deploy key", &k)]).await;
@@ -304,7 +316,7 @@ async fn sign_needs_approval_deny_approve_once_and_remember() {
     assert_eq!(info.key_name, "deploy key");
     assert_eq!(info.key_type, "ssh-ed25519");
     assert_eq!(info.data_kind, "unknown");
-    assert!(!info.process_chain.is_empty());
+    assert_ne!(info.process_chain, [] as [std::string::String; 0]);
 
     // Approved once: valid signature, the next request asks again.
     let (sig, _) =
@@ -397,6 +409,7 @@ async fn rsa_flags_and_ecdsa_through_the_socket() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn session_bind_host_and_host_bound_grants() {
     let k = TestKey::new(Algorithm::Ed25519);
     let host_a = TestKey::new(Algorithm::Ed25519);
@@ -501,14 +514,14 @@ async fn locked_account_lists_nothing_and_notifies_once() {
     assert_eq!(c.list().await.len(), 1);
     assert_eq!(ap.call(Request::Lock { account: None }).await, Response::Ok);
     // No identities from the locked account; SIGN fails.
-    assert!(c.list().await.is_empty());
+    assert_eq!(c.list().await, [] as [(std::vec::Vec<u8>, std::string::String); 0]);
     assert!(c.sign(&k.blob(), b"x", 0).await.is_none());
     let ev = ap.event_where(|e| matches!(e, Event::UnlockNeeded { .. })).await;
     let Event::UnlockNeeded { account, .. } = ev else { unreachable!() };
     assert_eq!(account, AccountId::new("alice"));
     // One notice per minute: further requests stay quiet.
     for _ in 0..3 {
-        assert!(c.list().await.is_empty());
+        assert_eq!(c.list().await, [] as [(std::vec::Vec<u8>, std::string::String); 0]);
         assert!(c.sign(&k.blob(), b"x", 0).await.is_none());
     }
     ap.call(Request::Subscribe).await;
@@ -630,6 +643,7 @@ fn run(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn real_openssh_tools_list_and_sign() {
     if !(have("ssh-keygen") && have("ssh-add")) {
         eprintln!("skipped: ssh-keygen / ssh-add not installed");
@@ -722,6 +736,7 @@ async fn real_openssh_tools_list_and_sign() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn registered_agent_is_attributed_by_project() {
     let k = TestKey::new(Algorithm::Ed25519);
     let h = start(CFG_LIST, &[("deploy key", &k)]).await;
@@ -770,6 +785,7 @@ async fn registered_agent_is_attributed_by_project() {
 /// "Always confirm" (I1): a remembered grant covers the signature, but the item policy or the
 /// grant flag asks for a fresh confirmation of every signature; denying refuses this one only.
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn sign_honours_always_confirm() {
     use sesa_backend::VaultBackend;
     let k = TestKey::new(Algorithm::Ed25519);
