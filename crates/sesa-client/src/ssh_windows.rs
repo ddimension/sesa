@@ -486,6 +486,24 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(s)
         }
 
+        /// Windows PowerShell 5.1 runs here: wine only ships a stub. Never skipped in CI (`CI`
+        /// is set on the hosted runners), so a broken wrapper cannot hide behind the probe.
+        fn powershell_runs() -> bool {
+            static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let runs = *RUNS.get_or_init(|| {
+                Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", "exit 3"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .is_ok_and(|o| o.status.code() == Some(3))
+            });
+            assert!(runs || std::env::var_os("CI").is_none(), "Windows PowerShell does not run");
+            if !runs {
+                eprintln!("skipped: Windows PowerShell does not run here (wine)");
+            }
+            runs
+        }
+
         fn run(shell: RemoteShell, command: &str, files: bool, stdin: &str) -> (i32, String) {
             let line = bootstrap_line();
             let stdin = format!("{}\n{stdin}", script_line(shell, command, files).unwrap());
@@ -510,6 +528,9 @@ mod tests {
 
         #[test]
         fn delivers_values_and_files_and_passes_the_exit_code() {
+            if !powershell_runs() {
+                return;
+            }
             let stdin =
                 format!("@cfg={}\nSESA_T={}\n.\n", b64("from-the-file"), b64("v\u{e4}lue 1"));
             for (shell, command) in [
@@ -533,6 +554,9 @@ mod tests {
 
         #[test]
         fn runs_long_commands() {
+            if !powershell_runs() {
+                return;
+            }
             let long = "x".repeat(20_000);
             let (code, out) = run(
                 RemoteShell::Powershell,
@@ -555,6 +579,9 @@ mod tests {
 
         #[test]
         fn exit_codes_without_an_explicit_exit() {
+            if !powershell_runs() {
+                return;
+            }
             for (command, want) in
                 [("cmd /c exit 5", 5), ("Get-Item C:\\nope-sesa", 1), ("'ok'", 0)]
             {
@@ -566,6 +593,9 @@ mod tests {
 
         #[test]
         fn refuses_bad_names() {
+            if !powershell_runs() {
+                return;
+            }
             for stdin in [
                 format!("@..\\x={}\n.\n", b64("x")),
                 format!("A B={}\n.\n", b64("x")),
