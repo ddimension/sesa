@@ -303,8 +303,13 @@ jobs:
             echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set; the MSI is not signed for in-app updates"
             exit 0
           fi
-          # --app-version: clients require the signature to name the version (requireSignedVersion)
-          tauri signer sign --app-version "$VERSION" "dist/sesa_${VERSION}_x64.msi"
+          # --app-version: clients require the signature to name the version (requireSignedVersion).
+          # A failed signature must not block the release: without .sig there is no latest.json, so
+          # clients simply see no in-app update (they never accept an unsigned one).
+          if ! tauri signer sign --app-version "$VERSION" "dist/sesa_${VERSION}_x64.msi"; then
+            rm -f "dist/sesa_${VERSION}_x64.msi.sig"
+            echo "::warning::signing the MSI for in-app updates failed (key or password secret); released without .sig and latest.json"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

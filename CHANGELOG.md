@@ -12,6 +12,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `scripts/clean.sh` bounds the build cache itself instead of using `cargo-sweep`, which does not know the directory layout of Cargo 1.101.
 
 ### Fixed
+- Release workflow: a failed updater signature of the MSI no longer blocks the release (it is published without `.sig` and `latest.json`, with a warning).
 - TOTP secrets with 10 digits (`digits=10`) gave a wrong code about one time in three.
 - GUI: **Rekey…** and **Grants** in the host details did nothing except close the dialog.
 - `scripts/gui-smoke.sh` failed with "GUI did not connect": the daemon trusts only a GUI installed next to itself, so the script now installs the programs into one directory first.
