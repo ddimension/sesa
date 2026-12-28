@@ -702,7 +702,10 @@ impl Inner {
     }
 
     /// Signs once the approval is granted.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the approved signature request and who asked; one caller"
+    )]
     async fn ssh_after_approval(
         self: &Arc<Self>,
         id: RequestId,
@@ -763,7 +766,10 @@ impl Inner {
     }
 
     /// Reads the private key, signs, records the use. Caller holds `op_lock`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the signature request, agent and grant of one signing"
+    )]
     async fn ssh_finish(
         &self,
         ident: &Identity,

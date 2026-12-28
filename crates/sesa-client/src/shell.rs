@@ -156,7 +156,10 @@ impl Shell {
 }
 
 /// Quotes one argument by the rules of the Microsoft C runtime, always with quotes.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only Windows builds raw command lines outside the tests")
+)]
 fn quote_argument(s: &str) -> String {
     let mut out = String::from('"');
     let mut slashes = 0;

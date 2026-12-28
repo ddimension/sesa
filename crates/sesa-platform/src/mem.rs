@@ -11,7 +11,7 @@ use std::io;
 ///
 /// # Errors
 /// If the system refuses to lock the pages, for example because of the limit.
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "std has no mlock or VirtualLock")]
 pub fn lock(buf: &[u8]) -> io::Result<()> {
     if buf.is_empty() {
         return Ok(());
@@ -28,7 +28,7 @@ pub fn lock(buf: &[u8]) -> io::Result<()> {
 }
 
 /// Undoes [`lock`] for the same slice.
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "std has no munlock or VirtualUnlock")]
 pub fn unlock(buf: &[u8]) {
     if buf.is_empty() {
         return;

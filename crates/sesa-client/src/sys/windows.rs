@@ -1,7 +1,7 @@
 //! Windows: every command runs in a Job Object with `KILL_ON_JOB_CLOSE`, which replaces
 //! process groups and signals (ADR 0040 point 7). "Signalling" terminates the job (or the
 //! process) with the exit code `128 + signal`.
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no job objects, thread snapshots or handle flags")]
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -247,7 +247,13 @@ pub fn raise_default(sig: i32) {
 
 /// Advisory exclusive lock (`LockFileEx`) on a file; released when dropped.
 #[derive(Debug)]
-pub struct FileLock(#[allow(dead_code)] std::fs::File);
+pub struct FileLock(
+    #[expect(
+        dead_code,
+        reason = "held only so that dropping it closes the file and releases the lock"
+    )]
+    std::fs::File,
+);
 
 /// Tries to take an exclusive lock on `file` without blocking. `Ok(None)` if held elsewhere.
 ///

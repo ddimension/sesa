@@ -249,7 +249,7 @@ pub struct MultiCtx {
 
 /// What a pending request is, with the state needed to decide it.
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)] // pairings are rare and short-lived
+#[expect(clippy::large_enum_variant, reason = "pairings are rare and short-lived")]
 pub enum EntryKind {
     /// Access to a known item.
     Access {
@@ -1172,7 +1172,10 @@ impl Inner {
     }
 
     /// Registers a pairing request (rate limits are checked by the caller).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what one pairing request states, each stored in the pending entry"
+    )]
     pub fn submit_pairing(
         self: &Arc<Self>,
         display_name: String,
@@ -1315,7 +1318,10 @@ impl Inner {
     }
 
     /// Approver decision on a pending request.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of the approver's decision, as `Request::Decide` carries them"
+    )]
     #[expect(clippy::too_many_lines, reason = "one dispatch over all request kinds")]
     pub async fn decide(
         self: &Arc<Self>,
@@ -1697,7 +1703,10 @@ impl Inner {
 
     /// Approves a capture-only command: once (no grant) or remembered as an `exec` grant
     /// with a command pattern. Never grants access to a secret.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request and the approver's decision inputs; one caller"
+    )]
     #[expect(clippy::needless_pass_by_value, reason = "takes over the approver's decision inputs")]
     fn approve_capture_command(
         &self,
@@ -1798,7 +1807,10 @@ impl Inner {
     }
 
     /// Applies an approved access decision: creates or extends the grant.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request and the approver's decision inputs, passed on from `decide`"
+    )]
     #[expect(clippy::too_many_lines, reason = "one approval transaction")]
     #[expect(clippy::needless_pass_by_value, reason = "takes over the approver's decision inputs")]
     fn approve_access(

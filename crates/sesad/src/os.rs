@@ -19,7 +19,7 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
 /// is inherited from the directory, so this is for files below a private directory (the state
 /// and runtime directories).
 pub fn private_options() -> OpenOptions {
-    #[allow(unused_mut)]
+    #[cfg_attr(windows, expect(unused_mut, reason = "only Unix sets a mode"))]
     let mut o = OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);

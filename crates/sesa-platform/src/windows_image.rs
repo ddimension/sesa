@@ -5,7 +5,7 @@
 //! of a process is therefore read as its native path (`\Device\HarddiskVolume3\...`), and the
 //! trusted path is translated with the **global** drive letters (`QueryDosDevice("Global\C:")`).
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no native image path or DOS device API")]
 
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;

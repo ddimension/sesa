@@ -1591,7 +1591,10 @@ impl Inner {
     }
 
     /// Reads the values, records the use, persists, audits and schedules the mirror update.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the resolved item, agent, grant and caller of one serve; all get recorded"
+    )]
     #[expect(clippy::too_many_lines, reason = "read, record and audit belong to one flow")]
     pub(crate) async fn serve(
         &self,

@@ -977,8 +977,8 @@ struct FileArg {
 /// Arguments of `pair_project`.
 #[derive(Deserialize, Default)]
 struct PairArgs {
-    /// Shown to the approver.
-    #[allow(dead_code)]
+    /// Why the project needs credentials; the agent tells the user itself.
+    #[expect(dead_code, reason = "part of the tool's input schema; sesa does not use it")]
     reason: Option<String>,
 }
 
@@ -1911,7 +1911,6 @@ impl State {
 
     /// What an access request names: a grant handle, an item with a mapping, or (item-less)
     /// only the wanted targets.
-    #[allow(clippy::too_many_arguments)]
     fn target(
         &self,
         grant: Option<&str>,

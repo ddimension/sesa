@@ -982,7 +982,10 @@ impl Inner {
                 },
             );
         }
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "the SDK's own folder calls need its repository; the folders come from our sync"
+        )]
         for f in sync["folders"].as_array().into_iter().flatten() {
             let Some(id) = f["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
                 continue;
@@ -2409,7 +2412,10 @@ impl VaultBackend for SdkBackend {
         Ok(v)
     }
 
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "the SDK's `create` uses its own API client and repository; we do the HTTP"
+    )]
     async fn create_folder(&self, name: &str) -> Result<FolderInfo> {
         let sdk = self.inner.sdk()?;
         if name.trim().is_empty() || name.len() > 256 {

@@ -341,7 +341,10 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Result<Option<PathBuf>
         create_private(dir)?;
     }
     let mut backup = None;
-    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
+    #[cfg_attr(
+        windows,
+        expect(unused_mut, unused_variables, reason = "only Unix reads and sets the file mode")
+    )]
     let mut mode = new_mode;
     let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Ok(md) = std::fs::metadata(p) {

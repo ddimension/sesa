@@ -175,7 +175,7 @@ pub enum Listener {
 /// Connects to the Unix socket at `path` without blocking (`SOCK_NONBLOCK`); the kernel answers a
 /// local connect at once, so no timeout is needed. Only `ECONNREFUSED` means "nobody listens".
 #[cfg(unix)]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "std cannot connect a Unix socket without blocking")]
 #[must_use]
 #[allow(
     clippy::cast_possible_wrap,

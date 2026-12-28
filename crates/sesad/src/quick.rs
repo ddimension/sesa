@@ -12,8 +12,6 @@
 //!   unlock the blob is wiped, a daemon restart loses everything (nothing is written to disk
 //!   except the settings in `quick-unlock.json`).
 
-#![allow(unsafe_code)] // mlock/munlock of key buffers
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -192,7 +190,10 @@ pub trait QuickAuth: Send + Sync {
 }
 
 /// Start time (stat field 22) of a process from the text of its `/proc/<pid>/stat`.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "only the polkit path reads it, which Windows does not have")
+)]
 pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
     sesa_ipc::peer::parse_stat(stat).ok().map(|f| f.start_time_ticks)
 }
@@ -200,7 +201,10 @@ pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
 /// The `--process` argument of `pkcheck`: `pid,start-time,uid` (race-free against pid reuse).
 /// `read_stat` returns the content of `/proc/<pid>/stat`. `None` if the start time cannot be
 /// read: the caller refuses then instead of falling back to the bare pid.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "only the polkit path calls it, which Windows does not have")
+)]
 pub(crate) fn polkit_subject(
     peer: PeerRef,
     read_stat: impl Fn(u32) -> Option<String>,
@@ -213,7 +217,10 @@ pub(crate) fn polkit_subject(
 }
 
 /// Maps the outcome of `pkcheck` (exit code and its output) to a result.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "only the polkit path calls it, which Windows does not have")
+)]
 pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFail> {
     const NO_AGENT: &str = "polkit could not ask for your password (no authentication agent for \
         this session); run the command on a desktop terminal, install pkttyagent (polkitd / \
@@ -251,7 +258,13 @@ pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFai
 
 /// Result of a Windows Hello verification (`UserConsentVerificationResult`), by its number so
 /// that the mapping is testable on every platform.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "only Windows Hello calls it; tests cover the mapping on every platform"
+    )
+)]
 pub(crate) fn map_hello_result(code: i32) -> Result<(), AuthFail> {
     match code {
         0 => Ok(()), // Verified
@@ -269,7 +282,10 @@ pub(crate) fn map_hello_result(code: i32) -> Result<(), AuthFail> {
 }
 
 /// First output line without control characters, at most 200 characters (for messages).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "only the polkit path calls it, which Windows does not have")
+)]
 fn first_line(s: &str) -> String {
     s.lines()
         .find(|l| !l.trim().is_empty())
@@ -289,13 +305,19 @@ fn first_line(s: &str) -> String {
 pub struct SystemAuth;
 
 /// Helper program name, overridable by the environment variable `env`.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "only polkit and fprintd run programs, which Windows refuses")
+)]
 fn program(env: &str, default: &str) -> String {
     std::env::var(env).unwrap_or_else(|_| default.to_owned())
 }
 
 /// Whether the program is a file in `PATH`, or exists if given as a path.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "only polkit and fprintd run programs, which Windows refuses")
+)]
 fn in_path(prog: &str) -> bool {
     if prog.contains('/') {
         return Path::new(prog).exists();
@@ -1019,6 +1041,7 @@ mod polkit_tests {
     // Unix only: a shell script stands in for pkcheck.
     #[cfg(unix)]
     /// End to end with `SESA_PKCHECK` pointing at a script that records its arguments.
+    #[expect(unsafe_code, reason = "changing the environment is unsafe")]
     #[tokio::test]
     async fn pkcheck_gets_the_peer_as_subject() {
         use std::os::unix::fs::PermissionsExt;

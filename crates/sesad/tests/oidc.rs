@@ -9,8 +9,13 @@
     clippy::panic,
     reason = "test code: a panic is the failure report"
 )]
-// Some tests are Unix only (relay side, shell scripts, file modes).
-#![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
+#![cfg_attr(
+    windows,
+    expect(
+        unused_imports,
+        reason = "some tests are Unix only (relay side, shell scripts, file modes)"
+    )
+)]
 
 mod common;
 

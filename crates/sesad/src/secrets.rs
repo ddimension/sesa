@@ -437,7 +437,10 @@ impl Inner {
     // ----- create -----
 
     /// Creates an inbox secret for an agent, with an automatic grant if `[inbox] auto_grant` allows.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of one create request; the handler and the credential helper pass them"
+    )]
     #[expect(
         clippy::too_many_lines,
         reason = "one linear flow; splitting would scatter its checks"

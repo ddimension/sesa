@@ -7,7 +7,7 @@
 //! `WM_CLOSE` and `WM_DESTROY` only count when the daemon asked for the close itself; a watch
 //! that ends anyway (a posted `WM_QUIT`) locks the accounts and is started again.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no window, message loop or session notification API")]
 
 use std::io;
 use std::ptr::{null, null_mut};

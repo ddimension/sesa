@@ -13,7 +13,7 @@
 //! parent at process creation, so the CLI approver is weaker here than on Linux (threat model);
 //! `[approver] cli = false`, the default on Windows, leaves the GUI only.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no console, session or handle duplication API")]
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

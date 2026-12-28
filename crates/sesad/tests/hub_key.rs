@@ -1,7 +1,14 @@
 //! The desktop's hub approver key lives in the vault (ADR 0028): created by `HubAttach` only
 //! with an unlocked vault, loaded while unlocked, dropped on lock, imported from the legacy
 //! file, and invisible to every agent-facing path.
-#![cfg_attr(windows, allow(unused_imports, dead_code))]
+#![cfg_attr(
+    windows,
+    expect(
+        unused_imports,
+        dead_code,
+        reason = "Unix-only tests leave imports and helpers unused on Windows"
+    )
+)]
 // Test code: a panic is the failure report.
 #![allow(
     clippy::unwrap_used,

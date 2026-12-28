@@ -3,7 +3,7 @@
 //! working directory from the PEB of processes of the same user. The environment block of other
 //! processes is never read.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no named pipe, Toolhelp or process query API")]
 
 use std::collections::HashMap;
 use std::ffi::OsString;

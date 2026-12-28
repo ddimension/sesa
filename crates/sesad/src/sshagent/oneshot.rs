@@ -1520,7 +1520,6 @@ impl Inner {
 
     /// The sockets of one execution: the one-shot ssh-agent of its vault key and the askpass
     /// socket of its password login. Every path is registered with `guard`.
-    #[allow(clippy::type_complexity)]
     async fn exec_sockets(
         &self,
         dir: &std::path::Path,
@@ -1561,7 +1560,10 @@ impl Inner {
 
     /// Registers the entries of the jump hosts (J1): each with its own sockets, login and
     /// `known_hosts` file, sharing the approved string of the execution `parent`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the execution the hops belong to and its cleanup guard"
+    )]
     async fn install_hops(
         self: &Arc<Self>,
         conn: &Arc<crate::transport::Conn>,
@@ -1639,7 +1641,10 @@ impl Inner {
     /// it through the hops before it (all known) as far as the key exchange (J1). This
     /// registers that run as an execution of its own, approved as
     /// `ssh -J <hops before> <host> # sesa: learn the host key only ...`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes over the state of `ssh_exec` to register the discovery run"
+    )]
     async fn open_discover(
         self: &Arc<Self>,
         conn: &Arc<crate::transport::Conn>,
@@ -2164,7 +2169,10 @@ impl Inner {
     }
 
     /// Audit record of the end of an `ssh_exec` run.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of the client's report, all for one audit record"
+    )]
     #[expect(clippy::too_many_lines, reason = "one audit record built field by field")]
     #[expect(clippy::many_single_char_names, reason = "short names for the parts of one tuple")]
     pub(crate) async fn ssh_exec_done(

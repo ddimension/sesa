@@ -122,7 +122,7 @@ fn leave_console(cli: &Cli) -> Option<std::fs::File> {
         return None;
     }
     // SAFETY: plain call; without a console it only fails.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "std has no FreeConsole")]
     unsafe {
         windows_sys::Win32::System::Console::FreeConsole()
     };

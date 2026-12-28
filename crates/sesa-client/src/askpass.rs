@@ -47,7 +47,10 @@ const WRAPPER_ENV: &[&str] = &["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", ENV_SOCKET]
 /// The parsed call `--sesa-env K=V ... -- PROGRAM ARGS...`: the variables, the program and its
 /// arguments. `None` when `args` (without `argv[0]`) is not such a call. OpenSSH passes a
 /// prompt as exactly one argument, so a prompt can never be taken for this.
-#[allow(clippy::type_complexity)]
+#[expect(
+    clippy::type_complexity,
+    reason = "private parser with one caller; the tuple borrows the parts of `args`"
+)]
 fn parse_wrapper(
     args: &[std::ffi::OsString],
 ) -> Option<(Vec<(String, String)>, &std::ffi::OsString, &[std::ffi::OsString])> {
