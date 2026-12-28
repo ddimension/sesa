@@ -10,13 +10,17 @@ use std::process::{Command, Stdio};
 /// Result of one remote command.
 #[derive(Debug, Clone)]
 pub struct Out {
+    /// Exit code of ssh, 255 if it could not connect.
     pub code: i32,
+    /// Standard output.
     pub stdout: String,
+    /// Standard error, trimmed; empty if passed through.
     pub stderr: String,
 }
 
 impl Out {
-    pub fn ok(&self) -> bool {
+    /// Whether the command exited with code 0.
+    pub const fn ok(&self) -> bool {
         self.code == 0
     }
 }
@@ -32,8 +36,11 @@ pub trait Transport {
     fn upload(&self, path: &str, data: &[u8]) -> Result<(), String>;
 }
 
+/// The system ssh client.
 pub struct RealSsh {
+    /// Host or alias.
     pub host: String,
+    /// `-F` file instead of the default config.
     pub ssh_config: Option<PathBuf>,
     /// No password prompts (headless or --json).
     pub batch: bool,
@@ -60,6 +67,7 @@ pub fn safe_remote_path(p: &str) -> Result<(), String> {
 }
 
 impl RealSsh {
+    /// The `ssh` invocation for the host; `forwards` keeps the configured port forwards.
     fn base(&self, forwards: bool) -> Result<Command, String> {
         let mut c = Command::new(ssh_program()?);
         if let Some(f) = &self.ssh_config {
@@ -86,6 +94,8 @@ impl RealSsh {
         Ok(c)
     }
 
+    /// Runs `cmd` with `stdin` as input and collects its output.
+    #[expect(clippy::unused_self, reason = "method of the transport, called like its siblings")]
     fn run(&self, mut cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Out, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         cmd.stderr(if pass_stderr { Stdio::inherit() } else { Stdio::piped() });

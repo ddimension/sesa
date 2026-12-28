@@ -3,6 +3,7 @@
 //! `config.toml` (comment-preserving), applies them on request and prints the `.gitlab-ci.yml`
 //! snippets. The runner is never restarted; it reloads `config.toml` itself.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, Item, Table, value};
@@ -31,6 +32,7 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// `(volume spec, container path)` pairs every job needs.
     fn volumes(&self) -> Vec<(String, String)> {
         let d = self.jobs_dir.display().to_string();
         vec![
@@ -42,6 +44,7 @@ impl Plan {
         ]
     }
 
+    /// Environment variables every job needs.
     fn environment(&self) -> Vec<(&'static str, String)> {
         let mut e = vec![("SESA_SOCKET", self.agent_socket.display().to_string())];
         if let Some(v) = &self.vault_socket {
@@ -54,6 +57,7 @@ impl Plan {
 /// Result of editing the runner configuration.
 #[derive(Debug, Default)]
 pub struct Edited {
+    /// The new configuration text.
     pub text: String,
     /// One line per change, `runner: what`.
     pub changes: Vec<String>,
@@ -71,6 +75,7 @@ fn split_volume(v: &str) -> Option<(&str, &str, &str)> {
     Some((host, container, p.next().unwrap_or("")))
 }
 
+/// The string array at `key`, created if missing.
 fn str_array<'a>(t: &'a mut Table, key: &str) -> Result<&'a mut Array, String> {
     if t.get(key).is_none() {
         t.insert(key, value(Array::new()));
@@ -246,7 +251,7 @@ pub fn line_diff(old: &str, new: &str) -> String {
             out.push_str("  ...\n");
         }
         last_shown = Some(k);
-        out.push_str(&format!("{tag} {line}\n"));
+        let _ = writeln!(out, "{tag} {line}");
     }
     out
 }
@@ -269,8 +274,9 @@ deploy:
 "#
     );
     if plan.vault_socket.is_some() {
-        s.push_str(&format!(
-            r#"
+        let _ = write!(
+            s,
+            r"
 # Terraform / OpenTofu in the job (the provider needs TCP: an ephemeral loopback bridge)
 terraform:
   id_tokens:
@@ -278,12 +284,13 @@ terraform:
       aud: {audience}
   script:
     - sesa run --oidc-token-env SESA_ID_TOKEN --vault-tcp -- tofu plan
-"#
-        ));
+"
+        );
     }
     if let Some(v) = &plan.vault_socket {
-        s.push_str(&format!(
-            r#"
+        let _ = write!(
+            s,
+            r"
 # Pattern B (GitLab Premium/Ultimate, `secrets:` keyword): the RUNNER on the host reads the value
 # through the jobs Vault API socket before the job container starts. Set these CI/CD variables
 # (project or group settings or `variables:`); the socket path is the HOST path:
@@ -303,9 +310,9 @@ read-secret:
       file: false
   script:
     - ./deploy.sh        # the value is in $DEPLOY_PASSWORD (masked in the job log, visible to the job)
-"#,
+",
             socket = v.display()
-        ));
+        );
     }
     s
 }
@@ -343,6 +350,7 @@ fn gid_of(name: &str) -> Option<u32> {
     })
 }
 
+/// The `sudo` command that applies the plan.
 fn sudo_hint(a: &GitlabRunnerArgs, plan: &Plan) -> String {
     let mut c = format!(
         "sudo sesa integrate gitlab-runner --config {} --jobs-dir {} --jobs-socket-name {} --sesa-bin {}",
@@ -354,15 +362,15 @@ fn sudo_hint(a: &GitlabRunnerArgs, plan: &Plan) -> String {
         plan.bin_host.display()
     );
     if let Some(g) = plan.gid {
-        c.push_str(&format!(" --jobs-group {g}"));
+        let _ = write!(c, " --jobs-group {g}");
     }
     if let Some(v) = &plan.vault_socket
         && let Some(n) = v.file_name()
     {
-        c.push_str(&format!(" --jobs-vault-socket-name {}", n.to_string_lossy()));
+        let _ = write!(c, " --jobs-vault-socket-name {}", n.to_string_lossy());
     }
     if let Some(r) = &a.runner {
-        c.push_str(&format!(" --runner {r}"));
+        let _ = write!(c, " --runner {r}");
     }
     c.push_str(" --yes");
     c
@@ -378,7 +386,7 @@ fn plan(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<Plan> {
     let from_cfg_vault = relay.as_ref().and_then(|r| r.jobs_vault_socket.clone());
     let jobs_dir = match (&a.jobs_dir, &from_cfg_agent) {
         (Some(d), _) => d.clone(),
-        (None, Some(s)) => s.parent().map(Path::to_path_buf).unwrap_or_default(),
+        (None, Some(s)) => s.parent().map_or_default(Path::to_path_buf),
         (None, None) => {
             return Err(CliError::err(
                 "this host does not serve a jobs socket ([relay] jobs_socket is not set)",
@@ -419,6 +427,7 @@ fn plan(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<Plan> {
     })
 }
 
+/// Prints whether the relay side of the setup works.
 async fn relay_report(ctx: &Ctx, plan: &Plan) {
     let s = super::relay::summary(ctx).await;
     println!("relay checks:");
@@ -453,6 +462,7 @@ async fn relay_report(ctx: &Ctx, plan: &Plan) {
     println!("        that cannot be checked from this host");
 }
 
+/// `sesa integrate gitlab-runner`.
 pub async fn run(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<u8> {
     // the jobs sockets and the runner configuration are those of a Linux runner host
     if cfg!(windows) {
@@ -556,6 +566,7 @@ pub async fn run(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Replaces the runner configuration file.
 #[cfg(windows)]
 fn write_config(path: &Path, text: &str) -> std::io::Result<()> {
     sesa_client::fsutil::write_keep_mode(path, text.as_bytes())
@@ -672,7 +683,7 @@ check_interval = 0
         let cfg = "[[runners]]\nname = \"a\"\nexecutor = \"docker\"\nenvironment = [\"SESA_SOCKET=/other.sock\"]\n[runners.docker]\nvolumes = [\"/x:/usr/local/bin/sesa\"]\n";
         let e = edit_runner_config(cfg, &plan(), None).unwrap();
         assert_eq!(e.text, cfg);
-        assert!(e.changes.is_empty());
+        assert_eq!(e.changes.len(), 0);
         assert_eq!(e.skipped.len(), 1, "{:?}", e.skipped);
         // a read-write mount of the right paths is kept but reported
         let rw = "[[runners]]\nname = \"a\"\nexecutor = \"docker\"\n[runners.docker]\nvolumes = [\"/run/sesa-jobs:/run/sesa-jobs\"]\n";
@@ -724,7 +735,7 @@ check_interval = 0
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
         let backups: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
-            .filter_map(|d| d.ok())
+            .filter_map(Result::ok)
             .filter(|d| d.file_name().to_string_lossy().contains("sesa-backup-"))
             .collect();
         assert_eq!(backups.len(), 1);

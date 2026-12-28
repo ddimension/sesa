@@ -13,10 +13,12 @@ use crate::cli::{AccountCmd, AuthArg, ServerCmd, SsoMode};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
 
+/// Asks the daemon to reload its configuration; returns a note.
 async fn reload(ctx: &Ctx) -> String {
     reload_daemon(&ctx.paths.socket).await
 }
 
+/// Prints the result of a config change.
 fn done(ctx: &Ctx, what: &str, note: &str) -> Res<u8> {
     if ctx.json {
         return print_json(&serde_json::json!({"ok": true, "change": what, "daemon": note}));
@@ -26,6 +28,7 @@ fn done(ctx: &Ctx, what: &str, note: &str) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Resolves `--sso` with the detected setting.
 fn sso_bool(mode: SsoMode, detected: Option<bool>, interactive: bool) -> Res<bool> {
     match mode {
         SsoMode::True => Ok(true),
@@ -48,12 +51,18 @@ fn sso_bool(mode: SsoMode, detected: Option<bool>, interactive: bool) -> Res<boo
     }
 }
 
+/// Prints a connection test result to stderr.
 fn report(ctx: &Ctx, p: &Probe) {
     if !ctx.json {
         eprintln!("{}", p.describe());
     }
 }
 
+/// `sesa server`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub async fn server(ctx: &Ctx, cmd: ServerCmd) -> Res<u8> {
     let path = &ctx.paths.config_file;
     match cmd {
@@ -188,6 +197,7 @@ pub async fn server(ctx: &Ctx, cmd: ServerCmd) -> Res<u8> {
     }
 }
 
+/// Turns a host name into a valid server id.
 fn sanitize_id(s: &str) -> String {
     let id: String = s
         .chars()
@@ -202,6 +212,11 @@ fn sanitize_id(s: &str) -> String {
     if id.is_empty() { "account".into() } else { id }
 }
 
+/// `sesa account`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
     let path = &ctx.paths.config_file;
     match cmd {
@@ -249,17 +264,16 @@ pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
                 }
                 None => None,
             };
-            let mut id = match id {
-                Some(i) => i,
-                None => {
-                    let base = sanitize_id(email.split('@').next().unwrap_or(&email));
-                    let taken = |n: &str| cfg.accounts.iter().any(|a| a.id.as_str() == n);
-                    let mut cand = base.clone();
-                    if taken(&cand) {
-                        cand = format!("{base}-{server}");
-                    }
-                    cand
+            let mut id = if let Some(i) = id {
+                i
+            } else {
+                let base = sanitize_id(email.split('@').next().unwrap_or(&email));
+                let taken = |n: &str| cfg.accounts.iter().any(|a| a.id.as_str() == n);
+                let mut cand = base.clone();
+                if taken(&cand) {
+                    cand = format!("{base}-{server}");
                 }
+                cand
             };
             if interactive && id.is_empty() {
                 id = Input::new().with_prompt("Account id").interact_text()?;

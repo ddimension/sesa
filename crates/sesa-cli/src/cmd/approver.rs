@@ -1,6 +1,7 @@
 //! Approver commands that talk to the daemon without interaction (plus `login`).
 
 use crate::cmd::approve::clean;
+use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal};
 
 use dialoguer::{Input, Password, Select};
@@ -22,7 +23,8 @@ use crate::cli::{
 use crate::ctx::{CliError, Ctx, EXIT_LOCKED, EXIT_OK, Res};
 use crate::fmt::{host_label, table, ts, ts_opt};
 
-pub fn why_text(why: ApprovalReason) -> &'static str {
+/// Tells the approver why a request needs a decision.
+pub const fn why_text(why: ApprovalReason) -> &'static str {
     match why {
         ApprovalReason::NoGrant => "no grant for this item yet",
         ApprovalReason::LeaseExpired => "agent lease expired (renewal)",
@@ -41,6 +43,7 @@ pub fn why_text(why: ApprovalReason) -> &'static str {
     }
 }
 
+/// `sesa status` for the approver: accounts, pending requests and presence.
 pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let accounts = c.status().await?;
@@ -97,6 +100,7 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// State shown for an account whose server session has ended.
 pub const SESSION_EXPIRED_LABEL: &str = "session expired \u{2014} sign in again";
 
 /// `locked (quick unlock available: pin)` etc.
@@ -116,6 +120,7 @@ pub fn state_label(a: &sesa_client::proto::AccountStatus) -> String {
     }
 }
 
+/// One line from stdin without the newline.
 fn read_stdin_line() -> Res<String> {
     let mut s = String::new();
     std::io::stdin().lock().read_line(&mut s)?;
@@ -128,6 +133,10 @@ pub async fn do_login(ctx: &Ctx, c: &Client, account: &str, password_stdin: bool
 }
 
 /// Like [`do_login`]; `device` picks "login with device" if the account allows it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear sequence of steps; splitting it would only scatter it"
+)]
 pub async fn do_login_with(
     ctx: &Ctx,
     c: &Client,
@@ -137,7 +146,7 @@ pub async fn do_login_with(
 ) -> Res<u8> {
     let mut stream = c.login_start(account.into()).await?;
     // Listener of a relayed SSO sign-in (hub login); ends with the login.
-    let mut _catcher: Option<tokio::task::JoinHandle<()>> = None;
+    let mut catcher_task: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         let (session, kind) = stream.next().await?;
         match kind {
@@ -224,7 +233,7 @@ pub async fn do_login_with(
                     match sso_relay::Catcher::bind(&url).await {
                         Ok(catcher) => {
                             let c2 = stream.client();
-                            if let Some(old) = _catcher.replace(tokio::spawn(async move {
+                            if let Some(old) = catcher_task.replace(tokio::spawn(async move {
                                 let ok = match catcher.wait(sso_relay::TIMEOUT).await {
                                     Ok(q) => c2
                                         .login_input(session, sso_relay::relay_input(&q))
@@ -320,6 +329,7 @@ fn open_browser(url: &str) {
     }
 }
 
+/// `sesa login`.
 pub async fn login(ctx: &Ctx, a: LoginArgs) -> Res<u8> {
     // The login asks for the master password itself: on a terminal it opens the approver session.
     let c = ctx.approver_raw().await?;
@@ -360,6 +370,7 @@ fn pick_account(
     }
 }
 
+/// `sesa unlock`: quick unlock if available, else the full login.
 pub async fn unlock(ctx: &Ctx, a: UnlockArgs) -> Res<u8> {
     let c = ctx.approver().await?;
     let accounts = c.status().await?;
@@ -424,6 +435,7 @@ pub async fn unlock(ctx: &Ctx, a: UnlockArgs) -> Res<u8> {
     do_login_with(ctx, &c, &account, false, false).await
 }
 
+/// `sesa quick-unlock`: shows, enables or disables quick unlock.
 pub async fn quick_unlock(ctx: &Ctx, cmd: QuickUnlockCmd) -> Res<u8> {
     let c = ctx.approver().await?;
     match cmd {
@@ -499,6 +511,7 @@ pub async fn quick_unlock(ctx: &Ctx, cmd: QuickUnlockCmd) -> Res<u8> {
     }
 }
 
+/// `sesa lock`: locks one account or all.
 pub async fn lock(ctx: &Ctx, account: Option<String>) -> Res<u8> {
     let c = ctx.approver().await?;
     c.lock(account.as_deref().map(Into::into)).await?;
@@ -509,6 +522,7 @@ pub async fn lock(ctx: &Ctx, account: Option<String>) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa reconnect`: connects the live updates of one or all accounts now.
 pub async fn reconnect(ctx: &Ctx, account: Option<String>) -> Res<u8> {
     let c = ctx.approver().await?;
     let named = account.is_some();
@@ -528,11 +542,13 @@ pub async fn reconnect(ctx: &Ctx, account: Option<String>) -> Res<u8> {
     Ok(code)
 }
 
-fn reconnects(o: ReconnectOutcome) -> bool {
+/// Whether the outcome counts as success.
+const fn reconnects(o: ReconnectOutcome) -> bool {
     matches!(o, ReconnectOutcome::Reconnecting | ReconnectOutcome::Connected)
 }
 
-fn outcome_label(o: ReconnectOutcome) -> &'static str {
+/// Text shown for a reconnect outcome.
+const fn outcome_label(o: ReconnectOutcome) -> &'static str {
     match o {
         ReconnectOutcome::Reconnecting => "reconnecting (see `sesa status`)",
         ReconnectOutcome::Connected => "already connected",
@@ -543,6 +559,11 @@ fn outcome_label(o: ReconnectOutcome) -> &'static str {
     }
 }
 
+/// `sesa pending`: lists the requests that wait for a decision.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear sequence of steps; splitting it would only scatter it"
+)]
 pub async fn pending(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let p = c.list_pending().await?;
@@ -576,8 +597,7 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                     "{}pick an item for [{}]{}{}{}{}",
                     not_found
                         .as_deref()
-                        .map(|n| format!("NOT FOUND \"{}\": ", clean(n)))
-                        .unwrap_or_default(),
+                        .map_or_default(|n| format!("NOT FOUND \"{}\": ", clean(n))),
                     targets
                         .iter()
                         .map(|t| match &t.selector {
@@ -586,9 +606,9 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                         })
                         .collect::<Vec<_>>()
                         .join(", "),
-                    hint.as_deref().map(|h| format!(", hint: {}", clean(h))).unwrap_or_default(),
+                    hint.as_deref().map_or_default(|h| format!(", hint: {}", clean(h))),
                     if *mode == AccessMode::Reveal { " REVEAL" } else { "" },
-                    command.as_deref().map(|c| format!(" cmd: {}", clean(c))).unwrap_or_default(),
+                    command.as_deref().map_or_default(|c| format!(" cmd: {}", clean(c))),
                     renders_note(renders)
                 )
             }
@@ -623,8 +643,7 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 renders_note(renders),
                 command
                     .as_deref()
-                    .map(|c| format!(" cmd: {}", crate::cmd::approve::clean(c)))
-                    .unwrap_or_default(),
+                    .map_or_default(|c| format!(" cmd: {}", crate::cmd::approve::clean(c))),
             ),
             PendingKind::Send {
                 item_display,
@@ -676,8 +695,7 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 why_text(*why),
                 command
                     .as_deref()
-                    .map(|c| format!(" cmd: {}", crate::cmd::approve::clean(c)))
-                    .unwrap_or_default(),
+                    .map_or_default(|c| format!(" cmd: {}", crate::cmd::approve::clean(c))),
                 renders_note(renders),
                 if existing_grants.is_empty() {
                     String::new()
@@ -744,6 +762,7 @@ pub fn mapping_names(m: &sesa_core::mapping::Mapping) -> String {
         .join(", ")
 }
 
+/// `sesa decide`: approves or denies one request without prompts.
 pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
     let c = ctx.approver().await?;
     let request_id: RequestId = a.request_id.parse()?;
@@ -769,12 +788,10 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         ));
     }
     // A request through a shared relay (ADR 0018) defaults to a single use.
-    let shared = c
-        .list_pending()
-        .await?
-        .into_iter()
-        .find(|p| p.id == request_id)
-        .is_some_and(|p| p.caller.relay.as_ref().is_some_and(|r| r.is_shared()));
+    let shared =
+        c.list_pending().await?.into_iter().find(|p| p.id == request_id).is_some_and(|p| {
+            p.caller.relay.as_ref().is_some_and(sesa_core::model::RemoteCaller::is_shared)
+        });
     let duration: GrantDuration =
         a.duration.as_deref().unwrap_or(if shared { "once" } else { "1h" }).parse()?;
     let renew_secs = a.renew.as_deref().map(parse_renew).transpose()?;
@@ -860,6 +877,7 @@ pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
     .await
 }
 
+/// Accepts an agent id or a unique display name.
 async fn resolve_agent(c: &Client, who: &str) -> Res<AgentId> {
     if let Ok(id) = who.parse::<AgentId>() {
         return Ok(id);
@@ -873,6 +891,7 @@ async fn resolve_agent(c: &Client, who: &str) -> Res<AgentId> {
     }
 }
 
+/// `sesa grants`: lists grants, optionally of one agent.
 pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
     let c = ctx.approver().await?;
     let mut all = c.list_all_grants().await?;
@@ -950,6 +969,10 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
 }
 
 /// Prompts for every attribute with the current value as default; only differences are sent.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "short names follow the flag and field names in a narrow scope"
+)]
 fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
     let mut ch = GrantChanges::default();
     let cur_exp = if g.once {
@@ -978,7 +1001,7 @@ fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
     let modes = [OutputMode::Masked, OutputMode::ExitCodeOnly, OutputMode::None];
     let i = Select::new()
         .with_prompt("Output the agent may see")
-        .items(modes.map(|m| m.as_str()))
+        .items(modes.map(sesa_core::model::OutputMode::as_str))
         .default(modes.iter().position(|m| *m == g.output_mode).unwrap_or(0))
         .interact()?;
     if modes[i] != g.output_mode {
@@ -993,7 +1016,7 @@ fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
     if p.trim() != cur {
         ch.command_pattern = Some(Some(p.trim().to_owned()).filter(|s| !s.is_empty()));
     }
-    let cur = g.bindings.cwd_prefix.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+    let cur = g.bindings.cwd_prefix.as_ref().map_or_default(|p| p.display().to_string());
     let d: String = Input::new()
         .with_prompt("Working directory prefix (empty = anywhere)")
         .with_initial_text(cur.clone())
@@ -1006,6 +1029,7 @@ fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
     Ok(ch)
 }
 
+/// `sesa grants edit`: from flags, or interactively on a terminal.
 pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
     let c = ctx.approver().await?;
     let id: GrantId = a.grant_id.parse()?;
@@ -1067,6 +1091,7 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Prints the attributes of a grant.
 fn print_grant(g: &Grant) {
     println!("  grant:    {}", g.id);
     println!("  agent:    {}", g.agent_id);
@@ -1183,6 +1208,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa revoke`.
 pub async fn revoke(ctx: &Ctx, grant_id: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     let id: GrantId = grant_id.parse()?;
@@ -1202,6 +1228,7 @@ pub async fn revoke(ctx: &Ctx, grant_id: &str) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa agents`: lists paired agents.
 pub async fn agents(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let list = c.list_agents().await?;
@@ -1231,7 +1258,7 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
             sesa_core::duration::format_secs(a.renew_interval_secs),
             ts(a.lease_expires_at),
             ts(a.created_at),
-            a.project.as_ref().map(|p| clean(&p.display().to_string())).unwrap_or_default(),
+            a.project.as_ref().map_or_default(|p| clean(&p.display().to_string())),
             if a.scope.is_empty() { "-".into() } else { format!("{} entries", a.scope.len()) },
             a.relay.as_ref().map_or_else(|| "-".into(), |r| crate::fmt::relay_trust_label(r.trust)),
             a.remote_trust.map_or_else(|| "-".into(), |t| format!("{t} (override)")),
@@ -1296,15 +1323,15 @@ pub async fn agent_scope(ctx: &Ctx, cmd: crate::cli::ScopeCmd) -> Res<u8> {
         }
         ScopeCmd::Add { entry, this_level_only, .. } => {
             let e = c.scope_resolve(&entry, this_level_only).await?;
-            if !entries.iter().any(|x| x.target == e.entry.target) {
-                entries.push(e.entry);
-            } else {
+            if entries.iter().any(|x| x.target == e.entry.target) {
                 // Same target: update the level option.
                 for x in &mut entries {
                     if x.target == e.entry.target {
                         x.this_level_only = e.entry.this_level_only;
                     }
                 }
+            } else {
+                entries.push(e.entry);
             }
         }
         ScopeCmd::Remove { entry, .. } => {
@@ -1326,7 +1353,8 @@ pub async fn agent_scope(ctx: &Ctx, cmd: crate::cli::ScopeCmd) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
-fn on_off(b: bool) -> &'static str {
+/// `on` or `off`.
+const fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
 
@@ -1360,6 +1388,7 @@ pub async fn agent_set(ctx: &Ctx, a: crate::cli::AgentSetArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa agents remove`: also revokes the agent's grants.
 pub async fn agent_remove(ctx: &Ctx, id: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     let id = resolve_agent(&c, id).await?;
@@ -1371,6 +1400,7 @@ pub async fn agent_remove(ctx: &Ctx, id: &str) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa agents renew-interval`.
 pub async fn agent_renew_interval(ctx: &Ctx, id: &str, duration: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     let id = resolve_agent(&c, id).await?;
@@ -1383,6 +1413,7 @@ pub async fn agent_renew_interval(ctx: &Ctx, id: &str, duration: &str) -> Res<u8
     Ok(EXIT_OK)
 }
 
+/// One audit event as a log line.
 fn audit_line(e: &AuditEvent) -> String {
     let kind = serde_json::to_value(e.kind)
         .ok()
@@ -1390,19 +1421,19 @@ fn audit_line(e: &AuditEvent) -> String {
         .unwrap_or_default();
     let mut s = format!("{}  {kind}", ts(e.timestamp));
     if let Some(a) = e.agent_id {
-        s.push_str(&format!("  agent={a}"));
+        let _ = write!(s, "  agent={a}");
     }
     if let Some(i) = &e.item {
-        s.push_str(&format!("  item={i}"));
+        let _ = write!(s, "  item={i}");
     }
     if let Some(c) = &e.caller {
-        s.push_str(&format!("  caller={c}"));
+        let _ = write!(s, "  caller={c}");
     }
     if let Some(a) = &e.approver {
-        s.push_str(&format!("  approver={a}"));
+        let _ = write!(s, "  approver={a}");
     }
     if let Some(d) = &e.detail {
-        s.push_str(&format!("  {d}"));
+        let _ = write!(s, "  {d}");
     }
     s
 }
@@ -1413,6 +1444,7 @@ pub fn audit_mentions(e: &AuditEvent, needle: &str) -> bool {
     [&e.caller, &e.detail].into_iter().flatten().any(|t| t.to_lowercase().contains(&n))
 }
 
+/// `sesa log`: prints the audit tail and optionally follows it.
 pub async fn log(ctx: &Ctx, n: usize, follow: bool, container: Option<&str>) -> Res<u8> {
     let c = ctx.approver().await?;
     let mut rx = if follow { Some(c.subscribe().await?) } else { None };
@@ -1463,7 +1495,7 @@ pub async fn item_policy(ctx: &Ctx, a: crate::cli::ItemPolicyArgs) -> Res<u8> {
     }
     match a.confirm {
         sesa_core::item_policy::ConfirmMode::Always => {
-            println!("\"{}\" ({account}): every use now needs a fresh confirmation", clean(&name))
+            println!("\"{}\" ({account}): every use now needs a fresh confirmation", clean(&name));
         }
         sesa_core::item_policy::ConfirmMode::Off => {
             println!("\"{}\" ({account}): item policy removed", clean(&name));

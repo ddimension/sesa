@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         if let Some(code) = sesa_client::askpass::env_wrapper(&args[1..]) {
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }
-        let prompt = args.get(1).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        let prompt = args.get(1).map_or_default(|a| a.to_string_lossy().into_owned());
         return ExitCode::from(u8::try_from(sesa_client::askpass::run(&prompt)).unwrap_or(1));
     }
     if let Some(kind) = args.first().and_then(|a| cmd::credhelper::argv0_kind(a)) {

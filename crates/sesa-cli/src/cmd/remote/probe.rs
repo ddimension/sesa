@@ -1,5 +1,6 @@
 //! Remote probe, install and upgrade primitives (scripts for `sh -s`, parsing of their output).
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -9,22 +10,33 @@ use super::transport::{Transport, safe_remote_path};
 /// What the probe learned about the remote host.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Probe {
+    /// Remote user name.
     pub user: String,
+    /// Remote home directory.
     pub home: String,
+    /// `uname -s`.
     pub os: String,
+    /// `uname -m`.
     pub arch: String,
+    /// Remote sesa config directory.
     pub config_dir: String,
     /// Absolute bin dir (variables expanded on the remote host).
     pub bin_dir: String,
+    /// `sesa --version` output, if installed.
     pub sesa_version: Option<String>,
+    /// `sesad --version` output, if installed.
     pub sesad_version: Option<String>,
+    /// SHA-256 of the installed `sesa`, hex.
     pub sesa_sha: Option<String>,
+    /// SHA-256 of the installed `sesad`, hex.
     pub sesad_sha: Option<String>,
     /// `sesa` found in the remote PATH outside the bin dir.
     pub sesa_in_path: Option<String>,
+    /// A config.toml exists.
     pub has_config: bool,
     /// `sshd -T` values when readable by the remote user (best effort).
     pub sshd_streamlocalbindunlink: Option<String>,
+    /// Effective sshd `AllowStreamLocalForwarding`, if readable.
     pub sshd_allowstreamlocalforwarding: Option<String>,
 }
 
@@ -51,8 +63,10 @@ pub fn normalize_bin_dir(s: &str) -> Result<String, String> {
     Ok(s)
 }
 
+/// Shell function printing the SHA-256 of a file, `none` without a tool.
 const SHA_FN: &str = "sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum \"$1\" | cut -d' ' -f1; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 \"$1\" | cut -d' ' -f1; else echo none; fi; }\n";
 
+/// Shell script whose `key=value` output `parse_probe` reads.
 pub fn probe_script(bin_dir: &str) -> String {
     format!(
         r#"{SHA_FN}BIN="{bin_dir}"
@@ -82,6 +96,7 @@ true
     )
 }
 
+/// Parses the probe script output.
 pub fn parse_probe(out: &str) -> Probe {
     let mut p = Probe::default();
     for l in out.lines() {
@@ -111,6 +126,7 @@ pub fn parse_probe(out: &str) -> Probe {
     p
 }
 
+/// Runs the probe on the remote.
 pub fn probe(t: &dyn Transport, bin_dir: &str) -> Result<Probe, String> {
     let o = t.script(&probe_script(bin_dir))?;
     if !o.ok() {
@@ -130,14 +146,20 @@ pub fn probe(t: &dyn Transport, bin_dir: &str) -> Result<Probe, String> {
 /// The static binaries to install.
 #[derive(Debug)]
 pub struct Source {
+    /// Directory of the local static binaries.
     pub dir: PathBuf,
     /// Build version of the binaries (`sesad --version`, else the release folder name).
     pub version: String,
+    /// `(name, content, SHA-256)` of each binary.
     pub files: Vec<(&'static str, Vec<u8>, String)>,
 }
 
+/// Hex SHA-256.
 fn sha_hex(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data).iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    })
 }
 
 /// Candidate directories, first match wins. The Unix system paths are never used on Windows:
@@ -174,6 +196,7 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     v
 }
 
+/// Files a source directory provides for the remote host.
 const PAYLOAD: [&str; 3] = ["sesa", "sesad", "SHA256SUMS"];
 
 /// Why the binaries of `dir` cannot be taken: they end up on the remote hosts of the user, so
@@ -240,8 +263,9 @@ fn run_version(dir: &Path) -> Option<String> {
         .and_then(|s| s.split_whitespace().last().map(str::to_owned))
 }
 
+/// The Linux binaries cannot be run here, so their version is not asked.
 #[cfg(not(unix))]
-fn run_version(_dir: &Path) -> Option<String> {
+const fn run_version(_dir: &Path) -> Option<String> {
     None
 }
 
@@ -265,6 +289,7 @@ fn bundled_version(dir: &Path) -> Option<String> {
 pub fn load_source(explicit: Option<&Path>) -> Result<Source, String> {
     let Some(dir) = find_dir(explicit) else {
         let candidates = source_candidates(explicit);
+        #[expect(clippy::format_collect, reason = "error path over a handful of directories")]
         let refused: String = candidates
             .iter()
             .filter(|d| d.join("sesa").is_file() && d.join("sesad").is_file())

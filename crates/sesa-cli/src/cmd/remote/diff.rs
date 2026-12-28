@@ -1,6 +1,7 @@
 //! Small line diff for showing planned file changes (files here are a few dozen lines).
 
 /// Unified-style diff with 2 lines of context; empty string when nothing differs.
+#[expect(clippy::many_single_char_names, reason = "short-lived local names")]
 pub fn unified(path: &str, old: &str, new: &str) -> String {
     if old == new {
         return String::new();

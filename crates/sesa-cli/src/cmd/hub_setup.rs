@@ -4,6 +4,7 @@
 //! `--dry-run`; a restart asks first because it locks all accounts. sudo is never run: the
 //! `loginctl enable-linger` line is printed for the user.
 
+use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::time::Duration;
 
@@ -18,12 +19,15 @@ use super::print_json;
 use crate::cli::HubSetupArgs;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 
+/// systemd user unit of the daemon.
 const UNIT: &str = "sesad.service";
 
 /// The daemon as the setup finds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DaemonState {
+pub enum DaemonState {
+    /// No daemon is running.
     Down,
+    /// A daemon is running.
     Up {
         /// Runs in `sesad.service`.
         in_unit: bool,
@@ -32,36 +36,47 @@ pub(crate) enum DaemonState {
     },
 }
 
+/// State the setup plan is derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SetupInputs {
+pub struct SetupInputs {
     /// `[hub] desktop = true` is already in the file.
     pub config_desktop: bool,
     /// `None`: no `sesad.service` (or no systemd user instance).
     pub unit: Option<UnitSnapshot>,
+    /// The running daemon.
     pub daemon: DaemonState,
+    /// Whether user lingering is on, `None` if unknown.
     pub linger: Option<bool>,
+    /// Current user name.
     pub user: String,
 }
 
+/// One step of the setup plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Action {
+pub enum Action {
+    /// Enable desktop-hub mode in config.toml.
     SetConfig,
+    /// Enable the unit.
     EnableUnit,
     /// Restart the unit (the running daemon is in it).
     RestartUnit,
     /// Stop a daemon that runs outside the unit (started by hand or by autostart).
     StopDaemon,
+    /// Start the unit.
     StartUnit,
     /// No unit: stop and start the daemon the old way.
     RestartDaemon,
+    /// Start the daemon without a unit.
     StartDaemon,
     /// Printed only.
     InstallUnitHint,
+    /// Tell the user to enable lingering; holds the user name.
     LingerHint(String),
 }
 
 impl Action {
-    pub(crate) fn id(&self) -> &'static str {
+    /// Stable step name for JSON output.
+    pub(crate) const fn id(&self) -> &'static str {
         match self {
             Self::SetConfig => "set_config",
             Self::EnableUnit => "enable_unit",
@@ -75,6 +90,7 @@ impl Action {
         }
     }
 
+    /// Step description for the user.
     pub(crate) fn text(&self) -> String {
         match self {
             Self::SetConfig => "set `[hub] desktop = true` in config.toml".into(),
@@ -96,47 +112,45 @@ impl Action {
     }
 
     /// Ends or restarts a running daemon.
-    pub(crate) fn locks_accounts(&self) -> bool {
+    pub(crate) const fn locks_accounts(&self) -> bool {
         matches!(self, Self::RestartUnit | Self::StopDaemon | Self::RestartDaemon)
     }
 
-    fn is_hint(&self) -> bool {
+    /// Steps that are only printed.
+    const fn is_hint(&self) -> bool {
         matches!(self, Self::InstallUnitHint | Self::LingerHint(_))
     }
 }
 
 /// What has to happen, in order.
-pub(crate) fn plan_setup(i: &SetupInputs) -> Vec<Action> {
+pub fn plan_setup(i: &SetupInputs) -> Vec<Action> {
     let mut v = Vec::new();
     if !i.config_desktop {
         v.push(Action::SetConfig);
     }
     let mode_ok = i.config_desktop && matches!(i.daemon, DaemonState::Up { desktop_hub: true, .. });
-    match &i.unit {
-        Some(u) => {
-            if !u.enabled {
-                v.push(Action::EnableUnit);
+    if let Some(u) = &i.unit {
+        if !u.enabled {
+            v.push(Action::EnableUnit);
+        }
+        match i.daemon {
+            DaemonState::Down => v.push(Action::StartUnit),
+            DaemonState::Up { in_unit: true, .. } => {
+                if !mode_ok {
+                    v.push(Action::RestartUnit);
+                }
             }
-            match i.daemon {
-                DaemonState::Down => v.push(Action::StartUnit),
-                DaemonState::Up { in_unit: true, .. } => {
-                    if !mode_ok {
-                        v.push(Action::RestartUnit);
-                    }
-                }
-                DaemonState::Up { in_unit: false, .. } => {
-                    v.push(Action::StopDaemon);
-                    v.push(Action::StartUnit);
-                }
+            DaemonState::Up { in_unit: false, .. } => {
+                v.push(Action::StopDaemon);
+                v.push(Action::StartUnit);
             }
         }
-        None => {
-            v.push(Action::InstallUnitHint);
-            match i.daemon {
-                DaemonState::Down => v.push(Action::StartDaemon),
-                DaemonState::Up { .. } if !mode_ok => v.push(Action::RestartDaemon),
-                DaemonState::Up { .. } => {}
-            }
+    } else {
+        v.push(Action::InstallUnitHint);
+        match i.daemon {
+            DaemonState::Down => v.push(Action::StartDaemon),
+            DaemonState::Up { .. } if !mode_ok => v.push(Action::RestartDaemon),
+            DaemonState::Up { .. } => {}
         }
     }
     if i.linger == Some(false) {
@@ -145,6 +159,7 @@ pub(crate) fn plan_setup(i: &SetupInputs) -> Vec<Action> {
     v
 }
 
+/// Reads config, daemon, unit and linger state.
 async fn gather(ctx: &Ctx) -> Res<SetupInputs> {
     let cf = ConfigFile::load(&ctx.paths.config_file)?;
     let config_desktop = cf.config()?.hub_desktop();
@@ -175,6 +190,7 @@ async fn daemon_info(ctx: &Ctx) -> Option<sesa_client::proto::SelfCheckInfo> {
     Some(c.self_check().await.unwrap_or_default())
 }
 
+/// Asks yes/no; without a terminal `--yes` is required.
 fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
     if yes {
         return Ok(true);
@@ -185,6 +201,7 @@ fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
     Ok(dialoguer::Confirm::new().with_prompt(prompt).default(false).interact()?)
 }
 
+/// Runs `systemctl --user`.
 fn systemctl(args: &[&str]) -> Res<()> {
     let out = std::process::Command::new("systemctl")
         .arg("--user")
@@ -202,6 +219,7 @@ fn systemctl(args: &[&str]) -> Res<()> {
     )))
 }
 
+/// Waits up to 10 s for the daemon socket.
 async fn wait_reachable(ctx: &Ctx) -> bool {
     for _ in 0..40 {
         if daemon::reachable(&ctx.paths.socket).await {
@@ -212,6 +230,7 @@ async fn wait_reachable(ctx: &Ctx) -> bool {
     false
 }
 
+/// Host name, or a placeholder.
 fn host_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|s| s.trim().to_owned())
@@ -220,6 +239,11 @@ fn host_name() -> String {
         .unwrap_or_else(|| "<this host>".into())
 }
 
+/// `sesa hub setup`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub async fn run(ctx: &Ctx, a: HubSetupArgs) -> Res<u8> {
     let inputs = gather(ctx).await?;
     let plan = plan_setup(&inputs);
@@ -308,7 +332,7 @@ pub async fn run(ctx: &Ctx, a: HubSetupArgs) -> Res<u8> {
     match &socket {
         Some(s) => println!("approver socket: {s}"),
         None if restarted_later => {
-            println!("approver socket: opens after the restart (`sesa daemon restart`)")
+            println!("approver socket: opens after the restart (`sesa daemon restart`)");
         }
         None => println!("approver socket: not open"),
     }
@@ -326,14 +350,15 @@ pub async fn run(ctx: &Ctx, a: HubSetupArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Text list of check results with fixes.
 fn render_checks(checks: &[sesa_client::doctor::Check]) -> String {
     let mut s = String::new();
     for c in checks {
-        s.push_str(&format!("  [{:<4}] {} {}\n", c.status.as_str(), c.id, c.title));
+        let _ = writeln!(s, "  [{:<4}] {} {}", c.status.as_str(), c.id, c.title);
         if let Some(f) = &c.fix
             && c.status != sesa_client::doctor::Status::Ok
         {
-            s.push_str(&format!("         -> {f}\n"));
+            let _ = writeln!(s, "         -> {f}");
         }
     }
     s
@@ -356,11 +381,13 @@ async fn stop_daemon(ctx: &Ctx) -> Res<()> {
     }
 }
 
+/// Starts the daemon detached.
 async fn start_daemon(ctx: &Ctx) -> Res<()> {
     daemon::start(&ctx.paths).await?;
     Ok(())
 }
 
+/// Performs one plan step.
 async fn apply(ctx: &Ctx, x: &Action, held: &mut Option<Vec<String>>) -> Res<()> {
     match x {
         Action::SetConfig => {
@@ -393,6 +420,7 @@ async fn apply(ctx: &Ctx, x: &Action, held: &mut Option<Vec<String>>) -> Res<()>
 mod tests {
     use super::*;
 
+    #[expect(clippy::unnecessary_wraps, reason = "mirrors the optional unit in the inputs")]
     fn unit(enabled: bool) -> Option<UnitSnapshot> {
         Some(UnitSnapshot { enabled, active: true, fragment: None })
     }

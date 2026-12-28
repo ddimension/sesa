@@ -17,7 +17,9 @@ use crate::cli::LinkStdioArgs;
 use crate::ctx::EXIT_OK;
 use crate::ctx::{CliError, Res};
 
+/// Refuses: the link end runs on the remote Linux host only.
 #[cfg(not(unix))]
+#[expect(clippy::unused_async, reason = "same signature as the Unix version")]
 pub async fn run(_a: LinkStdioArgs) -> Res<u8> {
     Err(CliError::err("`sesa link-stdio` runs on the remote Linux host, not on Windows")
         .hint("sesad on this computer starts it there over ssh"))
@@ -35,6 +37,7 @@ pub async fn run(a: LinkStdioArgs) -> Res<u8> {
     std::process::exit(i32::from(code));
 }
 
+/// The link itself; Unix only, because it serves Unix sockets.
 #[cfg(unix)]
 mod imp {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -44,14 +47,17 @@ mod imp {
     use sesa_ipc::mux::{self, Acceptor, Io, Limits, Link, Role};
     use sesa_ipc::transport::{LocalListener, LocalStream};
 
-    use super::*;
+    use super::{CliError, EXIT_OK, Path, Res};
 
+    /// Longest wait for the peer to complete the protocol handshake.
     const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+    /// Shorthand for a generic CLI error.
     fn err(m: impl Into<String>) -> CliError {
         CliError::err(m)
     }
 
+    /// Refuses relative socket paths and paths longer than a Unix socket address takes.
     fn check_path(path: &Path) -> Res<()> {
         if !path.is_absolute() || path.as_os_str().len() > 107 {
             return Err(err(format!(
@@ -62,6 +68,7 @@ mod imp {
         Ok(())
     }
 
+    /// Performs the handshake on stdin/stdout and starts the multiplexer.
     async fn start_link(acceptor: Option<Acceptor>, mine: Role) -> Res<Link> {
         let (mut rd, mut wr) = (tokio::io::stdin(), tokio::io::stdout());
         mux::handshake(&mut rd, &mut wr, mine, Role::Daemon, HANDSHAKE_TIMEOUT)
@@ -102,6 +109,7 @@ mod imp {
         Ok(l)
     }
 
+    /// `--mode listen`: carries every connection of this user on `path` over the link.
     pub(super) async fn listen(path: &Path, mine: Role) -> Res<u8> {
         check_path(path)?;
         let listener = bind(path)?;
@@ -145,6 +153,7 @@ mod imp {
         finished(&why)
     }
 
+    /// `--mode connect`: connects every channel of the desktop to the socket at `path`.
     pub(super) async fn connect(path: &Path) -> Res<u8> {
         check_path(path)?;
         let target = path.to_owned();
@@ -166,6 +175,11 @@ mod imp {
         finished(&why)
     }
 
+    /// Exit code for the way the link ended.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "tail expression of `listen` and `connect`, which return `Res`"
+    )]
     fn finished(why: &mux::MuxError) -> Res<u8> {
         match why {
             mux::MuxError::Closed => Ok(EXIT_OK),

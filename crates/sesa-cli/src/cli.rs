@@ -6,6 +6,7 @@ use clap::{
     ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
 
+/// Exit code table appended to the top-level help.
 const EXIT_CODES: &str = "\
 Exit codes:
   0  success
@@ -19,6 +20,11 @@ Exit codes:
 
 #[derive(Parser, Debug)]
 #[command(name = "sesa", version, about = "Approval-based secret access for agents", after_help = EXIT_CODES)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct Cli {
     /// Daemon socket (default: $SESA_SOCKET, [paths].socket, $XDG_RUNTIME_DIR/sesa/sesad.sock)
     #[cfg_attr(
@@ -69,6 +75,7 @@ impl Cli {
     }
 }
 
+/// The `run`/`ssh` item options in command line order, which clap does not keep across options.
 fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
     let mut v: Vec<(usize, Tok)> = Vec::new();
     for (id, mk) in [
@@ -87,6 +94,11 @@ fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum Command {
     // ---- approver ----
     /// Show accounts with their state and the number of pending requests (`--verbose`: daemon,
@@ -309,13 +321,18 @@ pub enum Command {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HelperArg {
     Docker,
     Git,
 }
 
 impl HelperArg {
-    pub fn into_proto(self) -> sesa_client::proto::HelperKind {
+    /// Protocol value sent to the daemon.
+    pub const fn into_proto(self) -> sesa_client::proto::HelperKind {
         match self {
             Self::Docker => sesa_client::proto::HelperKind::Docker,
             Self::Git => sesa_client::proto::HelperKind::Git,
@@ -324,6 +341,10 @@ impl HelperArg {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum SendsCmd {
     /// List the Sends created through sesa (id, item, recipient, expiry, accesses, state)
     List,
@@ -332,13 +353,18 @@ pub enum SendsCmd {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum DeliverArg {
     Agent,
     Approver,
 }
 
 impl DeliverArg {
-    pub fn into_proto(self) -> sesa_client::proto::SendDeliver {
+    /// Protocol value sent to the daemon.
+    pub const fn into_proto(self) -> sesa_client::proto::SendDeliver {
         match self {
             Self::Agent => sesa_client::proto::SendDeliver::Agent,
             Self::Approver => sesa_client::proto::SendDeliver::Approver,
@@ -348,6 +374,11 @@ impl DeliverArg {
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("source").required(true).args(["candidate_file", "candidate_command", "candidate_stdin"])))]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct VerifyArgs {
     /// Item to compare with (name, UUID, vw:// reference, uri:URL or a remembered secret_id)
     #[arg(long, value_name = "REF", required_unless_present = "grant")]
@@ -387,6 +418,11 @@ pub struct VerifyArgs {
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("what").required(true).args(["field", "attachment"])))]
+#[expect(clippy::struct_excessive_bools, reason = "each bool is its own command line flag")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ShareArgs {
     /// Item to share from (name, UUID, vw:// reference or uri:URL)
     #[arg(long, value_name = "REF")]
@@ -450,6 +486,10 @@ pub struct SendLimitArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum SshAgentCmd {
     /// Show whether the ssh-agent socket is enabled/listening, the socket path and expose mode
     Status,
@@ -464,6 +504,10 @@ pub enum SshAgentCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum SecretCmd {
     /// Create a new secret: sesa generates the value (it is never printed)
     New(Box<SecretNewArgs>),
@@ -472,12 +516,20 @@ pub enum SecretCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct TokenOnly {
     #[command(flatten)]
     pub token: TokenArg,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum GenKind {
     Password,
     Passphrase,
@@ -489,10 +541,13 @@ pub enum GenKind {
 /// `--gen` value: kind with an optional password preset (`password:strong`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenKindArg {
+    /// Kind of value.
     pub kind: GenKind,
+    /// Password preset, only valid for `password`.
     pub preset: Option<String>,
 }
 
+/// Parses `KIND` or `password:PRESET`.
 fn parse_gen_kind(s: &str) -> Result<GenKindArg, String> {
     let (k, p) = match s.split_once(':') {
         Some((k, p)) => (k, Some(p.to_owned())),
@@ -506,6 +561,10 @@ fn parse_gen_kind(s: &str) -> Result<GenKindArg, String> {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ItemTypeArg {
     Login,
     Note,
@@ -513,6 +572,15 @@ pub enum ItemTypeArg {
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("dest").required(true).args(["name", "existing"])))]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct SecretNewArgs {
     /// Name of the NEW item
     #[arg(long)]
@@ -633,6 +701,11 @@ pub struct SecretNewArgs {
 
 /// `sesa hosts` (ADR 0038, X2).
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HostsCmd {
     /// List the hosts ssh_exec knows (name, destination, host keys, remembered key, system)
     List {
@@ -665,6 +738,10 @@ pub enum HostsCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum InboxCmd {
     /// List the inbox entries (no values)
     List,
@@ -691,6 +768,11 @@ pub enum InboxCmd {
 }
 
 #[derive(Args, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each bool is its own command line flag")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct InboxPlaceArgs {
     #[arg(required_unless_present_any = ["all", "filter"], conflicts_with_all = ["all", "filter"])]
     pub secret_id: Option<String>,
@@ -769,12 +851,20 @@ pub struct InboxPlaceArgs {
 
 /// `sesa inbox place --grant`.
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum GrantChoice {
     Keep,
     Revoke,
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct LoginArgs {
     pub account: String,
     /// Read the master password from the first line of stdin instead of prompting (a TOTP code,
@@ -788,6 +878,10 @@ pub struct LoginArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct UnlockArgs {
     /// Account (default: the only locked account)
     pub account: Option<String>,
@@ -797,6 +891,10 @@ pub struct UnlockArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum QuickUnlockCmd {
     /// Enable quick unlock for an unlocked account (PIN is prompted, or read with --pin-stdin)
     Enable {
@@ -859,6 +957,15 @@ impl ContainerBindArgs {
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("decision").required(true).args(["approve", "deny"])))]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct DecideArgs {
     pub request_id: String,
     #[arg(long)]
@@ -924,6 +1031,11 @@ pub struct DecideArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ApproveArgs {
     /// Approve this request without prompts (needed when there is no terminal); without it
     /// `sesa approve` runs the interactive approver
@@ -983,6 +1095,10 @@ pub struct ApproveArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ApproverCmd {
     /// Open the CLI approver session of this terminal after a presence check
     Unlock {
@@ -1000,12 +1116,20 @@ pub enum ApproverCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ItemsCmd {
     /// Set the policy of an item (`sesa_policy` custom field in the vault item)
     Policy(ItemPolicyArgs),
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ItemPolicyArgs {
     /// Item (name, UUID or vw:// reference)
     pub item: String,
@@ -1016,6 +1140,10 @@ pub struct ItemPolicyArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum GrantsCmd {
     /// Edit an active grant; without flags on a terminal every attribute is prompted
     Edit(GrantEditArgs),
@@ -1034,6 +1162,10 @@ pub enum GrantsCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GrantsAdoptArgs {
     /// Account to look at (default: all unlocked accounts)
     #[arg(long)]
@@ -1044,6 +1176,10 @@ pub struct GrantsAdoptArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GrantsPurgeArgs {
     /// Account to clean (default: all unlocked accounts)
     #[arg(long)]
@@ -1051,6 +1187,10 @@ pub struct GrantsPurgeArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GrantsRekeyArgs {
     /// Account whose key is rotated (default: all unlocked accounts)
     #[arg(long)]
@@ -1062,6 +1202,10 @@ pub struct GrantsRekeyArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GrantAddArgs {
     /// Agent (id or name)
     #[arg(long)]
@@ -1104,6 +1248,10 @@ pub struct GrantAddArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GrantDuplicateArgs {
     /// Grant to copy
     pub grant_id: String,
@@ -1146,6 +1294,11 @@ pub struct GrantDuplicateArgs {
 }
 
 #[derive(Args, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each bool is its own command line flag")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GrantEditArgs {
     pub grant_id: String,
     /// New validity counted from now: once, unlimited or <n>[smhd]
@@ -1216,6 +1369,10 @@ impl GrantEditArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum AgentsCmd {
     /// List agents (default)
     List,
@@ -1234,6 +1391,10 @@ pub enum AgentsCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ScopeCmd {
     /// List the scope entries of an agent
     List { agent: String },
@@ -1255,6 +1416,10 @@ pub enum ScopeCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct AgentSetArgs {
     /// Agent id or name
     pub agent: String,
@@ -1294,6 +1459,7 @@ pub fn parse_trust(s: &str) -> Result<sesa_core::model::RelayTrust, String> {
     sesa_core::model::RelayTrust::parse(s).ok_or_else(|| "expected shared or personal".to_owned())
 }
 
+/// Parses `on` / `off` (also `true`/`false`, `yes`/`no`).
 fn parse_on_off(s: &str) -> Result<bool, String> {
     match s {
         "on" | "true" | "yes" => Ok(true),
@@ -1303,6 +1469,10 @@ fn parse_on_off(s: &str) -> Result<bool, String> {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum PickFormat {
     Mapping,
     Run,
@@ -1310,6 +1480,10 @@ pub enum PickFormat {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct PickArgs {
     #[command(flatten)]
     pub token: TokenArg,
@@ -1332,6 +1506,10 @@ pub struct PickArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ProfileCmd {
     /// Save a profile
     Save {
@@ -1353,6 +1531,10 @@ pub enum ProfileCmd {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum SsoMode {
     Auto,
     True,
@@ -1360,6 +1542,10 @@ pub enum SsoMode {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum DaemonCmd {
     /// Show whether sesad runs, its pid and version (and whether it differs from this `sesa`)
     Status,
@@ -1380,6 +1566,10 @@ pub enum DaemonCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ExportArgs {
     /// Write to this file (mode 0600) instead of standard output
     #[cfg_attr(
@@ -1394,6 +1584,11 @@ pub struct ExportArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each bool is its own command line flag")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ImportArgs {
     /// Export file (`-` reads standard input)
     pub file: std::path::PathBuf,
@@ -1416,6 +1611,10 @@ pub struct ImportArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ConfigCmd {
     /// Show a setting (value only; --json adds default, source and help) or, without a key, all
     /// settings with their value and source
@@ -1451,6 +1650,10 @@ pub enum ConfigCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct LinkStdioArgs {
     /// The Unix socket: created here (`listen`) or connected to (`connect`)
     pub path: std::path::PathBuf,
@@ -1460,12 +1663,20 @@ pub struct LinkStdioArgs {
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum LinkMode {
     Listen,
     Connect,
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum RemoteCmd {
     /// Set up a remote host: probe it, install the static sesa/sesad, configure the relay, add the
     /// ssh forward to the managed ssh config and pair the relay (approve it on this desktop)
@@ -1486,6 +1697,7 @@ pub enum RemoteCmd {
 
 /// Options shared by the remote commands that change something.
 #[derive(Args, Debug, Clone)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
 pub struct RemoteCommon {
     /// ssh client configuration to use and to extend (default: ~/.ssh/config)
     #[arg(long, value_name = "PATH")]
@@ -1504,6 +1716,10 @@ pub struct RemoteCommon {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct RemoteAddArgs {
     /// ssh host: alias from the ssh config or host name (the same as for `ssh <host>`)
     pub host: String,
@@ -1531,6 +1747,10 @@ pub struct RemoteAddArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct RemoteRemoveArgs {
     /// Name of the remote
     pub name: String,
@@ -1545,6 +1765,10 @@ pub struct RemoteRemoveArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct RemoteUpgradeArgs {
     /// Name of the remote
     pub name: Option<String>,
@@ -1556,6 +1780,11 @@ pub struct RemoteUpgradeArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HubCmd {
     /// Show the tunnels of all gateways: state, last connect, back-off, error, pairing, trust
     Status,
@@ -1597,6 +1826,10 @@ pub enum HubCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct HubSetupArgs {
     /// Set up this computer as a desktop hub (a normal desktop with remote approvers)
     #[arg(long, required = true)]
@@ -1610,6 +1843,15 @@ pub struct HubSetupArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct HubAttachArgs {
     /// Short name of the hub (letters, digits, `-`, `_`)
     pub name: String,
@@ -1651,6 +1893,10 @@ pub struct HubAttachArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HubApproverCmd {
     /// Enroll a remote approver: writes the entry (a guarded change: confirm it with
     /// `sesa config accept` on this terminal)
@@ -1671,6 +1917,11 @@ pub enum HubApproverCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HubGatewayCmd {
     /// Add a gateway: shows its host key fingerprint for confirmation, stores the host key,
     /// writes the configuration entry (a guarded change: confirm it with `sesa config accept`)
@@ -1690,6 +1941,11 @@ pub enum HubGatewayCmd {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct HubGatewayAdd {
     /// Short name (letters, digits, `-`, `_`)
     pub name: String,
@@ -1711,12 +1967,20 @@ pub struct HubGatewayAdd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HubTunnelCmd {
     /// End the ssh process of a gateway so that the tunnel reconnects at once
     Restart { name: String },
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum RelayCmd {
     /// Pair this host's relay with the daemon behind the SSH-forwarded socket (waits for the
     /// approval on the laptop; writes <config dir>/relay.key)
@@ -1737,6 +2001,10 @@ pub enum RelayCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum ServerCmd {
     /// Add a server (interactive wizard if arguments are missing)
     Add {
@@ -1768,12 +2036,20 @@ pub enum ServerCmd {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum AuthArg {
     Sso,
     Password,
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum AccountCmd {
     /// Add an account (interactive wizard if arguments are missing)
     Add {
@@ -1798,6 +2074,11 @@ pub enum AccountCmd {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct McpArgs {
     #[command(flatten)]
     pub token: TokenArg,
@@ -1807,6 +2088,11 @@ pub struct McpArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct TokenArg {
     /// Agent name: use the key <config dir>/sesa/agents/NAME.key (default: $SESA_AGENT); `sesa mcp` also accepts `auto` (pair per project)
     #[arg(long, value_name = "NAME")]
@@ -1828,6 +2114,7 @@ pub struct TokenArg {
 }
 
 impl TokenArg {
+    /// The credential sources named on the command line.
     pub fn sources(&self) -> sesa_client::CredSources {
         sesa_client::CredSources {
             agent: self.agent.clone(),
@@ -1841,6 +2128,10 @@ impl TokenArg {
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("out").args(["token_file", "print_token"])))]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct PairArgs {
     /// Display name of this agent (also the key file name: agents/NAME.key)
     #[arg(long)]
@@ -1881,8 +2172,11 @@ pub struct PairArgs {
 /// One `--item` / `--map` / `--grant` occurrence in command line order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
+    /// `--item REF`.
     Item(String),
+    /// `--map MAPPING`.
     Map(String),
+    /// `--grant ID`.
     Grant(String),
     /// `--secret ID`: like `--item secret:ID`.
     Secret(String),
@@ -1891,6 +2185,11 @@ pub enum Tok {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct AccessArgs {
     /// Item reference (name, UUID or vw:// URI); omit it (with --map DB_USER,DB_PASS) to let
     /// the approver pick the item. `sesa run` accepts several --item, each followed by its
@@ -1930,6 +2229,15 @@ pub struct AccessArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct RunArgs {
     #[command(flatten)]
     pub access: AccessArgs,
@@ -1998,6 +2306,11 @@ pub struct RunArgs {
 
 /// `sesa ssh [options] <host> -- <command>` (ADR 0038).
 #[derive(Args, Debug)]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
 pub struct SshArgs {
     /// Secrets for the REMOTE command: --item/--map/--grant/--secret/--profile as for `sesa run`
     /// (optional: without them only the command is approved)
@@ -2069,6 +2382,10 @@ pub struct SshArgs {
 
 /// `sesa scp [options] SRC DST` (ADR 0038, X4): exactly one side is `host:path`.
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ScpArgs {
     /// Remote user (default: from the ssh config)
     #[arg(long, short = 'l', value_name = "USER")]
@@ -2106,6 +2423,10 @@ pub struct ScpArgs {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum GetFormat {
     Env,
     Dotenv,
@@ -2113,6 +2434,10 @@ pub enum GetFormat {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GetArgs {
     #[command(flatten)]
     pub access: AccessArgs,
@@ -2124,6 +2449,11 @@ pub struct GetArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum DockerCmd {
     /// Register sesa as credential helper in docker's config.json (per registry or for all)
     Setup(DockerSetupArgs),
@@ -2139,6 +2469,15 @@ pub enum DockerCmd {
 
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("target").required(true).multiple(false).args(["registry", "all"])))]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct DockerSetupArgs {
     /// Registry host to use sesa for (`credHelpers`); repeatable (Docker Hub: docker.io)
     #[arg(long, value_name = "HOST")]
@@ -2167,6 +2506,11 @@ pub struct DockerSetupArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct DockerImportArgs {
     /// List what would be imported, do not contact the daemon or change the file
     #[arg(long)]
@@ -2177,6 +2521,11 @@ pub struct DockerImportArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum VaultCmd {
     /// Print a short-lived token of the Vault API (for piping; it is not shown on a terminal
     /// without a warning). Prefer `sesa run --vault -- CMD`
@@ -2192,6 +2541,10 @@ pub enum VaultCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum OidcCmd {
     /// List the configured issuers (`[[oidc.issuer]]`), their audiences and workload agents
     Issuers,
@@ -2211,6 +2564,11 @@ pub enum OidcCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum HookCmd {
     /// Claude Code PreToolUse hook: reads the hook JSON on stdin and denies `ssh`, `scp`, `sftp`,
     /// `sshpass` and rsync over ssh in the Bash tool (no daemon, no network). Install it with
@@ -2220,6 +2578,11 @@ pub enum HookCmd {
 }
 
 #[derive(Subcommand, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum IntegrateCmd {
     /// Claude Code: the PreToolUse hook that denies ssh/scp/sftp/rsync in the Bash tool
     /// (`.claude/settings.json`) and the managed sesa snippet in CLAUDE.md. Without `--hook` and
@@ -2249,6 +2612,10 @@ pub enum IntegrateCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct DevcontainerArgs {
     /// Project directory (used to point at an existing devcontainer.json)
     #[arg(long, value_name = "DIR", default_value = ".")]
@@ -2266,6 +2633,10 @@ pub struct DevcontainerArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ComposeArgs {
     /// Service name in the snippet (default `app`)
     #[arg(long, value_name = "NAME")]
@@ -2282,6 +2653,11 @@ pub struct ComposeArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(clippy::doc_markdown, reason = "doc comments on clap items are the --help text")]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GitlabRunnerArgs {
     /// Runner configuration
     #[arg(long, value_name = "FILE", default_value = "/etc/gitlab-runner/config.toml")]
@@ -2319,6 +2695,15 @@ pub struct GitlabRunnerArgs {
 }
 
 #[derive(Args, Debug)]
+#[expect(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    reason = "doc comments on clap items are the --help text; each bool is its own command line flag"
+)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct ClaudeCodeArgs {
     /// Project directory (default: the current directory): `<DIR>/.claude/settings.json` and
     /// `<DIR>/CLAUDE.md`
@@ -2342,6 +2727,10 @@ pub struct ClaudeCodeArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct AgentsMdArgs {
     /// Project directory (default: the current directory)
     #[arg(long, value_name = "DIR")]
@@ -2355,6 +2744,10 @@ pub struct AgentsMdArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct TerraformArgs {
     /// Terraform directory
     #[arg(long, value_name = "DIR", default_value = ".")]
@@ -2368,6 +2761,10 @@ pub struct TerraformArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub enum GitCmd {
     /// Set `credential.helper sesa` (or `credential.https://HOST.helper`) through `git config`
     Setup(GitSetupArgs),
@@ -2376,6 +2773,10 @@ pub enum GitCmd {
 }
 
 #[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
 pub struct GitSetupArgs {
     /// Only for this host (`credential.https://HOST.helper`); repeatable
     #[arg(long, value_name = "HOST")]

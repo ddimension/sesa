@@ -1,5 +1,7 @@
 //! `sesa hosts list|show|forget|rekey|probe` (approver; ADR 0038, package X2).
 
+use std::fmt::Write as _;
+
 use dialoguer::Confirm;
 use sesa_client::proto::{HostInfo, HostKeyInfo};
 
@@ -8,6 +10,7 @@ use crate::cli::HostsCmd;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{table, ts};
 
+/// `sesa hosts`.
 pub async fn run(ctx: &Ctx, c: HostsCmd) -> Res<u8> {
     match c {
         HostsCmd::List { query } => list(ctx, query).await,
@@ -18,6 +21,7 @@ pub async fn run(ctx: &Ctx, c: HostsCmd) -> Res<u8> {
     }
 }
 
+/// Replaces control characters in host data before printing.
 fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
@@ -53,6 +57,7 @@ pub fn system_label(h: &HostInfo) -> String {
         .map_or_else(|| "-".to_owned(), |s| clean(&s))
 }
 
+/// Host keys, one per line, aligned with the other values.
 fn keys_text(keys: &[HostKeyInfo]) -> String {
     keys.iter()
         .map(|k| format!("{} {}", k.key_type, k.fingerprint))
@@ -60,6 +65,7 @@ fn keys_text(keys: &[HostKeyInfo]) -> String {
         .join("\n              ")
 }
 
+/// `sesa hosts list`.
 async fn list(ctx: &Ctx, query: Option<String>) -> Res<u8> {
     let c = ctx.approver().await?;
     let hosts = c.hosts_list(query).await?;
@@ -97,38 +103,39 @@ async fn list(ctx: &Ctx, query: Option<String>) -> Res<u8> {
 /// The text of `sesa hosts show`.
 pub fn render(h: &HostInfo) -> String {
     let mut o = String::new();
-    o.push_str(&format!("Host:         {}\n", clean(&h.name)));
-    o.push_str(&format!("Destination:  {}:{}\n", clean(&h.hostname), h.port));
-    o.push_str(&format!("User:         {}\n", h.user.as_deref().map_or_else(|| "-".into(), clean)));
-    o.push_str(&format!("Host keys:    {}\n", keys_text(&h.host_keys)));
-    o.push_str(&format!("Key:          {}", key_label(h)));
+    let _ = writeln!(o, "Host:         {}", clean(&h.name));
+    let _ = writeln!(o, "Destination:  {}:{}", clean(&h.hostname), h.port);
+    let _ = writeln!(o, "User:         {}", h.user.as_deref().map_or_else(|| "-".into(), clean));
+    let _ = writeln!(o, "Host keys:    {}", keys_text(&h.host_keys));
+    let _ = write!(o, "Key:          {}", key_label(h));
     if let Some(fp) = &h.key_fingerprint {
-        o.push_str(&format!(" ({fp})"));
+        let _ = write!(o, " ({fp})");
     }
     o.push('\n');
     if let Some(r) = &h.key_ref {
-        o.push_str(&format!("Key item:     {}\n", clean(r)));
+        let _ = writeln!(o, "Key item:     {}", clean(r));
     }
     if let Some(p) = &h.password_item {
-        o.push_str(&format!("Password:     login item {}", clean(p)));
+        let _ = write!(o, "Password:     login item {}", clean(p));
         if let Some(r) = &h.password_ref {
-            o.push_str(&format!(" ({})", clean(r)));
+            let _ = write!(o, " ({})", clean(r));
         }
         o.push('\n');
     }
     for (label, s) in [("First seen", &h.first_seen), ("Last seen", &h.last_seen)] {
         if let Some(s) = s {
-            o.push_str(&format!(
-                "{:<13} {} by {} on {}\n",
+            let _ = writeln!(
+                o,
+                "{:<13} {} by {} on {}",
                 format!("{label}:"),
                 ts(s.at),
                 clean(&s.agent),
                 clean(&s.machine)
-            ));
+            );
         }
     }
     if let Some(t) = h.forward_agent_used {
-        o.push_str(&format!("Agent fwd:    forwarded on the last run at {}\n", ts(t)));
+        let _ = writeln!(o, "Agent fwd:    forwarded on the last run at {}", ts(t));
     }
     if let Some(f) = &h.facts {
         for (label, v) in [
@@ -139,25 +146,26 @@ pub fn render(h: &HostInfo) -> String {
             ("Remote name", &f.hostname),
         ] {
             if let Some(v) = v {
-                o.push_str(&format!("{:<13} {}\n", format!("{label}:"), clean(v)));
+                let _ = writeln!(o, "{:<13} {}", format!("{label}:"), clean(v));
             }
         }
         if let Some(s) = f.shell {
-            o.push_str(&format!("Shell:        {}\n", s.as_str()));
+            let _ = writeln!(o, "Shell:        {}", s.as_str());
         }
         if let Some(t) = f.collected_at {
-            o.push_str(&format!("Facts from:   {}\n", ts(t)));
+            let _ = writeln!(o, "Facts from:   {}", ts(t));
         }
     }
     if let Some(e) = &h.facts_error {
-        o.push_str(&format!("Facts error:  {}\n", clean(e)));
+        let _ = writeln!(o, "Facts error:  {}", clean(e));
     }
     if let (Some(a), Some(i)) = (&h.account, &h.item_id) {
-        o.push_str(&format!("Inventory:    account {}, item {i}\n", clean(a)));
+        let _ = writeln!(o, "Inventory:    account {}, item {i}", clean(a));
     }
     o
 }
 
+/// `sesa hosts show`.
 async fn show(ctx: &Ctx, host: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     let h = find(&c.hosts_list(None).await?, host)?;
@@ -194,6 +202,7 @@ fn find(all: &[HostInfo], arg: &str) -> Res<HostInfo> {
     }
 }
 
+/// `sesa hosts forget`.
 async fn forget(ctx: &Ctx, host: &str, yes: bool) -> Res<u8> {
     let c = ctx.approver().await?;
     let h = find(&c.hosts_list(None).await?, host)?;
@@ -223,6 +232,7 @@ fn destination_arg(h: &HostInfo) -> String {
     format!("{}:{}", h.hostname, h.port)
 }
 
+/// `sesa hosts rekey`: replaces the pinned host keys after confirmation.
 async fn rekey(ctx: &Ctx, host: &str, yes: bool) -> Res<u8> {
     let c = ctx.approver().await?;
     let h = find(&c.hosts_list(None).await?, host)?;
@@ -264,6 +274,7 @@ async fn rekey(ctx: &Ctx, host: &str, yes: bool) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa hosts probe`.
 async fn probe(ctx: &Ctx, host: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     let h = find(&c.hosts_list(None).await?, host)?;

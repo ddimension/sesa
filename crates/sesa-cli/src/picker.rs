@@ -18,6 +18,7 @@ pub fn selectors_of(item: &ItemSummary) -> Vec<FieldSelector> {
         .collect()
 }
 
+/// Short label of a vault scope.
 pub fn scope_label(s: &VaultScope) -> String {
     match s {
         VaultScope::Personal => "personal".into(),
@@ -35,6 +36,7 @@ pub fn auto_mapping(item: &ItemSummary, prefix: Option<&str>) -> Res<Mapping> {
 
 /// Short type label of an item kind (`login`, `card`, ...).
 /// `1.2 KiB` style size.
+#[expect(clippy::cast_precision_loss, reason = "display only, one decimal")]
 pub fn human_size(n: u64) -> String {
     const U: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut v = n as f64;
@@ -46,8 +48,9 @@ pub fn human_size(n: u64) -> String {
     if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
 }
 
-pub fn kind_label(k: sesa_client::ItemKind) -> &'static str {
-    use sesa_client::ItemKind::*;
+/// Type label of an item kind (`login`, `card`, ...).
+pub const fn kind_label(k: sesa_client::ItemKind) -> &'static str {
+    use sesa_client::ItemKind::{Card, Identity, Login, Other, SecureNote, SshKey};
     match k {
         Login => "login",
         SecureNote => "note",
@@ -128,6 +131,7 @@ pub fn item_reference(li: &ListedItem, instance: Option<&sesa_core::ids::Instanc
     }
 }
 
+/// Fuzzy selection of an item; returns its index.
 pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
     if items.is_empty() {
         return Err(CliError::err("no items (is an account unlocked? `sesa status`)"));
@@ -166,7 +170,7 @@ pub fn choose_fields(item: &ItemSummary, preselect: &[FieldSelector]) -> Res<Vec
             format!(
                 "{}{}  ({}){}",
                 f.label,
-                f.size.map(|n| format!(" [{}]", human_size(n))).unwrap_or_default(),
+                f.size.map_or_default(|n| format!(" [{}]", human_size(n))),
                 f.selector,
                 if f.secret { "  [secret]" } else { "" }
             )

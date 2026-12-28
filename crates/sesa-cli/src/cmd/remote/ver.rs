@@ -2,9 +2,12 @@
 
 use std::cmp::Ordering;
 
+/// A parsed `X.Y.Z+build` version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
+    /// Numeric components.
     nums: Vec<u64>,
+    /// Build metadata after `+`.
     build: Option<String>,
 }
 
@@ -12,6 +15,7 @@ pub struct Version {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Relation {
+    /// Equal version and build.
     Same,
     /// The remote is older: upgrade.
     Older,
@@ -23,7 +27,7 @@ pub enum Relation {
 
 impl Relation {
     /// True when copying our binaries makes sense.
-    pub fn needs_upgrade(self) -> bool {
+    pub const fn needs_upgrade(self) -> bool {
         matches!(self, Self::Older | Self::Differs)
     }
 }
@@ -41,6 +45,7 @@ impl Version {
         Some(Self { nums, build })
     }
 
+    /// How this version relates to the one that could be installed.
     pub fn compare_to(&self, installable: &Self) -> Relation {
         match self.nums.cmp(&installable.nums) {
             Ordering::Less => Relation::Older,

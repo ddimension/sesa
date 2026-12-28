@@ -11,6 +11,11 @@ use super::print_json;
 use crate::cli::VerifyArgs;
 use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_NO_MATCH, EXIT_OK, EXIT_PENDING, Res};
 
+/// `sesa verify`: compares a candidate with a secret without revealing it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
     let extract = Extract::parse(&a.extract).map_err(CliError::err)?;
     let field = a.field.trim().to_owned();
@@ -118,6 +123,7 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
     }
 }
 
+/// Prints that the request waits for approval.
 fn pending(ctx: &Ctx, request_id: sesa_core::ids::RequestId) -> Res<u8> {
     if ctx.json {
         print_json(&serde_json::json!({"status": "pending", "request_id": request_id}))?;
@@ -128,6 +134,7 @@ fn pending(ctx: &Ctx, request_id: sesa_core::ids::RequestId) -> Res<u8> {
     Ok(EXIT_PENDING)
 }
 
+/// Exit-3 error for a denial.
 fn denied(reason: &str) -> CliError {
     CliError::new(EXIT_DENIED, format!("denied: {reason}"))
 }

@@ -5,6 +5,7 @@ use crate::cli::ProfileCmd;
 use crate::ctx::{Ctx, EXIT_OK, Res};
 use crate::profile::{self, Profile};
 
+/// `sesa profile`.
 pub fn run(ctx: &Ctx, cmd: ProfileCmd) -> Res<u8> {
     let dir = ctx.config_dir();
     match cmd {

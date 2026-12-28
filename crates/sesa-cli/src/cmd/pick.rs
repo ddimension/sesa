@@ -17,6 +17,7 @@ use crate::fmt::{sh_quote, table};
 use crate::picker::kind_label;
 use crate::profile::{self, Profile};
 
+/// The `sesa run` command line for an item and mapping.
 pub fn run_command(item: &str, map: &str) -> String {
     format!(
         "sesa run --item {} --map {} --reason 'TODO: why' -- <command>",
@@ -25,6 +26,7 @@ pub fn run_command(item: &str, map: &str) -> String {
     )
 }
 
+/// Error text for item browsing outside the GUI.
 const GUI_ONLY: &str = "item browsing is only available in the sesa GUI; agents use `sesa items` with their identity (--agent, --key-file, .sesa/agent.toml)";
 /// Pages fetched at most (the daemon's default page size applies).
 const MAX_PAGES: usize = 40;
@@ -64,6 +66,7 @@ fn account_of(item_ref: &str) -> Option<&str> {
     item_ref.strip_prefix("vw://")?.split('/').nth(1)
 }
 
+/// `sesa items`.
 pub async fn items(
     ctx: &Ctx,
     token: &TokenArg,
@@ -93,6 +96,7 @@ pub async fn items(
     Ok(EXIT_OK)
 }
 
+/// Selectable fields of a hit, without `all` and agent-owned fields.
 fn selectors_of(h: &SearchHit) -> Vec<FieldSelector> {
     h.fields
         .iter()
@@ -101,6 +105,7 @@ fn selectors_of(h: &SearchHit) -> Vec<FieldSelector> {
         .collect()
 }
 
+/// Unique hit matching an item reference, id or name.
 fn find_hit<'a>(hits: &'a [SearchHit], reference: &str) -> Res<&'a SearchHit> {
     let found: Vec<&SearchHit> = hits
         .iter()
@@ -117,6 +122,7 @@ fn find_hit<'a>(hits: &'a [SearchHit], reference: &str) -> Res<&'a SearchHit> {
     }
 }
 
+/// Fuzzy selection of one hit.
 fn choose_hit(hits: &[SearchHit]) -> Res<&SearchHit> {
     if hits.is_empty() {
         return Err(CliError::err("no items inside the search scope"));
@@ -131,6 +137,7 @@ fn choose_hit(hits: &[SearchHit]) -> Res<&SearchHit> {
     Ok(&hits[i])
 }
 
+/// Asks for the fields and their target names.
 fn choose_mapping(h: &SearchHit, prefix: &str) -> Res<Mapping> {
     let sels = selectors_of(h);
     if sels.is_empty() {
@@ -152,7 +159,7 @@ fn choose_mapping(h: &SearchHit, prefix: &str) -> Res<Mapping> {
     let mut entries: Vec<MappingEntry> = Vec::new();
     for i in chosen {
         let sel = sels[i].clone();
-        let initial = auto_target(prefix, &sel).map(|t| t.to_string()).unwrap_or_default();
+        let initial = auto_target(prefix, &sel).map_or_default(|t| t.to_string());
         loop {
             let name: String = Input::new()
                 .with_prompt(format!("Target for {sel}"))
@@ -170,6 +177,7 @@ fn choose_mapping(h: &SearchHit, prefix: &str) -> Res<Mapping> {
     Mapping::new(entries).map_err(|e| CliError::err(e.to_string()))
 }
 
+/// `sesa pick`.
 pub async fn run(ctx: &Ctx, a: PickArgs) -> Res<u8> {
     let c = agent_client(ctx, &a.token).await?;
     let mut hits = search_all(&c, None).await?;

@@ -6,32 +6,45 @@ use std::path::PathBuf;
 use sesa_client::proto::{ClientKind, ErrorCode};
 use sesa_client::{Client, Resolved};
 
+/// Success.
 pub const EXIT_OK: u8 = 0;
+/// General error.
 pub const EXIT_ERROR: u8 = 1;
 /// 2 is reserved by clap for usage errors.
 pub const EXIT_DENIED: u8 = 3;
+/// The daemon is not reachable.
 pub const EXIT_UNREACHABLE: u8 = 4;
+/// Account locked or not authorized.
 pub const EXIT_LOCKED: u8 = 5;
+/// Request pending (`--no-wait`).
 pub const EXIT_PENDING: u8 = 6;
 /// `sesa verify`: the candidate does not match.
 pub const EXIT_NO_MATCH: u8 = 7;
 
+/// A failure with its exit code.
 #[derive(Debug)]
 pub struct CliError {
+    /// Process exit code.
     pub code: u8,
+    /// Error message.
     pub msg: String,
+    /// Suggestion printed after the message.
     pub hint: Option<String>,
 }
 
+/// Result of a CLI command.
 pub type Res<T> = Result<T, CliError>;
 
 impl CliError {
+    /// Error with an exit code.
     pub fn new(code: u8, msg: impl Into<String>) -> Self {
         Self { code, msg: msg.into(), hint: None }
     }
+    /// Error with exit code 1.
     pub fn err(msg: impl Into<String>) -> Self {
         Self::new(EXIT_ERROR, msg)
     }
+    /// Adds a suggestion.
     pub fn hint(mut self, h: impl Into<String>) -> Self {
         self.hint = Some(h.into());
         self
@@ -57,16 +70,16 @@ impl From<sesa_client::Error> for CliError {
         let mut c = Self::new(code, e.to_string());
         match &e {
             E::Connect { .. } => {
-                c.hint = Some("is `sesad` running? (see `sesa --help`, --socket)".into())
+                c.hint = Some("is `sesad` running? (see `sesa --help`, --socket)".into());
             }
             // the expired-session message already says what to do
             E::Server { code: ErrorCode::Locked, message }
                 if !message.contains(sesa_client::SESSION_EXPIRED_MARK) =>
             {
-                c.hint = Some("unlock the account with `sesa login <account>`".into())
+                c.hint = Some("unlock the account with `sesa login <account>`".into());
             }
             E::Server { code: ErrorCode::PresenceRequired, .. } => {
-                c.hint = Some("run `sesa approver unlock` on a terminal".into())
+                c.hint = Some("run `sesa approver unlock` on a terminal".into());
             }
             E::Server { message, .. } if message.starts_with(CLI_DISABLED) => {
                 c.hint = cli_disabled_hint();
@@ -100,6 +113,7 @@ pub fn cli_disabled() -> CliError {
     e
 }
 
+/// Implements `From` for error types that become a generic CLI error with their message.
 macro_rules! from_err {
     ($($t:ty),*) => {$(
         impl From<$t> for CliError {
@@ -120,8 +134,11 @@ from_err!(
     uuid::Error
 );
 
+/// What every command needs.
 pub struct Ctx {
+    /// Socket, state and config locations.
     pub paths: Resolved,
+    /// `--json`.
     pub json: bool,
     /// Attached hub the approver commands act on (`--hub`, ADR 0028).
     pub hub: Option<String>,
@@ -139,6 +156,7 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 impl Ctx {
+    /// Resolves the paths from flags and environment.
     pub fn new(socket: Option<PathBuf>, config: Option<PathBuf>, json: bool) -> Res<Self> {
         let paths = sesa_client::resolve(socket, config, |k| std::env::var(k).ok())?;
         Ok(Self { paths, json, hub: None })
@@ -163,6 +181,7 @@ impl Ctx {
     }
 
     /// Prints the version-mismatch warning (once per process) to stderr.
+    #[expect(clippy::unused_self, reason = "public method called on the context")]
     pub fn warn_version(&self, c: &Client) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         if let Some(w) = c.version_warning() {
@@ -257,6 +276,7 @@ impl Ctx {
         Some(sesa_client::AgentCreds::Key(key))
     }
 
+    /// Agent credentials; a paired project wins over the default sources.
     pub fn creds(&self, t: &crate::cli::TokenArg) -> Res<sesa_client::AgentCreds> {
         if let Some(c) = self.project_creds(t) {
             return Ok(c);

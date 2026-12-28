@@ -2,6 +2,7 @@
 //! container access to the desktop daemon. Nothing is written: `devcontainer.json` is JSONC
 //! (comments), and a merge that loses the user's comments is worse than a paste.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{ComposeArgs, DevcontainerArgs};
@@ -18,6 +19,7 @@ pub struct Plan {
     /// Host path of what is mounted at [`CONTAINER_SOCKET`] (the socket, or with `--mount-dir`
     /// its directory).
     pub socket_host: String,
+    /// The socket's directory is mounted instead of the socket.
     pub mount_dir: bool,
     /// Host path of the static `sesa` binary.
     pub bin_host: String,
@@ -43,12 +45,16 @@ fn portable(path: &Path, style: Style) -> String {
     path.display().to_string()
 }
 
+/// Which file format the snippet is for.
 #[derive(Clone, Copy)]
 enum Style {
+    /// `devcontainer.json`
     Devcontainer,
+    /// Docker Compose
     Compose,
 }
 
+/// Host paths the snippet mounts, and notes about the binary.
 fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Plan {
     let sock = &ctx.paths.socket;
     let host = if mount_dir { sock.parent().unwrap_or(sock).to_path_buf() } else { sock.clone() };
@@ -60,9 +66,10 @@ fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Pl
             .find(|f| f.is_file())
     });
     let bin_path = bin.clone().unwrap_or_else(|| {
-        std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(".local/share/sesa/remote/linux-x86_64-musl/sesa"))
-            .unwrap_or_else(|| PathBuf::from("/opt/sesa/bin/sesa"))
+        std::env::var_os("HOME").map_or_else(
+            || PathBuf::from("/opt/sesa/bin/sesa"),
+            |h| PathBuf::from(h).join(".local/share/sesa/remote/linux-x86_64-musl/sesa"),
+        )
     });
     let bin_note = match std::fs::File::open(&bin_path).and_then(|mut f| {
         use std::io::Read;
@@ -105,7 +112,8 @@ pub fn devcontainer_text(p: &Plan, existing: Option<&Path>) -> String {
     };
     let mut o = String::new();
     o.push_str(&where_);
-    o.push_str(&format!(
+    let _ = write!(
+        o,
         r#"
 
 {{
@@ -122,7 +130,7 @@ pub fn devcontainer_text(p: &Plan, existing: Option<&Path>) -> String {
 
 "#,
         bin = p.bin_host
-    ));
+    );
     o.push_str(
         "Use it:\n\
   - In the devcontainer terminal: `sesa run -- <command>` injects approved secrets into that command only\n    (recommended: nothing is stored in the container, the environment or the image).\n\
@@ -131,7 +139,7 @@ pub fn devcontainer_text(p: &Plan, existing: Option<&Path>) -> String {
   - After a restart of sesad the single-socket mount points to the old socket: rebuild/restart the container\n    (or use --mount-dir, which mounts the whole sesa runtime directory, a wider exposure: it also holds the\n    ssh-agent and Vault API sockets when enabled).\n",
     );
     if let Some(n) = &p.bin_note {
-        o.push_str(&format!("\nWarning: {n}\n"));
+        let _ = write!(o, "\nWarning: {n}\n");
     }
     o
 }
@@ -144,7 +152,8 @@ pub fn compose_text(p: &Plan, service: &str) -> String {
         format!("{}:{CONTAINER_SOCKET}:ro", p.socket_host)
     };
     let mut o = String::new();
-    o.push_str(&format!(
+    let _ = write!(
+        o,
         r#"# docker-compose.sesa.yml: give the service `{service}` access to the sesad of your desktop.
 # Use it with: docker compose -f docker-compose.yml -f docker-compose.sesa.yml up
 # The daemon accepts only your own uid: export it first (bash does not export UID):
@@ -159,7 +168,7 @@ services:
       - {bin}:{CONTAINER_BIN}:ro
 "#,
         bin = p.bin_host
-    ));
+    );
     o.push_str(
         "\nRecommended: do NOT put secrets into `environment:` or an .env file. Two ways to get them in per command:\n\
   - from inside the container: `docker compose exec {service} sesa run -- <command>` (the secret exists only in that command)\n\
@@ -170,11 +179,13 @@ After a restart of sesad restart the container (the single-socket mount points t
             .as_str(),
     );
     if let Some(n) = &p.bin_note {
-        o.push_str(&format!("\nWarning: {n}\n"));
+        let _ = write!(o, "\nWarning: {n}\n");
     }
     o
 }
 
+/// `sesa integrate devcontainer`: prints a snippet, writes nothing.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the other command handlers")]
 pub fn devcontainer(ctx: &Ctx, a: &DevcontainerArgs) -> Res<u8> {
     let p = plan(ctx, a.sesa_bin.as_deref(), a.mount_dir, Style::Devcontainer);
     let existing =
@@ -185,6 +196,8 @@ pub fn devcontainer(ctx: &Ctx, a: &DevcontainerArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa integrate compose`: prints an override file, writes nothing.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the other command handlers")]
 pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Res<u8> {
     let p = plan(ctx, a.sesa_bin.as_deref(), a.mount_dir, Style::Compose);
     print!("{}", compose_text(&p, a.service.as_deref().unwrap_or("app")));

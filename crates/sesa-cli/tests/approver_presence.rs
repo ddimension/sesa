@@ -4,6 +4,14 @@
 //! The test process itself is the "GUI": the daemon is configured with `gui_path` = this test
 //! binary, so the test can set up state (PIN, ...) the way the GUI would.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    unsafe_code,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
 #![cfg(unix)]
 
@@ -155,7 +163,16 @@ fn open_pty() -> (OwnedFd, OwnedFd) {
     let ws = libc::winsize { ws_row: 24, ws_col: 200, ws_xpixel: 0, ws_ypixel: 0 };
     let (mut m, mut s) = (0, 0);
     unsafe {
-        assert_eq!(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws), 0);
+        assert_eq!(
+            libc::openpty(
+                &raw mut m,
+                &raw mut s,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &raw const ws
+            ),
+            0
+        );
         (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
     }
 }
@@ -176,7 +193,7 @@ impl Terminal {
             if n <= 0 {
                 break;
             }
-            self.out.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+            self.out.push_str(&String::from_utf8_lossy(&buf[..usize::try_from(n).unwrap()]));
         }
     }
 
@@ -200,7 +217,7 @@ impl Terminal {
 
     fn send(&mut self, s: &str) {
         let n = unsafe { libc::write(self.master.as_raw_fd(), s.as_ptr().cast(), s.len()) };
-        assert_eq!(n as usize, s.len());
+        assert_eq!(usize::try_from(n).unwrap(), s.len());
     }
 
     /// Waits for the shell to end; returns the remaining output.
@@ -258,6 +275,7 @@ async fn without_a_terminal_every_approver_command_needs_presence() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::many_single_char_names, reason = "short-lived local names")]
 async fn pin_session_is_bound_to_the_terminal_and_lock_ends_it() {
     let env = Env::start("", MockFactory::new().unlocked()).await;
     env.set_pin().await;
@@ -301,7 +319,7 @@ async fn pin_session_is_bound_to_the_terminal_and_lock_ends_it() {
     b2.kill();
     // status report lists no session; presence is not off
     let r = env.gui().await.status_report(None).await.unwrap();
-    assert!(r.approver.sessions.is_empty());
+    assert_eq!(r.approver.sessions, [] as [sesa_client::proto::ApproverSessionInfo; 0]);
     assert!(r.approver.cli_enabled && !r.approver.presence_off);
 }
 

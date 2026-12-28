@@ -1,4 +1,4 @@
-//! `sesa hook claude-code-pretooluse` (ADR 0038, X5): a Claude Code PreToolUse hook that denies
+//! `sesa hook claude-code-pretooluse` (ADR 0038, X5): a Claude Code `PreToolUse` hook that denies
 //! `ssh`, `scp`, `sftp`, `sshpass` and `rsync` over ssh in the Bash tool and points the agent
 //! at `ssh_exec` / `ssh_copy` / `list_hosts`.
 //!
@@ -19,13 +19,17 @@ use crate::ctx::{EXIT_OK, Res};
 /// What the hook decides for one tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
+    /// Let the tool call run.
     Allow,
+    /// Block it with this reason.
     Deny(String),
 }
 
 /// Largest hook input that is read (a tool input is far smaller).
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 
+/// `sesa hook`: fails open, so a broken hook never blocks the agent.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the other command handlers")]
 pub fn run() -> Res<u8> {
     let mut input = String::new();
     if let Err(e) = std::io::stdin().take(MAX_INPUT).read_to_string(&mut input) {
@@ -40,7 +44,7 @@ pub fn run() -> Res<u8> {
     Ok(EXIT_OK)
 }
 
-/// The documented PreToolUse output for a denial.
+/// The documented `PreToolUse` output for a denial.
 pub fn output(reason: &str) -> String {
     serde_json::json!({
         "hookSpecificOutput": {
@@ -82,6 +86,7 @@ pub fn check_command(command: &str) -> Decision {
     }
 }
 
+/// Denial text that points the agent to the sesa tool for `program`.
 fn reason(program: &str) -> String {
     if program == sesa_client::ssh_exec::ENCODED_COMMAND {
         return "`powershell -EncodedCommand` (`-e`, `-enc`) must not be run in the Bash tool: the command cannot be checked. Pass it as plain text.".to_owned();

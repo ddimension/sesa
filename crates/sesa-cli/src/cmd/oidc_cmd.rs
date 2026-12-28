@@ -11,6 +11,7 @@ use crate::cli::OidcCmd;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::{table, ts};
 
+/// `sesa oidc`.
 pub async fn run(ctx: &Ctx, cmd: OidcCmd) -> Res<u8> {
     match cmd {
         OidcCmd::Issuers => issuers(ctx).await,
@@ -20,6 +21,7 @@ pub async fn run(ctx: &Ctx, cmd: OidcCmd) -> Res<u8> {
     }
 }
 
+/// `sesa oidc issuers`.
 async fn issuers(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let Response::OidcIssuers { issuers, max_grant_secs } = c.call(Request::OidcIssuers).await?
@@ -64,6 +66,7 @@ async fn issuers(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa oidc test`: validates a token and prints the result, never the token.
 async fn test(
     ctx: &Ctx,
     issuer: Option<String>,

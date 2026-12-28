@@ -2,6 +2,12 @@
 //! (mock backend, Vault API enabled, no daemon TCP listener). The command reads through the
 //! ephemeral loopback bridge. Dummy data only.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
 #![cfg(unix)]
 

@@ -6,7 +6,7 @@ mod approve;
 mod approver;
 mod config_cmd;
 mod container_integrate;
-pub(crate) mod credhelper;
+pub mod credhelper;
 mod daemon_cmd;
 mod docker_cmd;
 mod doctor;
@@ -22,7 +22,7 @@ mod integrate;
 mod link_stdio;
 mod oidc_cmd;
 mod pick;
-pub(crate) mod presence;
+pub mod presence;
 mod profile_cmd;
 mod relay;
 mod remote;
@@ -40,6 +40,7 @@ mod verify;
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd, HookCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
 
+/// Runs the parsed command and returns the exit code.
 pub async fn dispatch(cli: Cli) -> Res<u8> {
     // The Claude Code hook needs neither a daemon nor a configuration: it must stay fast and
     // never fail because of them.
@@ -110,8 +111,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Doctor { all_hubs } => doctor::run(&ctx, all_hubs).await,
         Command::Pair(a) => agent::pair(&ctx, a).await,
         Command::Run(a) => agent::run(&ctx, a).await,
-        Command::Ssh(a) => agent::ssh(&ctx, a).await,
-        Command::Scp(a) => agent::scp(&ctx, a).await,
+        Command::Ssh(a) => Box::pin(agent::ssh(&ctx, a)).await,
+        Command::Scp(a) => Box::pin(agent::scp(&ctx, a)).await,
         Command::Get(a) => agent::get(&ctx, a).await,
         Command::Renew(t) => agent::renew(&ctx, t).await,
         Command::MyGrants(t) => agent::my_grants(&ctx, t).await,

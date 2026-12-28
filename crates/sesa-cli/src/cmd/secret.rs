@@ -17,6 +17,7 @@ use crate::cli::{GenKind, ItemTypeArg, SecretCmd, SecretNewArgs};
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::table;
 
+/// `sesa secret`.
 pub async fn run(ctx: &Ctx, c: SecretCmd) -> Res<u8> {
     match c {
         SecretCmd::New(a) => new(ctx, *a).await,
@@ -24,7 +25,8 @@ pub async fn run(ctx: &Ctx, c: SecretCmd) -> Res<u8> {
     }
 }
 
-pub fn status_name(s: SecretStatus) -> &'static str {
+/// Status name for output.
+pub const fn status_name(s: SecretStatus) -> &'static str {
     match s {
         SecretStatus::Inbox => "inbox",
         SecretStatus::Placed => "placed",
@@ -32,6 +34,7 @@ pub fn status_name(s: SecretStatus) -> &'static str {
 }
 
 /// `URL` or `URL=match`; the suffix after the last `=` only counts if it is a match type.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the other argument parsers")]
 pub fn parse_uri(s: &str) -> Res<UriSpec> {
     if let Some((u, m)) = s.rsplit_once('=')
         && let Some(mt) = parse_match(m)
@@ -41,6 +44,7 @@ pub fn parse_uri(s: &str) -> Res<UriSpec> {
     Ok(UriSpec { uri: s.to_owned(), match_type: None })
 }
 
+/// URI match type by name, `-` and `_` alike.
 fn parse_match(m: &str) -> Option<UriMatch> {
     Some(match m.trim().replace('-', "_").as_str() {
         "domain" => UriMatch::Domain,
@@ -61,6 +65,7 @@ pub fn parse_kv(s: &str, what: &str) -> Res<(String, String)> {
         .ok_or_else(|| CliError::err(format!("{what} needs NAME=VALUE")))
 }
 
+/// Password generator settings from preset and flags.
 fn password_spec(a: &SecretNewArgs) -> Res<GenSpec> {
     let bad = |e: sesa_core::secret::SecretError| CliError::err(e.to_string());
     let preset = match a.preset.as_deref().or(a.gen_kind.preset.as_deref()) {
@@ -183,6 +188,7 @@ fn raw_has_flag(flag: &str) -> bool {
     std::env::args().any(|x| x == flag || x.starts_with(&format!("{flag}=")))
 }
 
+/// `sesa secret new`: the value is never printed.
 async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
     let target = target(&a)?;
     let trim = Trim::parse(&a.trim)
@@ -279,6 +285,7 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa secret list`.
 async fn list(ctx: &Ctx, t: &crate::cli::TokenArg) -> Res<u8> {
     let c = ctx.agent(t).await?;
     let secrets = c.list_secrets().await?;
@@ -303,8 +310,8 @@ async fn list(ctx: &Ctx, t: &crate::cli::TokenArg) -> Res<u8> {
             status_name(s.status).into(),
             s.selector.clone(),
             s.item_name.clone(),
-            s.origin.map(|o| o.label().to_owned()).unwrap_or_default(),
-            s.grant_id.map(|g| g.to_string()).unwrap_or_default(),
+            s.origin.map_or_default(|o| o.label().to_owned()),
+            s.grant_id.map_or_default(|g| g.to_string()),
         ]);
     }
     print!("{}", table(&rows));

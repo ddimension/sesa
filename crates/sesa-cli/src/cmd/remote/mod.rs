@@ -11,13 +11,14 @@ mod flow;
 pub(super) mod probe;
 mod rconfig;
 use sesa_client::sshconf;
-pub(crate) mod store;
+pub mod store;
 mod transport;
 mod ver;
 
 use crate::cli::RemoteCmd;
 use crate::ctx::{Ctx, Res};
 
+/// `sesa remote`.
 pub async fn run(ctx: &Ctx, cmd: RemoteCmd) -> Res<u8> {
     match cmd {
         RemoteCmd::Add(a) => flow::add(ctx, a).await,

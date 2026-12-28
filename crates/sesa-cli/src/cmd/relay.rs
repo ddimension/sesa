@@ -16,6 +16,7 @@ use super::print_json;
 use crate::cli::RelayCmd;
 use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_UNREACHABLE, Res};
 
+/// `sesa relay`.
 pub async fn run(ctx: &Ctx, cmd: RelayCmd) -> Res<u8> {
     if cfg!(windows) {
         return Err(CliError::err("`sesa relay` runs on the remote Linux host, not on Windows")
@@ -68,12 +69,14 @@ fn legacy_upstream(ctx: &Ctx) -> PathBuf {
     )
 }
 
+/// Host, user and machine id this relay pairs as.
 fn identity(ctx: &Ctx) -> (String, String, String) {
     let host =
         ctx.paths.config.as_ref().and_then(|c| c.relay.as_ref()).and_then(|r| r.host.clone());
     sesa_client::proto::relay::local_identity(host.as_deref())
 }
 
+/// Directory of the forwarded desktop sockets.
 fn forward_dir(ctx: &Ctx) -> PathBuf {
     ctx.paths
         .config
@@ -83,6 +86,7 @@ fn forward_dir(ctx: &Ctx) -> PathBuf {
         .unwrap_or_else(|| forward::default_forward_dir(&identity(ctx).1))
 }
 
+/// Numeric id of the current user (effective uid on Unix).
 fn own_uid() -> u32 {
     sesa_platform::user::current_uid()
 }
@@ -97,6 +101,7 @@ fn forwards(ctx: &Ctx) -> Vec<PathBuf> {
     v
 }
 
+/// Whether something accepts connections on the socket within 2 s.
 async fn is_live(p: &Path) -> bool {
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -108,6 +113,7 @@ async fn is_live(p: &Path) -> bool {
 
 /// The forward of this ssh session: `--forward`, `SESA_UPSTREAM`, `[relay] upstream`, the
 /// forward held by the session this process descends from, else the only live forward.
+#[expect(clippy::similar_names, reason = "names follow the domain terms")]
 async fn choose_forward(ctx: &Ctx, explicit: Option<PathBuf>) -> Res<PathBuf> {
     let dir = forward_dir(ctx);
     let legacy = legacy_upstream(ctx);
@@ -169,6 +175,7 @@ async fn choose_forward(ctx: &Ctx, explicit: Option<PathBuf>) -> Res<PathBuf> {
     Err(CliError::err(forward::ambiguous_message(&names)))
 }
 
+/// `sesa relay pair`.
 async fn pair(ctx: &Ctx, force: bool, forward_opt: Option<PathBuf>) -> Res<u8> {
     let cfg_dir = ctx.config_dir();
     let up = choose_forward(ctx, forward_opt).await?;
@@ -239,13 +246,21 @@ async fn pair(ctx: &Ctx, force: bool, forward_opt: Option<PathBuf>) -> Res<u8> {
 /// One row of `sesa relay status`.
 #[derive(Debug, serde::Serialize)]
 struct Row {
+    /// Desktop id of the forward socket.
     desktop_id: Option<String>,
+    /// Desktop name.
     desktop: Option<String>,
+    /// Forwarded socket.
     forward: Option<PathBuf>,
+    /// Whether the socket answers.
     forward_live: bool,
+    /// Relay key file.
     key_file: Option<PathBuf>,
+    /// Fingerprint of the key.
     fingerprint: Option<String>,
+    /// Relay agent id.
     relay_id: Option<sesa_core::ids::AgentId>,
+    /// Whether the desktop accepts the key.
     paired: bool,
     /// `shared`, `personal`, `personal (legacy)`, `refused`, or `None` when unknown.
     trust: Option<String>,
@@ -253,6 +268,7 @@ struct Row {
     this_session: bool,
 }
 
+/// Fingerprint, agent id and key of a key file.
 fn key_info(p: &Path) -> (Option<String>, Option<sesa_core::ids::AgentId>, Option<AgentKey>) {
     match AgentKey::load(p) {
         Ok(k) => (Some(key_fingerprint(&k.public_key_b64())), k.agent_id(), Some(k)),
@@ -260,6 +276,7 @@ fn key_info(p: &Path) -> (Option<String>, Option<sesa_core::ids::AgentId>, Optio
     }
 }
 
+/// Trust level the desktop grants this key.
 async fn trust_text(up: &Path, key: &AgentKey, ident: &(String, String, String)) -> String {
     match probe(up, key, ident.clone()).await {
         Probe::Accepted { trust, legacy } => {
@@ -275,7 +292,7 @@ async fn trust_text(up: &Path, key: &AgentKey, ident: &(String, String, String))
 }
 
 /// What `sesa integrate gitlab-runner` checks about the relay of this host.
-pub(crate) struct Summary {
+pub struct Summary {
     /// `sesad --relay` answers on its socket.
     pub running: bool,
     /// Forwards (hub tunnels) that are live.
@@ -284,7 +301,8 @@ pub(crate) struct Summary {
     pub paired: usize,
 }
 
-pub(crate) async fn summary(ctx: &Ctx) -> Summary {
+/// Short relay health summary.
+pub async fn summary(ctx: &Ctx) -> Summary {
     let cfg_dir = ctx.config_dir();
     let mut s = Summary {
         running: sesa_client::daemon::reachable(&ctx.paths.socket).await,
@@ -306,6 +324,11 @@ pub(crate) async fn summary(ctx: &Ctx) -> Summary {
     s
 }
 
+/// `sesa relay status`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of steps; splitting would only move state around"
+)]
 async fn status(ctx: &Ctx) -> Res<u8> {
     let cfg_dir = ctx.config_dir();
     let ident = identity(ctx);
@@ -425,7 +448,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         println!(
             "\ndesktop:      {}{}{}",
             r.desktop.as_deref().unwrap_or("(not reachable)"),
-            r.desktop_id.as_deref().map(|i| format!(" [{i}]")).unwrap_or_default(),
+            r.desktop_id.as_deref().map_or_default(|i| format!(" [{i}]")),
             if r.this_session { "  <- this ssh session" } else { "" }
         );
         println!(

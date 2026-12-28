@@ -16,6 +16,7 @@ use crate::cli::ApproverCmd;
 use crate::ctx::{CliError, Ctx, EXIT_OK, Res};
 use crate::fmt::ts;
 
+/// Attempts to enter the PIN or password.
 const MAX_PROMPTS: usize = 3;
 
 /// Terminal on stdin and stdout (what the daemon requires for a presence check).
@@ -23,6 +24,7 @@ fn on_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
+/// Hint shown when no presence method is usable.
 pub const NO_METHOD_HELP: &str = "no presence method is available: unlock an account on this \
 terminal with `sesa login <account>`, set a quick-unlock PIN, or use the sesa GUI";
 
@@ -48,6 +50,7 @@ pub async fn ensure(ctx: &Ctx, c: &Client) -> Res<()> {
     Ok(())
 }
 
+/// Asks for the secret a method needs, `None` if it needs none here.
 fn prompt_for(method: PresenceMethod) -> Res<Option<SecretValue>> {
     let text = match method {
         PresenceMethod::Pin => "Quick-unlock PIN",
@@ -92,6 +95,7 @@ async fn open_session(
     res
 }
 
+/// Retries the presence check until it succeeds or the attempts run out.
 async fn prompt_loop(
     c: &Client,
     method: PresenceMethod,
@@ -104,7 +108,7 @@ async fn prompt_loop(
             Err(Error::Server { code: ErrorCode::Unauthorized, message })
                 if attempt < MAX_PROMPTS =>
             {
-                eprintln!("{message}; try again")
+                eprintln!("{message}; try again");
             }
             Err(Error::Server {
                 code: code @ (ErrorCode::Unsupported | ErrorCode::Unavailable | ErrorCode::Locked),
@@ -119,6 +123,7 @@ async fn prompt_loop(
     Err(CliError::err("presence check failed"))
 }
 
+/// Comma separated method names.
 fn methods_label(m: &[PresenceMethod]) -> String {
     if m.is_empty() {
         "none".into()
@@ -127,6 +132,7 @@ fn methods_label(m: &[PresenceMethod]) -> String {
     }
 }
 
+/// Prints the approver session state.
 fn print_info(i: &ApproverPresenceInfo) {
     println!(
         "approver class   {}",

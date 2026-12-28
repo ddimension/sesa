@@ -2,6 +2,12 @@
 //! the real `sesa` binary as the remote end, and a fake `ssh` that runs the remote command
 //! locally, so its stdin and stdout are the pipes of the daemon.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: the remote end runs on Linux.
 #![cfg(unix)]
 
@@ -258,7 +264,7 @@ async fn a_remote_link_is_a_forwarding_ssh_to_the_daemon() {
     ));
 
     assert_eq!(ap.call(Request::RemoteLinkRemove { name: "build".into() }).await, Response::Ok);
-    assert!(links(&mut ap).await.is_empty());
+    assert_eq!(links(&mut ap).await, [] as [sesa_ipc::proto::RemoteLinkInfo; 0]);
     for _ in 0..100 {
         if !socket.exists() {
             break;
@@ -421,7 +427,7 @@ async fn remote_add_pairs_through_the_daemons_link() {
 
     let o = cli(&["remove", "buildhost", "--yes"]).output().await.unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(links(&mut ap).await.is_empty());
+    assert_eq!(links(&mut ap).await, [] as [sesa_ipc::proto::RemoteLinkInfo; 0]);
 }
 
 /// The CLI reads the links without a terminal (the GUI runs it): listing asks for no presence
@@ -431,7 +437,7 @@ async fn listing_links_needs_no_presence_session() {
     let cfg = BASE_CONFIG.replace("cli_presence = \"off\"", "cli_presence = \"required\"");
     let desk = daemon(&cfg, None).await;
     let mut ap = desk.approver().await;
-    assert!(links(&mut ap).await.is_empty());
+    assert_eq!(links(&mut ap).await, [] as [sesa_ipc::proto::RemoteLinkInfo; 0]);
     assert!(matches!(
         ap.call(Request::ListPending).await,
         Response::Error { code: ErrorCode::PresenceRequired, .. }
@@ -503,7 +509,7 @@ async fn without_presence_the_users_verification_decides() {
         let tmp = tempfile::tempdir().unwrap();
         let ssh = fake_ssh(tmp.path(), &run_sesa());
         let fwd = tmp.path().join("fwd");
-        let hello = std::sync::Arc::new(Hello(verified, Default::default()));
+        let hello = std::sync::Arc::new(Hello(verified, std::sync::Mutex::default()));
         let verifier = hello.clone();
         let program = ssh.as_os_str().to_owned();
         let desk = H::start_opts(
@@ -520,7 +526,7 @@ async fn without_presence_the_users_verification_decides() {
         let r = ap.call(set_link(&fwd)).await;
         if !verified {
             assert!(is_error(&r, ErrorCode::Forbidden, "dismissed"), "{r:?}");
-            assert!(links(&mut ap).await.is_empty());
+            assert_eq!(links(&mut ap).await, [] as [sesa_ipc::proto::RemoteLinkInfo; 0]);
             continue;
         }
         assert!(matches!(r, Response::RemoteLinks { .. }), "{r:?}");

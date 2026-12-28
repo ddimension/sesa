@@ -37,10 +37,12 @@ pub fn host_label(h: &str) -> String {
     }
 }
 
+/// Timestamp in UTC.
 pub fn ts(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
 }
 
+/// Timestamp, or `unlimited`.
 pub fn ts_opt(t: Option<DateTime<Utc>>) -> String {
     t.map_or_else(|| "unlimited".to_owned(), ts)
 }

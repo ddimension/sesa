@@ -44,3 +44,6 @@ serde_json.workspace = true
 sesa-backend = { workspace = true, features = ["mock"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

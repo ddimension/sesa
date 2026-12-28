@@ -5,6 +5,7 @@
 //! it until an approver confirms it (`sesa config accept`). The ssh programs are started with
 //! argument vectors built by `sesa_core::hub`, never through a shell.
 
+use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::Stdio;
@@ -24,6 +25,7 @@ use crate::cli::{
 use crate::ctx::{CliError, Ctx, EXIT_ERROR, EXIT_OK, Res};
 use crate::fmt::table;
 
+/// `sesa hub`.
 pub async fn run(ctx: &Ctx, cmd: HubCmd) -> Res<u8> {
     // The hub side is Linux (ADR 0040); a Windows desktop only attaches to one.
     if cfg!(windows) && !matches!(cmd, HubCmd::Attach(_) | HubCmd::Detach { .. } | HubCmd::Targets)
@@ -64,10 +66,12 @@ fn ssh_program() -> Res<std::ffi::OsString> {
     .map_err(CliError::err)
 }
 
+/// Hub file locations in the state directory.
 fn hub_paths(ctx: &Ctx) -> HubPaths {
     HubPaths::new(&ctx.paths.state_dir)
 }
 
+/// Creates the hub directory, mode 0700.
 fn ensure_dir(paths: &HubPaths) -> Res<()> {
     sesa_platform::fs::create_private_dir_all(&paths.dir)
         .map_err(|e| CliError::err(format!("cannot create {}: {e}", paths.dir.display())))?;
@@ -75,6 +79,7 @@ fn ensure_dir(paths: &HubPaths) -> Res<()> {
     Ok(())
 }
 
+/// Configured gateway by name.
 fn gateway_of(ctx: &Ctx, name: &str) -> Res<HubGateway> {
     ctx.paths
         .config
@@ -86,6 +91,7 @@ fn gateway_of(ctx: &Ctx, name: &str) -> Res<HubGateway> {
         })
 }
 
+/// `sesa hub status`.
 async fn status(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let r = c.status_report(None).await?;
@@ -100,6 +106,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa hub tunnel restart`.
 async fn restart(ctx: &Ctx, name: &str) -> Res<u8> {
     let c = ctx.approver().await?;
     c.hub_tunnel_restart(name).await?;
@@ -112,6 +119,7 @@ async fn restart(ctx: &Ctx, name: &str) -> Res<u8> {
 
 // ---- key ----
 
+/// `sesa hub key`: prints the public hub key, creating it first if missing or `force`.
 fn key(ctx: &Ctx, force: bool) -> Res<u8> {
     let paths = hub_paths(ctx);
     ensure_dir(&paths)?;
@@ -123,8 +131,7 @@ fn key(ctx: &Ctx, force: bool) -> Res<u8> {
     let pub_path = format!("{}.pub", id.display());
     if !id.exists() {
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.trim().to_owned());
         let out = std::process::Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C"])
             .arg(format!("sesa-hub@{host}"))
@@ -158,7 +165,7 @@ fn key(ctx: &Ctx, force: bool) -> Res<u8> {
 
 // ---- host keys ----
 
-/// `host` as ssh writes it in known_hosts.
+/// `host` as ssh writes it in `known_hosts`.
 fn known_hosts_name(host: &str, port: Option<u16>) -> String {
     match port {
         Some(p) if p != 22 => format!("[{host}]:{p}"),
@@ -166,6 +173,7 @@ fn known_hosts_name(host: &str, port: Option<u16>) -> String {
     }
 }
 
+/// Whether `known_hosts` already has a key for `name`.
 fn host_known(kh: &Path, name: &str) -> bool {
     kh.exists()
         && std::process::Command::new("ssh-keygen")
@@ -179,13 +187,17 @@ fn host_known(kh: &Path, name: &str) -> bool {
             .is_ok_and(|s| s.success())
 }
 
-/// One scanned host key: the known_hosts line and its fingerprint.
+/// One scanned host key: the `known_hosts` line and its fingerprint.
 struct ScannedKey {
+    /// Line to append to `known_hosts`.
     line: String,
+    /// Fingerprint shown to the user for comparison.
     fingerprint: String,
+    /// Key type.
     kind: String,
 }
 
+/// Fetches the host keys with `ssh-keyscan`; they are unverified until the user confirms.
 fn scan_host_keys(host: &str, port: Option<u16>) -> Res<Vec<ScannedKey>> {
     use std::io::Write;
     let mut cmd = std::process::Command::new("ssh-keyscan");
@@ -239,7 +251,7 @@ fn scan_host_keys(host: &str, port: Option<u16>) -> Res<Vec<ScannedKey>> {
 }
 
 /// Fetches the gateway's host keys, asks for the confirmation (or checks the fingerprint) and
-/// appends the confirmed keys to the hub's known_hosts.
+/// appends the confirmed keys to the hub's `known_hosts`.
 fn trust_host_key(ctx: &Ctx, gw: &HubGateway, fingerprint: Option<&str>) -> Res<()> {
     let paths = hub_paths(ctx);
     let (host, port) = hub::scan_target(gw);
@@ -256,43 +268,40 @@ fn trust_host_key(ctx: &Ctx, gw: &HubGateway, fingerprint: Option<&str>) -> Res<
         return Ok(());
     }
     let keys = scan_host_keys(&host, port)?;
-    let chosen: Vec<&ScannedKey> = match fingerprint {
-        Some(f) => {
-            if !hub::valid_fingerprint(f) {
-                return Err(CliError::err("--known-host-fingerprint must look like SHA256:..."));
-            }
-            let m: Vec<&ScannedKey> = keys.iter().filter(|k| k.fingerprint == f).collect();
-            if m.is_empty() {
-                return Err(CliError::err(format!(
-                    "the host key fingerprint of {host} does not match: {}",
-                    keys.iter()
-                        .map(|k| k.fingerprint.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-                .hint("nothing was changed; compare with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the gateway"));
-            }
-            m
+    let chosen: Vec<&ScannedKey> = if let Some(f) = fingerprint {
+        if !hub::valid_fingerprint(f) {
+            return Err(CliError::err("--known-host-fingerprint must look like SHA256:..."));
         }
-        None => {
-            if ctx.json || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-                return Err(CliError::err("the host key needs a confirmation")
-                    .hint("run in a terminal, or pass --known-host-fingerprint SHA256:..."));
-            }
-            println!("host keys offered by {name}:");
-            for k in &keys {
-                println!("  {} {}", k.fingerprint, k.kind);
-            }
-            let ok = dialoguer::Confirm::new()
-                .with_prompt("Do these fingerprints belong to the gateway?")
-                .default(false)
-                .interact()
-                .map_err(|e| CliError::err(e.to_string()))?;
-            if !ok {
-                return Err(CliError::err("host key not accepted; nothing was changed"));
-            }
-            keys.iter().collect()
+        let m: Vec<&ScannedKey> = keys.iter().filter(|k| k.fingerprint == f).collect();
+        if m.is_empty() {
+            return Err(CliError::err(format!(
+                "the host key fingerprint of {host} does not match: {}",
+                keys.iter()
+                    .map(|k| k.fingerprint.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+            .hint("nothing was changed; compare with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the gateway"));
         }
+        m
+    } else {
+        if ctx.json || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+            return Err(CliError::err("the host key needs a confirmation")
+                .hint("run in a terminal, or pass --known-host-fingerprint SHA256:..."));
+        }
+        println!("host keys offered by {name}:");
+        for k in &keys {
+            println!("  {} {}", k.fingerprint, k.kind);
+        }
+        let ok = dialoguer::Confirm::new()
+            .with_prompt("Do these fingerprints belong to the gateway?")
+            .default(false)
+            .interact()
+            .map_err(|e| CliError::err(e.to_string()))?;
+        if !ok {
+            return Err(CliError::err("host key not accepted; nothing was changed"));
+        }
+        keys.iter().collect()
     };
     ensure_dir(&paths)?;
     let mut text = std::fs::read_to_string(paths.known_hosts()).unwrap_or_default();
@@ -302,7 +311,7 @@ fn trust_host_key(ctx: &Ctx, gw: &HubGateway, fingerprint: Option<&str>) -> Res<
     for k in chosen {
         // Replace the host field of the scanned line by the name ssh will look up.
         let rest = k.line.split_once(' ').map_or("", |(_, r)| r);
-        text.push_str(&format!("{name} {rest}\n"));
+        let _ = writeln!(text, "{name} {rest}");
     }
     write_private(&paths.known_hosts(), &text)?;
     if !ctx.json {
@@ -311,6 +320,7 @@ fn trust_host_key(ctx: &Ctx, gw: &HubGateway, fingerprint: Option<&str>) -> Res<
     Ok(())
 }
 
+/// Writes a file readable only by the owner.
 fn write_private(path: &Path, text: &str) -> Res<()> {
     use std::io::Write;
     #[cfg(unix)]
@@ -330,6 +340,7 @@ fn write_private(path: &Path, text: &str) -> Res<()> {
 
 // ---- gateway ----
 
+/// `sesa hub gateway add`: stores the host key, writes the gateway and reloads the daemon.
 async fn add(ctx: &Ctx, a: HubGatewayAdd) -> Res<u8> {
     let mut gw = HubGateway::new(&a.name, &a.ssh);
     gw.ssh_options = a.ssh_options;
@@ -370,6 +381,7 @@ async fn add(ctx: &Ctx, a: HubGatewayAdd) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa hub gateway list`.
 fn list(ctx: &Ctx) -> Res<u8> {
     let cfg = ConfigFile::load(&ctx.paths.config_file)?.config()?;
     let gws = cfg.hub_gateways();
@@ -401,6 +413,7 @@ fn list(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa hub gateway remove`.
 async fn remove(ctx: &Ctx, name: &str, forget_host_key: bool) -> Res<u8> {
     let gw = gateway_of(ctx, name)?;
     let mut cf = ConfigFile::load(&ctx.paths.config_file)?;
@@ -435,6 +448,7 @@ async fn remove(ctx: &Ctx, name: &str, forget_host_key: bool) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa hub gateway test`.
 async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
     let gw = gateway_of(ctx, name)?;
     let paths = hub_paths(ctx);
@@ -451,6 +465,10 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| CliError::err(format!("cannot run ssh: {e}")))?;
+    #[expect(
+        clippy::single_match_else,
+        reason = "the timeout arm carries its own comment as a `match` arm"
+    )]
     let login = match tokio::time::timeout(Duration::from_secs(8), child.wait()).await {
         // Still running after the connect timeout: logged in, host key verified.
         Err(_) => {
@@ -501,7 +519,7 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
             "tunnel: {}{}{}",
             g.state,
             if g.paired { ", relay paired" } else { ", relay not paired" },
-            g.last_error.as_deref().map(|e| format!(", last error: {e}")).unwrap_or_default()
+            g.last_error.as_deref().map_or_default(|e| format!(", last error: {e}"))
         ),
         None => println!("tunnel: unknown (is the hub daemon running and this gateway confirmed?)"),
     }
@@ -514,16 +532,19 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
 
 // ---- desktop: attach, detach, targets (ADR 0028) ----
 
+/// Desktop ssh config files used for attach records.
 fn ssh_files(ctx: &Ctx, explicit: Option<&Path>) -> Res<sesa_client::hub_attach::SshFiles> {
     let home = crate::ctx::home_dir();
     sesa_client::hub_attach::SshFiles::resolve(explicit, home.as_deref())
         .map_err(|e| CliError::err(format!("{e} ({})", ctx.paths.config_file.display())))
 }
 
+/// `$XDG_RUNTIME_DIR`.
 fn runtime_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)
 }
 
+/// Asks yes/no; without a terminal `--yes` is required.
 fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
     if yes {
         return Ok(true);
@@ -534,6 +555,11 @@ fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
     Ok(dialoguer::Confirm::new().with_prompt(prompt).default(false).interact()?)
 }
 
+/// `sesa hub attach`: sets up this computer as a remote approver of a hub.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear sequence of steps; splitting it would only scatter it"
+)]
 async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
     use sesa_client::hub_attach::{AttachSpec, plan_attach};
     let ssh_prog = ssh_program()?;
@@ -552,25 +578,22 @@ async fn attach(ctx: &Ctx, a: HubAttachArgs) -> Res<u8> {
     let remote = match a.socket_path.clone() {
         Some(p) => p,
         None => {
-            match sesa_client::hub_attach::probe_remote_socket(
+            if let Some(p) = sesa_client::hub_attach::probe_remote_socket(
                 &ssh_prog,
                 &a.ssh,
                 &a.ssh_options,
                 a.ssh_config.as_deref(),
             ) {
-                Some(p) => {
-                    if !ctx.json {
-                        println!("approver socket on the hub (probed over ssh): {p}");
-                    }
-                    p
+                if !ctx.json {
+                    println!("approver socket on the hub (probed over ssh): {p}");
                 }
-                None => {
-                    eprintln!(
-                        "warning: could not find the hub's approver socket over ssh (needs a non-interactive login); using {}. A desktop hub listens on $XDG_RUNTIME_DIR/sesa/approver.sock (e.g. /run/user/1000/sesa/approver.sock): pass `--socket-path`",
-                        hub::DEFAULT_REMOTE_APPROVER_SOCKET
-                    );
-                    hub::DEFAULT_REMOTE_APPROVER_SOCKET.to_owned()
-                }
+                p
+            } else {
+                eprintln!(
+                    "warning: could not find the hub's approver socket over ssh (needs a non-interactive login); using {}. A desktop hub listens on $XDG_RUNTIME_DIR/sesa/approver.sock (e.g. /run/user/1000/sesa/approver.sock): pass `--socket-path`",
+                    hub::DEFAULT_REMOTE_APPROVER_SOCKET
+                );
+                hub::DEFAULT_REMOTE_APPROVER_SOCKET.to_owned()
             }
         }
     };
@@ -783,6 +806,7 @@ fn suggest_remote_removal(ctx: &Ctx, a: &HubAttachArgs, ssh_prog: &std::ffi::OsS
     Ok(())
 }
 
+/// `sesa hub detach`: removes the ssh block and, unless `ssh_config_only`, the daemon entry.
 async fn detach(
     ctx: &Ctx,
     name: &str,
@@ -805,6 +829,7 @@ async fn detach(
     Ok(EXIT_OK)
 }
 
+/// `sesa hub targets`.
 async fn targets(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver_raw().await?;
     let (public_key, targets) = c.hub_targets().await?;
@@ -836,14 +861,11 @@ async fn targets(ctx: &Ctx) -> Res<u8> {
             t.pending.to_string(),
             if t.can_unlock { "yes" } else { "no" }.into(),
             t.approver_name.clone(),
-            t.last_error
-                .as_deref()
-                .map(|e| {
-                    // the table shows the start; `--json` has the full text
-                    let short: String = e.chars().take(160).collect();
-                    if short.len() < e.len() { format!("{short}...") } else { short }
-                })
-                .unwrap_or_default(),
+            t.last_error.as_deref().map_or_default(|e| {
+                // the table shows the start; `--json` has the full text
+                let short: String = e.chars().take(160).collect();
+                if short.len() < e.len() { format!("{short}...") } else { short }
+            }),
         ]);
     }
     print!("{}", table(&rows));
@@ -855,6 +877,7 @@ async fn targets(ctx: &Ctx) -> Res<u8> {
 
 // ---- hub: enrolled remote approvers ----
 
+/// `sesa hub approver add`: enrolls a remote approver key in the hub configuration.
 async fn approver_add(ctx: &Ctx, name: &str, pubkey: &str, can_unlock: bool) -> Res<u8> {
     let a = sesa_core::config::HubApprover {
         name: name.to_owned(),
@@ -885,6 +908,7 @@ async fn approver_add(ctx: &Ctx, name: &str, pubkey: &str, can_unlock: bool) -> 
     Ok(EXIT_OK)
 }
 
+/// `sesa hub approver list`.
 async fn approver_list(ctx: &Ctx) -> Res<u8> {
     let cfg = ConfigFile::load(&ctx.paths.config_file)?.config()?;
     let configured = cfg.hub_approvers();
@@ -901,9 +925,7 @@ async fn approver_list(ctx: &Ctx) -> Res<u8> {
     }
     let mut rows = vec![vec!["NAME".into(), "FINGERPRINT".into(), "UNLOCK".into(), "LIVE".into()]];
     for a in configured {
-        let fp = hub::parse_ssh_ed25519(&a.pubkey)
-            .map(|k| hub::ed25519_fingerprint(&k))
-            .unwrap_or_default();
+        let fp = hub::parse_ssh_ed25519(&a.pubkey).map_or_default(|k| hub::ed25519_fingerprint(&k));
         let conns = live
             .as_ref()
             .and_then(|h| h.approvers.iter().find(|x| x.name == a.name))
@@ -914,6 +936,7 @@ async fn approver_list(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// `sesa hub approver remove`.
 async fn approver_remove(ctx: &Ctx, name: &str) -> Res<u8> {
     let mut cf = ConfigFile::load(&ctx.paths.config_file)?;
     cf.remove_hub_approver(name)?;

@@ -1,10 +1,14 @@
 //! Merge of the `[relay]` section into the remote `config.toml` (text based: comments and the
 //! rest of the file are preserved).
 
+use std::fmt::Write as _;
+
+/// Whether a trimmed line opens a TOML table.
 fn is_header(t: &str) -> bool {
     t.starts_with('[')
 }
 
+/// Whether a line is the `[relay]` header.
 fn is_relay_header(line: &str) -> bool {
     line.trim().strip_prefix("[relay]").is_some_and(|r| {
         let r = r.trim_start();
@@ -14,16 +18,16 @@ fn is_relay_header(line: &str) -> bool {
 
 /// Sets `[relay] forward_dir` to `forward_dir`, creating the section if needed.
 pub fn merge_relay(existing: &str, forward_dir: &str) -> Result<String, String> {
-    merge_key(existing, "forward_dir", toml::Value::String(forward_dir.to_owned()))
+    merge_key(existing, "forward_dir", &toml::Value::String(forward_dir.to_owned()))
 }
 
 /// Sets `[relay] ssh_agent = true` (the relay serves an ssh-agent socket, ADR 0022).
 pub fn merge_relay_ssh_agent(existing: &str) -> Result<String, String> {
-    merge_key(existing, "ssh_agent", toml::Value::Boolean(true))
+    merge_key(existing, "ssh_agent", &toml::Value::Boolean(true))
 }
 
 /// Sets `[relay] <key>` to `value`, creating the section if needed.
-fn merge_key(existing: &str, key_name: &str, value: toml::Value) -> Result<String, String> {
+fn merge_key(existing: &str, key_name: &str, value: &toml::Value) -> Result<String, String> {
     let parsed: toml::Table =
         existing.parse().map_err(|e| format!("the remote config.toml is not valid TOML: {e}"))?;
     let inline_relay = parsed.contains_key("relay") && !existing.lines().any(is_relay_header);
@@ -44,14 +48,13 @@ fn merge_key(existing: &str, key_name: &str, value: toml::Value) -> Result<Strin
             .position(|l| l.trim_start().starts_with(key_name) && l.contains('='))
             .map(|p| h + 1 + p);
         let mut v: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
-        match key {
-            Some(k) => v[k] = format!("{line}\n"),
-            None => {
-                if !v[h].ends_with('\n') {
-                    v[h].push('\n');
-                }
-                v.insert(h + 1, format!("{line}\n"));
+        if let Some(k) = key {
+            v[k] = format!("{line}\n");
+        } else {
+            if !v[h].ends_with('\n') {
+                v[h].push('\n');
             }
+            v.insert(h + 1, format!("{line}\n"));
         }
         v.concat()
     } else {
@@ -62,14 +65,15 @@ fn merge_key(existing: &str, key_name: &str, value: toml::Value) -> Result<Strin
         if !s.is_empty() {
             s.push('\n');
         }
-        s.push_str(&format!(
+        let _ = write!(
+            s,
             "# Added by `sesa remote add`: this host is a relay (sesad --relay) to the desktop.\n[relay]\n{line}\n"
-        ));
+        );
         s
     };
     let check: toml::Table =
         out.parse().map_err(|e| format!("merge produced invalid TOML: {e}"))?;
-    let ok = check.get("relay").and_then(|r| r.get(key_name)) == Some(&value);
+    let ok = check.get("relay").and_then(|r| r.get(key_name)) == Some(value);
     if ok { Ok(out) } else { Err(format!("merge did not produce the expected [relay] {key_name}")) }
 }
 

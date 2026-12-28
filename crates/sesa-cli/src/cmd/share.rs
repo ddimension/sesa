@@ -4,6 +4,8 @@
 //! The URL and the password of a Send are printed only on the approver's terminal (stdout) and
 //! never logged. The agent never receives a password.
 
+use std::fmt::Write as _;
+
 use secrecy::ExposeSecret;
 use sesa_client::proto::{PendingKind, SendDecision, SendDeliver, SendInfo, SendKind, SendState};
 use sesa_client::{Client, SendApproved, ShareOutcome, ShareParams};
@@ -22,6 +24,11 @@ pub const SEND_WARNING: &str =
 // ---------------------------------------------------------------------------------------------
 // Agent: `sesa share`
 
+/// Builds the request from the command line.
+///
+/// # Errors
+///
+/// Invalid combination or value of the options.
 pub fn share_params(a: &ShareArgs) -> Res<ShareParams> {
     let fields: Vec<String> =
         a.field.iter().map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).collect();
@@ -62,6 +69,7 @@ pub fn share_params(a: &ShareArgs) -> Res<ShareParams> {
     })
 }
 
+/// `sesa share`: asks for a Send, which a human has to approve.
 pub async fn share(ctx: &Ctx, a: ShareArgs) -> Res<u8> {
     let params = share_params(&a)?;
     let c = ctx.agent(&a.token).await?;
@@ -146,6 +154,7 @@ pub async fn share(ctx: &Ctx, a: ShareArgs) -> Res<u8> {
 // ---------------------------------------------------------------------------------------------
 // Approver: `sesa sends list|revoke`
 
+/// `sesa sends`: lists or revokes the Sends created through sesa.
 pub async fn sends(ctx: &Ctx, cmd: Option<SendsCmd>) -> Res<u8> {
     match cmd.unwrap_or(SendsCmd::List) {
         SendsCmd::List => list(ctx).await,
@@ -161,6 +170,7 @@ pub async fn sends(ctx: &Ctx, cmd: Option<SendsCmd>) -> Res<u8> {
     }
 }
 
+/// `sesa sends list`.
 async fn list(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
     let sends = c.list_sends().await?;
@@ -175,14 +185,16 @@ async fn list(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
-pub fn kind_name(k: SendKind) -> &'static str {
+/// Kind name for output.
+pub const fn kind_name(k: SendKind) -> &'static str {
     match k {
         SendKind::Text => "text",
         SendKind::File => "file",
     }
 }
 
-pub fn state_name(s: SendState) -> &'static str {
+/// State name for output.
+pub const fn state_name(s: SendState) -> &'static str {
     match s {
         SendState::Active => "active",
         SendState::Expired => "expired",
@@ -192,6 +204,7 @@ pub fn state_name(s: SendState) -> &'static str {
     }
 }
 
+/// Table of Sends.
 pub fn sends_table(sends: &[SendInfo]) -> String {
     let mut rows = vec![vec![
         "ID".into(),
@@ -232,14 +245,19 @@ pub fn sends_table(sends: &[SendInfo]) -> String {
 /// What the approver may change before approving.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendEdit {
+    /// Allowed number of downloads.
     pub max_access: u32,
+    /// Lifetime in seconds.
     pub expires_secs: u64,
+    /// Protect with a password.
     pub password: bool,
+    /// Who gets the link.
     pub deliver: SendDeliver,
 }
 
 impl SendEdit {
-    pub fn from_kind(k: &PendingKind) -> Option<Self> {
+    /// Editable limits of a send request, `None` for other requests.
+    pub const fn from_kind(k: &PendingKind) -> Option<Self> {
         match k {
             PendingKind::Send {
                 max_access_count,
@@ -287,6 +305,7 @@ pub fn check_expiry(text: &str, max_expiry_secs: u64) -> Res<u64> {
     Ok(n)
 }
 
+/// Checks the download count against the policy limit.
 pub fn check_max_access(n: u32, cap: u32) -> Res<u32> {
     if n == 0 || n > cap {
         return Err(CliError::err(format!("max access must be between 1 and {cap} (policy)")));
@@ -325,7 +344,7 @@ pub fn edit_from_flags(k: &PendingKind, f: &SendLimitArgs) -> Res<SendEdit> {
 }
 
 /// True when any send-only flag is set.
-pub fn has_send_flags(f: &SendLimitArgs) -> bool {
+pub const fn has_send_flags(f: &SendLimitArgs) -> bool {
     f.max_access.is_some()
         || f.expires.is_some()
         || f.password
@@ -357,37 +376,46 @@ pub fn render_send(k: &PendingKind, e: &SendEdit) -> String {
         );
     }
     o.push_str("Request:  SHARE a secret with a third party through a Bitwarden Send link\n");
-    o.push_str(&format!("Item:     {}\n", clean(item_display)));
+    let _ = writeln!(o, "Item:     {}", clean(item_display));
     match attachment {
-        Some(a) => o.push_str(&format!(
-            "Attachment: {}{}\n",
-            clean(&a.name),
-            a.size.map_or_else(String::new, |s| format!(" ({s} bytes)"))
-        )),
-        None => o.push_str(&format!("Fields:   {}\n", clean(&fields.join(", ")))),
+        Some(a) => {
+            let _ = writeln!(
+                o,
+                "Attachment: {}{}",
+                clean(&a.name),
+                a.size.map_or_else(String::new, |s| format!(" ({s} bytes)"))
+            );
+        }
+        None => {
+            let _ = writeln!(o, "Fields:   {}", clean(&fields.join(", ")));
+        }
     }
-    o.push_str(&format!(
-        "Recipient: {}\n",
+    let _ = writeln!(
+        o,
+        "Recipient: {}",
         if recipient_hint.trim().is_empty() {
             "(not given)".to_owned()
         } else {
             clean(recipient_hint)
         }
-    ));
-    o.push_str(&format!("Reason:   {}\n", clean(reason)));
-    o.push_str(&format!(
-        "Limits:   max {} access(es) (policy max {}), expires in {} (policy max {})\n",
+    );
+    let _ = writeln!(o, "Reason:   {}", clean(reason));
+    let _ = writeln!(
+        o,
+        "Limits:   max {} access(es) (policy max {}), expires in {} (policy max {})",
         e.max_access,
         max_access_cap,
         format_secs(e.expires_secs),
         format_secs(*max_expiry_secs)
-    ));
-    o.push_str(&format!(
-        "Password: {}\n",
+    );
+    let _ = writeln!(
+        o,
+        "Password: {}",
         if e.password { "yes (generated; shown only to you)" } else { "no" }
-    ));
-    o.push_str(&format!(
-        "Delivery: {}{}\n",
+    );
+    let _ = writeln!(
+        o,
+        "Delivery: {}{}",
         match e.deliver {
             SendDeliver::Agent => "the URL also goes to the agent",
             SendDeliver::Approver => "only you receive the URL (you forward it)",
@@ -397,8 +425,8 @@ pub fn render_send(k: &PendingKind, e: &SendEdit) -> String {
         } else {
             ""
         }
-    ));
-    o.push_str(&format!("\nWARNING: {SEND_WARNING}\n"));
+    );
+    let _ = write!(o, "\nWARNING: {SEND_WARNING}\n");
     o.push_str("\n[a] approve (creates the Send)   [d] deny (default)   [m] max access   [t] expiry   [w] password on/off   [v] deliver to approver only   [q] quit\n");
     o
 }
@@ -415,19 +443,21 @@ pub async fn approve_send(
 /// Text for the approver after the Send was created (URL last, for copying).
 pub fn render_approved(a: &SendApproved) -> String {
     let mut o = String::new();
-    o.push_str(&format!(
-        "Send created: id {}, expires {}, max {} access(es), deliver {}\n",
+    let _ = writeln!(
+        o,
+        "Send created: id {}, expires {}, max {} access(es), deliver {}",
         a.send.id,
         ts(a.send.expires_at),
         a.send.max_access_count,
         a.send.deliver.as_str()
-    ));
+    );
     o.push_str("link + key = access: whoever has the URL can open the secret.\n");
     if let Some(p) = &a.password {
-        o.push_str(&format!(
-            "Password: {}   (give the password to the recipient on a separate channel)\n",
+        let _ = writeln!(
+            o,
+            "Password: {}   (give the password to the recipient on a separate channel)",
             p.expose_secret()
-        ));
+        );
     }
     o.push_str("URL (give it to the recipient):\n");
     o.push_str(a.url.expose_secret());
@@ -464,6 +494,7 @@ pub fn prompt_max_access(e: &mut SendEdit, cap: u32) -> Res<()> {
     Ok(())
 }
 
+/// Asks for a new lifetime.
 pub fn prompt_expiry(e: &mut SendEdit, max_secs: u64) -> Res<()> {
     let s: String = dialoguer::Input::new()
         .with_prompt(format!("Expires in (e.g. 1h, 24h, 2d; at most {})", format_secs(max_secs)))

@@ -1,6 +1,12 @@
 //! The built `sesa` binary used as `docker-credential-sesa` / `git-credential-sesa` (argv0
 //! dispatch) against an in-process `sesad` with the mock backend. Dummy data only.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: runs a real sesad over Unix sockets (with shell scripts, signals or a pty).
 #![cfg(unix)]
 
@@ -194,7 +200,7 @@ async fn git_helper_get_and_not_found_exit_zero() {
         .helper("git-credential-sesa", "get", "protocol=https\nhost=nothing.example.invalid\n\n")
         .await;
     assert!(o.status.success());
-    assert!(o.stdout.is_empty());
+    assert_eq!(o.stdout, [] as [u8; 0]);
     // http is not served
     let o =
         env.helper("git-credential-sesa", "get", "protocol=http\nhost=git.example.org\n\n").await;
