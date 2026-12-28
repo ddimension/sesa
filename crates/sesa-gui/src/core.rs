@@ -467,7 +467,11 @@ mod tests {
             .await
             .unwrap();
         until("resolved", || core.pending().is_empty()).await;
-        assert!(lock(&rec.events).contains(&"approval_resolved"));
+        // the queue may empty through a resync before the event is recorded
+        until("approval_resolved event", || {
+            lock(&rec.events).contains(&"approval_resolved")
+        })
+        .await;
         let _ = rid;
 
         // Daemon goes away: a new disconnected state is reported.
