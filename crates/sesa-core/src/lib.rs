@@ -21,6 +21,7 @@ pub mod scope;
 pub mod secret;
 pub mod selector;
 pub mod sso_callback;
+pub mod tls;
 pub mod token;
 pub mod uri_match;
 pub mod version;

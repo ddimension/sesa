@@ -11,7 +11,7 @@ After every auto-lock the user had to repeat the full login (master password, 2F
 - **Limits.** `max_pin_attempts` (5) then wipe; `lifetime_secs` (24 h) from the last full unlock, not extended by quick unlocks; daemon restart = full unlock; disabling wipes. Settings persist in `quick-unlock.json` (no keys).
 - **Honesty.** Without a PIN the in-memory key only stops casual access, not root or memory dumps (threat model).
 - **Login with device.** Per account `unlock = ["password","device"]`; auth request via the SDK helpers, fingerprint phrase shown in CLI/GUI, poll every 2 s until approved/denied/timeout (default 300 s) or cancelled; password-less token request. Findings and limits: spike C.
-- **Keyring.** `keyring` v3 with `sync-secret-service` + `crypto-rust` + `vendored` (libdbus built in, binaries stay portable), service `sesa`, key `remember-token:<instance>:<account>`. File fallback with a warning, migration file -> keyring, `SESA_KEYRING=off`. Tests use an in-memory store.
+- **Keyring.** `keyring` v3 with `sync-secret-service` + `crypto-rust` + `vendored` (libdbus built in, binaries stay portable; since [ADR 0043](0043-tls-and-keyring-access.md) the store crates directly), service `sesa`, key `remember-token:<instance>:<account>`. File fallback with a warning, migration file -> keyring, `SESA_KEYRING=off`. Tests use an in-memory store.
 
 ## Alternatives rejected
 - Persisting the wrapped key to disk: survives restarts but exposes a PIN-guessable blob offline.

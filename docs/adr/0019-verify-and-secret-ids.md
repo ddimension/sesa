@@ -35,7 +35,7 @@ Limitations: a multi-part request does not get the picker (the call fails with `
 ## Consequences
 - The verify oracle is bounded by approval and rate limit but not removed: an agent that may compare a field many times (with approvals) can guess low-entropy values. See the threat model.
 - A compare-only grant is visible in the grant list as kind `verify`.
-- New dependencies: `subtle` (sesad) and `serde_yaml` 0.9 (sesa-client; deprecated upstream but maintained enough for read-only parsing of a bounded input; replace when a maintained successor is chosen).
+- New dependencies: `subtle` (sesad) and `serde_yaml` 0.9 (sesa-client; deprecated upstream but maintained enough for read-only parsing of a bounded input; replace when a maintained successor is chosen; since 2026-12-28 its fork `serde_yaml_ng` 0.10).
 - The scope switch no longer protects against an approver approving too fast; the warning is the control.
 
 ## Alternatives rejected

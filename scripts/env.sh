@@ -29,7 +29,7 @@ if [ -z "${SESA_NO_MOLD:-}" ] && command -v mold >/dev/null 2>&1 \
   export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 fi
 
-# Size bounds used by scripts/clean.sh (cargo sweep --maxsize).
+# Size bounds used by scripts/clean.sh (least recently used units go first).
 export SESA_TARGET_MAX_SIZE="${SESA_TARGET_MAX_SIZE:-30G}"
 export SESA_GUI_TARGET_MAX_SIZE="${SESA_GUI_TARGET_MAX_SIZE:-15G}"
 export SESA_WIN_TARGET_MAX_SIZE="${SESA_WIN_TARGET_MAX_SIZE:-15G}" # Windows cross-check (scripts/check-windows.sh)

@@ -639,7 +639,11 @@ async fn vault_key_is_offered_through_a_one_shot_socket_that_ends_with_the_run()
     stub();
     let _serial = serial().await;
     clear_runs();
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
     let b = factory.backend(&AccountId::new("alice")).expect("backend");
@@ -962,7 +966,11 @@ async fn scan_failures_block_new_hosts_but_not_known_ones() {
 async fn list_hosts_hides_references_and_people_from_agents() {
     stub();
     let _serial = serial().await;
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
     let b = factory.backend(&AccountId::new("alice")).expect("backend");
@@ -1065,7 +1073,11 @@ fn add_login(f: &MockFactory, name: &str, user: &str, pw: &str, uri: &str) {
 }
 
 fn add_key(f: &MockFactory, name: &str, hosts: Option<&str>) -> String {
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let mut it = MockItem::ssh_key(
         name,
         &key.to_openssh(LineEnding::LF).unwrap(),
@@ -1250,7 +1262,11 @@ async fn ssh_hosts_and_ssh_user_select_the_key() {
         ("root key", "web1, *.example.org", Some("root, admin")),
         ("db key", "db*", None),
     ] {
-        let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            Algorithm::Ed25519,
+        )
+        .unwrap();
         let mut it = MockItem::ssh_key(
             name,
             &key.to_openssh(LineEnding::LF).unwrap(),
@@ -2141,7 +2157,11 @@ async fn an_upload_is_approved_as_scp_up_and_runs_scp_with_the_sftp_protocol() {
 async fn a_download_with_a_vault_key_binds_the_key_into_the_approved_string() {
     stub();
     let _serial = serial().await;
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
     let b = factory.backend(&AccountId::new("alice")).expect("backend");
@@ -3664,7 +3684,11 @@ async fn forward_agent_puts_the_daemons_socket_on_the_destination_only() {
     stub();
     let _serial = serial().await;
     clear_runs();
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
     let b = factory.backend(&AccountId::new("alice")).expect("backend");

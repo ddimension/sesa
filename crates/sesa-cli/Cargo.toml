@@ -17,7 +17,6 @@ chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
 console = "0.16"
 dialoguer = { version = "0.12", features = ["fuzzy-select"] }
-reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -30,9 +29,8 @@ sesa-render = { path = "../sesa-render" }
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "signal", "io-util", "time", "io-std", "net", "sync"] }
 toml.workspace = true
-toml_edit = "0.23"
+toml_edit = "0.25"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-url.workspace = true
 uuid.workspace = true
 
 # The integration tests (`tests/`) run a real `sesad` over Unix sockets.

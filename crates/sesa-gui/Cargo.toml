@@ -4,7 +4,7 @@ description = "sesa desktop GUI (Tauri v2): tray, approval window, dashboard"
 version = "0.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.98"
+rust-version = "1.101"
 publish = false
 
 # Own workspace: the GUI needs GTK/WebKit development libraries and is built in the build
@@ -45,7 +45,7 @@ uuid = { version = "1", features = ["serde"] }
 sesa-platform = { path = "../sesa-platform" }
 # installs the signed MSI of a new release (ADR 0041)
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Console",

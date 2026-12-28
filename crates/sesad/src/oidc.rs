@@ -150,7 +150,10 @@ fn is_loopback_url(u: &str) -> bool {
 /// GETs a JSON document: timeouts, no redirects, size limit.
 async fn fetch_json(url: &str) -> Result<Value, OidcError> {
     let jerr = |m: &str| OidcError::Jwks(m.to_owned());
+    let tls =
+        sesa_core::tls::http_client_config().map_err(|_| jerr("cannot build the HTTP client"))?;
     let mut b = reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(StdDuration::from_secs(5))
         .timeout(StdDuration::from_secs(10))

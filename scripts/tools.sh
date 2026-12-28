@@ -4,19 +4,18 @@
 #   (none)   install every tool whose pinned version is not installed yet
 #   --check  only report installed vs. pinned versions (exit 1 if something is missing/outdated)
 #   --force  reinstall everything
-# Tools: sccache (compiler cache), mold (linker), cargo-nextest (test runner), cargo-sweep (cache cleanup),
+# Tools: sccache (compiler cache), mold (linker), cargo-nextest (test runner),
 #   zig and cargo-zigbuild (C compiler/linker for the Windows cross-check, scripts/check-windows.sh).
 # Nothing is installed outside $SESA_RELEASE_ROOT/cache/tools; downloads are verified against SHA-256.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Pinned versions (bump here, then run scripts/tools.sh).
-SCCACHE_VERSION=0.21.0
-MOLD_VERSION=3.0.0
+SCCACHE_VERSION=0.23.0
+MOLD_VERSION=3.1.0
 # SHA-256 of mold-<version>-x86_64-linux.tar.gz as published in the GitHub release metadata (mold ships no .sha256 file).
-MOLD_SHA256_X86_64=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
-NEXTEST_VERSION=0.9.152
-SWEEP_VERSION=0.8.0
+MOLD_SHA256_X86_64=9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d
+NEXTEST_VERSION=0.9.154
 ZIG_VERSION=0.17.1
 # SHA-256 of zig-x86_64-linux-<version>.tar.xz from https://ziglang.org/download/index.json ("shasum").
 ZIG_SHA256_X86_64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
@@ -44,7 +43,6 @@ installed_version() { # <tool>
     sccache) "$BIN/sccache" --version 2>/dev/null | awk '{print $2}' ;;
     mold) [ -e "$BIN/ld.mold" ] && "$BIN/mold" --version 2>/dev/null | awk '{print $2}' ;;
     nextest) "$BIN/cargo-nextest" nextest --version 2>/dev/null | awk 'NR==1{print $2}' ;;
-    sweep) "$BIN/cargo-sweep" sweep --version 2>/dev/null | awk '{print $NF}' ;;
     zig) "$BIN/zig" version 2>/dev/null ;;
     zigbuild) "$BIN/cargo-zigbuild" -V 2>/dev/null | awk '{print $NF}' ;;
   esac
@@ -54,7 +52,6 @@ pinned_version() {
     sccache) echo "$SCCACHE_VERSION" ;;
     mold) echo "$MOLD_VERSION" ;;
     nextest) echo "$NEXTEST_VERSION" ;;
-    sweep) echo "$SWEEP_VERSION" ;;
     zig) echo "$ZIG_VERSION" ;;
     zigbuild) echo "$ZIGBUILD_VERSION" ;;
   esac
@@ -100,11 +97,6 @@ install_nextest() {
   verify "$WORK/$n" "$(awk '{print $1; exit}' "$WORK/$n.sha256")"
   extract_bin "$WORK/$n" cargo-nextest cargo-nextest
 }
-install_sweep() { # built from source (no official binaries), crates.io is checksum-verified by cargo
-  CARGO_TARGET_DIR="$WORK/cargo-target" RUSTC_WRAPPER= \
-    cargo install --locked --root "$TOOLS" "cargo-sweep@$SWEEP_VERSION" --force >&2
-}
-
 install_zig() { # needs its lib/ directory next to the binary: keep the whole tree, link the binary into bin/
   local n="zig-x86_64-linux-$ZIG_VERSION.tar.xz"
   fetch "https://ziglang.org/download/$ZIG_VERSION/$n" "$WORK/$n"
@@ -127,7 +119,7 @@ if [ "$(uname -m)" != x86_64 ] || [ "$(uname -s)" != Linux ]; then
   echo "scripts/tools.sh supports only linux-x86_64 (binary tools); install the tools manually." >&2
   exit 1
 fi
-for t in sccache mold nextest sweep zig zigbuild; do
+for t in sccache mold nextest zig zigbuild; do
   have="$(installed_version "$t" || true)"
   want="$(pinned_version "$t")"
   if [ "$have" = "$want" ] && [ "$FORCE" -eq 0 ]; then

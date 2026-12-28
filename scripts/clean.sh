@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Cleanup: bounded build directories (cargo sweep by age and size), old incremental dirs, old version folders.
+# Cleanup: bounded build directories (compiled units by last use and size), old incremental dirs, old version folders.
 # Usage: scripts/clean.sh [--all [--yes]]
 #   --all  additionally deletes the entire cache (with prompt, unless --yes)
 # Environment (defaults): SESA_TARGET_MAX_SIZE=30G, SESA_GUI_TARGET_MAX_SIZE=15G, SESA_MUSL_TARGET_MAX_SIZE=10G,
 #   SESA_WIN_TARGET_MAX_SIZE=15G, SESA_SWEEP_DAYS=14,
 #   SESA_INCREMENTAL_DAYS=7, SESA_INCREMENTAL_MAX_SIZE=10G, SESA_INCREMENTAL_MIN_AGE_MIN=60, SESA_KEEP_VERSIONS=5.
-#   incremental/ is kept (cache hits): entries older than SESA_INCREMENTAL_DAYS go, then the oldest session dirs go until
-#   each incremental/ directory is under SESA_INCREMENTAL_MAX_SIZE (never entries modified in the last
-#   SESA_INCREMENTAL_MIN_AGE_MIN minutes: a running build may use them).
+#   incremental/ is kept for cache hits: entries older than SESA_INCREMENTAL_DAYS go, then the oldest session dirs until each
+#   directory is under SESA_INCREMENTAL_MAX_SIZE (never entries younger than SESA_INCREMENTAL_MIN_AGE_MIN: a build may use them).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,7 +42,7 @@ INC_MAX="${SESA_INCREMENTAL_MAX_SIZE:-10G}"
 INC_MIN_AGE="${SESA_INCREMENTAL_MIN_AGE_MIN:-60}"
 INC_MAX_BYTES="$(numfmt --from=iec "${INC_MAX%B}")"
 
-# bound_incremental DIR: delete the oldest top-level session dirs of one incremental/ directory until it is under the bound.
+# bound_incremental DIR: delete the oldest session dirs of one incremental/ directory until under the bound.
 bound_incremental() {
   local inc="$1" total removed=0 freed=0 mt path sz now cutoff
   total="$(du -sb "$inc" 2>/dev/null | cut -f1)"
@@ -72,35 +71,42 @@ for t in "$CARGO_TARGET_DIR" "$GUI_TARGET" "$MUSL_TARGET" "$WIN_TARGET"; do
   done < <(find "$t" -mindepth 2 -maxdepth 3 -type d -name incremental -print0 2>/dev/null)
 done
 
-if command -v cargo-sweep >/dev/null 2>&1; then
-  PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-  size_of() { du -sh "$1" 2>/dev/null | cut -f1; }
-  echo "==> cargo sweep: target (>${SWEEP_DAYS} days, max ${SESA_TARGET_MAX_SIZE}); now $(size_of "$CARGO_TARGET_DIR")" >&2
-  (cd "$PROJECT_DIR" \
-    && cargo sweep --time "$SWEEP_DAYS" . >&2 \
-    && cargo sweep --maxsize "${SESA_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target)" >&2
-  if [ -d "$GUI_TARGET" ] && [ -f "$PROJECT_DIR/crates/sesa-gui/Cargo.toml" ]; then
-    echo "==> cargo sweep: target-gui (>${SWEEP_DAYS} days, max ${SESA_GUI_TARGET_MAX_SIZE}); now $(size_of "$GUI_TARGET")" >&2
-    (cd "$PROJECT_DIR/crates/sesa-gui" && export CARGO_TARGET_DIR="$GUI_TARGET" \
-      && cargo sweep --time "$SWEEP_DAYS" . >&2 \
-      && cargo sweep --maxsize "${SESA_GUI_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target-gui)" >&2
-  fi
-  if [ -d "$MUSL_TARGET" ]; then
-    echo "==> cargo sweep: target-musl (>${SWEEP_DAYS} days, max ${SESA_MUSL_TARGET_MAX_SIZE:-10G}); now $(size_of "$MUSL_TARGET")" >&2
-    (cd "$PROJECT_DIR" && export CARGO_TARGET_DIR="$MUSL_TARGET" \
-      && cargo sweep --time "$SWEEP_DAYS" . >&2 \
-      && cargo sweep --maxsize "$(v=${SESA_MUSL_TARGET_MAX_SIZE:-10G}; echo ${v%B}B)" . >&2) || echo "warning: cargo sweep failed (target-musl)" >&2
-  fi
-  if [ -d "$WIN_TARGET" ]; then
-    echo "==> cargo sweep: target-win (>${SWEEP_DAYS} days, max ${SESA_WIN_TARGET_MAX_SIZE}); now $(size_of "$WIN_TARGET")" >&2
-    (cd "$PROJECT_DIR" && export CARGO_TARGET_DIR="$WIN_TARGET" \
-      && cargo sweep --time "$SWEEP_DAYS" . >&2 \
-      && cargo sweep --maxsize "${SESA_WIN_TARGET_MAX_SIZE%B}B" . >&2) || echo "warning: cargo sweep failed (target-win)" >&2
-  fi
-  echo "==> after sweep: target $(size_of "$CARGO_TARGET_DIR"), target-gui $(size_of "$GUI_TARGET"), target-musl $(size_of "$MUSL_TARGET"), target-win $(size_of "$WIN_TARGET")" >&2
-else
-  echo "==> cargo-sweep not installed (scripts/tools.sh): build directories are not bounded" >&2
-fi
+# bound_units DIR MAX: delete units unused for SESA_SWEEP_DAYS days, then least recently used ones until under MAX.
+# Own code because cargo-sweep misses the Cargo >= 1.101 layout (<profile>/build/<package>/<hash>/); deps/ and .fingerprint/ count
+# as one unit each. Units younger than SESA_INCREMENTAL_MIN_AGE_MIN stay; Cargo rebuilds missing ones.
+bound_units() {
+  local t="$1" max="$2" total removed=0 freed=0 used sz path now max_bytes
+  max_bytes="$(numfmt --from=iec "${max%B}")"
+  total="$(du -sb "$t" 2>/dev/null | cut -f1)"
+  total="${total:-0}"
+  now="$(date +%s)"
+  while IFS=$'\t' read -r used path; do
+    [ "$used" -lt $((now - INC_MIN_AGE * 60)) ] || break # sorted by last use: everything after is too recent
+    [ "$total" -gt "$max_bytes" ] || [ "$used" -lt $((now - SWEEP_DAYS * 86400)) ] || break
+    sz="$(du -sb "$path" 2>/dev/null | cut -f1)"
+    sz="${sz:-0}"
+    rm -rf -- "$path"
+    total=$((total - sz))
+    freed=$((freed + sz))
+    removed=$((removed + 1))
+  done < <(
+    {
+      # Last use: newest atime/mtime of the fingerprint files (Cargo reads them in every build).
+      find "$t" -mindepth 6 -maxdepth 7 -type f -path '*/build/*/*/fingerprint/*' -printf '%A@\t%T@\t%h\n' 2>/dev/null |
+        awk -F'\t' '{ u = int($1 > $2 ? $1 : $2); sub(/\/fingerprint$/, "", $3); if (u > m[$3]) m[$3] = u }
+          END { for (p in m) printf "%d\t%s\n", m[p], p }'
+      find "$t" -mindepth 2 -maxdepth 3 -type d \( -name deps -o -name .fingerprint \) -printf '%T@\t%p\n' 2>/dev/null |
+        awk -F'\t' '{ printf "%d\t%s\n", int($1), $2 }'
+    } | sort -n
+  )
+  echo "    $t: removed $removed units ($((freed / 1048576)) MiB), now $((total / 1048576)) MiB (max $max)" >&2
+}
+
+echo "==> Bounding build directories (units unused for $SWEEP_DAYS days, then by size)" >&2
+[ ! -d "$CARGO_TARGET_DIR" ] || bound_units "$CARGO_TARGET_DIR" "$SESA_TARGET_MAX_SIZE"
+[ ! -d "$GUI_TARGET" ] || bound_units "$GUI_TARGET" "$SESA_GUI_TARGET_MAX_SIZE"
+[ ! -d "$MUSL_TARGET" ] || bound_units "$MUSL_TARGET" "${SESA_MUSL_TARGET_MAX_SIZE:-10G}"
+[ ! -d "$WIN_TARGET" ] || bound_units "$WIN_TARGET" "$SESA_WIN_TARGET_MAX_SIZE"
 
 # zig's cache has no eviction of its own and is cheap to rebuild: drop it when it grows too large.
 if [ -d "$ZIG_CACHE" ] && [ "$(du -sb "$ZIG_CACHE" | cut -f1)" -gt $((5 * 1024 * 1024 * 1024)) ]; then

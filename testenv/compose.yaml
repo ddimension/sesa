@@ -4,7 +4,7 @@ name: sesa-testenv
 # see the same issuer http://localhost:18081/realms/sesa.
 services:
   keycloak:
-    image: quay.io/keycloak/keycloak:26.4
+    image: quay.io/keycloak/keycloak:26.8.4
     container_name: sesa-testenv-keycloak
     network_mode: host
     command: ["start-dev", "--import-realm"]

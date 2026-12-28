@@ -14,11 +14,11 @@ chrono.workspace = true
 ed25519-dalek = "3"
 rand.workspace = true
 regex = "1"
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["query"] }
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 sesa-backend.workspace = true
 sesa-core.workspace = true
 sesa-ipc = { path = "../sesa-ipc" }
@@ -29,7 +29,7 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util", "time", "process", "signal", "io-std"] }
 toml.workspace = true
-toml_edit = "0.23"
+toml_edit = "0.25"
 uuid.workspace = true
 zeroize.workspace = true
 
@@ -37,7 +37,7 @@ zeroize.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Console",
@@ -53,7 +53,7 @@ windows-sys = { version = "0.61", features = [
 sesad = { path = "../sesad" }
 
 [dev-dependencies]
-ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ed25519", "rand_core", "getrandom"] }
+ssh-key = { version = "0.7", default-features = false, features = ["std", "alloc", "ed25519", "rand_core", "getrandom"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 

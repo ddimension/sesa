@@ -4,6 +4,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Rust 1.101 is the minimum and the pinned toolchain. Bitwarden SDK rev `1de9a6a8`; all other dependencies are on their latest versions, only `rusqlite` stays at 0.43 because the SDK needs it. `cargo audit` reports no vulnerability in `sesa` and `sesad` any more (6 before, among them `rsa` and `curve25519-dalek`) and one in the GUI (5 before): `zbus` 5 (RUSTSEC-2026-0724), which the notification and single-instance plugins of Tauri still need. `Cargo.lock` has 492 instead of 611 packages.
+- SSH agent: RSA keys up to 8192 bits are accepted (was 4096); keys below 1024 bits and keys with unbalanced primes are refused.
+- The TLS settings of all connections live in one place (`sesa_core::tls`); provider and trusted roots are unchanged. The keyring is accessed without the `keyring` wrapper crate, existing entries stay valid ([ADR 0043](docs/adr/0043-tls-and-keyring-access.md)).
+- GUI frontend on Vite 8, Vitest 5 and TypeScript 7, which removes three known vulnerabilities of the build and test tools. CI and the build container use Node.js 26, the static build Alpine 3.25; cache and artifact actions are on their latest major versions.
+- `scripts/clean.sh` bounds the build cache itself instead of using `cargo-sweep`, which does not know the directory layout of Cargo 1.101.
+
+### Fixed
+- TOTP secrets with 10 digits (`digits=10`) gave a wrong code about one time in three.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added

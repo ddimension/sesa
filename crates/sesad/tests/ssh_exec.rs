@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::*;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use sesa_backend::mock::MockItem;
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::AccountId;
@@ -17,7 +19,6 @@ use sesa_core::model::AuditKind;
 use sesa_ipc::proto::*;
 use sesad::accounts::MockFactory;
 use sesad::sshagent::wire::{self, put_string, put_u32};
-use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 use tokio::net::UnixStream;
 
@@ -30,7 +31,7 @@ struct TestKey {
 
 impl TestKey {
     fn new() -> Self {
-        let private = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let private = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         let text = private.to_openssh(LineEnding::LF).unwrap().to_string();
         Self { private, text }
     }

@@ -66,10 +66,10 @@ pub fn verify_bind(
 }
 
 fn decode_signature(blob: &[u8]) -> Option<Signature> {
-    use ssh_encoding::Decode;
-    let mut r = blob;
+    use ssh_encoding::{Decode, Decoder};
+    let mut r = Decoder::new(blob).ok()?;
     let sig = Signature::decode(&mut r).ok()?;
-    r.is_empty().then_some(sig)
+    r.finish(sig).ok()
 }
 
 /// Parses the private key (unencrypted OpenSSH format).
@@ -106,16 +106,7 @@ fn sign_rsa(key: &PrivateKey, data: &[u8], flags: u32) -> Result<Signature, KeyE
     use rsa::pkcs1v15::SigningKey as Pkcs1;
     use signature::{SignatureEncoding, Signer};
     let pair = key.key_data().rsa().ok_or(KeyError::Parse)?;
-    // `rsa::RsaPrivateKey::try_from(&RsaKeypair)` of ssh-key 0.6.7 passes `p` twice, so the
-    // key is assembled here from its components.
-    let big = |m: &ssh_key::Mpint| rsa::BigUint::try_from(m).map_err(|_| KeyError::Parse);
-    let sk = rsa::RsaPrivateKey::from_components(
-        big(&pair.public.n)?,
-        big(&pair.public.e)?,
-        big(&pair.private.d)?,
-        vec![big(&pair.private.p)?, big(&pair.private.q)?],
-    )
-    .map_err(|_| KeyError::Parse)?;
+    let sk = rsa::PrivateKey::try_from(pair).map_err(|_| KeyError::Parse)?;
     sk.validate().map_err(|_| KeyError::Parse)?;
     let (hash, bytes) = if flags & FLAG_RSA_SHA2_512 != 0 {
         let s = Pkcs1::<sha2::Sha512>::new(sk)
@@ -136,11 +127,12 @@ fn sign_rsa(key: &PrivateKey, data: &[u8], flags: u32) -> Result<Signature, KeyE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::rand_core::UnwrapErr;
+    use rand::rngs::SysRng;
     use ssh_key::LineEnding;
-    use ssh_key::rand_core::OsRng;
 
     fn keygen(alg: Algorithm) -> PrivateKey {
-        PrivateKey::random(&mut OsRng, alg).unwrap()
+        PrivateKey::random(&mut UnwrapErr(SysRng), alg).unwrap()
     }
 
     fn pubkey(k: &PrivateKey) -> PublicKey {
@@ -171,7 +163,7 @@ mod tests {
 
     #[test]
     fn rsa_sha2_256_and_512() {
-        let k = PrivateKey::random(&mut OsRng, Algorithm::Rsa { hash: None });
+        let k = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Rsa { hash: None });
         // Key generation of the ssh-key crate uses 3072 bits; fine for a test.
         let k = k.unwrap();
         for (flags, alg) in [
@@ -213,8 +205,62 @@ mod tests {
     fn encrypted_and_garbage_keys_are_rejected() {
         assert!(matches!(parse_private("nonsense"), Err(KeyError::Parse)));
         let k = keygen(Algorithm::Ed25519);
-        let enc = k.encrypt(&mut OsRng, "pw").unwrap();
+        let enc = k.encrypt(&mut UnwrapErr(SysRng), "pw").unwrap();
         let text = enc.to_openssh(LineEnding::LF).unwrap();
         assert!(matches!(parse_private(&text), Err(KeyError::Encrypted)));
+    }
+
+    /// Throw-away RSA key: the private key was deleted, only public data belongs in the repository.
+    const RSA_PUBLIC: &str = "AAAAB3NzaC1yc2EAAAADAQABAAABAQCluxhcuiGWI1t+12lQK2T1NIGiPOE/KUx4JoyqsxUp/Doehf2UVhZKTFujX487qB8U2r5lR0Fj38R6kgqeuPBf2klsI3U2XucS4SA85HPShnnOeLKbGKmToR1PmjUQVLJco36Fu547H0KY4U0Ra/mQUgkzAHq5zBtNJpo/SF5RQEAkYbEUbpj5CsGd5Y9wmLwnB/Le7QOiqkV/72iWj4PVV1Nm0UE2yqB+XKLZQ5rJ9TlXbqveAbaC97a27ST5FZkAMJpnIXAY/Vd6+eHvmVal7u7+vZR/PCeiPZFxvkr6G+RV80gN9gsjha2xm1DazRdxd0F25Whc4expp4B8lDGr";
+    const RSA_SHA256_SIG: &str = "AAAADHJzYS1zaGEyLTI1NgAAAQBe3KG7Ut2Tm6K6cTcwE2a+pi2Wq66cpCvkvio4ufs4T1VvSN121PNSg/ssUnbiqVGx77DWHgPoIyCn+WLYmlt1tb5TvofMduftu7h7x7+6AS/IgfIube2EdD6VHkLZ5E/DOkJjGFIwVucvwF9pbHWuX4wBUwHXA710zPXwMiJv5svk37GjDz1ZEFTi0jH77k3BBnOLsolaf/2C2z+rZe6IbGnU010UvOdxlvfA5OPOMlVxeZTAm6jE56yfEZNgBpJVaRfsnVR2U/5U8Nc/3YTr4xk7bp8ehM3JQZL5s1DZPn8rYa7aFOBjy9KbHAs0d1fgMNYUw78PgGcSydXI0f5D";
+    const RSA_SHA512_SIG: &str = "AAAADHJzYS1zaGEyLTUxMgAAAQBsGqcgN2yEdBBvNQEF0IqsGMeyxYtRAT64QgLK67QvL3EarvajbLmU7R0147DoZK5cvICBUjThocMHGukUDJThrJkMYt46dVJth3SQLJe4tNQXZzknh7VXyfCSOSuZ8lXn1SacIzwU8kqrITv7F221rmqFOcvJrLvq8jtprEp4a1A95oX5ftR+43iv+SkboTznhRoBllp3OkEek/MADcgNk6nB542UJ7BqNhanEIZc8YzFINMDw2ANwR4Ta9FEDSB50MiHxRXLN8P6KnXjOeaIKBcueV7u77k6H0zRwM9ub69+Ty933hiqCEGDkyi9+KAnCVpVnuZL7UOSTg+vB6b4";
+    const RSA_SHA1_SIG: &str = "AAAAB3NzaC1yc2EAAAEAawziRf+mT5TGD3U6UjxWOe79PyBLR6x+4Dh3a70ZgOgQdHGyh7Oxg/2VgZepGGJ85P0rUQSqYRYjB+ch5jp0zf+G3V2CGwu0b3dxMo4CI0pAoxCSu1hYvk978sq6xMppzx057Zag64NsfXmIPBmIlNAyVR9vUWpS3dWSZStxC49sR8WwRo7Q343HDJiiZqvzqw7nosrxGnnxG9y3G5UnXZbTLmVk3LXLUAFIyknI1wtalaZRJ6T3/6oiPm8A1ahhbiij1wMl3/CS3of9ZVGbevTO4FASUiVuoL5hynuxSlutgyorKC2k2ITLxa+8+RFb8JFCZi2ABkoIvCFxaofpJw==";
+    const MSG: &[u8] = b"sesa known-answer payload";
+
+    fn b64(s: &str) -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(s).unwrap()
+    }
+
+    /// Known answer from `openssl`, key from seed `[7; 32]`.
+    #[test]
+    fn ed25519_known_answer() {
+        let k = PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&[7; 32]));
+        assert_eq!(
+            pubkey(&k).to_bytes().unwrap(),
+            b64("AAAAC3NzaC1lZDI1NTE5AAAAIOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs")
+        );
+        assert_eq!(
+            k.public_key().fingerprint(HashAlg::Sha256).to_string(),
+            "SHA256:z/fSv0Z0RZS+Lccbc6ZoOWwt/fbj1VFJGSBKQbo4icE"
+        );
+        assert_eq!(
+            sign(&k, MSG, 0).unwrap(),
+            b64(
+                "AAAAC3NzaC1lZDI1NTE5AAAAQB7ZPNcORS3OkOx8ynh3ptZcxfsOLI/xRE3QcSXPMwVfsELSLP7pxp5mGQC5VhJ/E17dSsXJzCHqyKY7n5VTZQU="
+            )
+        );
+    }
+
+    #[test]
+    fn rsa_sha2_known_answers() {
+        let k = PublicKey::from_bytes(&b64(RSA_PUBLIC)).unwrap();
+        assert_eq!(
+            k.fingerprint(HashAlg::Sha256).to_string(),
+            "SHA256:F/lJIUuZ0eeeBfhhxu4rDB51kvv0ZrK30zazSCRMNPk"
+        );
+        for sig in [RSA_SHA256_SIG, RSA_SHA512_SIG] {
+            assert!(verify(&k, MSG, &b64(sig)));
+            assert!(!verify(&k, b"another payload", &b64(sig)));
+        }
+    }
+
+    /// `ssh-key` would accept SHA-1 `ssh-rsa` if its `sha1` feature got enabled anywhere in the
+    /// graph.
+    #[test]
+    fn sha1_rsa_host_signature_is_refused() {
+        let host = b64(RSA_PUBLIC);
+        assert_eq!(verify_bind(&host, MSG, &b64(RSA_SHA1_SIG)), None);
+        assert!(verify_bind(&host, MSG, &b64(RSA_SHA256_SIG)).is_some());
     }
 }

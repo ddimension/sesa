@@ -16,10 +16,9 @@ Idempotent installer with pinned versions into `$SESA_RELEASE_ROOT/cache/tools` 
 
 | Tool | Version | Purpose |
 |---|---|---|
-| `sccache` | 0.21.0 | compiler cache for dependencies (registry/git crates) |
-| `mold` | 3.0.0 | fast linker (`ld.mold` symlink for `gcc -fuse-ld=mold`) |
-| `cargo-nextest` | 0.9.152 | parallel test runner |
-| `cargo-sweep` | 0.8.0 | age/size based cleanup of the target directories (built from crates.io, `cargo install --locked --root`) |
+| `sccache` | 0.23.0 | compiler cache for dependencies (registry/git crates) |
+| `mold` | 3.1.0 | fast linker (`ld.mold` symlink for `gcc -fuse-ld=mold`) |
+| `cargo-nextest` | 0.9.154 | parallel test runner |
 | `zig` | 0.17.1 | C compiler, linker and resource compiler for the Windows cross-check (the whole tree in `cache/tools`, `bin/zig` links to it) |
 | `cargo-zigbuild` | 0.25.1 | runs `cargo check/clippy/test` with zig as the C toolchain for the target |
 
@@ -58,7 +57,7 @@ Design decisions:
 
 ## Static server build (`scripts/build-static.sh`, R1b)
 
-`scripts/build.sh` also builds `sesa` and `sesad` for `x86_64-unknown-linux-musl` (fully static) unless `--no-static` is given; `scripts/build-static.sh [--release|--debug] [--ci]` does only that. It runs `cargo build -p sesa-cli -p sesad --locked` in the container `sesa-build-musl:alpine` (`contrib/build/Dockerfile.musl`: Alpine 3.22, Rust 1.98.1 from rustup, pinned like the GUI image; rebuilt when the Dockerfile changes; the project is mounted read-only, `RUSTUP_TOOLCHAIN` pins the installed toolchain so `rust-toolchain.toml` components are not fetched). Caches: `$SESA_RELEASE_ROOT/cache/target-musl` and `cache/cargo-home-musl` (bounded by `clean.sh`, `SESA_MUSL_TARGET_MAX_SIZE`, default 10G; no mold or sccache in the container). Output `<version>/linux-x86_64-musl/{sesa,sesad,SHA256SUMS}` (stripped, `static-pie`; about 17 MB and 29 MB); the script fails unless `file` reports static linking and `ldd` finds no shared library. The folder belongs to the version folder, so `clean.sh` keeps and removes it with it (last 5 versions). No dependency needed a change for musl (rustls TLS, vendored dbus and bundled SQLite compile as they are); a glibc fallback was not necessary. Smoke test: copy both files to the Alpine sshd test container, `sesa --version`, `sesad --version`, `sesad --relay --help`.
+`scripts/build.sh` also builds `sesa` and `sesad` for `x86_64-unknown-linux-musl` (fully static) unless `--no-static` is given; `scripts/build-static.sh [--release|--debug] [--ci]` does only that. It runs `cargo build -p sesa-cli -p sesad --locked` in the container `sesa-build-musl:alpine` (`contrib/build/Dockerfile.musl`: Alpine 3.25, Rust 1.101.0 from rustup, pinned like the GUI image; rebuilt when the Dockerfile changes; the project is mounted read-only, `RUSTUP_TOOLCHAIN` pins the installed toolchain so `rust-toolchain.toml` components are not fetched). Caches: `$SESA_RELEASE_ROOT/cache/target-musl` and `cache/cargo-home-musl` (bounded by `clean.sh`, `SESA_MUSL_TARGET_MAX_SIZE`, default 10G; no mold or sccache in the container). Output `<version>/linux-x86_64-musl/{sesa,sesad,SHA256SUMS}` (stripped, `static-pie`; about 17 MB and 29 MB); the script fails unless `file` reports static linking and `ldd` finds no shared library. The folder belongs to the version folder, so `clean.sh` keeps and removes it with it (last 5 versions). No dependency needed a change for musl (rustls TLS and bundled SQLite compile as they are, D-Bus is pure Rust); a glibc fallback was not necessary. Smoke test: copy both files to the Alpine sshd test container, `sesa --version`, `sesad --version`, `sesad --relay --help`.
 
 ### Debian package (`scripts/build-deb.sh`, D1)
 Releases are also published in the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) (install and update with `apt`, see [howto.md](howto.md#2-install) and [release.md](release.md)).
@@ -75,7 +74,7 @@ Stale forward sockets on a remote host are removed by the relay every 10 s (`ses
 Runs after every build; the build directories stay bounded while the cache stays warm.
 
 - `incremental/` is kept (cache hits for the next build): entries older than `${SESA_INCREMENTAL_DAYS:-7}` days are removed, then every `incremental/` directory (target, target-gui, target-musl, also per-triple) is bounded to `${SESA_INCREMENTAL_MAX_SIZE:-10G}` by deleting its oldest session dirs first. Entries modified in the last `${SESA_INCREMENTAL_MIN_AGE_MIN:-60}` minutes are never removed (a running build may use them), so the bound can be exceeded temporarily.
-- `cargo sweep` (if installed): artifacts older than `${SESA_SWEEP_DAYS:-14}` days, then the oldest artifacts until `target` is below `$SESA_TARGET_MAX_SIZE` (30G) and `target-gui` below `$SESA_GUI_TARGET_MAX_SIZE` (15G). Stale test binaries in `target/debug/deps` were the main space consumer. Prints the sizes before and after. Without `cargo-sweep` the directories are not bounded (hint is printed).
+- Compiled units (`<profile>/build/<package>/<hash>/`, the layout of Cargo 1.101 and newer) that no build used for `${SESA_SWEEP_DAYS:-14}` days are removed, then the least recently used ones until `target` is below `$SESA_TARGET_MAX_SIZE` (30G), `target-gui` below `$SESA_GUI_TARGET_MAX_SIZE` (15G), `target-musl` below `${SESA_MUSL_TARGET_MAX_SIZE:-10G}` and `target-win` below `$SESA_WIN_TARGET_MAX_SIZE` (15G). Units used in the last `${SESA_INCREMENTAL_MIN_AGE_MIN:-60}` minutes stay. `deps/` and `.fingerprint/` left over from an older Cargo count as one unit each. The script does this itself: `cargo-sweep` 0.8.0 knows only the old layout and finds nothing to delete in the new one.
 - sccache is bounded by `SCCACHE_CACHE_SIZE` (10G).
 - Keeps the last `${SESA_KEEP_VERSIONS:-5}` version folders; never `cache`, never the target of `latest`.
 - `--all`: additionally deletes the entire cache (including `cache/tools`), with a confirmation prompt unless `--yes`.
@@ -101,7 +100,7 @@ Usage: `scripts/install.sh [--ci] [--desktop]`. Copies `sesa`, `sesad` and, if p
 
 ## GUI build (`scripts/build-gui.sh`)
 
-`crates/sesa-gui` (Tauri v2) is excluded from the root workspace (it needs GTK/WebKit headers) and is built in the container `sesa-build-gui:trixie` (`contrib/build/Dockerfile.gui`, Debian 13, Rust 1.98.1, Node.js, Xvfb). Rationale: [ADR 0006](adr/0006-gui-build-container.md); usage: [gui.md](gui.md). Requires Docker.
+`crates/sesa-gui` (Tauri v2) is excluded from the root workspace (it needs GTK/WebKit headers) and is built in the container `sesa-build-gui:trixie` (`contrib/build/Dockerfile.gui`, Debian 13, Rust 1.101.0, Node.js 26 from the official image, Xvfb). Rationale: [ADR 0006](adr/0006-gui-build-container.md); usage: [gui.md](gui.md). Requires Docker.
 
 ```bash
 scripts/build-gui.sh [--release|--debug] [--ci] [--smoke]
@@ -302,7 +301,7 @@ expose = "granted"             # "granted" | "all_in_scope" | "list"
 - **Approvals:** the ssh client waits for the decision up to `[policy] approval_timeout_secs` (default 120 s); with no approver connected `sesa-gui` is started on demand like for any pending approval. When an ssh client asks for a key of a locked account, `sesad` emits an unlock notice (at most once per minute and account) and starts the GUI the same way.
 - **First key:** with `expose = "granted"` a key is listed only after a grant exists: create one with `sesa grants add --agent "ssh client" --item <key item> --map SSH_SIGN=ssh.sign` or switch to `list`/`all_in_scope` for the first approval.
 - **Troubleshooting:** see the table in [integration/ssh-agent.md](integration/ssh-agent.md#troubleshooting); audit entries are `ssh_sign` (`sesa log`).
-- **Build notes:** new dependencies `ssh-key`, `rsa`, `hmac`, `sha1`; the root `Cargo.toml` raises the optimisation level of `num-bigint-dig`, `rsa`, `num-integer` and `num-traits` in `[profile.dev.package.*]` because RSA key generation in the tests is far too slow unoptimised.
+- **Build notes:** new dependencies `ssh-key`, `rsa`, `hmac`, `sha1`; the root `Cargo.toml` raises the optimization level of `crypto-bigint`, `crypto-primes` and `rsa` in `[profile.dev.package.*]` because RSA key generation in the tests is far too slow unoptimised.
 
 ## Credential helpers (C2)
 

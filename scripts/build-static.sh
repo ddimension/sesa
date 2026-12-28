@@ -66,7 +66,7 @@ CARGO_FLAGS=""
 # The project is mounted read-only; strip keeps the binaries small for the copy to remote hosts.
 info "Building sesa and sesad (static, musl, $PROFILE) in $IMAGE"
 docker run --rm -u "$(id -u):$(id -g)" \
-  -e HOME=/tmp -e RUSTUP_TOOLCHAIN=1.98.1-x86_64-unknown-linux-musl \
+  -e HOME=/tmp -e RUSTUP_TOOLCHAIN=1.101.0-x86_64-unknown-linux-musl \
   -e CARGO_HOME="$R/cache/cargo-home-musl" -e CARGO_TARGET_DIR="$MUSL_TARGET" \
   -e CARGO_PROFILE_RELEASE_STRIP=symbols \
   -e SESA_BUILD_ID="${HASH:-}" \

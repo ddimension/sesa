@@ -20,43 +20,45 @@ members = [
 version = "0.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.98"
+rust-version = "1.101"
 publish = false
 
 [workspace.dependencies]
 argon2 = "0.6"
 async-trait = "0.1"
-base64 = "0.22"
-bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+base64 = "0.23"
+bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
 # Bitwarden SDK (internal API, unstable): pinned rev, see docs/vaultwarden-backends.md
-bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1", features = ["internal"] }
-bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-encoding = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-generators = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b", features = ["internal"] }
+bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-encoding = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-generators = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
 chacha20poly1305 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 futures-util = "0.3"
-keyring = { version = "3", default-features = false, features = ["sync-secret-service", "windows-native", "crypto-rust", "vendored"] }
+keyring-core = "1"
 psl = "2"
-rand = "0.9"
+rand = "0.10"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "perf"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "json", "http2"] }
 rmpv = "1"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sesa-backend = { path = "crates/sesa-backend" }
 sesa-core = { path = "crates/sesa-core" }
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
-toml = "0.9"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+toml = "1.2"
 tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+webpki-roots = "1"
 zeroize = "1"
 
 # Faster dev/test builds: line tables only (file:line in backtraces and panics stay), no debug info for dependencies,
@@ -67,12 +69,10 @@ split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 debug = false
 
-# RSA key generation in the ssh-agent tests is far too slow without optimisation.
-[profile.dev.package.num-bigint-dig]
+# RSA key generation in the ssh-agent tests is far too slow without optimization.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
 opt-level = 3
 [profile.dev.package.rsa]
-opt-level = 3
-[profile.dev.package.num-integer]
-opt-level = 3
-[profile.dev.package.num-traits]
 opt-level = 3

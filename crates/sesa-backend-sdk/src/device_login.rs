@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 
 use bitwarden_core::Client;
-use bitwarden_crypto::{SpkiPublicKeyBytes, fingerprint};
+use bitwarden_crypto::{PublicKey, calculate_fingerprint};
 use bitwarden_encoding::B64;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -45,6 +45,7 @@ pub async fn create(http: &Http, sdk: &Client, email: &str, device_id: Uuid) -> 
     let r = sdk
         .auth()
         .new_auth_request(email)
+        .await
         .map_err(|e| BackendError::Internal(format!("auth request keys: {e}")))?;
     let body = json!({
         "email": email,
@@ -133,7 +134,9 @@ pub fn fingerprint_of(email: &str, public_key_b64: &str) -> Result<String> {
     let pk: B64 = public_key_b64
         .parse()
         .map_err(|_| BackendError::Internal("auth request: bad public key".into()))?;
-    fingerprint(email, &SpkiPublicKeyBytes::from(&pk))
+    PublicKey::from_encoded(pk.as_bytes())
+        .and_then(|k| calculate_fingerprint(email, &k))
+        .map(|f| f.to_string())
         .map_err(|e| BackendError::Internal(format!("fingerprint: {e}")))
 }
 

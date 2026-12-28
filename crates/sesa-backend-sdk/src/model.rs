@@ -1195,6 +1195,18 @@ mod tests {
         assert!(code.chars().all(|c| c.is_ascii_digit()));
     }
 
+    /// Ten digits are more than a `u32` can hold.
+    #[test]
+    fn totp_with_ten_digits() {
+        let mut i = test_item("DB");
+        let uri = "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP&digits=10";
+        i.totp = Some(uri.to_owned().into());
+        let code = i.read(&FieldSelector::Totp).unwrap();
+        let code = code.expose_secret();
+        assert_eq!(code.len(), 10);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
+    }
+
     #[test]
     fn linked_fields_resolve_to_their_property() {
         let mut i = test_item("DB");

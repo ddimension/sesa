@@ -3,8 +3,8 @@
 //! is filled from the union alphabet and the result is shuffled (Fisher-Yates). A result never
 //! starts with `-` (it would be taken for an option by many tools). Buffers are zeroized.
 
-use rand::TryRngCore;
-use rand::rngs::OsRng;
+use rand::TryRng;
+use rand::rngs::SysRng;
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
@@ -21,7 +21,7 @@ fn below(n: usize) -> Result<usize, SecretError> {
     // Largest multiple of n that fits in u64: values at or above it are rejected.
     let limit = u64::MAX - (u64::MAX % n);
     loop {
-        let x = OsRng
+        let x = SysRng
             .try_next_u64()
             .map_err(|_| err("no secure random source available"))?;
         if x < limit {

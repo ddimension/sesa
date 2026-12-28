@@ -140,7 +140,15 @@ async fn send_now(inner: &Arc<Inner>) -> bool {
             return false;
         }
     };
+    let tls = match sesa_core::tls::http_client_config() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("notify: cannot build the HTTP client: {e}");
+            return false;
+        }
+    };
     let client = match reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()

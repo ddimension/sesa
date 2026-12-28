@@ -5,7 +5,7 @@
 use base64::Engine as _;
 use bitwarden_core::Client;
 use bitwarden_generators::{GeneratorClientsExt, PassphraseGeneratorRequest};
-use rand::TryRngCore;
+use rand::TryRng;
 use secrecy::SecretString;
 use sesa_core::secret::{GenSpec, SecretError};
 
@@ -15,7 +15,7 @@ fn err(m: impl Into<String>) -> SecretError {
 
 fn random_bytes(n: usize) -> Result<Vec<u8>, SecretError> {
     let mut b = vec![0u8; n];
-    rand::rngs::OsRng
+    rand::rngs::SysRng
         .try_fill_bytes(&mut b)
         .map_err(|_| err("no secure random source available"))?;
     Ok(b)

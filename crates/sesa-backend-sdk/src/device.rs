@@ -33,36 +33,49 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable>;
 }
 
-/// The system keyring (`keyring` crate): Secret Service over D-Bus, on Windows the Credential
-/// Manager.
+/// The system keyring: Secret Service over D-Bus, on Windows the Credential Manager.
+///
+/// The store crates are used directly: the `keyring` wrapper connects once per process, so a
+/// keyring that was missing at the first access would stay unavailable until a restart.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeyringStore;
 
 const KEYRING_SERVICE: &str = "sesa";
 
-fn unavailable(e: keyring::Error) -> StoreUnavailable {
-    StoreUnavailable(e.to_string())
+/// Runs `f` on the entry of `key` over a new connection.
+fn with_entry<T: Send>(
+    key: &str,
+    f: impl FnOnce(&keyring_core::Entry) -> keyring_core::Result<T> + Send,
+) -> std::result::Result<T, StoreUnavailable> {
+    use keyring_core::api::CredentialStoreApi as _;
+    #[cfg(windows)]
+    use windows_native_keyring_store::Store;
+    #[cfg(unix)]
+    use zbus_secret_service_keyring_store::Store;
+    let access = || f(&Store::new()?.build(KEYRING_SERVICE, key, None)?);
+    // A thread of its own: in the daemon zbus would use the current Tokio runtime, which is
+    // blocked by this very call.
+    std::thread::scope(|s| s.spawn(access).join())
+        .map_err(|_| StoreUnavailable("keyring access failed".into()))?
+        .map_err(|e| StoreUnavailable(e.to_string()))
 }
 
 impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable> {
-        let e = keyring::Entry::new(KEYRING_SERVICE, key).map_err(unavailable)?;
-        match e.get_password() {
+        with_entry(key, |e| match e.get_password() {
             Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(unavailable(e)),
-        }
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e),
+        })
     }
     fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable> {
-        keyring::Entry::new(KEYRING_SERVICE, key)
-            .and_then(|e| e.set_password(value))
-            .map_err(unavailable)
+        with_entry(key, |e| e.set_password(value))
     }
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable> {
-        match keyring::Entry::new(KEYRING_SERVICE, key).and_then(|e| e.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(unavailable(e)),
-        }
+        with_entry(key, |e| match e.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e),
+        })
     }
 }
 
@@ -385,8 +398,22 @@ mod tests {
         assert_eq!(m(d.path().join("devices/alice.json")), 0o600);
     }
 
-    /// The Windows build must use the Credential Manager, not the in-memory mock of `keyring`
-    /// (which forgets a value with its `Entry`). Dummy value, removed again.
+    /// Inside a runtime, as in the daemon. Dummy value, removed again.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs a Secret Service (dbus-run-session with an unlocked gnome-keyring-daemon)"]
+    async fn secret_service_round_trip() {
+        let key = format!("remember-token:test:{}", Uuid::new_v4());
+        assert_eq!(KeyringStore.get(&key).unwrap(), None);
+        KeyringStore.set(&key, "dummy").unwrap();
+        KeyringStore.set(&key, "dummy2").unwrap();
+        assert_eq!(KeyringStore.get(&key).unwrap().as_deref(), Some("dummy2"));
+        KeyringStore.delete(&key).unwrap();
+        KeyringStore.delete(&key).unwrap();
+        assert_eq!(KeyringStore.get(&key).unwrap(), None);
+    }
+
+    /// The value must outlive the store object. Dummy value, removed again.
     #[cfg(windows)]
     #[test]
     fn windows_keyring_is_persistent() {

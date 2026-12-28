@@ -25,7 +25,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signer, SigningKey};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sesa_backend::BackendStatus;
 use sesa_core::config::LinkMode;
@@ -1594,5 +1594,33 @@ mod link_tests {
         let h = forward_hint("channel 2: open failed: connect failed: No such file or directory");
         assert!(h.unwrap().contains("--socket-path"));
         assert!(forward_hint("something else").is_none());
+    }
+
+    #[test]
+    fn approver_key_known_answers() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let public =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs";
+        assert_eq!(public_line(&key, ""), public);
+        let hex = |b: &[u8]| {
+            b.iter().fold(String::new(), |mut s, b| {
+                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+                s
+            })
+        };
+        assert_eq!(
+            hex(&key
+                .sign(&approver_message(b"chal", "hub", "desk", "anna"))
+                .to_bytes()),
+            "ba0c1c60e0207962b85913eb25becab7dfb6c259443a1f3fea35d2587109cfb6ab12bec541bdbf3c18276aacd15f4ca6eb03f8aca2e99695174026823f7e5d0c"
+        );
+        let item = item_for(&key, "desk").unwrap();
+        assert_eq!(item.username.as_deref(), Some(public));
+        assert_eq!(
+            item.notes.as_deref(),
+            Some("SHA256:z/fSv0Z0RZS+Lccbc6ZoOWwt/fbj1VFJGSBKQbo4icE")
+        );
+        let pem = secrecy::ExposeSecret::expose_secret(&item.secret_value);
+        assert_eq!(seed_of(pem).unwrap(), [7; 32]);
     }
 }

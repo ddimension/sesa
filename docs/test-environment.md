@@ -10,8 +10,8 @@ This environment and the e2e script run on Linux; Windows manual tests are in [w
 |---|---|---|---|
 | Vaultwarden (SSO on, `SSO_ONLY=false`) | `vaultwarden/server:1.38.0` | 18080 | `sesa-testenv-vaultwarden` |
 | Vaultwarden without SSO (`SSO_ENABLED=false`, user `bob@sesa.test`, TOTP 2FA) | `vaultwarden/server:1.38.0` | 18082 | `sesa-testenv-vaultwarden-nosso` |
-| Keycloak (`start-dev`, realm import) | `quay.io/keycloak/keycloak:26.4` (running: 26.4.7) | 18081 | `sesa-testenv-keycloak` |
-| OpenSSH server for `sshpass` and ssh-agent tests (password and public-key auth, user `sesa`, no root login) | built from `testenv/sshd/Dockerfile` (`alpine:3.22` + `openssh-server` + `openssh-client-default`, the client for the relay ssh-agent test), image `sesa-testenv-sshd:1` | 18022 | `sesa-testenv-sshd` |
+| Keycloak (`start-dev`, realm import) | `quay.io/keycloak/keycloak:26.8.4` | 18081 | `sesa-testenv-keycloak` |
+| OpenSSH server for `sshpass` and ssh-agent tests (password and public-key auth, user `sesa`, no root login) | built from `testenv/sshd/Dockerfile` (`alpine:3.25` + `openssh-server` + `openssh-client-default`, the client for the relay ssh-agent test), image `sesa-testenv-sshd:1` | 18022 | `sesa-testenv-sshd` |
 
 Compose project `sesa-testenv`, files in `testenv/`. All containers use `network_mode: host` so that Vaultwarden (in the container) and browser/CLI (host) see the same issuer `http://localhost:18081/realms/sesa`. Vaultwarden binds only to `127.0.0.1`; sshd listens only on `127.0.0.1:18022` (`ListenAddress` in `testenv/sshd/entrypoint.sh`). Keycloak also binds only to localhost via `KC_HTTP_HOST=127.0.0.1` (HTTP 18081 and management port 9000). The test environment is therefore not reachable from outside.
 

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -46,7 +46,7 @@ impl SigningKey {
 
     /// A fresh random key with a random 16 hex digit id.
     pub fn generate() -> Self {
-        use rand::RngCore;
+        use rand::Rng;
         let mut key = [0u8; KEY_LEN];
         rand::rng().fill_bytes(&mut key);
         let mut id = [0u8; 8];
@@ -59,7 +59,7 @@ impl SigningKey {
     }
 
     fn mac(&self, msg: &[u8]) -> Vec<u8> {
-        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&*self.key)
+        let mut m = Hmac::<Sha256>::new_from_slice(&*self.key)
             .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
         m.update(msg);
         m.finalize().into_bytes().to_vec()

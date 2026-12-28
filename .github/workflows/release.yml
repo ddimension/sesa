@@ -53,7 +53,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p release-notes
           scripts/changelog-notes.sh "$version" > release-notes/notes.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: release-notes/notes.md
@@ -94,7 +94,7 @@ jobs:
           cp "$DEST/sesa" "$DEST/sesad" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-gnu
           path: dist/*.tar.gz
@@ -133,7 +133,7 @@ jobs:
           # RPM for AlmaLinux 10 / EL10 with the same static binaries (rpmbuild in an almalinux:10 container)
           scripts/build-rpm.sh --source "$DEST" --out dist --ci
           ls -l dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-musl
           path: |
@@ -163,7 +163,7 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: crates/sesa-gui/ui/package-lock.json
       - name: Install the toolchain from rust-toolchain.toml
@@ -217,7 +217,7 @@ jobs:
           [ "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 1 ] || { echo "expected exactly one .deb" >&2; exit 1; }
           [ "$(find dist -maxdepth 1 -name '*.AppImage' | wc -l)" -eq 1 ] || { echo "expected exactly one .AppImage" >&2; exit 1; }
           [ "$(find dist -maxdepth 1 -name '*.rpm' | wc -l)" -eq 1 ] || { echo "expected exactly one .rpm" >&2; exit 1; }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-gui
           path: |
@@ -248,7 +248,7 @@ jobs:
           "SESA_RELEASE_ROOT=$env:RUNNER_TEMP\sesa" >> $env:GITHUB_ENV
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: crates/sesa-gui/ui/package-lock.json
       - name: Install the toolchain from rust-toolchain.toml
@@ -268,7 +268,7 @@ jobs:
         run: |
           npm ci --prefix .github/tauri-cli --no-audit --no-fund
           echo "$GITHUB_WORKSPACE/.github/tauri-cli/node_modules/.bin" >> "$GITHUB_PATH"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: asset-musl
           path: ${{ runner.temp }}/asset-musl
@@ -305,13 +305,13 @@ jobs:
           fi
           # --app-version: clients require the signature to name the version (requireSignedVersion)
           tauri signer sign --app-version "$VERSION" "dist/sesa_${VERSION}_x64.msi"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: msi-logs-release
           path: msi-logs
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-windows
           path: |
@@ -330,7 +330,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: asset-*
           path: artifacts
@@ -380,7 +380,7 @@ jobs:
           generate x86_64-unknown-linux-gnu ""
           generate x86_64-pc-windows-msvc -x86_64-pc-windows-msvc
           ls -l dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-sbom
           path: dist/*.cdx.json
@@ -398,11 +398,11 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
       # Only this workflow's assets: called by CI, the run also holds the artifacts of the CI jobs.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: asset-*
           path: artifacts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
           path: release-notes

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
 /// Default `known_hosts` locations (user file first).
@@ -312,5 +312,12 @@ mod tests {
         assert!(entries_for(&files, "a.wild", 22).is_empty());
         assert_eq!(host_pattern("h", 22), "h");
         assert_eq!(host_pattern("h", 2222), "[h]:2222");
+    }
+
+    #[test]
+    fn hashed_entry_known_answer() {
+        let entry = "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|DnpHtKjaC+vTmgwkAZCf9SqxJN8=";
+        assert!(hashed_matches(entry, "[host.example]:2222"));
+        assert!(!hashed_matches(entry, "host.example"));
     }
 }
