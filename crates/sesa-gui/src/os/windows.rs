@@ -30,16 +30,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_S
 
 // ---- hardening ----
 
-/// Hardens the GUI process like the daemon (ADR 0040 point 4), as far as WebView2 allows: code
+/// Hardens the GUI process like the daemon (ADR 0040 point 4), as far as `WebView2` allows: code
 /// injected into the GUI would speak as the approver. Call before any window exists.
 ///
 /// Threads are restricted when they attach (and the token cannot be changed by others). Unlike
-/// sesad, the GUI keeps the token default DACL: the WebView2 processes are its children and
+/// `sesad`, the GUI keeps the token default DACL: the `WebView2` processes are its children and
 /// would inherit a restricted one.
 ///
-/// Not applied on purpose: no ban of child processes or dynamic code (WebView2 needs both), and
+/// Not applied on purpose: no ban of child processes or dynamic code (`WebView2` needs both), and
 /// no "Microsoft signed images only" (third-party input methods, accessibility tools and the
-/// graphics drivers load into a GUI). The WebView2 processes are children with their own,
+/// graphics drivers load into a GUI). The `WebView2` processes are children with their own,
 /// unrestricted DACL, and whoever starts the GUI owns it: only `[approver] hello_confirm`
 /// protects approvals against code of the same user (see the threat model).
 pub fn harden() {
@@ -74,7 +74,7 @@ pub fn harden() {
 }
 
 /// Environment variables with which whoever starts the GUI (or sets the user environment) could
-/// reconfigure WebView2: a remote debugging port, another browser binary, another profile. A
+/// reconfigure `WebView2`: a remote debugging port, another browser binary, another profile. A
 /// debugger of the page could approve requests, so none of them is inherited.
 const WEBVIEW2_ENV: &[&str] = &[
     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -122,6 +122,7 @@ pub fn wait_for_exit(pid: u32) {
 // ---- browser ----
 
 /// Opens `url` with the default browser. The caller checks the scheme.
+#[must_use]
 pub fn shell_open(url: &str) -> bool {
     let verb = wide("open");
     let url = wide(url);
@@ -134,10 +135,13 @@ pub fn shell_open(url: &str) -> bool {
 
 // ---- autostart ----
 
+/// Per-user autostart key, relative to `HKCU`.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Name of the GUI's value in [`RUN_KEY`].
 const RUN_VALUE: &str = "sesa-gui";
 
 /// Command line of the Run entry.
+#[must_use]
 pub fn autostart_command(exe: &str) -> String {
     format!("\"{exe}\" --background")
 }
@@ -161,6 +165,11 @@ pub fn autostart_enabled() -> bool {
 }
 
 /// Writes or removes the Run entry of this executable.
+///
+/// # Errors
+/// The executable path cannot be determined or is not Unicode, or the registry call fails.
+#[expect(clippy::cast_possible_truncation, reason = "a command line is far below 4 GiB")]
+#[expect(clippy::cast_possible_wrap, reason = "keeps the bits of the Win32 error code")]
 pub fn set_autostart(enabled: bool) -> io::Result<()> {
     let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     let r = if enabled {
@@ -210,6 +219,9 @@ fn enroll_script(ssh: &Path, dest: &str, command: &str) -> String {
 
 /// Opens a console window with the enrollment (`ssh -t DEST COMMAND` through the OpenSSH of
 /// Windows); PowerShell keeps it open at the end. Returns the name of the terminal.
+///
+/// # Errors
+/// The arguments contain `"`, `OpenSSH` is missing or `PowerShell` cannot be started.
 pub fn enroll_terminal(dest: &str, command: &str) -> Result<String, String> {
     // A `"` would not survive the argument passing of Windows PowerShell.
     if dest.contains('"') || command.contains('"') {

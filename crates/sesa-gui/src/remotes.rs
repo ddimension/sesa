@@ -36,11 +36,13 @@ pub fn find_sesa(exe: Option<&Path>, home: Option<&str>, path: Option<&str>) -> 
 }
 
 /// Arguments after the global ones: `sesa --socket S --config C --json remote <args>`.
+#[must_use]
 pub fn build_args(socket: &Path, config: &Path, args: &[&str]) -> Vec<String> {
     build_args_in("remote", socket, config, args)
 }
 
 /// Like [`build_args`] for another command group (`hub` for `sesa hub attach|detach`).
+#[must_use]
 pub fn build_args_in(group: &str, socket: &Path, config: &Path, args: &[&str]) -> Vec<String> {
     let mut v = vec![
         "--socket".to_owned(),
@@ -56,6 +58,9 @@ pub fn build_args_in(group: &str, socket: &Path, config: &Path, args: &[&str]) -
 
 /// Arguments for `remote add`: host and name are validated here too (they come from a text field
 /// and must never be taken for an option).
+///
+/// # Errors
+/// Invalid host or name.
 pub fn add_args<'a>(
     host: &'a str,
     name: Option<&'a str>,
@@ -85,13 +90,22 @@ pub fn add_args<'a>(
 /// daemon has to keep. Absent with `[ssh_forward] link = "forward"`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct LinkRequest {
+    /// Name of the remote.
     pub name: String,
+    /// ssh destination of the remote.
     pub host: String,
+    /// ssh config file to use instead of the default.
     pub ssh_config: Option<PathBuf>,
+    /// Directory of the sesa programs on the remote.
     pub bin_dir: String,
+    /// Directory on the remote for the forwarded endpoint.
     pub forward_dir: String,
 }
 
+/// The stdio link a dry-run plan asks for; `None` if it asks for none.
+///
+/// # Errors
+/// `link_request` does not have the expected shape.
 pub fn link_request(plan: &Value) -> Result<Option<LinkRequest>, String> {
     plan.get("link_request")
         .map(|v| {
@@ -110,12 +124,12 @@ pub fn relay_id_of(list: &Value, name: &str) -> Option<String> {
 
 /// Whether the configuration asks for stdio links (always on Windows). An unreadable
 /// configuration counts as the default.
+#[must_use]
 pub fn stdio_links(config: &Path) -> bool {
     std::fs::read_to_string(config)
         .ok()
         .and_then(|t| sesa_core::config::Config::from_toml_str(&t).ok())
-        .map(|c| c.ssh_forward.link)
-        .unwrap_or_default()
+        .map_or_else(Default::default, |c| c.ssh_forward.link)
         .effective()
         == sesa_core::config::LinkMode::Stdio
 }
@@ -179,11 +193,17 @@ fn error_text(stderr: &str) -> String {
 }
 
 /// Runs `sesa remote <args>` and returns its JSON output. Blocking: call from `spawn_blocking`.
+///
+/// # Errors
+/// See [`run_in`].
 pub fn run(sesa: &Path, socket: &Path, config: &Path, args: &[&str]) -> Result<Value, String> {
     run_in("remote", sesa, socket, config, args)
 }
 
 /// Runs `sesa <group> <args>` (see [`run`]).
+///
+/// # Errors
+/// The child cannot be started, fails or prints no JSON.
 pub fn run_in(
     group: &str,
     sesa: &Path,

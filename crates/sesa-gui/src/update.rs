@@ -12,12 +12,17 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::core::Core;
 
+/// Delay of the first check after start.
 const FIRST_CHECK: Duration = Duration::from_secs(30);
-const INTERVAL: Duration = Duration::from_secs(24 * 3600);
+/// Time between successful checks.
+const INTERVAL: Duration = Duration::from_hours(24);
+/// Time until the next attempt after a failed check.
 const RETRY: Duration = Duration::from_secs(3600);
 /// How often the loop looks whether a check is due (and whether it is allowed again).
 const TICK: Duration = Duration::from_secs(60);
+/// Most lines of release notes shown.
 const NOTES_LINES: usize = 12;
+/// Most characters of release notes shown.
 const NOTES_CHARS: usize = 900;
 
 /// Checks after start and then daily, for as long as the app runs.
@@ -70,9 +75,13 @@ fn record(app: &AppHandle, state_dir: &Path, release: update::Release) {
 /// What the banner of the Status page shows.
 #[derive(Debug, Serialize)]
 pub struct UpdateInfo {
+    /// Version of the available release.
     pub version: String,
+    /// Version of this GUI.
     pub current: String,
+    /// Excerpt of the release notes.
     pub notes: String,
+    /// Release page.
     pub url: String,
     /// How this copy was installed: `msi` (one-click update), `windows`, `deb`, `rpm`,
     /// `appimage` or `other`.
@@ -80,6 +89,7 @@ pub struct UpdateInfo {
 }
 
 /// First lines of the release notes.
+#[must_use]
 pub fn excerpt(notes: &str) -> String {
     let lines: Vec<&str> = notes.trim().lines().take(NOTES_LINES).collect();
     let text = lines.join("\n");
@@ -103,6 +113,7 @@ pub fn linux_install(appimage: bool, exe: &Path, exists: impl Fn(&str) -> bool) 
     }
 }
 
+/// How this copy was installed, see [`UpdateInfo::install`].
 fn install_kind() -> &'static str {
     let exe = std::env::current_exe().unwrap_or_default();
     #[cfg(windows)]
@@ -118,6 +129,9 @@ fn install_kind() -> &'static str {
     }
 }
 
+/// The newer release to announce, if any.
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn update_info(core: State<'_, Arc<Core>>) -> Option<UpdateInfo> {
     let current = version::current();
@@ -133,6 +147,9 @@ pub fn update_info(core: State<'_, Arc<Core>>) -> Option<UpdateInfo> {
 
 /// Downloads the MSI of the latest release, verifies its signature and starts it; the GUI exits
 /// and the installer starts it again. Returns only on failure.
+///
+/// # Errors
+/// Not the dashboard window, one-click updates not available, or download, check or start fails.
 #[tauri::command]
 pub async fn update_install(
     window: WebviewWindow,

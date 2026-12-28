@@ -7,13 +7,16 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+/// Window label of the dashboard.
 pub const DASHBOARD: &str = "dashboard";
+/// Window label of the approval window.
 pub const APPROVAL: &str = "approval";
 
 /// While true the approval window stays open although the queue is empty: it shows the result
 /// dialog of an approved Send (URL and password, shown once). Reset by `release_approval`.
 static HOLD_APPROVAL: AtomicBool = AtomicBool::new(false);
 
+/// Keeps the approval window open, or releases it.
 pub fn hold_approval(hold: bool) {
     HOLD_APPROVAL.store(hold, Ordering::SeqCst);
 }
@@ -22,6 +25,7 @@ pub fn hold_approval(hold: bool) {
 /// the URL and password, so the close button is ignored for that moment.
 static SEND_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
+/// Marks a Send decision as in flight.
 pub fn send_in_flight(flying: bool) {
     SEND_IN_FLIGHT.store(flying, Ordering::SeqCst);
 }
@@ -34,10 +38,13 @@ fn close_ignored() -> bool {
 /// The request the approval window should show first (clicked on the Approvals page).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FocusRequest {
+    /// Source of the request.
     pub source: String,
+    /// Id of the request.
     pub request_id: String,
 }
 
+/// Not yet taken focus request.
 static FOCUS: Mutex<Option<FocusRequest>> = Mutex::new(None);
 
 /// Remembers the request to show (read by a window that is just created or reloaded) and tells
@@ -52,12 +59,14 @@ pub fn take_focus() -> Option<FocusRequest> {
     FOCUS.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
+/// Initialization script that tells the bundle which view to render.
 fn view_script(view: &str) -> String {
     format!("window.__SESA_VIEW__ = '{view}';")
 }
 
 /// Windows: a window must not be created inside an event handler or a synchronous command
-/// (WebView2 deadlocks there), so windows are opened from a thread of their own, one at a time.
+/// (`WebView2` deadlocks there), so windows are opened from a thread of their own, one at a time.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the direct open")]
 #[cfg(windows)]
 fn off_main(
     app: &AppHandle,
@@ -81,9 +90,14 @@ fn off_main(
     Ok(())
 }
 
+/// Set while the destroyed approval window may still hold its label.
 #[cfg(windows)]
 static APPROVAL_CLOSING: AtomicBool = AtomicBool::new(false);
 
+/// Opens or raises the dashboard.
+///
+/// # Errors
+/// The window cannot be created (on Windows it is only logged).
 pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(windows)]
     {
@@ -95,6 +109,7 @@ pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
     }
 }
 
+/// Opens or raises the dashboard on the current thread.
 fn open_dashboard_here(app: &AppHandle) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(DASHBOARD) {
         let _ = w.unminimize();
@@ -116,6 +131,9 @@ fn open_dashboard_here(app: &AppHandle) -> tauri::Result<()> {
 /// keystrokes meant for another window do not land in it; the user is asked for attention
 /// instead (`request_user_attention`). `take_focus` = true is for deliberate actions of the
 /// user (tray menu, Approvals page). The page ignores keys for a moment after it gains focus.
+///
+/// # Errors
+/// The window cannot be created (on Windows it is only logged).
 pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     #[cfg(windows)]
     {
@@ -127,6 +145,7 @@ pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     }
 }
 
+/// [`open_approval`] on the current thread.
 fn open_approval_here(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(APPROVAL) {
         let was_hidden = !w.is_visible().unwrap_or(true);
@@ -193,7 +212,7 @@ pub fn close_approval(app: &AppHandle) {
 
 /// Windows: the approval window is destroyed, not hidden. Showing a hidden window again would
 /// activate it (`SW_SHOW`); only a new window that is not focused opens without taking the
-/// keyboard (`SW_SHOWNOACTIVATE`), and WebView2 needs no reuse.
+/// keyboard (`SW_SHOWNOACTIVATE`), and `WebView2` needs no reuse.
 #[cfg(windows)]
 fn hide_approval(w: &tauri::WebviewWindow) {
     APPROVAL_CLOSING.store(true, Ordering::SeqCst);

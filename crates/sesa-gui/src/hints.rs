@@ -13,7 +13,9 @@ use tauri::{AppHandle, State};
 
 use crate::core::Core;
 
+/// Command result; the error is the message shown in the UI.
 type Res<T> = Result<T, String>;
+/// The managed connection core.
 type Ctx<'a> = State<'a, Arc<Core>>;
 
 // ---- replaced executable ----
@@ -22,13 +24,19 @@ type Ctx<'a> = State<'a, Arc<Core>>;
 /// modification time when it is overwritten in place).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExeId {
+    /// Inode number.
     pub ino: u64,
+    /// Modification time, seconds since the epoch.
     pub mtime: i64,
+    /// Nanosecond part of the modification time.
     pub mtime_nsec: i64,
+    /// Size in bytes.
     pub len: u64,
 }
 
 impl ExeId {
+    /// Identity of the file at `path`; `None` if it cannot be read.
+    #[must_use]
     pub fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
         #[cfg(unix)]
@@ -51,13 +59,17 @@ impl ExeId {
 
 /// The path, identity and arguments of this process at start.
 struct StartInfo {
+    /// Path of the executable, without the kernel's deleted suffix.
     path: PathBuf,
+    /// Identity at start.
     id: Option<ExeId>,
 }
 
+/// Set once by [`init_start`].
 static START: OnceLock<StartInfo> = OnceLock::new();
 
 /// Removes the ` (deleted)` suffix the kernel appends to the path of a replaced executable.
+#[must_use]
 pub fn strip_deleted(p: &str) -> &str {
     p.strip_suffix(" (deleted)").unwrap_or(p)
 }
@@ -66,14 +78,14 @@ pub fn strip_deleted(p: &str) -> &str {
 pub fn init_start() {
     let path = std::env::current_exe()
         .ok()
-        .map(|p| PathBuf::from(strip_deleted(&p.to_string_lossy())))
-        .unwrap_or_default();
+        .map_or_else(PathBuf::new, |p| PathBuf::from(strip_deleted(&p.to_string_lossy())));
     let id = ExeId::of(&path);
     let _ = START.set(StartInfo { path, id });
 }
 
 /// Whether the installed executable differs from the running one: the running image was
 /// deleted, or the file at the original path has another identity than at start.
+#[must_use]
 pub fn exe_replaced(start: Option<&ExeId>, now: Option<&ExeId>, link_deleted: bool) -> bool {
     link_deleted
         || match (start, now) {
@@ -83,10 +95,9 @@ pub fn exe_replaced(start: Option<&ExeId>, now: Option<&ExeId>, link_deleted: bo
         }
 }
 
+/// Whether the kernel reports the running image as deleted.
 fn link_deleted() -> bool {
-    std::fs::read_link("/proc/self/exe")
-        .map(|p| p.to_string_lossy().ends_with(" (deleted)"))
-        .unwrap_or(false)
+    std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
 }
 
 #[cfg(not(windows))]
@@ -113,14 +124,17 @@ pub fn restart_command(pid: u32, exe: &Path, args: &[String]) -> (String, Vec<Os
 
 // ---- tray ----
 
+/// Whether the tray icon could be built; false until then.
 static TRAY_CREATED: AtomicBool = AtomicBool::new(false);
 
+/// Records whether the tray icon could be built.
 pub fn set_tray_created(created: bool) {
     TRAY_CREATED.store(created, Ordering::SeqCst);
 }
 
 /// No tray is visible: it could not be created, or no `StatusNotifierWatcher` owns its name on
-/// the session bus (GNOME without the AppIndicator extension builds a tray nobody shows).
+/// the session bus (GNOME without the `AppIndicator` extension builds a tray nobody shows).
+#[must_use]
 pub fn tray_missing(created: bool, watcher: Option<bool>) -> bool {
     !created || watcher == Some(false)
 }
@@ -147,16 +161,20 @@ fn watcher_present() -> Option<bool> {
 /// Notices the user may dismiss for good.
 const NOTICES: &[&str] = &["tray"];
 
+/// Content of `gui-prefs.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Prefs {
+    /// Notices the user dismissed for good.
     #[serde(default)]
     dismissed: Vec<String>,
 }
 
+/// File of the GUI preferences in the state directory.
 fn prefs_path(state_dir: &Path) -> PathBuf {
     state_dir.join("gui-prefs.json")
 }
 
+/// Stored preferences; defaults if the file is missing or invalid.
 fn load_prefs(state_dir: &Path) -> Prefs {
     std::fs::read_to_string(prefs_path(state_dir))
         .ok()
@@ -164,6 +182,7 @@ fn load_prefs(state_dir: &Path) -> Prefs {
         .unwrap_or_default()
 }
 
+/// Persists the dismissal of a known notice.
 fn dismiss_notice(state_dir: &Path, name: &str) -> Res<()> {
     if !NOTICES.contains(&name) {
         return Err("unknown notice".into());
@@ -180,6 +199,7 @@ fn dismiss_notice(state_dir: &Path, name: &str) -> Res<()> {
 
 // ---- commands ----
 
+/// What the UI needs for its hints.
 #[derive(Debug, Serialize)]
 pub struct SelfStatus {
     /// The installed `sesa-gui` is not the running one.
@@ -190,6 +210,8 @@ pub struct SelfStatus {
     pub tray_dismissed: bool,
 }
 
+/// Current state behind the hints.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn app_self_status(core: Ctx) -> SelfStatus {
     let start = START.get();
@@ -201,12 +223,21 @@ pub fn app_self_status(core: Ctx) -> SelfStatus {
     }
 }
 
+/// Dismisses a notice for good.
+///
+/// # Errors
+/// The notice is unknown or cannot be saved.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn dismiss_hint(core: Ctx, name: String) -> Res<()> {
     dismiss_notice(&core.paths.state_dir, &name)
 }
 
 /// Starts the installed `sesa-gui` once this process has exited, then exits.
+///
+/// # Errors
+/// The start information is missing or the helper cannot be spawned.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn app_restart(app: AppHandle) -> Res<()> {
     let start = START.get().ok_or("start information missing")?;
@@ -226,16 +257,24 @@ pub fn app_restart(app: AppHandle) -> Res<()> {
 /// One result of `sesa doctor` (the shape of `sesa_client::doctor::Check`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoctorCheck {
+    /// Stable identifier of the check.
     pub id: String,
+    /// Result of the check, e.g. `ok` or `warn`.
     pub status: String,
+    /// Short name shown to the user.
     pub title: String,
+    /// Explanation of the result.
     #[serde(default)]
     pub detail: String,
+    /// Command or step that repairs it.
     #[serde(default)]
     pub fix: Option<String>,
 }
 
 /// Reads the output of `sesa doctor --json`: a list, or an object with `checks`.
+///
+/// # Errors
+/// The output is not a JSON list of checks.
 pub fn parse_doctor(out: &[u8]) -> Res<Vec<DoctorCheck>> {
     let v: serde_json::Value = serde_json::from_slice(out)
         .map_err(|e| format!("unexpected output of sesa doctor: {e}"))?;
@@ -244,6 +283,9 @@ pub fn parse_doctor(out: &[u8]) -> Res<Vec<DoctorCheck>> {
 }
 
 /// Runs the setup check through the `sesa` command line tool next to the GUI.
+///
+/// # Errors
+/// `sesa` is missing, cannot be run or prints no list.
 #[tauri::command]
 pub async fn doctor_run(core: Ctx<'_>) -> Res<Vec<DoctorCheck>> {
     let sesa = crate::commands::sesa_binary()?;
@@ -285,6 +327,7 @@ const TERMINALS: &[(&str, &[&str])] = &[
 ];
 
 /// `sh -c` wrapper that runs `ssh -t DEST COMMAND` and keeps the window open at the end.
+#[must_use]
 pub fn enroll_terminal_argv(dest: &str, command: &str) -> Vec<String> {
     vec![
         "sh".into(),
@@ -298,6 +341,10 @@ pub fn enroll_terminal_argv(dest: &str, command: &str) -> Vec<String> {
 
 /// Opens a terminal that runs the enrollment on the hub. Everything is rebuilt and validated
 /// here from the parts, never taken as a command line from the page.
+///
+/// # Errors
+/// Invalid destination or enrollment parts, or no terminal emulator.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn hub_enroll_terminal(
     ssh: String,
@@ -313,11 +360,13 @@ pub fn hub_enroll_terminal(
     open_enroll_terminal(&ssh, &command)
 }
 
+/// Opens a terminal with the enrollment; returns its name.
 #[cfg(windows)]
 fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
     crate::os::enroll_terminal(ssh, command)
 }
 
+/// Opens a terminal with the enrollment; returns its name.
 #[cfg(not(windows))]
 fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
     let argv = enroll_terminal_argv(ssh, command);
@@ -390,7 +439,7 @@ mod tests {
     #[test]
     fn dismissal_is_persisted_and_restricted() {
         let d = tempfile::tempdir().unwrap();
-        assert!(load_prefs(d.path()).dismissed.is_empty());
+        assert_eq!(load_prefs(d.path()).dismissed, Vec::<String>::new());
         dismiss_notice(d.path(), "tray").unwrap();
         dismiss_notice(d.path(), "tray").unwrap();
         assert_eq!(load_prefs(d.path()).dismissed, ["tray"]);

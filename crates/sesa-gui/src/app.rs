@@ -21,20 +21,30 @@ use crate::logic::{
 use crate::pages::{self, Logins};
 use crate::windows;
 
+/// PNG of the tray icon when nothing waits.
 const ICON_IDLE: &[u8] = include_bytes!("../icons/tray.png");
+/// PNG of the tray icon while something waits for the user.
 const ICON_PENDING: &[u8] = include_bytes!("../icons/tray-pending.png");
 
+/// Handles of the tray that are updated after creation.
 struct TrayParts {
+    /// The tray icon itself.
     tray: TrayIcon<Wry>,
+    /// Menu entry showing the pending count.
     pending_item: MenuItem<Wry>,
+    /// Menu entry that raises the approval window, enabled only while something is pending.
     reopen_item: MenuItem<Wry>,
 }
 
 /// Bridges the connection core to the Tauri app.
 struct TauriSink {
+    /// Handle used to emit events and reach managed state.
     app: AppHandle,
+    /// `None` until the tray is built, and for good if it cannot be.
     tray: Mutex<Option<TrayParts>>,
+    /// Whether the local daemon connection is up.
     connected: AtomicBool,
+    /// Approvals waiting on this computer.
     pending: AtomicUsize,
     /// Approvals waiting on attached hubs (counted in the tray badge, ADR 0028).
     hub_pending: AtomicUsize,
@@ -51,11 +61,13 @@ struct TauriSink {
     hub_locked: Mutex<std::collections::HashMap<String, Option<bool>>>,
 }
 
+/// Writes a diagnostic line to stderr.
 fn log(msg: &str) {
     eprintln!("sesa-gui: {msg}");
 }
 
 impl TauriSink {
+    /// Applies count, connection, inbox and config state to tray icon, title, tooltip and menu.
     fn refresh_tray(&self) {
         let guard = self.tray.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(t) = guard.as_ref() else { return };
@@ -103,7 +115,7 @@ impl TauriSink {
             let Ok(entries) = client.inbox_list().await else {
                 return;
             };
-            let Some(sink) = app.try_state::<Arc<TauriSink>>() else {
+            let Some(sink) = app.try_state::<Arc<Self>>() else {
                 return;
             };
             let now: HashSet<SecretId> = entries.iter().map(|e| e.secret.secret_id).collect();
@@ -136,7 +148,7 @@ impl TauriSink {
             let Ok(p) = client.config_pending().await else {
                 return;
             };
-            let Some(sink) = app.try_state::<Arc<TauriSink>>() else {
+            let Some(sink) = app.try_state::<Arc<Self>>() else {
                 return;
             };
             sink.config_pending.store(p.is_some(), Ordering::SeqCst);
@@ -144,6 +156,7 @@ impl TauriSink {
         });
     }
 
+    /// Runs `f` on the main thread, where windows have to be handled.
     fn on_main<F: FnOnce(&AppHandle) + Send + 'static>(&self, f: F) {
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || f(&app));
@@ -259,6 +272,7 @@ impl UiSink for TauriSink {
     }
 }
 
+/// Creates the tray icon with its menu and stores the handles in `sink`.
 fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
     let pending = MenuItem::with_id(app, "pending", pending_label(0), true, None::<&str>)?;
     let reopen = MenuItem::with_id(app, "reopen", "Reopen approval window", false, None::<&str>)?;
@@ -297,6 +311,7 @@ fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
 }
 
 /// Runs the application until the user quits.
+#[expect(clippy::too_many_lines, reason = "mostly the command registration list and setup")]
 pub fn run(background: bool) {
     crate::hints::init_start();
     let builder = tauri::Builder::default()
