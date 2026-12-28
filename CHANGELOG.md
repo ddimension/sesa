@@ -4,6 +4,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- CI and the release run on `ubuntu-26.04`. The GUI packages (`.deb`, `.AppImage`, `.rpm`) are still built on `ubuntu-24.04`, so the AppImage keeps running on systems with glibc 2.39.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added

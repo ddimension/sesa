@@ -1,6 +1,6 @@
 # Releases and CI
 
-The repository is public (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-24.04` and `windows-latest` runners. CI and the build need no secrets beyond the automatic `GITHUB_TOKEN` (the `bitwarden/sdk-internal` git dependency is public); publishing uses the optional ones listed under [Secrets](#secrets).
+The repository is public (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-26.04` and `windows-latest` runners; only `build-gui` of the release stays on `ubuntu-24.04`, because the AppImage bundles libraries of the runner and would need a newer glibc otherwise. CI and the build need no secrets beyond the automatic `GITHUB_TOKEN` (the `bitwarden/sdk-internal` git dependency is public); publishing uses the optional ones listed under [Secrets](#secrets).
 
 ## CI (`.github/workflows/ci.yml`)
 
@@ -48,7 +48,7 @@ Triggered by a pushed tag `v*`, or called by CI (`workflow_call` with input `tag
 | Job | Output |
 |---|---|
 | `verify` | version check, release notes from the CHANGELOG section |
-| `build-gnu` | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (`sesa`, `sesad`, `LICENSE`, `README.md`) built with `scripts/build.sh --release --no-static --ci`; needs the glibc of Ubuntu 24.04 (2.39) or newer |
+| `build-gnu` | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (`sesa`, `sesad`, `LICENSE`, `README.md`) built with `scripts/build.sh --release --no-static --ci`; built on Ubuntu 26.04, but the binaries need only glibc 2.39 or newer |
 | `build-musl` | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz`, fully static, built with `scripts/build-static.sh --release --ci` in the Alpine container (the script fails if a binary is not static); runs on any Linux x86_64 and is what `sesa remote add` copies to remote hosts. Also `sesa_X.Y.Z_amd64.deb` from `scripts/build-deb.sh --source "$DEST" --out dist --ci` (same static binaries, polkit policy, user unit; [ADR 0035](adr/0035-debian-package.md)); uploaded with the tarball as artifact `asset-musl`, the `release` job copies every file of every `asset-*` artifact, so the `.deb` becomes a release asset and is listed in `SHA256SUMS`. Also `sesa-X.Y.Z-1.el10.x86_64.rpm` from `scripts/build-rpm.sh` (see "RPM packages" below) |
 | `build-gui` | `sesa-gui_X.Y.Z_amd64.deb`, `sesa-gui_X.Y.Z_amd64.AppImage` and `sesa-gui-X.Y.Z-1.el10.x86_64.rpm` with `tauri build --config tauri.release.conf.json --bundles deb,appimage,rpm` (npm frontend build first). The deb's menu entry comes from `contrib/desktop/sesa-gui.deb.desktop` (`linux.deb.desktopTemplate`; the AppImage is built from the same tree). Its icon must be the bundle icon (`Icon={{icon}}`): files added only to the deb (`linux.deb.files`) are missing in the AppImage, and linuxdeploy then fails with "Could not find suitable icon". `tauri.release.conf.json` switches bundling on (it is off in `tauri.conf.json` for the plain `cargo build`) and names the binary and package `sesa-gui` so it cannot clash with the CLI `sesa` |
 | `build-windows` | after `build-musl`: `sesa_X.Y.Z_x64.msi` and `sesa-X.Y.Z-x86_64-pc-windows-msvc.zip` ([Windows MSI](#windows-msi)), installed and removed on the runner before upload |
