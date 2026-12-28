@@ -3,6 +3,7 @@
 //! Real implementations (SDK, bw CLI, ...) live in separate crates/modules and implement
 //! [`VaultBackend`]. The trait is object safe: the daemon holds `Box<dyn VaultBackend>`.
 
+/// In-memory backend for tests.
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 
@@ -29,8 +30,10 @@ pub const SESSION_EXPIRED_MARK: &str = "expired (the server refused the refresh 
 /// Error of a vault backend. Messages never contain secrets.
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
+    /// The account is locked or logged out.
     #[error("vault is not unlocked")]
     NotUnlocked,
+    /// No such item.
     #[error("item not found")]
     NotFound,
     /// The item exists but the requested field cannot be read (never includes values).
@@ -38,21 +41,33 @@ pub enum BackendError {
     FieldUnavailable {
         /// Selector display form, e.g. `username` or `field:token`.
         field: String,
+        /// Why it cannot be read.
         reason: FieldUnavailableReason,
     },
     /// Several items match a name; the caller must pick one.
     #[error("ambiguous item reference ({} candidates)", .0.len())]
     Ambiguous(Vec<ItemSummary>),
+    /// The server or the backend refuses the operation.
     #[error("forbidden")]
     Forbidden,
     /// An attachment is larger than the configured limit (`[limits] attachment_max_bytes`).
+    /// Attachment that was refused (sizes in bytes).
     #[error("attachment \"{field}\" is too large ({size} bytes, limit {max} bytes)")]
-    TooLarge { field: String, size: u64, max: u64 },
+    TooLarge {
+        /// Selector of the attachment.
+        field: String,
+        /// Its size in bytes.
+        size: u64,
+        /// Configured limit in bytes.
+        max: u64,
+    },
     /// The item changed on the server since it was read (revision mismatch).
     #[error("conflict (item changed)")]
     Conflict,
+    /// A second factor is needed to log in.
     #[error("two-factor authentication required")]
     TwoFactorRequired,
+    /// Login or unlock was rejected.
     #[error("authentication failed: {0}")]
     Auth(String),
     /// The server refused the refresh token: only a new sign-in helps (not the same as locked).
@@ -60,12 +75,19 @@ pub enum BackendError {
         "the session of account {0} {SESSION_EXPIRED_MARK}: sign in again with `sesa login {0}` or in the sesa GUI, then retry"
     )]
     SessionExpired(String),
+    /// The server could not be reached or the transfer failed.
     #[error("network error: {0}")]
     Network(String),
+    /// The server throttles requests.
     #[error("rate limited")]
-    RateLimited { retry_after: Option<Duration> },
+    RateLimited {
+        /// Wait the server asked for, if it said.
+        retry_after: Option<Duration>,
+    },
+    /// The backend cannot do this.
     #[error("not supported by this backend")]
     Unsupported,
+    /// Unexpected failure inside the backend.
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -92,17 +114,25 @@ impl std::fmt::Display for FieldUnavailableReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendStatus {
+    /// No session; a login is needed.
     LoggedOut,
+    /// Logged in, keys not available.
     Locked,
+    /// Keys available, items can be read.
     Unlocked,
 }
 
 /// What a backend can do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(clippy::struct_excessive_bools, reason = "independent capabilities")]
 pub struct Capabilities {
+    /// SSO login.
     pub sso: bool,
+    /// Master password login.
     pub password: bool,
+    /// API key login.
     pub api_key: bool,
+    /// TOTP as second factor.
     pub totp_2fa: bool,
     /// Can write custom fields (needed for the grant mirror).
     pub write_fields: bool,
@@ -125,8 +155,11 @@ pub struct Capabilities {
 /// Callbacks for interactive login; implemented by the daemon (prompting an approver).
 #[async_trait]
 pub trait LoginInteractor: Send + Sync {
+    /// Asks for the account's master password.
     async fn master_password(&self, account: &AccountId) -> Result<SecretString>;
+    /// Asks for a TOTP code.
     async fn totp_code(&self, account: &AccountId) -> Result<String>;
+    /// Opens the SSO URL in the approver's browser.
     async fn open_browser(&self, url: &str) -> Result<()>;
 
     /// The approver behind this login is on another machine than the daemon (remote approver,
@@ -168,21 +201,30 @@ pub trait LoginInteractor: Send + Sync {
     }
 }
 
+/// Vault item type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
+    /// Login item.
     Login,
+    /// Secure note.
     SecureNote,
+    /// Payment card.
     Card,
+    /// Identity.
     Identity,
+    /// SSH key.
     SshKey,
+    /// Any type this build does not know.
     Other,
 }
 
 /// A selectable field of an item (no value).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldDescriptor {
+    /// How to address the field.
     pub selector: FieldSelector,
+    /// Name shown to the user.
     pub label: String,
     /// Value is sensitive (hidden in pickers by default).
     pub secret: bool,
@@ -198,22 +240,30 @@ pub struct FieldDescriptor {
 /// Item metadata without any values. `agent_*` fields are never listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemSummary {
+    /// Item id.
     pub id: Uuid,
+    /// Item name.
     pub name: String,
+    /// Personal vault or organization.
     pub scope: VaultScope,
+    /// Item type.
     pub kind: ItemKind,
+    /// Readable fields.
     pub fields: Vec<FieldDescriptor>,
     /// Item requires master password re-prompt.
     pub reprompt: bool,
     /// The account may write to the item (grant mirror possible).
     pub writable: bool,
+    /// Server revision date.
     pub revision: DateTime<Utc>,
 }
 
 /// An attachment of an item (name and size only, never content).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentMeta {
+    /// File name.
     pub name: String,
+    /// Size in bytes, if known.
     pub size: Option<u64>,
     /// Vaultwarden attachment id (`attachment#<id>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,19 +275,24 @@ pub struct AttachmentMeta {
 /// `agent_*` / `sesa_*` fields are never listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemMeta {
+    /// Item id.
     pub id: Uuid,
+    /// Item name.
     pub name: String,
+    /// Item type.
     pub kind: ItemKind,
     /// Personal folder.
     pub folder: Option<Uuid>,
     /// Organization of an organization item.
     pub org: Option<Uuid>,
+    /// Collections that contain the item.
     pub collections: Vec<Uuid>,
     /// Labels of the non-empty fields (`Username`, `Password`, custom field names, ...).
     pub fields: Vec<String>,
     /// Raw URIs with their match types; callers must reduce them to hosts before showing
     /// them to an agent. Matching on them happens in the daemon (ADR 0013).
     pub uris: Vec<UriSpec>,
+    /// Attachments (names and sizes).
     pub attachments: Vec<AttachmentMeta>,
     /// Creation date of the item when the backend knows it (the grant signing key item picks
     /// the oldest candidate, ADR 0039).
@@ -291,7 +346,9 @@ pub enum SyncMode {
 /// a success of the same kind, a successful full sync resolves every one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncOrigin {
+    /// Full `/api/sync`.
     FullSync,
+    /// Server revision date check.
     RevisionCheck,
     /// Refresh of a single item.
     Item(uuid::Uuid),
@@ -303,6 +360,7 @@ pub enum SyncOrigin {
 pub struct SyncInfo {
     /// Last successful full sync (unlock or resync).
     pub last_sync: Option<DateTime<Utc>>,
+    /// State of the live notification connection.
     pub notifications: NotificationsState,
     /// Last sync / notification error (short, sanitized); cleared by the next success.
     pub last_error: Option<String>,
@@ -312,6 +370,7 @@ pub struct SyncInfo {
     /// Last successful check of the server revision date (cheap change check).
     #[serde(default)]
     pub last_revision_check: Option<DateTime<Utc>>,
+    /// Current freshness mechanism.
     #[serde(default)]
     pub mode: SyncMode,
     /// Full syncs (`/api/sync`) since unlock.
@@ -384,24 +443,33 @@ impl SyncInfo {
 /// Change notification of a backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// One item changed or was added.
     ItemChanged(Uuid),
+    /// One item was deleted.
     ItemDeleted(Uuid),
+    /// The cache must be reloaded completely.
     FullSyncRequired,
+    /// The server ended the session.
     LoggedOut,
+    /// The account was locked.
     Locked,
 }
 
 /// A personal folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderInfo {
+    /// Folder id.
     pub id: Uuid,
+    /// Folder name (decrypted).
     pub name: String,
 }
 
 /// An organization the account belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrgInfo {
+    /// Organization id.
     pub id: Uuid,
+    /// Organization name.
     pub name: String,
     /// The account may create collections in this organization (owner, admin, manager, or a
     /// custom role with "create new collections"; I1).
@@ -415,9 +483,13 @@ pub struct OrgInfo {
 /// A collection of an organization. `writable` = the user may add items to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionInfo {
+    /// Collection id.
     pub id: Uuid,
+    /// Owning organization.
     pub org_id: Uuid,
+    /// Collection name (decrypted).
     pub name: String,
+    /// The account may add items to it.
     pub writable: bool,
     /// Why the collection is not writable (`None` when it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,13 +499,17 @@ pub struct CollectionInfo {
 /// An item that carries a `sesa_secret_id` and/or `sesa_inbox` field (raw field text, no values).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaItem {
+    /// Item id.
     pub id: Uuid,
+    /// Item name.
     pub name: String,
     /// Personal folder id (inbox detection), if any.
     pub folder: Option<Uuid>,
     /// Org id for organization items.
     pub org: Option<Uuid>,
+    /// Raw text of the `sesa_secret_id` field.
     pub secret_ids: Option<String>,
+    /// Raw text of the `sesa_inbox` field.
     pub inbox: Option<String>,
 }
 
@@ -441,14 +517,21 @@ pub struct MetaItem {
 /// `sesa_secret_id` / `sesa_inbox`.
 #[derive(Debug, Clone)]
 pub struct CreateItem {
+    /// Item name.
     pub name: String,
+    /// Item type.
     pub kind: NewItemKind,
+    /// Login user name.
     pub username: Option<String>,
+    /// Login URIs.
     pub uris: Vec<UriSpec>,
+    /// Notes.
     pub notes: Option<String>,
     /// Non-secret custom fields.
     pub fields: Vec<CustomFieldSpec>,
+    /// Field that receives the secret value.
     pub secret_selector: FieldSelector,
+    /// The secret itself.
     pub secret_value: SecretString,
     /// `(name, value)` text custom fields (only `sesa_secret_id`, `sesa_inbox` are accepted).
     pub meta: Vec<(String, String)>,
@@ -459,9 +542,13 @@ pub struct CreateItem {
 /// Edits of an existing item (`None` = unchanged). Secret fields are never touched.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateItem {
+    /// New name.
     pub name: Option<String>,
+    /// New user name.
     pub username: Option<String>,
+    /// New notes.
     pub notes: Option<String>,
+    /// Replacement URI list.
     pub uris: Option<Vec<UriSpec>>,
     /// Non-secret custom fields to add or overwrite by name.
     pub set_fields: Vec<CustomFieldSpec>,
@@ -472,6 +559,7 @@ pub struct UpdateItem {
 pub struct MoveItem {
     /// Share into this organization (re-encrypts with the org key); requires `collections`.
     pub org: Option<Uuid>,
+    /// Target collections of `org`.
     pub collections: Vec<Uuid>,
     /// Folder of the user: `None` = leave unchanged, `Some(None)` = no folder (removes the item
     /// from its current folder), `Some(Some(id))` = that folder.
@@ -481,16 +569,36 @@ pub struct MoveItem {
 /// Content of a new Send (P2.12). Text sends carry the value, file sends the bytes of an
 /// attachment; both are zeroized after use.
 pub enum NewSendContent {
+    /// Text Send.
     Text(SecretString),
-    File { file_name: String, content: zeroize::Zeroizing<Vec<u8>> },
+    /// File Send.
+    File {
+        /// Name of the file as the recipient sees it.
+        file_name: String,
+        /// The plaintext bytes.
+        content: zeroize::Zeroizing<Vec<u8>>,
+    },
+}
+
+impl std::fmt::Debug for NewSendContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(_) => f.debug_tuple("Text").finish_non_exhaustive(),
+            Self::File { .. } => f.debug_struct("File").finish_non_exhaustive(),
+        }
+    }
 }
 
 /// A Send to create. `name`/`notes` are encrypted with the send key like the content and must
 /// not contain secrets (the recipient sees the name).
 pub struct NewSend {
+    /// Name shown to the recipient.
     pub name: String,
+    /// Note stored with the Send.
     pub notes: Option<String>,
+    /// What is shared.
     pub content: NewSendContent,
+    /// Number of accesses after which the Send closes.
     pub max_access_count: u32,
     /// Date after which the Send cannot be opened any more.
     pub expiration: DateTime<Utc>,
@@ -498,7 +606,19 @@ pub struct NewSend {
     pub deletion: DateTime<Utc>,
     /// Plaintext access password (the backend hashes it for the server), if any.
     pub password: Option<SecretString>,
+    /// Hide the sender's e-mail address from the recipient.
     pub hide_email: bool,
+}
+
+impl std::fmt::Debug for NewSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewSend")
+            .field("max_access_count", &self.max_access_count)
+            .field("expiration", &self.expiration)
+            .field("deletion", &self.deletion)
+            .field("hide_email", &self.hide_email)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A Send that was created on the server.
@@ -512,14 +632,26 @@ pub struct CreatedSend {
     pub url: SecretString,
 }
 
+impl std::fmt::Debug for CreatedSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedSend").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
 /// Server-side state of one of the user's Sends (no content, no key).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendStatus {
+    /// Server id.
     pub id: String,
+    /// Accesses so far.
     pub access_count: u32,
+    /// Access limit, if any.
     pub max_access_count: Option<u32>,
+    /// Date after which it cannot be opened.
     pub expiration: Option<DateTime<Utc>>,
+    /// Date at which the server deletes it.
     pub deletion: Option<DateTime<Utc>>,
+    /// Disabled by its owner or the server.
     pub disabled: bool,
 }
 
@@ -535,13 +667,23 @@ pub type SecretMerge = Box<
         + Sync,
 >;
 
+/// Access to one Vaultwarden account.
+///
+/// The grant mirror writes (`upsert_text_field`, `remove_field`) accept only `agent_*` names,
+/// and `read_fields` refuses those; both answer `Forbidden`.
 #[async_trait]
 pub trait VaultBackend: Send + Sync {
+    /// Id of the account served.
     fn account(&self) -> &AccountId;
+    /// What this backend can do.
     fn capabilities(&self) -> Capabilities;
+    /// Current login/unlock state.
     async fn status(&self) -> BackendStatus;
+    /// Logs in if needed and unlocks, prompting through `ui`.
     async fn login_and_unlock(&self, ui: &dyn LoginInteractor) -> Result<()>;
+    /// Discards the keys and decrypted data.
     async fn lock(&self) -> Result<()>;
+    /// Full sync with the server.
     async fn sync(&self) -> Result<()>;
     /// Connects the live updates now instead of at the next scheduled attempt. `Ok(false)` =
     /// already connected. [`BackendError::NotUnlocked`] and [`BackendError::SessionExpired`]
@@ -554,6 +696,7 @@ pub trait VaultBackend: Send + Sync {
     async fn refresh_item(&self, _id: Uuid) -> Result<()> {
         self.sync().await
     }
+    /// All items, without values.
     async fn list_items(&self) -> Result<Vec<ItemSummary>>;
     /// Resolves a full reference (by id or name) to exactly one item.
     async fn resolve(&self, r: &ItemRef) -> Result<ItemSummary>;
@@ -591,6 +734,7 @@ pub trait VaultBackend: Send + Sync {
         }
         Ok(())
     }
+    /// Stream of change notifications.
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent>;
 
     /// The daemon stops: keeps the server session of a signed-in account for `ttl` so that
@@ -625,12 +769,15 @@ pub trait VaultBackend: Send + Sync {
     async fn list_item_meta(&self) -> Result<Vec<ItemMeta>> {
         Err(BackendError::Unsupported)
     }
+    /// Personal folders.
     async fn list_folders(&self) -> Result<Vec<FolderInfo>> {
         Err(BackendError::Unsupported)
     }
+    /// Creates a personal folder.
     async fn create_folder(&self, _name: &str) -> Result<FolderInfo> {
         Err(BackendError::Unsupported)
     }
+    /// Organizations of the account.
     async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
         Err(BackendError::Unsupported)
     }
@@ -791,6 +938,7 @@ pub trait VaultBackend: Send + Sync {
     }
 }
 
+/// Error and recovery bookkeeping of [`SyncInfo`].
 #[cfg(test)]
 mod sync_info_tests {
     use super::SyncInfo;

@@ -24,3 +24,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[lints]
+workspace = true
