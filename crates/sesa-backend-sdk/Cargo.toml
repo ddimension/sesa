@@ -8,37 +8,37 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-sesa-core.workspace = true
-sesa-backend.workspace = true
-thiserror.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-chrono.workspace = true
-uuid.workspace = true
-secrecy.workspace = true
-zeroize.workspace = true
-sha2.workspace = true
-base64.workspace = true
-rand.workspace = true
 async-trait.workspace = true
-tracing.workspace = true
-reqwest.workspace = true
-url.workspace = true
-tokio-tungstenite.workspace = true
-futures-util.workspace = true
-rmpv.workspace = true
-tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "net", "io-util"] }
-keyring.workspace = true
-bitwarden-encoding.workspace = true
-bitwarden-core.workspace = true
-bitwarden-crypto.workspace = true
-bitwarden-vault.workspace = true
+base64.workspace = true
 bitwarden-api-api.workspace = true
 bitwarden-collections.workspace = true
+bitwarden-core.workspace = true
+bitwarden-crypto.workspace = true
+bitwarden-encoding.workspace = true
 bitwarden-generators.workspace = true
+bitwarden-vault.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+keyring.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rmpv.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sesa-backend.workspace = true
+sesa-core.workspace = true
 sesa-platform = { path = "../sesa-platform" }
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "net", "io-util"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
-tempfile = "3.27.0"
 regex = "1"
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }

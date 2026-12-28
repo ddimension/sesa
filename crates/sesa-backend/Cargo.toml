@@ -12,15 +12,15 @@ default = []
 mock = []
 
 [dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+secrecy.workspace = true
+serde.workspace = true
 sesa-core.workspace = true
 thiserror.workspace = true
-serde.workspace = true
-chrono.workspace = true
-uuid.workspace = true
-secrecy.workspace = true
-zeroize.workspace = true
-async-trait.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
+uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }
