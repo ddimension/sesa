@@ -2,8 +2,16 @@
 //! Env: `PTY_RUNNER_TIMEOUT_MS`, `PTY_RUNNER_CONSOLE` (Windows: open the console as standard
 //! handles first, which wine leaves empty); the secret is `dummy-pty-secret-123` (set as `DB_PASS`).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 use std::time::Duration;
 
+/// Dummy value the output filter must mask.
 const SECRET: &str = "dummy-pty-secret-123";
 
 #[tokio::main(flavor = "current_thread")]
@@ -41,6 +49,8 @@ async fn main() {
     }
 }
 
+/// Points the standard handles at the console of the pseudo terminal.
+#[expect(unsafe_code, reason = "std cannot set the standard handles")]
 #[cfg(windows)]
 fn open_console() {
     use std::os::windows::io::IntoRawHandle;

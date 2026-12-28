@@ -65,6 +65,7 @@ pub fn command_line(argv: &[String], quote_all: bool) -> Result<String, &'static
 }
 
 /// True if Windows would run `path` through `cmd.exe`.
+#[expect(clippy::case_sensitive_file_extension_comparisons, reason = "`p` is lowercased above")]
 pub fn is_batch_file(path: &str) -> bool {
     // Windows ignores trailing dots and blanks of a file name.
     let p = path.trim_end_matches([' ', '.']).to_ascii_lowercase();
@@ -125,10 +126,12 @@ pub fn merge_env(
 /// Translates console key events (VT input mode) into the UTF-8 bytes of a terminal.
 #[derive(Debug, Default)]
 pub struct KeyDecoder {
+    /// High surrogate waiting for its low half.
     high: Option<u16>,
 }
 
 impl KeyDecoder {
+    /// Virtual key code of the Alt key.
     const VK_MENU: u16 = 0x12;
 
     /// `unit` is the UTF-16 code unit of the event (0 for keys without a character).
