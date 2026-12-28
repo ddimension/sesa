@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-28
+
+v0.4.1 was tagged but never published (its MSI signing step failed); its changes are part of this release: see [0.4.1 in the changelog](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).
+
 ### Changed
 - Rust 1.101 is the minimum and the pinned toolchain. Bitwarden SDK rev `1de9a6a8`; all other dependencies are on their latest versions, only `rusqlite` stays at 0.43 because the SDK needs it. `cargo audit` reports no vulnerability in `sesa` and `sesad` any more (6 before, among them `rsa` and `curve25519-dalek`) and one in the GUI (5 before): `zbus` 5 (RUSTSEC-2026-0724), which the notification and single-instance plugins of Tauri still need. `Cargo.lock` has 492 instead of 611 packages.
 - SSH agent: RSA keys up to 8192 bits are accepted (was 4096); keys below 1024 bits and keys with unbalanced primes are refused.
