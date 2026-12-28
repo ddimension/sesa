@@ -4,7 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Resume here (state 2026-12-28)
 
-- **Unreleased:** leftovers of the lint work: `Debug` of `PtyCommand` (`sesa-pty`) no longer prints the arguments and the environment.
+- **Unreleased:** leftovers of the lint work: `Debug` of `PtyCommand` (`sesa-pty`) no longer prints the arguments and the environment; CI tags and releases only in `ddimension/sesa`, not in forks.
 - **v0.4.3 (released):** first published release since 0.4.0: new updater signing key (MSI and `latest.json` signed), build containers from `mirror.gcr.io` with fallbacks, publish step collects in `release-assets/`, wine skips the PowerShell wrapper tests. Open: in-app update on the Windows VM from 0.4.3 to the next release.
 - **v0.4.3 (released):** rootless podman as an optional alternative to docker in the build and test scripts (`scripts/container.sh`, `scripts/podman-shim/docker`, `SESA_CONTAINER_ENGINE`); docker stays the default ([operations](operations.md#container-engine-docker-or-podman)). Checked with rootless podman 5.4 on Debian 13: test environment and `scripts/e2e-testenv.sh` including its container phase, `scripts/test-ssh-real.sh`, static build, RPM build and smoke test, GUI build and smoke test, build step of `scripts/gui-screenshots.sh`. Not run locally with docker (CI covers the static and RPM builds); not tried with SELinux enforcing.
 - **v0.4.3 (released):** Markdown rules in `.markdownlint-cli2.jsonc`, applied to all documents (escapes, blank lines, table and fence markup; the text is unchanged). Not part of CI.
