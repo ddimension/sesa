@@ -22,7 +22,7 @@ Every process of the user can edit `~/.config/sesa/config.toml` and send SIGHUP 
 "Weaker" per field (the key in `Weakening.key` is given in parentheses where it differs):
 
 | Area | Weaker is |
-|---|---|
+| --- | --- |
 | `[policy]` | `max_grant_secs` higher or none (`policy.max_grant`); `allow_unlimited` false to true; `require_reason` true to false; `default_renew_secs`, `max_renew_secs`, `approval_timeout_secs`, `verify_max_per_hour` higher; `allow_reveal` false to true |
 | `[approver]` | `cli` false to true; `cli_presence` required to off; `cli_session`, `cli_session_idle` longer; `methods` gains a method; `gui_path` any change; `gui_allow_ld_env` false to true |
 | `[quick_unlock]` | `enabled` false to true; `method` any change; `lifetime_secs`, `max_pin_attempts` higher; per account: `quick_unlock` (resolved with the global switch) false to true, `unlock` gains a method |

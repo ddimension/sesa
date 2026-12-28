@@ -14,7 +14,7 @@ Status: done, feasibility shown. Code: `spikes/spike-a-sdk/` (standalone Cargo p
 ## SDK APIs used
 
 | Purpose | API |
-|---|---|
+| --- | --- |
 | Client | `bitwarden_core::Client::new(Some(ClientSettings{identity_url, api_url, device_type, bitwarden_client_version, ..}))` |
 | Registration keys | `client.auth().make_register_keys(email, pw, kdf)` -> `RegisterKeyResponse{master_password_hash, encrypted_user_key, keys}` (local only, no HTTP) |
 | Password hash for login | `bitwarden_crypto::MasterKey::derive(pw, email, &kdf)` + `derive_master_key_hash(pw, HashPurpose::ServerAuthorization)` |
@@ -31,7 +31,7 @@ HTTP (registration, token, sync, SSO) uses our own `reqwest` (rustls, cookie sto
 ## Results per step
 
 | # | Result |
-|---|---|
+| --- | --- |
 | 1 SDK setup | ✅ see above |
 | 2 Seeding | ✅ `alice@sesa.test` created; items "DB prod (test)" (login with username/password/uri/totp, fields `api_secret` Hidden + `region` Text), "Note (test)" (secure note), org `sesa-test-org` with collection `agents` and "Org-Login (test)". A second run skips everything (idempotent). |
 | 3a Password login | ✅ prelogin -> PBKDF2 600000 -> `/identity/connect/token` (`grant_type=password`, `scope=api offline_access`, `client_id=cli`, `device_identifier/name/type`) -> sync -> `initialize_user_crypto` ok. The token response contains `Key`, `PrivateKey`, `UserDecryptionOptions.MasterPasswordUnlock`. |
@@ -58,6 +58,7 @@ HTTP (registration, token, sync, SSO) uses our own `reqwest` (rustls, cookie sto
 `backend-sdk` is viable: key generation, unlock (incl. org keys), decryption, encryption with per-item key, TOTP and writing via `PUT /api/ciphers/{id}` work against Vaultwarden 1.37.5, also for SSO accounts.
 
 To build ourselves (a thin layer around the SDK, all encapsulated in `backend-sdk`):
+
 - HTTP client for identity/API (token, refresh, rate-limit handling, headers, device registration) and the SSO flow (browser/loopback redirect on `:8065-8070` instead of headless).
 - Sync/cipher mapping (JSON -> `CipherDetailsResponseModel`, `CipherRequestModel` -> JSON incl. `lastKnownRevisionDate`, conflict retry with resync).
 - Websocket client (SignalR/MessagePack) for live updates; org creation/key wrapping only if ever needed (seeding only).
@@ -69,7 +70,7 @@ To build ourselves (a thin layer around the SDK, all encapsulated in `backend-sd
 P0.6. Second instance `vaultwarden-nosso` (port 18082, `SSO_ENABLED=false`, data `.testenv/vw-nosso-data`), user `bob@sesa.test` (`VW_BOB_MASTER_PASSWORD`). Code: `seed --instance nosso`, `probe --instance nosso`, `probe --multi` (the instance is selected per task via `BASE.scope(url, ...)` in `lib.rs`, default from `SESA_VW_URL`). Run with `scripts/hostnet-run.sh`.
 
 | Step | Result |
-|---|---|
+| --- | --- |
 | Seed | bob registered, login "Service API (test)" (username, password, Hidden field `token`); idempotent. TOTP enabled via `POST /api/two-factor/get-authenticator {masterPasswordHash}` (returns `key`, `userVerificationToken`, `enabled`), then `PUT /api/two-factor/authenticator {key, token, userVerificationToken}`; secret stored in `.testenv/.env` as `VW_BOB_TOTP_SECRET` (dummy). The TOTP code is computed by the SDK (`generate_totp`). |
 | 4a login without code | HTTP 400, `{"error":"invalid_grant","error_description":"Two factor required.","TwoFactorProviders":["0"],"TwoFactorProviders2":{"0":null},"MasterPasswordPolicy":{"Object":"masterPasswordPolicy"}}`; no `access_token`. |
 | 4b login with TOTP | `two_factor_provider=0`, `two_factor_token=<code>`, `two_factor_remember=1` -> 200, token response additionally contains **`TwoFactorToken`** (remember token). Login with `two_factor_provider=5`, `two_factor_token=<TwoFactorToken>` -> 200 (no new `TwoFactorToken`). The same token with a different `device_identifier` -> 400. |

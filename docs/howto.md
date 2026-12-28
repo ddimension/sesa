@@ -76,7 +76,7 @@ Remove an older copy in `~/bin` or `~/.local/bin` afterwards (`sesa doctor` warn
 Without the repository, from the release page:
 
 | Asset | Contents |
-|---|---|
+| --- | --- |
 | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `sesa`, `sesad` (glibc 2.39 or newer) |
 | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` | fully static `sesa`, `sesad` (any Linux x86_64, also what `sesa remote add` copies to servers) |
 | `sesa-gui_X.Y.Z_amd64.deb`, `sesa-gui_X.Y.Z_amd64.AppImage` | the desktop GUI |
@@ -147,7 +147,7 @@ Without arguments `sesa server add` and `sesa account add` run a wizard. `--skip
 Authentication methods:
 
 | `--auth` | Login |
-|---|---|
+| --- | --- |
 | `password` | email + master password, then a TOTP prompt if two-step login is on |
 | `sso` | browser login (sesa opens the URL and prints it), then the master password to unlock; only for instances with `sso = true` |
 
@@ -217,7 +217,7 @@ PowerShell sets the variable with `$env:SESA_AGENT = 'my-agent'`.
 Windows: see [Claude Code on Windows](integration/claude-code.md#windows-claude-code-native); the ssh tools use the OpenSSH Client of Windows ([requirements](integration/ssh-agent.md#the-ssh-tools-on-windows)).
 
 | Agent | Guide | Registration |
-|---|---|---|
+| --- | --- | --- |
 | Claude Code | [claude-code.md](integration/claude-code.md) | `claude mcp add --scope user sesa -- sesa mcp --agent auto` |
 | Codex | [codex.md](integration/codex.md) | `[mcp_servers.sesa]` with `args = ["mcp", "--agent", "auto"]` in `~/.codex/config.toml` |
 | OpenCode, Gemini CLI | [opencode.md](integration/opencode.md), [gemini.md](integration/gemini.md) | same idea, see the guides |
@@ -353,7 +353,7 @@ Prints `match` (exit 0) or `no_match` (exit 7); the value is never shown. See [A
 `sesa mcp` is a stdio MCP server. No tool returns a secret value.
 
 | Tool | What it does |
-|---|---|
+| --- | --- |
 | `pair_project` | pairs the current project (only with `--agent auto`); you approve the pairing |
 | `list_access` | lists the agent's own grants as handles (grant id, item, target names, status, expiry) |
 | `list_items` | searches item metadata (names, paths, field names, attachment names) **inside the agent's search scope**; optional `query`, `type`, `path`, `uri` |
@@ -569,7 +569,7 @@ GUI: **Status** page (same report, refreshed every 5 seconds; a problem counter 
 ## 18. Troubleshooting
 
 | Symptom | Check |
-|---|---|
+| --- | --- |
 | `sesa: warning: sesad X is running, installed is Y` / GUI banner "sesad is outdated" | The old daemon still runs after an update: `sesa daemon restart` (or *Restart daemon* in the GUI). All accounts are locked afterwards, unlock them again. |
 | Exit code 4, "daemon not reachable" | `sesa daemon status`, `sesa daemon start`; log in `<state dir>/sesad.log`. Autostart disabled? (`SESA_NO_AUTOSTART`, `autostart_daemon`). |
 | Exit code 5, "account locked" | `sesa unlock <account>` or *Log in* in the GUI. After a restart or a screen lock accounts are locked; grants stay valid. |

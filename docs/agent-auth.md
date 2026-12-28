@@ -3,7 +3,7 @@
 Modular via the trait `AgentAuthenticator`. Several methods can be combined (e.g. OIDC plus binding).
 
 | Method | How it works | Use case |
-|---|---|---|
+| --- | --- | --- |
 | Bearer token + lease | Random token, only hash stored; renewal 1 h to 30 days | Basic mode, local |
 | Pairing (device code, RFC 8628) | Agent shows a code, user confirms in the GUI, credentials follow | First contact of unknown agents |
 | Key pair per agent (Ed25519, proof-of-possession) | Signature per request or challenge; no shared secret; key possibly in TPM/Secure Enclave/OS keystore | Recommended default after pairing |
@@ -37,7 +37,7 @@ Besides its identity (token or key) and bindings, an agent record carries a **se
 
 ### Handshake (protocol v2)
 
-```
+```text
 client                                          sesad
   | ClientHello{version:2, auth: ed25519{agent_id}} ->
   |                                  <- HelloReply::challenge{challenge: base64(32 random bytes)}
@@ -58,7 +58,7 @@ Credential precedence (`sesa run/get/renew/my-grants/mcp`): `--key-file F`, `--a
 
 A relay (`sesad --relay` on a remote host) has its own Ed25519 key `<config dir>/relay.key` (same file format as agent keys: base64 seed, `agent_id: <uuid>`; mode 0600, a file with group/other access is refused), created by `sesa relay pair`. The daemon stores the public key in an agent record with `relay` set; such a record can only authenticate as a relay.
 
-```
+```text
 relay ──► ClientHello{client: relay, auth: relay{relay_id, hello}} ──► daemon
       ◄── challenge ──
       ──► ClientProof{ sign("sesa-relay-v1" || challenge || len(hello) u32 BE || canonical JSON(hello)) }

@@ -111,7 +111,7 @@ winget upgrade ddimension.sesa
 ## Troubleshooting
 
 | Symptom | Fix |
-|---|---|
+| --- | --- |
 | `sesa` not found | open a new terminal; check that `C:\Program Files\sesa` is on the system `PATH` |
 | `the CLI approver is disabled; use the sesa GUI` | expected on Windows: approve and log in in the GUI, or enable the terminal approver with `sesa config set approver.cli true` and confirm in the GUI |
 | GUI shows "sesad is not running" | **Start sesad** in the banner; log: `%LOCALAPPDATA%\sesa\sesad.log` |

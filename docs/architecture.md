@@ -1,6 +1,6 @@
 # Architecture
 
-```
+```text
  Agents (local)     Agents (remote/CI)
    │ sesa run / sesa mcp / helper
    ▼                       ▼ (SSH socket forward or relay)
@@ -25,7 +25,7 @@ See [Interfaces](design/interfaces.md) for the binding trait, protocol and gramm
 ## Crates
 
 | Crate | Status | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | `sesa-platform` | implemented | Leaf crate with the OS primitives ([Platform layer](#platform-layer-adr-0040)): private files and directories, user identity, standard directories, memory locking |
 | `sesa-core` | implemented | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine, configuration (schema, guarded settings), hub and OIDC types |
 | `sesa-backend` | implemented | Trait `VaultBackend`, mock (feature `mock`) |
@@ -48,7 +48,7 @@ Desktop approver: Rust backend (`sesa-client` as approver, reconnect with backof
 Platform specifics sit behind `#[cfg(unix)]` / `#[cfg(windows)]`, mainly in the two modules below; Linux behaviour is unchanged.
 
 | Module | Unix | Windows |
-|---|---|---|
+| --- | --- | --- |
 | `sesa_platform::fs` | modes `0600`/`0700`, owner uid, `O_NOFOLLOW` | protected DACL (current user and SYSTEM), owner SID; reparse points count as links |
 | `sesa_platform::user` | effective uid | token user SID (`numeric()` gives the `u32` used where structures carry a uid) |
 | `sesa_platform::dirs` | XDG | `%APPDATA%\sesa`, `%LOCALAPPDATA%\sesa` (`run`, `tmp`) |
@@ -98,7 +98,7 @@ In `sesad` on Windows: all sockets are named pipes (the one-shot and ssh-agent s
 
 `sesad --relay` (module `sesad::relay`) runs on a remote host without vault, accounts, approver or store. It listens on the normal agent socket and, per accepted connection, captures the peer credentials and process chain, opens the upstream socket (the SSH-forwarded laptop daemon socket), performs the relay handshake (`ClientAuth::Relay`, signed `RelayHello`, key `<config dir>/relay.key`) and then copies bytes in both directions, so the agent's own handshake runs end to end. If the upstream cannot be opened, the relay answers the agent's first frame with `rejected{unavailable, ...}`. In `transport.rs` the daemon verifies the relay proof against the relay record (an agent record with `relay` set), builds a remote `CallerContext` (`remote = true`, `host` = relay host, `relay: RemoteCaller` with the reported chain), binds the agent's Ed25519 proof to the relay's socket inode and refuses the `approver` role on that connection. Policy matches `Bindings.host` against the caller host. Guide: [integration/remote-ssh.md](integration/remote-ssh.md); details: [interfaces](design/interfaces.md#relay-p31-additive-protocol-stays-v2).
 
-```
+```text
  remote host                                    laptop
  agent ─► sesad --relay ═══ ssh -R socket ═══► sesad (vault, policy, approvals)
           (key, no state)   (relay handshake,   remote caller: host + reported chain
@@ -128,7 +128,7 @@ Decided (P1.1): IPC format is length-prefixed JSON (`u32` big-endian, max 1 MiB)
 Modules of `crates/sesad` (library + binary `sesad`; the daemon is testable in-process):
 
 | Module | Role |
-|---|---|
+| --- | --- |
 | `clock` | `Clock` trait, `SystemClock`, `TestClock`; all lease/expiry/throttle decisions use it (approval timeouts and the 30 s sweeper tick use real tokio time) |
 | `transport` | `UnixListener` (socket dir 0700, socket 0600, stale socket removed only if nobody answers), `PeerCred` + process chain captured right after `accept`, different uid dropped, handshake, one reader task per connection and one task per request (so `wait` requests and login prompts do not block the connection) |
 | `handler` | request dispatch per role (agent / approver / pairing), role enforcement via `Request::is_approver_only` |
@@ -162,24 +162,28 @@ Rules worth knowing:
 - **Locking**: `op_lock` serializes policy evaluation and state changes, it is not held while waiting for approvals. SQLite calls are short synchronous queries under a mutex (no `.await` while locked).
 
 ## Hub mode (H1a, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md))
+
 `sesad --hub` (or a `[hub]` section) is a headless daemon on a server with an unlocked vault that serves gateways (`sesad --relay` hosts near the consumers) **without any inbound port**: for every `[[hub.gateway]]` the daemon supervises an outbound `ssh -N -R <forward dir>/upstream-%C.sock:<hub socket> <destination>` (the same forward a desktop opens in R1), so a gateway's relay sees the hub as its upstream and pairs with it; relay, protocol (v2) and the Vault API on the relay socket are unchanged. The GUI launcher and the screen-lock/suspend watcher are off (unless `[hub] desktop = true`, [ADR 0036](adr/0036-remote-approvers-on-a-desktop.md): a desktop that also serves remote approvers; `Config::headless`); the hub starts locked and is unlocked at its terminal. Strict host key checking against a hub-managed known_hosts, a managed ssh config (`ControlMaster no`), allow-listed `ssh_options`, and the guard of ADR 0024 for `hub.gateway`. Guide: [integration/hub.md](integration/hub.md).
 
-```
+```text
  sesad --hub (vault, approvals, no inbound port) ══ outbound ssh -N -R ══► gateway: sesad --relay ◄── jobs (sesa run, Vault API)
 ```
 
 ## Remote approvers (H1b, [ADR 0028](adr/0028-remote-approvers-for-the-hub.md))
+
 Approving and unlocking a hub from admins' desktops without any inbound port: the hub opens a second Unix socket `approver.sock` (0600, or 0660 with `[hub] approver_group`) that accepts only `ClientAuth::RemoteApprover`; the desktop reaches it with a managed `ssh -L` (`LocalForward <runtime>/sesa/hubs/<name>.sock -> approver.sock`). Each connection proves an enrolled Ed25519 key over a hub nonce bound to hub id, desktop id and name. The local desktop `sesad` holds the key and proxies (`Request::Hub`) for its GUI and CLI after its own approver presence check (ADR 0023), so hub approvals appear next to local ones (`hub: <name>`). Events fan out to all approvers, the first decision wins (`ApprovalDecidedBy`), and every audit event of a remote request names the approver. Notifications (`[hub.notify]`) run as a task next to the tunnel supervisor.
 
-```
+```text
  GUI / sesa --hub ─► local sesad (key, presence) ═ ssh -L ═► approver.sock ─► hub sesad ══ ssh -R ══► gateways
                                                               (enrolled key, can_unlock)        └► ntfy / webhook
 ```
 
 ## Vault-compatible API (H4a, [ADR 0026](adr/0026-vault-api-subset.md))
+
 `crates/sesad/src/vault_api/` serves a read-only subset of the HashiCorp Vault HTTP API (KV v2 mount `sesa/`) on a Unix socket (`http.rs`: minimal HTTP/1.1, `kv.rs`: path mapping, field plan and JSON documents, `mod.rs`: listeners, token store, routing). A read resolves the item and calls `Inner::access` (mode `exec`, helper block `HelperKind::Vault`, command `vault-api read <ref>`), so approvals, grants, always-confirm, search scope, relay trust and audit are the existing ones. Tokens (hash only, in memory, bound to agent and origin) are issued by the new agent requests `vault_token` / `vault_token_revoke`. A relay (`[relay] vault_api = true`) serves the same socket and forwards the raw HTTP bytes over its upstream with a second hello `ClientAuth::VaultApi` (`Role::VaultApi`), like the ssh-agent (ADR 0022); it holds no vault. TCP on 127.0.0.1 is an explicit opt-in.
 
 ## CI runner hosts (H4b, [ADR 0030](adr/0030-gitlab-runner-gateways.md))
+
 `sesad::relay` can bind two more sockets (`[relay] jobs_socket`, `jobs_vault_socket`) in their own directory with a group and mode (`bind_jobs`); `serve_jobs` accepts every uid the file mode admits, `forward_conn(.., jobs = true)` reads the first frame and forwards it only if it is `ClientAuth::Oidc` (else `rejected{unauthorized}`), ignores hints, and `open_upstream` puts `ReportedRoute{listener: "jobs", container}` into the signed relay hello (`container_from_cgroup` reads `/proc/<pid>/cgroup`). The daemon repeats the check (`transport.rs`: jobs listener only `Oidc`/`VaultApi`; `vault_api::vault_handle`: only tokens with `oidc`). `sesa integrate gitlab-runner` (`sesa-cli/src/cmd/gitlab_runner.rs`) edits the runner's `config.toml` with `toml_edit` (pure function `edit_runner_config`, tested). Guide: [integration/gitlab-runner.md](integration/gitlab-runner.md).
 
 ## OIDC workload identity (H2, [ADR 0029](adr/0029-oidc-workload-identity.md))

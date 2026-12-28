@@ -3,7 +3,7 @@
 All variants implement the trait `VaultBackend` (see [Architecture](architecture.md)).
 
 | # | Variant | Advantages | Disadvantages / risks |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | `backend-sdk` (default): `bitwarden/sdk-internal` | Crypto incl. v2, blob ciphers, per-item key | SDK API internal and unstable (pin version, encapsulate access); SSO login against Vaultwarden possibly to be built ourselves |
 | 2 | `backend-bwcli` (fallback): one `bw serve` per account with its own `BITWARDENCLI_APPDATA_DIR`, loopback, random port | official, robust | needs Node, slow start; `bw serve` without its own authentication (make reachable only for the daemon) |
 | 3 | `backend-native` (optional, later): own implementation modeled on rbw (MIT) | fast, lean | v2 only if kept up to date; only if 1 and 2 are not enough |
@@ -24,7 +24,7 @@ All variants implement the trait `VaultBackend` (see [Architecture](architecture
 `SdkBackend::new(&InstanceConfig, &AccountConfig, state_dir)` implements `VaultBackend` on top of the Bitwarden SDK (rev `1de9a6a8fa3a2839601cf5b0789cde2611406f2b`, crates `bitwarden-core` (feature `internal`), `-crypto`, `-vault`, `-api-api`, `-collections`). The SDK does crypto only (unlock, decrypt/encrypt, TOTP); HTTP, login flows, sync and the websocket are our own code (the SDK login needs a `TokenHandler`).
 
 | Feature | Status |
-|---|---|
+| --- | --- |
 | Password login (prelogin, KDF PBKDF2/Argon2id, token) | done |
 | TOTP 2FA (provider 0) with remember token (provider 5); a replayed/invalid code prompts again (no sleeping) | done |
 | SSO (PKCE S256, `client_id=cli`, loopback `127.0.0.1:8065-8070`, 5 min timeout, then master password for unlock); Vaultwarden TOTP two-factor and remember token after the browser sign-in | done |
@@ -32,7 +32,7 @@ All variants implement the trait `VaultBackend` (see [Architecture](architecture
 | Other 2FA methods (email, WebAuthn, Duo) | not supported (error) |
 | Unlock (user + org keys), sync, in-memory decrypted cache (secrets as `SecretString`) | done |
 | `list_items`/`resolve`/`read_fields` incl. org items, TOTP, `uri[n]`, custom fields, ssh/card fields | done; trashed items are not listed |
-| Cards and identities (P2.10b): all card properties (`card.number|code|cardholder|brand|exp_month|exp_year|expiry`) and identity properties (`identity.*`, including title, address lines, ssn, passport, license) | done; `list_items` kinds `card`, `identity` |
+| Cards and identities (P2.10b): all card properties (`card.number\|code\|cardholder\|brand\|exp_month\|exp_year\|expiry`) and identity properties (`identity.*`, including title, address lines, ssn, passport, license) | done; `list_items` kinds `card`, `identity` |
 | Linked custom fields (type 3, `linkedId`: login 100/101, card 300-305, identity 400-418) | done: resolved to the target property, `FieldDescriptor.linked_to`; unknown link = missing field |
 | Per-URI match types (`uris[].match`: Domain, Host, Starts with, Exact, RegEx, Never; none = Domain) | done: read by `list_item_meta` (`UriSpec`) and used by `uri:` matching ([ADR 0013](adr/0013-uri-matching.md)); the account-wide "default URI match detection" is not part of `/api/sync` and not read |
 | `agent_fields`, `upsert_text_field`, `remove_field` (`PUT /api/ciphers/{id}`, field type Text, password history untouched) | done |
@@ -66,7 +66,7 @@ The SDK pins some crypto crates exactly (`argon2`, `p256`, `p384`, `p521`, `xaes
 `SdkBackend` implements the write side for the inbox (ADR 0009). Verified against Vaultwarden 1.37.5 (`alice_agent_secrets_create_place_delete` in `crates/sesa-backend-sdk/tests/testenv.rs`):
 
 | Operation | API |
-|---|---|
+| --- | --- |
 | create item | SDK `ciphers().encrypt` of a `CipherView` built from JSON (login or secure note, URIs with `match`, text/boolean/hidden fields, `folderId`), `POST /api/ciphers` |
 | create folder | `POST /api/folders {name: <EncString>}` (name encrypted with the user key) |
 | share into org | `view.move_to_organization` + collection ids, re-encrypt (item key re-wrapped with the org key), `PUT /api/ciphers/{id}/share {cipher, collectionIds}` |
@@ -80,12 +80,13 @@ The SDK pins some crypto crates exactly (`argon2`, `p256`, `p384`, `p521`, `xaes
 The custom text fields `sesa_secret_id` and `sesa_inbox` are kept out of the item model: they are not listed in `ItemSummary`, not expanded by `*` and `field:sesa_*` is `Forbidden` (like `agent_*`); `meta_items()` returns their raw text with the item's folder and organization.
 
 <a id="attachments"></a>
+
 ### Attachments (P2.11)
 
 `SdkBackend` implements `read_attachment` and `add_attachment` ([ADR 0014](adr/0014-attachments-and-file-delivery.md)):
 
 | Operation | API |
-|---|---|
+| --- | --- |
 | list | `attachments` of the cipher in `/api/sync` (file name and size are encrypted/announced; `ItemSummary` carries name, size and attachment id only) |
 | download | `GET /api/ciphers/{id}/attachment/{aid}` returns a `url`; the encrypted blob is fetched from it; the announced size is checked against `[limits] attachment_max_bytes` before the download and the real size after it (`TooLarge`) |
 | decrypt | Bitwarden SDK `AttachmentsClient`: the attachment key (wrapped by the cipher key) decrypts the blob into a `Zeroizing<Vec<u8>>` |

@@ -50,7 +50,7 @@ Notes: probe, upload and status sessions of sesa use `ControlPath=none`, `Contro
 
 ## What runs where
 
-```
+```text
  LAPTOP                                          REMOTE HOST (build.example.org)
  ┌────────────────────────────┐                  ┌───────────────────────────────────────┐
  │ sesad (vault, grants,      │   ssh -R         │ sesad --relay (no vault, no accounts) │
@@ -77,7 +77,7 @@ The steps `sesa remote add` automates. Assumptions: laptop uid 1000, remote uid 
 
 `~/.ssh/config`:
 
-```
+```text
 Host build
     HostName build.example.org
     User me
@@ -92,7 +92,7 @@ The first path is on the remote host, the second is the laptop daemon socket (de
 
 `/etc/ssh/sshd_config` (or a drop-in), then reload sshd:
 
-```
+```text
 AllowStreamLocalForwarding yes   # default
 StreamLocalBindUnlink yes        # replace a stale socket file, otherwise reconnecting fails
 ```
@@ -162,7 +162,7 @@ The approval shows the result as "reported by relay (unverified)": desktop id, m
 Set on the laptop for every relay pairing (authoritative; the relay cannot choose):
 
 | Level | Meaning |
-|---|---|
+| --- | --- |
 | `shared` (default for new pairings) | Other users of `<user>@<host>` can use this connection (same uid: they can read the key, reach the forward and start agents). |
 | `personal` | The remote account is yours alone: behaviour as before ADR 0018. |
 
@@ -192,7 +192,7 @@ Upgrade the laptop first (a new relay against an old daemon fails the hello sign
 Every agent and grant has an optional **host binding** (`Bindings.host`):
 
 | Binding | Matches |
-|---|---|
+| --- | --- |
 | none (default for local agents and grants) | local callers only; a remote caller never matches |
 | `build-1` | callers that come through the relay with host name `build-1` (a local caller also matches if the daemon host name is `build-1`) |
 | `*` | any caller, local or remote |
@@ -270,7 +270,7 @@ A forward that was blocked by a stale socket stays closed until the ssh session 
 ## Troubleshooting
 
 | Message (agent or `sesa relay ...`) | Cause | Fix |
-|---|---|---|
+| --- | --- | --- |
 | `no upstream (ssh session with RemoteForward not active)` (code `unavailable`) | The upstream socket does not exist or nobody answers within 5 s: no SSH session, forward not requested, laptop daemon not running | Start/restore the SSH session with the `-R` forward; check `sesa relay status`; check that `sesad` runs on the laptop |
 | `this relay is not paired with the laptop daemon (run `sesa relay pair`)` | No `relay.key`, or it has no `agent_id` | `sesa relay pair` on the remote host |
 | `the laptop daemon refused this relay (...)`; `it may have been revoked, run `sesa relay pair`` | The relay record was removed on the laptop (`sesa agents remove`), or the key does not match | `sesa relay pair --force` on the remote host (approve again) |
@@ -307,4 +307,5 @@ The relay logs to `<state dir>/sesad.log` when started by the CLI (connection pr
 - No idle timeout on relayed connections (approval waits can be long); connect timeout 5 s, handshake timeout 10 s.
 
 ## Vault API on a remote host (H4a)
+
 `[relay] vault_api = true` (plus `[vault_api] enabled = true` on the desktop) makes the relay serve a Vault-compatible API socket (`vault.sock` next to the agent socket) and forward the HTTP bytes over the existing upstream with a second hello (`ClientAuth::VaultApi`), exactly like the ssh-agent socket. On the remote host `sesa run --vault -- terraform plan` or `sesa integrate terraform` works as locally; the approval on the desktop shows the remote host and the reported process chain, grants are bound to the relay host and a `shared` relay gets only once/short grants. Tokens issued through a relay are valid only there. See [vault-api.md](vault-api.md).

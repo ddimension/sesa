@@ -3,10 +3,12 @@
 Status: accepted (P2.11)
 
 ## Context
+
 Many secrets are files: kubeconfigs, TLS client certificates and keys, PKCS#12 bundles, GPG keys. Vaultwarden stores them as item attachments, but sesa could only inject text fields as environment variables. Tools such as `kubectl --kubeconfig`, `curl --cert`, `ssh -i` and `gpg --import` need a path. The agent must still never see the bytes. Agents also need a way to store such files without reading them.
 
 ## Decision
-- **Selectors.** `FieldSelector::Attachment(name)` (`attachment:<file name>`, quoted for special characters, e.g. `attachment:"my file.pem"`) and `AttachmentId(id)` (`attachment#<id>`). Pickers, approval windows and `list_items` show attachments with name and size only (`FieldDescriptor.size`, label "Attachment: <name>"). `*` does not cover attachments: they must be granted by name; grants cover them like fields and the mirror line shows `attachment:<name>`.
+
+- **Selectors.** `FieldSelector::Attachment(name)` (`attachment:<file name>`, quoted for special characters, e.g. `attachment:"my file.pem"`) and `AttachmentId(id)` (`attachment#<id>`). Pickers, approval windows and `list_items` show attachments with name and size only (`FieldDescriptor.size`, label "Attachment: \<name>"). `*` does not cover attachments: they must be granted by name; grants cover them like fields and the mirror line shows `attachment:<name>`.
 - **Delivery only as a file.** `sesa run --file NAME=selector` (MCP `run_with_secrets { file_mapping, file_mode }`) accepts any selector (attachment, `ssh.private_key`, `password`, ...). The child gets NAME=path in its environment and `{{file:NAME}}` in the command and in `--render` templates is replaced by the path (the namespace is shared with `--render` files). An attachment in a plain `--map` is an error; reveal mode is denied (`attachments can only be delivered to commands as files (sesa run --file), never revealed`); attachments are not part of `sesa get` or the environment.
 - **Three delivery modes** (`sesa_render::files::FileDelivery`, `--file-mode`, default memfd on Linux, tmpfs elsewhere):
   - `memfd`: `memfd_create`, sealed (`F_SEAL_WRITE|SHRINK|GROW|SEAL`) after writing; `FD_CLOEXEC` is cleared only for the child (`pre_exec`); path `/proc/self/fd/N`, valid only in the process tree that inherited the descriptor; re-open and seek work; nothing on disk.
@@ -22,6 +24,7 @@ Many secrets are files: kubeconfigs, TLS client certificates and keys, PKCS#12 b
 - Agent rule 18 (served instructions and `agent-rules.md`).
 
 ## Consequences
+
 - Agents can use kubeconfigs, certificates and keys without ever receiving them; the path is valid only inside the approved command.
 - Each mode has limits (see the comparison in [cli.md](../cli.md#--file-attachments-and-fields-as-files-p211-adr-0014)): memfd does not survive `sudo`, containers or tools that close inherited descriptors; fifo is single-read; tmpfs is visible to same-uid processes and root while the command runs.
 - Binary and large attachments cannot be masked; the guarantee is only that sesa itself never returns attachment bytes. Output modes and the agent rules cover the rest.
@@ -29,6 +32,7 @@ Many secrets are files: kubeconfigs, TLS client certificates and keys, PKCS#12 b
 - Moving items with attachments into an organization is not verified against org shares.
 
 ## Alternatives considered
+
 - **Always write a temp file:** simplest and works everywhere, but puts the content on disk and makes cleanup after crashes a security issue; kept only as the opt-in `tmpfs` mode.
 - **Environment variable with the content:** limited in size, shows up in `/proc/<pid>/environ`, and tools want paths.
 - **Reveal mode for attachments:** would hand the bytes to the agent; denied.

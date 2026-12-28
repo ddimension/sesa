@@ -97,7 +97,7 @@ Then restart the daemon and the GUI (see above). To switch the check off: `sesa 
 ## Troubleshooting
 
 | Symptom | Fix |
-|---|---|
+| --- | --- |
 | no tray icon on GNOME | install and enable the AppIndicator extension, log in again |
 | `sesa doctor` warns about a binary in `~/bin` | remove the old copy; the package lives in `/usr/bin` |
 | `the CLI approver needs a terminal` | approve in the GUI, or run `sesa approver unlock` in a terminal |

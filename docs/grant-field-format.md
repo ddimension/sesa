@@ -26,7 +26,7 @@ Every field written by sesa (grant fields, `sesa_secret_id`, `sesa_inbox`) start
 
 One `key: value` per line; the first colon separates key and value. The first line is `format: sesa/1`, followed by the keys below (canonical order, as in the example).
 
-```
+```text
 format: sesa/1
 grant: 7c1e5b0a-4d0f-7c3e-9d4a-2f6e8b1c0a11
 agent: 6f1d2c0e-0a7b-4c55-8d0e-1a2b3c4d5e6f
@@ -48,7 +48,7 @@ status: active
 
 A legacy field holds one block per grant (blocks separated by a blank line, each starting with its `grant:` line):
 
-```
+```text
 grant: 7c1e…
 fields: DB_PASS=password
 command: psql *
@@ -61,7 +61,7 @@ status: active
 ```
 
 | Key | Meaning | Required | Example |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `format` | Format version, always the first line | yes | `sesa/1` |
 | `grant` | Grant ID (equals the field name suffix) | yes | `7c1e…` |
 | `agent` | Agent UUID | written always (absent in legacy) | `6f1d2c0e-…` |
@@ -86,6 +86,7 @@ ssh-agent grants (P2.10, [ADR 0012](adr/0012-ssh-agent.md)) are ordinary grants 
 Time format (decided): `YYYY-MM-DD HH:MM±HH:MM` in the local UTC offset of the writing host (e.g. `2026-12-10 14:03+01:00`), minute precision.
 
 Value details (decided):
+
 - Values are single-line; newlines in `reason` are replaced by spaces. Unknown keys are preserved in order when the field is rewritten.
 - `expires`: `unlimited`, `once` (single-use grant, not yet used) or a time.
 - `status`: `active`, `revoked`, `expired` or `consumed` (written by the daemon; only `revoked` is also honored when set by a human).
@@ -108,6 +109,7 @@ Per grant field: if someone sets `status: revoked` or deletes the field, the dae
 Before writing, `revisionDate` is checked; if the item has changed, re-read and retry.
 
 ## Container line `container:` (C1, [ADR 0031](adr/0031-local-container-callers.md))
+
 `container: image=ghcr.io/acme/app image_id=sha256:... compose_project=shop compose_service=web devcontainer=/home/me/proj` (only the set keys; values percent-escaped: `%`, whitespace and control characters, e.g. a space is `%20`). The caller must run in a container whose attributes match every listed key. Absent = no container restriction. The format version stays `sesa/1`; readers that do not know the key keep it unchanged.
 
 ## Confirmation line `confirm:` (I1)
@@ -118,7 +120,7 @@ Before writing, `revisionDate` is checked; if the item has changed, re-read and 
 
 An item can carry ONE text (not hidden) custom field `sesa_policy`, written by the user through sesa (place dialog, `sesa items policy`, GUI toggle) or edited by hand in Vaultwarden:
 
-```
+```text
 format: sesa/1
 confirm: always
 ```
@@ -129,7 +131,7 @@ confirm: always
 
 Items that hold agent-created secrets carry ONE text (not hidden) custom field named `sesa_secret_id` ([ADR 0009](adr/0009-agent-created-secrets-and-inbox.md)). It starts with the line `format: sesa/1` (see above; unknown `key: value` lines between it and the first block are preserved) and holds one block per secret, separated by a blank line; the first line of a block is `<secret_id>: <selector>`, followed by `key: value` lines. It never contains values and is never delivered to agents (`read_fields`, `*` and the selector `field:sesa_secret_id` skip/refuse it, like `agent_*`).
 
-```
+```text
 format: sesa/1
 
 019b3c52-7a10-7c3e-9d4a-2f6e8b1c0a11: password
@@ -144,7 +146,7 @@ origin: captured
 ```
 
 | Key | Meaning |
-|---|---|
+| --- | --- |
 | `<secret_id>: <selector>` | UUID v7 and the selector of the field holding the value (`password`, `username`, `totp`, `notes`, `field:<name>`) |
 | `created` | `<time> by <agent display name>` (time format as above) |
 | `purpose` | purpose given by the agent, single line |
@@ -156,7 +158,7 @@ Parse rules: lenient. Blocks whose first line is not `<uuid>: <selector>` are ig
 
 Inbox ciphers (folder `sesa inbox` in the personal vault of the inbox account) carry the text field `sesa_inbox` with provenance and proposal; no values. Lines `key: value`:
 
-```
+```text
 format: sesa/1
 kind: new
 secret: 019b3c52-7a10-7c3e-9d4a-2f6e8b1c0a11

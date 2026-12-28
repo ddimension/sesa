@@ -7,7 +7,7 @@ The repository is public (`github.com/ddimension/sesa`); CI and releases run on 
 Runs on pushes to `main` and on pull requests (a newer pull-request run cancels the older one; runs on `main` are never cancelled because they may be releasing).
 
 | Job | What it runs |
-|---|---|
+| --- | --- |
 | `lint` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` |
 | `test` | `scripts/test.sh` (cargo-nextest from `taiki-e/install-action` plus doctests; GitLab template check) |
 | `gui` | `npm ci`, `svelte-check`, `vitest`, `vite build` in `crates/sesa-gui/ui`; then in `crates/sesa-gui` `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (Tauri Linux libraries installed with apt) |
@@ -46,7 +46,7 @@ A push to `main` whose version already has a tag releases nothing, so ordinary c
 Triggered by a pushed tag `v*`, or called by CI (`workflow_call` with input `tag`) after `auto-tag`; tags created with the workflow token do not trigger workflows themselves, hence the call. It fails in the first job unless the tag (without `v`) equals the workspace version and all other version declarations, and unless `CHANGELOG.md` has a non-empty section for it. Tags such as `v0.2.0-rc1` therefore only work if the declared version is `0.2.0-rc1`.
 
 | Job | Output |
-|---|---|
+| --- | --- |
 | `verify` | version check, release notes from the CHANGELOG section |
 | `build-gnu` | `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (`sesa`, `sesad`, `LICENSE`, `README.md`) built with `scripts/build.sh --release --no-static --ci`; needs the glibc of Ubuntu 24.04 (2.39) or newer |
 | `build-musl` | `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz`, fully static, built with `scripts/build-static.sh --release --ci` in the Alpine container (the script fails if a binary is not static); runs on any Linux x86_64 and is what `sesa remote add` copies to remote hosts. Also `sesa_X.Y.Z_amd64.deb` from `scripts/build-deb.sh --source "$DEST" --out dist --ci` (same static binaries, polkit policy, user unit; [ADR 0035](adr/0035-debian-package.md)); uploaded with the tarball as artifact `asset-musl`, the `release` job copies every file of every `asset-*` artifact, so the `.deb` becomes a release asset and is listed in `SHA256SUMS`. Also `sesa-X.Y.Z-1.el10.x86_64.rpm` from `scripts/build-rpm.sh` (see "RPM packages" below) |
@@ -89,7 +89,7 @@ Check a downloaded release: `sha256sum -c SHA256SUMS --ignore-missing`. On Windo
 All optional; a release without them succeeds and skips the step.
 
 | Secret | Used for |
-|---|---|
+| --- | --- |
 | `APT_REPO_DISPATCH_TOKEN` | immediate APT import (above) |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | minisign signature of the MSI and `latest.json`. Without them installed GUIs see no new release. Key handling and rotation: [ADR 0041](adr/0041-update-notifications-and-signed-updates.md) |
 | `WINGET_TOKEN` | GitHub classic token with `public_repo` for pull requests to `microsoft/winget-pkgs` |

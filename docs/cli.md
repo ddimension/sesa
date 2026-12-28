@@ -5,7 +5,7 @@
 ## Global options and environment
 
 | Option / variable | Meaning |
-|---|---|
+| --- | --- |
 | `--socket PATH`, `SESA_SOCKET` | daemon socket (default: `[paths].socket`, else `$XDG_RUNTIME_DIR/sesa/sesad.sock`) |
 | `--config PATH`, `SESA_CONFIG` | `config.toml` (default `$XDG_CONFIG_HOME/sesa/config.toml`) |
 | `SESA_NO_AUTOSTART=1`, config `autostart_daemon = false` | do not start `sesad` automatically when it is not running (default: autostart, see [operations](operations.md#autostart-p28)) |
@@ -21,7 +21,7 @@
 `sesa.exe` has the same commands as on Linux ([ADR 0040](adr/0040-windows-11-support.md)), with these differences:
 
 | Command | Windows |
-|---|---|
+| --- | --- |
 | approver commands (`login`, `unlock`, `lock`, `status`, `log`, `approve`, `decide`, `grants`, `quick-unlock`, ...) | refused by default: `[approver] cli` is `false` on Windows. Use the GUI, or enable it ([approver commands](#approver-commands)) |
 | paths | config `%APPDATA%\sesa\config.toml`, state and socket directory below `%LOCALAPPDATA%\sesa`; endpoints are named pipes derived from the socket paths; private files get an owner-only ACL instead of mode 0600 |
 | `doctor` | the systemd, polkit and GUI checks report "not checked on Windows yet" |
@@ -43,7 +43,7 @@
 `run_with_secrets` of the MCP server (and verify candidate commands) takes a command **string**. Linux runs it with `sh -c`. Windows:
 
 | `[exec] shell` | Program |
-|---|---|
+| --- | --- |
 | `auto` (default) | Git Bash, else PowerShell 7, else `cmd.exe` |
 | `bash` | `<Git for Windows>\bin\bash.exe` (registry `HKLM\SOFTWARE\GitForWindows`, else `%ProgramFiles%\Git`), `bash -c` |
 | `pwsh`, `powershell` | `%ProgramFiles%\PowerShell\7\pwsh.exe`, Windows PowerShell 5.1; `-NoProfile -Command`, the exit code of the last program is kept |
@@ -55,7 +55,7 @@ Named shells are only used from locations that administrators own, so a Git inst
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | 0 | success |
 | 1 | error |
 | 2 | usage error |
@@ -78,13 +78,13 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 **Presence (S1a, [ADR 0023](adr/0023-approver-presence.md)).** Every command of this section talks to the daemon as approver. The daemon requires a CLI approver session for it: on a terminal (stdin and stdout are the terminal) the first command asks for a presence check (quick-unlock PIN, else master password of an unlocked account, polkit or fingerprint; order and availability: `[approver] methods`) and the session then covers all commands from the same terminal (same session id and tty) for `[approver] cli_session` (default 10 m, idle 5 m); `sesa approver unlock|lock|status` control it explicitly, `sesa lock` and a vault lock end all sessions. `sesa login` on a terminal asks for the master password anyway and opens the session too (the way in when the vault is locked and no PIN is set). Without a terminal (scripts, agent tools, pipes) the commands fail with exit code 5 and `presence required`; with `[approver] cli = false` (**the default on Windows**, where this covers `sesa login`, `unlock`, `lock`, `status` and `approve` too) they fail with "the CLI approver is disabled; use the sesa GUI". To enable it: `sesa config set approver.cli true`, then confirm in the GUI. Automation (the e2e script, tests) uses `[approver] cli_presence = "off"`; `sesa status` then prints a warning.
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `status [--verbose] [--window 1h\|24h\|7d]` | accounts with state, number of pending requests. `--verbose`: sections Daemon (version, uptime, socket, config), Accounts (server, auth, state, last sync, live notifications, last error, and per unlocked account a `sync` line: live or polling with the reason and interval, last revision check, counters since unlock), Relays (trust, connected, last seen), Active agents, Counters of the window (deliveries and problems, default 24h) and Endpoints (ssh-agent, credential helpers, pending, inbox). `--json`: the full status report with stable field names for monitoring ([interfaces.md](design/interfaces.md#status-report-g2-additive-protocol-stays-v2)) plus the legacy key `pending`. Without both flags the output is the short table as before. |
 | `login <account> [--password-stdin]` | login/unlock; prompts for master password (no echo), TOTP (with `--password-stdin`, master password and, if required, the TOTP code are read from the first two stdin lines; for automation), opens the SSO URL with `xdg-open`/`open` and always prints it On Windows the default browser opens for SSO. |
 | `lock [account]` | lock one or all accounts (also ends every CLI approver session) |
 | `reconnect [account]` | try the live updates of one or all accounts now instead of at the next scheduled attempt (prints `reconnecting`, `already connected`, `locked`, `signed out` or the session-expired note per account; exit code 5 when the one account named cannot reconnect). Unlocks nothing; see [operations.md](operations.md#vault-sync-v1) |
 | `config get [KEY]` | G1, [ADR 0025](adr/0025-settings-editor-schema.md): prints the effective value of a setting of `config.toml` (`policy.allow_reveal`, `lock.idle_lock_secs` -> `900 (15m)`); without a key a table of all settings with value, source (`file` / `default`) and `guarded`. `--json` adds default, `set`, `guarded` and help. Reads the file only (no daemon needed) |
-| `config set KEY VALUE` | sets a setting (comments and layout of the file kept, validated like the GUI: type, range, `Config` rules; nothing is written on an error) and reloads `sesad`. Values: `true`/`false`, a number, a duration (`10m`; seconds settings take `15m` or `900`, `off` for `idle_lock_secs`), a name, an absolute path, comma separated lists (`pin,password`) or JSON for lists of tables (`credential_helpers.docker|git`). A change that weakens a guarded setting is held by the daemon: the output lists it (`sesa config accept` / GUI confirm). `servers`/`accounts` are not settings (`sesa server`, `sesa account`) |
+| `config set KEY VALUE` | sets a setting (comments and layout of the file kept, validated like the GUI: type, range, `Config` rules; nothing is written on an error) and reloads `sesad`. Values: `true`/`false`, a number, a duration (`10m`; seconds settings take `15m` or `900`, `off` for `idle_lock_secs`), a name, an absolute path, comma separated lists (`pin,password`) or JSON for lists of tables (`credential_helpers.docker\|git`). A change that weakens a guarded setting is held by the daemon: the output lists it (`sesa config accept` / GUI confirm). `servers`/`accounts` are not settings (`sesa server`, `sesa account`) |
 | `config unset KEY` | removes the key from `config.toml`: the default applies again |
 | `config pending` | the configuration change `sesad` holds (S1b, [ADR 0024](adr/0024-guarded-configuration-changes.md)): setting, accepted value (in effect), requested value; `--json` |
 | `config accept [--yes]` | applies the held change (prints it, asks on a terminal unless `--yes`; without a terminal `--yes` is required) |
@@ -128,7 +128,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `inbox discard (--all \| --filter F) [--yes]` | bulk discard ([below](#bulk-review-of-the-inbox)) |
 | `inbox discard <secret-id> [--yes]` | permanently delete the inbox cipher and revoke its grants (asks for confirmation unless `--yes`; without a terminal `--yes` is required) |
 
-#### Bulk review of the inbox
+### Bulk review of the inbox
 
 `sesa inbox place` and `sesa inbox discard` take `--all` or `--filter KEY=VALUE,...` instead of a secret id. Filter keys (all optional, all must match): `agent` (name, case-insensitive, or id), `project` (substring of the agent's project root), `origin` (`generated`, `captured`, `agent-supplied`, `imported-file`, `stdin`), `kind` (`new` or `existing`). Entries are processed one by one (sequentially, so several fields of the same item never clash); the daemon API stays per entry.
 
@@ -137,7 +137,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 - **Confirmation:** on a terminal the table is shown once, overwrites ("OVERWRITES: replaces `x`") and agent-supplied entries are listed explicitly, then one yes/no question. Without a terminal `--yes` is required (error otherwise); `--yes` skips the question.
 - **Result:** one line per entry, then `N done, M failed` with the reason of each failure; exit code 1 if any entry failed (the others stay placed). `--json` prints `{"results": [...], "failed": N}` (or the review rows for `--dry-run`).
 
-```
+```bash
 sesa inbox place --filter agent=claude-code,kind=new --org Ops --collection Network --dry-run
 sesa inbox place --filter origin=generated --use-hints --personal --yes
 sesa inbox discard --filter project=old-experiment --yes
@@ -150,7 +150,7 @@ The scope decides what the MCP tool `list_items` shows an agent (metadata only) 
 Entry syntax (one argument):
 
 | Entry | Covers |
-|---|---|
+| --- | --- |
 | `instance:home` | all accounts of the instance |
 | `account:alice` | everything the account sees |
 | `vault:alice/personal` | the personal vault of the account |
@@ -161,7 +161,7 @@ Entry syntax (one argument):
 
 `--this-level-only` (folders and collections) excludes the sub-levels. `sesa agents scope list <agent>` prints the entries with their resolved names (`[not found]` marks entries whose target is gone), `add` resolves the entry to ids and appends it, `remove` takes the same syntax, `clear` removes all entries. Example:
 
-```
+```bash
 sesa agents scope add switches-agent 'collection:alice/Ops/Infra/Switches'
 sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
 ```
@@ -171,7 +171,7 @@ sesa agents set switches-agent --show-uri-hosts on --restrict-requests on
 `sesad` can serve the OpenSSH agent protocol on a second socket; every signature needs a grant or an approval ([integration/ssh-agent.md](integration/ssh-agent.md), [ADR 0012](adr/0012-ssh-agent.md)).
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `ssh-agent status` | enabled/disabled, listening or not, socket path, `expose` mode, number of SSH-key items and how many are listed to ssh clients (approver; `--json`: `enabled`, `running`, `socket`, `expose`, `identities`) |
 | `ssh-agent env` | prints `SSH_AUTH_SOCK=<socket>; export SSH_AUTH_SOCK;` for `eval "$(sesa ssh-agent env)"`; reads `config.toml` only, so it works without a running daemon; warns on stderr if the agent is not enabled Windows prints `$env:SSH_AUTH_SOCK = '\\.\pipe\...'`; use `sesa ssh-agent env \| Invoke-Expression`. |
 | `ssh-agent keys` | SSH-key items of the unlocked accounts: account, name, type, fingerprint, `LISTED` (currently exposed to ssh clients), `GRANT` (a live grant covers `ssh.sign`), public key (approver; `--json` prints the identity list) |
@@ -186,7 +186,7 @@ Grants for signing use the normal commands: `sesa grants add --agent "ssh client
 docker and git get registry/host credentials from sesa through credential helpers ([integration/credential-helpers.md](integration/credential-helpers.md), [ADR 0017](adr/0017-credential-helpers.md)). All commands accept `--json`.
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `docker setup [--registry HOST]... [--all] [--config-dir DIR] [--podman] [--force] [--dry-run]` | writes `credHelpers` entries (per registry) or `credsStore: "sesa"` (`--all`) into `$DOCKER_CONFIG/config.json` (default `~/.docker/config.json`) atomically with a `.bak` backup, keeping all other keys; `--podman` writes `credHelpers` into `${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`; `--config-dir .sesa/docker` gives a project its own `DOCKER_CONFIG`; refuses to replace a different helper without `--force`; warns if `docker-credential-sesa` is not on `PATH` |
 | `docker status` | helpers configured, `PATH` check, number of plaintext `auths` entries (no values) |
 | `docker import [--dry-run]` | moves base64 `auths` entries from `config.json` into the inbox (origin `docker-config-import`); each entry is removed only after the inbox write succeeded; never prints values |
@@ -200,13 +200,13 @@ docker and git get registry/host credentials from sesa through credential helper
 
 ### Interactive approver (`sesa approve`)
 
-Use confirmations (I1): when a live grant covers a request but the item policy or the grant flag asks for a confirmation of every use, the pending request is shown as "Confirm: use grant <id> now?" with item, fields, command, agent and process chain, and the reason (item policy or grant flag). The prompt is `[a] allow once  [d] deny (default)  [q] quit`; no duration, mapping or output options. Deny refuses this use only; the grant stays. Allow consumes a once-grant only now. `sesa run`, MCP calls, credential helpers (`docker`/`git`) and the ssh-agent wait for this confirmation like for any approval and time out the same way.
+Use confirmations (I1): when a live grant covers a request but the item policy or the grant flag asks for a confirmation of every use, the pending request is shown as "Confirm: use grant \<id> now?" with item, fields, command, agent and process chain, and the reason (item policy or grant flag). The prompt is `[a] allow once  [d] deny (default)  [q] quit`; no duration, mapping or output options. Deny refuses this use only; the grant stays. Allow consumes a once-grant only now. `sesa run`, MCP calls, credential helpers (`docker`/`git`) and the ssh-agent wait for this confirmation like for any approval and time out the same way.
 
 Review findings (R1, [ADR 0037](adr/0037-request-review.md)): when the daemon's rules found something in the command or reason, a block "Review (advisory, never decides):" with one line per finding (`! high network_exfil: ...`, `! warn host_mismatch: ...`, `! info reason_missing: ...`; `[llm]` marks a finding of the optional local model) is printed right above the key line. `sesa pending` appends the same lines to the request's row; `--json` prints the `findings` array (absent when empty). Findings never change a decision.
 
 Local model review (R2, [ADR 0037](adr/0037-request-review.md), `[review.llm]`): while the model works, the Review block of `sesa approve` ends with the line "local model reviewing... (its findings may follow; see sesa pending)" and `sesa pending` marks the row `[local model reviewing]`. The key prompt does not redraw when the findings arrive; `sesa approve` refreshes a queued request just before showing it, so a request that was waiting already carries them, and `sesa pending` shows the current state. `--json` carries `review_state` (`running`, `done`, `failed`; absent without a model review). A failed review is the finding `llm_review_failed` (`[llm]`, info). Auto-denied requests (`auto_deny = "high"`) never reach the prompt. Config: `sesa config set review.llm.enabled true`, `review.llm.model`, `review.llm.endpoint`, `review.llm.timeout`, `review.llm.api_key_file`, `review.llm.auto_deny`.
 
-Specific review and deep review (R3, [ADR 0037](adr/0037-request-review.md)): the Review block of `sesa approve` shows `Summary:` (what the command concretely does), `Fit:` (match / partial / MISMATCH with the reason), the findings (`! warn code [llm]: message`, followed by `> quoted evidence`; `[llm, no evidence]` marks a finding without a verified quote), `Narrower:` and a note when findings were dropped because their quote is not in the request. With `[review.llm] deep_model` set the key line has `[v] deep review`: it asks for the deep review, waits (up to `deep_timeout`) and shows the result as "Deep review (<model>):" below. `--json` of `sesa pending` carries `review`, `deep_available`, `deep_state` and `deep`. Config: `sesa config set review.llm.language Deutsch`, `review.llm.deep_model`, `review.llm.deep_timeout`.
+Specific review and deep review (R3, [ADR 0037](adr/0037-request-review.md)): the Review block of `sesa approve` shows `Summary:` (what the command concretely does), `Fit:` (match / partial / MISMATCH with the reason), the findings (`! warn code [llm]: message`, followed by `> quoted evidence`; `[llm, no evidence]` marks a finding without a verified quote), `Narrower:` and a note when findings were dropped because their quote is not in the request. With `[review.llm] deep_model` set the key line has `[v] deep review`: it asks for the deep review, waits (up to `deep_timeout`) and shows the result as "Deep review (\<model>):" below. `--json` of `sesa pending` carries `review`, `deep_available`, `deep_state` and `deep`. Config: `sesa config set review.llm.language Deutsch`, `review.llm.deep_model`, `review.llm.deep_timeout`.
 
 Shows each new request: agent (name, id), anchor and direct caller, directory, host (`[REMOTE]`), item, requested mapping (target names and selectors only), reason, why the prompt appears, and mode (reveal is highlighted). The command the agent wants to run is shown (`Command:`). Keys: `a` approve, `d`/Enter/Esc deny (default), `e` edit mapping (field picker on the item), `o` output mode (masked / exit-code-only / none), `c` command pattern (any command, the exact command (only offered and preselected for a single-line command up to 512 bytes without `*` / `?`; otherwise the request is approved once by default and a note says why),  for `ssh ...` / `scp-up|scp-down ...` commands "this host" (`ssh -i SHA256:… root@web1 *`, `scp-down db1:*`), its first word + ` *`, or a custom glob), `t` duration (`unlimited` must be typed again), `r` renew interval, `q` quit. For a `uri:` request with several matches the header reads `URI <uri>: N matching items; you pick one of them` and `p` offers only the candidates; the item chooser shows the item type (`(login)`, `(card)`, ...). For an item-less request (`needs item`) key `p` picks the item with the fuzzy search/tree of `sesa pick` and then maps every target to a field (suggestions via `suggest_mapping`, only non-empty fields). When the agent has live grants on the item they are listed and key `x` extends one instead of creating a new grant (preselected when a handle's command is not covered). An extension replaces the grant's single command pattern (kept when it already covers the command); the screen shows `Pattern: REPLACES the grant's pattern: old -> new` and the approve key reads `approve (extend grant, <duration>, replaces pattern)` and a `Duration: REPLACES the grant's duration` line shows what the daemon will set (the grant's own class is preselected: once stays once, unlimited stays unlimited, else the smallest duration covering the remaining time; selecting `x` restores the earlier duration/pattern when you go back to a new grant and never overwrites a value you set with `t`/`c`); the grant's confirm-each-use flag is kept. `[a]` is refused (naming `[c]`) when the command cannot be remembered exactly (wildcards, several lines, over 512 bytes) and the duration is raised or a grant is extended, and for ssh/scp strings without a pattern ("any command" is not offered for them); a custom pattern must cover the command. The renew interval is sent only when you set it with `r` (an agent keeps its own value, also when it is unknown). A login pick of `ssh_exec` (key or password choice) creates no grant: `t`, `o` and `c` are not offered and no pattern is demanded; an extension's preselected duration is capped at a shared relay's limit. Keys are ignored for 1 s after a request is displayed. For ssh signature requests (P2.10) it shows an ssh block (key, host and host key, a `Forwarded: YES` warning for `ssh -A`, what is signed, the process chain, the host pattern a remembered grant would carry, e.g. `ssh-sign *.example.org *`); editing the fields (`e`) is refused, the other keys work as usual. Items with master password re-prompt require typing the item name (sends note `reprompt-confirmed`); reveal requests need an extra confirmation. Strings supplied by agents are stripped of control characters. A request resolved elsewhere shows "not applied" when decided.
 
@@ -215,7 +215,7 @@ Shows each new request: agent (name, id), anchor and direct caller, directory, h
 Human/approver tool on the desktop; walkthrough in [integration/remote-ssh.md](integration/remote-ssh.md#quick-path-sesa-remote-add), design in [ADR 0021](adr/0021-static-server-build-and-remote-comfort.md). Uses your normal `ssh` (`BatchMode` when not interactive), never sudo. `--json` prints one JSON document (`add`: `status`, `name`, `host`, `remote_user`, `version`, `relay_id`, `trust`, `already_paired`, `steps[]` with `id`, `state` = `done|planned|skipped|warning`, `title`, `detail` (diffs)); errors as `{"error":..}` on stderr. Local files are changed with a timestamped `.sesa-bak-<time>` backup.
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `remote add <ssh-host> [--name NAME] [--install\|--no-install] [--bin-dir DIR] [--forward-dir DIR] [--ssh-config PATH] [--source DIR] [--yes] [--dry-run]` | probe, install the static binaries (asks unless `--install`/`--yes`; default bin dir `$HOME/.local/bin`), remote `[relay]` config and forward dir (default `/tmp/sesa-%r`, 0700), managed ssh config `config.d/sesa` + `Include` as first line of the ssh config (diff, asks unless `--yes`; refuses headless without `--yes`), pair the relay (approve on this desktop), record. `<ssh-host>` is the alias or host name exactly as for `ssh` (no `user@`, no options) On Windows the binaries are searched in `$SESA_REMOTE_BIN_DIR` and `remote\linux-x86_64-musl` next to `sesa.exe` (shipped by the MSI), see [remote-ssh](integration/remote-ssh.md#quick-path-sesa-remote-add). |
 | `remote list` | recorded remotes with version, `upgrade_available`, pairing, trust, connected, last seen (joined with the daemon; works without it, then pairing is unknown). JSON: `daemon` (true when the daemon answered at all) and `daemon_state` = `running`, `not_running` or `presence_required` (the daemon refuses approver requests without a presence session, ADR 0023: on a terminal the check is asked once; with `--json` or without a terminal the relay fields `paired`, `trust`, `connected`, `open_connections`, `last_seen` are null and the table says "relay pairing: unknown (run `sesa approver unlock`)") |
 | `remote status [NAME]` | ssh probe per remote: reachable, remote version vs the installable one (`same`, `older`, `newer`, `differs`), forward live, relay status of the host; exit 4 if a host is unreachable |
@@ -233,7 +233,7 @@ On Windows, and on Linux with `[ssh_forward] link = "stdio"`, `sesad` holds the 
 Run on the REMOTE host; guide: [integration/remote-ssh.md](integration/remote-ssh.md), [ADR 0016](adr/0016-ssh-relay.md), [ADR 0018](adr/0018-multi-desktop-relay-and-trust.md) (several desktops per account, trust levels). With `[relay]` in `config.toml` the CLI autostarts `sesad --relay` instead of a full daemon (autostart switches apply).
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `relay pair [--force] [--forward PATH]` | pair this host's relay with the desktop behind the forward of the current SSH session (else `--forward`, `SESA_UPSTREAM`, the only live forward); waits for the approval on the laptop (it shows host, user, machine id as reported by the relay, the key fingerprint `SHA256:...` and the trust level, default `shared`); writes `<config dir>/relays/<desktop id>.key` (0600). Refuses when this desktop is already paired unless `--force` (replaces only this desktop's key) (`--json`: `relay_id`, `key_file`, `fingerprint`, `desktop_id`) |
 | `relay status` | host, user, forward directory, then per desktop: name, desktop id, forward (live or not), key file and fingerprint, paired (id), trust level (`shared`, `personal`, `personal (legacy)`; as answered by the laptop) and whether it is this session's desktop; local socket and whether the relay runs; exit 0 only if this session's desktop (or the only one) is paired and its forward answers (`--json`: `host`, `user`, `forward_dir`, `desktops[]`, `stale_forwards[]`, `local_socket`, `relay_running`); a forward socket without a listener is listed under `stale forwards` with a hint, not as a desktop |
 | `relay prune` | removes stale forward sockets (`upstream-*.sock` in the forward directory whose connect is refused; sockets owned by the relay user only, never symlinks or other files) once; the relay daemon does the same every 10 s (`--json`: `forward_dir`, `removed[]`, `failed[]`; exit 1 if a removal failed) |
@@ -251,7 +251,7 @@ Host binding of grants (approver, on the laptop): `sesa grants add|duplicate --h
 Run on the hub (`sesad --hub`, [ADR 0027](adr/0027-hub-mode-outbound-tunnels.md)); guide: [integration/hub.md](integration/hub.md). The gateway entries are edited with comment-preserving `config_edit` and the daemon is asked to reload; a new or changed gateway is a guarded change (`sesa config accept`).
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `hub status` | gateways (and enrolled approvers, approver socket, notification channels): tunnel state (`connecting`, `up`, `backoff (failures N, retry in ...)`), last connect, relay paired (host), trust, last seen, last ssh error; `--json`: `{"hub": {"gateways": [...]}}`; exit 1 when the daemon is not a hub |
 | `hub key [--force]` | creates `<state dir>/hub/id_ed25519` (ed25519, no passphrase, 0600) and prints the public key and the restricted `authorized_keys` line for the gateways |
 | `hub gateway add <name> --ssh <dest> [--ssh-option K=V]... [--trust shared\|personal] [--forward-dir DIR] [--known-host-fingerprint SHA256:...]` | validates, fetches the gateway's host keys (`ssh-keyscan`), shows the fingerprints and asks (headless: the given fingerprint must match, otherwise nothing changes), appends the confirmed keys to `<state dir>/hub/known_hosts`, adds `[[hub.gateway]]`, reloads; the daemon holds the change until `sesa config accept` |
@@ -281,7 +281,7 @@ On Windows the local installation checks differ: `bin.sesa-gui` shows the versio
 `--json`: `{"passed": bool, "checks": [{"id", "status", "title", "detail", "fix"}]}`; the ids are stable. The same checks are a library call for other front ends: `sesa_client::doctor::run(Opts) -> Vec<Check>`.
 
 | Id | What it checks |
-|---|---|
+| --- | --- |
 | `bin.sesa`, `bin.sesad`, `bin.sesa-gui` | every copy in `PATH` (`which -a`); an earlier copy with another version (or, for the GUI, other content) shadows a later one (warn); a symlink into another directory is noted; `sesa-gui` is never started |
 | `config.parse` | `config.toml` parses |
 | `daemon.running` | the daemon answers (fail with `sesa daemon start` otherwise) |
@@ -364,7 +364,7 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 
 `sesa run` prints `sesa: grant <id>` to stderr (never stdout) after a successful access; `--quiet` suppresses it. With `--grant` the item/mapping may be omitted; a rejected handle exits 3 with the machine-readable code (`unknown_grant`, `revoked`, `expired`, `consumed`, `lease_expired`, `command_not_covered`, `binding_mismatch`). Without `--item`, targets in `--map` need no selector. `REF` is a name, UUID or `vw://instance/account/scope/item`. `sesa run` injects the values as environment variables of CMD only (`SESA_AGENT` and `SESA_TOKEN*` are removed from its environment), forwards SIGINT/SIGTERM and returns CMD's exit code. The child's stdout/stderr are pipes (not a TTY). On Windows the command runs in a Job Object: Ctrl+C, Ctrl+Break, closing the console and a timeout end the whole job.
 
-#### Items by URI, cards and identities (P2.10b, [ADR 0013](adr/0013-uri-matching.md))
+### Items by URI, cards and identities (P2.10b, [ADR 0013](adr/0013-uri-matching.md))
 
 `--item uri:<url-or-host>` (also `--item` inside multi-part calls, MCP `item`) names an item by the login URI stored in it. A missing scheme means `https`; `host`, `host:port` and full URLs work. The daemon searches the items of all unlocked accounts and uses each stored URI's Bitwarden match type (default Domain: same registrable domain, subdomains and ports ignored; Host, Starts with, Exact, Regular expression, Never as set in the vault; the account-wide "default URI match detection" setting is not read).
 
@@ -377,7 +377,7 @@ sesa run  --secret SECRET_ID --map SW_PASS -- CMD ARGS...    # use a secret you 
 Selectors for the other item types (use them in `--map`, `NAME=selector`; `*` expands to all non-empty properties):
 
 | Item type | Selectors |
-|---|---|
+| --- | --- |
 | login | `username`, `password`, `totp`, `notes`, `uri[n]`, `field:<name>` |
 | card | `card.number`, `card.code`, `card.cardholder` (alias `card.holder`), `card.brand`, `card.exp_month`, `card.exp_year`, `card.expiry` (`MM/YYYY`) |
 | identity | `identity.title`, `first_name`, `middle_name`, `last_name`, `address1`, `address2`, `address3`, `city`, `state`, `postal_code`, `country`, `company`, `email`, `phone`, `ssn`, `username`, `passport_number`, `license_number` (each prefixed `identity.`) |
@@ -404,7 +404,7 @@ Windows uses ConPTY; because ConPTY redraws the screen, parts of values may reap
 `--file NAME=selector` (repeatable; MCP: `file_mapping`) hands a field or an attachment to the command as a FILE instead of an environment value. Any selector works: `--file CERT=attachment:client.pem` (an attachment, quoted when the name has special characters: `attachment:"my file.pem"`; `attachment#<id>` by attachment id), `--file KEY=ssh.private_key`, `--file TOKEN=password`. Like `--map` it binds to the preceding `--item` (put the `--map` entries of an item before its `--file` entries). The command gets the environment variable NAME set to the PATH, and `{{file:NAME}}` in the command arguments is replaced by it (argv verbatim; a shell command string is shell-quoted) and inside `--render` templates (`{{file:NAME}}` inserts the path). The names of `--file` targets and `--render` files share the `{{file:NAME}}` namespace; names must be unique.
 
 | Flag | Meaning |
-|---|---|
+| --- | --- |
 | `--file NAME=selector` | deliver the selector as a file; NAME is the environment variable and the placeholder name |
 | `--file-mode memfd\|fifo\|tmpfs` | how the content is handed over (default `memfd` on Linux, `tmpfs` elsewhere); see below |
 | `--file-max-reads N` | with `fifo`: how many readers may read the content one after another (default 1) |
@@ -413,7 +413,7 @@ Windows uses ConPTY; because ConPTY redraws the screen, parts of values may reap
 Attachments are **never** part of `--map`, `sesa get` or the environment: an attachment in plain `--map` is an error (`target X is an attachment: deliver it as a file with --file X=<selector>`), reveal is denied (`attachments can only be delivered to commands as files (sesa run --file), never revealed`), and an attachment larger than `[limits] attachment_max_bytes` (default 10 MiB, at most 16 MiB) stops the run with an error ending in `(raise [limits] attachment_max_bytes to allow it)`. `*` does not include attachments; they must be granted by name. Item pickers and `list_items` show attachments with name and size only.
 
 | | `memfd` (Linux default) | `fifo` | `tmpfs` |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | What it is | sealed anonymous in-memory file (`memfd_create`, sealed against write/shrink/grow after filling); path `/proc/self/fd/N` | named pipe in a private 0700 directory below `$XDG_RUNTIME_DIR/sesa/render/<random>/` written by a helper thread | 0600 file in the same kind of private directory |
 | Lifetime | the child process tree that inherited the descriptor | one read by default (`--file-max-reads`); unlinked after the last read, a later open fails instead of hanging | until the command ended (also when the child dies by signal; `sesa` forwards SIGINT/SIGTERM and cleans up); stale directories older than 1 h are swept at the next run (after a crash) |
 | Re-open / seek | yes | no (readers must come one after another) | yes |
@@ -428,7 +428,7 @@ Details: memfd clears `FD_CLOEXEC` only for the child (`pre_exec`), so the path 
 
 **Tools that need a file path.** Environment variables are not enough for tools that want a path:
 
-```
+```bash
 sesa run --item cluster --file KUBECONFIG=attachment:kubeconfig.yaml --reason R -- kubectl get pods     # KUBECONFIG=<path> is set
 sesa run --item cluster --file KC=attachment:kubeconfig.yaml -- kubectl --kubeconfig '{{file:KC}}' get pods
 sesa run --item api --file CERT=attachment:client.pem --file KEY=attachment:client.key -- curl --cert '{{file:CERT}}' --key '{{file:KEY}}' https://api.example.org
@@ -474,7 +474,7 @@ Runs one command on a remote host through the system `ssh` and prints its masked
 - **Approval.** The command is approved as the string `ssh <host> <command>` (`ssh -p PORT user@host <command>` only when port or user were given, so a pattern `ssh web1 *` never covers another user or port). With `--key` the daemon inserts the key's fingerprint: `ssh -i SHA256:<fp> web1 <command>`, so a grant for one key (or for the local ssh-agent) never covers another key; a pattern for a vault key reads `ssh -i SHA256:<fp> web1 *`. Grants, durations, output modes, command patterns and masking behave exactly as for `sesa run`; without secret inputs the approval is the one of a command without secrets. The approver sees the reason and a context line: `key: <item> (<fingerprint>) from the vault; signs only for this command` or `key: local ssh-agent (not from the vault); sesa does not approve the key use`. The host is resolved with `ssh -G` (hostname, port, user are shown in the audit entry only; names stay as the user wrote them in `~/.ssh/config`).
 - **Jump hosts (J1).** `--jump HOP` (repeatable, `-J`, at most 3; `[user@]host[:port]` or an ssh alias; MCP `jump`, also for `ssh_su_exec` and `ssh_copy`) routes the connection through the hops in order. sesa builds the route with hardened inner `ssh -W` commands; every hop has its own login (vault key, local agent or vault password), its own pinned host key in sesa's inventory and its own askpass socket. The approval string is `ssh -J bastion web1 <command>` (a grant covers only the same route) and the approval lists every hop with its login and host-key fingerprint. Without `--jump`, a `ProxyJump` of `~/.ssh/config` becomes the same route and a route remembered in the host inventory (`via`) is reused; a `ProxyCommand` of the config runs unhardened (no password login) and the approval says so. The key of a host behind a hop is learned through the route: a first approval "learn the host key only, nothing is run on the host" (the jump hosts are logged in to, nothing is authenticated or run on the destination; always asked, never remembered), then the normal approval with the fingerprint the client reported through the route (sesad does not scan it). Patterns match the route hop by hop: a `*` crosses neither a hop nor a hop's login (`~i=`/`~pw=`) decoration. See ADR 0038, "Jump hosts (J1)".
 - **Windows remote hosts (R1).** `--shell cmd|powershell` (MCP `shell`) delivers `--item`/`--map`/`--grant`/`--render` values to a Windows host through Windows PowerShell; default: the shell sesa detected for the host, else `posix`. The approved string then reads `ssh --shell cmd <host> <command>`. Not with `--su`. Details and limits: [ssh-agent.md](integration/ssh-agent.md#windows-as-the-remote-host).
-- **Agent forwarding (F1).** `--forward-agent` (MCP `forward_agent`, also with `--su`; not for `sesa scp`) forwards sesa's agent identity to the destination (like `ssh -A`, but only there): the daemon opens a dedicated forward socket for this run, ssh gets `-o ForwardAgent=<socket>` (OpenSSH 8.2+), the approved string carries `-A` right after the verb (`ssh -A -i SHA256:<fp> web1 <command>`; a grant without forwarding does not cover it and the reverse; `ssh *` does not either) and the approval says "agent forwarding: sesa agent (each signature needs approval)". The forwarded agent lists the SSH keys in the agent's search scope and every signature the remote asks for is a separate approval marked "forwarded via <host>" (`sesa approve` shows the destination and the onward host key; a remembered approval is bound to `ssh-sign-fwd <host> <onward host> <host key>` patterns, never to local ssh). `[ssh_exec] forward_agent_hosts` (globs over the resolved host name; empty = every host, so list the hosts to restrict it) restricts the destinations; the call is refused otherwise. The list matches the client-announced name: a guard against mistakes, not a boundary against a hostile client. The destination in the approval counts as verified only when sesa checked its host key through the session-bind of the run's own key login, otherwise it reads "reported by the client, not verified"; a forwarded signature without an onward host key can only be approved once; only a trusted `ssh` that is a direct child of the sesa client can use the forward socket. `sesa hosts show` / `list_hosts` show when a host was last used with forwarding. Use it only when the remote command itself has to ssh or git onward.
+- **Agent forwarding (F1).** `--forward-agent` (MCP `forward_agent`, also with `--su`; not for `sesa scp`) forwards sesa's agent identity to the destination (like `ssh -A`, but only there): the daemon opens a dedicated forward socket for this run, ssh gets `-o ForwardAgent=<socket>` (OpenSSH 8.2+), the approved string carries `-A` right after the verb (`ssh -A -i SHA256:<fp> web1 <command>`; a grant without forwarding does not cover it and the reverse; `ssh *` does not either) and the approval says "agent forwarding: sesa agent (each signature needs approval)". The forwarded agent lists the SSH keys in the agent's search scope and every signature the remote asks for is a separate approval marked "forwarded via \<host>" (`sesa approve` shows the destination and the onward host key; a remembered approval is bound to `ssh-sign-fwd <host> <onward host> <host key>` patterns, never to local ssh). `[ssh_exec] forward_agent_hosts` (globs over the resolved host name; empty = every host, so list the hosts to restrict it) restricts the destinations; the call is refused otherwise. The list matches the client-announced name: a guard against mistakes, not a boundary against a hostile client. The destination in the approval counts as verified only when sesa checked its host key through the session-bind of the run's own key login, otherwise it reads "reported by the client, not verified"; a forwarded signature without an onward host key can only be approved once; only a trusted `ssh` that is a direct child of the sesa client can use the forward socket. `sesa hosts show` / `list_hosts` show when a host was last used with forwarding. Use it only when the remote command itself has to ssh or git onward.
 - **No ssh options.** sesa builds the command line: `ssh -T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -o StrictHostKeyChecking=yes [-p P] [-l U] -- HOST CMD`. Host and user starting with `-` or containing whitespace or control characters are refused. X1 uses the user's normal `known_hosts` (an unknown host fails: connect once yourself or add the key); the sesa-managed host key file and the first-contact approval are package X2.
 - **Keys.** With `--key ITEM` (an SSH-key item of the vault) sesa announces the key to the daemon before the approval; the daemon serves a one-shot ssh-agent socket in its private socket directory (mode 0600) that lists only that key and signs only after the approval of exactly this command, within 15 minutes and at most 16 times, only for processes below the `sesa ssh` process, and checks the `session-bind` host key against `known_hosts` for the resolved name. `ssh` gets `-o IdentitiesOnly=yes -o IdentityAgent=<socket> -o IdentityFile=<public key file>` (the public key file, in a private temporary directory, makes ssh offer exactly that key). The socket and the file are removed when the run ends, the client disconnects or after an hour; the private key never leaves `sesad`. No second prompt: the approval covers the signature. Through a relay vault keys are not supported yet (error `vault keys for ssh_exec through a relay are not supported yet`). Without `--key` ssh uses the caller's own ssh-agent (`SSH_AUTH_SOCK`) when `[ssh_exec] local_agent = true` (default); with `false` the call fails. A missing `SSH_AUTH_SOCK` falls back to the standard agent sockets ([ssh-agent](integration/ssh-agent.md#your-own-agent-as-login-of-the-ssh-tools)).
 - **Secrets for the remote command** reach it as environment variables over ssh's stdin, never in argv or in the local `ssh` environment and not in the remote command line: the remote command is a fixed POSIX `sh` bootstrap that reads `NAME=<base64>` lines until a line `.`, exports them and `exec`s `sh -c <your command>` with stdin from `/dev/null`. The remote host needs a POSIX `sh` and `base64 -d` (coreutils, busybox). Without secrets your command is passed as it is. `--file`, `--render`, `--capture` and `--pty` are not available (files come with X4).
@@ -519,7 +519,7 @@ Exactly one of SRC and DST is `[user@]host:path` (a `:` before any `/`, as for s
 
 ### `sesa hosts` (host inventory, [ADR 0038](adr/0038-ssh-tools-for-agents.md), X2)
 
-```
+```bash
 sesa hosts list [QUERY] [--json]          # name, destination, user, key, system, last used
 sesa hosts show HOST [--json]             # keys, remembered key, first/last use, system facts
 sesa hosts forget HOST [--yes]            # next ssh_exec is a first contact again
@@ -547,7 +547,7 @@ Child output is filtered through the masker (`sesa_client::masker`, reused by th
 
 ### Compare without reveal (`sesa verify`, A1, [ADR 0019](adr/0019-verify-and-secret-ids.md))
 
-```
+```bash
 sesa verify --item REF|--grant ID --field SELECTOR \
   ( --candidate-file PATH [--extract SPEC] | --candidate-command [--extract SPEC] -- CMD... | --candidate-stdin [--extract SPEC] ) \
   [--reason TEXT] [--no-wait]
@@ -560,7 +560,7 @@ Prints `match` (exit 0) or `no_match` (exit 7); the stored value is never shown,
 `sesa secret new` asks sesa to generate a value and store it; the value is never printed and never reaches the agent. No approval is needed: the entry lands in the **inbox** (folder "sesa inbox" in the personal vault of the `[inbox] account`) and an approver places it later (`sesa inbox place`, GUI). It can be used at once through an automatic grant bound to the caller (project, relay host, container); `[inbox] auto_grant` decides whether it stays (`unlimited`, default), ends at placement (`until_placed`) or is not created (`off`: the output has no `grant_id` and says to request access with the secret id) ([ADR 0032](adr/0032-adjustable-inbox-auto-grant.md)).
 
 | Flag | Meaning |
-|---|---|
+| --- | --- |
 | `--name N` | new item; or `--existing ITEM` (name, UUID, `vw://`, `secret:ID`) with `--target-field`: add or overwrite a field of an existing item (not touched until placed) |
 | `--type login\|note`, `--username`, `--uri URL[=MATCH]` (`domain`, `host`, `starts_with`, `exact`, `regex`, `never`), `--notes`, `--field NAME=VALUE`, `--bool NAME=true\|false` | non-secret data of the new item (names `agent_*`, `sesa_secret_id` are reserved and refused) |
 | `--target-field password\|username\|totp\|notes\|field:NAME` | which field receives the value (default `password`; `field:NAME` is a hidden custom field; a `totp` value must be a base32 seed or `otpauth://totp/...` URI) |
@@ -574,7 +574,7 @@ It prints `secret_id`, `grant_id`, `status` (`inbox`), the field and the origin.
 
 Capturing a command's output as a secret is available through the MCP tool `run_with_secrets` (`capture`), see [integration/generic.md](integration/generic.md#mcp-server-sesa-mcp).
 
-`--agent auto` (or `SESA_AGENT=auto`) pairs per project: root from `--project`/`SESA_PROJECT`, MCP roots, the anchor agent's cwd, own cwd (`SESA_AGENT_TYPE` overrides the detected type); tool `pair_project` starts the pairing, which you approve with `sesa approve` ("Pairing request: <name> (<type>) for project <root>"). `sesa agents` has a PROJECT column. Details: [agent-auth.md](agent-auth.md#per-project-self-pairing-p24).
+`--agent auto` (or `SESA_AGENT=auto`) pairs per project: root from `--project`/`SESA_PROJECT`, MCP roots, the anchor agent's cwd, own cwd (`SESA_AGENT_TYPE` overrides the detected type); tool `pair_project` starts the pairing, which you approve with `sesa approve` ("Pairing request: \<name> (\<type>) for project \<root>"). `sesa agents` has a PROJECT column. Details: [agent-auth.md](agent-auth.md#per-project-self-pairing-p24).
 
 ### Sharing via Send
 
@@ -588,7 +588,7 @@ sesa share --item "vpn" --attachment client.ovpn --recipient "Bob" --reason "onb
 ```
 
 | Flag | Meaning |
-|---|---|
+| --- | --- |
 | `--item REF` | item (name, UUID, `vw://`, `uri:URL`) |
 | `--field SELECTOR` (repeatable or comma separated) / `--attachment NAME` | what to share; exactly one of them is required. One field is sent raw, several fields as `key: value` lines; `*`, `ssh.sign` and `agent_*` fields are refused |
 | `--recipient TEXT`, `--reason TEXT` | who gets the link and why (both shown to the approver; the reason is required) |
@@ -626,7 +626,7 @@ SESA_TOKEN_FILE=/run/user/1000/sesa-ci.token sesa run --item db --map PGPASSWORD
 Read-only Vault-compatible API for tools such as Terraform ([integration/vault-api.md](integration/vault-api.md), [ADR 0026](adr/0026-vault-api-subset.md)).
 
 | Command | Meaning |
-|---|---|
+| --- | --- |
 | `vault token [--ttl DURATION] [agent options]` | prints a short-lived token to stdout (for piping; a warning is printed when stdout is a terminal); the lifetime is capped by `[vault_api] token_ttl` (default 1h). Needs `[vault_api] enabled = true` (relay host: `[relay] vault_api = true`) |
 | `vault status` | enabled or not, socket path, the `VAULT_ADDR` line and a hint for `--vault-tcp`; reads `config.toml` only. On Windows `sesa run --vault` always uses the loopback bridge. |
 | `run --vault [agent options] -- CMD` | runs CMD with `VAULT_ADDR=unix://<socket>`, `VAULT_TOKEN` and (if unset) `VAULT_CLIENT_TIMEOUT=300` in ITS environment only and revokes the token afterwards; no `--item/--map`; the output is not masked; conflicts with `--no-mask`, `--pty`, `--render`, `--file`, `--capture` |
@@ -642,7 +642,9 @@ Read-only Vault-compatible API for tools such as Terraform ([integration/vault-a
 
 Environment: `SESA_VAULT_SOCKET=<path>` makes `vault token` / `run --vault` use that Vault API socket and treat the API as enabled (job containers of a CI runner host have no `config.toml`).
 
-### `sesa hook claude-code-pretooluse` (hidden, [ADR 0038](adr/0038-ssh-tools-for-agents.md), X5) On Windows the hook also watches the PowerShell tool.
+### `sesa hook claude-code-pretooluse` (hidden, [ADR 0038](adr/0038-ssh-tools-for-agents.md), X5)
+
+On Windows the hook also watches the PowerShell tool.
 
 Run by Claude Code, not by hand (install with `sesa integrate claude-code --hook`). Reads the PreToolUse JSON on stdin; for the Bash tool it denies `ssh`, `scp`, `sftp`, `sshpass` and rsync over ssh (same detector as the `run_with_secrets` refusal) with the documented `hookSpecificOutput` / `permissionDecision: "deny"` answer on stdout, exit 0. Other tools, other commands, `sesa ssh|scp|hosts ...` and unreadable input print nothing (unreadable input: a note on stderr) and exit 0. No daemon, no network, no configuration. Removing the hook (`sesa integrate claude-code --hook --remove`) disables it.
 
@@ -651,7 +653,7 @@ Run by Claude Code, not by hand (install with `sesa integrate claude-code --hook
 CI jobs authenticate with an OIDC token instead of a stored credential ([ADR 0029](adr/0029-oidc-workload-identity.md), [GitLab CI](integration/gitlab-ci.md)).
 
 | Command | Meaning |
-|---|---|
+| --- | --- |
 | `oidc issuers` | lists the configured `[[oidc.issuer]]` (name, issuer, audiences, algorithms, key source, identity template, number of workload agents) and the workload grant limit `[oidc] max_grant`. Approver command |
 | `oidc test [--issuer NAME] (--token-file FILE \| --token-env VAR)` | validates a token (signature, issuer, audience, times, claims; `FILE` `-` = stdin) and prints subject, identity, agent name, expiry, whether the workload is already paired, the claims and the proposed constraints. Creates nothing, prints no token, does not consume a `jti`. Approver command, not available to remote approvers |
 | `run\|get\|mcp\|vault token --oidc-token-env VAR` / `--oidc-token-file FILE` | agent options: authenticate as a workload with the JWT in the environment variable or file (never argv; conflicts with `--agent`, `--key-file`, `--token-file`); `sesa run` removes `VAR` from the child's environment. The first token of an unknown identity waits for the pairing approval |
@@ -661,8 +663,9 @@ CI jobs authenticate with an OIDC token instead of a stored credential ([ADR 002
 | `approve ID --claim K=PATTERN` / `decide ID --claim ...` | constraints chosen by the approver; without `--claim` the daemon applies the proposal (`project_path`, `ref_protected`, `environment` of the token). The interactive approver shows the claims table and edits the constraints with `[k]` |
 
 ### Container bindings (C1, [ADR 0031](adr/0031-local-container-callers.md))
+
 | Command | Meaning |
-|---|---|
+| --- | --- |
 | `approve ID` / `decide ID` / `grants add` / `grants duplicate` / `grants edit` `--container-image GLOB --container-image-id ID --compose-project P --compose-service S --devcontainer-folder DIR` | restrict the grant to callers in a matching container (all given fields must match; an image glob without a tag matches every tag). The interactive `sesa approve` shows a Container block for local container callers, pre-selects the compose service, devcontainer or image binding and toggles it with `[i]` |
 | `grants edit ID --clear-container` | remove the container binding (conflicts with the container flags); `grants duplicate` has it too |
 

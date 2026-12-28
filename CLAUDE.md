@@ -28,7 +28,8 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 - No `unwrap`/`expect`/`panic!`/`todo!`/`dbg!` in non-test code where an error can be returned; no wildcard or enum glob imports.
 - **Dependencies:** the latest version; an older one only with a comment that names the reason. A new crate needs a clear advantage over std or a crate already in the tree. Dependency tables stay sorted. The same goes for npm packages, container images and GitHub Actions.
 - **Formatting** follows `.rustfmt.toml` (`cargo fmt`; the GUI crate and the spike are their own workspaces, run it there too). Tests that read source text must not depend on line breaks.
-- The workspace lint tables, `.clippy.toml` and markdownlint (reference: the rust-style kit, clippy `pedantic` + `cargo` + stricter picks) are introduced as their own package (lints per crate), not mixed into feature work. Until then new code is written so that it would pass them.
+- **Markdown** follows `.markdownlint-cli2.jsonc` (`npx markdownlint-cli2`): write `\<host>` or a code span for placeholders, otherwise GitHub hides them, and `\|` for a pipe inside a table cell.
+- The workspace lint tables, `.clippy.toml` (reference: the rust-style kit, clippy `pedantic` + `cargo` + stricter picks) are introduced as their own package (lints per crate), not mixed into feature work. Until then new code is written so that it would pass them.
 
 ## Way of working
 

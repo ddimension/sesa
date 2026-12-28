@@ -4,7 +4,7 @@ Binding contracts that the daemon, CLI, MCP server, GUI and backends build on. S
 
 ## Crate boundaries
 
-```
+```text
 sesa-core      pure logic: ids, ItemRef, selectors, mapping, model, policy, token, grant field, config
 sesa-backend   trait VaultBackend + LoginInteractor + mock (feature `mock`); depends on sesa-core
 sesa-ipc       wire protocol (proto), framing, peer identification; depends on sesa-core, sesa-backend
@@ -19,7 +19,7 @@ sesa-cli / sesa-mcp / GUI / web   clients of sesa-ipc only
 One instance per account; the daemon holds `Box<dyn VaultBackend>` (object safe via `async-trait`).
 
 | Method | Notes |
-|---|---|
+| --- | --- |
 | `account()`, `capabilities()` | `Capabilities { sso, password, api_key, totp_2fa, write_fields, watch }` |
 | `status()` | `LoggedOut` / `Locked` / `Unlocked` |
 | `login_and_unlock(ui)` | interactive via `LoginInteractor` (`master_password`, `totp_code`, `open_browser`) |
@@ -51,7 +51,7 @@ After that: `RequestEnvelope { id, body }` from the client; the server sends `Se
 Secrets cross the wire as `SecretValue` (the only serializer of secret strings; `Debug` is redacted).
 
 | Request (`type`) | Role | Response |
-|---|---|---|
+| --- | --- | --- |
 | `access{item?, mapping, reason, mode, wait, command?, dry_run?, grant?, hint?}` (P2.6b: `grant` = access by handle: the daemon uses exactly that grant, `item`/`mapping` may be omitted; without `item` and `grant` the request is item-less: `mapping` lists targets (`DB_USER,DB_PASS=password`) and `hint` is a search string, the approver picks item and fields; `dry_run`, default false: full policy evaluation and approval, the grant is created/updated, but no value is read, no use counted, a `once` grant not consumed; answer `access_granted` with empty `values`; used by MCP `request_access`) | agent | `access_granted{grant_id, item_name?, values[(target, secret)], lease_expires_at, output_mode}` (`grant_id` is always set, also when an existing grant matched), `access_pending{request_id}`, `access_denied{reason}`, `grant_rejected{code, reason}` (handle access only; `code` = `unknown_grant\|unknown_secret\|revoked\|expired\|consumed\|lease_expired\|command_not_covered\|binding_mismatch`; the agent should call `request_access` again) |
 | `wait_decision{request_id}` | agent | as `access` |
 | `renew` | agent | `renewed{lease_expires_at}` |
@@ -97,7 +97,7 @@ An unlimited grant with a lapsed lease still needs approval (`LeaseExpired`). `a
 
 ## Grant and lease state machine
 
-```
+```text
  approval granted              access (apply_access)
  ───────────────► Active ─────────────────────────────┐ lease := now + renew_interval
                     │  │                              │ uses += 1
@@ -111,7 +111,7 @@ An unlimited grant with a lapsed lease still needs approval (`LeaseExpired`). `a
 
 ## Selector and mapping grammar
 
-```
+```text
 mapping   = entry { "," entry } ;           (* whitespace around tokens is ignored *)
 entry     = [ target "=" ] selector ;       (* bare selector: target derived from a prefix *)
 target    = ( letter | "_" ) { letter | digit | "_" } ;
@@ -138,7 +138,7 @@ Auto targets (`prefix` = slugified item name: uppercase, non-alphanumerics to `_
 
 ## ItemRef URI
 
-```
+```text
 itemref  = "vw://" instance "/" account "/" scope "/" item ;
 scope    = "personal" | "org:" org [ "/col:" collection ] ;
 item     = uuid | name ;                    (* every segment percent-encoded *)
@@ -157,7 +157,7 @@ Mapping and files (P2.11): `attachment:` and `attachment#` selectors are valid o
 See `docs/examples/config.toml`. Unknown keys are rejected.
 
 | Section | Keys |
-|---|---|
+| --- | --- |
 | `[[instance]]` | `id`, `url` (http/https), `sso` (default false) |
 | `[[account]]` | `id` (alias `alias`), `instance`, `email`, `auth` = `sso`\|`password`\|`api_key` (default from instance), `default` |
 | `[policy]` | `max_grant_secs`, `allow_unlimited`, `require_reason`, `default_renew_secs`, `max_renew_secs`, `approval_timeout_secs`, `allow_reveal` |
@@ -195,6 +195,7 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 ## Automatic locking (P2.3a)
 
 `sesad::session_watch` locks all unlocked accounts (audit `locked`, `detail = "account=<id> cause=screen-lock|sleep|idle"`, `lock_state_changed` events) on logind `Lock`/`LockedHint=true`, `PrepareForSleep(true)`, `org.gnome.ScreenSaver`/`org.freedesktop.ScreenSaver` `ActiveChanged(true)` and after `[lock].idle_lock_secs` without access (`access`/`wait_decision`). Event sources sit behind the `EventSource` trait (`DbusSource` via `zbus`; `ChannelSource` for tests). Grants stay valid; accounts need a new login.
+
 - **Optional token hash (P2.2).** `Agent.token_hash` is `Option<TokenHash>` with `#[serde(default)]`: only bearer agents have a hash; key-paired (Ed25519) agents store none (the `agents.token_hash` column holds an empty string for them). Existing rows keep loading unchanged. The bearer handshake matches only agents with `auth = bearer_token` and `Some(hash)`; the hash is never part of `AgentInfo`.
 
 - **Project pairing (P2.4).** `Agent.project`/`agent_type` (`serde(default)`); policy returns `NeedApproval(BindingMismatch)` for a project agent whose caller cwd is outside the project; the grant mirror gets a `project:` line. MCP: tool `pair_project`, server-to-client `roots/list`.
@@ -228,7 +229,7 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 
 - `sesa_core::uri_match`: `UriQuery::parse`, `UriQuery::matches(stored_uri, match_type)`; the match type is Bitwarden's per-URI setting (`UriSpec { uri, match_type }`; `ItemMeta.uris` now carries the types, internal to the daemon/backend). Semantics: [concept.md](../concept.md#uri-matching-p210b-adr-0013), decision [ADR 0013](../adr/0013-uri-matching.md).
 - `SearchItems.uri: Option<String>` (`#[serde(default)]`): keeps only in-scope items with a login URI that matches; still needs a search scope. Invalid value: error "invalid uri filter". Audit detail of `items_listed` gets ` uri_host=<host>` (host only). `uri_hosts` in `SearchHit` stays tied to `show_uri_hosts`.
-- `item = "uri:<url>"` is resolved by `sesad::access::resolve_uri` over the items of ALL unlocked accounts (inside the agent's scope when `restrict_requests_to_scope` is on; an empty scope denies at once). Exactly one match: rewritten to that item (like `secret:`), the request goes on as usual and a grant binds to the item id (`ItemKey::Id`), never to the URI. Several matches: `PendingKind::PickItem` with the additive fields `uri: Option<String>` (as given, control characters removed, at most 300 characters) and `candidates: Vec<String>` (item refs `vw://<instance>/<account>/<uuid>`); approver UIs offer only the candidates and `Decide` naming another item is rejected ("the item does not match the requested URI"). It needs a non-empty mapping (`NAME=selector`). No match: `not_found` "no item matches the URI (host <host>)" (+ " inside this agent's search scope" with the switch on). In multi-part requests a `uri:` part must match exactly one item, otherwise the request fails and asks for a more specific URI or the `item_ref`.
+- `item = "uri:<url>"` is resolved by `sesad::access::resolve_uri` over the items of ALL unlocked accounts (inside the agent's scope when `restrict_requests_to_scope` is on; an empty scope denies at once). Exactly one match: rewritten to that item (like `secret:`), the request goes on as usual and a grant binds to the item id (`ItemKey::Id`), never to the URI. Several matches: `PendingKind::PickItem` with the additive fields `uri: Option<String>` (as given, control characters removed, at most 300 characters) and `candidates: Vec<String>` (item refs `vw://<instance>/<account>/<uuid>`); approver UIs offer only the candidates and `Decide` naming another item is rejected ("the item does not match the requested URI"). It needs a non-empty mapping (`NAME=selector`). No match: `not_found` "no item matches the URI (host \<host>)" (+ " inside this agent's search scope" with the switch on). In multi-part requests a `uri:` part must match exactly one item, otherwise the request fails and asks for a more specific URI or the `item_ref`.
 - Audit: the PickItem approval detail is `uri request (host H, N matches)`; only the host is ever written.
 - `FieldDescriptor.linked_to: Option<String>` (omitted when null): for Bitwarden linked custom fields (type 3) the target selector (`password`, `card.number`, `identity.full_name`). `field:<name>` on a linked field returns the target property (`identity.full_name` = first, middle, last joined by spaces); `secret` follows the target. Linked fields are not part of `*`.
 - Card and identity items: `ItemSummary.fields` / `SearchHit.fields` list selector names (`card.number`, `identity.first_name`) so that agents can map them; `*` expands to all non-empty properties. Secret selectors: `card.number`, `card.code`, `identity.ssn`, `identity.passport_number`, `identity.license_number`.
@@ -260,20 +261,19 @@ Defaults: config `$XDG_CONFIG_HOME/sesa/config.toml`, state `$XDG_STATE_HOME/ses
 Details and rationale: [ADR 0014](../adr/0014-attachments-and-file-delivery.md).
 
 - Selectors `FieldSelector::Attachment(name)` and `FieldSelector::AttachmentId(id)` (`is_attachment()`); not part of `*`; covered by a grant only by name.
-- `FieldDescriptor.size: Option<u64>` (additive): size of an attachment in bytes (label "Attachment: <name>"); never content. `AttachmentMeta.id` carries the Vaultwarden attachment id; `InboxEntry.attachment_size` the size of an agent-created attachment. `list_items` lists attachment names and sizes.
+- `FieldDescriptor.size: Option<u64>` (additive): size of an attachment in bytes (label "Attachment: \<name>"); never content. `AttachmentMeta.id` carries the Vaultwarden attachment id; `InboxEntry.attachment_size` the size of an agent-created attachment. `list_items` lists attachment names and sizes.
 - `AccessGranted.values` carries the attachment as base64 inside the usual `SecretValue`; `AccessGranted.binary: Vec<String>` lists the target names whose value is base64 of binary content (the client decodes them into `Zeroizing` buffers; absent = empty). `CreateSecret.binary: bool` (additive) marks a value as base64 binary (used by `attachment`, `value_file` bytes and `generate`).
 - Reveal mode (`sesa get`, `access{mode: reveal}`) is denied for attachments: `attachments can only be delivered to commands as files (sesa run --file), never revealed`. An attachment larger than `[limits] attachment_max_bytes` is refused with `<error> (raise [limits] attachment_max_bytes to allow it)` (`BackendError::TooLarge`).
 - Client side: `sesa_client::exec` splits the targets into environment values and `Injection` files (`file_targets`); `sesa_render::files::FileDelivery` (memfd, fifo, tmpfs) creates the files and the child gets NAME=path in its environment; `{{file:NAME}}` in the command (argv verbatim; shell command strings shell-quoted) and in `--render` templates is replaced by the path. File targets and `--render` files share the `{{file:NAME}}` namespace. `sesa_client::masker::attachment_patterns` derives mask patterns from text attachments.
 - Creation: `create_secret` with an attachment target (`target` selector `attachment:<name>`, `binary: true`, content base64 in the value) uploads the attachment to the inbox item at once and creates the automatic grant on `attachment:<name>`; `inbox_place` moves/recreates/uploads as described in [vaultwarden-backends.md](../vaultwarden-backends.md#attachments-p211).
 - Memory: `sesa_ipc::secmem::LockedBytes` (`Zeroizing<Vec<u8>>` plus best-effort `mlock`; `EPERM`/`ENOMEM` only logged at debug level).
 
-
 ## Share via Send (P2.12, additive, protocol stays v2)
 
 Details and rationale: [ADR 0015](../adr/0015-share-via-send.md). MCP tool `share_via_send`, CLI `sesa share`, `sesa sends list|revoke`.
 
 | Request (`type`) | Role | Response |
-|---|---|---|
+| --- | --- | --- |
 | `share_via_send{item, fields[], attachment?, recipient_hint, reason, max_access_count?, expires_in_secs?, password_protect (default false), hide_email?, deliver?: agent\|approver, wait}` | agent | `access_pending{request_id}` (then `wait_decision`), with `wait` held until decided: `send_shared{...}` or `access_denied{reason}`. `fields` (selectors) and `attachment` (name) are mutually exclusive, one is required; `*`/`all`, `ssh.sign` and `agent_*` are refused. Disabled by `[send] allowed = false` (default): `access_denied` naming the switch. Limits above the policy are clamped; zero values are errors; defaults: 1 access, 24 h, no password, email hidden. Always needs a fresh approval (never covered by a grant) |
 | `decide_send{request_id, decision: SendDecision{max_access_count?, expires_in_secs?, password_protect?, hide_email?, deliver?}}` | approver | `send_created{send: SendInfo, url, password?}`; `None` = as requested, values are clamped again, `deliver` may only downgrade `agent` to `approver`. `decide{approve: true}` on a send request is refused, `decide{approve: false}` denies it |
 | `list_sends` | approver | `sends{sends[SendInfo]}`, newest first, access count and state refreshed from the server (best effort) |
@@ -323,7 +323,7 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 `Request::StatusReport { window?: "1h"|"24h"|"7d" }` (approver only; agents and relays get `forbidden`) -> `Response::StatusReport { report }`. Default window `24h`. `sesa status --json` prints `report` as the top-level object (plus the legacy key `pending`); the field names below are stable and meant for monitoring (additions only).
 
 | Field | Content |
-|---|---|
+| --- | --- |
 | `generated_at` | time of the report |
 | `daemon` | `version`, `protocol_version`, `pid`, `started_at`, `uptime_secs`, `socket`, `config_path` (null when started without a file), `desktop_id`, `hostname` |
 | `accounts[]` | `account`, `instance`, `instance_url`, `auth` (`password`/`sso`/`api_key`), `status` (`unlocked`/`locked`/`logged_out`), `quick_unlock`, `last_sync` (last successful full sync; null while locked), `notifications` (`connected`/`reconnecting`/`off`: the live websocket hub), `last_error` (short, secret-free; cleared by the next successful sync), `unlock_methods`, and additive since V1: `sync_mode` (`live`/`polling`/`off`), `last_revision_check`, `full_syncs`, `item_refreshes`, `server_errors` (counters since unlock), `hub_failures` (consecutive failed hub handshakes), `hub_error` (short reason while the hub is down), `poll_interval_secs` |
@@ -335,7 +335,7 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 **Counters.** They count audit events of the window (events, not requests):
 
 | Counter | Audit event |
-|---|---|
+| --- | --- |
 | `access` | `access_allowed` with `mode=reveal` (or without a `mode=` token: events of older daemons) |
 | `run` | `access_allowed` with `mode=exec`, and capture-only runs (`capture_command`) |
 | `files` | `access_allowed` with `files=N`, N > 0 (a subset of `access`/`run`) |
@@ -357,7 +357,6 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 
 **Not part of the report.** A daemon in relay mode (`sesad --relay`) has no approver socket and cannot answer; use `sesa relay status` on the remote host.
 
-
 ## Remote management (R1b): no protocol change
 
 `sesa remote ...` and the GUI section use the existing requests only (`StatusReport` for relay trust/last seen, `ListAgents`, `RemoveAgent` to revoke); the protocol stays v2. New file interface: `<state dir>/remotes.json` (0600) `{"version":1,"remotes":[{"name","ssh_host","ssh_config"?,"remote_user","bin_dir","forward_dir","version","relay_id","added_at"}]}`, written only by `sesa remote`. The JSON output of `sesa --json remote list|status|add|upgrade|remove` is what the GUI backend parses (`crates/sesa-gui/src/remotes.rs`); field names are listed in [cli.md](../cli.md#remote-hosts-sesa-remote-r1b-desktop-side).
@@ -369,6 +368,7 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 - **Requests** (approver only, allowed without a session): `approver_presence` (answer `approver_presence{info}`: `class` `gui|cli`, `cli_enabled`, `presence_off`, `methods` usable now, `session?` of the caller's terminal with `method`, `tty`, `pid`, `opened_at`, `expires_at`, `idle_expires_at`), `approver_unlock{method: pin|password|polkit|fprint, secret?, account?}` (needs a terminal: controlling tty, stdin and stdout of the peer are that tty; errors `presence_required` (no terminal), `unauthorized` (wrong secret), `rate_limited` (lock-out after 5 failures in 5 min), `unsupported`/`unavailable`/`locked` (method not usable)), `approver_lock`. `login_start/login_input/login_cancel` are also accepted without a session from a terminal; a login that asked for and received the master password opens the session of that terminal.
 - **Status:** `StatusReport.approver { cli_enabled, presence_off, sessions[] }` (sessions as in `info.session`).
 - **Audit kinds:** `approver_session_opened` (method, tty, pid), `approver_session_closed` (reason: lifetime, idle, locked, vault locked), `approver_session_denied` (failed check, refused request; never secrets), `approver_presence_off` (daemon start/reload with `cli_presence = "off"`).
+
 ## Guarded configuration (S1b, [ADR 0024](../adr/0024-guarded-configuration-changes.md); additive, protocol stays v2)
 
 - **Requests** (approver only; a CLI approver needs a presence session): `config_pending` answers `config_pending { pending }` with `pending` = `null` or `{ hash, weakenings: [{ key, accepted, requested }], requested_at }`; `config_decide { hash, accept }` accepts or rejects the pending change and answers with the same response (the change still pending, normally `null`). Errors: `conflict` (no pending change with that hash, or the file no longer has that hash), `bad_request` (file unreadable).
@@ -391,6 +391,7 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 - **Export and import (E1, [ADR 0034](../adr/0034-settings-export-import.md); no protocol change).** `SettingSchema.host_specific` (additive) marks settings bound to the machine. `sesa_client::settings_transfer`: `export_data(&ConfigFile, ExportOptions, version, now, host) -> ExportData{format, sesa_version, exported_at, host, host_specific, servers[], accounts[], settings{key: value}}` (`to_toml()` writes `[sesa_export] format = 1`, `[[instance]]`, `[[account]]` and the sections), `parse_export(text) -> ImportFile` (refuses another `format`, collects `unknown` keys, validates values with `validate_value`), `plan_import(&ConfigFile, &ImportFile, ImportOptions{overwrite, include_host_specific, ignore_unknown}, state_dir) -> ImportPlan{items[PlanItem{kind: server|account|setting, key, status: added|changed|unchanged|skipped, old, new, note, guarded, restart}], ignored_unknown, source_host, source_version, login_accounts[], held[], changed, base_hash}` (computed on a copy, validated, writes nothing) and `commit(path, &plan, now) -> Option<backup path>` (backup `config.toml.bak-<UTC>` 0600, atomic write, refuses when the file changed since the plan). GUI commands: `settings_export(path, include_host_specific) -> {path, servers, accounts, settings}`, `settings_import_preview(text, opts) -> ImportPlan`, `settings_import_apply(text, opts) -> {plan, backup, note, daemon_running, pending}`.
 
 ## Hub mode (H1a, [ADR 0027](../adr/0027-hub-mode-outbound-tunnels.md); additive, protocol stays v2)
+
 - **Config.** `[hub]` (presence = hub mode) with `[[hub.gateway]] {name, ssh, ssh_options[], trust = "shared"|"personal" (default shared), forward_dir?}` (`HubConfig`, `HubGateway` in `sesa_core::config`, validated at load: name `[A-Za-z0-9_-]{1,32}`, destination, allow-listed `Key=Value` options, absolute forward directory without `:`; at most 64). `Config::is_hub()`, `hub_gateways()`. Guarded key `hub.gateway` (a `GuardedSettings.hub` projection; an entry the accepted configuration lacks is weakening). The gateway list is excluded from the settings schema (`NOT_SETTINGS`), managed by `sesa hub gateway`.
 - **Status.** `StatusReport.hub: Option<HubReport{gateways[HubGatewayReport{name, ssh, trust, state (connecting|up|backoff|stopped), since?, last_connect?, last_error?, failures, next_retry?, paired, relay_host?, relay_trust?, relay_last_seen?}]}>`, `None` on a daemon that is not a hub.
 - **Request.** `hub_tunnel_restart { name }` (approver only; answer `ok`, `not_found` for an unknown gateway).
@@ -413,9 +414,11 @@ Details and rationale: [ADR 0016](../adr/0016-ssh-relay.md); guide: [integration
 IPC (additive, protocol stays v2), approver role, not forwarded to hubs; `remote_links` and `remote_link_remove` need no presence session, `remote_link_set` needs one (or the GUI approver, or a Windows Hello confirmation) for a new or changed record, and is refused unless `[ssh_forward] link` is in effect `stdio`, or if `ssh_config` is not the user's own (see the threat model): `remote_link_set {name, host, ssh_config?, bin_dir, forward_dir}` and `remote_links` answer `remote_links {links: [{name, host, state: connecting|up|ssh_down|update_needed|disabled, socket, last_error?, since?}]}`; `remote_link_remove {name}`.
 
 ## Vault API (H4a, [ADR 0026](../adr/0026-vault-api-subset.md); additive, protocol stays v2)
+
 `ClientAuth::VaultApi` / `Role::VaultApi` (relay only, after a verified relay hello; raw HTTP bytes follow), requests `vault_token { ttl_secs? }` (agent role; answer `vault_token { token, expires_at, ttl_secs, socket? }`) and `vault_token_revoke { token }` (agent role, answer `ok`), `HelperKind::vault` in the helper block of `PendingKind::Access`, `DeliveryCounts.vault_api`, `EndpointsReport.vault_api { enabled, running, socket, tcp?, active_tokens }`, audit kind `vault_api_read` (`outcome=read|denied|error|not_found|token_issued`). Config `[vault_api] enabled|socket|tcp|token_ttl`, `[relay] vault_api`. HTTP endpoints: see [integration/vault-api.md](../integration/vault-api.md).
 
 ## Remote approvers for the hub (H1b, [ADR 0028](../adr/0028-remote-approvers-for-the-hub.md); additive, protocol stays v2)
+
 - **Config.** `[hub] approver_group`, `approver_socket`, `[[hub.approver]] {name, pubkey ("ssh-ed25519 ..."), can_unlock (default false)}` (at most 32, unique names), `[hub.notify] {ntfy_url?, webhook_url?, detail = "minimal"|"names", token_file?}` (at least one URL; https, or http to localhost). Guarded keys (ADR 0024): `hub.approver` (new, changed key, raised `can_unlock` held), `hub.approver_group`, `hub.approver_socket`, `hub.notify` (new or changed held). Pure helpers in `sesa_core::hub`: `parse_ssh_ed25519`, `ed25519_line`, `ed25519_fingerprint`, `valid_group_name`, `valid_notify_url`, `notify_text`, `Debounce`; default socket names `APPROVER_SOCKET_NAME`, `DEFAULT_REMOTE_APPROVER_SOCKET`.
 - **Hello.** `ClientAuth::RemoteApprover { name, desktop_id }` (only accepted on `approver.sock`; the main socket refuses it and `approver.sock` refuses every other auth). `HelloReply::Challenge { challenge, hub_id? }`; the proof is an Ed25519 signature over `approver_message(challenge, hub_id, desktop_id, name)` with domain `sesa-approver-v1` (`sesa_ipc::proto::APPROVER_DOMAIN`). Unknown or revoked key: `unauthorized`. The connection has role `Approver` and presence class `ApproverClassInfo::Remote`.
 - **Requests for remote approvers.** `Request::remote_approver_allowed()` (allow-list) and `needs_unlock_right()` (`login_start`, `login_input`, `lock` need `can_unlock`); rights are re-read from the live config on every request, the link is closed within about 2 s after the enrollment is removed. Local-only: reload, config edits, enrolling, ssh-agent and quick-unlock management, token management, tunnel control.
@@ -428,6 +431,7 @@ IPC (additive, protocol stays v2), approver role, not forwarded to hubs; `remote
 - **ssh text.** `sesa_client::sshconf` (managed blocks `# BEGIN/END sesa hub <name>`, shared with the R1b remote blocks) and `sesa_client::hub_attach` (plan/apply/detach); `Client::set_target(hub)` wraps requests in `hub` and unwraps events.
 
 ## OIDC workload identity (H2, [ADR 0029](../adr/0029-oidc-workload-identity.md); additive, protocol stays v2)
+
 - **Config.** `[[oidc.issuer]] {name, issuer, audiences[], jwks_url?, allowed_algs = ["RS256","ES256"], max_token_age = "1h", clock_skew = "60s", claims_display[], identity?, jti_replay = false}`, `[oidc] max_grant = "30d"`. Guarded keys `oidc.issuer`, `oidc.max_grant` (the issuer list is not part of the settings schema; `oidc.max_grant` is).
 - **Hello.** `ClientAuth::Oidc { jwt }` (role `agent`; the reply is withheld until a pairing approval is decided; rights end at the token's `exp` + 60 s).
 - **Requests.** `oidc_issuers` -> `oidc_issuers { issuers[OidcIssuerInfo], max_grant_secs }`, `oidc_test { issuer?, jwt }` -> `oidc_tested { info: OidcTestInfo{issuer, subject, identity, agent_name, expires_at, claims[], agent?, proposed[]} }` (approver only; not for remote approvers). `create_grant.claims[]`, `GrantChanges.claims`, `Decide.bindings.claims` (`ClaimConstraint {claim, pattern}`).

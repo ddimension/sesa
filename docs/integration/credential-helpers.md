@@ -88,7 +88,7 @@ A grant for a pseudo agent applies to every docker (or git) process of the user;
 ## store, erase, list, import
 
 | Operation | Behaviour |
-|---|---|
+| --- | --- |
 | `store` | Creates an agent-created secret in the INBOX ([ADR 0009](../adr/0009-agent-created-secrets-and-inbox.md)): login item with username, password and URI (registry host, or `protocol://host[/path]`); origin `docker-login` / `git-credential`. The entry is not usable before an approver places it. `[credential_helpers] store = "refuse"` exits 1 with a message. Skipped (unchanged) when an inbox entry for the same registry and username exists, or when the credential equals what sesa itself just served (git calls `store` after every successful authentication, docker after `docker login`). |
 | `erase` | Never deletes anything in the vault; it is only audited and exits 0. |
 | `list` (docker) | Prints `{}` by default. `list = "granted"` returns only registries for which the attributed caller has a live grant (server -> username). |
@@ -98,7 +98,7 @@ A grant for a pseudo agent applies to every docker (or git) process of the user;
 ## Exit codes and output
 
 | Tool | `get` without credential | Failures |
-|---|---|---|
+| --- | --- | --- |
 | docker | prints exactly `credentials not found in native keychain` on stdout, exit 1 (docker treats it as "no credentials") | one-line stderr message, exit 1 |
 | git | prints nothing, exit 0 (git continues with the next helper or prompt) | non-zero exit with a one-line stderr message |
 
@@ -133,7 +133,7 @@ Kind `credential_helper`: helper, op, target host, outcome (`found`, `not_found`
 ## Troubleshooting
 
 | Symptom | Check |
-|---|---|
+| --- | --- |
 | docker asks for a login / `credentials not found in native keychain` | No item matched: check the item's URI (Docker Hub needs one matching `https://index.docker.io`), the account is unlocked, the agent's search scope with `restrict_requests_to_scope`, or add an explicit `[[credential_helpers.docker]]` entry |
 | `docker-credential-sesa: executable file not found in $PATH` / git ignores the helper | `~/bin` is not on the `PATH` of that process (typical for agent shells); fix the `PATH`, or for git use the absolute `!` form (Windows: `%ProgramFiles%\sesa`, open a new terminal) |
 | `sesa: account locked - run "sesa unlock"` | Unlock the account (`sesa unlock`, GUI); the GUI is started and shows an unlock notice |

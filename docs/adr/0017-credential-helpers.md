@@ -3,9 +3,11 @@
 Status: accepted (C2)
 
 ## Context
+
 Docker (and Podman, Buildah, Skopeo, Helm, oras, crane through the Docker config) and Git over HTTPS need registry or host credentials. Today they sit in plaintext (`~/.docker/config.json` as base64, `~/.git-credentials`) or an agent is tempted to run `docker login -p` or to put tokens into URLs, which exposes them in argv, shell history and logs. Both tools have a standard extension point, the credential helper: a program on `PATH` that prints the credential on stdout. That fits the sesa model: the value travels from `sesad` to the tool process and never to the agent or model.
 
 ## Decision
+
 - **No new binary.** `sesa` dispatches on the file name in argv[0]: `docker-credential-sesa` and `git-credential-sesa` (also with `.exe`). `scripts/install.sh` creates both as symlinks to `sesa` in `~/bin`. For tests and setups without symlinks there are hidden subcommands `sesa credential-helper docker <action>` and `sesa credential-helper git <action>`.
 - **The helper is a short-lived client on the normal agent socket.** It sends one request `helper_credential { helper, op, target, protocol?, path?, username?, secret?, import? }` and gets `Response::Helper { outcome, server, username?, secret?, item_name?, list[] }`. The value is written only to the helper's stdout pipe to docker/git, never to argv, logs or audit.
 - **Protocol additions (additive, version stays 2).** New handshake auth `ClientAuth::Helper { helper }` giving the role `helper`, which may send ONLY `helper_credential`. Agents (token/key) may send the same request. New audit kind `credential_helper` (helper, op, target host, outcome, item name, agent; never values or paths with tokens). `PendingKind::Access` and `PickItem` get an optional `helper` block (helper, op, target, protocol, path, command, process chain) that approvers see.
@@ -20,6 +22,7 @@ Docker (and Podman, Buildah, Skopeo, Helm, oras, crane through the Docker config
 - **Local only.** Helper requests over an ssh relay ([ADR 0016](0016-ssh-relay.md)) are not supported.
 
 ## Consequences
+
 - Agents that run `docker pull/push` or `git clone/push` get credentials per approval or grant, with no value in argv, environment, logs or chat; the approver sees registry/host, item, fields and the process chain.
 - Any process of the user can invoke the helper. The protection is the grant/approval model, not secrecy of the helper. Grants for the pseudo agents `docker client` / `git client` apply to every docker or git process of the user unless limited by command patterns or host binding.
 - docker and git find the helper only through `PATH`; non-interactive agent shells often lack `~/bin`, which must be fixed by the user (git also accepts an absolute `!command` helper; docker does not).
@@ -27,6 +30,7 @@ Docker (and Podman, Buildah, Skopeo, Helm, oras, crane through the Docker config
 - A request per layer pull means many approvals unless a duration grant exists; hence the 8 h suggestion.
 
 ## Alternatives considered
+
 - **Separate binaries** (`docker-credential-sesa`, `git-credential-sesa` as own crates): more build and install artifacts and version skew with the daemon protocol; a symlink to `sesa` shares the client code and the version check.
 - **A daemon-side socket per tool:** docker and git only know helper executables, not sockets; an extra socket would also need its own authentication and attribution.
 - **Plaintext in the docker config or `~/.git-credentials`** (what `docker login` does by default): the secret sits unprotected on disk, readable by any process, outside approval and audit.

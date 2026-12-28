@@ -15,7 +15,7 @@ Sets `SESA_RELEASE_ROOT`, `CARGO_TARGET_DIR=$SESA_RELEASE_ROOT/cache/target`, `S
 Idempotent installer with pinned versions into `$SESA_RELEASE_ROOT/cache/tools` (nothing in `~/.cargo`, `~/bin` or system-wide). `--check` only reports installed vs. pinned versions (exit 1 if something is missing), `--force` reinstalls. Binary downloads are verified against SHA-256 (the release's `.sha256` file for sccache and nextest; mold publishes none, so the digest from the GitHub release metadata is pinned in the script; zig's digest is pinned from `https://ziglang.org/download/index.json`; cargo-zigbuild uses the release's `.sha256` file). Linux x86_64 only.
 
 | Tool | Version | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | `sccache` | 0.23.0 | compiler cache for dependencies (registry/git crates) |
 | `mold` | 3.1.0 | fast linker (`ld.mold` symlink for `gcc -fuse-ld=mold`) |
 | `cargo-nextest` | 0.9.154 | parallel test runner |
@@ -29,7 +29,7 @@ Verifies Windows code from Linux without a Windows machine, with the target `x86
 Once: `rustup target add x86_64-pc-windows-gnu` and `scripts/tools.sh`; `--test` also needs `wine` (tried with wine 10).
 
 | Call | Effect |
-|---|---|
+| --- | --- |
 | `scripts/check-windows.sh` | `cargo check --workspace --all-targets --keep-going` |
 | `scripts/check-windows.sh --clippy` | clippy with `-D warnings` for the target |
 | `scripts/check-windows.sh --test [filter]` | builds the test binaries and runs them under wine (private prefix `cache/wine`, or `$SESA_WINEPREFIX` for parallel runs) |
@@ -60,8 +60,8 @@ Design decisions:
 `scripts/build.sh` also builds `sesa` and `sesad` for `x86_64-unknown-linux-musl` (fully static) unless `--no-static` is given; `scripts/build-static.sh [--release|--debug] [--ci]` does only that. It runs `cargo build -p sesa-cli -p sesad --locked` in the container `sesa-build-musl:alpine` (`contrib/build/Dockerfile.musl`: Alpine 3.25, Rust 1.101.0 from rustup, pinned like the GUI image; rebuilt when the Dockerfile changes; the project is mounted read-only, `RUSTUP_TOOLCHAIN` pins the installed toolchain so `rust-toolchain.toml` components are not fetched). Caches: `$SESA_RELEASE_ROOT/cache/target-musl` and `cache/cargo-home-musl` (bounded by `clean.sh`, `SESA_MUSL_TARGET_MAX_SIZE`, default 10G; no mold or sccache in the container). Output `<version>/linux-x86_64-musl/{sesa,sesad,SHA256SUMS}` (stripped, `static-pie`; about 17 MB and 29 MB); the script fails unless `file` reports static linking and `ldd` finds no shared library. The folder belongs to the version folder, so `clean.sh` keeps and removes it with it (last 5 versions). No dependency needed a change for musl (rustls TLS and bundled SQLite compile as they are, D-Bus is pure Rust); a glibc fallback was not necessary. Smoke test: copy both files to the Alpine sshd test container, `sesa --version`, `sesad --version`, `sesad --relay --help`.
 
 ### Debian package (`scripts/build-deb.sh`, D1)
-Releases are also published in the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) (install and update with `apt`, see [howto.md](howto.md#2-install) and [release.md](release.md)).
 
+Releases are also published in the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) (install and update with `apt`, see [howto.md](howto.md#2-install) and [release.md](release.md)).
 
 `scripts/build-deb.sh [--source DIR] [--out DIR] [--ci]` builds `sesa_<version>_amd64.deb` with `dpkg-deb --root-owner-group -Zxz` (no fakeroot) from the static musl binaries (default source `$SESA_RELEASE_ROOT/latest/linux-x86_64-musl`; it checks that both are static and match `SHA256SUMS`). Default output `$SESA_RELEASE_ROOT/<version>+<hash>/linux-x86_64-deb/` (own folder, because the musl folder is copied to remote hosts) with a `SHA256SUMS`; the staging directory lives under `$SESA_RELEASE_ROOT/cache` and is removed on exit. `scripts/build.sh` runs it after the static build when `dpkg-deb` exists (`clean.sh` removes the folder with its version). Without `--ci` it runs `lintian` (the findings about the embedded libyaml and missing manual pages are accepted and overridden in the package). Content: `/usr/bin/{sesa,sesad}`, links `docker-credential-sesa` and `git-credential-sesa`, `/usr/share/polkit-1/actions/org.sesa.quick-unlock.policy`, `/usr/lib/systemd/user/sesad.service` (from `contrib/systemd/sesad.service`, `ExecStart=/usr/bin/sesad --foreground`, not enabled), `/usr/lib/sesa/remote/linux-x86_64-musl/` (symlinks and `SHA256SUMS`), docs. No `Depends`, no maintainer scripts; `Recommends: polkitd`, `Suggests: sesa-gui`; the `sesa-gui` package recommends `sesa`. See [ADR 0035](adr/0035-debian-package.md).
 
@@ -84,7 +84,7 @@ Runs after every build; the build directories stay bounded while the cache stays
 Host: 20 cores, 62 GB RAM, gcc 14.2, Rust 1.98.1. "Before" = plain `cc` linker, full debuginfo, no sccache; "after" = mold, line-tables-only, sccache (warm), incremental kept.
 
 | Step | Before | After |
-|---|---|---|
+| --- | --- | --- |
 | `touch sesa-core/src/lib.rs; cargo test --workspace --no-run` | 43.4 s | 20.2 s |
 | `touch sesad/src/lib.rs; cargo build -p sesad` | 2.8 s | 1.7 s |
 | `cargo test --workspace` (compile warm + run) | 54.6 s | 37.3 s |
@@ -125,6 +125,8 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features
 
 `scripts/test.sh` uses nextest plus doctests when installed (`scripts/tools.sh`), else `cargo test --workspace`. Note: `pwgen::tests::every_alphabet_char_appears_and_distribution_is_sane` is a statistical test and fails on rare random runs; rerun it.
 
+Markdown: `npx markdownlint-cli2` checks all `.md` files with the rules in `.markdownlint-cli2.jsonc` (also used by the VS Code extension markdownlint); it is not part of CI.
+
 Open: `cargo-deny`, `cargo-about`, `cargo audit` (not installed, phase 0).
 
 ### CI (GitHub Actions)
@@ -135,7 +137,7 @@ Open: `cargo-deny`, `cargo-about`, `cargo audit` (not installed, phase 0).
 
 Paths, autostart and reload differ on Windows: see [sesad on Windows](#sesad-on-windows-adr-0040).
 
-```
+```text
 sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--foreground]
 sesad --version | -h | --help
 ```
@@ -152,7 +154,7 @@ sesad --version | -h | --help
 State directory (mode 0700):
 
 | File | Content |
-|---|---|
+| --- | --- |
 | `sesa.db` | SQLite: agents (token hash for bearer agents only; key-paired agents have none), grants (every row signed, ADR 0039), metadata. No secret values. |
 | `audit.jsonl` | append-only audit log, one JSON event per line (no values) |
 | `devices/<account>.json` | written by the SDK backend (0600, dir 0700): stable device id and, after a TOTP login, the two-factor remember token (plain text, see the [threat model](security/threat-model.md)). Delete to forget the device (the next login asks for TOTP again); see [two-factor codes and expired sessions](#two-factor-codes-and-expired-sessions). |
@@ -237,7 +239,7 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad
 
 The unit needs `sesad` in `~/bin` (see `scripts/install.sh`). systemd is optional since P2.8: with the unit running, the socket answers and clients never autostart a second daemon (set `autostart_daemon = false` if you want a failing unit to be visible instead of being replaced by an autostarted one). A daemon started by the unit has no display, so the GUI on demand does not apply to it.
 
-**No `PrivateTmp`/`ProtectSystem`/`ProtectHome`/`ReadWritePaths` in the user unit (since 0.2.7):** a user instance implements them with a private user namespace, and sesad then cannot read `/proc/<pid>/fd/*` and `/proc/<pid>/exe` of its clients (permission denied). The CLI presence check then failed with "a presence check needs stdin and stdout on the terminal" and the GUI trust check classified `sesa-gui` as a CLI. The unit keeps `NoNewPrivileges=yes` and `LimitCORE=0` (neither creates a namespace); sesad's own hardening (no core dumps, non-dumpable, `mlock`) still applies. The same holds for `sesad-hub.user.service`. If sesad does see a refused `/proc/<pid>` entry (EACCES/EPERM) it now says so: "sesad cannot inspect the calling process (/proc/<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)" (also in the log). The system unit `sesad-hub.service` uses a mount namespace only; `/proc` stays visible and the presence check works for local clients of the same user.
+**No `PrivateTmp`/`ProtectSystem`/`ProtectHome`/`ReadWritePaths` in the user unit (since 0.2.7):** a user instance implements them with a private user namespace, and sesad then cannot read `/proc/<pid>/fd/*` and `/proc/<pid>/exe` of its clients (permission denied). The CLI presence check then failed with "a presence check needs stdin and stdout on the terminal" and the GUI trust check classified `sesa-gui` as a CLI. The unit keeps `NoNewPrivileges=yes` and `LimitCORE=0` (neither creates a namespace); sesad's own hardening (no core dumps, non-dumpable, `mlock`) still applies. The same holds for `sesad-hub.user.service`. If sesad does see a refused `/proc/<pid>` entry (EACCES/EPERM) it now says so: "sesad cannot inspect the calling process (/proc/\<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)" (also in the log). The system unit `sesad-hub.service` uses a mount namespace only; `/proc` stays visible and the presence check works for local clients of the same user.
 
 ### sesad on Windows ([ADR 0040](adr/0040-windows-11-support.md))
 
@@ -265,7 +267,7 @@ Manual tests on a real machine: [windows-testing.md](windows-testing.md).
 The MSI `sesa_X.Y.Z_x64.msi` of a release ([build](release.md#windows-msi)) is a per-machine, unsigned package (SmartScreen and UAC warn). Silent use: `msiexec /i sesa_X.Y.Z_x64.msi /qn /l*v install.log`, `msiexec /x sesa_X.Y.Z_x64.msi /qn`.
 
 | What | Where |
-|---|---|
+| --- | --- |
 | Programs: `sesa-gui.exe`, `sesad.exe`, `sesa.exe`, `sesa-askpass.exe`, `git-credential-sesa.exe`, `docker-credential-sesa.exe`, `LICENSE.txt` | `%ProgramFiles%\sesa` (fixed: not selectable, users cannot write to it) |
 | Static Linux `sesa`, `sesad`, `SHA256SUMS` for `sesa remote add` | `%ProgramFiles%\sesa\remote\linux-x86_64-musl` |
 | `PATH` | the program folder, system-wide (open a new terminal) |
@@ -381,10 +383,12 @@ The daemon keeps an in-memory cache of each unlocked account. How it follows the
 `timeout_secs` of `0` or below is refused. The daemon sends both effective values (after the guard) in the hello reply to MCP clients (`ServerHello.mcp_exec`, additive field); `sesa mcp` shows them in the `run_with_secrets` schema (`maximum`) and description ("default 120, max 900 on this machine") and falls back to 120/900 with an older daemon. The values are read when the MCP server connects to the daemon; a changed setting reaches a running MCP server when it reconnects (agent restart or daemon restart). Both keys are editable with `sesa config set mcp.max_exec_timeout 1h` and in the GUI Settings page.
 
 ## Review by a local model (R2, [ADR 0037](adr/0037-request-review.md))
+
 Optional second opinion on approval requests: the daemon asks a local OpenAI-compatible model whether the reason fits the command and the requested data, and shows its answer as advisory findings ("source: local model") next to the rule findings. Off by default.
 
 1. Run a local model server, for example Ollama: `ollama pull qwen2.5:7b` (any instruct model that can answer in JSON; small models make more mistakes).
 2. Enable it in `config.toml` and reload (`sesa daemon reload`):
+
    ```toml
    [review.llm]
    enabled = true
@@ -398,8 +402,10 @@ Optional second opinion on approval requests: the daemon asks a local OpenAI-com
    # deep_model = "a-larger-model"            # optional: model of the on-demand "Deep review"
    # deep_timeout = "60s"                     # 1s..120s, for the deep review
    ```
+
    Or with the CLI, model first (enabling without a model is refused): `sesa config set review.llm.model qwen2.5:7b`, then `sesa config set review.llm.enabled true`.
 3. A request is shown at once with "Local model is reviewing..." (GUI) or `[local model reviewing]` (`sesa pending`); the findings arrive in the GUI window and on the Approvals page without reloading. A failed review (timeout, connection, HTTP error, unusable answer) shows the info finding `llm_review_failed` with the reason. The audit log has `review_llm` events with finding codes only.
+
 - **What is sent:** agent name, reason, command, item name, item hosts, requested field names and variable names, access mode, rule finding codes, and the daemon's context (project directory, agent kind, and for an `ssh_exec` the target facts from the daemon's own announcement of that execution: host, user, port, login kind, the direction of an `scp-up`/`scp-down` transfer, first contact, the host's OS name; without an announcement nothing about the target is claimed). Never values, notes, TOTP or attachments. Keep the endpoint on the machine (loopback) or use https; the daemon warns about plain http to another host. It does not follow redirects and ignores proxy variables.
 - **Specific review (R3):** the model is asked for a summary of what the command concretely does (hosts, paths, programs, where each secret goes), whether it fits the stated reason (`match` / `partial` / `mismatch` with a reason), findings that each quote the exact piece of the request they are about, and an optional narrower command or field set. The daemon checks every quote against the request text (case-sensitive, whitespace normalised) and drops findings whose quote is not in it (the UIs say how many); findings without a quote are kept and marked "no quoted evidence". The model also gets a trusted `context` written by the daemon: project directory of the agent, agent kind, the item's hosts from the vault and, for ssh strings, the target host with login kind (vault key / password / local agent), first contact and the host's OS from the inventory. The text is in `[review.llm] language` (default English). Still never values.
 - **Deep review (R3):** with `deep_model` set (same endpoint, e.g. a larger model; unset = no button) the GUI shows a **Deep review** button in the review box and `sesa approve` offers `[v] deep review`. It runs the same review with the deep model and `deep_timeout` and a prompt that allows a longer analysis; the result appears below the quick review ("Deep review (model)") and stays when the quick review is there. One deep review per request at a time; it never denies automatically; audit kind `review_llm_deep` (finding codes and model name only). Remote approvers on a hub can ask for it too.
@@ -479,16 +485,20 @@ Relay mode runs on a remote host and forwards agent connections to the laptop da
 - **Versions.** Keep `sesad` on both sides at the same version (the CLI warns about a different daemon version only for a local daemon).
 
 ### CI runner hosts: jobs sockets (H4b)
+
 `[relay] jobs_socket`, `jobs_vault_socket`, `jobs_socket_group`, `jobs_socket_mode` (relay-only, guarded; [ADR 0030](adr/0030-gitlab-runner-gateways.md), [guide](integration/gitlab-runner.md)) open extra sockets for job containers in their own directory; they accept OIDC job tokens only. The log line `sesad relay started` lists the open jobs sockets; `jobs sockets stay closed` / `cannot open the jobs socket` name the cause (group missing, relay user not a member, same directory as the normal sockets). `sesa integrate gitlab-runner` prepares the runner `config.toml`. The container id of a job (from `/proc/<pid>/cgroup`) and "via the jobs socket" appear in the approval and as `container=` in the audit caller text.
 
 ## Hub (H1a)
+
 A hub is a headless `sesad --hub` with outbound `ssh -R` tunnels to its gateways and **no inbound port** ([ADR 0027](adr/0027-hub-mode-outbound-tunnels.md), guide [integration/hub.md](integration/hub.md)). Units: `contrib/systemd/sesad-hub.service` (system, user `sesa-hub`, `StateDirectory`, `RuntimeDirectory`, `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=strict`, `ProtectHome=read-only`, `LimitCORE=0`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`; `MemoryDenyWriteExecute` not set, not verified) and `contrib/systemd/sesad-hub.user.service`.
+
 - **Unlock.** The hub starts locked; unlock it at its terminal (`sesa login <account>`, `sesa unlock`), approvals there (`sesa approve`, `sesa decide`) under the presence rules of ADR 0023. After a reboot someone must unlock it (remote unlock from an approver desktop: see below; TPM/systemd-creds quick unlock is backlog).
 - **Tunnels.** `sesa hub status` / `sesa status --verbose`; `sesa hub tunnel restart <name>`; audit `hub_tunnel_up|down|failed`; back-off 1 s to 5 min with jitter, reset after a minute up. State files in `<state dir>/hub/` (`ssh_config`, `known_hosts`, `id_ed25519`, `gateways.json`).
 - **Reload and guard.** `systemctl reload sesad-hub` (SIGHUP) re-reads the configuration; an added or changed `[[hub.gateway]]` (or another destination, option, forward directory, trust level) is held until `sesa config accept`; removing a gateway stops its tunnel at once.
 - **Host keys.** `sesa hub gateway add` stores the confirmed host keys; a changed key makes the tunnel fail with `Host key verification failed` (never trusted automatically).
 
 ## Remote approvers (H1b)
+
 **Setting up a desktop hub (U3):** on the office PC, `sesa hub setup --desktop` does the local steps in one go (`[hub] desktop = true`, `systemctl --user enable` and restart of `sesad.service`, lingering check) and prints the attach command for the other computer; `--dry-run` shows the steps first, a restart of a running daemon asks first (it locks all accounts; `--yes` skips the question). It never runs sudo (`sudo loginctl enable-linger <user>` is printed) and does not install the unit file itself (a package or `contrib/systemd/sesad.service`). Afterwards `sesa doctor` shows the hub-side state.
 
 **Attaching the other computer (U2):** on the laptop, `sesa hub attach NAME --ssh DEST --enroll` attaches and enrolls in one terminal (it replaces copying the public key; manual way in [integration/hub.md](integration/hub.md#office-pc-with-remote-approval-from-the-laptop-adr-0036)). **Locked hub** (office PC after screen lock or restart): GUI Status, section of the hub, **Unlock all**; CLI `sesa --hub NAME unlock ACCOUNT`. **After upgrading the GUI** the running window shows "A new version of sesa-gui is installed": press **Restart**.
@@ -496,7 +506,9 @@ A hub is a headless `sesad --hub` with outbound `ssh -R` tunnels to its gateways
 **Hub features on a desktop** ([ADR 0036](adr/0036-remote-approvers-on-a-desktop.md)): `[hub] desktop = true` keeps the normal desktop daemon (GUI launcher, screen-lock and suspend locking) and runs the approver socket, notifications and gateways of `[hub]` next to it; without it `[hub]` is headless, and `sesad --hub` is always headless. The mode is read when the daemon starts: after changing it run `sesa daemon restart`. `desktop` true -> false is a guarded change (held until `sesa config accept` at the machine itself, a remote approver cannot accept it). `sesa hub status` shows "mode: desktop with remote approvers"; a remote approver with `can_unlock` may also use the inbox; how-to in [integration/hub.md](integration/hub.md#office-pc-with-remote-approval-from-the-laptop-adr-0036).
 
 Admins approve and unlock the hub from their desktops ([ADR 0028](adr/0028-remote-approvers-for-the-hub.md), guide [integration/hub.md](integration/hub.md#remote-approvers-h1b)). Hub side: `approver.sock` (0600; with `[hub] approver_group` 0660 in a directory the group can traverse: tmpfiles.d line in `contrib/systemd/sesad-hub.service`'s comment creates `/run/sesa-approvers`), enrollment `sesa hub approver add|list|remove` (guarded: `sesa config accept` at the hub terminal), `sesa hub status` lists approvers and their live connections. Desktop side: `sesa hub attach|detach|targets`, the key is an SSH key item in the vault (`sesa hub approver (<desktop id>)`, only in memory while the vault is unlocked; `<state dir>/hub-approver.ref` holds the item id and the public key; an old `hub-approver.key` is imported and deleted; back up your vault, or re-enroll after losing the item), the attach records in `<state dir>/hubs.json`, the forwards in `<runtime dir>/sesa/hubs/`. **After a reboot** an admin unlocks the hub remotely (`sesa --hub NAME login <account>` or Unlock in the GUI Status page's hub section) when his approver has `can_unlock`. Hub accounts should use `auth = password` (+ TOTP) or an API key with master password; SSO needs a forward of the hub's `localhost:8065` during the login. **Revoking an admin:** `sesa hub approver remove <name>` on the hub (effective within seconds, audited). **Notifications:** `[hub.notify]` (ntfy/webhook, https, bearer token from a file, `detail = minimal`); failures are audited as `hub_notify_failed` (channel and error, no URL). Audit: `remote_approver_connected|refused|action`, `hub_notify_sent|failed`, and `approver=<name>` on every event caused by a remote approver; desktops audit `hub_attached|detached` and `hub_approver_key_stored|migrated`.
-- SSO login of a hub account hangs or fails with "cannot listen on 127.0.0.1:<port>": another process (an earlier attempt, an old `ssh -L 8065:...`) holds the port on the desktop; stop it and retry. Closing the dialog / Ctrl-C cancels the hub's wait; a login that was abandoned on an older hub holds the account's login lock for up to 5 minutes (restart `sesad` on the hub to clear it).
+
+- SSO login of a hub account hangs or fails with "cannot listen on 127.0.0.1:\<port>": another process (an earlier attempt, an old `ssh -L 8065:...`) holds the port on the desktop; stop it and retry. Closing the dialog / Ctrl-C cancels the hub's wait; a login that was abandoned on an older hub holds the account's login lock for up to 5 minutes (restart `sesad` on the hub to clear it).
 
 ## Vault-compatible API (H4a)
+
 `[vault_api] enabled = true` starts the socket `vault.sock` next to the daemon socket (0600, directory 0700); `sesa vault status` prints it and `sesa status --verbose` / the GUI Status page show enabled, listening, TCP (with a warning), active tokens and reads. TCP on `127.0.0.1` only through `[vault_api] tcp` (not loopback = refused at load). Token lifetime `token_ttl` (default 1h, 1m..24h). On a relay host `[relay] vault_api = true` serves the socket and forwards to the desktop (which needs `enabled = true`); without a desktop the relay answers HTTP 503 `{"errors":[...]}`. The four `[vault_api]` keys and `[relay] vault_api` are guarded settings (ADR 0024). Tokens are in memory only (a daemon restart invalidates them), at most 16 per agent. Audit kind `vault_api_read` (outcome, path, no values). Test: `cargo test -p sesad --test vault_api`, e2e section "vault api" (curl through the socket, relay read, `sesa integrate terraform`). Details: [integration/vault-api.md](integration/vault-api.md).
